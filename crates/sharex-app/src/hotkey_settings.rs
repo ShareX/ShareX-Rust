@@ -280,17 +280,9 @@ impl HotkeySettingsWindow {
     }
 
     fn toolbar_button(&self, id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, cx: &mut Context<Self>, action: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> gpui::Stateful<gpui::Div> {
+        // `Button.compact` (height 34, padding 9,4), `StackPanel Spacing="7"`: the Actions toolbar editor's button.
         let p = Theme::get(cx).palette.clone();
-        sharex_ui::a11y::name(button_frame(id, &p, false, !enabled), label)
-            .h(px(34.0))
-            .px(px(9.0))
-            .py(px(4.0))
-            .flex()
-            .items_center()
-            .gap(px(7.0))
-            .child(sharex_ui::controls::button_icon(icon_key, 14.0, false, enabled, &p))
-            .child(div().text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, &p).rest)).child(label))
-            .when(enabled, |d| d.on_click(cx.listener(move |v, _, _, cx| action(v, cx))))
+        crate::actions_toolbar_editor::toolbar_button(id, icon_key, label, enabled, &p).when(enabled, |d| d.on_click(cx.listener(move |v, _, _, cx| action(v, cx))))
     }
 }
 

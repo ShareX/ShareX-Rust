@@ -608,10 +608,12 @@ impl MonitorTestWindow {
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap(px(7.0))
                 .text_color(hsla(fg))
-                .child(sharex_ui::controls::button_icon(icon_key, 13.0, active, true, p))
-                .child(div().font_weight(FontWeight::NORMAL).child(label))
+                .child(sharex_ui::fields::icon_label(
+                    7.0,
+                    |size| sharex_ui::controls::button_icon(icon_key, size, active, true, p),
+                    div().font_weight(FontWeight::NORMAL).child(sharex_ui::rounded_text::rounded_text(label)),
+                ))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
         };
         let close = sharex_ui::a11y::name(sharex_ui::controls::button_frame("monitor-close", p, false, false), tr(s::MonitorTestWindow_Close))

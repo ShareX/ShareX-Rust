@@ -242,17 +242,16 @@ impl ActionsToolbarEditor {
 }
 
 /// A `Button.compact` of an editor's toolbar (the window's own style: height 34, padding 9,4) holding an icon and a
-/// `TextBlock` 7 apart; the icon takes the button's 13px font size. Add the click handler while `enabled`.
+/// `TextBlock` 7 apart ([`sharex_ui::fields::icon_label`]). Add the click handler while `enabled`.
 pub(crate) fn toolbar_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &sharex_theme::Palette) -> gpui::Stateful<gpui::Div> {
+    let text = div().text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest)).child(sharex_ui::rounded_text::rounded_text(label));
     sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
-        .h(px(34.0))
+        .h(px(sharex_ui::layout_round::round_up(34.0, sharex_ui::border::scale())))
         .px(px(9.0))
         .py(px(4.0))
         .flex()
         .items_center()
-        .gap(px(7.0))
-        .child(button_icon(icon_key, 13.0, false, enabled, p))
-        .child(div().text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest)).child(label))
+        .child(sharex_ui::fields::icon_label(7.0, |size| button_icon(icon_key, size, false, enabled, p), text))
 }
 
 impl Focusable for ActionsToolbarEditor {
@@ -274,7 +273,8 @@ impl Render for ActionsToolbarEditor {
         // The Add button with its menu below it (`PlacementMode.BottomEdgeAlignedLeft`).
         let mut add = div().relative().child(self.text_button("add", i::PLUS, tr(m::ActionsToolbarEditorWindow_Add), true, cx, |v, cx| v.open_add_menu(cx)));
         if let Some(menu) = &self.add_menu {
-            add = add.child(div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
+            // Under the button's bottom edge, as tall as `toolbar_button` lays it out.
+            add = add.child(div().absolute().top(px(sharex_ui::layout_round::round_up(34.0, sharex_ui::border::scale()))).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
         }
         let entity = cx.entity();
         let square = |id: &'static str, key: &'static str, tip: &'static str, enabled: bool, offset: isize| {

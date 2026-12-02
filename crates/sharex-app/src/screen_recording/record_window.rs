@@ -1082,7 +1082,6 @@ impl ScreenRecordWindow {
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(7.0))
             .when(left_rounded, |d| d.rounded_l(px(7.0)))
             .when(right_rounded, |d| d.rounded_r(px(7.0)))
             .bg(hsla(p.control_background))
@@ -1092,8 +1091,17 @@ impl ScreenRecordWindow {
             .when(!show_labels, |d| {
                 d.button_tip_if_enabled(enabled, label)
             })
-            .child(icon(icon_key, 15.0, icon_color))
-            .when(show_labels, |d| d.child(div().whitespace_nowrap().child(label)))
+            // `StackPanel.action-content Spacing="7"`: `IconPresenter.action-icon` (15) and the label, which takes no
+            // spacing while it is hidden.
+            .map(|d| {
+                let make = move |size| icon(icon_key, size, icon_color);
+                if show_labels {
+                    let line = sharex_ui::form::text_block_line_scaled(sharex_ui::fields::BUTTON_FONT_SIZE);
+                    d.child(sharex_ui::fields::icon_label_sized(15.0, line, 7.0, make, div().whitespace_nowrap().child(sharex_ui::rounded_text::rounded_text(label))))
+                } else {
+                    d.child(sharex_ui::fields::icon_slot(15.0, 0.0, make))
+                }
+            })
     }
 }
 

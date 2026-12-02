@@ -613,16 +613,15 @@ fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, en
         .py(px(6.0))
         .flex()
         .items_center()
-        .gap(px(8.0))
         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
-        .child(sharex_ui::controls::button_icon(icon_key, 14.0, false, enabled, p))
-        .child(text_block(label, cx))
+        .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(icon_key, size, false, enabled, p), text_block(label, cx)))
 }
 
 /// A `TextBlock` inside a button's `StackPanel`: the TextBlock font, not the Inter of a button's own text.
 fn text_block(text: &'static str, cx: &App) -> gpui::Div {
     let theme = Theme::get(cx);
-    div().text_font(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::NORMAL).child(text)
+    // The line is `icon_label`'s, as Avalonia rounds it.
+    div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(sharex_ui::rounded_text::rounded_text(text))
 }
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.

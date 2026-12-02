@@ -181,7 +181,7 @@ impl Pages {
     }
 }
 
-/// A `Button.compact` with an icon 7px before its text (Add..., Remove).
+/// A `Button.compact` with an icon 7px before its text (Add..., Remove): [`sharex_ui::fields::icon_label`].
 fn icon_text_button(id: &'static str, glyph: &'static str, label: &'static str, enabled: bool, p: &sharex_theme::Palette) -> gpui::Stateful<gpui::Div> {
     let fg = sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest;
     sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
@@ -189,9 +189,7 @@ fn icon_text_button(id: &'static str, glyph: &'static str, label: &'static str, 
         .px(px(10.0))
         .flex()
         .items_center()
-        .gap(px(7.0))
-        .child(button_icon(glyph, 14.0, false, enabled, p))
-        .child(div().text_color(hsla(fg)).child(label))
+        .child(sharex_ui::fields::icon_label(7.0, |size| button_icon(glyph, size, false, enabled, p), div().text_color(hsla(fg)).child(sharex_ui::rounded_text::rounded_text(label))))
 }
 
 /// A 32 x 32 arrow button with its tooltip (Move up, Move down).

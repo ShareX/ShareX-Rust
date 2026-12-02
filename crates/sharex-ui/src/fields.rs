@@ -46,26 +46,72 @@ pub fn toolbar_button(id: impl Into<ElementId>, icon_key: &'static str, label: i
         .items_center()
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(text))
-        .child(icon_slot(button_icon(icon_key, 14.0, active && enabled, enabled, p)))
-        .child(div().ml(px(crate::layout_round::round(8.0, crate::border::scale()))).child(crate::rounded_text::rounded_text(label)))
+        .child(icon_label(8.0, |size| button_icon(icon_key, size, active && enabled, enabled, p), crate::rounded_text::rounded_text(label)))
 }
 
-/// Where a button's `IconPresenter` sits beside its `TextBlock` (`StackPanel Orientation="Horizontal" Spacing="8"`): a
-/// box as wide and high as the button's font size (13), rounded up to device pixels, centred on the text line the
-/// Avalonia way, with the 8px spacing after it rounded on its own. At 125% that is a 17 device pixel box 3 pixels down
-/// the 22 pixel line and the text 27 pixels in, where a 14px icon and a 7px gap came to 26 and put the icon a pixel
-/// high: History's toolbar buttons were a pixel narrower each (#1087). `icon` is the 14px icon drawn from the box's top
-/// left, as at 100%, where nothing moves.
-pub fn icon_slot(icon: impl IntoElement) -> gpui::Div {
+/// The font size of a ShareX `Button` (`ControlStyles.axaml`), which its `IconPresenter` and `TextBlock` inherit.
+pub const BUTTON_FONT_SIZE: f32 = 13.0;
+
+/// A button's `IconPresenter` and `TextBlock` in a `StackPanel Orientation="Horizontal" Spacing="{spacing}"`, at the
+/// button's font size ([`BUTTON_FONT_SIZE`]): [`icon_slot`], then `label` [`icon_spacing`] after it. `icon` makes the
+/// icon at the size it is given (the box's, see [`icon_slot`]). Give `label` as [`crate::rounded_text::rounded_text`]
+/// (or a `TextBlock` element as wide as Avalonia lays it out) so whatever follows lines up too.
+pub fn icon_label(spacing: f32, icon: impl FnOnce(f32) -> crate::Icon, label: impl IntoElement) -> gpui::Div {
+    icon_label_sized(BUTTON_FONT_SIZE, crate::form::text_block_line_scaled(BUTTON_FONT_SIZE), spacing, icon, label)
+}
+
+/// [`icon_label`] with an `IconPresenter` of `FontSize="{size}"` beside a text line `line` high (in logical pixels, as
+/// Avalonia rounds it: [`crate::form::text_block_line_scaled`]).
+pub fn icon_label_sized(size: f32, line: f32, spacing: f32, icon: impl FnOnce(f32) -> crate::Icon, label: impl IntoElement) -> gpui::Div {
+    let (gap, trailing) = icon_spacing_and_trailing(size, spacing, crate::border::scale());
+    div()
+        .flex()
+        .items_center()
+        .child(icon_slot(size, line, icon))
+        // The `TextBlock`'s line as Avalonia rounds it, whatever line the button's own content style sets.
+        .child(div().ml(px(gap)).mr(px(trailing)).line_height(px(line)).child(label))
+}
+
+/// Where an `IconPresenter` of `FontSize="{size}"` sits beside text on a line `line` high: its box is `size` square
+/// (`MeasureOverride`), rounded up to device pixels as every desired size is, and centred on the line the Avalonia way
+/// (`VerticalAlignment="Center"`, [`crate::layout_round::center`]). The icon is drawn to fill that box (`Render` draws
+/// into `Bounds`), so `icon` gets the rounded size. For a button's 13: 13, 17 and 20 device pixels at 100%, 125% and
+/// 150%, 3 pixels down the 22 pixel line at 125%. A 14px icon drawn from the top left, as we used to, put the ink a
+/// pixel wide at 100% and 150% and a pixel high at 125% (#1087, #1103).
+pub fn icon_slot(size: f32, line: f32, icon: impl FnOnce(f32) -> crate::Icon) -> gpui::Div {
     let scale = crate::border::scale();
-    let line = crate::form::text_block_line_scaled(13.0);
-    let slot = crate::layout_round::round_up(13.0, scale);
+    let slot = crate::layout_round::round_up(size, scale);
+    let line = line.max(slot);
     div()
         .relative()
         .flex_none()
         .w(px(slot))
         .h(px(line))
-        .child(div().absolute().left_0().top(px(crate::layout_round::center(line, slot, scale))).child(icon))
+        .child(div().absolute().left_0().top(px(crate::layout_round::center(line, slot, scale))).child(icon(slot)))
+}
+
+/// The gap a horizontal `StackPanel`'s `Spacing` leaves after an [`icon_slot`] of `size`: Avalonia rounds the next
+/// child's origin (the rounded box plus the spacing, in doubles) halves to even, not the spacing on its own. A 7px
+/// spacing after a 13 box is 9 device pixels at 125% and 11 at 150% (13.333333333333334 + 7 is 30.500000000000004
+/// device pixels, which rounds up); a 6px one after a 15 box is 7 at 125% (19 + 7.5 = 26.5 rounds to 26), where the
+/// spacing rounded alone would be 8.
+pub fn icon_spacing(size: f32, spacing: f32) -> f32 {
+    icon_spacing_and_trailing(size, spacing, crate::border::scale()).0
+}
+
+/// [`icon_spacing`], and the room the `StackPanel` keeps after its last child: it measures the box, the spacing and
+/// the text's (whole device pixel) width unrounded and rounds the sum up, while it arranges the text at the rounded
+/// origin. So after a 15 box and a 6px spacing at 125% the panel is a device pixel wider than the text's end (26.5
+/// rounds up to 27, down to 26), and the button with it.
+fn icon_spacing_and_trailing(size: f32, spacing: f32, scale: f32) -> (f32, f32) {
+    let scale = f64::from(scale);
+    let slot_device = (f64::from(crate::layout_round::round_up(size, scale as f32)) * scale).round();
+    // As Avalonia holds them: the rounded box in logical pixels, plus the spacing, back in device pixels.
+    let start = (slot_device / scale + f64::from(spacing)) * scale;
+    let origin = start.round_ties_even();
+    // `RoundLayoutValueUp` cuts to 8 decimal places before the ceiling.
+    let extent = ((start * 1e8).round() / 1e8).ceil();
+    (((origin - slot_device) / scale) as f32, ((extent - origin) / scale) as f32)
 }
 
 /// A `Button` with a string label (height 40, padding 10,6), its text in the colour of each state
@@ -265,7 +311,33 @@ pub fn input(state: &gpui::Entity<gpui::component::input::InputState>) -> gpui::
 
 #[cfg(test)]
 mod tests {
-    use super::edit_combo_width;
+    use super::{edit_combo_width, icon_spacing_and_trailing};
+
+    /// Device pixels of the gap after the icon box and the room after the text, at `scale`.
+    fn device(size: f32, spacing: f32, scale: f32) -> (f32, f32) {
+        let (gap, trailing) = icon_spacing_and_trailing(size, spacing, scale);
+        ((gap * scale).round(), (trailing * scale).round())
+    }
+
+    // Measured on the reference: History's 8 after a 13 box is 8, 10 and 12 device pixels at 100%, 125% and 150%
+    // (#1087); Debug log's 7 is 7, 9 and 11 (the label at 81 after the icon at 50 at 150%, #1103).
+    #[test]
+    fn the_label_origin_after_an_icon_rounds_as_avalonia_does_in_doubles() {
+        assert_eq!(device(13.0, 8.0, 1.0), (8.0, 0.0));
+        assert_eq!(device(13.0, 8.0, 1.25), (10.0, 0.0));
+        assert_eq!(device(13.0, 8.0, 1.5), (12.0, 0.0));
+        assert_eq!(device(13.0, 7.0, 1.0), (7.0, 0.0));
+        assert_eq!(device(13.0, 7.0, 1.25), (9.0, 0.0));
+        assert_eq!(device(13.0, 7.0, 1.5), (11.0, 0.0));
+    }
+
+    // A 15 box and a 6px spacing at 125%: 19 + 7.5 = 26.5 device pixels, arranged at 26 and measured as 27.
+    #[test]
+    fn a_half_pixel_origin_leaves_room_after_the_text() {
+        assert_eq!(device(15.0, 6.0, 1.25), (7.0, 1.0));
+        assert_eq!(device(15.0, 6.0, 1.0), (6.0, 0.0));
+        assert_eq!(device(15.0, 6.0, 1.5), (9.0, 0.0));
+    }
 
     // Measured on the C# History window's Host combo at 100%: the "All hosts" placeholder (Segoe UI
     // SemiBold 13, 51px) gives 99, "i.imgur.com" (Inter 14, 76px) 124, a 292px typed host 340, and "ab" the 96 minimum.

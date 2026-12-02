@@ -543,11 +543,9 @@ impl StatsView {
                 .px(px(10.0))
                 .flex()
                 .items_center()
-                .gap(px(8.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, !disabled, &p).rest))
-                .child(sharex_ui::controls::button_icon(icon_key, 14.0, false, !disabled, &p))
-                .child(label)
+                .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(icon_key, size, false, !disabled, &p), sharex_ui::rounded_text::rounded_text(label)))
         };
         let share_disabled = !self.can_share();
         div()

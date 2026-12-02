@@ -254,17 +254,15 @@ impl Drop for DebugLogWindow {
 /// font size.
 pub(crate) fn compact_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
-        .h(px(34.0))
+        .h(px(sharex_ui::layout_round::round_up(34.0, sharex_ui::border::scale())))
         .px(px(10.0))
         .py(px(4.0))
         .flex()
         .items_center()
-        .gap(px(7.0))
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
         .when(enabled, |d| d.cursor_pointer())
-        .child(button_icon(icon_key, 13.0, false, enabled, p))
-        .child(label)
+        .child(sharex_ui::fields::icon_label(7.0, |size| button_icon(icon_key, size, false, enabled, p), sharex_ui::rounded_text::rounded_text(label)))
 }
 
 /// `AppDomain.BaseDirectory` as ShareX shows it: with a separator at the end.
