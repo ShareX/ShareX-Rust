@@ -63,11 +63,12 @@ pub fn icon_label(spacing: f32, icon: impl FnOnce(f32) -> crate::Icon, label: im
 /// [`icon_label`] with an `IconPresenter` of `FontSize="{size}"` beside a text line `line` high (in logical pixels, as
 /// Avalonia rounds it: [`crate::form::text_block_line_scaled`]).
 pub fn icon_label_sized(size: f32, line: f32, spacing: f32, icon: impl FnOnce(f32) -> crate::Icon, label: impl IntoElement) -> gpui::Div {
+    let (gap, trailing) = icon_spacing_and_trailing(size, spacing, crate::border::scale());
     div()
         .flex()
         .items_center()
         .child(icon_slot(size, line, icon))
-        .child(div().ml(px(icon_spacing(size, spacing))).child(label))
+        .child(div().ml(px(gap)).mr(px(trailing)).child(label))
 }
 
 /// Where an `IconPresenter` of `FontSize="{size}"` sits beside text on a line `line` high: its box is `size` square
@@ -89,13 +90,27 @@ pub fn icon_slot(size: f32, line: f32, icon: impl FnOnce(f32) -> crate::Icon) ->
 }
 
 /// The gap a horizontal `StackPanel`'s `Spacing` leaves after an [`icon_slot`] of `size`: Avalonia rounds the next
-/// child's origin (the rounded box plus the spacing) halves to even, not the spacing on its own. A 7px spacing after a
-/// 13 box is 9 device pixels at 125% and 10 at 150%; a 6px one after a 15 box is 7 at 125% (19 + 7.5 = 26.5 rounds to
-/// 26), where the spacing rounded alone would be 8.
+/// child's origin (the rounded box plus the spacing, in doubles) halves to even, not the spacing on its own. A 7px
+/// spacing after a 13 box is 9 device pixels at 125% and 11 at 150% (13.333333333333334 + 7 is 30.500000000000004
+/// device pixels, which rounds up); a 6px one after a 15 box is 7 at 125% (19 + 7.5 = 26.5 rounds to 26), where the
+/// spacing rounded alone would be 8.
 pub fn icon_spacing(size: f32, spacing: f32) -> f32 {
-    let scale = crate::border::scale();
-    let slot = crate::layout_round::round_up(size, scale);
-    crate::layout_round::round(slot + spacing, scale) - slot
+    icon_spacing_and_trailing(size, spacing, crate::border::scale()).0
+}
+
+/// [`icon_spacing`], and the room the `StackPanel` keeps after its last child: it measures the box, the spacing and
+/// the text's (whole device pixel) width unrounded and rounds the sum up, while it arranges the text at the rounded
+/// origin. So after a 15 box and a 6px spacing at 125% the panel is a device pixel wider than the text's end (26.5
+/// rounds up to 27, down to 26), and the button with it.
+fn icon_spacing_and_trailing(size: f32, spacing: f32, scale: f32) -> (f32, f32) {
+    let scale = f64::from(scale);
+    let slot_device = (f64::from(crate::layout_round::round_up(size, scale as f32)) * scale).round();
+    // As Avalonia holds them: the rounded box in logical pixels, plus the spacing, back in device pixels.
+    let start = (slot_device / scale + f64::from(spacing)) * scale;
+    let origin = start.round_ties_even();
+    // `RoundLayoutValueUp` cuts to 8 decimal places before the ceiling.
+    let extent = ((start * 1e8).round() / 1e8).ceil();
+    (((origin - slot_device) / scale) as f32, ((extent - origin) / scale) as f32)
 }
 
 /// A `Button` with a string label (height 40, padding 10,6), its text in the colour of each state
@@ -295,7 +310,33 @@ pub fn input(state: &gpui::Entity<gpui::component::input::InputState>) -> gpui::
 
 #[cfg(test)]
 mod tests {
-    use super::edit_combo_width;
+    use super::{edit_combo_width, icon_spacing_and_trailing};
+
+    /// Device pixels of the gap after the icon box and the room after the text, at `scale`.
+    fn device(size: f32, spacing: f32, scale: f32) -> (f32, f32) {
+        let (gap, trailing) = icon_spacing_and_trailing(size, spacing, scale);
+        ((gap * scale).round(), (trailing * scale).round())
+    }
+
+    // Measured on the reference: History's 8 after a 13 box is 8, 10 and 12 device pixels at 100%, 125% and 150%
+    // (#1087); Debug log's 7 is 7, 9 and 11 (the label at 81 after the icon at 50 at 150%, #1103).
+    #[test]
+    fn the_label_origin_after_an_icon_rounds_as_avalonia_does_in_doubles() {
+        assert_eq!(device(13.0, 8.0, 1.0), (8.0, 0.0));
+        assert_eq!(device(13.0, 8.0, 1.25), (10.0, 0.0));
+        assert_eq!(device(13.0, 8.0, 1.5), (12.0, 0.0));
+        assert_eq!(device(13.0, 7.0, 1.0), (7.0, 0.0));
+        assert_eq!(device(13.0, 7.0, 1.25), (9.0, 0.0));
+        assert_eq!(device(13.0, 7.0, 1.5), (11.0, 0.0));
+    }
+
+    // A 15 box and a 6px spacing at 125%: 19 + 7.5 = 26.5 device pixels, arranged at 26 and measured as 27.
+    #[test]
+    fn a_half_pixel_origin_leaves_room_after_the_text() {
+        assert_eq!(device(15.0, 6.0, 1.25), (7.0, 1.0));
+        assert_eq!(device(15.0, 6.0, 1.0), (6.0, 0.0));
+        assert_eq!(device(15.0, 6.0, 1.5), (9.0, 0.0));
+    }
 
     // Measured on the C# History window's Host combo at 100%: the "All hosts" placeholder (Segoe UI
     // SemiBold 13, 51px) gives 99, "i.imgur.com" (Inter 14, 76px) 124, a 292px typed host 340, and "ab" the 96 minimum.

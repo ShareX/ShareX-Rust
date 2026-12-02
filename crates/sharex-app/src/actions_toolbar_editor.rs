@@ -246,7 +246,7 @@ impl ActionsToolbarEditor {
 pub(crate) fn toolbar_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &sharex_theme::Palette) -> gpui::Stateful<gpui::Div> {
     let text = div().text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest)).child(sharex_ui::rounded_text::rounded_text(label));
     sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
-        .h(px(34.0))
+        .h(px(sharex_ui::layout_round::round_up(34.0, sharex_ui::border::scale())))
         .px(px(9.0))
         .py(px(4.0))
         .flex()

@@ -860,8 +860,8 @@ fn text_width(text: &str, window: &Window, cx: &App) -> f32 {
 /// `FontSize` (13) and the text is Normal (`Button TextBlock`).
 fn compact_button(id: &'static str, key: &'static str, label: &'static str, enabled: bool, font: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
     sharex_ui::a11y::name(dialog::button_for(id, ButtonContent::TextBlock, enabled, p), label)
-        .min_h(px(34.0))
-        .h(px(34.0))
+        .min_h(px(sharex_ui::layout_round::round_up(34.0, sharex_ui::border::scale())))
+        .h(px(sharex_ui::layout_round::round_up(34.0, sharex_ui::border::scale())))
         .py(px(4.0))
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest))

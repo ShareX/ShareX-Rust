@@ -254,7 +254,7 @@ impl Drop for DebugLogWindow {
 /// font size.
 pub(crate) fn compact_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
-        .h(px(34.0))
+        .h(px(sharex_ui::layout_round::round_up(34.0, sharex_ui::border::scale())))
         .px(px(10.0))
         .py(px(4.0))
         .flex()
