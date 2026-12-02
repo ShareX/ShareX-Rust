@@ -674,3 +674,84 @@ fn img_fish_and_shared_folder_pages_match_csharp_cards() {
         ["LocalhostSelectedImages", "LocalhostSelectedText", "LocalhostSelectedFiles"]
     );
 }
+
+/// Reads and writes at the top level, in a class (`Object`) and in an account list (`List`, `Selection`) go through the
+/// typed property, and leave every other property, and the unknown values, as they were.
+#[test]
+fn typed_reads_and_writes_cover_top_level_objects_lists_and_selections() {
+    let mut config = UploadersConfig::default();
+    Accounts::Ftp.add(&mut config);
+    Accounts::Ftp.add(&mut config);
+    config.other.insert("FutureSetting".into(), Value::from(7));
+    config.ftp_account_list.reserve(32);
+    let capacity = config.ftp_account_list.capacity();
+
+    // Top level.
+    set(&mut config, &[Step::Key("ImmichURL")], Value::String("https://i.example".into())).unwrap();
+    assert_eq!(get_text(&config, &[Step::Key("ImmichURL")]), "https://i.example");
+    assert_eq!(config.immich_url, "https://i.example");
+    // Object.
+    set(&mut config, &[Step::Key("PlikSettings"), Step::Key("URL")], Value::String("https://plik.example".into())).unwrap();
+    assert_eq!(get_text(&config, &[Step::Key("PlikSettings"), Step::Key("URL")]), "https://plik.example");
+    assert_eq!(config.plik_settings.url, "https://plik.example");
+    // List: an account's member.
+    let host = [Step::Key("FTPAccountList"), Step::Index(1), Step::Key("Host")];
+    set(&mut config, &host, Value::String("ftp.example".into())).unwrap();
+    assert_eq!(get_text(&config, &host), "ftp.example");
+    assert_eq!(config.ftp_account_list[1].host.as_deref(), Some("ftp.example"));
+    assert_ne!(config.ftp_account_list[0].host.as_deref(), Some("ftp.example"));
+    // Selection.
+    let selected = [Step::Key("FTPSelectedText")];
+    set(&mut config, &selected, Value::from(1)).unwrap();
+    assert_eq!(selected_index(&config, Accounts::Ftp, &selected), Some(1));
+    // Refused edits, and edits at a missing place, change nothing.
+    assert!(set(&mut config, &[Step::Key("FTPAccountList"), Step::Index(9), Step::Key("Host")], Value::String("x".into())).is_err());
+    assert!(set(&mut config, &[Step::Key("PlikSettings"), Step::Key("URL")], Value::from(1)).is_err());
+    assert_eq!(config.plik_settings.url, "https://plik.example");
+    assert!(set(&mut config, &[], Value::Null).is_err());
+    assert!(set(&mut config, &[Step::Index(0)], Value::Null).is_err());
+    // Unknown property.
+    assert_eq!(get(&config, &[Step::Key("FutureSetting")]), Value::from(7));
+    set(&mut config, &[Step::Key("FutureSetting")], Value::from(8)).unwrap();
+    assert_eq!(config.other["FutureSetting"], Value::from(8));
+    // Properties the edits did not belong to were not rebuilt.
+    assert_eq!(config.ftp_account_list.capacity(), capacity);
+}
+
+/// An edit in one property forgets only that field's remembered legacy secret; a typed write never rebuilds the others,
+/// so the other blobs, in other classes and in other accounts, are still there and still saved as they were.
+#[test]
+fn typed_writes_keep_the_other_legacy_secrets() {
+    let dir = scratch(line!());
+    let path = dir.join("UploadersConfig.json");
+    let raw = serde_json::json!({
+        "VgymeUserKey": "$DPAPIEncrypted$dmd5bWVfa2V5X2Jsb2I=",
+        "PrivateBinSettings": { "PastePassword": "$DPAPIEncrypted$cGFzdGVfcHdfYmxvYg==", "Username": "bin-user" },
+        "FTPAccountList": [
+            { "Name": "First", "Host": "one.example", "Password": "$DPAPIEncrypted$ZnRwMF9wd19ibG9i" },
+            { "Name": "Second", "Host": "two.example", "Password": "$DPAPIEncrypted$ZnRwMV9wd19ibG9i" }
+        ]
+    });
+    std::fs::write(&path, serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+    let mut config = UploadersConfig::load(&path, None);
+
+    // Typing in a sibling field, in a non-identity field of another account, and at the top level keeps every blob.
+    set(&mut config, &[Step::Key("PrivateBinSettings"), Step::Key("Username")], Value::String("other-user".into())).unwrap();
+    set(&mut config, &[Step::Key("FTPAccountList"), Step::Index(1), Step::Key("SubFolderPath")], Value::String("shots".into())).unwrap();
+    set(&mut config, &[Step::Key("ImmichURL")], Value::String("https://i.example".into())).unwrap();
+    // A wrong-type edit on an encrypted field is rejected and must not drop its preserved blob.
+    assert!(set(&mut config, &[Step::Key("PrivateBinSettings"), Step::Key("PastePassword")], Value::from(123)).is_err());
+    assert!(sharex_uploaders::legacy_secrets::refusal(&config, "PrivateBin").is_some());
+    assert!(sharex_uploaders::legacy_secrets::refusal(&config, "FTP").is_some());
+
+    // Clearing the blob's own field forgets only that blob.
+    set(&mut config, &[Step::Key("FTPAccountList"), Step::Index(0), Step::Key("Password")], Value::String(String::new())).unwrap();
+    config.save(&path, None).unwrap();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved.pointer("/VgymeUserKey").and_then(Value::as_str), Some("$DPAPIEncrypted$dmd5bWVfa2V5X2Jsb2I="));
+    assert_eq!(saved.pointer("/PrivateBinSettings/PastePassword").and_then(Value::as_str), Some("$DPAPIEncrypted$cGFzdGVfcHdfYmxvYg=="));
+    assert_eq!(saved.pointer("/PrivateBinSettings/Username").and_then(Value::as_str), Some("other-user"));
+    assert_eq!(saved.pointer("/FTPAccountList/0/Password").and_then(Value::as_str), Some(""));
+    assert_eq!(saved.pointer("/FTPAccountList/1/Password").and_then(Value::as_str), Some("$DPAPIEncrypted$ZnRwMV9wd19ibG9i"));
+    assert_eq!(saved.pointer("/FTPAccountList/1/SubFolderPath").and_then(Value::as_str), Some("shots"));
+}

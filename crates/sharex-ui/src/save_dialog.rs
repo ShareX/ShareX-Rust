@@ -1,7 +1,7 @@
 //! A save dialog that lists the file types it saves under "Save as type", as the C# app's `SaveFilePickerAsync` with
 //! `FileTypeChoices` does. GPUI's own save prompt offers only "All files" (D083, #852). On Windows this is the system's
-//! `IFileSaveDialog` with the types, on Linux the XDG desktop portal's FileChooser with a filter for each; on macOS it
-//! falls back to GPUI's prompt for now.
+//! `IFileSaveDialog` with the types, on Linux the XDG desktop portal's FileChooser with a filter for each, and on macOS
+//! AppKit's `NSSavePanel` limited to the types (with a Format menu of them from macOS 15).
 
 use gpui::App;
 use std::path::{Path, PathBuf};

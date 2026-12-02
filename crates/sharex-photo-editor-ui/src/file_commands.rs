@@ -41,6 +41,23 @@ pub fn with_extension(path: PathBuf, project_first: bool) -> PathBuf {
     path.with_extension(ext)
 }
 
+/// The save dialog's file types (`PickSaveFileAsync`'s `FileTypeChoices`): every format the editor saves, in
+/// `ImageIO.Formats` order, the project format first for a layered document and last otherwise.
+pub fn save_types(project_first: bool) -> Vec<sharex_ui::save_dialog::FileType> {
+    let mut formats: Vec<_> = image_io::formats().into_iter().filter(|f| f.can_save).collect();
+    if !project_first {
+        // A stable sort, as `OrderBy` is: only the project format moves.
+        formats.sort_by_key(|f| f.extensions.first() == Some(&sharex_photo_editor::project::PROJECT_EXTENSION));
+    }
+    formats
+        .into_iter()
+        .map(|f| sharex_ui::save_dialog::FileType {
+            name: f.name,
+            extensions: f.extensions.iter().map(|e| e.trim_start_matches('.').to_string()).collect(),
+        })
+        .collect()
+}
+
 /// Re-enters the window for a step that comes back later.
 fn resume(handle: WindowHandle<PhotoEditorWindow>, cx: &mut gpui::App, f: impl FnOnce(&mut PhotoEditorWindow, &mut Window, &mut Context<PhotoEditorWindow>)) {
     let _ = handle.update(cx, |v, window, cx| f(v, window, cx));
@@ -112,9 +129,10 @@ impl PhotoEditorWindow {
     }
 
     /// `PickSaveFileAsync`: the system's save dialog in the folder of the document `id`, else the host's default
-    /// folder. It opens once the editor is the active window again (the system gives it to the active window, which
-    /// a dialog just answered may still be). A name typed without an extension gets the default type's; when that
-    /// file exists, the dialog opens again on it, so the system asks before it's replaced.
+    /// folder, listing the formats the editor saves ([`save_types`]) and starting on the suggested name's. It opens
+    /// once the editor is the active window again (the system gives it to the active window, which a dialog just
+    /// answered may still be). A name typed without an extension gets the default type's; when that file exists, the
+    /// dialog opens again on it, so the system asks before it's replaced.
     pub(crate) fn pick_save_path(
         &mut self,
         id: Option<u64>,
@@ -126,6 +144,7 @@ impl PhotoEditorWindow {
     ) {
         let doc = id.and_then(|id| self.doc_index(id)).map(|i| &self.docs[i].doc);
         let folder = doc.and_then(|d| d.file_path.as_deref()).and_then(Path::parent).map(Path::to_path_buf).or_else(|| self.services.default_folder.clone()).unwrap_or_default();
+        let types = save_types(project_first);
         cx.spawn_in(window, async move |this, cx| {
             for _ in 0..40 {
                 if this.update_in(cx, |_, window, _| window.is_window_active()).unwrap_or(true) {
@@ -136,7 +155,7 @@ impl PhotoEditorWindow {
             let (mut folder, mut name) = (folder, name);
             let picked = loop {
                 crate::dialogs::system_dialog_opened();
-                let Ok(receiver) = this.update(cx, |_, cx| cx.prompt_for_new_path(&folder, Some(&name))) else { return };
+                let Ok(receiver) = this.update(cx, |_, cx| sharex_ui::save_dialog::prompt_for_new_path(&folder, Some(&name), &types, cx)) else { return };
                 let Some(path) = receiver.await.ok().and_then(|r| r.ok()).flatten() else { break None };
                 let with = with_extension(path.clone(), project_first);
                 if with == path || !with.exists() {
@@ -418,6 +437,16 @@ mod tests {
     fn a_name_without_an_extension_gets_the_default_type() {
         assert_eq!(with_extension(PathBuf::from("pic"), false), PathBuf::from("pic.png"));
         assert_eq!(with_extension(PathBuf::from("pic.jpg"), true), PathBuf::from("pic.jpg"));
+    }
+
+    #[test]
+    fn the_save_dialog_lists_the_formats_the_editor_saves() {
+        let names = |types: &[sharex_ui::save_dialog::FileType]| types.iter().map(|t| t.extensions[0].clone()).collect::<Vec<_>>();
+        assert_eq!(names(&save_types(true)), ["sxpe", "png", "jpg", "webp", "bmp", "gif", "tif"]);
+        assert_eq!(names(&save_types(false)), ["png", "jpg", "webp", "bmp", "gif", "tif", "sxpe"]);
+        let flat = save_types(false);
+        assert_eq!((flat[0].name.as_str(), flat[1].extensions.join(" ")), ("PNG", "jpg jpeg jpe jfif".to_owned()));
+        assert_eq!(sharex_ui::save_dialog::initial_type(&flat, Some("shot.webp")), 2);
     }
 
     #[test]

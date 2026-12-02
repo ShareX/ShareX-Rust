@@ -18,6 +18,7 @@ pub mod debug_log_window;
 pub mod destination_form;
 pub mod destination_menu_model;
 mod destination_accounts;
+mod destination_fields;
 mod destination_pages;
 pub mod destination_settings;
 // The instances and routes screens (R008), built only with `routes-ui`.
@@ -766,10 +767,23 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
         actions_toolbar::show(cx);
     }
     // From here on a second launch's arguments run in this instance (`SingleInstanceCommandRouter.MarkReady`).
-    let receiver = FORWARDED_ARGS.1.clone();
+    start_forwarded_args_loop(FORWARDED_ARGS.1.clone(), cx);
+}
+
+/// Flushes `cx.defer` callbacks queued during [`start`] and then handles arguments forwarded by later launches
+/// (`SingleInstanceCommandRouter.MarkReady`).
+///
+/// GPUI runs the `Application::run` launch callback outside an `App::update`, so effects queued there wait for the
+/// next update to flush. With a main window that happens as soon as the window opens or receives an event; on a silent
+/// start with a tray icon no window opens, so deferred startup jobs such as `-silent -PhotoEditor` and
+/// `-silent -PixelEditor` would sit idle until something else updated the app. An empty `cx.update` at the start of
+/// this foreground task runs right after startup returns and drains those deferred effects before forwarded arguments
+/// are processed.
+fn start_forwarded_args_loop(receiver: async_channel::Receiver<Vec<String>>, cx: &mut App) {
     cx.spawn(async move |cx| {
+        cx.update(|_| {});
         while let Ok(args) = receiver.recv().await {
-            let _ = cx.update(|cx| handle_forwarded_args(args, cx));
+            cx.update(|cx| handle_forwarded_args(args, cx));
         }
     })
     .detach();
@@ -1229,5 +1243,74 @@ mod tests {
         let shorten = NativeMessagingInput::from_json(r#"{"Action":"shortenurl","URL":"https://example.com"}"#).unwrap();
         assert_eq!(shorten.action, NativeMessagingAction::ShortenURL);
         assert_eq!(shorten.url, "https://example.com");
+    }
+
+    #[test]
+    fn startup_loop_flushes_deferred_effects_without_an_open_window() {
+        let (platform, _) = crate::sys::test_platform::SilentStartupPlatform::new();
+        let ran_without_flush = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = ran_without_flush.clone();
+        gpui::Application::with_platform(platform).run(move |cx| {
+            cx.defer(move |_| flag.set(true));
+        });
+        assert!(!ran_without_flush.get(), "GPUI does not flush launch-callback effects without an update");
+
+        let (platform, _) = crate::sys::test_platform::SilentStartupPlatform::new();
+        let ran_with_flush = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = ran_with_flush.clone();
+        gpui::Application::with_platform(platform).run(move |cx| {
+            let (_tx, rx) = async_channel::bounded(1);
+            cx.defer(move |_| flag.set(true));
+            start_forwarded_args_loop(rx, cx);
+        });
+        assert!(ran_with_flush.get());
+    }
+
+    #[test]
+    fn silent_startup_opens_photo_and_pixel_editors_without_main_window() {
+        for (flag, expected_title) in [
+            ("-PhotoEditor", "ShareX - Photo editor"),
+            ("-PixelEditor", "ShareX - Pixel editor"),
+        ] {
+            let dir = temp_dir(&format!("silent-startup-{}", flag.trim_start_matches('-')));
+            let state = sandbox_state(&dir);
+            let (platform, opened_titles) = crate::sys::test_platform::SilentStartupPlatform::new();
+            let options = StartOptions::parse(vec!["-silent".into(), flag.into()]);
+            assert!(options.silent);
+
+            gpui::Application::with_platform(platform).run(move |cx| {
+                cx.set_global(state);
+                apply_language(cx);
+                let (_tx, rx) = async_channel::bounded(1);
+                use_command_line_args(&options, cx);
+                start_forwarded_args_loop(rx, cx);
+            });
+
+            assert_eq!(opened_titles.borrow().as_slice(), &[expected_title], "silent startup with {flag}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn forwarded_cli_args_open_photo_and_pixel_editors_without_main_window() {
+        let dir = temp_dir("silent-forwarded-editors");
+        let state = sandbox_state(&dir);
+        let (platform, opened_titles) = crate::sys::test_platform::SilentStartupPlatform::new();
+        let (tx, rx) = async_channel::bounded(4);
+        tx.try_send(vec!["-silent".into(), "-PhotoEditor".into()]).unwrap();
+        tx.try_send(vec!["-silent".into(), "-PixelEditor".into()]).unwrap();
+        drop(tx);
+
+        gpui::Application::with_platform(platform).run(move |cx| {
+            cx.set_global(state);
+            apply_language(cx);
+            start_forwarded_args_loop(rx, cx);
+        });
+
+        assert_eq!(
+            opened_titles.borrow().as_slice(),
+            &["ShareX - Photo editor", "ShareX - Pixel editor"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
