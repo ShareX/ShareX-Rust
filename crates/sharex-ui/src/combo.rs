@@ -495,7 +495,7 @@ pub fn focus_ring(p: &Palette) -> impl IntoElement {
     div()
         .absolute()
         .inset_0()
-        .border(px(2.0))
+        .scaled_border(2.0)
         .border_color(hsla(primary))
         .child(div().size_full().scaled_border(1.0).border_color(hsla(secondary)))
 }

@@ -575,7 +575,7 @@ impl StartScreen {
             .bg(hsla(p.background_panel))
             .rounded(px(10.0))
             .when(!selected, |d| d.scaled_border(1.0).border_color(hsla(p.border)))
-            .when(selected, |d| d.border(px(2.0)).border_color(hsla(p.accent_border)).m(px(-1.0)))
+            .when(selected, |d| d.scaled_border(2.0).border_color(hsla(p.accent_border)).m(px(-sharex_ui::layout_round::round(1.0, sharex_ui::border::scale()))))
             .group_hover(group, move |s| s.bg(hover))
     }
 
@@ -627,7 +627,7 @@ impl StartScreen {
                     .group(group.clone())
                     .size(px(34.0))
                     .rounded(px(17.0))
-                    .border(px(2.0))
+                    .scaled_border(2.0)
                     .border_color(if is_selected { hsla(p.text) } else { gpui::transparent_black() })
                     .when(!is_selected && can_edit, |d| d.group_hover(group, move |s| s.border_color(control_border)))
                     .flex()

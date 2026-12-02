@@ -317,7 +317,7 @@ impl AboutWindow {
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(link_color)
                                 // The Fluent `HyperlinkButton` keeps its 1px transparent border and underlines its text.
-                                .border(px(round(1.0, scale)))
+                                .scaled_border(1.0)
                                 .border_color(gpui::transparent_black())
                                 .underline()
                                 .cursor_pointer()
