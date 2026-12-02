@@ -809,7 +809,10 @@ fn finish(
     metadata: TaskMetadata,
     cx: &mut App,
 ) {
-    let Some(item) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) else { return };
+    let Some(item) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) else {
+        // Removed while it uploaded: it still ends (`TaskCompleted`), which starts the next queued task.
+        return crate::tasks::task_completed(cx);
+    };
     // The progress stays for the task list's transfer columns; only a working task shows it as progress.
     item.upload_cancel = None;
     let url = result.best_url().to_string();

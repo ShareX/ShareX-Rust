@@ -589,11 +589,14 @@ fn download_url(url: String, upload: bool, task: TaskSettings, cx: &mut App) {
             let kind = find_data_type(Path::new(&file_name), &task);
             let proceed = match AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == id) {
                 Some(t) => finish_head(t, file_name, path.clone(), kind),
-                // The row was removed while the server answered.
-                None => return,
+                // The row was removed while the server answered: its slot is free for a queued task.
+                None => return crate::tasks::task_completed(cx),
             };
             crate::main_window::refresh(cx);
-            if proceed && let Some(path) = path {
+            if !proceed {
+                // Stopped before the download: the task ends here (`TaskCompleted`), so the queue moves on.
+                crate::tasks::task_completed(cx);
+            } else if let Some(path) = path {
                 // A file downloaded from a URL is not the capture's own file, so DeleteFile leaves it alone (issue #135).
                 let job = if upload { TaskJob::DownloadUpload } else { TaskJob::Download };
                 crate::upload::start(id, Payload::Download { url, path: path.clone(), kind, upload }, job, task, Some(path), TaskMetadata::default(), cx);
