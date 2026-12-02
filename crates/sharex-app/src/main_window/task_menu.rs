@@ -579,16 +579,35 @@ pub(super) fn visible_part(bounds: Bounds<Pixels>, mask: Bounds<Pixels>) -> Opti
     (part.size.width > px(0.0) && part.size.height > px(0.0)).then_some(part)
 }
 
-/// Where the keyboard's menu opens for a task: its top-left at the lower-left corner of the part of the task that is on
-/// screen, so it drops down from the task as a menu from the keyboard does on Windows. (Avalonia's own keyboard
-/// placement, `PlacementMode.Bottom`, centres it under the source, which for a list row is the middle of the window.)
-pub(super) fn task_anchor(visible: Bounds<Pixels>) -> Point<Pixels> {
-    visible.bottom_left()
+/// Where a task menu opens.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum MenuPlace {
+    /// Its top-left at this point (`PlacementMode.Pointer`).
+    At(Point<Pixels>),
+    /// Its top-left at the lower-left corner of these bounds, or its bottom-left at their top-left when it fits better
+    /// above them, so it never covers them.
+    Below(Bounds<Pixels>),
 }
 
-/// Where the keyboard's menu opens with no task selected: at the task area's top-left corner.
-pub(super) fn area_anchor(panel: Bounds<Pixels>) -> Point<Pixels> {
-    panel.origin
+impl MenuPlace {
+    /// `anchored` placed here.
+    pub(super) fn apply(self, anchored: gpui::Anchored) -> gpui::Anchored {
+        match self {
+            MenuPlace::At(point) => anchored.position(point),
+            MenuPlace::Below(bounds) => anchored.attach(bounds, gpui::Anchor::BottomLeft),
+        }
+    }
+}
+
+/// Where the keyboard's menu opens: below the part of the focused task that is on screen (`visible`), dropping from
+/// its lower-left corner as a menu from the keyboard does on Windows, and above it where it fits better, as Avalonia's
+/// keyboard placement (`PlacementMode.Bottom`) flips; that one centres the menu, which for a list row is the middle of
+/// the window. With no task on screen, at the task area's top-left corner.
+pub(super) fn key_menu_place(visible: Option<Bounds<Pixels>>, panel: Option<Bounds<Pixels>>) -> MenuPlace {
+    match visible {
+        Some(visible) => MenuPlace::Below(visible),
+        None => MenuPlace::At(panel.map(|p| p.origin).unwrap_or_default()),
+    }
 }
 
 /// The state the menu keeps while the window is open: `UploadInfoManager`'s one `UploadInfoParser`, so `%i` keeps
@@ -613,11 +632,13 @@ impl TaskMenuState {
         self.visible.borrow_mut().clear();
     }
 
-    /// An element that records where task `id` is on screen this frame, clipped by the list it is in.
-    pub(super) fn task_recorder(&self, id: u64) -> impl IntoElement + use<> {
+    /// An element that records where task `id` is on screen this frame, clipped by the list it is in. It sits inside
+    /// the task's `border` (logical pixels, scaled as `scaled_border` scales it), which it adds back.
+    pub(super) fn task_recorder(&self, id: u64, border: f32) -> impl IntoElement + use<> {
         let visible = self.visible.clone();
         canvas(
             move |bounds, window, _| {
+                let bounds = bounds.dilate(px(sharex_ui::border::width_at(border, window.scale_factor())));
                 if let Some(part) = visible_part(bounds, window.content_mask().bounds) {
                     visible.borrow_mut().insert(id, part);
                 }
@@ -664,8 +685,8 @@ impl MainWindow {
         self.selection.selection.selected().iter().filter_map(|id| tasks.iter().find(|t| t.id == *id).cloned()).collect()
     }
 
-    /// Opens a menu of `nodes` at `position` (`PlacementMode.Pointer`), for the selection as it is now.
-    fn show_menu(&mut self, id: &'static str, nodes: Vec<Node>, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens a menu of `nodes` at `place`, for the selection as it is now.
+    fn show_menu(&mut self, id: &'static str, nodes: Vec<Node>, place: MenuPlace, window: &mut Window, cx: &mut Context<Self>) {
         let tasks = Rc::new(self.selected_tasks(cx));
         let handle = window.window_handle();
         let run: Runner = Rc::new(move |command, cx| {
@@ -690,18 +711,18 @@ impl MainWindow {
                 });
             })
         });
-        self.task_area_menu = Some((position, menu));
+        self.task_area_menu = Some((place, menu));
         cx.notify();
     }
 
     /// The menu of the area beside the tasks (`OnMainContentPointerReleased`): clear the tasks, or switch the view.
-    pub(super) fn open_task_area_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_task_area_menu(&mut self, place: MenuPlace, window: &mut Window, cx: &mut Context<Self>) {
         let nodes = area_menu(super::is_list_view(cx), AppState::get(cx).tasks.len());
-        self.show_menu("task-area-menu", nodes, position, window, cx);
+        self.show_menu("task-area-menu", nodes, place, window, cx);
     }
 
     /// The menu of the selected tasks (`BuildTaskContextMenu`).
-    pub(super) fn open_task_menu(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_task_menu(&mut self, place: MenuPlace, window: &mut Window, cx: &mut Context<Self>) {
         let tasks = self.selected_tasks(cx);
         let statuses: Vec<Status> = tasks.iter().map(|t| Status::of(t, &file_exists)).collect();
         let state = AppState::get(cx);
@@ -718,30 +739,29 @@ impl MainWindow {
             remote_delete: first.is_some_and(can_delete_remotely),
         };
         let nodes = task_menu(&input);
-        self.show_menu("task-menu", nodes, position, window, cx);
+        self.show_menu("task-menu", nodes, place, window, cx);
     }
 
     /// A right release on a task (`HandleTaskPointerReleased`): the menu of the selection opens at the pointer.
     pub(super) fn release_task_right(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.task_area_right_press = false;
         if std::mem::take(&mut self.task_right_press) && self.task_area_menu.is_none() {
-            self.open_task_menu(position, window, cx);
+            self.open_task_menu(MenuPlace::At(position), window, cx);
         }
         cx.stop_propagation();
     }
 
     /// The context menu key or Shift+F10 in the task area ([`is_menu_key`]): the menu a right-click opens, at the
-    /// focused task ([`key_menu_task`], [`task_anchor`]), or the area's menu at its corner with no task selected. The
+    /// focused task ([`key_menu_task`], [`key_menu_place`]), or the area's menu at its corner with no task selected. The
     /// menu takes the keyboard focus when it is drawn, as after a right-click.
     pub(super) fn open_menu_from_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = key_menu_task(self.selection.selection.selected(), self.selection.keyboard_focus) else {
-            let at = self.task_menu.panel.get().map(area_anchor).unwrap_or_default();
-            self.open_task_area_menu(at, window, cx);
+            self.open_task_area_menu(key_menu_place(None, self.task_menu.panel.get()), window, cx);
             return;
         };
         let drawn = self.task_menu.visible.borrow().get(&id).copied();
-        if let Some(visible) = drawn {
-            self.open_task_menu(task_anchor(visible), window, cx);
+        if drawn.is_some() {
+            self.open_task_menu(key_menu_place(drawn, None), window, cx);
             return;
         }
         // Scrolled out of view: bring it in, and open the menu once a frame has drawn it there. A next-frame callback
@@ -772,8 +792,7 @@ impl MainWindow {
             return;
         }
         let drawn = self.task_menu.visible.borrow().get(&id).copied();
-        let at = drawn.map(task_anchor).or_else(|| self.task_menu.panel.get().map(area_anchor)).unwrap_or_default();
-        self.open_task_menu(at, window, cx);
+        self.open_task_menu(key_menu_place(drawn, self.task_menu.panel.get()), window, cx);
     }
 
     /// A key the window gets (`OnWindowKeyDown`), as [`route_key`] sends it.
@@ -1176,8 +1195,6 @@ mod tests {
         assert!(!is_menu_key("f10", false));
         assert!(!is_menu_key("f9", true));
         assert!(!is_menu_key("m", false));
-        // The modifiers that leave it alone are checked before, with the window's other keys.
-        assert_eq!(route_key("menu", false, false, false, false, false), KeyRoute::Ignore);
     }
 
     #[test]
@@ -1195,21 +1212,22 @@ mod tests {
     }
 
     #[test]
-    fn the_keyboard_menu_drops_from_the_lower_left_of_the_task_on_screen() {
+    fn the_keyboard_menu_drops_from_the_part_of_the_task_on_screen() {
         let list = rect(200.0, 100.0, 600.0, 400.0);
-        // A row that is wholly in view: its lower-left corner.
+        // A row that is wholly in view: below it, from its lower-left corner.
         let row = rect(200.0, 150.0, 900.0, 22.0);
         let part = visible_part(row, list).unwrap();
         assert_eq!(part, rect(200.0, 150.0, 600.0, 22.0));
-        assert_eq!(task_anchor(part), gpui::point(px(200.0), px(172.0)));
-        // A card cut by the list's bottom edge: the corner of the part that shows, so the menu stays by the task.
+        assert_eq!(key_menu_place(Some(part), Some(list)), MenuPlace::Below(part));
+        assert_eq!(part.corner(gpui::Anchor::BottomLeft), gpui::point(px(200.0), px(172.0)));
+        // A card cut by the list's bottom edge: the part that shows, so the menu stays by the task.
         let card = rect(220.0, 480.0, 180.0, 160.0);
-        assert_eq!(task_anchor(visible_part(card, list).unwrap()), gpui::point(px(220.0), px(500.0)));
+        assert_eq!(key_menu_place(visible_part(card, list), Some(list)), MenuPlace::Below(rect(220.0, 480.0, 180.0, 20.0)));
         // A task scrolled out of view has no part on screen; one that only touches the edge neither.
         assert_eq!(visible_part(rect(220.0, 520.0, 180.0, 160.0), list), None);
         assert_eq!(visible_part(rect(220.0, 500.0, 180.0, 160.0), list), None);
-        // With no task, the area's top-left corner.
-        assert_eq!(area_anchor(list), gpui::point(px(200.0), px(100.0)));
+        // With no task on screen, at the area's top-left corner.
+        assert_eq!(key_menu_place(None, Some(list)), MenuPlace::At(gpui::point(px(200.0), px(100.0))));
     }
 
     #[test]

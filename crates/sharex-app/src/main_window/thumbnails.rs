@@ -848,7 +848,7 @@ impl MainWindow {
             .when(show_title && title_location == ThumbnailTitleLocation::Bottom, |d| d.child(title_row("title-bottom")))
             .when(keyboard_focused, |d| d.child(focus_adorner(&p)))
             .child(self.card_bounds_recorder(id))
-            .child(self.task_menu.task_recorder(id))
+            .child(self.task_menu.task_recorder(id, 1.0))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                 this.press_task(id, &e.modifiers, e.position, window, cx);
                 // `OnThumbnailDoubleTapped`: with the Select click action, the second press opens the file (Avalonia
