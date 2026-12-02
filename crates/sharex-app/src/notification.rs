@@ -1360,6 +1360,8 @@ fn fallback_action(is_layer: bool, unsupported: bool) -> (bool, bool) {
 
 /// The shadow margin around the card at `scale`: Avalonia rounds it on its own (14px is 17.5 device pixels at 125%: 18,
 /// 24.5 at 175%: 24), so the window, the card's place, its hit rectangle and the placement all take this one (#1087).
+/// `scale` is the display's scale where it is known before the window opens (Windows); elsewhere 1.0, which keeps the
+/// logical sizes (a Wayland layer surface learns its scale from the compositor only after it opens).
 fn shadow_margin(scale: f32) -> f32 {
     sharex_ui::layout_round::round(SHADOW_MARGIN, scale)
 }
@@ -1384,7 +1386,8 @@ fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, pl
     // leaves the screen empty: the one on screen stays until the new window has drawn its first frame.
     let previous = cx.default_global::<NotificationGlobal>().window.take();
     let layout = card_layout(&config, |width| count_body_lines(&config.text, width, cx));
-    let layout_scale = sharex_ui::window_place::display_scale(place.display, cx).unwrap_or(place.scale);
+    let layered = presentation() == ToastPresentation::LayerWindow;
+    let layout_scale = sharex_ui::window_place::display_scale(place.display, cx).filter(|_| !layered).unwrap_or(1.0);
     let window_size = window_size(&layout, layout_scale);
     // `Offset` is in device pixels, as in ShareX, while the shadow margin scales with the monitor.
     let inset = config.offset.max(0) as f32 / place.scale;
@@ -1417,16 +1420,16 @@ fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, pl
         let scale = window.scale_factor();
         let device = |v: f32| (v * scale).round() as i32;
         let rect = (device(x), device(y), device(window_size.0), device(window_size.1));
-        let margin = device(shadow_margin(scale));
+        let margin = device(shadow_margin(layout_scale));
         let card_rect = (rect.0 + margin, rect.1 + margin, rect.2 - 2 * margin, rect.3 - 2 * margin);
         crate::platform::make_notification_window(window, rect, cx);
         if is_layer {
-            let (m, (w, h)) = (shadow_margin(scale), card_size(&layout, scale));
+            let (m, (w, h)) = (shadow_margin(layout_scale), card_size(&layout, layout_scale));
             let card = Bounds::new(point(px(m), px(m)), size(px(w), px(h)));
             crate::sys::layer_toast::restrict_input(window, card);
         }
         cx.new(|cx| {
-            let mut view = NotificationWindow::new(config, layout, preview, card_rect);
+            let mut view = NotificationWindow::new(config, layout, preview, card_rect, layout_scale);
             view.replaces = previous;
             cx.spawn_in(window, async move |this, cx| {
                 loop {
@@ -1477,6 +1480,8 @@ pub struct NotificationWindow {
     /// The card in desktop pixels (x, y, width, height) when the window opened, for where the window's place cannot
     /// be read.
     card_rect: (i32, i32, i32, i32),
+    /// The scale the card and its margin are rounded at ([`shadow_margin`]): the display's on Windows, else 1.0.
+    layout_scale: f32,
     /// A hover button was pressed, so the card's own click does not run.
     button_pressed: bool,
     /// The hover button held down by the left button, drawn pressed.
@@ -1496,9 +1501,10 @@ pub struct NotificationWindow {
 }
 
 impl NotificationWindow {
-    fn new(config: Arc<NotificationConfig>, layout: CardLayout, preview: Option<Arc<RenderImage>>, card_rect: (i32, i32, i32, i32)) -> Self {
+    fn new(config: Arc<NotificationConfig>, layout: CardLayout, preview: Option<Arc<RenderImage>>, card_rect: (i32, i32, i32, i32), layout_scale: f32) -> Self {
         let clock = ToastClock::new(config.duration, config.fade_duration, Instant::now());
         Self {
+            layout_scale,
             config,
             layout,
             preview,
@@ -1534,7 +1540,7 @@ impl NotificationWindow {
         // notification that opens under a still pointer stays; where it is unknown, the card's hover events.
         let scale = window.scale_factor();
         let card = crate::platform::window_rect(window).map_or(self.card_rect, |(x, y, w, h)| {
-            let margin = (shadow_margin(scale) * scale).round() as i32;
+            let margin = (shadow_margin(self.layout_scale) * scale).round() as i32;
             (x + margin, y + margin, w - 2 * margin, h - 2 * margin)
         });
         let pointer = sharex_capture::cursor_position();
@@ -1930,7 +1936,7 @@ impl Render for NotificationWindow {
         let p = Palette::dark();
         let font = sharex_ui::Theme::get(cx).font_family;
         let layout = self.layout;
-        let (card_w, card_h) = card_size(&layout, window.scale_factor());
+        let (card_w, card_h) = card_size(&layout, self.layout_scale);
         let has_image = self.preview.is_some();
         let show_buttons = self.hovered && !self.config.visible_buttons().is_empty();
         let mut card = div()
@@ -1985,7 +1991,7 @@ impl Render for NotificationWindow {
         div()
             .relative()
             .size_full()
-            .p(px(shadow_margin(window.scale_factor())))
+            .p(px(shadow_margin(self.layout_scale)))
             .font_family(font)
             .opacity(self.opacity)
             .child(moves)

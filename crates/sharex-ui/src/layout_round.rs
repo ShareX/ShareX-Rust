@@ -115,6 +115,15 @@ impl Measured {
             .collect()
     }
 
+    /// Gives child `index` a known size instead of a measured one (a fixed column), so it needs no probe.
+    pub fn set(&self, index: usize, size: f32) {
+        let mut sizes = self.0.borrow_mut();
+        if sizes.len() <= index {
+            sizes.resize(index + 1, -1.0);
+        }
+        sizes[index] = size;
+    }
+
     /// Records child `index`'s width (`horizontal`) or height each frame and asks for the next frame when it changed
     /// (not at 100%, where the gaps are whole pixels whatever the sizes). It fills the child's padding box, so the child
     /// must be `relative` and have no border along the measured axis, or the same on both sides. A child's size must not

@@ -1140,10 +1140,18 @@ impl HistoryView {
         // `Border.tool-panel.docked-top-toolbar`: padding 8, border 1,0,1,1, radius 0,0,4,4; column spacing 6, which
         // Avalonia rounds as each column's offset (7.5 device pixels at 125%: 320, 474.5 -> 474, ...), not each gap.
         let widths = self.toolbar_widths.clone();
+        // The search box's column is fixed (it may still shrink when the window is too narrow): the gaps take the width
+        // GPUI gives it (a length rounds half toward zero: 312.5 is 312 at 125%), so no measured size depends on them.
+        let search_width = if images { 280.0 } else { 250.0 };
+        let scale = sharex_ui::border::scale();
+        widths.set(0, (search_width * scale - 0.5).ceil() / scale);
         let gaps = widths.gaps(if images { 5 } else { 6 }, 6.0, sharex_ui::border::scale());
         let advanced = usize::from(!images);
         fn spaced<E: Styled + ParentElement>(d: E, column: usize, gaps: &[f32], widths: &sharex_ui::layout_round::Measured) -> E {
-            let gap = if column == 0 { 0.0 } else { gaps.get(column - 1).copied().unwrap_or(6.0) };
+            if column == 0 {
+                return d;
+            }
+            let gap = gaps.get(column - 1).copied().unwrap_or(6.0);
             d.relative().ml(px(gap)).child(widths.probe(column, true))
         }
         div()
@@ -1157,10 +1165,9 @@ impl HistoryView {
             .rounded_br(px(4.0))
             .flex()
             .child(spaced(
-                // `AutoCompleteBox` (padding 12,7,38,7) with the search icon 12px from the right, in a fixed column.
+                // `AutoCompleteBox` (padding 12,7,38,7) with the search icon 12px from the right.
                 div()
-                    .flex_none()
-                    .w(px(if images { 280.0 } else { 250.0 }))
+                    .w(px(search_width))
                     .relative()
                     .child(
                         sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(&self.search, cx), true, &p)
