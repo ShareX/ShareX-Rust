@@ -465,7 +465,7 @@ const LIST_BORDER: f32 = 1.0;
 
 /// Scrolls an open list a page down or up (`ScrollViewer.PageDown`), leaving its highlight where it is.
 pub(crate) fn page(scroll: &ScrollHandle, down: bool) {
-    let page = scroll.bounds().size.height - px(2.0 * LIST_BORDER);
+    let page = scroll.bounds().size.height - px(2.0 * crate::border::width_at(LIST_BORDER, crate::border::scale()));
     let y = page_offset(scroll.offset().y, scroll.max_offset().y, page, down);
     scroll.set_offset(gpui::point(scroll.offset().x, y));
 }

@@ -705,8 +705,8 @@ pub(crate) fn custom_combo_row(
         )
         .map(|el| sharex_ui::a11y::name(el, a11y_label.clone()))
         .h(px(d.settings_control_min_height))
-        .pl(px(d.settings_control_padding.left - sharex_ui::form::COMBO_BORDER))
-        .pr(px(d.settings_control_padding.right - sharex_ui::form::COMBO_BORDER))
+        .pl(px(d.settings_control_padding.left - sharex_ui::form::combo_border()))
+        .pr(px(d.settings_control_padding.right - sharex_ui::form::combo_border()))
         .on_click(move |e, _, cx| {
             if sharex_ui::dismiss::just_closed(&dismiss_click, e) {
                 return;

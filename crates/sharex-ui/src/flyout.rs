@@ -1964,12 +1964,13 @@ mod tests {
         // At 100% it is the logical height.
         let logical = 2.0 + d.menu_padding.top + d.menu_padding.bottom + 8.0 + 2.0 * d.menu_item_height + 1.0;
         assert_eq!(device_height(&entries, style, &d, 1.0), logical);
-        // At 150%, each length on its own: the 1px border is 1.5 and rounds toward zero to 1, so the sum of the rounded
-        // lengths is less than the rounded sum. The separator's line is authored rounded up, as Avalonia rounds it: 2.
+        // At 150%, each length on its own, rounded toward zero; the 1px border is authored as Avalonia rounds a
+        // `BorderThickness` (`scaled_border`: 1.5 to 2) and the separator's line rounded up as Avalonia rounds a size: 2.
+        // So the sum of the rounded lengths differs from the rounded sum.
         let len = |v: f32| ((v * 1.5).abs() - 0.5).ceil();
-        let expected = 2.0 + len(d.menu_padding.top) + len(d.menu_padding.bottom) + 2.0 * 6.0 + 2.0 * len(d.menu_item_height) + 2.0;
+        let expected = 2.0 * 2.0 + len(d.menu_padding.top) + len(d.menu_padding.bottom) + 2.0 * 6.0 + 2.0 * len(d.menu_item_height) + 2.0;
         assert_eq!(device_height(&entries, style, &d, 1.5), expected);
-        assert!(expected < (logical * 1.5).round());
+        assert_ne!(expected, (logical * 1.5).round());
     }
 
     #[test]

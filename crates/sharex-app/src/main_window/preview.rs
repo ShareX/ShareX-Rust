@@ -66,11 +66,13 @@ pub(super) fn pane_height(stored: i32, area: f32) -> i32 {
 
 /// The box the image is fitted in: the pane less its separator, the image's 6px margin and its 1px border. `pane` is
 /// the pane's size across the list (its width at the side, its height at the bottom), and `area` the task area's size.
+/// The borders are as their `scaled_border` lays them out at the current window's scale.
 pub(super) fn image_box(location: ImagePreviewLocation, pane: f32, area: (f32, f32)) -> (f32, f32) {
-    let inset = 2.0 * (IMAGE_MARGIN + IMAGE_BORDER);
+    let border = |w: f32| sharex_ui::border::width_at(w, sharex_ui::border::scale());
+    let (frame, inset) = (border(FRAME_BORDER), 2.0 * (IMAGE_MARGIN + border(IMAGE_BORDER)));
     let (w, h) = match location {
-        ImagePreviewLocation::Side => (pane - FRAME_BORDER - inset, area.1 - inset),
-        ImagePreviewLocation::Bottom => (area.0 - inset, pane - FRAME_BORDER - inset),
+        ImagePreviewLocation::Side => (pane - frame - inset, area.1 - inset),
+        ImagePreviewLocation::Bottom => (area.0 - inset, pane - frame - inset),
     };
     (w.max(0.0), h.max(0.0))
 }

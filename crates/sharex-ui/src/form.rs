@@ -212,7 +212,7 @@ pub fn combo_box_with(
 /// `ComboBox.form-control` has: the selection in the first column, with the padding round it, and
 /// [`drop_down_glyph`] in a 32px column on the right, 10px from the box's edge. The template's grid lies over the
 /// border rather than inside it, so its columns and margins count from the outer edge: a caller that sets its own
-/// padding takes [`COMBO_BORDER`] off it (measured on the C# Destination settings: the glyph's ink at x 707..718 and
+/// padding takes [`combo_border`] off it (measured on the C# Destination settings: the glyph's ink at x 707..718 and
 /// the selection's from 487, in a box from 480 to 728).
 pub fn fluent_combo_box_with(
     id: impl Into<ElementId>,
@@ -227,7 +227,7 @@ pub fn fluent_combo_box_with(
         .relative()
         .children(leading)
         .child(div().flex_1().mr(px(DROP_DOWN_COLUMN)).whitespace_nowrap().overflow_hidden().child(text.into()))
-        .child(div().absolute().top_0().bottom_0().right(px(DROP_DOWN_GLYPH_RIGHT - COMBO_BORDER)).flex().items_center().child(drop_down_glyph(enabled, p)))
+        .child(div().absolute().top_0().bottom_0().right(px(DROP_DOWN_GLYPH_RIGHT - combo_border())).flex().items_center().child(drop_down_glyph(enabled, p)))
 }
 
 /// The closed combo box's frame: min width `min_width`, height 32, padding 8,4, the selection in SemiBold.
@@ -253,6 +253,12 @@ fn combo_frame(id: impl Into<ElementId>, enabled: bool, open: bool, min_width: f
 
 /// A combo box's border.
 pub const COMBO_BORDER: f32 = 1.0;
+
+/// [`COMBO_BORDER`] as the frame's `scaled_border` lays it out at the current window's scale
+/// ([`crate::border::width_at`]): what a padding counted from the outer edge takes off.
+pub fn combo_border() -> f32 {
+    crate::border::width_at(COMBO_BORDER, crate::border::scale())
+}
 /// The width of Fluent's drop-down column (`ColumnDefinitions="*,32"`).
 const DROP_DOWN_COLUMN: f32 = 32.0;
 /// `DropDownGlyph`'s `Margin="0,0,10,0"`: its distance from the box's outer edge.

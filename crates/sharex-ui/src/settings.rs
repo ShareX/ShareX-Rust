@@ -901,8 +901,8 @@ impl SettingsView {
                 let trigger = crate::form::fluent_combo_box_with(SharedString::from(format!("{key}-box")), shown, text, *min_width, enabled, open, &p)
                     .map(|t| crate::a11y::name(t, row.control_name()))
                     .h(px(control_h))
-                    .pl(px(d.settings_control_padding.left - crate::form::COMBO_BORDER))
-                    .pr(px(d.settings_control_padding.right - crate::form::COMBO_BORDER))
+                    .pl(px(d.settings_control_padding.left - crate::form::combo_border()))
+                    .pr(px(d.settings_control_padding.right - crate::form::combo_border()))
                     .when(enabled, |d| {
                     d.on_click(cx.listener(move |v, _, _, cx| {
                         v.open_combo = if v.open_combo.as_deref() == Some(k.as_str()) { None } else { Some(k.clone()) };

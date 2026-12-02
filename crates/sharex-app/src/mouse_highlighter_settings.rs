@@ -392,8 +392,8 @@ impl MouseHighlighterSettings {
         let trigger = sharex_ui::a11y::name(form::fluent_combo_box_with("mh-mode", None, text, 0.0, enabled, self.mode_open, p), tr(t::MouseHighlighter_Mode))
             .w_full()
             .h(px(CONTROL_HEIGHT))
-            .pl(px(COMBO_PADDING - form::COMBO_BORDER))
-            .pr(px(COMBO_PADDING - form::COMBO_BORDER))
+            .pl(px(COMBO_PADDING - form::combo_border()))
+            .pr(px(COMBO_PADDING - form::combo_border()))
             .when(enabled, |d| {
                 d.on_click(cx.listener(|this, e, _, cx| {
                     if sharex_ui::dismiss::just_closed("mh-mode", e) {
