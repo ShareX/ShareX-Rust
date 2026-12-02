@@ -70,7 +70,7 @@ fn x() -> Option<&'static X> {
 }
 
 /// Whether GPUI runs on X11 here: it takes Wayland when the session names a Wayland display.
-fn x11_session() -> bool {
+pub(crate) fn x11_session() -> bool {
     is_x11_session(std::env::var_os("DISPLAY").as_deref(), std::env::var_os("WAYLAND_DISPLAY").as_deref())
 }
 
