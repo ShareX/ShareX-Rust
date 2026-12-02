@@ -92,6 +92,8 @@ pub struct MainWindow {
     combine: combine::CombineDrag,
     title_icon: Option<Arc<RenderImage>>,
     topmost: bool,
+    /// The window's `MinHeight`: the height that fits the navigation when it was last set ([`fitting_height`]).
+    min_height: f32,
 }
 
 /// `ApplicationInfo.Title` with "Rust" after the name, so the port is easy to tell from the C# ShareX:
@@ -139,17 +141,20 @@ fn fitting_height(d: &sharex_theme::Density, scale: f32, cx: &App) -> f32 {
 /// shorter than the navigation grows to fit it (its `MinHeight` rises).
 pub fn spacing_changed(old: &sharex_theme::Density, cx: &mut App) {
     let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) else { return };
-    let _ = handle.update(cx, |_, window, cx| {
+    let _ = handle.update(cx, |this, window, cx| {
         let scale = window.scale_factor();
-        let (before, after) = (fitting_height(old, scale, cx), fitting_height(&Theme::get(cx).density, scale, cx));
-        if before == after {
+        if fitting_height(old, scale, cx) == fitting_height(&Theme::get(cx).density, scale, cx) {
             return;
         }
+        let after = fitting_height(&Theme::get(cx).density, scale, cx);
         let viewport = window.viewport_size();
         let height = f32::from(viewport.height);
+        // `Math.Abs(Height - MinHeight) < 1`: against the minimum it was given, whatever scale that was at.
+        let fits_navigation = (height - this.min_height).abs() < 1.0;
         // `MinHeight` follows the spacing too; before the resize, which the old minimum would clamp.
+        this.min_height = after;
         sharex_ui::set_min_size(window, MIN_WIDTH, after);
-        if !window.is_maximized() && ((height - before).abs() < 1.0 || height < after) {
+        if !window.is_maximized() && (fits_navigation || height < after) {
             window.resize(size(viewport.width, px(after)));
         }
     });
@@ -243,6 +248,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 combine: Default::default(),
                 title_icon: None,
                 topmost: false,
+                min_height: height,
             }
         })
     })?;

@@ -37,8 +37,22 @@ struct Placed {
 
 /// One shaping of the text for a width, from a layout measure.
 struct Measured {
+    /// The width it was wrapped at, if any.
+    wrap_width: Option<Pixels>,
+    /// Its widest line, before `StyledText`'s rounding up of the measured width.
+    widest: Pixels,
     lines: Vec<WrappedLine>,
-    size: Size<Pixels>,
+}
+
+/// Which of a text's measurements (each its wrap width, if any, and its widest line) to paint in bounds `width` wide:
+/// the latest wrapped at that width, within `slack` (GPUI rounds the bounds to device pixels); else the latest whose
+/// lines all fit and that was wrapped no narrower, which wrapping again at `width` would give line for line. A
+/// narrower sizing probe might break lines that fit the bounds, so it is never taken. `None`: shape again.
+pub fn pick_measurement(measured: &[(Option<f32>, f32)], width: f32, slack: f32) -> Option<usize> {
+    measured
+        .iter()
+        .rposition(|&(wrap, _)| wrap.is_some_and(|w| (w - width).abs() <= slack))
+        .or_else(|| measured.iter().rposition(|&(wrap, widest)| widest <= width + slack && wrap.is_none_or(|w| w >= width - slack)))
 }
 
 impl LineTextLayout {
@@ -49,7 +63,8 @@ impl LineTextLayout {
 }
 
 /// Text drawn as `StyledText` draws it, its lines the inherited line height apart: unrounded with
-/// [`LineText::exact`], rounded to device pixels as `StyledText` rounds it otherwise.
+/// [`LineText::exact`], rounded to device pixels as `StyledText` rounds it otherwise. It does not truncate
+/// (`text_overflow`) or clamp lines (`line_clamp`), which no caller asks of it.
 pub struct LineText {
     text: SharedString,
     highlights: Vec<(Range<usize>, HighlightStyle)>,
@@ -134,14 +149,16 @@ impl Element for LineText {
             let lines = window.text_system().shape_text(text.clone(), font_size, &runs, wrap_width, None).map(|l| l.into_vec()).unwrap_or_default();
             // As `StyledText` measures: the widest line, then up to a whole pixel.
             let mut size = Size::<Pixels>::default();
+            let mut widest = px(0.0);
             let mut rows = 0;
             for line in &lines {
                 let line_size = line.size(line_height);
                 rows += line.wrap_boundaries().len() + 1;
+                widest = widest.max(line_size.width);
                 size.width = size.width.max(line_size.width).ceil();
             }
             size.height = if exact { px(block_height(rows, f32::from(line_height), scale)) } else { line_height * rows as f32 };
-            measured.borrow_mut().push(Measured { lines, size });
+            measured.borrow_mut().push(Measured { wrap_width, widest, lines });
             size
         });
         (id, ())
@@ -154,17 +171,16 @@ impl Element for LineText {
         let unrounded = style.line_height.to_pixels(font_size.into(), rem);
         let line_height = if self.exact { unrounded } else { window.pixel_snap(unrounded) };
         // Taffy measures a text several times (sizing probes) and may take the final size from its cache, so the last
-        // measurement is not always the one laid out. Take the latest one that fits the bounds GPUI gave the text
-        // (within the half device pixel it rounds by), and shape again for the bounds' width if none does.
-        let slack = px(0.5 / window.scale_factor() + 0.01);
+        // measurement is not always the one laid out ([`pick_measurement`]).
+        let slack = 0.5 / window.scale_factor() + 0.01;
         let mut measured = std::mem::take(&mut *self.measured.borrow_mut());
-        let fits = |m: &Measured| (m.size.height - bounds.size.height).abs() <= slack && m.size.width <= bounds.size.width + slack;
-        let lines = match measured.iter().rposition(fits) {
+        let keys: Vec<(Option<f32>, f32)> = measured.iter().map(|m| (m.wrap_width.map(f32::from), f32::from(m.widest))).collect();
+        let lines = match pick_measurement(&keys, f32::from(bounds.size.width), slack) {
             Some(i) => measured.swap_remove(i).lines,
             None => {
                 let wraps = style.white_space == WhiteSpace::Normal;
                 let runs = runs(&self.text, &style, &self.highlights);
-                let wrap_width = wraps.then_some(bounds.size.width + slack);
+                let wrap_width = wraps.then_some(bounds.size.width);
                 window.text_system().shape_text(self.text.clone(), font_size, &runs, wrap_width, None).map(|l| l.into_vec()).unwrap_or_default()
             }
         };
@@ -186,7 +202,7 @@ impl Element for LineText {
 
 #[cfg(test)]
 mod tests {
-    use super::{block_height, row_top};
+    use super::{block_height, pick_measurement, row_top};
 
     /// Segoe UI's line height: (2210 + 514) / 2048 of the font size.
     const SEGOE: f32 = 2724.0 / 2048.0;
@@ -214,5 +230,22 @@ mod tests {
         assert_eq!(block_height(3, lh, 1.25) * 1.25, 70.0);
         // A whole line height stays as it is.
         assert_eq!(block_height(4, 18.0, 1.0), 72.0);
+    }
+
+    #[test]
+    fn the_measurement_wrapped_at_the_bounds_width_is_painted() {
+        // A message box column at 125%: 464 device pixels, 371.2 logical. Taffy probed at 300 and with no width, then
+        // laid it out at 371.2; the measured width was rounded up to 372, past the bounds, which must not matter.
+        let slack = 0.5 / 1.25 + 0.01;
+        let m = [(Some(371.2), 371.1), (Some(300.0), 299.0), (None, 900.0)];
+        assert_eq!(pick_measurement(&m, 371.2, slack), Some(0));
+        // GPUI rounded the bounds to 371.0 (463.75 device pixels down): still the same measurement.
+        assert_eq!(pick_measurement(&m, 371.0, slack), Some(0));
+        // Shrink to fit: wrapped at 500, every line fits the 420 wide bounds it got.
+        assert_eq!(pick_measurement(&[(Some(500.0), 419.6), (Some(300.0), 290.0)], 420.0, slack), Some(0));
+        // A narrower probe whose lines fit is never taken: it may break lines the bounds have room for.
+        assert_eq!(pick_measurement(&[(Some(300.0), 290.0)], 420.0, slack), None);
+        // Text that doesn't wrap: its one measurement.
+        assert_eq!(pick_measurement(&[(None, 120.0)], 121.0, slack), Some(0));
     }
 }
