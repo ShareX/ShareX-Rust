@@ -11,7 +11,6 @@ use gpui::{
     IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use sharex_core::image_effects::{self as fx, Font, Gradient, GradientMode, GradientStop, Margins, PresetEffect, PropDef, PropKind};
-use sharex_icons::app as i;
 use sharex_l10n::{image_effects as s, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
@@ -21,7 +20,7 @@ use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
 const COLOR_PICKER: ColorPickerKind = ColorPickerKind::FlyoutView;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::scroll_bar::ScrollBarExt;
-use sharex_ui::{dialog, fields, form::combo_list_weighted, hsla, icon};
+use sharex_ui::{dialog, fields, form::combo_list_weighted, hsla};
 
 /// The `NumericUpDown` range of every number editor.
 const NUMBER_LIMIT: f64 = 1_000_000.0;
@@ -603,27 +602,17 @@ impl ImageEffectsWindow {
             }
             PropKind::Int { .. } | PropKind::Byte { .. } | PropKind::Float { .. } => {
                 // `NumericUpDown` with its spinner.
-                let hover = hsla(p.control_background_hover);
-                let spin = |suffix: &'static str, key: &'static str, up: bool, last: bool| {
-                    div()
-                        .id(SharedString::from(format!("effects-num-{row}-{suffix}")))
-                        .w(px(30.0))
-                        .h_full()
-                        .scaled_border_l(1.0)
-                        .border_color(hsla(p.border))
-                        .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .hover(move |s| s.bg(hover))
-                        .child(icon(key, 20.0, p.text))
-                        .on_click(cx.listener(move |this, _, window, cx| this.step(row, up, window, cx)))
+                // A button stops at its end of the range (`SetValidSpinDirection`, -1,000,000 to 1,000,000).
+                let value = if matches!(prop.kind, PropKind::Float { .. }) { f64::from(effect.float(prop.name)) } else { f64::from(effect.int(prop.name)) };
+                let spin = |suffix: &'static str, up: bool| {
+                    let on = if up { value < NUMBER_LIMIT } else { value > -NUMBER_LIMIT };
+                    sharex_ui::form::spin_button(SharedString::from(format!("effects-num-{row}-{suffix}")), up, on, p, cx.listener(move |this, _, window, cx| this.step(row, up, window, cx)))
                 };
                 fields::text_box(p)
                     .flex_1()
                     .pr(px(0.0))
                     .child(div().flex_1().min_w_0().mr(px(6.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&editor.inputs[0]), name), &editor.inputs[0])))
-                    .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", i::CHEVRON_UP, true, false)).child(spin("down", i::CHEVRON_DOWN, false, true)))
+                    .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", true)).child(spin("down", false)))
                     .into_any_element()
             }
             PropKind::Point | PropKind::Size => {

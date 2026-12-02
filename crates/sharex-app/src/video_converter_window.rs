@@ -23,7 +23,7 @@ use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::{button_icon, button_text, ButtonContent};
 use sharex_ui::form::{check_box_with, combo_list};
 use sharex_ui::slider::Slider;
-use sharex_ui::{dialog, fields, hsla, icon, Theme};
+use sharex_ui::{dialog, fields, hsla, Theme};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -421,21 +421,9 @@ impl VideoConverterWindow {
     fn bitrate_box(&self, enabled: bool, p: &Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let state = self.bitrate.clone();
         let step = |up: bool| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.step_bitrate(up, window, cx));
-        let hover = hsla(p.control_background_hover);
-        let spin = |suffix: &'static str, key: &'static str, last: bool| {
-            div()
-                .id(SharedString::from(format!("vc-bitrate-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .scaled_border_l(1.0)
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(enabled, |d| d.hover(move |s| s.bg(hover)))
-                .child(icon(key, 24.0, p.text))
-        };
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let value = self.options.video_quality_bitrate;
+        let (can_up, can_down) = (enabled && value < BITRATE_RANGE.1, enabled && value > BITRATE_RANGE.0);
         fields::text_box(p)
             .flex_1()
             .min_w_0()
@@ -445,8 +433,8 @@ impl VideoConverterWindow {
             .child(div().flex_1().min_w_0().mr(px(8.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().disabled(!enabled), tr(t::VideoConverterWindow_Target_bitrate)).text_center(), &state)))
             .child(
                 sharex_ui::text_menu::keeps_press(div().h_full().flex())
-                    .child(spin("up", i::CHEVRON_UP, false).when(enabled, |d| d.on_click(step(true))))
-                    .child(spin("down", i::CHEVRON_DOWN, true).when(enabled, |d| d.on_click(step(false)))),
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("vc-bitrate-up")), true, can_up, p, step(true)))
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("vc-bitrate-down")), false, can_down, p, step(false))),
             )
             .into_any_element()
     }

@@ -26,7 +26,7 @@ use image::RgbaImage;
 use sharex_icons::app as i;
 use sharex_l10n::{helpers as h, tr};
 use sharex_theme::{Palette, Rgba8};
-use sharex_ui::controls::{disabled_foreground, ButtonContent};
+use sharex_ui::controls::{ButtonContent};
 use sharex_ui::size_to_content::{fit_window, measure, Fit, Placement};
 use sharex_ui::window_place::OwnerPlace;
 use sharex_ui::{hsla, icon, Theme};
@@ -346,24 +346,7 @@ impl PrintWindow {
     /// The `NumericUpDown` (130 x 34, the number centred) with its two spinner buttons.
     fn margin_box(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let value = self.settings.margin;
-        let hover = hsla(p.control_background_hover);
-        let base_low = hsla(if p.is_dark() { Rgba8::argb(0x33FFFFFF) } else { Rgba8::argb(0x33000000) });
         let step = |delta: i32| cx.listener(move |this, _: &ClickEvent, window, cx| this.step_margin(delta, window, cx));
-        let spin = |suffix: &'static str, key: &'static str, last: bool, enabled: bool| {
-            div()
-                .id(SharedString::from(format!("print-margin-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .scaled_border_l(1.0)
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(enabled, |d| d.hover(move |s| s.bg(hover)))
-                .when(!enabled, |d| d.bg(base_low))
-                .child(icon(key, 24.0, if enabled { p.text } else { disabled_foreground(p) }))
-        };
         let (can_up, can_down) = (value < MAX_MARGIN, value > MIN_MARGIN);
         let focused = self.margin.read(cx).focus_handle(cx).contains_focused(window, cx);
         sharex_ui::fields::text_box(p)
@@ -389,7 +372,11 @@ impl PrintWindow {
                 }))
             })
             .child(div().flex_1().min_w_0().mr(px(8.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&self.margin).appearance(false).px_0(), tr(h::PrintWindow_Margin)).text_center(), &self.margin)))
-            .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", i::CHEVRON_UP, false, can_up).when(can_up, |d| d.on_click(step(1)))).child(spin("down", i::CHEVRON_DOWN, true, can_down).when(can_down, |d| d.on_click(step(-1)))))
+            .child(
+                sharex_ui::text_menu::keeps_press(div().h_full().flex())
+                    .child(sharex_ui::form::spin_button("print-margin-up", true, can_up, p, step(1)))
+                    .child(sharex_ui::form::spin_button("print-margin-down", false, can_down, p, step(-1))),
+            )
     }
 
     /// A `CheckBox.print-option` (Regular, margin 0,1), indented 24 for the options under "Auto scale image".

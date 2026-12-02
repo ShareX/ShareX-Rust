@@ -278,29 +278,16 @@ impl QrCodeWindow {
     /// `NumericUpDown Minimum="0" Maximum="2048" Increment="64"` in its 120px column: the box and two 34px spinners.
     fn size_spinner(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let spin = |up: bool, cx: &mut Context<Self>| {
-            // At its limit the `RepeatButton` is disabled: Fluent's base colour at 0x33 over the box, no pointer-over
-            // look and no press.
-            let at_limit = if up { self.size >= 2048 } else { self.size == 0 };
-            div()
-                .id(if up { "qr-size-up" } else { "qr-size-down" })
-                .w(px(34.0))
-                .h_full()
-                .scaled_border_l(1.0)
-                .border_color(hsla(p.border))
-                .when(!up, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .when(at_limit, |d| d.bg(hsla(p.repeat_button_disabled_over(p.control_background))))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(if up { i::CHEVRON_UP } else { i::CHEVRON_DOWN }, 16.0, p.text))
-                .when(!at_limit, |d| {
-                    d.hover(|s| s.bg(hsla(p.control_background_hover))).on_click(cx.listener(move |this, _, window, cx| {
-                        let next = if up { (this.size + 64).min(2048) } else { this.size.saturating_sub(64) };
-                        this.size_box.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
-                        this.size = next;
-                        this.regenerate(cx);
-                    }))
-                })
+            // At its limit the `RepeatButton` is disabled: Fluent's base colour at 0x33 over the box and a
+            // `RepeatButtonForegroundDisabled` chevron, no pointer-over look and no press.
+            let on = if up { self.size < 2048 } else { self.size > 0 };
+            let id = if up { "qr-size-up" } else { "qr-size-down" };
+            sharex_ui::form::spin_button(id, up, on, p, cx.listener(move |this, _, window, cx| {
+                let next = if up { (this.size + 64).min(2048) } else { this.size.saturating_sub(64) };
+                this.size_box.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
+                this.size = next;
+                this.regenerate(cx);
+            }))
         };
         fields::text_box_for(&gpui::Focusable::focus_handle(&self.size_box, cx), true, p)
             .w(px(120.0))
