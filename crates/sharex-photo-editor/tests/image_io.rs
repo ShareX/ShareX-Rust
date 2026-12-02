@@ -398,3 +398,38 @@ fn cut_off_bmps_and_gifs_open_as_in_csharp() {
     assert!(checked > 4000, "only {checked} cut-off files checked");
     assert!(failures.is_empty(), "{} of {checked}:\n{}", failures.len(), failures.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
 }
+
+/// A JPEG cut inside its SOS header fails on every platform, with C#'s message (#930, DIFFERENCES D112). Skia's codec
+/// refuses such a file; C# on Windows then opens some of these lengths through its GDI+ fallback (three lengths of each
+/// JPEG measured), which this port does not copy. Here every length from just before the SOS marker to the byte before
+/// the scan data starts must fail, so the lengths GDI+ opens are among them.
+#[test]
+fn a_jpeg_cut_inside_its_sos_header_does_not_open() {
+    let bytes = std::fs::read(io_dir().join("cs_jpeg.jpg")).unwrap();
+    // Walk the segments from SOI to the image's own SOS: a search for the bytes FF DA could match inside an earlier
+    // segment, such as an EXIF thumbnail.
+    let mut sos = 2;
+    while bytes[sos + 1] != 0xDA {
+        assert_eq!(bytes[sos], 0xFF, "a marker at {sos}");
+        sos += 2 + usize::from(u16::from_be_bytes([bytes[sos + 2], bytes[sos + 3]]));
+    }
+    assert_eq!(bytes[sos], 0xFF, "the SOS marker at {sos}");
+    let header = usize::from(u16::from_be_bytes([bytes[sos + 2], bytes[sos + 3]]));
+    let data_start = sos + 2 + header;
+    assert!(data_start < bytes.len(), "the scan data follows the header");
+    let dir = std::env::temp_dir().join(format!("photo-editor-cut-jpeg-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("cut.jpg");
+    let message = r#"Could not open "cut.jpg" because it is not a supported image or the file is damaged."#;
+    let mut failures = Vec::new();
+    for n in sos..data_start {
+        std::fs::write(&path, &bytes[..n]).unwrap();
+        match image_io::open(&path) {
+            Ok(_) => failures.push(format!("{n} bytes: opens here")),
+            Err(e) if e.to_string() != message => failures.push(format!("{n} bytes: {e}")),
+            Err(_) => {}
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

@@ -21,3 +21,7 @@
 *.csproj text eol=crlf
 *.cs text eol=crlf
 *.resx text eol=crlf
+
+# Test fixtures are compared byte for byte (saved settings files, replayed requests): never convert their line
+# endings, or a Windows checkout with core.autocrlf fails the round-trip tests.
+crates/*/tests/fixtures/** -text
