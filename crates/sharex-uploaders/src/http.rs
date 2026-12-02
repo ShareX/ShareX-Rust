@@ -369,7 +369,11 @@ impl ProxySettings {
         }
         match self.method.as_str() {
             "None" => None,
-            "Automatic" => self.automatic_from(system_env_proxy(is_https(target)).as_deref(), no_proxy_env().as_deref().unwrap_or(""), target),
+            // .NET reads the environment variables first, then the operating system's settings.
+            "Automatic" => match system_env_proxy(is_https(target)) {
+                Some(from_env) => self.automatic_from(Some(&from_env), no_proxy_env().as_deref().unwrap_or(""), target),
+                None => self.automatic_from(crate::sys::system_proxy(target).as_deref(), "", target),
+            },
             // A missing method is the legacy default: `ProxyInfo()` starts as Manual, and the
             // settings window shows Manual for anything it does not recognize.
             _ => self.manual_url(),
@@ -421,10 +425,10 @@ impl ProxySettings {
     }
 }
 
-/// The automatic method's system proxy (`ProxyInfo.GetDefaultWebProxy`): the proxy the environment
-/// names for the target's scheme — `HTTPS_PROXY` or `HTTP_PROXY` first, then `ALL_PROXY`, either
-/// case. The Windows and macOS system proxy settings are deliberately not read: that is a recorded
-/// gap (GitHub issue #136), and the environment is the system source for now.
+/// The automatic method's proxy from the environment, which .NET reads before the operating
+/// system's settings (`HttpEnvironmentProxy`): the proxy named for the target's scheme —
+/// `HTTPS_PROXY` or `HTTP_PROXY` first, then `ALL_PROXY`, either case. Without one, the system's
+/// settings are read ([`crate::sys::system_proxy`]: Internet Options on Windows).
 fn system_env_proxy(https: bool) -> Option<String> {
     env_proxy_names(https).into_iter().find_map(|name| std::env::var(name).ok().filter(|p| !p.is_empty()))
 }
