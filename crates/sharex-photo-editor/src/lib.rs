@@ -28,6 +28,7 @@ pub mod color;
 pub mod commands;
 pub mod compositor;
 pub mod document;
+pub mod effect_text;
 pub mod font;
 mod glyph_paths;
 mod glyphs;

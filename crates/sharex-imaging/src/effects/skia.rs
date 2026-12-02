@@ -609,11 +609,104 @@ pub fn measure_text(text: &str, family: &str, size: f32, bold: bool, italic: boo
     engine.measure(&spec).0
 }
 
-/// `SKCanvas.DrawText(text, x, y, font, paint)`: fills the text with its first baseline at `y` and its left at `x`.
-pub fn draw_text(target: &mut Pixmap, text: &str, family: &str, size: f32, bold: bool, italic: bool, x: f32, y: f32, paint: &tiny_skia::Paint) {
-    let t = text_path(text, family, size, bold, italic);
-    if let Some(path) = &t.path {
-        target.fill_path(path, paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::from_translate(x, y - t.baseline), None);
+/// A typeface at a size as the effects make one: `new SKFont(SKTypeface.FromFamilyName(family, weight, slant), size)`
+/// with SkiaSharp's defaults (anti-aliased, no subpixel positioning, normal hinting). An empty or unknown family is the
+/// default typeface, as `?? SKTypeface.Default` gives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontSpec<'a> {
+    pub family: &'a str,
+    pub size: f32,
+    /// `SKFontStyleWeight`: 400 normal, 500 medium, 700 bold.
+    pub weight: u16,
+    pub italic: bool,
+}
+
+impl<'a> FontSpec<'a> {
+    /// `SKFontStyleWeight.Bold` or `Normal`.
+    pub fn new(family: &'a str, size: f32, bold: bool, italic: bool) -> Self {
+        Self { family, size, weight: if bold { 700 } else { 400 }, italic }
+    }
+
+    pub fn bold(&self) -> bool {
+        self.weight >= 600
+    }
+}
+
+/// `SKFont.Metrics`: `ascent` above the baseline (negative), `descent` below it, `leading` between lines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontMetrics {
+    pub ascent: f32,
+    pub descent: f32,
+    pub leading: f32,
+}
+
+/// Draws and measures text as Skia does on this system: glyph masks from the system's scaler context (DirectWrite on
+/// Windows), pre-blended and blitted as Skia's raster backend blits them. The Photo editor implements it
+/// (`sharex_photo_editor::effect_text`), which depends on this crate, so the app installs it with
+/// [`set_text_backend`]. Without one, the effects fill the shared text engine's outlines.
+pub trait TextBackend: Send + Sync {
+    /// `SKFont.Metrics`.
+    fn metrics(&self, font: &FontSpec) -> FontMetrics;
+    /// `SKFont.MeasureText(text)`: the sum of the advances, no kerning or shaping.
+    fn measure(&self, font: &FontSpec, text: &str) -> f32;
+    /// `SKFont.GetTextPath(text, (x, y))`: the glyph outlines with the first glyph's origin at (`x`, `y`) on the
+    /// baseline; `None` for blank text.
+    fn path(&self, font: &FontSpec, text: &str, x: f32, y: f32) -> Option<tiny_skia::Path>;
+    /// `SKCanvas.DrawText(text, x, y, font, paint)` with an anti-aliased solid paint of `color` (straight alpha), the
+    /// canvas's matrix `transform`: the first glyph's origin at (`x`, `y`) on the baseline.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(&self, target: &mut tiny_skia::PixmapMut<'_>, font: &FontSpec, text: &str, x: f32, y: f32, color: Px, transform: tiny_skia::Transform);
+}
+
+static TEXT_BACKEND: std::sync::OnceLock<&'static dyn TextBackend> = std::sync::OnceLock::new();
+
+/// Installs the text backend for every effect; the first one installed stays.
+pub fn set_text_backend(backend: &'static dyn TextBackend) {
+    let _ = TEXT_BACKEND.set(backend);
+}
+
+/// The installed text backend, if any.
+pub fn text_backend() -> Option<&'static dyn TextBackend> {
+    TEXT_BACKEND.get().copied()
+}
+
+/// `SKCanvas.DrawText(text, x, y, font, paint)` with a solid anti-aliased paint under `transform`, cut by `clip`'s
+/// coverage: through the [`TextBackend`] when one is installed, otherwise by filling the shared text engine's outlines.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_text(
+    target: &mut tiny_skia::PixmapMut<'_>,
+    font: &FontSpec,
+    text: &str,
+    x: f32,
+    y: f32,
+    color: Px,
+    transform: tiny_skia::Transform,
+    clip: Option<&tiny_skia::Mask>,
+) {
+    let Some(backend) = text_backend() else {
+        let t = text_path(text, font.family, font.size, font.bold(), font.italic);
+        if let Some(path) = &t.path {
+            target.fill_path(path, &paint(color), tiny_skia::FillRule::Winding, transform.pre_translate(x, y - t.baseline), clip);
+        }
+        return;
+    };
+    let Some(clip) = clip else {
+        backend.draw(target, font, text, x, y, color, transform);
+        return;
+    };
+    // Skia's anti-aliased clip scales each blitted pixel's coverage by the clip's; drawn on a copy and mixed back by the
+    // clip's coverage, the pixels the clip covers fully are the same, and the edges within a level.
+    let before = target.data_mut().to_vec();
+    backend.draw(target, font, text, x, y, color, transform);
+    let coverage = clip.data();
+    for (i, (px, old)) in target.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(before.as_chunks::<4>().0).enumerate() {
+        let c = coverage.get(i).copied().unwrap_or(0) as u32;
+        if c == 255 || px == old {
+            continue;
+        }
+        for (p, &o) in px.iter_mut().zip(old) {
+            *p = ((o as u32 * (255 - c) + *p as u32 * c + 127) / 255) as u8;
+        }
     }
 }
 

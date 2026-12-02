@@ -2394,7 +2394,19 @@ fn apply(source: &RgbaImage, v: &Values) -> RgbaImage {
 
     let size = cell as f32 * 1.02;
     let baseline_offset = cell as f32 * 0.90;
-    let glyphs: Vec<Glyph> = charset.iter().map(|&c| if c.is_whitespace() { Glyph { mask: None, dx: 0, dy: 0 } } else { glyph(c, size, baseline_offset) }).collect();
+    // With the system's glyph masks, each cell's character is drawn as `canvas.DrawText` draws it; without them, a
+    // glyph's outline is rasterized once and stamped.
+    let font = FontSpec::new("Consolas", size, false, false);
+    let mut text_canvas = text_backend().and_then(|_| {
+        let mut p = Pixmap::new(width as u32, height as u32)?;
+        p.fill(color(bg));
+        Some(p)
+    });
+    let glyphs: Vec<Glyph> = if text_canvas.is_some() {
+        Vec::new()
+    } else {
+        charset.iter().map(|&c| if c.is_whitespace() { Glyph { mask: None, dx: 0, dy: 0 } } else { glyph(c, size, baseline_offset) }).collect()
+    };
 
     let columns = (width as f32 / cell as f32).ceil() as i32;
     let rows = (height as f32 / cell as f32).ceil() as i32;
@@ -2434,11 +2446,19 @@ fn apply(source: &RgbaImage, v: &Values) -> RgbaImage {
             if charset[index].is_whitespace() {
                 continue;
             }
+            let color = if use_source { [to_byte(ar), to_byte(ag), to_byte(ab), aa] } else { monochrome(dark, lum, aa) };
+            if let Some(canvas) = &mut text_canvas {
+                let mut utf8 = [0u8; 4];
+                draw_text(&mut canvas.as_mut(), &font, charset[index].encode_utf8(&mut utf8), x0 as f32, y0 as f32 + baseline_offset, color, Transform::identity(), None);
+                continue;
+            }
             let g = &glyphs[index];
             let Some(mask) = &g.mask else { continue };
-            let color = if use_source { [to_byte(ar), to_byte(ag), to_byte(ab), aa] } else { monochrome(dark, lum, aa) };
             composite(&mut out, width, height, mask, x0 + g.dx, y0 + g.dy, color);
         }
+    }
+    if let Some(canvas) = &text_canvas {
+        return from_pixmap(canvas);
     }
     from_pixels(width as u32, height as u32, out)
 }
@@ -6283,13 +6303,15 @@ fn macos_window(source: &RgbaImage, v: &Values) -> RgbaImage {
         let text_color = if dark { [220, 220, 220, 255] } else { [74, 74, 74, 255] };
         // "San Francisco", then "Segoe UI", Medium: the system's sans serif.
         let text_y = wy + TITLE_BAR as f32 / 2.0 + 13.0 / 3.0;
-        let width = measure_text(title, "", 13.0, false, false);
-        let t = text_path(title, "", 13.0, false, false);
-        if let Some(path) = &t.path {
-            let transform = Transform::from_translate(wx + wwf / 2.0 - width / 2.0, text_y - t.baseline);
-            let mask = canvas_clip_mask(&canvas);
-            canvas_pixmap(&mut canvas).fill_path(path, &paint(text_color), FillRule::Winding, transform, mask.as_ref());
-        }
+        // Not installed, "San Francisco" gives the default family in Medium (Segoe UI Semibold, as DirectWrite matches
+        // 500 there). The shared text engine (no backend) takes an empty family as its default sans serif, in Regular.
+        let font = match text_backend() {
+            Some(_) => FontSpec { family: "San Francisco", size: 13.0, weight: 500, italic: false },
+            None => FontSpec::new("", 13.0, false, false),
+        };
+        let width = text_backend().map_or_else(|| measure_text(title, font.family, 13.0, false, false), |b| b.measure(&font, title));
+        let mask = canvas_clip_mask(&canvas);
+        draw_text(&mut canvas_pixmap(&mut canvas), &font, title, wx + wwf / 2.0 - width / 2.0, text_y, text_color, Transform::identity(), mask.as_ref());
     }
     canvas.draw_image(wx as i32, wy as i32 + TITLE_BAR, source.width(), &skia_pixels(source), straight_store());
     canvas.restore();
@@ -7989,9 +8011,17 @@ fn polaroid_frame(source: &RgbaImage, v: &Values) -> RgbaImage {
     let caption = v.text("caption");
     if !caption.trim().is_empty() {
         let font_size = (bottom as f32 * 0.3).max(12.0);
+        let text_y = (sh + border) as f32 + bottom as f32 / 2.0 + font_size / 3.0;
+        if let Some(backend) = text_backend() {
+            // `canvas.DrawText(Caption, textX, textY, SKTextAlign.Center, ...)`: centred on its advance width.
+            let font = FontSpec::new("Segoe Script", font_size, false, false);
+            let text_x = pw / 2.0 - backend.measure(&font, caption) / 2.0;
+            let clip = canvas_clip_mask(&canvas);
+            draw_text(&mut canvas_pixmap(&mut canvas), &font, caption, text_x, text_y, [60, 55, 50, 255], t, clip.as_ref());
+            return from_canvas(&canvas);
+        }
         let text = text_path(caption, "Segoe Script", font_size, false, false);
         let text_x = pw / 2.0 - measure_text(caption, "Segoe Script", font_size, false, false) / 2.0;
-        let text_y = (sh + border) as f32 + bottom as f32 / 2.0 + font_size / 3.0;
         if let Some(path) = &text.path {
             canvas_pixmap(&mut canvas).fill_path(path, &paint([60, 55, 50, 255]), FillRule::Winding, t.pre_translate(text_x, text_y - text.baseline), None);
         }
@@ -10268,12 +10298,10 @@ fn windows11(source: &RgbaImage, v: &Values) -> RgbaImage {
     let title = v.text("title");
     if !title.trim().is_empty() {
         let text_color: Px = if dark { [220, 220, 220, 255] } else { [50, 50, 50, 255] };
-        let t = text_path(title, "Segoe UI", 12.0, false, false);
-        if let Some(path) = &t.path {
-            let (x, y) = (wx + 12.0, wy + tbh / 2.0 + 12.0 / 3.0);
-            let mask = canvas_clip_mask(&canvas);
-            canvas_pixmap(&mut canvas).fill_path(path, &paint(text_color), FillRule::Winding, Transform::from_translate(x, y - t.baseline), mask.as_ref());
-        }
+        let (x, y) = (wx + 12.0, wy + tbh / 2.0 + 12.0 / 3.0);
+        let mask = canvas_clip_mask(&canvas);
+        let font = FontSpec::new("Segoe UI", 12.0, false, false);
+        draw_text(&mut canvas_pixmap(&mut canvas), &font, title, x, y, text_color, Transform::identity(), mask.as_ref());
     }
     canvas.draw_image(wx as i32, (wy + tbh) as i32, source.width(), &skia_pixels(source), straight_store());
     canvas.restore();
