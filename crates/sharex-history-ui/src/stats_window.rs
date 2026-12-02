@@ -2,6 +2,7 @@
 //! day chart and the breakdowns by day of week, application, destination and file type.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use chrono::{Datelike, Duration, Local, NaiveDate, Weekday};
 use gpui::{
@@ -509,7 +510,7 @@ fn stats_row(id: SharedString, label: String, label_width: f32, fraction: f32, v
 }
 
 fn paint_text(text: &str, origin: Point<Pixels>, size: f32, color: Hsla, weight: FontWeight, family: &'static str, window: &mut Window, cx: &mut App) -> f32 {
-    let font = gpui::Font { weight, ..gpui::font(family) };
+    let font = gpui::Font { weight, ..sharex_ui::fonts::font(family) };
     let text = SharedString::from(text.to_string());
     let run = gpui::TextRun { len: text.len(), font, color, background_color: None, underline: None, strikethrough: None };
     let line = window.text_system().shape_line(text, px(size), &[run], None);
@@ -520,7 +521,7 @@ fn paint_text(text: &str, origin: Point<Pixels>, size: f32, color: Hsla, weight:
 
 fn measure_text(text: &str, size: f32, family: &'static str, window: &mut Window) -> f32 {
     let text = SharedString::from(text.to_string());
-    let run = gpui::TextRun { len: text.len(), font: gpui::font(family), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+    let run = gpui::TextRun { len: text.len(), font: sharex_ui::fonts::font(family), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
     f32::from(window.text_system().shape_line(text, px(size), &[run], None).width)
 }
 
@@ -1146,7 +1147,7 @@ impl Render for StatsView {
                 cx.stop_propagation();
             }))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

@@ -4,6 +4,7 @@
 //! no document is open.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::canvas::{self, CanvasFrame, CanvasGeometry, RulerFrame};
 use crate::documents::{self, DocumentEntry};
@@ -1610,7 +1611,7 @@ impl Render for PhotoEditorWindow {
             .flex()
             .flex_col()
             .bg(hsla(c::GUTTER))
-            .font_family(font)
+            .text_font(font)
             .text_size(px(m::FONT_SIZE))
             .line_height(relative(line_height))
             .font_weight(FontWeight::NORMAL)

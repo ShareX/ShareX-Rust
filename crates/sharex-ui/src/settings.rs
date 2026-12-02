@@ -5,6 +5,7 @@
 //! `ShareX.Density.Settings.*` values of `Theme::density`, so they follow the Settings windows spacing slider.
 
 use crate::border::ScaledBorder;
+use crate::fonts::TextFont as _;
 use crate::color_picker::{ColorPicker, ColorPickerEvent};
 use crate::combo::{self, ComboKeys};
 use crate::escape::Escape;
@@ -1691,7 +1692,7 @@ impl Render for SettingsView {
             .size_full()
             .relative()
             .flex()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .text_color(hsla(p.text))

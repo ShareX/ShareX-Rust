@@ -2,6 +2,7 @@
 //! ([`crate::destination_routes`]) opens it. The dialog parts other windows share stay in [`super`].
 
 use super::{card, close, dialog_button, line_box};
+use sharex_ui::fonts::TextFont as _;
 use gpui::{
     div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -209,7 +210,7 @@ impl Render for MigrationReportWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(font_family)
+            .text_font(font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(line_height))
             .font_weight(FontWeight::SEMIBOLD)

@@ -7,6 +7,7 @@
 //! the color pickers' screen button (`ColorPickerPanel.OnScreenColorPickerClick`).
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::ruler::{layer_bounds, pixels_per_point};
 use gpui::{
     canvas, div, point, px, size, AnyWindowHandle, App, AppContext, BorderStyle, Bounds, ClipboardItem, Context,
@@ -178,7 +179,7 @@ struct Preview {
 
 /// The size of `InfoText`: its widest line up to `MaxWidth`, and its lines (wrapped ones counted too).
 fn measure_info(text: &str, window: &Window, theme: &Theme) -> (f32, f32) {
-    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(theme.font_family) };
+    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..sharex_ui::fonts::font(theme.font_family) };
     let line_height = INFO_FONT_SIZE * theme.line_height;
     let mut width: f32 = 0.0;
     let mut lines = 0.0;
@@ -270,7 +271,7 @@ fn preview_element(preview: Preview, theme: &Theme) -> impl IntoElement {
             spread_radius: px(0.0),
             inset: false,
         }])
-        .font_family(theme.font_family)
+        .text_font(theme.font_family)
         .line_height(gpui::relative(theme.line_height))
         .child(content.child(row))
 }

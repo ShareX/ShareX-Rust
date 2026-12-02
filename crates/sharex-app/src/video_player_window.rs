@@ -7,6 +7,7 @@
 //! F11 or Alt+Enter toggles fullscreen and Escape leaves it. A click on the video plays or pauses; a dropped file opens.
 
 use sharex_ui::tooltip::TooltipExt as _;
+use sharex_ui::fonts::TextFont as _;
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, Corners, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, RenderImage, SharedString,
@@ -522,7 +523,7 @@ impl Render for VideoPlayerWindow {
             .track_focus(&self.focus)
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .text_color(hsla(p.text_secondary))

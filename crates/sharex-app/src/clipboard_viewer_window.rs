@@ -7,6 +7,7 @@
 //! formats listed (D049).
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::{Textarea, TextareaState};
 use gpui::component::Sizable as _;
 use gpui::{
@@ -562,7 +563,7 @@ impl ClipboardViewerWindow {
         sharex_ui::a11y::name(sharex_ui::dialog::button_for(id, sharex_ui::controls::ButtonContent::TextBlock, enabled, p), label)
             .gap(px(8.0))
             .child(sharex_ui::controls::button_icon(key, 13.0, false, enabled, p))
-            .child(div().font_family(font).font_weight(FontWeight::NORMAL).child(label))
+            .child(div().text_font(font).font_weight(FontWeight::NORMAL).child(label))
     }
 
     fn preview_panel(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
@@ -602,7 +603,7 @@ impl ClipboardViewerWindow {
                         .items_start()
                         .px(px(PREVIEW_TEXT_PADDING_X))
                         .py(px(PREVIEW_TEXT_PADDING_Y))
-                        .font_family("Consolas")
+                        .text_font("Consolas")
                         .text_size(px(PREVIEW_TEXT_SIZE))
                         .child(
                             sharex_ui::text_area::clipped(gpui::component::Size::XSmall, sharex_ui::text_menu::textarea(Textarea::new(&self.text)
@@ -654,7 +655,7 @@ impl Render for ClipboardViewerWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

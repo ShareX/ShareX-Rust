@@ -654,7 +654,7 @@ pub fn header_label(text: &str, underlines: bool, color: sharex_theme::Rgba8, wi
         if s.is_empty() {
             return 0.0;
         }
-        let run = gpui::TextRun { len: s.len(), font: gpui::font(family), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let run = gpui::TextRun { len: s.len(), font: sharex_ui::fonts::font(family), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
         f32::from(window.text_system().layout_line(s, px(sharex_theme::photo_editor::metrics::FONT_SIZE), &[run], None).width)
     };
     let (before, through) = (width(&shown[..range.start]), width(&shown[..range.end]));

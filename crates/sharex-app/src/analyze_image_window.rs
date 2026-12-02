@@ -4,6 +4,7 @@
 //! sent off the UI thread through `sharex-uploaders`' HTTP client.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::{
@@ -583,7 +584,7 @@ fn text_width(text: &str, weight: FontWeight, window: &Window, cx: &App) -> f32 
     if text.is_empty() {
         return 0.0;
     }
-    let font = gpui::Font { weight, ..gpui::font(Theme::get(cx).font_family) };
+    let font = gpui::Font { weight, ..sharex_ui::fonts::font(Theme::get(cx).font_family) };
     let run = gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
     f32::from(window.text_system().layout_line(text, px(13.0), &[run], None).width).ceil()
 }
@@ -721,7 +722,7 @@ impl Render for AnalyzeImageWindow {
             // `DragDrop.AllowDrop`: a dropped file is loaded (not analyzed).
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.drop_files(paths, cx)))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

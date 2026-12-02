@@ -3,6 +3,7 @@
 //! difference preview, and their similarity. The comparison is `sharex_tools::image_comparer`, run off the UI thread.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, Corners, Entity, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -174,7 +175,7 @@ impl Render for ImageComparerWindow {
         let radio = |id: &'static str, key, mode: Mode, cx: &mut Context<Self>| {
             let label = tr(key);
             let view = cx.entity().downgrade();
-            form::radio_button(id, label, form::RadioContent::Text, div().font_family(sharex_ui::fonts::INTER).text_size(px(14.0)).font_weight(FontWeight::NORMAL).child(label), self.mode == mode, &p, move |_, cx| {
+            form::radio_button(id, label, form::RadioContent::Text, div().text_font(sharex_ui::fonts::INTER).text_size(px(14.0)).font_weight(FontWeight::NORMAL).child(label), self.mode == mode, &p, move |_, cx| {
                 let _ = view.update(cx, |this, cx| {
                     this.mode = mode;
                     cx.notify();
@@ -207,7 +208,7 @@ impl Render for ImageComparerWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

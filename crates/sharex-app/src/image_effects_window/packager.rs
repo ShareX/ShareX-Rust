@@ -2,6 +2,7 @@
 //! Create package (`ImageEffectPackager.Package`).
 
 use crate::image_resizer_window::{row_label, section_heading, tool_panel};
+use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::InputState;
 use gpui::{
     div, prelude::FluentBuilder, px, relative, size, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
@@ -172,7 +173,7 @@ impl Render for PackagerWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

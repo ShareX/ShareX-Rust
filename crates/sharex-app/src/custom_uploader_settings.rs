@@ -3,6 +3,7 @@
 //! with its Overview, Request, Body, Response and Test sections. Changes apply immediately.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::component::Sizable as _;
@@ -888,7 +889,7 @@ fn dense(state: &Entity<InputState>, mark: Option<&'static str>, name: &'static 
         .min_h(px(30.0))
         .h(px(30.0))
         .px(px(7.0))
-        .when(is_syntax, |d| d.font_family("Cascadia Mono"))
+        .when(is_syntax, |d| d.text_font("Cascadia Mono"))
         .child(div().flex_1().relative().child(text_box).children(mark.and_then(|m| watermark(state, m, 0.0, cx))))
 }
 
@@ -1307,7 +1308,7 @@ impl CustomUploaderSettings {
                             // `MinHeight` with them.
                             .child({
                                 let text_area = sharex_ui::text_menu::textarea(Textarea::new(&data_state).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_RequestData)).with_size(gpui::component::Size::XSmall).text_size(px(14.0)).line_height(px(14.0 * crate::response_window::CASCADIA_MONO_LINE_HEIGHT)), &data_state).variables(self.syntax_menu(SyntaxTarget::BodyData, cx));
-                                text_area_box(&data_state, VerticalContent::Center, gpui::component::Size::XSmall, true, &p, text_area, cx).min_h(px(300.0)).px(px(3.0)).py(px(4.0)).font_family("Cascadia Mono")
+                                text_area_box(&data_state, VerticalContent::Center, gpui::component::Size::XSmall, true, &p, text_area, cx).min_h(px(300.0)).px(px(3.0)).py(px(4.0)).text_font("Cascadia Mono")
                             }),
                     );
                 } else {
@@ -1480,7 +1481,7 @@ impl CustomUploaderSettings {
         // `TextBox.dense syntax-input` (padding 7,4) holding a multi-line box: the extra-small textarea pads its text 4
         // left and right and 0 above and below, so 3 more makes the 7.
         let text_area = |state: &Entity<TextareaState>, height: f32, cx: &App| {
-            text_box_for(&gpui::Focusable::focus_handle(state, cx), true, &p).h(px(height)).items_start().px(px(3.0)).py(px(4.0)).font_family("Cascadia Mono")
+            text_box_for(&gpui::Focusable::focus_handle(state, cx), true, &p).h(px(height)).items_start().px(px(3.0)).py(px(4.0)).text_font("Cascadia Mono")
         };
         let mono = |t: Textarea| t.with_size(gpui::component::Size::XSmall).text_size(px(14.0)).line_height(px(14.0 * crate::response_window::CASCADIA_MONO_LINE_HEIGHT)).h_full();
         let content: AnyElement = match self.modal.as_ref()? {
@@ -1667,7 +1668,7 @@ impl Render for CustomUploaderSettings {
             }))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

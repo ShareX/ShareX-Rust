@@ -1,6 +1,7 @@
 //! Standard buttons and in-window dialogs.
 
 use crate::border::ScaledBorder;
+use crate::fonts::TextFont as _;
 use crate::controls::{button_frame, text_button_frame, ButtonContent};
 use crate::{content_text, hsla, icon, Theme};
 use gpui::{
@@ -124,7 +125,7 @@ pub fn dialog_frame(
             spread_radius: px(0.0),
             inset: false,
         }])
-        .font_family(theme.font_family)
+        .text_font(theme.font_family)
         .line_height(gpui::relative(theme.line_height))
         .flex()
         .flex_col()

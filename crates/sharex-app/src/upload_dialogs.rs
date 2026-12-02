@@ -3,6 +3,7 @@
 //! toolbar-colored header with an icon tile, a card holding the input or preview, and Cancel and the action button.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::component::Sizable as _;
 use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
@@ -570,7 +571,7 @@ impl UploadDialog {
 /// A [`dialog_button`]'s width as Avalonia measures it: its text in Inter 13 with the padding of 14 and the 1px border on
 /// each side, at least `min_width`, rounded up to device pixels.
 fn button_width(label: &str, min_width: f32, scale: f32, window: &Window) -> f32 {
-    let font = gpui::Font { weight: FontWeight::NORMAL, ..gpui::font(sharex_ui::fonts::INTER) };
+    let font = gpui::Font { weight: FontWeight::NORMAL, ..sharex_ui::fonts::font(sharex_ui::fonts::INTER) };
     let run = gpui::TextRun { len: label.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
     let text = sharex_ui::layout_round::round_up(f32::from(window.text_system().layout_line(label, px(13.0), &[run], None).width), scale);
     let frame = 2.0 * (sharex_ui::layout_round::round(14.0, scale) + sharex_ui::border::width_at(1.0, scale));
@@ -672,7 +673,7 @@ impl Render for UploadDialog {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(font_family)
+            .text_font(font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -840,16 +841,15 @@ fn select_layout(text_widths: &[f32]) -> SelectLayout {
 
 /// The font of a button's string content, at the option size.
 fn select_font() -> gpui::Font {
-    gpui::Font { weight: FontWeight::NORMAL, ..gpui::font(sharex_ui::fonts::INTER) }
+    gpui::Font { weight: FontWeight::NORMAL, ..sharex_ui::fonts::font(sharex_ui::fonts::INTER) }
 }
 
-/// The options' text widths before the window exists, from the font's advances, to open it centred at about the
-/// right size; [`PromptDialog::new`] measures the shaped text and corrects the size.
+/// The options' text widths before the window exists, shaped as the window shapes them, to open it centred at the
+/// right size; [`PromptDialog::new`] measures them again in the window.
 fn select_text_widths_estimate(values: &[String], cx: &App) -> Vec<f32> {
-    let text_system = cx.text_system();
-    let font_id = text_system.resolve_font(&select_font());
-    let measure = |line: &str| line.chars().map(|c| text_system.advance(font_id, px(SELECT_FONT_SIZE), c).map(|s| f32::from(s.width)).unwrap_or(0.0)).sum();
-    values.iter().map(|v| select_text_width(v, measure)).collect()
+    let shaper = sharex_ui::fonts::Shaper::new(cx);
+    let font = select_font();
+    values.iter().map(|v| select_text_width(v, |line| shaper.width(line, &font, SELECT_FONT_SIZE))).collect()
 }
 
 fn select_text_widths(values: &[String], window: &Window) -> Vec<f32> {
@@ -1507,7 +1507,7 @@ impl PromptDialog {
                         // `Padding="10"`: the extra-small textarea pads its text 4 left and right and 0 above and below.
                         .px(px(6.0))
                         .py(px(10.0))
-                        .font_family("Cascadia Mono")
+                        .text_font("Cascadia Mono")
                         .text_size(px(12.0))
                         .font_weight(FontWeight::NORMAL)
                         // Named after the title above it (D034). Cascadia Mono 12 lines are 14 apart in ShareX.
@@ -1676,7 +1676,7 @@ impl Render for PromptDialog {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(font_family)
+            .text_font(font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(line_height))
             .font_weight(FontWeight::SEMIBOLD)

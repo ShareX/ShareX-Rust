@@ -6,6 +6,7 @@
 //! panels, timeline and menus that draw it come in the later parts of #125.
 
 use sharex_ui::tooltip::TooltipExt as _;
+use sharex_ui::fonts::TextFont as _;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -1036,7 +1037,7 @@ impl Render for PixelEditorWindow {
             .flex()
             .flex_col()
             .bg(hsla(c::GUTTER))
-            .font_family(font)
+            .text_font(font)
             .text_size(px(m::FONT_SIZE))
             .line_height(relative(line_height))
             .font_weight(FontWeight::NORMAL)

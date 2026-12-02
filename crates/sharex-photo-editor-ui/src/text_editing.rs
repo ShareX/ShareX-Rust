@@ -4,6 +4,7 @@
 //! (commit), a command, another document or a history change.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, Subscription, Window, div, px};
@@ -170,7 +171,7 @@ impl PhotoEditorWindow {
             // The box takes its presses (caret, selection, its menu): the canvas under it sees none.
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation());
         if place.inline {
-            boxed = boxed.font_family(family).when(bold, |d| d.font_weight(gpui::FontWeight::BOLD)).when(italic, |d| d.italic());
+            boxed = boxed.text_font(family).when(bold, |d| d.font_weight(gpui::FontWeight::BOLD)).when(italic, |d| d.italic());
             if let Some(h) = place.line_height {
                 boxed = boxed.line_height(px(h));
             }

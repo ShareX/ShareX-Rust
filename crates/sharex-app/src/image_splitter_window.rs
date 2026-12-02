@@ -4,6 +4,7 @@
 //! thread; when it is done the folder of the first piece opens.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     div, prelude::FluentBuilder, px, relative, size, App, AppContext, ClickEvent, Context, Entity, ExternalPaths,
@@ -314,7 +315,7 @@ impl ImageSplitterWindow {
 /// A `TextBlock` inside a button's `StackPanel`: the TextBlock font in SemiBold, not the Inter of a button's own text.
 fn text_block(text: &'static str, cx: &App) -> gpui::Div {
     let theme = Theme::get(cx);
-    div().font_family(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::SEMIBOLD).child(text)
+    div().text_font(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::SEMIBOLD).child(text)
 }
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
@@ -353,7 +354,7 @@ impl Render for ImageSplitterWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

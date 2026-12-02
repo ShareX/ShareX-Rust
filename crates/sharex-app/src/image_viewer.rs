@@ -13,6 +13,7 @@ pub(crate) mod model;
 pub use model::{status_text, Playlist, Zoom};
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::main_window::thumbnails::{can_be_animated, play_animation, to_render_image};
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Corners,
@@ -615,7 +616,7 @@ impl Render for ImageViewer {
                     .rounded(px(4.0))
                     // The `TextBlock` style: 13px `ShareX.FontFamily.Default` in `Text.Secondary`, on a line Avalonia
                     // rounds up to whole pixels; this one sets `FontWeight="Normal"`.
-                    .font_family(font_family)
+                    .text_font(font_family)
                     .text_size(px(13.0))
                     .line_height(px((13.0 * line_height).ceil()))
                     .text_color(hsla(p.text_secondary))

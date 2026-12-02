@@ -3,6 +3,7 @@
 //! monitor, or put back. The window calls are `sharex_tools::borderless_window`, on Windows only as in ShareX.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -369,7 +370,7 @@ impl Render for BorderlessWindow {
                 }
             }))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

@@ -2,6 +2,7 @@
 //! the item list with configurable columns, and the preview pane (with the advanced filters above it).
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::columns::{ColumnLayout, HistoryColumn, MIN_COLUMN_WIDTH};
 use crate::dialogs::Modal;
 use crate::widgets::{by_value, checkered, combo, empty_state, toolbar_button, watermark};
@@ -1817,7 +1818,7 @@ impl Render for HistoryView {
             })
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

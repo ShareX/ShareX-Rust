@@ -11,6 +11,7 @@
 //! Browse and Convert disabled, without `StandardCursorType.Wait`.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, Context, Corners,
     ExternalPaths, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderImage,
@@ -345,7 +346,7 @@ impl IconConverterWindow {
             // The content is a `TextBlock FontWeight="Normal"`, so the global `TextBlock` style draws it in the
             // TextBlock font and `Text.Secondary`, checked or not, not in Inter and the check box's state colour.
             let label = div()
-                .font_family(theme.font_family)
+                .text_font(theme.font_family)
                 .line_height(relative(theme.line_height))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(hsla(p.text_secondary))
@@ -448,7 +449,7 @@ impl IconConverterWindow {
 /// A `TextBlock` inside a button's `StackPanel`: the TextBlock font, not the Inter of a button's own text, at the
 /// button's Normal weight (measured on the reference: SemiBold makes Convert 2px wider).
 fn text_block(text: &'static str, theme: &Theme) -> gpui::Div {
-    div().font_family(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::NORMAL).child(text)
+    div().text_font(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::NORMAL).child(text)
 }
 
 /// One `TextBlock` line of `font_size` as Avalonia lays it out: the font's natural line at the top of a box that layout
@@ -498,7 +499,7 @@ impl Render for IconConverterWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

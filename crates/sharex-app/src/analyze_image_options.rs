@@ -3,6 +3,7 @@
 //! that Save hands back. A modal dialog of the Analyze image window, centred on it.
 
 use sharex_ui::tooltip::TooltipExt as _;
+use sharex_ui::fonts::TextFont as _;
 use crate::analyze_image_window::{auto_combo, heading, provider, request_settings, send, tool_panel};
 use crate::state::AppState;
 use gpui::component::input::{InputEvent, InputState};
@@ -600,7 +601,7 @@ impl Render for OptionsDialog {
                 }
             }))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

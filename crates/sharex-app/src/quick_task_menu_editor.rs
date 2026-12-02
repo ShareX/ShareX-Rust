@@ -7,6 +7,7 @@
 //! removes the selected preset; a double click edits it.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::actions_toolbar_editor::{move_item, remove_at, toolbar_button};
 use crate::state::AppState;
 use gpui::component::input::InputState;
@@ -609,7 +610,7 @@ impl Render for QuickTaskMenuEditor {
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             // The global `TextBlock` style: `Text.Secondary`.

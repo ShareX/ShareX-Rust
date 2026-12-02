@@ -248,7 +248,7 @@ pub(crate) fn paint(items: &[DocItem], origin: Point<Pixels>, accent: Rgba8, win
                 if text.is_empty() {
                     continue;
                 }
-                let mut font = gpui::font("Segoe UI");
+                let mut font = sharex_ui::fonts::font("Segoe UI");
                 if *bold {
                     font.weight = FontWeight::BOLD;
                 }

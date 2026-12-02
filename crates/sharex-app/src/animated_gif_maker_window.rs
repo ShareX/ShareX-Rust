@@ -9,6 +9,7 @@
 //! frame delay, as many times as the loop options say.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::image_resizer_window::{image_count_text, path_text, row_label, section_heading, text_block, tool_panel};
 use crate::image_thumbnailer_window::ThumbnailList;
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -605,7 +606,7 @@ impl Render for AnimatedGifMakerWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

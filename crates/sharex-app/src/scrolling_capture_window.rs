@@ -9,6 +9,7 @@
 //! written back when OK closes the Options overlay.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::screen_recording::{BorderAccent, RegionOutlineWindow};
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -850,7 +851,7 @@ impl ScrollingCaptureWindow {
 
 /// How wide `text` is in the theme's 13px font at Normal weight, rounded up.
 fn text_width(text: &str, window: &Window, cx: &App) -> f32 {
-    let font = gpui::Font { weight: FontWeight::NORMAL, ..gpui::font(Theme::get(cx).font_family) };
+    let font = gpui::Font { weight: FontWeight::NORMAL, ..sharex_ui::fonts::font(Theme::get(cx).font_family) };
     let run = gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
     f32::from(window.text_system().layout_line(text, px(13.0), &[run], None).width).ceil()
 }
@@ -867,7 +868,7 @@ fn compact_button(id: &'static str, key: &'static str, label: &'static str, enab
         .text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest))
         .child(button_icon(key, 13.0, false, enabled, p))
         // A `TextBlock`: ShareX's font, not the button content's.
-        .child(div().font_family(font).child(label))
+        .child(div().text_font(font).child(label))
 }
 
 impl Render for ScrollingCaptureWindow {
@@ -919,7 +920,7 @@ impl Render for ScrollingCaptureWindow {
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

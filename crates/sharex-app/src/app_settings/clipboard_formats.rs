@@ -2,6 +2,7 @@
 //! `ApplicationSettingsWindow.axaml`) and its editor (`ClipboardFormatEditorOverlay`).
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui::component::Sizable as _;
@@ -459,7 +460,7 @@ impl ClipboardFormatsPage {
             .w(viewport.width)
             .h(viewport.height)
             .occlude()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .text_color(hsla(p.text))

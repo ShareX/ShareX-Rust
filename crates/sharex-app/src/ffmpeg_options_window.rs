@@ -4,6 +4,7 @@
 //! FFmpeg binary browse/test, device enumeration, reset confirmation, and live command preview.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -2235,7 +2236,7 @@ impl FfmpegOptionsWindow {
                     } else {
                         p.background_toolbar
                     }))
-                    .font_family("monospace")
+                    .text_font("monospace")
                     .text_size(px(13.0))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(hsla(p.text))
@@ -2324,7 +2325,7 @@ impl Render for FfmpegOptionsWindow {
             .on_key_down(cx.listener(Self::on_key_down))
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .text_color(hsla(p.text))

@@ -1,0 +1,86 @@
+//! Every text GPUI shapes is kerned, as the reference's HarfBuzz shapes it (#1089): GPUI's DirectWrite backend applies
+//! `kern` only when the font's features ask for it. So in a crate that draws with GPUI, a font family is set only through
+//! `sharex_ui::fonts::TextFont::text_font` (which sets the features with it), a `gpui::Font` is built only from
+//! `sharex_ui::fonts::font` or the inherited text style, and a width is never added up from glyph advances, which
+//! can't kern (`sharex_ui::fonts::Shaper` shapes before a window exists).
+
+use std::path::{Path, PathBuf};
+
+/// Crates left as they are, each with why.
+const SKIPPED_CRATES: &[(&str, &str)] = &[
+    ("sharex-editor", "the Image Editor is Jaex's; its two hand-built fonts are listed on #1089 for him"),
+    ("sharex-region", "Region Capture is Jaex's; listed on #1089 for him"),
+];
+
+/// Files allowed a pattern, each with why: the file (relative to `crates/`), the pattern and why.
+const ALLOWED: &[(&str, &str, &str)] = &[
+    ("sharex-ui/src/lib.rs", ".font_family(", "`TextFont::text_font` itself"),
+    ("sharex-ui/src/lib.rs", "gpui::font(", "`fonts::font` itself"),
+];
+
+const PATTERNS: &[(&str, &str)] = &[
+    (".font_family(", "use `.text_font(` (sharex_ui::fonts::TextFont), which sets the kerned features with the family"),
+    ("gpui::font(", "use `sharex_ui::fonts::font(`, which carries the kerned features"),
+    (".advance(", "an advance sum isn't kerned: shape the line (`sharex_ui::fonts::Shaper`, or the window's text system)"),
+    (".layout_width(", "a character's width isn't kerned: shape the line (`sharex_ui::fonts::Shaper`)"),
+    ("FontFeatures::default()", "text is shaped with `sharex_ui::fonts::features()`"),
+];
+
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// Whether a crate draws with GPUI: its manifest depends on the `gpui` workspace dependency.
+fn uses_gpui(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|m| m.lines().any(|l| ["gpui ", "gpui=", "gpui."].iter().any(|p| l.trim_start().starts_with(p))))
+}
+
+#[test]
+fn text_is_shaped_with_the_kerned_features_everywhere() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(crates).unwrap().flatten() {
+        let dir = entry.path();
+        let name = dir.file_name().unwrap().to_string_lossy().to_string();
+        if !uses_gpui(&dir) || SKIPPED_CRATES.iter().any(|(c, _)| *c == name) {
+            continue;
+        }
+        let src = dir.join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    assert!(files.len() > 50, "found only {} source files under {}", files.len(), crates.display());
+    let mut found = Vec::new();
+    for file in files {
+        let rel = file.strip_prefix(crates).unwrap().to_string_lossy().replace('\\', "/");
+        let source = std::fs::read_to_string(&file).unwrap();
+        // Unit tests measure with made-up advances and need no window.
+        let code = source.split("#[cfg(test)]").next().unwrap();
+        for (number, line) in code.lines().enumerate() {
+            if line.trim_start().starts_with("//") {
+                continue;
+            }
+            for (pattern, fix) in PATTERNS {
+                if line.contains(pattern) && !ALLOWED.iter().any(|(f, p, _)| *f == rel && p == pattern) {
+                    found.push(format!("{rel}:{}: `{pattern}`: {fix}", number + 1));
+                }
+            }
+            // A hand-built font takes the rest of its fields, the features among them, from a kerned font.
+            if (line.contains("gpui::Font {") || line.contains(" Font {")) && !line.contains("fn ") && !line.contains("struct ") {
+                let kerned = ["fonts::font(", "text_style().font()", "features: features()"].iter().any(|k| line.contains(k));
+                if !kerned {
+                    found.push(format!("{rel}:{}: a `Font` not built from `sharex_ui::fonts::font` or the text style", number + 1));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "text shaped without kerning (#1089):\n{}", found.join("\n"));
+}

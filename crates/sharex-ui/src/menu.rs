@@ -9,6 +9,7 @@
 //! ([`crate::a11y::MenuItemA11y`]).
 
 use crate::border::ScaledBorder;
+use crate::fonts::TextFont as _;
 use crate::{accent_gradient, hsla, icon, Theme};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
@@ -179,7 +180,7 @@ impl RenderOnce for Menu {
             // Presses on the menu stay on the menu.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(14.0))
             .line_height(px(18.0))
             .bg(hsla(p.background_menu))

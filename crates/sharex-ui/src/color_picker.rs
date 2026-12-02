@@ -6,6 +6,7 @@
 //! colors that the other color pickers share (`HelpersOptions.RecentColors`, at most 32).
 
 use crate::border::ScaledBorder;
+use crate::fonts::TextFont as _;
 use crate::tooltip::TooltipExt as _;
 use crate::{hsla, Theme};
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -573,7 +574,7 @@ impl Render for ColorPicker {
             .child(div().absolute().top_0().bottom_0().left_0().w(px(22.0)).bg(hsla(original)))
             .child(div().absolute().top_0().bottom_0().right_0().w(px(22.0)).bg(hsla(color)));
 
-        let hex = crate::form::text_box_frame_for(&gpui::Focusable::focus_handle(&self.hex, cx), true, &p).flex_1().h(px(28.0)).px(px(6.0)).flex().items_center().child(crate::text_menu::input(Input::new(&self.hex).appearance(false).px_0().font_family("Consolas"), &self.hex));
+        let hex = crate::form::text_box_frame_for(&gpui::Focusable::focus_handle(&self.hex, cx), true, &p).flex_1().h(px(28.0)).px(px(6.0)).flex().items_center().child(crate::text_menu::input(Input::new(&self.hex).appearance(false).px_0().text_font("Consolas"), &self.hex));
 
         let tip = sharex_l10n::tr(sharex_l10n::image_editor::ColorPickerPanel_Pickcolorfromscreen);
         let eyedropper = crate::controls::IconButton::new("pick-from-screen", sharex_icons::app::SCREEN_COLOR_PICKER)

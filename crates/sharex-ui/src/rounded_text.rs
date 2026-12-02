@@ -8,12 +8,11 @@
 //! SemiBold 13 is 69.15 unkerned and 68.94 kerned, and the reference's label is 69 wide.
 
 use gpui::{
-    px, App, Bounds, Element, ElementId, FontFeatures, GlobalElementId, InspectorElementId, LayoutId, Pixels, SharedString, ShapedLine,
+    px, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, Pixels, SharedString, ShapedLine,
     Style, TextAlign, Window,
 };
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 /// `text` (one line) in the inherited text style, kerned and as wide as Avalonia lays it out.
 pub fn rounded_text(text: impl Into<SharedString>) -> RoundedText {
@@ -47,12 +46,7 @@ fn painted_baseline(line_height: f32, ascent: f32, descent: f32) -> f32 {
 
 use crate::layout_round::round_up as round_layout_up;
 
-/// `features` with `kern` turned on, which HarfBuzz applies by default and GPUI's DirectWrite path doesn't.
-fn kerned(features: &FontFeatures) -> FontFeatures {
-    let mut list: Vec<(String, u32)> = features.0.iter().filter(|(tag, _)| tag != "kern").cloned().collect();
-    list.push(("kern".into(), 1));
-    FontFeatures(Arc::new(list))
-}
+use crate::fonts::kerned;
 
 /// See [`rounded_text`].
 pub struct RoundedText {
@@ -160,6 +154,8 @@ impl Element for RoundedText {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::FontFeatures;
+    use std::sync::Arc;
 
     #[test]
     fn widths_round_up_to_whole_device_pixels_as_avalonia_rounds_them() {

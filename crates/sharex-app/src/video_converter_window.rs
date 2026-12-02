@@ -5,6 +5,7 @@
 //! (`VideoConverterOptions`), saved as they change. Closing the window stops a conversion (`Dispose`).
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -511,7 +512,7 @@ impl Render for VideoConverterWindow {
             let on = o.video_quality_use_bitrate;
             quality_section = quality_section.child(
                 div().flex().mb(px(10.0)).child(
-                    check_box_with("vc-use-bitrate", div().font_family(theme.font_family).font_weight(FontWeight::NORMAL).child(tr(t::VideoConverterWindow_Use_a_target_bitrate)), on, idle, &p, move |v, _, cx| {
+                    check_box_with("vc-use-bitrate", div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(tr(t::VideoConverterWindow_Use_a_target_bitrate)), on, idle, &p, move |v, _, cx| {
                         let _ = view.update(cx, |this, cx| this.update(cx, |o| o.video_quality_use_bitrate = v));
                     }),
                 ),
@@ -560,7 +561,7 @@ impl Render for VideoConverterWindow {
         let auto_open = {
             let view = cx.entity().downgrade();
             // A `TextBlock` label: ShareX's font at Normal weight.
-            check_box_with("vc-auto-open", div().font_family(theme.font_family).font_weight(FontWeight::NORMAL).child(tr(t::VideoConverterWindow_Open_the_output_folder_when_finished)), o.auto_open_folder, idle, &p, move |v, _, cx| {
+            check_box_with("vc-auto-open", div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(tr(t::VideoConverterWindow_Open_the_output_folder_when_finished)), o.auto_open_folder, idle, &p, move |v, _, cx| {
                 let _ = view.update(cx, |this, cx| this.update(cx, |o| o.auto_open_folder = v));
             })
         };
@@ -607,7 +608,7 @@ impl Render for VideoConverterWindow {
                 .gap(px(8.0))
                 .text_color(hsla(button_text(ButtonContent::TextBlock, true, &p).rest))
                 .child(button_icon(i::PLAY, 13.0, false, true, &p))
-                .child(div().font_family(theme.font_family).font_weight(FontWeight::NORMAL).child(label))
+                .child(div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(label))
                 .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
         } else {
             let label = tr(t::VideoConverterWindow_Stop_encoding);
@@ -616,7 +617,7 @@ impl Render for VideoConverterWindow {
                 .gap(px(8.0))
                 .text_color(hsla(button_text(ButtonContent::TextBlock, true, &p).rest))
                 .child(button_icon(i::STOP, 13.0, false, true, &p))
-                .child(div().font_family(theme.font_family).font_weight(FontWeight::NORMAL).child(label))
+                .child(div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(label))
                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
         };
         let track = if p.is_dark() { Rgba8::argb(0x33FFFFFF) } else { Rgba8::argb(0x33000000) };
@@ -633,7 +634,7 @@ impl Render for VideoConverterWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

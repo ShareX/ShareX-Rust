@@ -2,6 +2,7 @@
 //! monitors drawn where the system places them, and the plain text report to copy, save or refresh.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::display_diagnostics::{self as dd, GpuiDisplay, LayoutMonitor, LogicalRect, OtherMonitor, Rect, Report};
 use crate::state::AppState;
 use gpui::component::input::{Position, Textarea, TextareaState};
@@ -543,7 +544,7 @@ fn labels(monitor: &LayoutMonitor, area: &ViewRect, theme: &Theme, window: &mut 
     let number = monitor.number.to_string();
     let caption = format!("{} × {}  ·  {}%", monitor.bounds.width, monitor.bounds.height, monitor.scale_percent);
     let measure = |text: &str, size: f32, weight: FontWeight| {
-        let font = gpui::Font { weight, ..gpui::font(theme.font_family) };
+        let font = gpui::Font { weight, ..sharex_ui::fonts::font(theme.font_family) };
         let run = gpui::TextRun { len: text.len(), font, color: hsla(p.text), background_color: None, underline: None, strikethrough: None };
         let width = f32::from(window.text_system().shape_line(SharedString::from(text.to_string()), px(size), &[run], None).width);
         (width, size * theme.line_height)
@@ -634,7 +635,7 @@ impl Render for DisplayDiagnosticsWindow {
             .capture_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -670,7 +671,7 @@ impl Render for DisplayDiagnosticsWindow {
                                     .py(px(9.0))
                                     .bg(hsla(p.control_background))
                                     .rounded(px(3.0))
-                                    .font_family("Cascadia Mono")
+                                    .text_font("Cascadia Mono")
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::NORMAL)
                                     .text_color(hsla(p.text))

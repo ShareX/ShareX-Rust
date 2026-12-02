@@ -15,6 +15,7 @@
 //!   busy), so the output shown no longer matches the format selected.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui::component::Sizable as _;
@@ -663,7 +664,7 @@ impl DirectoryIndexerWindow {
         };
         // `TextAlignment="Center"`: the input is as wide as its text (and the caret), centred in the box.
         let text = SharedString::from(self.depth_input.read(cx).value().to_string());
-        let run = gpui::TextRun { len: text.len(), font: gpui::font(sharex_ui::fonts::INTER), color: hsla(p.text), background_color: None, underline: None, strikethrough: None };
+        let run = gpui::TextRun { len: text.len(), font: sharex_ui::fonts::font(sharex_ui::fonts::INTER), color: hsla(p.text), background_color: None, underline: None, strikethrough: None };
         let text_width = f32::from(window.text_system().shape_line(text, px(13.0), &[run], None).width).ceil() + 2.0;
         fields::text_box(p)
             .flex_1()
@@ -811,7 +812,7 @@ impl DirectoryIndexerWindow {
                     .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .bg(hsla(p.control_background))
-                    .font_family("Consolas")
+                    .text_font("Consolas")
                     .text_size(px(13.0))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(hsla(p.text))
@@ -978,7 +979,7 @@ impl Render for DirectoryIndexerWindow {
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

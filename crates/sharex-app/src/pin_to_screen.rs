@@ -3,6 +3,7 @@
 //! middle click to reset, right click to close; arrow keys move it, Ctrl+C copies it, and a toolbar shows on hover.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use gpui::{
     div, img, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, CursorStyle, FocusHandle,
@@ -525,7 +526,7 @@ impl Render for PinnedImage {
             .size_full()
             .relative()
             .opacity(opacity)
-            .font_family(Theme::get(cx).font_family)
+            .text_font(Theme::get(cx).font_family)
             .text_size(px(13.0))
             .cursor(CursorStyle::OpenHand)
             .on_hover(cx.listener(|this, hovered, _, cx| {
@@ -776,7 +777,7 @@ impl Render for StartupWindow {
                 }
             }))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
