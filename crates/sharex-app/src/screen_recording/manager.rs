@@ -2369,7 +2369,7 @@ mod tests {
             inner: FakeRecorder,
             callbacks: RecorderCallbacks,
             output: PathBuf,
-            abort_seen: Arc<AtomicBool>,
+            abort_sent_rx: mpsc::Receiver<()>,
         }
         impl RecorderBackend for NoAbortHandleRecorder {
             fn prepare(&mut self) -> anyhow::Result<()> {
@@ -2393,12 +2393,11 @@ mod tests {
             // Deliberately keep the default `abort_handle() == None` implementation.
             fn wait(&mut self) -> anyhow::Result<RecordingResult> {
                 self.callbacks.emit_encoding_progress(25);
-                let deadline = Instant::now() + Duration::from_secs(2);
-                while !self.abort_seen.load(Ordering::SeqCst) && Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                // Give `wait_forwarding_events` a chance to poll `Abort`, then finish encoding normally.
-                std::thread::sleep(Duration::from_millis(40));
+                // Synchronize deterministically on the test callback queueing `RunnerCommand::Abort`
+                // (no sleep needed: `wait_forwarding_events` polls `cmd_rx` before reading `cb_rx` again).
+                self.abort_sent_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("Abort command queued after 25% progress");
                 self.callbacks.emit_encoding_progress(100);
                 std::fs::write(&self.output, b"NEW_ABORTED_GIF")?;
                 Ok(RecordingResult {
@@ -2427,8 +2426,8 @@ mod tests {
 
         let (cmd_tx, cmd_rx) = mpsc::channel();
         cmd_tx.send(RunnerCommand::Stop).unwrap();
-        let abort_seen = Arc::new(AtomicBool::new(false));
-        let abort_flag = abort_seen.clone();
+        let (abort_sent_tx, abort_sent_rx) = mpsc::channel();
+        let abort_sent_rx = std::cell::RefCell::new(Some(abort_sent_rx));
 
         let config = RecordingSessionConfig {
             final_output_path: final_path.clone(),
@@ -2446,7 +2445,7 @@ mod tests {
                 inner,
                 callbacks: cbs,
                 output,
-                abort_seen: abort_seen.clone(),
+                abort_sent_rx: abort_sent_rx.borrow_mut().take().expect("recorder built once"),
             }))
         });
 
@@ -2456,7 +2455,7 @@ mod tests {
             RunnerEvent::EncodingProgress(p) => {
                 if *p == 25 {
                     cmd_tx.send(RunnerCommand::Abort).unwrap();
-                    abort_flag.store(true, Ordering::SeqCst);
+                    abort_sent_tx.send(()).unwrap();
                 }
                 events.push(format!("{p}%"));
             }
