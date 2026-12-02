@@ -94,7 +94,9 @@ fn shape_kerned(text: &SharedString, window: &Window) -> (ShapedLine, Pixels, Pi
 /// where the C# label's `ToolTip.Tip` opens (#1104: Task settings > Image > "PNG compression level:" takes the
 /// pointer in its first 135 columns and its ink's 13 rows, not in the rest of its 210 by 18 box).
 pub fn over_ink(text: impl Into<SharedString>, child: impl gpui::IntoElement, area: impl FnOnce(gpui::Size<Pixels>) -> gpui::AnyElement + 'static) -> OverInk {
-    OverInk { text: text.into(), child: child.into_any_element(), area: Some(Box::new(area)) }
+    // Shaped as one line, as [`rounded_text`] shapes it.
+    let text = rounded_text(text).text;
+    OverInk { text, child: child.into_any_element(), area: Some(Box::new(area)) }
 }
 
 /// See [`over_ink`].
@@ -121,7 +123,16 @@ fn ink_hit_bounds(text: &SharedString, bounds: Bounds<Pixels>, window: &Window) 
         None => (0.0, line_box),
     };
     let width = round_layout_up(f32::from(line.width), scale).min(f32::from(bounds.size.width));
-    Bounds::new(bounds.origin + gpui::point(px(0.0), px(top)), gpui::size(px(width), px(bottom - top)))
+    let (top, bottom) = device_rows(f32::from(bounds.origin.y), top, bottom, scale);
+    Bounds::new(gpui::point(bounds.origin.x, px(top)), gpui::size(px(width), px(bottom - top)))
+}
+
+/// The hit rows `top <= y < bottom` below `origin_y` as whole device pixels (both edges rounded up), the same pixels
+/// the pointer takes them in. An area on those edges keeps them: GPUI rounds an element's origin and size to device
+/// pixels half toward zero, which would move fractional edges up a row.
+fn device_rows(origin_y: f32, top: f32, bottom: f32, scale: f32) -> (f32, f32) {
+    let top = round_layout_up(origin_y + top, scale);
+    (top, round_layout_up(origin_y + bottom, scale).max(top))
 }
 
 impl Element for OverInk {
@@ -302,6 +313,19 @@ mod tests {
         // At 150% the ink rounds out to device pixels: 9.8 is 14.7 device pixels, so 15 (10 logical).
         let (top, bottom) = text_hit_rows(16.0, 12.0, 9.8, 0.2, 1.5);
         assert!((top - 2.0).abs() < 1e-4 && (bottom - 12.0 - 1.0 / 1.5).abs() < 1e-4, "{top} {bottom}");
+    }
+
+    #[test]
+    fn a_labels_hit_rows_are_whole_device_pixels_from_their_edges_rounded_up() {
+        // "PNG compression level:" in Task settings (#1104): ink rows 3.88 to 16.88 of a line box at 190, so the pointer
+        // takes it in rows 194 to 206; GPUI would round the fractional origin down to 193.
+        assert_eq!(device_rows(190.0, 3.88, 16.88, 1.0), (194.0, 207.0));
+        // At 150% a device pixel is 2/3 of a logical one: 193.88 is 290.82 device pixels, so 291 (194).
+        let (top, bottom) = device_rows(190.0, 3.88, 16.88, 1.5);
+        assert!((top - 291.0 / 1.5).abs() < 1e-4 && (bottom - 311.0 / 1.5).abs() < 1e-4, "{top} {bottom}");
+        // Edges already on a device pixel stay, and an empty range stays empty.
+        assert_eq!(device_rows(190.0, 4.0, 17.0, 1.0), (194.0, 207.0));
+        assert_eq!(device_rows(190.0, 5.0, 5.0, 1.0), (195.0, 195.0));
     }
 
     #[test]
