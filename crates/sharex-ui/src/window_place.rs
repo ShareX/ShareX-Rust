@@ -77,7 +77,19 @@ fn place(display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App, origin: im
     let Some(metrics) = crate::sys::display_metrics(display.id(), display.visible_bounds()) else { return bounds };
     let client = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     let (x, y) = origin(metrics, client);
-    Bounds::new(gpui::point(gpui::px(x), gpui::px(y)), bounds.size)
+    let (w, h) = (client_length(client.0, metrics.scale), client_length(client.1, metrics.scale));
+    Bounds::new(gpui::point(gpui::px(x), gpui::px(y)), gpui::size(gpui::px(w), gpui::px(h)))
+}
+
+/// A client length of `logical` pixels as Avalonia's Windows backend sizes the client area at `scale`: it cuts the
+/// device length to whole pixels (`(int)(Width * RenderScaling)`), where GPUI rounds it, so a 650px window at 125%
+/// (812.5) is 812 high in the reference and was 813 here (#1087). The result is a whole number of device pixels, which
+/// GPUI keeps; a length that already is one (allowing for `f32` noise) stays as it is.
+fn client_length(logical: f32, scale: f32) -> f32 {
+    let device = logical * scale;
+    let whole = device.round();
+    let device = if (device - whole).abs() < 1e-3 { whole } else { device.floor() };
+    device / scale
 }
 
 /// Avalonia's `PixelRect.CenterRect`: where a rectangle of `size` goes to be centred in `rect` (x, y, width, height),
@@ -166,6 +178,21 @@ mod tests {
         // The Photo editor (1500x920): a 1516x928 rectangle, (1392 - 928) / 2 = 232. The reference's is 1px taller
         // (Avalonia keeps a 1px top border above the client area), at 231: the client areas are at the same place.
         assert_eq!(window_rect_origin(qhd, centred_origin(qhd, (1500.0, 920.0))), (522, 232));
+    }
+
+    #[test]
+    fn a_client_length_drops_the_half_device_pixel_as_avalonia_does() {
+        let device = |logical: f32, scale: f32| client_length(logical, scale) * scale;
+        // Measured on the reference at 125% (#1087): the Image converter's 650 is 812 (812.5), the Color picker's 790
+        // is 987 (987.5), the URL upload's 238 is 297 (297.5).
+        assert!((device(650.0, 1.25) - 812.0).abs() < 1e-3);
+        assert!((device(790.0, 1.25) - 987.0).abs() < 1e-3);
+        assert!((device(238.0, 1.25) - 297.0).abs() < 1e-3);
+        // Whole device lengths stay, f32 noise and all: 488 at 125%, 650 at 150%, and a length made from one.
+        assert!((device(488.0, 1.25) - 610.0).abs() < 1e-3);
+        assert!((device(650.0, 1.5) - 975.0).abs() < 1e-3);
+        assert!((device(812.0 / 1.25, 1.25) - 812.0).abs() < 1e-3);
+        assert_eq!(client_length(650.0, 1.0), 650.0);
     }
 
     #[test]

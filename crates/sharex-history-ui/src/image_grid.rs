@@ -16,6 +16,7 @@ use sharex_history::{HistoryItem, Wildcard};
 use sharex_icons::app as i;
 use sharex_l10n::{history as s, tr};
 use sharex_theme::Rgba8;
+use sharex_ui::layout_round::{round, round_up};
 use sharex_ui::{hsla, icon, Theme};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -135,10 +136,13 @@ fn preview_size(width: u32, height: u32, max_w: u32, max_h: u32) -> (u32, u32) {
     (((width as f64 * scale).round_ties_even() as u32).max(1), ((height as f64 * scale).round_ties_even() as u32).max(1))
 }
 
-/// Where a `size` box goes in `space`: centred, on whole device pixels as Avalonia's layout rounding places it.
+/// Where a `size` box goes in `space`: centred, on whole device pixels as Avalonia's layout rounding places it. Avalonia
+/// centres the box's desired size, which it rounds up to device pixels, so at 125% a 111px high thumbnail (138.75 device
+/// pixels) centres as 139 in a 188 pixel box: 24, not 25 (#1087). The box itself is drawn at its exact size.
 fn centered_offset(space: f32, size: f32, scale: f32) -> f32 {
     let scale = if scale > 0.0 { scale } else { 1.0 };
-    ((space - size) / 2.0 * scale).round_ties_even() / scale
+    let desired = sharex_ui::layout_round::round_up(size, scale) * scale;
+    ((space * scale - desired) / 2.0).round_ties_even() / scale
 }
 
 /// An RGBA image as a GPUI image (GPUI takes BGRA), with its size.
@@ -347,6 +351,17 @@ impl HistoryView {
         let settings = self.image_settings();
         let (tw, th) = (settings.thumbnail_size.width.max(32) as f32, settings.thumbnail_size.height.max(32) as f32);
         let header = settings.thumbnail_header_position;
+        // Avalonia rounds each element on its own: the thumbnail's box (a `Width`/`Height`) and the name's line up to
+        // device pixels, the card's margin and padding to the nearest (halves to even), so at 125% the 250x150 box is
+        // 313x188 device pixels and the 4px margin 5 (#1087).
+        let layout_scale = if self.scale_factor > 0.0 { self.scale_factor } else { 1.0 };
+        let (box_w, box_h) = (round_up(tw, layout_scale), round_up(th, layout_scale));
+        let name_line = { let t = Theme::get(cx); round_up(t.font_size * t.line_height, layout_scale) };
+        let card_edge = round(4.0, layout_scale);
+        // The name and the thumbnail are a `StackPanel Spacing="3"`, whose offsets and height round as a whole.
+        let shown = if matches!(header, HeaderPosition::Top | HeaderPosition::Bottom) { vec![name_line, box_h] } else { vec![box_h] };
+        let (gaps, stack_height) = sharex_ui::layout_round::stack(&shown, 3.0, layout_scale);
+        let stack_gap = gaps.first().copied().unwrap_or(0.0);
         let scale = 1.0_f32.max(self.scale_factor);
         let (columns, loaded) = self.grid.as_ref().map(|g| (g.columns.max(1), g.loaded_count)).unwrap_or((1, 0));
         let rows = loaded.div_ceil(columns);
@@ -373,7 +388,7 @@ impl HistoryView {
                 let thumb = self.grid.as_ref().and_then(|g| g.thumbs.get(&item.id));
                 let video = is_video(&item.file_path);
                 let play_icon = show_play_icon(&item.file_path, matches!(thumb, Some(Thumb::Ready(..))));
-                let mut frame = div().w(px(tw)).h(px(th)).relative().overflow_hidden().rounded(px(4.0)).bg(hsla(p.background_panel)).flex().items_center().justify_center();
+                let mut frame = div().w(px(box_w)).h(px(box_h)).relative().overflow_hidden().rounded(px(4.0)).bg(hsla(p.background_panel)).flex().items_center().justify_center();
                 frame = match thumb {
                     // `Stretch="Uniform" StretchDirection="DownOnly"`, centred on whole device pixels: a 199px wide
                     // thumbnail in a 250px box starts at 26, not 25. The reference's bitmaps are 96 DPI, so a pixel
@@ -384,8 +399,8 @@ impl HistoryView {
                         frame.child(
                             gpui::img(gpui::ImageSource::Render(img.clone()))
                                 .absolute()
-                                .left(px(centered_offset(tw, w, self.scale_factor)))
-                                .top(px(centered_offset(th, h, self.scale_factor)))
+                                .left(px(centered_offset(box_w, w, self.scale_factor)))
+                                .top(px(centered_offset(box_h, h, self.scale_factor)))
                                 .w(px(w))
                                 .h(px(h))
                                 .object_fit(gpui::ObjectFit::Fill),
@@ -408,8 +423,8 @@ impl HistoryView {
                     frame = frame.child(
                         div()
                             .absolute()
-                            .left(px(centered_offset(tw, PLAY_ICON_SIZE, self.scale_factor)))
-                            .top(px(centered_offset(th, PLAY_ICON_SIZE, self.scale_factor)))
+                            .left(px(centered_offset(box_w, PLAY_ICON_SIZE, self.scale_factor)))
+                            .top(px(centered_offset(box_h, PLAY_ICON_SIZE, self.scale_factor)))
                             .size(px(PLAY_ICON_SIZE))
                             .rounded(px(PLAY_ICON_SIZE / 2.0))
                             .bg(hsla(Rgba8::argb(PLAY_ICON_BACKGROUND)))
@@ -424,8 +439,8 @@ impl HistoryView {
                 }
                 let name = || {
                     div()
-                        .w(px(tw))
-                        .h(px(18.0))
+                        .w(px(box_w))
+                        .h(px(name_line))
                         .text_center()
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -446,8 +461,8 @@ impl HistoryView {
                         let _ = view.update(cx, |this, cx| this.focus_item(index, window, cx));
                     }
                 })
-                    .m(px(4.0))
-                    .p(px(4.0))
+                    .m(px(card_edge))
+                    .p(px(card_edge))
                     .rounded(px(6.0))
                     .scaled_border(1.0)
                     .border_color(hsla(if selected { p.accent_border } else { p.border }))
@@ -460,10 +475,10 @@ impl HistoryView {
                     .cursor_pointer()
                     .flex()
                     .flex_col()
-                    .gap(px(3.0))
+                    .h(px(stack_height + 2.0 * card_edge + 2.0 * sharex_ui::border::width_at(1.0, layout_scale)))
                     .when(header == HeaderPosition::Top, |d| d.child(name()))
-                    .child(frame)
-                    .when(header == HeaderPosition::Bottom, |d| d.child(name()))
+                    .child(frame.when(header == HeaderPosition::Top, |d| d.mt(px(stack_gap))))
+                    .when(header == HeaderPosition::Bottom, |d| d.child(name().mt(px(stack_gap))))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, e: &MouseDownEvent, window, cx| {
@@ -530,6 +545,9 @@ impl HistoryView {
             None => 0,
         };
         let rows = loaded.div_ceil(columns);
+        // The docked toolbar: padding 8 above and below a 40px search box, and its 1px bottom border.
+        let scale = window.scale_factor();
+        let toolbar_height = 2.0 * round(8.0, scale) + round_up(40.0, scale) + sharex_ui::border::width_at(1.0, scale);
         let list = uniform_list("image-history", rows, cx.processor(|this, range, window, cx| this.cards(range, window, cx))).track_scroll(&self.scroll).size_full();
         let list = sharex_ui::scroll_bar::reserve(list, &self.scroll, cx);
         let empty_text = if self.items.is_empty() { tr(s::HistoryWindows_No_image_history_items) } else { tr(s::ImageHistoryWindow_NoItemsMatchCurrentFilter) };
@@ -538,14 +556,16 @@ impl HistoryView {
             .size_full()
             .flex()
             .flex_col()
-            .child(div().px(px(10.0)).child(self.toolbar(cx)))
+            .child(div().px(px(round(10.0, scale))).child(self.toolbar(cx)))
             .child(
                 // One list of cards for screen readers; the rows are layout only.
                 sharex_ui::a11y::list_box(div().id("image-grid"), loaded)
                     .map(|d| sharex_ui::focus::list_area(d, &self.list_focus))
                     .flex_1()
                     .min_h_0()
-                    .m(px(6.0))
+                    // `Margin="6"` in the row under the toolbar: the top edge rounds from where the row starts.
+                    .m(px(round(6.0, scale)))
+                    .mt(px(sharex_ui::layout_round::margin_at(toolbar_height, 6.0, scale)))
                     .relative()
                     .child(list)
                     .child(sharex_ui::scroll_bar::vertical(&self.scroll))
@@ -689,5 +709,8 @@ mod tests {
         // places it.
         assert_eq!(centered_offset(250.0, 199.0, 1.0), 26.0);
         assert_eq!(centered_offset(250.0, 85.0, 1.0), 82.0);
+        // At 125% (#1087): a 111px high thumbnail is 138.75 device pixels, centred as 139 in the 188 pixel box (150
+        // rounded up): 24.5, to even 24, as measured on the reference.
+        assert!((centered_offset(188.0 / 1.25, 111.0, 1.25) * 1.25 - 24.0).abs() < 1e-4);
     }
 }
