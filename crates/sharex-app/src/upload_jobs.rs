@@ -352,16 +352,16 @@ pub fn drag_drop_upload_over(upload: sharex_ui::drop_target::DropUpload, task: T
     use sharex_ui::drop_target::DropUpload;
     match upload {
         DropUpload::Files(files) => upload_files_over(files, task, owner, cx),
-        DropUpload::Text(text) => upload_text(text, task, true, cx),
+        DropUpload::Text(text) => upload_text_over(text, task, true, owner, cx),
         DropUpload::Image { bitmap, or_text } => {
             let decoding = cx.background_spawn(async move { bitmap.decode() });
             cx.spawn(async move |cx| {
                 let image = decoding.await;
                 let _ = cx.update(|cx| match image {
-                    Some(image) => crate::tasks::run_capture_task(image, TaskMetadata::default(), task, cx),
+                    Some(image) => crate::tasks::run_capture_task_over(image, TaskMetadata::default(), task, owner, cx),
                     None => {
                         if let Some(text) = or_text {
-                            upload_text(text, task, true, cx);
+                            upload_text_over(text, task, true, owner, cx);
                         }
                     }
                 });
@@ -398,7 +398,12 @@ pub fn process_text_upload(text: String, task: TaskSettings, cx: &mut App) {
 }
 
 /// `UploadManager.UploadText` and `DoTextJobs`: the text, saved as a file first with `TextTaskSaveAsFile`.
-pub fn upload_text(mut text: String, task: TaskSettings, allow_custom_text: bool, cx: &mut App) {
+pub fn upload_text(text: String, task: TaskSettings, allow_custom_text: bool, cx: &mut App) {
+    upload_text_over(text, task, allow_custom_text, None, cx);
+}
+
+/// [`upload_text`] attributing the large-file confirmation prompt to `owner`.
+pub fn upload_text_over(mut text: String, task: TaskSettings, allow_custom_text: bool, owner: Option<AnyWindowHandle>, cx: &mut App) {
     if text.is_empty() {
         return;
     }
@@ -409,12 +414,17 @@ pub fn upload_text(mut text: String, task: TaskSettings, allow_custom_text: bool
         }
         text = advanced.text_custom.replace("%input", &text);
     }
-    upload_text_with_extension(text, task, &advanced.text_file_extension, cx);
+    upload_text_with_extension_over(text, task, &advanced.text_file_extension, owner, cx);
 }
 
 /// `WorkerTask.CreateTextUploaderTask` with its file name's extension changed to `extension`
 /// (`Path.ChangeExtension`), as the Directory indexer uploads its output; then `DoTextJobs`.
 pub fn upload_text_with_extension(text: String, task: TaskSettings, extension: &str, cx: &mut App) {
+    upload_text_with_extension_over(text, task, extension, None, cx);
+}
+
+/// [`upload_text_with_extension`] attributing the large-file confirmation prompt to `owner`.
+pub fn upload_text_with_extension_over(text: String, task: TaskSettings, extension: &str, owner: Option<AnyWindowHandle>, cx: &mut App) {
     if text.is_empty() {
         return;
     }
@@ -435,19 +445,19 @@ pub fn upload_text_with_extension(text: String, task: TaskSettings, extension: &
                 cx.update(|cx| {
                     // Removed from the main window meanwhile: the task was stopped.
                     if AppState::get(cx).tasks.iter().any(|t| t.id == id) {
-                        save_text_and_upload(id, text, chosen, task, cx);
+                        save_text_and_upload(id, text, chosen, task, owner, cx);
                     }
                 });
             })
             .detach();
         }
-        Some(ExistingFile::Use(path)) => save_text_and_upload(id, text, Some(path), task, cx),
-        Some(ExistingFile::Cancel) | None => save_text_and_upload(id, text, None, task, cx),
+        Some(ExistingFile::Use(path)) => save_text_and_upload(id, text, Some(path), task, owner, cx),
+        Some(ExistingFile::Cancel) | None => save_text_and_upload(id, text, None, task, owner, cx),
     }
 }
 
 /// `DoTextJobs`: saves the text to `path` (`TaskInfo.FilePath`, which also names the task after it), then uploads it.
-fn save_text_and_upload(id: u64, text: String, path: Option<PathBuf>, task: TaskSettings, cx: &mut App) {
+fn save_text_and_upload(id: u64, text: String, path: Option<PathBuf>, task: TaskSettings, owner: Option<AnyWindowHandle>, cx: &mut App) {
     let mut file_path = None;
     if let Some(path) = path {
         let saved = path.parent().map(std::fs::create_dir_all).transpose().and_then(|_| std::fs::write(&path, text.as_bytes()));
@@ -463,7 +473,7 @@ fn save_text_and_upload(id: u64, text: String, path: Option<PathBuf>, task: Task
             Err(e) => log::error!("saving the text failed: {e}"),
         }
     }
-    crate::upload::start(id, Payload::Data(DataKind::Text, Arc::from(text.into_bytes())), TEXT_UPLOAD_JOB, task, file_path, TaskMetadata::default(), cx);
+    crate::upload::start_over(id, Payload::Data(DataKind::Text, Arc::from(text.into_bytes())), TEXT_UPLOAD_JOB, task, file_path, TaskMetadata::default(), owner, cx);
 }
 
 fn html_encode(text: &str) -> String {
