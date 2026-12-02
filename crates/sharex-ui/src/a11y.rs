@@ -401,12 +401,31 @@ impl RangeA11y {
 
 /// Names a text box after its label. gpui-component's `Input` is already a `TextInput` node (a `PasswordInput` when
 /// masked) with its text as the value; without a name it would read its placeholder, and ShareX's text boxes draw
-/// their watermark themselves.
+/// their watermark themselves ([`crate::fields::watermark`]), which [`crate::text_menu::input`] hands to the node as
+/// its placeholder.
 pub fn text_input(input: gpui::component::input::Input, name: impl Into<SharedString>) -> gpui::component::input::Input {
     match non_empty(name.into()) {
         Some(name) => input.aria_label(name),
         None => input,
     }
+}
+
+thread_local! {
+    /// The watermark each text box drew in the frame being built, by its input state: [`note_watermark`].
+    static WATERMARKS: std::cell::RefCell<std::collections::HashMap<gpui::EntityId, SharedString>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Records that the text box of `state` draws `text` as its watermark in this frame. C#'s `TextBox` gives its
+/// `PlaceholderText` to UI Automation as the box's `HelpText` (measured on Avalonia 12, #1136); GPUI Kit's `Input` gives
+/// its placeholder to AccessKit, which makes it the `HelpText` while the box is empty. The watermark is drawn while the
+/// parent view renders, before the box is laid out, so [`take_watermark`] finds it when the box is.
+pub(crate) fn note_watermark(state: gpui::EntityId, text: SharedString) {
+    WATERMARKS.with(|w| w.borrow_mut().insert(state, text));
+}
+
+/// The watermark [`note_watermark`] recorded for `state` in this frame, once.
+pub(crate) fn take_watermark(state: gpui::EntityId) -> Option<SharedString> {
+    WATERMARKS.with(|w| w.borrow_mut().remove(&state))
 }
 
 #[cfg(test)]
