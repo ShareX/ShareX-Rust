@@ -524,6 +524,21 @@ fn stop_task(mut item: TaskItem, reason: &str, cx: &mut App) {
     item.status = TaskStatus::Stopped;
     list_task(&item, cx);
     release_image(item.id, cx);
+    task_completed(cx);
+}
+
+/// Whether a task with `status` still counts as busy (`WorkerTask.IsBusy`): queued, preparing, working or stopping.
+fn is_busy(status: TaskStatus) -> bool {
+    matches!(status, TaskStatus::InQueue | TaskStatus::Preparing | TaskStatus::Working | TaskStatus::Stopping)
+}
+
+/// `TaskManager.Task_TaskCompleted`: with `SaveSettingsAfterTaskCompleted`, the settings are saved once a task ends
+/// and no other task is queued or running (`!IsBusy`).
+pub fn task_completed(cx: &mut App) {
+    let state = AppState::get(cx);
+    if state.config.save_settings_after_task_completed && !state.tasks.iter().any(|t| is_busy(t.status)) {
+        AppState::get_mut(cx).save();
+    }
 }
 
 /// `WorkerTask.Dispose` (`KeepImage` off) and `ThumbnailItemViewModel.RefreshFromOwnedImage`: a finished task lets go
@@ -639,6 +654,7 @@ fn after_ocr(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delet
             notify_capture_done(&item, &task, cx);
             release_image(item.id, cx);
             crate::main_window::refresh(cx);
+            task_completed(cx);
         }
     }
 }
