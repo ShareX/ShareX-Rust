@@ -167,23 +167,38 @@ pub fn spacing_changed(old: &sharex_theme::Density, cx: &mut App) {
 pub(crate) fn nav_button(id: impl Into<gpui::ElementId>, label: &'static str, icon_key: &'static str, is_menu: bool, scale: f32, cx: &App) -> gpui::Stateful<gpui::Div> {
     let theme = Theme::get(cx);
     let (p, d) = (&theme.palette, &theme.density);
+    use sharex_ui::layout_round::{center, round, round_up};
     let hover = hsla(p.control_background_hover);
+    let height = round_up(d.nav_button_height, scale);
+    let (top, bottom) = (round(d.nav_button_padding.top, scale), round(d.nav_button_padding.bottom, scale));
+    // The content `Grid` (the 16px icon and the label's `TextBlock` line, each rounded up to device pixels) centred in
+    // the button as Avalonia centres it, then each of them centred in the grid: at 150% the grid is 7 device pixels
+    // below the padding and the icon 1 more, where GPUI's flex centring puts the label at 6 and the icon at 7.
+    let icon_size = round_up(16.0, scale);
+    let line = round_up(13.0 * theme.line_height, scale);
+    let grid = icon_size.max(line);
+    let grid_top = center(height - top - bottom, grid, scale);
+    let icon_top = grid_top + center(grid, icon_size, scale);
+    let label_top = grid_top + center(grid, line, scale);
     // A `Button` named after its label, as the C# navigation buttons are, also for the entries that open a menu.
     sharex_ui::a11y::button(div().id(id), label)
         .relative()
-        .h(px(sharex_ui::layout_round::round_up(d.nav_button_height, scale)))
+        .h(px(height))
         .pl(px(d.nav_button_padding.left))
         .pr(px(d.nav_button_padding.right))
-        .pt(px(d.nav_button_padding.top))
-        .pb(px(d.nav_button_padding.bottom))
+        .pt(px(top))
+        .pb(px(bottom))
         .rounded(px(4.0))
         .flex()
         .items_center()
         .hover(move |s| s.bg(hover))
-        .child(div().w(px(20.0)).flex().items_center().justify_center().child(icon(icon_key, 16.0, p.accent_icon)))
+        .child(div().w(px(20.0)).h(px(icon_size)).self_start().mt(px(icon_top)).flex().items_center().justify_center().child(icon(icon_key, 16.0, p.accent_icon)))
         .child(
             div()
                 .flex_1()
+                .self_start()
+                .mt(px(label_top))
+                .h(px(line))
                 .ml(px(d.nav_label_margin.left))
                 .mr(px(d.nav_label_margin.right))
                 .whitespace_nowrap()
@@ -449,9 +464,14 @@ impl MainWindow {
         let p = Theme::get(cx).palette.clone();
         let maximized = window.is_maximized();
         let is_dark = p.is_dark();
+        // `Height="38"` on the bar and `Width="46" Height="38"` on its buttons, rounded up to device pixels as Avalonia
+        // rounds a size (48 and 58 at 125%, where GPUI would cut them to 47 and 57).
+        let scale = window.scale_factor();
+        let bar_height = sharex_ui::layout_round::round_up(TITLE_BAR_HEIGHT, scale);
+        let caption_width = sharex_ui::layout_round::round_up(46.0, scale);
         // Each is a `Button` named as the C# app names it (`AutomationProperties.Name`).
         let caption = |id: &'static str, name: &'static str, area: Option<WindowControlArea>| {
-            let mut b = sharex_ui::a11y::button(div().id(id).group(sharex_ui::controls::BUTTON_GROUP), name).w(px(46.0)).h(px(TITLE_BAR_HEIGHT)).flex().items_center().justify_center();
+            let mut b = sharex_ui::a11y::button(div().id(id).group(sharex_ui::controls::BUTTON_GROUP), name).w(px(caption_width)).h(px(bar_height)).flex().items_center().justify_center();
             if let Some(a) = area {
                 b = b.window_control_area(a);
             }
@@ -461,7 +481,7 @@ impl MainWindow {
         let show_caption_buttons = !cfg!(target_os = "macos");
         div()
             .id("title-bar")
-            .h(px(TITLE_BAR_HEIGHT))
+            .h(px(bar_height))
             .flex_none()
             .flex()
             .items_center()
@@ -919,7 +939,7 @@ impl Render for MainWindow {
                 .absolute()
                 .inset_0(),
             )
-            .child(div().h(px(1.0)).flex_none().bg(hsla(p.border)))
+            // The title bar sits right inside the frame's 1px border (`Border#WindowFrame`), as in the reference.
             .child(title_bar)
             // `DragDrop.AllowDrop` is on the whole window, title bar included. Drag moves reach this listener whatever
             // the last input was, so the overlay follows them rather than GPUI's hover state.

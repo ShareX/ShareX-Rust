@@ -543,8 +543,9 @@ pub fn selectable_text_exact_lines(id: impl Into<SharedString>, text: impl Into<
     build(id.into(), text.into(), None, true, window, cx)
 }
 
-/// A [`selectable_text`] that also runs `on_click` when a single left click is released on it without having selected
-/// anything, so dragging over it still selects. For a value drawn as a link: the Metadata window's URLs (D041).
+/// A [`selectable_text_exact_lines`] that also runs `on_click` when a single left click is released on it without having
+/// selected anything, so dragging over it still selects. For a value drawn as a link: the Metadata window's URLs (D041),
+/// a `SelectableTextBlock` with the font's own line spacing.
 pub fn selectable_link(
     id: impl Into<SharedString>,
     text: impl Into<SharedString>,
@@ -552,7 +553,7 @@ pub fn selectable_link(
     window: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
-    build(id.into(), text.into(), Some(Rc::new(on_click)), false, window, cx)
+    build(id.into(), text.into(), Some(Rc::new(on_click)), true, window, cx)
 }
 
 /// Whether a left release runs the click action: the press was a plain single click and nothing is selected.
