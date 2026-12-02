@@ -49,6 +49,35 @@ pub fn toolbar_button(id: impl Into<ElementId>, icon_key: &'static str, label: i
         .child(icon_label(8.0, |size| button_icon(icon_key, size, active && enabled, enabled, p), crate::rounded_text::rounded_text(label)))
 }
 
+/// A `TextBlock` inside a `Button`: the `TextBlock` style's font (`ShareX.FontFamily.Default`, not the Inter of a
+/// button's own text content), Normal as `Button TextBlock` sets it (the global `TextBlock` style is SemiBold), and as
+/// wide as Avalonia lays it out ([`crate::rounded_text::rounded_text`]). Its line comes from [`icon_label`].
+pub fn button_text_block(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
+    let theme = crate::Theme::get(cx);
+    div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(crate::rounded_text::rounded_text(text))
+}
+
+/// `child`, a line `line` high, centred in a ShareX `Button` `height` pixels high (padding 10,6, a 1px border) where
+/// Avalonia's `ContentPresenter` puts it ([`crate::layout_round::content_offset`]), where GPUI's flex centring can be a
+/// pixel off: a 17 device pixel icon in a 40px button at 125% is 17 below the button's top in C#, 16 with flex
+/// centring (#1116). It fills the button's content box (the height less the padding and border, each rounded as
+/// Avalonia rounds them), which the button's flex centring places exactly, and puts `child` at the offset in it.
+pub fn button_content(height: f32, line: f32, child: impl IntoElement) -> gpui::Div {
+    let scale = crate::border::scale();
+    let outer = crate::layout_round::round_up(height, scale);
+    let inset = crate::border::width_at(1.0, scale) + crate::layout_round::round(6.0, scale);
+    let top = crate::layout_round::content_offset(outer, line, inset, scale) - inset;
+    // A flex column, so the child's top margin never collapses into a block parent's.
+    div().h(px(outer - 2.0 * inset)).flex().flex_col().child(div().mt(px(top)).child(child))
+}
+
+/// A `Button` `height` high holding only an `IconPresenter` of `FontSize="{size}"` ([`button_content`]): the icon at
+/// its box's rounded size ([`icon_slot`]).
+pub fn icon_only(height: f32, size: f32, icon: impl FnOnce(f32) -> crate::Icon) -> gpui::Div {
+    let slot = crate::layout_round::round_up(size, crate::border::scale());
+    button_content(height, slot, icon(slot))
+}
+
 /// The font size of a ShareX `Button` (`ControlStyles.axaml`), which its `IconPresenter` and `TextBlock` inherit.
 pub const BUTTON_FONT_SIZE: f32 = 13.0;
 

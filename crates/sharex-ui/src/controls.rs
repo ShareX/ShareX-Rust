@@ -129,13 +129,26 @@ impl RenderOnce for IconButton {
             None => button_frame(self.id, &p, self.active, self.disabled),
         };
         let frame = crate::a11y::name(frame, name);
+        // A `Width`/`Height` and the `IconPresenter`'s `FontSize` box are desired sizes, which Avalonia rounds up to
+        // device pixels: a 34px button is 43 at 125% (#1116), and the icon fills its box (13 is 17 at 125%, #1103).
+        let scale = crate::border::scale();
+        let round_up = |v: f32| crate::layout_round::round_up(v, scale);
+        let (w, h, slot) = (round_up(self.size), round_up(self.height.unwrap_or(self.size)), round_up(self.icon_size));
+        // Centred the Avalonia way ([`crate::layout_round::content_offset`], no padding inside the 1px border): at 150% a
+        // 24 device pixel icon in a 51 pixel button is 14 from its edge, where GPUI's flex centring puts it at 13.
+        let border = crate::border::width_at(1.0, scale);
+        let at = |outer: f32| crate::layout_round::content_offset(outer, slot, border, scale) - border;
         let mut el = frame
-            .w(px(self.size))
-            .h(px(self.height.unwrap_or(self.size)))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(button_icon(self.icon, self.icon_size, self.active, !self.disabled, &p))
+            .w(px(w))
+            .h(px(h))
+            .relative()
+            .child(
+                div()
+                    .absolute()
+                    .left(px(at(w)))
+                    .top(px(at(h)))
+                    .child(button_icon(self.icon, slot, self.active, !self.disabled, &p)),
+            )
             // As in `DropdownButton`: toolbars of icon buttons open popups that note the press that closed them.
             .child(crate::dismiss::release_watcher());
         // A disabled control shows no tooltip (`ToolTip.ShowOnDisabled` is off) but keeps its help text. Its text is

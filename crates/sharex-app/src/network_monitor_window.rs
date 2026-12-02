@@ -339,7 +339,7 @@ impl NetworkMonitorWindow {
                     .items_center()
                     .gap(px(14.0))
                     .child(div().ml(px(8.0)).mr(px(6.0)).size(px(11.0)).rounded(px(6.0)).bg(hsla(dot_color)).opacity(opacity))
-                    .child(div().text_size(px(18.0)).line_height(line(18.0, cx)).font_weight(FontWeight::SEMIBOLD).child(status)),
+                    .child(div().text_size(px(18.0)).line_height(line(18.0)).font_weight(FontWeight::SEMIBOLD).child(status)),
             )
             .child(labelled(tr(t::NetworkMonitorWindow_Target), self.combo(Combo::Target, 235.0, targets, self.target, p, window, cx), p))
             .child(labelled(tr(t::NetworkMonitorWindow_Check_every), self.combo(Combo::Interval, 78.0, intervals, self.interval, p, window, cx), p))
@@ -353,10 +353,10 @@ impl NetworkMonitorWindow {
     }
 
     /// The four `metric-card`s.
-    fn cards(&self, p: &Palette, cx: &App) -> impl IntoElement + use<> {
+    fn cards(&self, p: &Palette) -> impl IntoElement + use<> {
         let summary = self.monitor.summary(self.range, self.summary_time);
         let ms = |v: Option<f64>| v.map_or_else(|| "—".to_string(), milliseconds);
-        let value_line = line(21.0, cx);
+        let value_line = line(21.0);
         div()
             .flex()
             .gap(px(10.0))
@@ -400,7 +400,7 @@ impl NetworkMonitorWindow {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(section_heading(i::LINE_CHART, tr(t::NetworkMonitorWindow_Latency_history), line(15.0, cx), p))
+                    .child(section_heading(i::LINE_CHART, tr(t::NetworkMonitorWindow_Latency_history), line(15.0), p))
                     .child(metric_label(tr(t::NetworkMonitorWindow_Range), p))
                     .child(self.combo(Combo::Range, 150.0, ranges, selected, p, window, cx)),
             )
@@ -486,7 +486,7 @@ impl NetworkMonitorWindow {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(section_heading(i::LIST_RESTART, tr(t::NetworkMonitorWindow_Connection_events), line(15.0, cx), p))
+                    .child(section_heading(i::LIST_RESTART, tr(t::NetworkMonitorWindow_Connection_events), line(15.0), p))
                     .child(icon_button("nm-copy-all", i::COPY, tr(t::NetworkMonitorWindow_Copy_all), has_events, p).when(has_events, |d| {
                         d.on_click(cx.listener(|this, _, _, _| this.copy_all()))
                     }))
@@ -545,10 +545,11 @@ fn ping_opacity(progress: f32) -> f32 {
     }
 }
 
-/// A `TextBlock` line of `size`: the font's line spacing, which Avalonia's layout rounds up to a whole pixel (13px
-/// Segoe UI lines are 18 high, not 17.3).
-fn line(size: f32, cx: &App) -> Pixels {
-    px((size * Theme::get(cx).line_height).ceil())
+/// A `TextBlock` line of `size`: the font's line spacing, which Avalonia's layout rounds up to whole device pixels
+/// (13px Segoe UI lines are 18 high at 100%, not 17.3; a 15px heading is 23 device pixels at 125%, not the 24 of 20
+/// rounded first, #1116).
+fn line(size: f32) -> Pixels {
+    px(sharex_ui::form::text_block_line_scaled(size))
 }
 
 /// `{0:0} ms`.
@@ -728,7 +729,7 @@ impl Render for NetworkMonitorWindow {
             .size_full()
             .text_font(theme.font_family)
             .text_size(px(13.0))
-            .line_height(line(13.0, cx))
+            .line_height(line(13.0))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
@@ -741,7 +742,7 @@ impl Render for NetworkMonitorWindow {
                     .flex_col()
                     .gap(px(12.0))
                     .child(self.header(&p, window, cx))
-                    .child(self.cards(&p, cx))
+                    .child(self.cards(&p))
                     .child(self.history(&p, window, cx))
                     .child(self.events(&p, cx)),
             )

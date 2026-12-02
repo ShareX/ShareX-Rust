@@ -245,9 +245,11 @@ impl ActionsToolbarEditor {
 /// `TextBlock` 7 apart ([`sharex_ui::fields::icon_label`]). Add the click handler while `enabled`.
 pub(crate) fn toolbar_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &sharex_theme::Palette) -> gpui::Stateful<gpui::Div> {
     let text = div().text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest)).child(sharex_ui::rounded_text::rounded_text(label));
+    let scale = sharex_ui::border::scale();
     sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
-        .h(px(sharex_ui::layout_round::round_up(34.0, sharex_ui::border::scale())))
-        .px(px(9.0))
+        .h(px(sharex_ui::layout_round::round_up(34.0, scale)))
+        // A padding rounds halves to even on its own: 9px is 14 device pixels at 150%, where GPUI makes 13.5 into 13.
+        .px(px(sharex_ui::layout_round::round(9.0, scale)))
         .py(px(4.0))
         .flex()
         .items_center()
@@ -284,6 +286,7 @@ impl Render for ActionsToolbarEditor {
             })
         };
         // `Border.tool-panel.docked-top-toolbar`: padding 8, border 1,0,1,1, radius 0,0,4,4, column spacing 6.
+        let widths = window.use_keyed_state("actions-toolbar-editor-toolbar", cx, |_, _| sharex_ui::layout_round::Measured::default()).read(cx).clone();
         let toolbar = div()
             .p(px(8.0))
             .bg(hsla(p.background_panel))
@@ -294,11 +297,17 @@ impl Render for ActionsToolbarEditor {
             .rounded_bl(px(4.0))
             .rounded_br(px(4.0))
             .flex()
-            .gap(px(6.0))
-            .child(add)
-            .child(self.text_button("remove", i::TRASH, tr(m::ActionsToolbarEditorWindow_Remove), selected.is_some(), cx, |v, cx| v.remove(cx)))
-            .child(square("move-up", i::CHEVRON_UP, tr(m::ActionsToolbarEditorWindow_MoveUp), can_up, -1))
-            .child(square("move-down", i::CHEVRON_DOWN, tr(m::ActionsToolbarEditorWindow_MoveDown), can_down, 1));
+            // `Grid ColumnSpacing="6"`: each column starts at the widths and spacings before it, rounded.
+            .children(widths.row(
+                vec![
+                    add.into_any_element(),
+                    self.text_button("remove", i::TRASH, tr(m::ActionsToolbarEditorWindow_Remove), selected.is_some(), cx, |v, cx| v.remove(cx)).into_any_element(),
+                    square("move-up", i::CHEVRON_UP, tr(m::ActionsToolbarEditorWindow_MoveUp), can_up, -1).into_any_element(),
+                    square("move-down", i::CHEVRON_DOWN, tr(m::ActionsToolbarEditorWindow_MoveDown), can_down, 1).into_any_element(),
+                ],
+                6.0,
+                sharex_ui::border::scale(),
+            ));
 
         let hover = hsla(p.control_background_hover);
         // `ListBox ActionList`: one tab stop, the arrow keys move the selection.

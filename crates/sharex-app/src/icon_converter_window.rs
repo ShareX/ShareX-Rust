@@ -524,10 +524,8 @@ impl Render for IconConverterWindow {
                             .py(px(6.0))
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
                             .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_convert, &p).rest))
-                            .child(sharex_ui::controls::button_icon(i::FILE_DOWNLOAD, 12.0, false, can_convert, &p))
-                            .child(text_block(tr(s::IconConverterWindow_Convert), &theme))
+                            .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(i::FILE_DOWNLOAD, size, false, can_convert, &p), sharex_ui::fields::button_text_block(tr(s::IconConverterWindow_Convert), cx)))
                             .when(can_convert, |d| d.on_click(cx.listener(|this, _, window, cx| this.convert(window, cx)))),
                     ),
             )

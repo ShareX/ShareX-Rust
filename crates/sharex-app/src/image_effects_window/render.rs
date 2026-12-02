@@ -5,7 +5,7 @@ use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::{ComboId, EffectsModel, ImageEffectsWindow, Mode, IMAGE_EFFECTS_PAGE};
-use crate::image_resizer_window::{image_bounds, paint_checkerboard, section_heading, text_block, tool_panel};
+use crate::image_resizer_window::{image_bounds, paint_checkerboard, section_heading, tool_panel};
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, relative, size, Animation, AnimationExt, App, Bounds, ClickEvent, Context, Corners,
     ExternalPaths, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString,
@@ -35,9 +35,7 @@ fn picker_button(id: &'static str, icon_key: &'static str, tip: &'static str, en
 /// A bottom button: an icon and its text.
 fn bar_button(id: &'static str, icon_key: &'static str, text: &'static str, p: &Palette, cx: &App) -> gpui::Stateful<gpui::Div> {
     sharex_ui::a11y::name(dialog::button_for(id, sharex_ui::controls::ButtonContent::TextBlock, true, p), text)
-        .gap(px(8.0))
-        .child(sharex_ui::controls::button_icon(icon_key, 12.0, false, true, p))
-        .child(text_block(text, cx))
+        .child(fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(icon_key, size, false, true, p), fields::button_text_block(text, cx)))
 }
 
 impl ImageEffectsWindow {
