@@ -876,16 +876,10 @@ impl SettingsView {
         let d = self.density.clone().unwrap_or_else(|| Theme::get(cx).density.clone());
         let control_h = d.settings_control_min_height;
         let on_change = self.on_change.clone();
-        let labeled = |label: &Option<SharedString>, control: AnyElement| -> AnyElement {
+        // `stretch`: the control fills the rest of the row (a `TextBox` in the grid's `*` column).
+        let labeled = |label: &Option<SharedString>, control: AnyElement, stretch: bool| -> AnyElement {
             match label {
-                // `Grid ColumnDefinitions="190,*"`.
-                Some(l) => div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(div().w(px(label_width)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text)).child(l.clone()))
-                    .child(control)
-                    .into_any_element(),
+                Some(l) => labeled_row(l.clone(), label_width, hsla(p.text), control, stretch),
                 None => control,
             }
         };
@@ -966,7 +960,7 @@ impl SettingsView {
                     );
                     wrapper = crate::combo::with_drop_down(wrapper, list, 2);
                 }
-                labeled(label, wrapper.into_any_element())
+                labeled(label, wrapper.into_any_element(), false)
             }
             Row::Text { label, get, set, password, code_menu, enabled } => {
                 let value = get(cx);
@@ -984,7 +978,7 @@ impl SettingsView {
                     None => input,
                 };
                 let control = takes_no_pointer(settings_text_box_for(&state.focus_handle(cx), enabled, &p, &d), enabled).min_w(px(300.0)).flex_1().child(input).child(reveal_input(&state, cx)).into_any_element();
-                labeled(label, div().flex_1().flex().child(control).into_any_element())
+                labeled(label, div().flex_1().flex().child(control).into_any_element(), true)
             }
             Row::TextArea { label, get, set, min_height, enabled } => {
                 let value = get(cx);
@@ -1016,7 +1010,7 @@ impl SettingsView {
                     .py(px(d.settings_control_padding.top))
                     .child(crate::focus::reveal(&state.focus_handle(cx)))
                     .into_any_element();
-                labeled(label, div().flex_1().flex().child(control).into_any_element())
+                labeled(label, div().flex_1().flex().child(control).into_any_element(), true)
             }
             Row::Number { label, min, max, step: increment, single, get, set, suffix, enabled } => {
                 let value = get(cx);
@@ -1101,7 +1095,7 @@ impl SettingsView {
                     .child(crate::form::number_box_spin(&key, enabled, spin_dirs, 130.0, input, step(true), step(false), &p, &d))
                     .children(suffix.clone().map(|s| hint(s, &p)))
                     .into_any_element();
-                labeled(&Some(label.clone()), control)
+                labeled(&Some(label.clone()), control, false)
             }
             Row::Buttons { buttons, enabled } => {
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
@@ -1191,7 +1185,7 @@ impl SettingsView {
                         wrapper = wrapper.child(div().absolute().top(px(42.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(flyout.clone())).with_priority(2)));
                     }
                 }
-                labeled(label, wrapper.into_any_element())
+                labeled(label, wrapper.into_any_element(), false)
             }
             Row::Color { label, get, set, enabled } => {
                 let color = get(cx);
@@ -1261,7 +1255,7 @@ impl SettingsView {
                         ),
                     );
                 }
-                labeled(label, wrapper.into_any_element())
+                labeled(label, wrapper.into_any_element(), false)
             }
             Row::Visible { row, .. } | Row::Searched { row, .. } => self.row(key, row, label_width, window, cx),
             this_row @ Row::Tip { text, when, row, .. } => {
@@ -1270,11 +1264,20 @@ impl SettingsView {
                 // that inherits a section disables its card) but keeps the text as its help text.
                 let set = when.as_ref().is_none_or(|when| when(cx));
                 let shown = set && (when.is_some() || this_row.is_enabled(cx));
-                // The wrapper stays while the tip is off, so the control keeps its element state when it comes and
-                // goes. It is a flex column, so a check box in it keeps its own width (a block would stretch it and its
-                // hit target), and takes the check box's width itself, so the tip shows only over it.
+                // A row with a label puts the tip on the label's text and on its control ([`labeled_row`]), as C# sets
+                // it on both, so the gap between them and the rest of the label's column show none.
                 let id = SharedString::from(format!("{key}-tip"));
-                let control = if set { crate::a11y::with_help(text.clone(), || self.row(key, row, label_width, window, cx)) } else { self.row(key, row, label_width, window, cx) };
+                let tip = Rc::new(RowTip { key: id.clone(), text: text.clone(), shown, taken: std::cell::Cell::new(false) });
+                let control = with_row_tip(tip.clone(), || {
+                    if set { crate::a11y::with_help(text.clone(), || self.row(key, row, label_width, window, cx)) } else { self.row(key, row, label_width, window, cx) }
+                });
+                if tip.taken.get() {
+                    return control;
+                }
+                // Without a label (a check box, a row built on render) the tip covers the control. The wrapper stays
+                // while the tip is off, so the control keeps its element state when it comes and goes. It is a flex
+                // column, so a check box in it keeps its own width (a block would stretch it and its hit target), and
+                // takes the check box's width itself, so the tip shows only over it.
                 use crate::tooltip::TooltipExt as _;
                 // SemiBold: the tip is on the row's label and its control, not on a `Button` (measured on the C#
                 // Task settings > Image > PNG compression level: 315 wide, where Regular is narrower).
@@ -1287,10 +1290,77 @@ impl SettingsView {
                 // Segoe UI: 17.3 to 18). Beside a line of text rather than a taller control that is the row's height,
                 // so the row keeps it below its content, which stays where it is.
                 let line = label_line_height(Theme::get(cx).line_height, window.scale_factor());
-                div().flex().flex_col().min_h(px(line)).child(labeled(&Some(label.clone()), build(window, cx))).into_any_element()
+                div().flex().flex_col().min_h(px(line)).child(labeled(&Some(label.clone()), build(window, cx), true)).into_any_element()
             }
         }
     }
+}
+
+/// The tooltip of the row being built ([`Row::Tip`]): the prefix of its elements' ids, its text, whether it shows
+/// now, and whether a labeled row took it ([`labeled_row`]).
+struct RowTip {
+    key: SharedString,
+    text: SharedString,
+    shown: bool,
+    taken: std::cell::Cell<bool>,
+}
+
+thread_local! {
+    static ROW_TIP: RefCell<Option<Rc<RowTip>>> = const { RefCell::new(None) };
+}
+
+/// Builds a row with `tip` as the tooltip its [`labeled_row`] takes, and puts the outer one back after.
+fn with_row_tip<R>(tip: Rc<RowTip>, build: impl FnOnce() -> R) -> R {
+    /// Puts the outer tip back even if `build` panics.
+    struct Restore(Option<Rc<RowTip>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = self.0.take();
+            ROW_TIP.with(|t| *t.borrow_mut() = outer);
+        }
+    }
+    let _restore = Restore(ROW_TIP.with(|t| t.replace(Some(tip))));
+    build()
+}
+
+/// A settings row's label and control as `Row(label, editor)` lays them out: `Grid ColumnDefinitions="210,*"` with a
+/// `ColumnSpacing` of 8, the label a `TextBlock` in `FontWeight.Normal`, centred. `stretch`: the control fills the rest
+/// of the row (a `TextBox` in the `*` column). For rows built on render too ([`Row::Custom`]).
+///
+/// A row with a tooltip ([`Row::tooltip`]) shows it over the label's text and over the control only, as C#'s
+/// `Row(label, editor, tooltip)` sets `ToolTip.Tip` on the label and the editor (and Destination settings on the row's
+/// `Grid`, which has no background, so only its children take the pointer): measured on the reference (#1104), the
+/// label takes the pointer only in its text's ink ([`crate::rounded_text::over_ink`]), and the 8px gap, the rest of
+/// the label's column and the row right of a combo box show no tip.
+pub fn labeled_row(label: impl Into<SharedString>, label_width: f32, color: gpui::Hsla, control: AnyElement, stretch: bool) -> AnyElement {
+    use crate::tooltip::TooltipExt as _;
+    let label: SharedString = label.into();
+    // One row takes its tip, once.
+    let tip = ROW_TIP.with(|t| t.borrow_mut().take());
+    let text = match &tip {
+        Some(tip) if tip.shown => {
+            let (id, text) = (SharedString::from(format!("{}-label", tip.key)), tip.text.clone());
+            // SemiBold: the tip is on a `TextBlock` and the editor, not on a `Button` (measured on the C# Task settings
+            // > Image > PNG compression level: 315 wide, where Regular is narrower).
+            crate::rounded_text::over_ink(label.clone(), label, move |size| div().id(id).w(size.width).h(size.height).tip(text).into_any_element()).into_any_element()
+        }
+        _ => label.into_any_element(),
+    };
+    let control = match &tip {
+        Some(tip) => {
+            tip.taken.set(true);
+            // The wrapper stays while the tip is off, so the control keeps its element state when it comes and goes.
+            div().id(SharedString::from(format!("{}-control", tip.key))).flex().when(stretch, |d| d.flex_1()).when(tip.shown, |d| d.tip(tip.text.clone())).child(control).into_any_element()
+        }
+        None => control,
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(div().w(px(label_width)).flex_none().font_weight(FontWeight::NORMAL).text_color(color).child(text))
+        .child(control)
+        .into_any_element()
 }
 
 /// A settings `TextBox`'s input while the box is `enabled` or not. A disabled `TextBox` shows its text in
@@ -1972,6 +2042,40 @@ mod tests {
             let custom = || Row::Custom(Rc::new(|_, _| div().into_any_element()));
             assert!(!custom().tooltip_while_enabled("Tip", |_| false).is_enabled(cx));
             assert!(custom().tooltip_while_enabled("Tip", |_| true).is_enabled(cx));
+        });
+    }
+
+    fn row_tip(shown: bool) -> Rc<RowTip> {
+        Rc::new(RowTip { key: "k-tip".into(), text: "Tip".into(), shown, taken: std::cell::Cell::new(false) })
+    }
+
+    #[test]
+    fn a_labeled_row_takes_its_rows_tooltip_once() {
+        // C# sets the tip on the label and the editor (#1104): the labeled row takes it, so the row isn't wrapped.
+        let tip = row_tip(true);
+        with_row_tip(tip.clone(), || {
+            let _ = labeled_row("Label", 210.0, gpui::black(), div().into_any_element(), false);
+            // A second labeled row built in the same scope gets none.
+            assert!(ROW_TIP.with(|t| t.borrow().is_none()));
+        });
+        assert!(tip.taken.get());
+        // A tip that is off is taken too: the control keeps its wrapper, so its element state stays.
+        let off = row_tip(false);
+        with_row_tip(off.clone(), || labeled_row("Label", 210.0, gpui::black(), div().into_any_element(), true));
+        assert!(off.taken.get());
+    }
+
+    #[test]
+    fn a_row_without_a_label_leaves_its_tooltip_to_the_rows_wrapper() {
+        let tip = row_tip(true);
+        with_row_tip(tip.clone(), || ());
+        assert!(!tip.taken.get());
+        // Labeled rows outside a tipped row take nothing, and the outer scope comes back after an inner one.
+        assert!(ROW_TIP.with(|t| t.borrow().is_none()));
+        let outer = row_tip(true);
+        with_row_tip(outer.clone(), || {
+            with_row_tip(row_tip(true), || ());
+            assert!(ROW_TIP.with(|t| t.borrow().as_ref().is_some_and(|t| Rc::ptr_eq(t, &outer))));
         });
     }
 
