@@ -645,6 +645,8 @@ fn is_busy(status: TaskStatus) -> bool {
 /// `TaskManager.Task_TaskCompleted`: with `SaveSettingsAfterTaskCompleted`, the settings are saved once a task ends
 /// and no other task is queued or running (`!IsBusy`).
 pub fn task_completed(cx: &mut App) {
+    // `StartTasks`: a freed slot starts the next queued task.
+    crate::upload::start_queued(cx);
     let state = AppState::get(cx);
     if state.config.save_settings_after_task_completed && !state.tasks.iter().any(|t| is_busy(t.status)) {
         AppState::get_mut(cx).save();
