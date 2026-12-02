@@ -2,6 +2,7 @@
 //! `Controls/ImageComparisonSlider`): two images chosen from files, shown with a slider between them or as the
 //! difference preview, and their similarity. The comparison is `sharex_tools::image_comparer`, run off the UI thread.
 
+use sharex_ui::border::ScaledBorder;
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, Corners, Entity, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -127,7 +128,7 @@ impl ImageComparerWindow {
             .flex_1()
             .min_w_0()
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .p(px(12.0))
@@ -161,7 +162,8 @@ impl ImageComparerWindow {
 }
 
 impl Render for ImageComparerWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let similarity = match &self.comparison {
@@ -181,7 +183,7 @@ impl Render for ImageComparerWindow {
         };
         let header = div()
             .bg(hsla(p.background_toolbar))
-            .border_b_1()
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .px(px(16.0))
             .py(px(12.0))
@@ -199,7 +201,7 @@ impl Render for ImageComparerWindow {
             (Some(_), Mode::Slider) => body.child(div().absolute().inset(px(12.0)).child(self.slider.clone())),
             (Some(r), Mode::DiffView) => body.child(div().absolute().inset(px(12.0)).child(Self::diff_view(r.diff.clone(), r.comparison.diff.dimensions()))),
         };
-        let main = div().flex_1().min_h_0().flex().flex_col().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).overflow_hidden().child(header).child(body);
+        let main = div().flex_1().min_h_0().flex().flex_col().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).overflow_hidden().child(header).child(body);
         div()
             .id("image-comparer")
             .track_focus(&self.focus)

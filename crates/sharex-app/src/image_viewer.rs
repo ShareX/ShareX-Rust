@@ -12,6 +12,7 @@ pub(crate) mod model;
 
 pub use model::{status_text, Playlist, Zoom};
 
+use sharex_ui::border::ScaledBorder;
 use crate::main_window::thumbnails::{can_be_animated, play_animation, to_render_image};
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Corners,
@@ -560,7 +561,7 @@ impl ImageViewer {
                     .items_center()
                     .justify_center()
                     .rounded(px(4.0))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .bg(hsla(p.control_background))
                     .hover(move |s| s.bg(hover))
@@ -576,6 +577,7 @@ impl ImageViewer {
 
 impl Render for ImageViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         self.update_texture(window, cx);
         sharex_editor::surface::drop_images(window, self.stale.drain(..));
         let theme = Theme::get(cx);
@@ -608,7 +610,7 @@ impl Render for ImageViewer {
                     .px(px(10.0))
                     .py(px(7.0))
                     .bg(hsla(p.background_panel))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .rounded(px(4.0))
                     // The `TextBlock` style: 13px `ShareX.FontFamily.Default` in `Text.Secondary`, on a line Avalonia

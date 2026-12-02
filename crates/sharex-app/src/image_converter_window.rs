@@ -7,6 +7,7 @@
 //! WebP and JPEG chroma subsampling are what the logic crate does today (spec gap #157): lossy WebP shows no preview
 //! and Convert reports the encoder's error; the subsampling choice is kept but the output is 4:4:4.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::image_resizer_window::{
     image_bounds, image_count_text, is_nav_modifiers, is_select_all_key, paint_checkerboard, path_text, row_label,
@@ -616,7 +617,7 @@ impl ImageConverterWindow {
             color = color.child(
                 div().absolute().top(px(36.0)).left_0().child(
                     gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(
-                        div().id("convert-background-popup").occlude().bg(hsla(p.control_background)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
+                        div().id("convert-background-popup").occlude().bg(hsla(p.control_background)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
                     ))
                     .with_priority(3),
                 ),
@@ -884,7 +885,7 @@ impl ImageConverterWindow {
                 .child(
                     div()
                         .bg(hsla(p.background_toolbar))
-                        .border_b_1()
+                        .scaled_border_b(1.0)
                         .border_color(hsla(p.border))
                         .px(px(12.0))
                         // Padding 12,10 around a TextBlock line that Avalonia's layout rounding takes up to 18px.
@@ -902,6 +903,7 @@ impl ImageConverterWindow {
 
 impl Render for ImageConverterWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_convert = self.can_convert(cx);

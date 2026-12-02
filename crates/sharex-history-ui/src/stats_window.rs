@@ -1,6 +1,7 @@
 //! The Stats window (`StatsWindow.axaml`, `StatsCharts.cs`): totals, highlights, a calendar heat map, the time of
 //! day chart and the breakdowns by day of week, application, destination and file type.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use chrono::{Datelike, Duration, Local, NaiveDate, Weekday};
 use gpui::{
@@ -454,7 +455,7 @@ impl StatsView {
 }
 
 fn card(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0)).p(px(12.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0)).p(px(12.0))
 }
 
 fn section_title(text: &str, p: &Palette) -> gpui::Div {
@@ -1086,6 +1087,7 @@ enum AnyNote {
 
 impl Render for StatsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let colors = StatsColors::new(p.kind == sharex_theme::ThemeKind::Dark, p.accent_border);

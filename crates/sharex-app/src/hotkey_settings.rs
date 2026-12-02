@@ -1,6 +1,7 @@
 //! The Hotkey settings window (`HotkeySettingsWindow.axaml`): one row per hotkey with its task (picked from a
 //! menu grouped by category), an edit button, the hotkey (click, then press the keys) and its registration state.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::{
@@ -346,6 +347,7 @@ fn text_width(text: &str, family: &'static str, size: f32, window: &Window) -> f
 
 impl Render for HotkeySettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let state = AppState::get(cx);
@@ -360,9 +362,9 @@ impl Render for HotkeySettingsWindow {
         let toolbar = div()
             .p(px(8.0))
             .bg(hsla(p.background_panel))
-            .border_l_1()
-            .border_r_1()
-            .border_b_1()
+            .scaled_border_l(1.0)
+            .scaled_border_r(1.0)
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .rounded_bl(px(4.0))
             .rounded_br(px(4.0))
@@ -600,7 +602,7 @@ impl Render for HotkeySettingsWindow {
             .min_h_0()
             .p(px(8.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .flex()
@@ -703,7 +705,7 @@ impl Render for HotkeySettingsWindow {
                                 .px(px(8.0))
                                 .py(px(6.0))
                                 .bg(hsla(p.control_background))
-                                .border_1()
+                                .scaled_border(1.0)
                                 .border_color(hsla(Rgba8::rgb(0xEF4444)))
                                 .rounded(px(4.0))
                                 .flex()
@@ -730,7 +732,7 @@ impl Render for HotkeySettingsWindow {
                                 .px(px(8.0))
                                 .py(px(6.0))
                                 .bg(hsla(p.control_background))
-                                .border_1()
+                                .scaled_border(1.0)
                                 .border_color(hsla(p.border))
                                 .rounded(px(4.0))
                                 .flex()
@@ -777,7 +779,7 @@ impl Render for HotkeySettingsWindow {
                             .w(px(390.0))
                             .p(px(18.0))
                             .bg(hsla(p.background_panel))
-                            .border_1()
+                            .scaled_border(1.0)
                             .border_color(hsla(p.border))
                             .rounded(px(4.0))
                             .flex()
@@ -811,7 +813,7 @@ impl Render for HotkeySettingsWindow {
                                             .items_center()
                                             .rounded(px(4.0))
                                             .bg(hsla(Rgba8::rgb(0xDC2626)))
-                                            .border_1()
+                                            .scaled_border(1.0)
                                             .border_color(hsla(Rgba8::rgb(0xEF4444)))
                                             .text_color(hsla(Rgba8::WHITE))
                                             .hover(|s| s.bg(hsla(Rgba8::rgb(0xEF4444))))
@@ -855,7 +857,7 @@ impl Render for HotkeySettingsWindow {
                             .max_h(px(440.0))
                             .p(px(18.0))
                             .bg(hsla(p.background_panel))
-                            .border_1()
+                            .scaled_border(1.0)
                             .border_color(hsla(p.border))
                             .rounded(px(4.0))
                             .flex()
@@ -882,7 +884,7 @@ impl Render for HotkeySettingsWindow {
                                     .max_h(px(230.0))
                                     .p(px(10.0))
                                     .bg(hsla(p.control_background))
-                                    .border_1()
+                                    .scaled_border(1.0)
                                     .border_color(hsla(p.border))
                                     .rounded(px(4.0))
                                     .track_scroll(&snippet_scroll)

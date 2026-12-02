@@ -3,6 +3,7 @@
 //! text without a transform, else a dark box below the text, and ends the editing on Escape (cancel), Ctrl+Enter
 //! (commit), a command, another document or a history change.
 
+use sharex_ui::border::ScaledBorder;
 use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, Subscription, Window, div, px};
@@ -162,7 +163,7 @@ impl PhotoEditorWindow {
             .min_w(px(20.0))
             .min_h(px(place.min_height))
             .rounded(px(if focused { 3.0 } else { 0.0 }))
-            .map(|d| if focused { d.border_2().bg(hsla(sharex_theme::photo_editor::colors::FIELD)) } else { d.border_1() })
+            .map(|d| if focused { d.scaled_border(2.0).bg(hsla(sharex_theme::photo_editor::colors::FIELD)) } else { d.scaled_border(1.0) })
             .border_color(hsla(accent))
             .text_size(px(place.font_size))
             .text_color(hsla(foreground))

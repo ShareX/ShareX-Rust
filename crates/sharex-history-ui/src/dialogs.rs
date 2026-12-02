@@ -1,6 +1,7 @@
 //! The History window's in-window dialogs (`ModalOverlay`): statistics, import folder, settings, edit item and
 //! the prompts (edit tag, rename file, delete).
 
+use sharex_ui::border::ScaledBorder;
 use crate::history_window::{HistoryView, WindowSettings};
 use sharex_core::settings::history::ImageHistoryThumbnailHeaderPosition as HeaderPosition;
 use crate::widgets::{by_value, text_box, text_button};
@@ -457,7 +458,7 @@ impl HistoryView {
             .w(px(width))
             .p(px(18.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .child(body);
@@ -694,7 +695,7 @@ fn number_box(id: &'static str, name: &'static str, state: &Entity<InputState>, 
             .id(SharedString::from(format!("{id}-{suffix}")))
             .w(px(34.0))
             .h_full()
-            .border_l_1()
+            .scaled_border_l(1.0)
             .border_color(hsla(p.border))
             .flex()
             .items_center()

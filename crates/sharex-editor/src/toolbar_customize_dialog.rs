@@ -39,7 +39,8 @@ struct DragSlot {
 struct DragPreview(Slot);
 
 impl Render for DragPreview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let p = Theme::get(cx).palette.clone();
         let content: AnyElement = match &self.0 {
             Slot::Item(id) => match crate::toolbar_items::ToolbarLayout::editor(&[]).items.iter().find(|i| i.id == *id) {
@@ -289,7 +290,8 @@ impl Focusable for ToolbarCustomizationDialog {
 }
 
 impl Render for ToolbarCustomizationDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let p = Theme::get(cx).palette.clone();
         let caption = |text: String| div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(text);
         let hover = hsla(p.control_background_hover);

@@ -1,6 +1,7 @@
 //! The window's layout (`ImageEffectsWindow.axaml`): the Presets and Effects panels (320 wide), the options panel
 //! (360), the preview, and the button row.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::{ComboId, EffectsModel, ImageEffectsWindow, Mode, IMAGE_EFFECTS_PAGE};
 use crate::image_resizer_window::{image_bounds, paint_checkerboard, section_heading, text_block, tool_panel};
@@ -239,7 +240,7 @@ impl ImageEffectsWindow {
             .id("effects-preview")
             .size_full()
             .relative()
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .overflow_hidden()
@@ -330,6 +331,7 @@ impl ImageEffectsWindow {
 
 impl Render for ImageEffectsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         if !self.focus.contains_focused(window, cx) && window.focused(cx).is_none() {

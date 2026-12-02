@@ -2,6 +2,7 @@
 //! `BorderlessWindowViewModel`): a window picked from the list or typed by its title, made borderless and sized to its
 //! monitor, or put back. The window calls are `sharex_tools::borderless_window`, on Windows only as in ShareX.
 
+use sharex_ui::border::ScaledBorder;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -223,7 +224,7 @@ impl BorderlessWindow {
             .overflow_y_scroll()
             .py(px(4.0))
             .bg(hsla(p.background_menu))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(6.0))
     }
@@ -255,7 +256,7 @@ impl BorderlessWindow {
             .flex()
             .items_center()
             .rounded(px(4.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .bg(hsla(p.control_background))
             .hover(move |s| s.bg(hover))
@@ -301,7 +302,7 @@ impl BorderlessWindow {
 
 /// `Border.tool-panel`.
 fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
 /// `TextBlock.section-heading`.
@@ -316,6 +317,7 @@ fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
 
 impl Render for BorderlessWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_toggle = !self.title(cx).is_empty();

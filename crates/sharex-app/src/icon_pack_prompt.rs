@@ -7,6 +7,7 @@
 //! A new settings file never shows it: the start screen comes first and turns it off. It shows for a settings file
 //! that had the start screen turned off before this prompt existed, which reads `ShowIconPackPrompt` as on.
 
+use sharex_ui::border::ScaledBorder;
 use crate::start_screen::{fit_window, icon_pack, measure, primary_button, set_icon_pack, text_block, Fit, Placement};
 use crate::state::AppState;
 use gpui::{
@@ -150,7 +151,7 @@ impl IconPackPrompt {
             .flex_1()
             .min_w_0()
             .bg(hsla(p.background_panel))
-            .border(px(2.0))
+            .scaled_border(2.0)
             .border_color(hsla(if selected { p.accent_border } else { p.border }))
             .rounded(px(10.0))
             .p(px(12.0))
@@ -175,7 +176,8 @@ impl IconPackPrompt {
 }
 
 impl Render for IconPackPrompt {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let pack = icon_pack(&AppState::get(cx).config.theme_options);

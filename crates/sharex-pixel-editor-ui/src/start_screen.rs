@@ -1,6 +1,7 @@
 //! `StartScreen`'s drawing: quick actions, the size templates and the recent files, shown while no sprite is open.
 //! What it lists and how thumbnails are made is in [`crate::start`].
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -122,14 +123,14 @@ fn action_button(id: &'static str, text: &'static str, primary: bool, command: &
     if primary {
         let (start, fg) = (p.accent_start, p.accent_foreground);
         base.bg(accent_gradient(&p))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.accent_border))
             .text_color(hsla(fg))
             .hover(move |s| s.bg(hsla(start)))
             .active(|s| s.opacity(0.85))
             .child(text)
     } else {
-        base.border_2()
+        base.scaled_border(2.0)
             .border_color(hsla(c::SECONDARY_BORDER))
             .text_color(hsla(c::TEXT))
             .hover(|s| s.bg(hsla(c::HOVER)).border_color(hsla(c::SECONDARY_BORDER_HOVER)))
@@ -166,7 +167,7 @@ fn template_button(i: usize, template: (i32, i32), cx: &mut Context<PixelEditorW
         .px(px(7.0))
         .py(px(2.0))
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(c::BUTTON_BORDER))
         .flex()
         .items_center()

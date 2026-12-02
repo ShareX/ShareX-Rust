@@ -2,6 +2,7 @@
 //! kind. Part 5c1 has the document, pixel layers, the mask being edited, smart objects, frames and fill layers; text,
 //! shape and artboard layers come with 5c2, and adjustment layers with the adjustment editors (part 8).
 
+use sharex_ui::border::ScaledBorder;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -851,12 +852,12 @@ impl PhotoEditorWindow {
             .bg(hsla(c))
             .text_color(hsla(sharex_theme::photo_editor::colors::TEXT))
             .flex()
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(if focused { accent } else { sharex_theme::photo_editor::colors::FIELD_BORDER }))
             .px(px(5.0))
             .py(px(2.0))
             .relative()
-            .when(focused, |d| d.child(div().absolute().inset_0().rounded(px(1.0)).border_1().border_color(hsla(accent))))
+            .when(focused, |d| d.child(div().absolute().inset_0().rounded(px(1.0)).scaled_border(1.0).border_color(hsla(accent))))
             .child(sharex_ui::text_menu::frame(true))
             .child(
                 div()

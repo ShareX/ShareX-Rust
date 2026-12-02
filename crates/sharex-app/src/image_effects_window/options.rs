@@ -1,6 +1,7 @@
 //! The selected effect's options (`ImageEffectOptionsPanel`): one row per browsable property, its editor picked by the
 //! property's kind (`CreateEditor`), and the gradient editor (`GradientOptionsPanel`).
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::{ComboId, ImageEffectsWindow};
 use crate::image_resizer_window::row_label;
@@ -513,7 +514,7 @@ impl ImageEffectsWindow {
             .occlude()
             .min_w(px(380.0))
             .bg(hsla(p.control_background))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(5.0))
             .p(px(12.0))
@@ -608,7 +609,7 @@ impl ImageEffectsWindow {
                         .id(SharedString::from(format!("effects-num-{row}-{suffix}")))
                         .w(px(30.0))
                         .h_full()
-                        .border_l_1()
+                        .scaled_border_l(1.0)
                         .border_color(hsla(p.border))
                         .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
                         .flex()
@@ -796,7 +797,7 @@ fn swatch(color: Rgba8, w: f32, h: f32) -> gpui::Div {
         .h(px(h))
         .flex_none()
         .rounded(px(3.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(Rgba8::rgb(0x707070)))
         .overflow_hidden()
         .child(sharex_ui::controls::checker(w, 4.0, Rgba8::WHITE, Rgba8::rgb(0xCCCCCC)).relative().child(div().absolute().inset_0().bg(hsla(color))))
@@ -814,7 +815,7 @@ fn popup(key: &str, content: AnyElement, p: &Palette) -> AnyElement {
                     .id(SharedString::from(format!("{key}-popup")))
                     .occlude()
                     .bg(hsla(p.control_background))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .rounded(px(4.0))
                     .p(px(8.0))

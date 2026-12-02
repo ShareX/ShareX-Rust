@@ -8,6 +8,7 @@
 //! the selected image. The preview is rebuilt off the UI thread a moment after the images change, and plays with the
 //! frame delay, as many times as the loop options say.
 
+use sharex_ui::border::ScaledBorder;
 use crate::image_resizer_window::{image_count_text, path_text, row_label, section_heading, text_block, tool_panel};
 use crate::image_thumbnailer_window::ThumbnailList;
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -359,7 +360,7 @@ impl AnimatedGifMakerWindow {
                 .id(SharedString::from(format!("{id}-{suffix}")))
                 .w(px(34.0))
                 .h_full()
-                .border_l_1()
+                .scaled_border_l(1.0)
                 .border_color(hsla(p.border))
                 .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
                 .flex()
@@ -527,7 +528,7 @@ impl AnimatedGifMakerWindow {
     fn preview_panel(&self, p: &Palette) -> impl IntoElement {
         let header = div()
             .bg(hsla(p.background_toolbar))
-            .border_b_1()
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .px(px(12.0))
             .py(px(10.0))
@@ -592,6 +593,7 @@ fn row_label_owned(text: String, p: &Palette) -> gpui::Div {
 
 impl Render for AnimatedGifMakerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_create = self.can_create();

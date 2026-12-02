@@ -4,6 +4,7 @@
 //! `sharex_tools::video_thumbnailer` on a background thread; the options are the task's tools settings
 //! (`VideoThumbnailOptions`), saved as they change. Created thumbnails are uploaded with the task when Upload is on.
 
+use sharex_ui::border::ScaledBorder;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -464,7 +465,7 @@ impl VideoThumbnailerWindow {
                 .id(SharedString::from(format!("{id}-{suffix}")))
                 .w(px(34.0))
                 .h_full()
-                .border_l_1()
+                .scaled_border_l(1.0)
                 .border_color(hsla(p.border))
                 .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
                 .flex()
@@ -561,7 +562,7 @@ impl VideoThumbnailerWindow {
 }
 
 pub(crate) fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
 pub(crate) fn heading(text: &'static str, p: &Palette) -> gpui::Div {
@@ -579,6 +580,7 @@ fn text_button(id: &'static str, label: &'static str, enabled: bool, p: &Palette
 
 impl Render for VideoThumbnailerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let idle = !self.busy;

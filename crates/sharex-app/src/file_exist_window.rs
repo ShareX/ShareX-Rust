@@ -16,6 +16,7 @@
 //! save (Cancel), where the reference overwrites the file; and Use unique name takes the next free name when the one
 //! the button shows was taken meanwhile (another task's window).
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use gpui::component::input::InputState;
 use gpui::{
@@ -282,7 +283,7 @@ impl FileExistWindow {
             .flex()
             .items_center()
             .rounded(px(4.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .bg(hsla(p.control_background))
             .hover(move |s| s.bg(hover))
@@ -348,7 +349,8 @@ fn file_name(path: &Path) -> String {
 }
 
 impl Render for FileExistWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let lh = theme.line_height;
@@ -363,7 +365,7 @@ impl Render for FileExistWindow {
             .px(px(10.0))
             .py(px(8.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(6.0))
             .flex()

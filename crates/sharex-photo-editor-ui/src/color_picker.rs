@@ -3,6 +3,7 @@
 //! a warning with the nearest web colour, the HSB, RGB, Lab and CMYK values and the hex, web colours only, and the
 //! opacity. [`pick_color`] opens it as `ColorPickerDialog.ShowAsync`.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -611,7 +612,7 @@ impl ColorPickerView {
         let checked = self.picker.borrow().mode == mode;
         let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
         let glyph = div().flex_none().size(px(14.0)).rounded_full().flex().items_center().justify_center().map(|d| {
-            if checked { d.bg(hsla(accent)).child(div().size(px(6.0)).rounded_full().bg(hsla(Rgba8::rgb(0x000000)))) } else { d.border_1().border_color(hsla(c::TEXT_DIM)) }
+            if checked { d.bg(hsla(accent)).child(div().size(px(6.0)).rounded_full().bg(hsla(Rgba8::rgb(0x000000)))) } else { d.scaled_border(1.0).border_color(hsla(c::TEXT_DIM)) }
         });
         div()
             .id(SharedString::from(format!("pe-picker-mode-{mode:?}")))
@@ -646,6 +647,7 @@ impl ColorPickerView {
 
 impl Render for ColorPickerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         for image in self.retired.drain(..) {
             window.drop_image(image).ok();
         }
@@ -777,7 +779,7 @@ impl Render for ColorPickerView {
                 v.drag_to(false, e.position, cx);
                 cx.notify();
             }));
-        let pickers = div().flex().gap(px(4.0)).child(div().border_1().border_color(hsla(FRAME)).child(field)).child(strip_host);
+        let pickers = div().flex().gap(px(4.0)).child(div().scaled_border(1.0).border_color(hsla(FRAME)).child(field)).child(strip_host);
         let web_only = picker.web_only;
         let view = cx.entity().downgrade();
         let web_box = controls::check_box("pe-picker-web", tr(s::ColorPickerDialog_OnlyWebColors), web_only, move |on, _, cx| {
@@ -845,7 +847,7 @@ impl Render for ColorPickerView {
             .child(div().text_color(hsla(c::TEXT_DIM)).child("new"))
             .child(
                 div()
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(FRAME))
                     .child(div().w(px(70.0)).h(px(34.0)).bg(to_hsla(color)))
                     .child(
@@ -877,7 +879,7 @@ impl Render for ColorPickerView {
                     div()
                         .id("pe-picker-web-swatch")
                         .size(px(14.0))
-                        .border_1()
+                        .scaled_border(1.0)
                         .border_color(hsla(Rgba8::rgb(0x808080)))
                         .bg(to_hsla(Color::rgba(web.r, web.g, web.b, 255)))
                         .cursor_pointer()

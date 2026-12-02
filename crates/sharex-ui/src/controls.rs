@@ -2,6 +2,7 @@
 //! height 40, 1px border, corner radius 4, `Control.Background`, `Control.Background.Hover` while hovered,
 //! the accent gradient when active, and 35% opacity when disabled.
 
+use crate::border::ScaledBorder;
 use crate::{accent_gradient, hsla, icon, tooltip::TooltipExt, Theme};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
@@ -119,7 +120,7 @@ impl RenderOnce for IconButton {
                     .group(BUTTON_GROUP)
                     .flex_none()
                     .rounded(px(radius))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(gpui::transparent_black())
                     .when(self.disabled, |d| d.opacity(0.35))
                     .when(!self.disabled, move |d| d.hover(move |s| s.bg(hover).border_color(border)));
@@ -285,7 +286,7 @@ pub fn button_frame_with(id: impl Into<ElementId>, p: &sharex_theme::Palette, ac
         .role(gpui::Role::Button)
         .flex_none()
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border));
     let base = if active { base.bg(accent_gradient(p)) } else { base.bg(hsla(p.control_background)) };
     let base = base

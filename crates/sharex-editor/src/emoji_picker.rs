@@ -191,6 +191,7 @@ fn tile(index: usize, size: u32, p: &sharex_theme::Palette, entity: &Entity<Emoj
 
 impl Render for EmojiPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let p = Theme::get(cx).palette.clone();
         let entity = cx.entity();
         let viewport = window.viewport_size();

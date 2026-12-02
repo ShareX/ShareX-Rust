@@ -21,6 +21,7 @@
 //!   box presses it (`WithAccessKey`); the letters are underlined once Alt has been pressed, until the next click.
 //! - `on_closed` runs once, however the box goes, or at once when it can't open, so whatever waits on it goes on.
 
+use crate::border::ScaledBorder;
 use crate::native;
 use crate::scroll_bar::ScrollBarExt;
 use crate::size_to_content::{fit_window, measure, Fit, Placement};
@@ -502,6 +503,7 @@ impl MessageBoxView {
 
 impl Render for MessageBoxView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let lh = theme.line_height;
@@ -582,7 +584,7 @@ impl Render for MessageBoxView {
         });
         let footer = div()
             .bg(hsla(p.background_toolbar))
-            .border_t_1()
+            .scaled_border_t(1.0)
             .border_color(hsla(p.border))
             .px(r(14.0))
             .py(r(12.0))

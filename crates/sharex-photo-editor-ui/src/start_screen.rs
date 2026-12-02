@@ -1,6 +1,7 @@
 //! `StartScreen`: shown in the canvas area while no document is open. Quick actions on the left (New file, Open, new
 //! from the clipboard or a screenshot), the recent files on the right as a list or as tiles.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::window::PhotoEditorWindow;
 use gpui::{
@@ -121,14 +122,14 @@ fn action_button(id: &'static str, text: &'static str, primary: bool, command: &
     if primary {
         let (start, fg) = (p.accent_start, p.accent_foreground);
         base.bg(accent_gradient(&p))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.accent_border))
             .text_color(hsla(fg))
             .hover(move |s| s.bg(hsla(start)))
             .active(|s| s.opacity(0.85))
             .child(text)
     } else {
-        base.border_2()
+        base.scaled_border(2.0)
             .border_color(hsla(c::SECONDARY_BORDER))
             .text_color(hsla(c::TEXT))
             .hover(|s| s.bg(hsla(c::HOVER)).border_color(hsla(c::SECONDARY_BORDER_HOVER)))

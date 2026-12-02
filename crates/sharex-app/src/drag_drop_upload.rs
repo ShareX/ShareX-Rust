@@ -3,6 +3,7 @@
 //! draggable with left-click, dismissible with right-click, uploading dropped files and folders via
 //! `upload_jobs::upload_files`.
 
+use sharex_ui::border::ScaledBorder;
 use crate::state::AppState;
 use gpui::{
     div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, ExternalPaths,
@@ -171,6 +172,7 @@ pub fn show(task: Option<TaskSettings>, cx: &mut App) {
 
 impl Render for DragDropUploadWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         // `PointerExited`: GPUI sends no mouse event when the pointer leaves the window, so the window's own hover flag
@@ -187,7 +189,7 @@ impl Render for DragDropUploadWindow {
             .opacity(opacity)
             .rounded(px(10.0))
             .bg(accent_gradient(&p))
-            .border(px(border_px))
+            .scaled_border(border_px)
             .border_color(hsla(p.accent_foreground))
             // `Cursor="SizeAll"`.
             .cursor(sharex_ui::cursor::size_all())

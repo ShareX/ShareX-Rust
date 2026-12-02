@@ -8,6 +8,7 @@
 //! new window. The options are the task's capture settings (`CaptureSettingsReference.ScrollingCaptureOptions`),
 //! written back when OK closes the Options overlay.
 
+use sharex_ui::border::ScaledBorder;
 use crate::screen_recording::{BorderAccent, RegionOutlineWindow};
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -657,7 +658,7 @@ impl ScrollingCaptureWindow {
                 .id(SharedString::from(format!("{id}-{suffix}")))
                 .w(px(34.0))
                 .h_full()
-                .border_l_1()
+                .scaled_border_l(1.0)
                 .border_color(hsla(p.border))
                 .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
                 .flex()
@@ -750,7 +751,7 @@ impl ScrollingCaptureWindow {
                     .max_h(px(620.0))
                     .p(px(18.0))
                     .bg(hsla(p.background_panel))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .rounded(px(4.0))
                     .flex()
@@ -837,7 +838,7 @@ impl ScrollingCaptureWindow {
             .relative()
             .p(px(1.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .overflow_hidden()
@@ -871,6 +872,7 @@ fn compact_button(id: &'static str, key: &'static str, label: &'static str, enab
 
 impl Render for ScrollingCaptureWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let idle = !self.capturing && !self.busy;
@@ -878,9 +880,9 @@ impl Render for ScrollingCaptureWindow {
         let toolbar = div()
             .p(px(8.0))
             .bg(hsla(p.background_panel))
-            .border_l_1()
-            .border_r_1()
-            .border_b_1()
+            .scaled_border_l(1.0)
+            .scaled_border_r(1.0)
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .rounded_bl(px(4.0))
             .rounded_br(px(4.0))

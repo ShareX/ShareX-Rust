@@ -3,6 +3,7 @@
 //! (`PhotoEditorWindow.cs`), opening and closing (`PhotoEditorWindow.Lifetime.cs`) and the start screen shown while
 //! no document is open.
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::canvas::{self, CanvasFrame, CanvasGeometry, RulerFrame};
 use crate::documents::{self, DocumentEntry};
@@ -1201,7 +1202,7 @@ impl PhotoEditorWindow {
                     .gap(px(8.0))
                     .cursor_pointer()
                     .bg(hsla(if active { c::CHROME } else { c::TAB_INACTIVE }))
-                    .when(active, |d| d.border_t_2().border_color(hsla(accent)))
+                    .when(active, |d| d.scaled_border_t(2.0).border_color(hsla(accent)))
                     .tip_styled(tip, tooltip_style())
                     // The busy overlay is modal: a tool's slow work belongs to the document shown.
                     .on_mouse_down(MouseButton::Left, cx.listener(move |v, _, _, cx| {
@@ -1487,6 +1488,7 @@ fn is_tool_shortcut(k: &gpui::Keystroke, hidden: &[String]) -> bool {
 
 impl Render for PhotoEditorWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx);
         let (font, line_height) = (theme.font_family, theme.line_height);
         // `ActivateView`'s Deactivate and Activate, before anything is drawn for the document now active.

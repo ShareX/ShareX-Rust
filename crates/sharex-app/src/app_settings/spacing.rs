@@ -2,6 +2,7 @@
 //! mode, a slider for each spacing area, Reset, and a preview of the main window part the last slider moved
 //! (`SpacingPreview`). Every change applies at once.
 
+use sharex_ui::border::ScaledBorder;
 use crate::menus::{self, NavAction};
 use crate::state::AppState;
 use crate::theme::{reset_spacing, set_spacing, spacing};
@@ -169,7 +170,7 @@ fn preview(window: &mut Window, cx: &mut App) -> AnyElement {
     };
     div()
         .bg(hsla(p.background_main))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .rounded(px(6.0))
         .p(px(12.0))
@@ -210,7 +211,7 @@ fn sidebar_preview(scale: f32, cx: &App) -> AnyElement {
         .flex_none()
         .min_w(px(d.nav_min_width))
         .bg(hsla(p.background_toolbar))
-        .border_r_1()
+        .scaled_border_r(1.0)
         .border_color(hsla(p.border))
         .text_size(px(13.0))
         .child(panel)

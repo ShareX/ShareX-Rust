@@ -4,6 +4,7 @@
 #[path = "task_settings_screen_recorder.rs"]
 mod screen_recorder;
 
+use sharex_ui::border::ScaledBorder;
 use crate::destination_menu_model::{destinations_overridden, set_destinations_overridden};
 use crate::menus::{destination_entries, DestinationBinding, DestinationTarget};
 use crate::state::AppState;
@@ -1064,7 +1065,7 @@ impl Pages {
                 .track_scroll(&scroll)
                 .p(px(4.0))
                 .rounded(px(4.0))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(p.border))
                 .bg(hsla(if enabled { p.background_main } else { p.control_background_disabled }))
                 .when(!enabled, |d| d.opacity(0.6))

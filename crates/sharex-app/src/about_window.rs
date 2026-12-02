@@ -6,6 +6,7 @@
 //! is checked when the window opens: "Checking for updates...", then "ShareX is up to date.", "Update check failed." or
 //! a button that opens the update window (`update_check`).
 
+use sharex_ui::border::ScaledBorder;
 use gpui::{
     div, img, prelude::FluentBuilder, px, size, App, AppContext, Context, FocusHandle, FontWeight, Global,
     ImageSource, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, RenderImage, SharedString,
@@ -186,7 +187,7 @@ impl AboutWindow {
             UpdateStatus::Failed => text(tr(m::AboutWindow_UpdateCheckFailed)).into_any_element(),
             UpdateStatus::Available(release) => {
                 let release = release.clone();
-                // The line and the 1px transparent border rounded as the section links' are ([`Self::sections_view`]).
+                // The line rounded as the section links' is ([`Self::sections_view`]), and the 1px transparent border scaled.
                 let scale = window.scale_factor();
                 div()
                     .w_full()
@@ -200,7 +201,7 @@ impl AboutWindow {
                             .text_size(px(LINK_FONT_SIZE))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(hsla(p.link))
-                            .border(px(sharex_ui::layout_round::round(1.0, scale)))
+                            .scaled_border(1.0)
                             .border_color(gpui::transparent_black())
                             .underline()
                             .cursor_pointer()
@@ -318,7 +319,7 @@ impl AboutWindow {
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(link_color)
                                 // The Fluent `HyperlinkButton` keeps its 1px transparent border and underlines its text.
-                                .border(px(round(1.0, scale)))
+                                .scaled_border(1.0)
                                 .border_color(gpui::transparent_black())
                                 .underline()
                                 .cursor_pointer()
@@ -356,6 +357,7 @@ const LINK_FONT_SIZE: f32 = 14.0;
 
 impl Render for AboutWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let logo = self.logo(window);
         let theme = Theme::get(cx).clone();
         let p = &theme.palette;

@@ -2,6 +2,7 @@
 //! text encoded as a QR code that follows the window's size, scanned from the screen, a region or an image file, and
 //! copied, saved or uploaded. Generating and scanning are `sharex_tools::qr_code`, off the UI thread.
 
+use sharex_ui::border::ScaledBorder;
 use crate::state::AppState;
 use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::{
@@ -290,7 +291,7 @@ impl QrCodeWindow {
                 .id(if up { "qr-size-up" } else { "qr-size-down" })
                 .w(px(34.0))
                 .h_full()
-                .border_l_1()
+                .scaled_border_l(1.0)
                 .border_color(hsla(p.border))
                 .when(!up, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
                 // At its limit the `RepeatButton` is disabled: #585858 (measured).
@@ -359,11 +360,12 @@ fn svg(image: &RgbaImage) -> String {
 
 /// `Border.tool-panel` with `Padding="16"`.
 fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(16.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(16.0))
 }
 
 impl Render for QrCodeWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let has_code = self.preview.is_some();

@@ -3,6 +3,7 @@
 
 pub mod a11y;
 pub mod auto_complete;
+pub mod border;
 pub mod code_menu;
 pub mod color_picker;
 pub mod combo;

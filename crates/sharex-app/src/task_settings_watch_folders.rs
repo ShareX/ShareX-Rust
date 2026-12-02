@@ -2,6 +2,7 @@
 //! (`TaskSettingsWindow`'s `WatchFolderEditorOverlay`): Watch folders on or off for the task, and its folders added,
 //! edited and removed. Watching them is `watch_folders.rs` (WF-01).
 
+use sharex_ui::border::ScaledBorder;
 use super::{s, Pages, Target};
 use gpui::component::input::InputState;
 use gpui::{
@@ -175,7 +176,7 @@ fn list(t: Target, state: &Entity<WatchFoldersState>, window: &mut Window, cx: &
         .track_scroll(&scroll)
         .py(px(3.0))
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .bg(hsla(p.background_main))
         .flex()
@@ -352,7 +353,7 @@ fn editor_overlay(t: Target, state: &Entity<WatchFoldersState>, window: &mut Win
         .p(px(16.0))
         .pb(px(20.0))
         .bg(hsla(p.background_panel))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .rounded(px(8.0))
         .flex()

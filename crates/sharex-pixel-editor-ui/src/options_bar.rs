@@ -3,6 +3,7 @@
 
 
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -475,7 +476,7 @@ impl PixelEditorWindow {
                         div()
                             .id(("px-option-color", i))
                             .size(px(18.0))
-                            .border_1()
+                            .scaled_border(1.0)
                             .border_color(hsla(c::GUTTER))
                             .bg(hsla(crate::overlays::rgba(color)))
                             .cursor_pointer()
@@ -528,7 +529,7 @@ impl PixelEditorWindow {
                         .min_w(px(96.0))
                         .py(px(3.0))
                         .rounded(px(3.0))
-                        .border_1()
+                        .scaled_border(1.0)
                         .border_color(hsla(c::GUTTER))
                         .bg(hsla(c::MENU))
                         .text_size(px(12.0))

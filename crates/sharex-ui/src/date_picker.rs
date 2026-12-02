@@ -19,6 +19,7 @@
 //! values drawn, each knowing its place among all the column's values; the band's row is selected, and in the column
 //! with the keyboard it claims the focus, so stepping the column reads the new value.
 
+use crate::border::ScaledBorder;
 use crate::{combo, hsla, vector::{svg_hex, vector}};
 use gpui::{
     div, prelude::FluentBuilder, px, App, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
@@ -345,7 +346,7 @@ pub fn date_picker(id: impl Into<ElementId>, picker: DatePicker, p: &Palette, wi
         .w(px(WIDTH))
         .h(px(HEIGHT))
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(base(p, 0x99)))
         .bg(hsla(alt(p, 0x66)))
         .when(!picker.open, |d| d.hover(move |st| st.bg(hover_bg).border_color(hover_border)))
@@ -484,7 +485,7 @@ fn flyout(state: &Entity<DatePickerState>, picker: &Rc<DatePicker>, widths: [f32
         .flex_col()
         .overflow_hidden()
         .rounded(px(FLYOUT_RADIUS))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(flyout_border(p)))
         .bg(hsla(p.background_menu))
         // The items are drawn in the window's font (measured: Segoe UI SemiBold at 13px on Windows).

@@ -8,6 +8,7 @@
 //! margins 7,1,7,3 (first) and 7,3,7,3, separators with margins 7,9,7,7. They follow the Tool menus spacing slider
 //! (`Theme::density`). All columns are as wide as the widest button.
 
+use crate::border::ScaledBorder;
 use crate::form::switch_pill;
 use crate::scroll_bar::ScrollBarExt;
 use crate::{hsla, icon, Theme};
@@ -167,6 +168,7 @@ fn column_width(categories: &[ToolCategory], editing: bool, width_of: impl Fn(&s
 
 impl Render for ToolGrid {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let d = theme.density.clone();
@@ -289,7 +291,7 @@ impl Render for ToolGrid {
             // The labels inside the grid's buttons are drawn Regular (measured on the reference).
             .font_weight(FontWeight::NORMAL)
             .bg(hsla(p.background_menu))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(frame.border))
             .rounded(px(frame.radius))
             .map(|g| crate::flyout::thickness_padding(g, d.tool_grid_padding))

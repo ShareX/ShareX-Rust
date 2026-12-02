@@ -1,5 +1,6 @@
 //! Live screen recording control bar & 1px region border (`ScreenRecordWindow.axaml(.cs)`).
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::region_border::{
     match_layer_monitor, monitor_local_border_rect, paint_dashed_rect, BorderAccent, LayerMonitor,
@@ -959,6 +960,7 @@ impl ScreenRecordWindow {
 
 impl Render for ScreenRecordWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let scale = self.geometry.scale;
@@ -1226,7 +1228,7 @@ impl Render for ScreenRecordWindow {
             .rounded(px(8.0))
             .overflow_hidden()
             .bg(hsla(p.background_toolbar))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .child(toolbar_content);
 

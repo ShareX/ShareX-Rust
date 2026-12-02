@@ -8,6 +8,7 @@
 //! goes through the shared http layer of `sharex-uploaders` (so the proxy settings apply) on a background thread with
 //! a timeout; the startup check is silent unless a newer version exists.
 
+use sharex_ui::border::ScaledBorder;
 use gpui::{
     div, prelude::FluentBuilder, px, size, App, AppContext, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -409,6 +410,7 @@ struct UpdateWindow {
 
 impl Render for UpdateWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let notes_scroll = sharex_ui::focus::keyed_scroll("update-notes", window, cx);
         let theme = Theme::get(cx);
         let (p, font_family, lh) = (theme.palette.clone(), theme.font_family, theme.line_height);
@@ -453,7 +455,7 @@ impl Render for UpdateWindow {
         let body = div()
             .p(px(14.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(6.0))
             .flex()

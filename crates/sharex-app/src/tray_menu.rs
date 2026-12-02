@@ -32,7 +32,8 @@ struct TrayMenuGlobal {
 impl Global for TrayMenuGlobal {}
 
 impl Render for TrayMenuWindow {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let Some(menu) = self.menu.clone() else { return div().id("tray-menu-window") };
         div()
             .id("tray-menu-window")

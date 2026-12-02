@@ -2,6 +2,7 @@
 //! the group's tools on a right press or a press held 450 ms), Edit Toolbar, the foreground and background colours
 //! with their switch and default buttons, Quick Mask and Screen Mode.
 
+use sharex_ui::border::ScaledBorder;
 use std::time::Duration;
 
 use gpui::{
@@ -477,11 +478,11 @@ fn tool_flyout_look(cx: &gpui::App) -> std::rc::Rc<sharex_ui::flyout::MenuLook> 
 /// `CreateSwatch`: the colour (22 square, opaque) in a white 1px border inside a dark 1px outline.
 fn swatch(id: &'static str, color: Rgba8, tip: String) -> gpui::Stateful<gpui::Div> {
     sharex_ui::a11y::button(div().id(id), tip.clone())
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(SWATCH_OUTLINE))
         .cursor_pointer()
         .bar_tip(tip)
-        .child(div().border_1().border_color(hsla(Rgba8::rgb(0xFFFFFF))).child(div().size(px(22.0)).bg(hsla(color))))
+        .child(div().scaled_border(1.0).border_color(hsla(Rgba8::rgb(0xFFFFFF))).child(div().size(px(22.0)).bg(hsla(color))))
 }
 
 /// `CreateWidgetButton`: just the glyph, no chrome (`Button.swatch-icon`).

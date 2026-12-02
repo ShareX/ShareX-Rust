@@ -23,6 +23,7 @@
 //! background), and the highlighted item with Fluent's focus rectangle once the keyboard has moved it. Neither shows
 //! after a click, as in Avalonia, where they belong to `:focus-visible`.
 
+use crate::border::ScaledBorder;
 use crate::hsla;
 use gpui::{
     div, prelude::FluentBuilder, px, App, Bounds, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
@@ -451,7 +452,7 @@ fn handle_key(e: &KeyDownEvent, state: &Entity<ComboState>, keys: &ComboKeys, wi
             cx.notify();
         }),
         Action::Page(down) => state.update(cx, |s, cx| {
-            page(&s.scroll, down);
+            page(&s.scroll, down, window.scale_factor());
             cx.notify();
         }),
         Action::Tab { back } => tab(back, keys, window, cx),
@@ -462,9 +463,10 @@ fn handle_key(e: &KeyDownEvent, state: &Entity<ComboState>, keys: &ComboKeys, wi
 /// The border of a [`crate::form::combo_list`], inside which its `ScrollViewer` pages.
 const LIST_BORDER: f32 = 1.0;
 
-/// Scrolls an open list a page down or up (`ScrollViewer.PageDown`), leaving its highlight where it is.
-pub(crate) fn page(scroll: &ScrollHandle, down: bool) {
-    let page = scroll.bounds().size.height - px(2.0 * LIST_BORDER);
+/// Scrolls an open list a page down or up (`ScrollViewer.PageDown`), leaving its highlight where it is, in a window
+/// at `scale`.
+pub(crate) fn page(scroll: &ScrollHandle, down: bool, scale: f32) {
+    let page = scroll.bounds().size.height - px(2.0 * crate::border::width_at(LIST_BORDER, scale));
     let y = page_offset(scroll.offset().y, scroll.max_offset().y, page, down);
     scroll.set_offset(gpui::point(scroll.offset().x, y));
 }
@@ -494,9 +496,9 @@ pub fn focus_ring(p: &Palette) -> impl IntoElement {
     div()
         .absolute()
         .inset_0()
-        .border(px(2.0))
+        .scaled_border(2.0)
         .border_color(hsla(primary))
-        .child(div().size_full().border_1().border_color(hsla(secondary)))
+        .child(div().size_full().scaled_border(1.0).border_color(hsla(secondary)))
 }
 
 /// [`focus_ring`] over its item, drawn after the rest of the window yet clipped where the item is: Avalonia draws its

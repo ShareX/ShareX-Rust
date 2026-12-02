@@ -3,6 +3,7 @@
 //! `ActionsToolbarList` at once, rebuilds the toolbar and saves the settings. Escape closes it, Delete removes the
 //! selected action.
 
+use sharex_ui::border::ScaledBorder;
 use crate::state::AppState;
 use gpui::{
     div, prelude::FluentBuilder, px, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, Global,
@@ -261,6 +262,7 @@ impl Focusable for ActionsToolbarEditor {
 
 impl Render for ActionsToolbarEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let list = AppState::get(cx).config.actions_toolbar_list.clone();
@@ -284,9 +286,9 @@ impl Render for ActionsToolbarEditor {
         let toolbar = div()
             .p(px(8.0))
             .bg(hsla(p.background_panel))
-            .border_l_1()
-            .border_r_1()
-            .border_b_1()
+            .scaled_border_l(1.0)
+            .scaled_border_r(1.0)
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .rounded_bl(px(4.0))
             .rounded_br(px(4.0))
@@ -319,7 +321,7 @@ impl Render for ActionsToolbarEditor {
             .min_h_0()
             .overflow_y_scroll()
             .bg(hsla(p.background_main))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .flex()
             .flex_col();

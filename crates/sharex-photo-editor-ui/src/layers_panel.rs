@@ -2,6 +2,7 @@
 //! of layers (visibility, thumbnails, masks, names and badges), which selects, renames, reorders by dragging and opens
 //! the layer menu, and the buttons under it (link, style, mask, fill or adjustment layer, group, new layer, delete).
 
+use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::controls;
 use crate::thumbnails::ThumbCache;
@@ -366,9 +367,9 @@ impl PhotoEditorWindow {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(div().flex_none().border_b_1().border_color(hsla(EDGE)).child(header))
+            .child(div().flex_none().scaled_border_b(1.0).border_color(hsla(EDGE)).child(header))
             .child(list)
-            .child(div().flex_none().border_t_1().border_color(hsla(EDGE)).child(footer))
+            .child(div().flex_none().scaled_border_t(1.0).border_color(hsla(EDGE)).child(footer))
             .into_any_element()
     }
 
@@ -899,7 +900,7 @@ fn layer_row(
         Some((key, size)) => div().size(px(26.0)).flex().items_center().justify_center().child(icon(key, size, c::TEXT)),
         None => {
             let image: Arc<RenderImage> = thumbs.layer(doc, layer);
-            div().size(px(32.0)).border_1().border_color(hsla(frame)).child(img(ImageSource::Render(image)).size(px(30.0)).object_fit(ObjectFit::Contain))
+            div().size(px(32.0)).scaled_border(1.0).border_color(hsla(frame)).child(img(ImageSource::Render(image)).size(px(30.0)).object_fit(ObjectFit::Contain))
         }
     };
     thumbs_row = thumbs_row.child(
@@ -930,7 +931,7 @@ fn layer_row(
                 .id(("pe-layer-mask", n))
                 .flex_none()
                 .size(px(32.0))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(if editing_mask { c::WHITE } else { THUMB_FRAME }))
                 .when(!layer.mask_enabled, |d| d.opacity(0.4))
                 .tip_styled(tr(s::LayersPanel_MaskThumbnailTip), crate::window::tooltip_style())
@@ -1007,7 +1008,7 @@ fn layer_row(
         .relative()
         .flex_none()
         .h(px(38.0))
-        .border_b_1()
+        .scaled_border_b(1.0)
         .border_color(hsla(ROW_LINE))
         .when(selected, |d| d.bg(hsla(ROW_SELECTED)))
         // Avalonia centres in the 37 above the line rounding halves to even (a 32 thumbnail 2 down, not 3): centring
