@@ -240,12 +240,43 @@ fn body_wrap_width(card_width: f32) -> f32 {
 /// The height of a text notification's card, from what it shows. The text sits 16 px below the top and above the
 /// action buttons, or 16 px above the bottom without them, and never takes more than `max(96, ToastWindowSize.Height)`.
 pub fn text_card_height(has_title: bool, body_lines: usize, buttons: Option<f32>, size_height: i32) -> f32 {
-    let body = body_lines.min(BODY_MAX_LINES) as f32 * BODY_LINE_HEIGHT;
-    let title = if has_title { TITLE_LINE_HEIGHT } else { 0.0 };
-    let gap = if has_title && body_lines > 0 { TITLE_BODY_GAP } else { 0.0 };
-    let content = (title + gap + body).max(ICON_BOX).min((size_height as f32).max(96.0));
-    let bottom = buttons.map(|b| b + 20.0).unwrap_or(TEXT_MARGIN_TOP);
-    2.0 + TEXT_MARGIN_TOP + content + bottom
+    text_card_height_at(has_title, body_lines, buttons, size_height, 1.0)
+}
+
+/// The text column's rows at `scale` as Avalonia lays them out: the title's line (Segoe UI 14's 18.62px, rounded up to
+/// device pixels), the gap to the body (`Spacing="3"`, from the title's rounded end), the body's lines (`LineHeight="19"`)
+/// rounded up, and the column's height, its desired size rounded up. At 150% that is 28, 4.5 to 32, 29 and 62 (#1087).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TextRows {
+    title: f32,
+    gap: f32,
+    body: f32,
+    height: f32,
+}
+
+fn text_rows(has_title: bool, body_lines: usize, scale: f32) -> TextRows {
+    use sharex_ui::layout_round::{round_up, stack};
+    // The title's own line, 19 at 100% in Segoe UI. Inter's (16.94) would round to 17, so the 19px line the toast has
+    // always laid its title out in stays there.
+    let exact = sharex_ui::form::text_block_line_exact(14.0);
+    let title_line = if exact.ceil() == TITLE_LINE_HEIGHT { exact } else { TITLE_LINE_HEIGHT };
+    let title = if has_title { round_up(title_line, scale) } else { 0.0 };
+    let lines = body_lines.min(BODY_MAX_LINES);
+    let body = if lines > 0 { round_up(lines as f32 * BODY_LINE_HEIGHT, scale) } else { 0.0 };
+    let rows: Vec<f32> = [title, body].into_iter().filter(|h| *h > 0.0).collect();
+    let (gaps, height) = stack(&rows, TITLE_BODY_GAP, scale);
+    TextRows { title, gap: gaps.first().copied().unwrap_or(0.0), body, height: if rows.is_empty() { 0.0 } else { height } }
+}
+
+/// [`text_card_height`] at `scale`, each part rounded as Avalonia rounds it: the card's 1px border (2 device pixels a
+/// side at 150%), the 16px margins and the text column ([`text_rows`]), so the card is 114 device pixels at 150% for a
+/// title and a line, not 112.5 rounded up (#1087).
+fn text_card_height_at(has_title: bool, body_lines: usize, buttons: Option<f32>, size_height: i32, scale: f32) -> f32 {
+    use sharex_ui::layout_round::{round, round_up};
+    let text = text_rows(has_title, body_lines, scale).height;
+    let content = text.max(round_up(ICON_BOX, scale)).min((size_height as f32).max(96.0));
+    let bottom = buttons.map(|b| b + 20.0).unwrap_or(round(TEXT_MARGIN_TOP, scale));
+    2.0 * sharex_ui::border::width_at(1.0, scale) + round(TEXT_MARGIN_TOP, scale) + content + bottom
 }
 
 /// Where the window goes in a work area (`GetHorizontalPosition`, `GetVerticalPosition`). `inset` is the card's
@@ -1025,18 +1056,21 @@ struct CardLayout {
     height: f32,
     /// The preview's size, for an image notification.
     preview: Option<(f32, f32)>,
+    /// What a text notification shows, for its height at a scale: (title, body lines, buttons, `ToastWindowSize.Height`).
+    text: Option<(bool, usize, Option<f32>, i32)>,
 }
 
 fn card_layout(config: &NotificationConfig, body_lines: impl FnOnce(f32) -> usize) -> CardLayout {
     if let Some(image) = &config.image {
         let (w, h) = preview_size((image.width(), image.height()), config.size);
-        return CardLayout { width: w + 2.0, height: h + 2.0, preview: Some((w, h)) };
+        return CardLayout { width: w + 2.0, height: h + 2.0, preview: Some((w, h)), text: None };
     }
     let width = text_card_width(config.size.0);
     let lines = if config.text.trim().is_empty() { 0 } else { body_lines(body_wrap_width(width)) };
     let buttons = (!config.visible_buttons().is_empty()).then(|| config.button_size());
-    let height = text_card_height(!config.title.trim().is_empty(), lines, buttons, config.size.1);
-    CardLayout { width, height, preview: None }
+    let text = (!config.title.trim().is_empty(), lines, buttons, config.size.1);
+    let height = text_card_height(text.0, text.1, text.2, text.3);
+    CardLayout { width, height, preview: None, text: Some(text) }
 }
 
 /// The body's line count when wrapped at `width`, as the window will lay it out ([`wrap_text`]), counted up to one
@@ -1372,7 +1406,11 @@ fn card_size(layout: &CardLayout, scale: f32) -> (f32, f32) {
     if scale == 1.0 {
         return (layout.width, layout.height);
     }
-    (sharex_ui::layout_round::round_up(layout.width, scale), sharex_ui::layout_round::round_up(layout.height, scale))
+    let height = match layout.text {
+        Some((title, lines, buttons, size_height)) => text_card_height_at(title, lines, buttons, size_height, scale),
+        None => layout.height,
+    };
+    (sharex_ui::layout_round::round_up(layout.width, scale), sharex_ui::layout_round::round_up(height, scale))
 }
 
 /// The toast window: the card and the shadow margin around it, so at 125% the window is 536x130 as the reference's.
@@ -1817,14 +1855,23 @@ impl NotificationWindow {
         let has_text = !c.text.trim().is_empty();
         let has_buttons = !c.visible_buttons().is_empty();
         let bottom = if has_buttons { c.button_size() + 20.0 } else { TEXT_MARGIN_TOP };
+        let scale = self.layout_scale;
+        let rows = text_rows(has_title, self.layout.text.map(|t| t.1).unwrap_or(0), scale);
+        let icon_box = sharex_ui::layout_round::round_up(ICON_BOX, scale);
+        // The Grid's row is as tall as the taller of the icon box and the text, and centres both in it, rounding the
+        // offset the Avalonia way (at 150% the icon box goes 5.5 device pixels down, to 6).
+        let row_height = rows.height.max(icon_box);
+        let center = |child: f32| sharex_ui::layout_round::center(row_height, child, scale);
         let row = div()
             .flex()
             .flex_row()
-            .items_center()
+            .items_start()
+            .h(px(row_height))
             .gap(px(ICON_GAP))
             .child(
                 div()
                     .flex_none()
+                    .mt(px(center(icon_box)))
                     .size(px(ICON_BOX))
                     .rounded(px(9.0))
                     .bg(sharex_ui::accent_gradient(p))
@@ -1837,12 +1884,14 @@ impl NotificationWindow {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .mt(px(center(rows.height)))
                     .flex()
                     .flex_col()
-                    .gap(px(TITLE_BODY_GAP))
+                    .gap(px(rows.gap))
                     .when(has_title, |d| {
                         d.child(
                             div()
+                                .h(px(rows.title))
                                 .text_size(px(14.0))
                                 .line_height(px(TITLE_LINE_HEIGHT))
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -1854,6 +1903,7 @@ impl NotificationWindow {
                     .when(has_text, |d| {
                         d.child(
                             div()
+                                .h(px(rows.body))
                                 .text_size(px(13.0))
                                 .line_height(px(BODY_LINE_HEIGHT))
                                 // ShareX's `TextBlock` style makes every text block SemiBold.
@@ -2122,7 +2172,24 @@ mod tests {
         let mut c = config();
         c.image = Some(Arc::new(image::RgbaImage::new(1920, 1080)));
         let layout = card_layout(&c, |_| unreachable!("an image notification has no text layout"));
-        assert_eq!(layout, CardLayout { width: 402.0, height: 227.0, preview: Some((400.0, 225.0)) });
+        assert_eq!(layout, CardLayout { width: 402.0, height: 227.0, preview: Some((400.0, 225.0)), text: None });
+    }
+
+    #[test]
+    fn text_cards_round_like_avalonia_at_each_scale() {
+        // The reference's "Hotkeys disabled." toast (a title and one line), card heights in device pixels (#1087):
+        // 75, 94 and 114 at 100%, 125% and 150%. At 150% the text column is 28, 4.5 and 29: 61.5, rounded up to 62.
+        if sharex_ui::form::text_block_line_exact(14.0).ceil() != TITLE_LINE_HEIGHT {
+            return;
+        }
+        let dp = |v: f32, s: f32| (v * s * 1000.0).round() / 1000.0;
+        for (scale, card) in [(1.0, 75.0), (1.25, 94.0), (1.5, 114.0)] {
+            assert_eq!(dp(text_card_height_at(true, 1, None, 0, scale), scale), card, "at {scale}");
+        }
+        let rows = text_rows(true, 1, 1.5);
+        assert_eq!((dp(rows.title, 1.5), dp(rows.gap, 1.5), dp(rows.body, 1.5), dp(rows.height, 1.5)), (28.0, 4.0, 29.0, 62.0));
+        // A body without a title has no gap.
+        assert_eq!(text_rows(false, 2, 1.0), TextRows { title: 0.0, gap: 0.0, body: 38.0, height: 38.0 });
     }
 
     #[test]
@@ -2150,7 +2217,7 @@ mod tests {
             1
         });
         assert_eq!(wrap, 400.0 - 84.0);
-        assert_eq!(layout, CardLayout { width: 400.0, height: 75.0, preview: None });
+        assert_eq!(layout, CardLayout { width: 400.0, height: 75.0, preview: None, text: Some((true, 1, None, 300)) });
     }
 
     #[test]
