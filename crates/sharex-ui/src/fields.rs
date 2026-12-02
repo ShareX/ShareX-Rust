@@ -57,21 +57,25 @@ pub fn button_text_block(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
     div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(crate::rounded_text::rounded_text(text))
 }
 
-/// The height a ShareX `Button` `height` pixels high (padding 10,6, a 1px border) leaves its content, as Avalonia rounds
-/// each part: the height up, the border and the padding halves to even on their own. Content of this height, with its
-/// own child placed by [`crate::layout_round::center`] (as [`icon_slot`] does for its `line`), lands where Avalonia's
-/// `ContentPresenter` centres it, where GPUI's flex centring can be a pixel off: a 17 device pixel icon in a 40px
-/// button at 125% is 17 below the button's top in C#, 16 with flex centring (#1116).
-pub fn button_content_height(height: f32) -> f32 {
+/// `child`, a line `line` high, centred in a ShareX `Button` `height` pixels high (padding 10,6, a 1px border) where
+/// Avalonia's `ContentPresenter` puts it ([`crate::layout_round::content_offset`]), where GPUI's flex centring can be a
+/// pixel off: a 17 device pixel icon in a 40px button at 125% is 17 below the button's top in C#, 16 with flex
+/// centring (#1116). It fills the button's content box (the height less the padding and border, each rounded as
+/// Avalonia rounds them), which the button's flex centring places exactly, and puts `child` at the offset in it.
+pub fn button_content(height: f32, line: f32, child: impl IntoElement) -> gpui::Div {
     let scale = crate::border::scale();
-    crate::layout_round::round_up(height, scale) - 2.0 * crate::border::width_at(1.0, scale) - 2.0 * crate::layout_round::round(6.0, scale)
+    let outer = crate::layout_round::round_up(height, scale);
+    let inset = crate::border::width_at(1.0, scale) + crate::layout_round::round(6.0, scale);
+    let top = crate::layout_round::content_offset(outer, line, inset, scale) - inset;
+    // A flex column, so the child's top margin never collapses into a block parent's.
+    div().h(px(outer - 2.0 * inset)).flex().flex_col().child(div().mt(px(top)).child(child))
 }
 
-/// `child`, a line `line` high, centred in the content of a `Button` `height` high the Avalonia way
-/// ([`button_content_height`]).
-pub fn button_content(height: f32, line: f32, child: impl IntoElement) -> gpui::Div {
-    let content = button_content_height(height);
-    div().h(px(content)).child(div().mt(px(crate::layout_round::center(content, line, crate::border::scale()))).child(child))
+/// A `Button` `height` high holding only an `IconPresenter` of `FontSize="{size}"` ([`button_content`]): the icon at
+/// its box's rounded size ([`icon_slot`]).
+pub fn icon_only(height: f32, size: f32, icon: impl FnOnce(f32) -> crate::Icon) -> gpui::Div {
+    let slot = crate::layout_round::round_up(size, crate::border::scale());
+    button_content(height, slot, icon(slot))
 }
 
 /// The font size of a ShareX `Button` (`ControlStyles.axaml`), which its `IconPresenter` and `TextBlock` inherit.

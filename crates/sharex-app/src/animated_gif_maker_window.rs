@@ -427,7 +427,7 @@ impl AnimatedGifMakerWindow {
         let can_up = active.is_some_and(|i| i > 0);
         let can_down = active.is_some_and(|i| i + 1 < self.list.images.len());
         let icon_button = |id: &'static str, glyph: &'static str, enabled: bool| {
-            button_frame(id, p, false, !enabled).min_h(px(40.0)).px(px(10.0)).flex().items_center().child(sharex_ui::fields::icon_slot(13.0, sharex_ui::fields::button_content_height(40.0), |size| button_icon(glyph, size, false, enabled, p)))
+            button_frame(id, p, false, !enabled).min_h(px(40.0)).px(px(10.0)).flex().items_center().child(sharex_ui::fields::icon_only(40.0, 13.0, |size| button_icon(glyph, size, false, enabled, p)))
         };
         tool_panel(p)
             .w(px(360.0))

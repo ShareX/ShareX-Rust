@@ -134,9 +134,10 @@ impl RenderOnce for IconButton {
         let scale = crate::border::scale();
         let round_up = |v: f32| crate::layout_round::round_up(v, scale);
         let (w, h, slot) = (round_up(self.size), round_up(self.height.unwrap_or(self.size)), round_up(self.icon_size));
-        // Centred inside the 1px border the Avalonia way: at 150% a 24 device pixel icon in the 47 inside a 51 button's
-        // border is 11.5 from its edge, which Avalonia rounds to 12 and GPUI's flex centring to 11.
+        // Centred the Avalonia way ([`crate::layout_round::content_offset`], no padding inside the 1px border): at 150% a
+        // 24 device pixel icon in a 51 pixel button is 14 from its edge, where GPUI's flex centring puts it at 13.
         let border = crate::border::width_at(1.0, scale);
+        let at = |outer: f32| crate::layout_round::content_offset(outer, slot, border, scale) - border;
         let mut el = frame
             .w(px(w))
             .h(px(h))
@@ -144,8 +145,8 @@ impl RenderOnce for IconButton {
             .child(
                 div()
                     .absolute()
-                    .left(px(crate::layout_round::center(w - 2.0 * border, slot, scale)))
-                    .top(px(crate::layout_round::center(h - 2.0 * border, slot, scale)))
+                    .left(px(at(w)))
+                    .top(px(at(h)))
                     .child(button_icon(self.icon, slot, self.active, !self.disabled, &p)),
             )
             // As in `DropdownButton`: toolbars of icon buttons open popups that note the press that closed them.

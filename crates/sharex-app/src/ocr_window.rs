@@ -791,12 +791,13 @@ fn toolbar_button(id: &'static str, key: &'static str, label: &'static str, enab
         .px(px(sharex_ui::layout_round::round(14.0, sharex_ui::border::scale())))
         .rounded(px(18.0))
         .flex()
-        .items_center()
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest))
         .when(enabled, |d| d.hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)))
-        // `StackPanel Spacing="8"`: the `IconPresenter` and a `TextBlock`.
-        .child(sharex_ui::fields::icon_label(8.0, |size| button_icon(key, size, false, enabled, p), sharex_ui::fields::button_text_block(label, cx)))
+        // `StackPanel Spacing="8"`: the `IconPresenter` and a `TextBlock`, centred as Avalonia does (no border or padding
+        // above it): the 22 device pixel line is 12 down in the 45 pixel button at 125%, where flex centring gives 11.
+        .items_start()
+        .child(div().mt(px(sharex_ui::layout_round::center(36.0, sharex_ui::form::text_block_line_scaled(sharex_ui::fields::BUTTON_FONT_SIZE), sharex_ui::border::scale()))).child(sharex_ui::fields::icon_label(8.0, |size| button_icon(key, size, false, enabled, p), sharex_ui::fields::button_text_block(label, cx))))
 }
 
 /// A 40 wide icon button with a tooltip (`Width="40" Padding="0"`, the button's 13px `IconPresenter`), its icon at the
