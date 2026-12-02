@@ -3378,15 +3378,19 @@ fn chrome_metallic_border(source: &RgbaImage, v: &Values) -> RgbaImage {
             *d = [to_byte(brightness * tr), to_byte(brightness * tg), to_byte(brightness * tb), 255];
         }
     });
-    let mut canvas = to_pixmap(&px);
-    draw_bitmap(&mut canvas, source, border, border);
+    // `new SKBitmap(w, h, source.ColorType, source.AlphaType) { Pixels = ... }`: opaque or transparent pixels, which
+    // premultiplying leaves as they are.
+    let mut canvas = new_canvas(nw as u32, nh as u32);
+    canvas.pixels_mut().copy_from_slice(&skia_pixels(&px));
+    canvas.draw_image(border, border, source.width(), &skia_pixels(source), straight_store());
+    // `DrawRect` with a miter-joined stroke: `SkScan::AntiFrameRect`.
     if v.bool("inner_line") {
-        stroke_rect_color(&mut canvas, b - 0.5, b - 0.5, sw as f32 + 1.0, sh as f32 + 1.0, [40, 40, 45, 255], 1.0);
+        canvas_stroke_rect(&mut canvas, b - 0.5, b - 0.5, sw as f32 + 1.0, sh as f32 + 1.0, 1.0, [40, 40, 45, 255]);
     }
     if v.bool("outer_line") {
-        stroke_rect_color(&mut canvas, 0.75, 0.75, nw as f32 - 1.5, nh as f32 - 1.5, [20, 20, 22, 255], 1.5);
+        canvas_stroke_rect(&mut canvas, 0.75, 0.75, nw as f32 - 1.5, nh as f32 - 1.5, 1.5, [20, 20, 22, 255]);
     }
-    from_pixmap(&canvas)
+    from_canvas(&canvas)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -10707,13 +10711,6 @@ fn canvas_frame_rect_aliased(canvas: &mut sharex_render::sk_canvas::Canvas, l: f
 /// A [`Src`] over a pixel vector.
 fn src_of(px: &[Px], w: usize, h: usize) -> Src<'_> {
     Src { px, w, h }
-}
-
-/// `SKCanvas.DrawRect(x, y, w, h, paint)` with a stroke paint.
-fn stroke_rect_color(pixmap: &mut tiny_skia::Pixmap, x: f32, y: f32, w: f32, h: f32, color: Px, width: f32) {
-    if let Some(r) = tiny_skia::Rect::from_xywh(x, y, w, h) {
-        stroke_path_color(pixmap, &tiny_skia::PathBuilder::from_rect(r), color, width);
-    }
 }
 
 fn noise_hash(mut x: u32) -> u32 {
