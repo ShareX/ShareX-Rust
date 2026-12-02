@@ -1320,7 +1320,9 @@ impl Render for FlyoutMenu {
             .scaled_border(1.0)
             .border_color(hsla(chrome.border))
             .rounded(px(chrome.radius))
-            .map(|m| thickness_padding(m, presenter))
+            // Avalonia rounds the padding beside the rows to the nearest device pixel, halves to even, where GPUI would
+            // round half toward zero: 6px is 8 device pixels at 125%, not 7, which [`menu_width`] counts too (#1089).
+            .map(|m| thickness_padding(m, sharex_theme::Thickness { left: crate::layout_round::round(presenter.left, window.scale_factor()), right: crate::layout_round::round(presenter.right, window.scale_factor()), ..presenter }))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(self.depth == 0 && self.shared.borrow().hold_focus.is_some(), |d| {
                 d.on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| this.pointer_moved(e.position, cx)))
@@ -1740,6 +1742,9 @@ fn measure_menu(entries: &[FlyoutEntry], style: Style, trim_toggle: bool, cx: &A
     let full = style.full;
     let theme = Theme::get(cx);
     let d = &theme.density;
+    // Each text column and side of the padding rounded at the window's scale ([`menu_width`]).
+    let scale = crate::border::scale();
+    let text = |w: f32| crate::layout_round::round_up(w, scale);
     // Shaped as the menu's window will shape them (kerned, #1089), before it exists.
     let shaper = crate::fonts::Shaper::new(cx);
     let width_of = |s: &str, size: f32, weight: FontWeight| -> f32 { shaper.width(s, &gpui::Font { weight, ..crate::fonts::font(theme.font_family) }, size) };
@@ -1753,23 +1758,39 @@ fn measure_menu(entries: &[FlyoutEntry], style: Style, trim_toggle: bool, cx: &A
         .filter_map(|e| match e {
             FlyoutEntry::Item(i) => {
                 let weight = if i.bold_when_checked && i.toggle.checked() { FontWeight::BOLD } else { FontWeight::NORMAL };
-                let badge = i.badge.as_ref().map(|b| 8.0 + 10.0 + width_of(b, 10.0, FontWeight::NORMAL)).unwrap_or(0.0);
+                let badge = i.badge.as_ref().map(|b| 8.0 + 10.0 + text(width_of(b, 10.0, FontWeight::NORMAL))).unwrap_or(0.0);
                 let label = if i.has_accent_header() { width_of(&i.label, 13.0, FontWeight::SEMIBOLD) } else { content_width_of(&i.label, 13.0, weight) };
-                Some(label + badge)
+                Some(text(label) + badge)
             }
             FlyoutEntry::Separator => None,
         })
         .fold(0.0f32, f32::max);
-    let content = header + gesture_column_width(entries, full, cx);
+    let content = header + text(gesture_column_width(entries, full, cx));
     let padding = if full { 24.0 } else { d.menu_item_padding.left + d.menu_item_padding.right };
     let column = 16.0 + d.menu_icon_margin.right;
     let toggle = if (!full && !trim_toggle) || any_toggles { column } else { 0.0 };
     let icon = if has_icons(entries) { column } else { 0.0 };
     let chevron = if any_children { 12.0 + 8.0 } else { 0.0 };
     let presenter = style.padding(d);
-    let width = 2.0 + style.side_space(d) + padding + toggle + icon + content + 24.0 + chevron + 2.0;
+    // The presenter's padding (a `MenuFlyout`'s item margins) beside the rows.
+    let sides = match (style.look.is_some(), style.menu_flyout) {
+        (true, _) => (style.side_space(d) / 2.0, style.side_space(d) / 2.0),
+        (false, true) => (FLYOUT_ITEM_MARGIN.0, FLYOUT_ITEM_MARGIN.0),
+        (false, false) => (d.menu_padding.left, d.menu_padding.right),
+    };
+    let width = menu_width(content, sides, 2.0 + padding + toggle + icon + 24.0 + chevron + 2.0, scale);
     let height = 2.0 + presenter.top + presenter.bottom + 8.0 + entries.iter().map(|e| entry_height(e, style, d)).sum::<f32>();
-    gpui::size(px(width.ceil()), px(height))
+    gpui::size(px(width), px(height))
+}
+
+/// A menu's width at `scale` from its text columns (`content`, each already rounded up to device pixels on its own, as
+/// Avalonia lays each text out), the presenter's padding on each side (`sides`, each rounded to the nearest device
+/// pixel, halves to even) and the rest of its frame and columns (`rest`), the whole rounded up to device pixels.
+/// Measured on the C# Capture menu: 278 at 100% and 150% (417 device pixels), 349 device pixels at 125%, where its
+/// widest text, "Screen recording (GIF)..." (149.61 in Inter 13, kerned), is 188 and each 6px side of the padding 8.
+fn menu_width(content: f32, sides: (f32, f32), rest: f32, scale: f32) -> f32 {
+    let r = |v: f32| crate::layout_round::round(v, scale);
+    crate::layout_round::round_up(content + r(sides.0) + r(sides.1) + rest, scale)
 }
 
 /// How a look measures a line: shaped as the window shapes it (kerning included), which is how the reference measures
@@ -1827,6 +1848,18 @@ fn measure_look(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&Window
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_menu_is_as_wide_as_its_rounded_text_and_padding() {
+        use crate::layout_round::round_up;
+        // The C# Capture menu (#1089): its widest text 149.611 kerned, 6px of padding on each side, 116 of the rest.
+        let width = |scale: f32| menu_width(round_up(149.611, scale), (6.0, 6.0), 116.0, scale) * scale;
+        assert!((width(1.0) - 278.0).abs() < 1e-3, "{}", width(1.0));
+        assert!((width(1.25) - 349.0).abs() < 1e-3, "{}", width(1.25));
+        assert!((width(1.5) - 417.0).abs() < 1e-3, "{}", width(1.5));
+        // Unkerned (150.276) it was a pixel wider at 100%.
+        assert!((menu_width(round_up(150.276, 1.0), (6.0, 6.0), 116.0, 1.0) - 279.0).abs() < 1e-3);
+    }
+
     use super::*;
 
     #[test]
