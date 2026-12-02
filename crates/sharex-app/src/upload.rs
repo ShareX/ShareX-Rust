@@ -168,6 +168,26 @@ pub fn start_over(
     owner: Option<AnyWindowHandle>,
     cx: &mut App,
 ) {
+    // `TaskManager.StartTasks`: with `UploadLimit` tasks already running, this one waits in the queue.
+    if over_upload_limit(item_id, cx) {
+        queue(item_id, Box::new(move |cx| start_now(item_id, payload, job, task, file_path, metadata, owner, cx)), cx);
+        return;
+    }
+    start_now(item_id, payload, job, task, file_path, metadata, owner, cx);
+}
+
+/// [`start_over`] once the task may run.
+#[allow(clippy::too_many_arguments)]
+fn start_now(
+    item_id: u64,
+    payload: Payload,
+    job: TaskJob,
+    task: TaskSettings,
+    file_path: Option<PathBuf>,
+    metadata: TaskMetadata,
+    owner: Option<AnyWindowHandle>,
+    cx: &mut App,
+) {
     // The task is preparing, and can be stopped, from here on, also while a window below waits for an answer.
     prepare(item_id, cx);
     if downloads_first(&payload)
@@ -204,6 +224,62 @@ pub fn start_over(
         return;
     }
     before_upload(item_id, payload, job, task, file_path, metadata, cx);
+}
+
+/// The tasks waiting for a free upload slot, in the order they came (`TaskStatus.InQueue`).
+#[derive(Default)]
+struct UploadQueue(std::collections::VecDeque<(u64, QueuedStart)>);
+
+/// What starts a queued task.
+type QueuedStart = Box<dyn FnOnce(&mut App)>;
+
+impl gpui::Global for UploadQueue {}
+
+/// Whether a task (queued, preparing, working or stopping) counts against `UploadLimit` (`WorkerTask.IsWorking`).
+fn is_working(status: TaskStatus) -> bool {
+    matches!(status, TaskStatus::Preparing | TaskStatus::Working | TaskStatus::Stopping)
+}
+
+/// How many tasks may start now: all of them without a limit (`UploadLimit` 0), else what the running ones leave of it.
+fn free_slots(limit: i32, working: usize) -> usize {
+    match usize::try_from(limit) {
+        Ok(0) | Err(_) => usize::MAX,
+        Ok(limit) => limit.saturating_sub(working),
+    }
+}
+
+/// Whether `item_id` has to wait: `UploadLimit` tasks are running already.
+fn over_upload_limit(item_id: u64, cx: &App) -> bool {
+    let state = AppState::get(cx);
+    let working = state.tasks.iter().filter(|t| t.id != item_id && is_working(t.status)).count();
+    free_slots(state.config.upload_limit, working) == 0
+}
+
+/// Puts the task in the queue, stoppable, until [`start_queued`] runs `start`.
+fn queue(item_id: u64, start: QueuedStart, cx: &mut App) {
+    if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
+        t.status = TaskStatus::InQueue;
+        t.upload_cancel.get_or_insert_with(Default::default);
+    }
+    cx.default_global::<UploadQueue>().0.push_back((item_id, start));
+    crate::main_window::refresh(cx);
+}
+
+/// `TaskManager.StartTasks`, after a task ends: starts the queued tasks the limit has room for, oldest first. A task
+/// stopped or removed while it waited is dropped from the queue.
+pub fn start_queued(cx: &mut App) {
+    loop {
+        let state = AppState::get(cx);
+        let working = state.tasks.iter().filter(|t| is_working(t.status)).count();
+        if free_slots(state.config.upload_limit, working) == 0 {
+            return;
+        }
+        let Some((id, start)) = cx.try_global::<UploadQueue>().is_some().then(|| cx.global_mut::<UploadQueue>().0.pop_front()).flatten() else { return };
+        let waiting = AppState::get(cx).tasks.iter().any(|t| t.id == id && t.status == TaskStatus::InQueue);
+        if waiting && !stop_requested(id, cx) {
+            start(cx);
+        }
+    }
 }
 
 /// `Status = TaskStatus.Preparing` with a stop flag, which the upload keeps using once it begins.
@@ -812,14 +888,21 @@ pub fn stop_all(cx: &mut App) {
 /// `WorkerTask.Stop` for the tasks `ids`: their uploads are told to stop.
 pub fn stop(ids: &[u64], cx: &mut App) {
     let mut stopping = false;
+    let mut queued = Vec::new();
     for t in AppState::get_mut(cx).tasks.iter_mut().filter(|t| ids.contains(&t.id)) {
         if let Some(c) = &t.upload_cancel {
             c.store(true, std::sync::atomic::Ordering::Relaxed);
             if matches!(t.status, TaskStatus::Preparing | TaskStatus::Working) {
                 t.status = TaskStatus::Stopping;
                 stopping = true;
+            } else if t.status == TaskStatus::InQueue {
+                queued.push(t.id);
             }
         }
+    }
+    // A queued task ends at once (`Stop` calls `OnTaskCompleted` for `InQueue`); the queue drops it.
+    for id in queued {
+        stop_before_upload(id, cx);
     }
     if stopping {
         crate::main_window::refresh(cx);
@@ -829,6 +912,19 @@ pub fn stop(ids: &[u64], cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_upload_limit_leaves_room_for_what_it_allows() {
+        // 0 is no limit; otherwise what the running tasks leave of it, none once they fill it.
+        assert_eq!(free_slots(0, 7), usize::MAX);
+        assert_eq!(free_slots(-1, 7), usize::MAX);
+        assert_eq!(free_slots(3, 1), 2);
+        assert_eq!(free_slots(3, 3), 0);
+        assert_eq!(free_slots(2, 5), 0);
+        // Queued, failed and done tasks don't count; preparing, working and stopping ones do.
+        assert!(is_working(TaskStatus::Preparing) && is_working(TaskStatus::Working) && is_working(TaskStatus::Stopping));
+        assert!(!is_working(TaskStatus::InQueue) && !is_working(TaskStatus::Completed) && !is_working(TaskStatus::Failed));
+    }
 
     #[test]
     fn a_failed_upload_is_tried_again_up_to_the_retry_count() {
