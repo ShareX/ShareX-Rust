@@ -9,7 +9,7 @@ use sharex_render::sk_shader::{Shader as SkShader, TileMode};
 use image::RgbaImage;
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
-use tiny_skia::{FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, PathBuilder, Pattern, Pixmap, PixmapPaint, Point, Rect, SpreadMode, Stroke, Transform};
+use tiny_skia::{FillRule, FilterQuality, LineCap, LineJoin, Mask, Paint, PathBuilder, Pattern, Pixmap, Point, Rect, SpreadMode, Stroke, Transform};
 
 pub(super) fn definitions() -> Vec<EffectDefinition> {
     vec![
@@ -8258,7 +8258,10 @@ fn reflection(source: &RgbaImage, v: &Values) -> RgbaImage {
     }
     let base = tiny_skia::Transform::from_translate(0.0, (sh + offset) as f32);
     if skew && skew_size > 0 {
-        draw_pixmap_transformed(&mut canvas, &reflected, 0.0, 0.0, base.pre_concat(tiny_skia::Transform::from_skew(skew_size as f32 / 100.0, 0.0)));
+        // `canvas.Translate(0, h + offset)`, `canvas.Skew(k, 0)`, `DrawBitmap(reflection, 0, 0)`: sampled nearest, edges
+        // not antialiased.
+        let t = base.pre_concat(tiny_skia::Transform::from_skew(skew_size as f32 / 100.0, 0.0));
+        draw_affine_nearest(&mut canvas, &reflected, [t.sx, t.kx, t.tx, t.ky, t.sy, t.ty]);
     } else {
         draw_layer(&mut canvas, &reflected, 0, sh + offset, Blend::SrcOver, 1.0);
     }
@@ -10592,16 +10595,20 @@ fn zigzag_border(source: &RgbaImage, v: &Values) -> RgbaImage {
     let th = v.f32("teeth_height").clamp(5.0, 80.0);
     let tw = v.f32("teeth_width").clamp(4.0, 80.0);
     let (nw, nh) = (source.width() as i32 + border * 2, source.height() as i32 + border * 2);
-    let mut canvas = filled_pixmap(nw as u32, nh as u32, v.color("frame_color"));
-    let Some(path) = zigzag_path(nw, nh, border, tw, th) else { return from_pixmap(&canvas) };
-    if let Some(mask) = clip_path_mask(nw as u32, nh as u32, &path) {
-        canvas.draw_pixmap(border, border, to_pixmap(source).as_ref(), &PixmapPaint::default(), Transform::identity(), Some(&mask));
-    }
+    // `new SKBitmap(w, h)`: premultiplied whatever the source.
+    let mut canvas = sharex_render::sk_canvas::Canvas::new(nw as u32, nh as u32);
+    canvas.clear(v.color("frame_color"));
+    let Some(path) = zigzag_path(nw, nh, border, tw, th) else { return from_canvas(&canvas) };
+    let path = sharex_render::sk_path::SkPath::from_path(&path);
+    canvas.save();
+    canvas.clip_path(&path, FillRule::Winding);
+    canvas.draw_image(border, border, source.width(), &skia_pixels(source), straight_store());
+    canvas.restore();
     if v.bool("accent_stripe") {
         let stroke = Stroke { width: (border as f32 * 0.1).max(2.0), ..Default::default() };
-        canvas.stroke_path(&path, &paint(v.color("accent_color")), &stroke, Transform::identity(), None);
+        canvas.stroke_path(&path, &stroke, v.color("accent_color"), true);
     }
-    from_pixmap(&canvas)
+    from_canvas(&canvas)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -10912,12 +10919,8 @@ fn stroke_frame(canvas: &mut tiny_skia::Pixmap, x: f32, y: f32, w: f32, h: f32, 
     }
 }
 
-/// `SKCanvas.DrawBitmap(bitmap, x, y)` under `transform`: the default (nearest) sampling, no antialiasing.
-fn draw_pixmap_transformed(canvas: &mut tiny_skia::Pixmap, src: &tiny_skia::Pixmap, x: f32, y: f32, transform: tiny_skia::Transform) {
-    draw_pixmap_transformed_mut(&mut canvas.as_mut(), src, x, y, transform);
-}
-
-/// [`draw_pixmap_transformed`] onto a pixmap view (a canvas's pixels, [`canvas_pixmap`]).
+/// `SKCanvas.DrawBitmap(bitmap, x, y)` under `transform` onto a pixmap view (a canvas's pixels, [`canvas_pixmap`]):
+/// the default (nearest) sampling, no antialiasing.
 fn draw_pixmap_transformed_mut(canvas: &mut tiny_skia::PixmapMut, src: &tiny_skia::Pixmap, x: f32, y: f32, transform: tiny_skia::Transform) {
     let paint = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Nearest, ..Default::default() };
     canvas.draw_pixmap(0, 0, src.as_ref(), &paint, transform.pre_translate(x, y), None);
@@ -10950,13 +10953,6 @@ fn crop_rect_signed(src: &RgbaImage, x: i32, y: i32, w: u32, h: u32) -> RgbaImag
     fn px_at(s: &Src, x: usize, y: usize) -> Px {
         skia_px(s.at(x, y))
     }
-
-/// An antialiased clip mask of `path` over a `w` x `h` canvas (`canvas.ClipPath(path, Intersect, true)`).
-fn clip_path_mask(w: u32, h: u32, path: &tiny_skia::Path) -> Option<Mask> {
-    let mut mask = Mask::new(w, h)?;
-    mask.fill_path(path, tiny_skia::FillRule::Winding, true, Transform::identity());
-    Some(mask)
-}
 
 const INV_SQRT2: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
