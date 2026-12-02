@@ -1157,8 +1157,9 @@ impl HistoryView {
             .rounded_br(px(4.0))
             .flex()
             .child(spaced(
-                // `AutoCompleteBox` (padding 12,7,38,7) with the search icon 12px from the right.
+                // `AutoCompleteBox` (padding 12,7,38,7) with the search icon 12px from the right, in a fixed column.
                 div()
+                    .flex_none()
                     .w(px(if images { 280.0 } else { 250.0 }))
                     .relative()
                     .child(

@@ -80,6 +80,8 @@ impl Measured {
     /// [`Measured::gaps`] and what the panel's rounded-up extent leaves after its last child (a device pixel or
     /// nothing), which belongs to the panel.
     fn gaps_and_trailing(&self, count: usize, spacing: f32, scale: f32) -> (Vec<f32>, f32) {
+        // Sizes of children past `count` are stale: a later frame with more children measures them again.
+        self.0.borrow_mut().truncate(count);
         let sizes = self.0.borrow();
         match sizes.get(..count) {
             Some(sizes) if sizes.iter().all(|s| *s >= 0.0) => {
@@ -113,8 +115,10 @@ impl Measured {
             .collect()
     }
 
-    /// Records child `index`'s width (`horizontal`) or height each frame and asks for the next frame when it changed.
-    /// It fills the child, which must be `relative`.
+    /// Records child `index`'s width (`horizontal`) or height each frame and asks for the next frame when it changed
+    /// (not at 100%, where the gaps are whole pixels whatever the sizes). It fills the child's padding box, so the child
+    /// must be `relative` and have no border along the measured axis, or the same on both sides. A child's size must not
+    /// depend on the gaps (give a row's children `flex_none`), or the frames would not settle.
     pub fn probe(&self, index: usize, horizontal: bool) -> impl gpui::IntoElement {
         use gpui::Styled;
         let store = self.clone();
@@ -127,7 +131,9 @@ impl Measured {
                 }
                 if (sizes[index] - size).abs() > 1e-3 {
                     sizes[index] = size;
-                    window.on_next_frame(|window, _| window.refresh());
+                    if window.scale_factor() != 1.0 {
+                        window.on_next_frame(|window, _| window.refresh());
+                    }
                 }
             },
             |_, _, _, _| {},

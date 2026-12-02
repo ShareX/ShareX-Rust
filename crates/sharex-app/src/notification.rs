@@ -850,9 +850,9 @@ pub struct LayerToast {
 /// a surface that is not anchored on that axis; with no anchor it sits in the middle). The margin is the card's
 /// `inset` from the edge less the shadow margin, as in [`window_origin`], on the anchored edges only. `size` is never
 /// below 1x1: a 0x0 surface becomes a 0x0 viewport, a protocol error that drops the connection.
-pub fn layer_toast(placement: ContentAlignment, window: (f32, f32), inset: f32) -> LayerToast {
+pub fn layer_toast(placement: ContentAlignment, window: (f32, f32), inset: f32, shadow: f32) -> LayerToast {
     use ContentAlignment::*;
-    let margin = inset.max(0.0) - SHADOW_MARGIN;
+    let margin = inset.max(0.0) - shadow;
     let top = matches!(placement, TopLeft | TopCenter | TopRight);
     let bottom = matches!(placement, BottomLeft | BottomCenter | BottomRight);
     let left = matches!(placement, TopLeft | MiddleLeft | BottomLeft);
@@ -1390,7 +1390,7 @@ fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, pl
     let inset = config.offset.max(0) as f32 / place.scale;
     let (x, y) = window_origin(config.placement, place.area, window_size, inset, shadow_margin(layout_scale));
     // On a Wayland compositor the card is a layer surface: it anchors itself, so `x` and `y` are not used there.
-    let layer_spec = (presentation() == ToastPresentation::LayerWindow).then(|| layer_toast(config.placement, window_size, inset));
+    let layer_spec = (presentation() == ToastPresentation::LayerWindow).then(|| layer_toast(config.placement, window_size, inset, shadow_margin(layout_scale)));
     let layer = layer_spec.as_ref().and_then(crate::sys::layer_toast::window_kind);
     let is_layer = layer.is_some();
     let (bw, bh) = layer_spec.filter(|_| is_layer).map(|spec| spec.size).unwrap_or(window_size);
@@ -2221,21 +2221,21 @@ mod tests {
             (BottomRight, (false, true, true, false), (0.0, m, m, 0.0)),
         ];
         for (placement, (top, right, bottom, left), margin) in cases {
-            let spec = layer_toast(placement, w, 5.0);
+            let spec = layer_toast(placement, w, 5.0, SHADOW_MARGIN);
             assert_eq!((spec.top, spec.right, spec.bottom, spec.left), (top, right, bottom, left), "{placement:?}");
             assert_eq!(spec.margin, margin, "{placement:?}");
             assert_eq!(spec.size, w);
         }
         // A larger inset moves the card in, a negative one is no inset.
-        assert_eq!(layer_toast(ContentAlignment::BottomRight, w, 40.0).margin, (0.0, 26.0, 26.0, 0.0));
-        assert_eq!(layer_toast(ContentAlignment::BottomRight, w, -20.0).margin, (0.0, -14.0, -14.0, 0.0));
+        assert_eq!(layer_toast(ContentAlignment::BottomRight, w, 40.0, SHADOW_MARGIN).margin, (0.0, 26.0, 26.0, 0.0));
+        assert_eq!(layer_toast(ContentAlignment::BottomRight, w, -20.0, SHADOW_MARGIN).margin, (0.0, -14.0, -14.0, 0.0));
     }
 
     #[test]
     fn a_layer_surface_is_never_empty() {
         for placement in [ContentAlignment::TopLeft, ContentAlignment::MiddleCenter, ContentAlignment::BottomRight] {
-            assert_eq!(layer_toast(placement, (0.0, 0.0), 5.0).size, (1.0, 1.0));
-            assert_eq!(layer_toast(placement, (-3.0, 0.2), 5.0).size, (1.0, 1.0));
+            assert_eq!(layer_toast(placement, (0.0, 0.0), 5.0, SHADOW_MARGIN).size, (1.0, 1.0));
+            assert_eq!(layer_toast(placement, (-3.0, 0.2), 5.0, SHADOW_MARGIN).size, (1.0, 1.0));
         }
     }
 
