@@ -144,6 +144,7 @@ fn upload_inner(
         None => generate_url(config, &upload_path, true),
     };
     let result_url = generate_url(config, &upload_path, false);
+    job.early_url_known(&result_url);
     let content_type = http::mime_type(file_name);
 
     let signed = match sign_put_request(
