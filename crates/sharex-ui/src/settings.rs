@@ -557,6 +557,9 @@ pub struct SettingsView {
     closing: Option<Closing>,
     /// Which of the selected page's cards the search shows ([`SettingsView::cards_shown`]).
     card_filter: Option<CardFilter>,
+    /// The rows of each card whose spacing falls between device pixels, by card key, for the gaps Avalonia's
+    /// `StackPanel` leaves ([`crate::layout_round::Measured`]).
+    card_rows: HashMap<String, crate::layout_round::Measured>,
 }
 
 type Closing = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
@@ -667,6 +670,7 @@ impl SettingsView {
             reveal: None,
             closing: None,
             card_filter: None,
+            card_rows: HashMap::new(),
         }
     }
 
@@ -1759,10 +1763,10 @@ impl Render for SettingsView {
                     }
                     continue;
                 }
-                let mut body = div().flex().flex_col().gap(px(card.spacing));
+                let mut children: Vec<AnyElement> = Vec::new();
                 if let Some(t) = &card.title {
                     let size = d.settings_section_title_font_size;
-                    body = body.child(section_title(t.clone(), &p).mt(px(crate::layout_round::round(self.section_title_top, window.scale_factor()))).text_size(px(size)).line_height(px(crate::layout_round::round_up(size * theme.line_height, window.scale_factor()))));
+                    children.push(section_title(t.clone(), &p).mt(px(crate::layout_round::round(self.section_title_top, window.scale_factor()))).text_size(px(size)).line_height(px(crate::layout_round::round_up(size * theme.line_height, window.scale_factor()))).into_any_element());
                 }
                 for (ri, row) in card.rows.iter().enumerate() {
                     let key = format!("{}-{ci}-{ri}", page.id);
@@ -1774,8 +1778,22 @@ impl Render for SettingsView {
                         }
                         continue;
                     }
-                    body = body.child(self.row(key, row, card.label_width, window, cx));
+                    children.push(self.row(key, row, card.label_width, window, cx).into_any_element());
                 }
+                // A spacing between device pixels (the Tray actions card's 6 at 125%): Avalonia's `StackPanel` rounds
+                // each child's start, not each gap, so the gaps come from the rows' measured heights (#1123).
+                let scale = window.scale_factor();
+                let spacing = card.spacing * scale;
+                let body = if (spacing - spacing.round()).abs() > 1e-3 {
+                    let rows = self.card_rows.entry(format!("{}-{ci}", page.id)).or_default().clone();
+                    let gaps = rows.gaps(children.len(), card.spacing, scale);
+                    div().flex().flex_col().children(children.into_iter().enumerate().map(|(i, child)| {
+                        let gap = if i == 0 { 0.0 } else { gaps.get(i - 1).copied().unwrap_or(card.spacing) };
+                        div().relative().flex().flex_col().mt(px(gap)).child(child).child(rows.probe(i, false))
+                    }))
+                } else {
+                    div().flex().flex_col().gap(px(card.spacing)).children(children)
+                };
                 content = content.child(if card.bare {
                     div().mb(px(8.0)).child(body)
                 } else if card.override_card {

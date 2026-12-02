@@ -296,6 +296,8 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         Row::button(tr(m::ApplicationSettingsWindow_EditQuickTaskMenu), |_, cx| crate::quick_task_menu_editor::open(cx)),
                     ],
                 )
+                // `StackPanel Spacing="6"`, where the other cards keep 4.
+                .spacing(6.0)
                 .label_width(220.0),
             ]
             .into_iter()

@@ -85,6 +85,8 @@ impl QrCodeWindow {
     fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initial = if let Start::Text(t) = &start { t.clone() } else { String::new() };
         let text = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).default_value(initial)));
+        // `TextBoxLinkHighlighter` over the content box: its URLs underlined in `ShareX.Brush.Link`.
+        sharex_ui::text_links::underline(&text, cx);
         let size_box = cx.new(|cx| gpui::component::input::InputState::new(window, cx).default_value("0"));
         let subs = vec![
             // `OnTextChanged`.
@@ -103,7 +105,7 @@ impl QrCodeWindow {
                 }
             }),
         ];
-        let mut this = Self { text, size_box, size: 0, available: Rc::new(Cell::new(400)), preview: None, generation: 0, scanning: false, focus: cx.focus_handle(), _subs: subs };
+        let mut this = Self { text, size_box, size: 0, available: Rc::new(Cell::new(400)), preview: None, generation: 0, scanning: false, focus: sharex_ui::focus::initial_focus(window, cx), _subs: subs };
         // `InitializeAsync`.
         this.regenerate(cx);
         match start {
@@ -366,7 +368,15 @@ impl Render for QrCodeWindow {
             .pt(px(0.0))
             .pb(px(4.0))
             .relative()
-            .child(div().size_full().relative().top(px(-3.0)).child(sharex_ui::text_menu::textarea(Textarea::new(&self.text).appearance(false).aria_label(tr(t::QRCodeWindow_Content)).h_full(), &self.text)))
+            .child(div().size_full().relative().top(px(-3.0)).child(sharex_ui::text_links::ctrl_click(
+                "qr-content-links",
+                &self.text,
+                sharex_ui::text_menu::textarea(Textarea::new(&self.text).appearance(false).aria_label(tr(t::QRCodeWindow_Content)).h_full(), &self.text),
+                // `LinkClicked`: `URLHelpers.OpenURL`.
+                |url, _, _| sharex_core::shell::open_url(url),
+                window,
+                cx,
+            )))
             .children(fields::textarea_watermark(&self.text, tr(t::QRCodeWindow_Enter_text_or_a_URL_to_encode), 8.0, 4.0, cx));
         let size_row = div()
             .flex()
@@ -453,6 +463,8 @@ impl Render for QrCodeWindow {
             .id("qr-code-window")
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
+            // Ctrl down or up redraws, so the content box's links show the hand wherever the focus is.
+            .on_modifiers_changed(|_, window, _| window.refresh())
             .size_full()
             .text_font(theme.font_family)
             .text_size(px(13.0))

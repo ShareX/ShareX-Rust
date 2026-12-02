@@ -1245,7 +1245,7 @@ impl Render for FlyoutMenu {
                         )
                         .when(any_children, |d| {
                             d.child(div().ml(px(12.0)).w(px(8.0)).flex().justify_center().children(item.children.is_some().then(|| {
-                                icon(sharex_icons::app::CHEVRON_RIGHT, 16.0, if is_selected { lit.foreground } else if item.enabled { p.submenu_chevron() } else { fg })
+                                submenu_chevron(if is_selected { lit.foreground } else if item.enabled { p.submenu_chevron() } else { fg })
                             })))
                         });
                     if item.enabled {
@@ -1868,6 +1868,29 @@ fn measure_look(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&Window
     let width = 2.0 * look.item_margin.0 + 2.0 + 2.0 * look.item_padding_x + check + icons + header + look.gesture_margin + look_gesture_width(entries, look, window, cx) + look.trailing_space + chevron;
     let rows: f32 = entries.iter().map(|e| entry_height(e, Style { look: Some(LookSizes::of(look)), ..Style::default() }, &Theme::get(cx).density)).sum();
     gpui::size(px(width.max(look.min_width).ceil()), px(2.0 + 2.0 * look.padding_y + 8.0 + rows))
+}
+
+/// Fluent's `MenuItem` `PART_ChevronPath` (`M 1,0 10,10 l -9,10 -1,-1 L 8,10 -0,1 Z`), 10x20, which its
+/// `Stretch="Uniform"` 8x16 box draws at 80%.
+const SUBMENU_CHEVRON_PATH: [(f32, f32); 6] = [(1.0, 0.0), (10.0, 10.0), (1.0, 20.0), (0.0, 19.0), (8.0, 10.0), (0.0, 1.0)];
+
+/// The chevron of a menu item with a submenu: Fluent's path filled in `color`, 8x16, as a path rather than an icon
+/// image so its strokes come out as Avalonia's (#1123: the icon's ink was 6x11 where the reference's is 8x16).
+fn submenu_chevron(color: Rgba8) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+            let points = SUBMENU_CHEVRON_PATH.map(|(px_, py_)| gpui::point(px(x + px_ * 0.8), px(y + py_ * 0.8)));
+            let mut path = gpui::PathBuilder::fill();
+            path.add_polygon(&points, true);
+            if let Ok(path) = path.build() {
+                window.paint_path(path, hsla(color));
+            }
+        },
+    )
+    .w(px(8.0))
+    .h(px(16.0))
 }
 
 #[cfg(test)]

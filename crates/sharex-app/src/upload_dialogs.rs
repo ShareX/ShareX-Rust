@@ -446,19 +446,24 @@ impl UploadDialog {
             .min_h_0()
             .flex()
             .child(
+                // The `TextBox`'s own `Background="Transparent"` and `BorderThickness="0"` outrank ShareX's untriggered
+                // `PART_BorderElement` style (a template binding beats a style setter), so at rest the box shows the
+                // card through it with no border. Only ShareX's `:pointerover` fill and Fluent's `:focus` border
+                // (`TextControlBorderThemeThicknessFocused`, a triggered style) apply. The frame keeps a transparent
+                // 1px border, which the focused look grows over as on every text box.
                 content_text(div())
                     .flex_1()
                     .min_w_0()
                     .rounded(px(4.0))
                     .scaled_border(1.0)
-                    .border_color(hsla(p.border))
-                    .bg(hsla(p.control_background))
+                    .border_color(gpui::transparent_black())
                     .hover(move |s| s.bg(hover))
                     .child(sharex_ui::text_menu::frame(true))
                     .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(state, cx), true, p))
-                    // `TextBox` padding 12, less the textarea's own editor padding of 10,8.
-                    .px(px(2.0))
-                    .py(px(4.0))
+                    // `TextBox` padding 12 with no border, less the transparent border and the textarea's own editor
+                    // padding of 10,8.
+                    .px(px(1.0))
+                    .py(px(3.0))
                     .font_weight(FontWeight::NORMAL)
                     .child(sharex_ui::text_area::clipped(gpui::component::Size::Medium, sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).aria_label(name).readonly(readonly).h_full(), state))),
             )

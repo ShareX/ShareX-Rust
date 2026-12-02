@@ -7,7 +7,7 @@ use gpui::{
     ParentElement, SharedString, Styled, Window,
 };
 use sharex_theme::{Palette, Rgba8};
-use crate::controls::{button_frame, button_icon, button_text, disabled_foreground, text_button_frame, ButtonContent};
+use crate::controls::{button_frame, button_icon, button_text, text_button_frame, ButtonContent};
 use crate::{content_text, hsla, icon};
 
 /// `ShareX.Brush.Checkered`: 30px tiles of 15px squares from the element's top-left corner.
@@ -325,8 +325,8 @@ fn watermark_text(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
         .line_height(gpui::relative(theme.line_height))
         .text_size(px(13.0))
         .font_weight(FontWeight::SEMIBOLD)
-        // `TextControlPlaceholderForeground`, measured on the reference: Fluent's disabled text color.
-        .text_color(hsla(disabled_foreground(&theme.palette)))
+        // `TextControlPlaceholderForeground` under the watermark's half opacity.
+        .text_color(hsla(theme.palette.placeholder()))
         .whitespace_nowrap()
         .overflow_hidden()
         .child(text.into())

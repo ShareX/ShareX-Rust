@@ -92,6 +92,8 @@ pub struct HashCheckerWindow {
     general: sharex_core::settings::task::TaskSettingsGeneral,
     _run: Option<Task<()>>,
     focus: FocusHandle,
+    /// The Results card's rows, for the gaps Avalonia's `Grid RowSpacing="10"` leaves between them at 125% and 150%.
+    result_rows: sharex_ui::layout_round::Measured,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -127,6 +129,7 @@ impl HashCheckerWindow {
             general,
             _run: None,
             focus: sharex_ui::focus::initial_focus(window, cx),
+            result_rows: Default::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -463,25 +466,31 @@ impl Render for HashCheckerWindow {
             )
             .child(check_or_stop);
 
-        let results = tool_panel(&p)
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(heading(tr(t::HashCheckerWindow_Results), &p))
-            .child(
-                div().flex().items_center().gap(px(10.0)).child(row_label(result_label, &p)).child(
-                    text_box(&self.result, result_label, tr(t::HashCheckerWindow_Calculated_hash_will_appear_here), true, true, true, &p, cx),
-                ),
-            )
-            .child(
-                div().flex().items_center().gap(px(10.0)).child(row_label(target_label, &p)).child(
+        // `Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="10"`: at 125% the heading's 25 device pixels and the 12.5
+        // pixel spacing put the first row on a half pixel, which Avalonia rounds to even, a pixel lower than GPUI's
+        // flex gap puts it (#1123: the window was 467 high where the reference is 468).
+        let rows = vec![
+            heading(tr(t::HashCheckerWindow_Results), &p).into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(row_label(result_label, &p))
+                .child(text_box(&self.result, result_label, tr(t::HashCheckerWindow_Calculated_hash_will_appear_here), true, true, true, &p, cx))
+                .into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(row_label(target_label, &p))
+                .child(
                     text_box(&self.target, target_label, tr(t::HashCheckerWindow_Paste_a_hash_to_compare), true, self.compare, true, &p, cx)
                         // The match line: 2px at the bottom, 1px in from the sides and the border.
-                        .when_some(line, |d, color| {
-                            d.child(div().absolute().left(px(1.0)).right(px(1.0)).bottom(px(1.0)).h(px(2.0)).bg(hsla(color)))
-                        }),
-                ),
-            );
+                        .when_some(line, |d, color| d.child(div().absolute().left(px(1.0)).right(px(1.0)).bottom(px(1.0)).h(px(2.0)).bg(hsla(color)))),
+                )
+                .into_any_element(),
+        ];
+        let results = tool_panel(&p).flex().flex_col().children(self.result_rows.column(rows, 10.0, false, window.scale_factor()));
 
         div()
             .id("hash-checker")
