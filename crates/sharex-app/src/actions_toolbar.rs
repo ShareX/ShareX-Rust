@@ -133,7 +133,7 @@ pub fn layout(title_width: f32, list: &[HotkeyType], scale: f32) -> BarLayout {
         x += w;
     }
     let inner = 2.0 * (border + padding);
-    let device = ((inner + device_up(x / scale, scale)) as i32, (inner + button) as i32);
+    let device = ((inner + device_up(x, 1.0)) as i32, (inner + button) as i32);
     BarLayout { scale, border, padding, title, button, separator, positions, device }
 }
 
@@ -355,8 +355,9 @@ pub struct ActionsToolbarWindow {
     topmost: bool,
     /// Files are dragged over the bar (`DropOverlay`).
     drag_over: bool,
-    /// The bar's size in logical pixels, as last laid out.
+    /// The bar's size in logical pixels and in device pixels, as last laid out.
     size: (f32, f32),
+    device: (i32, i32),
     /// Where the items start from the top left corner (the frame's border and padding) and their height, logical
     /// pixels, as last laid out: the tooltips' anchors.
     item_inset: f32,
@@ -516,6 +517,7 @@ fn open(cx: &mut App) {
                 topmost,
                 drag_over: false,
                 size: logical,
+                device: bar.device,
                 item_inset: bar.inset(),
                 item_height: bar.button(),
                 position_ready: false,
@@ -575,14 +577,11 @@ impl ActionsToolbarWindow {
     }
 
     /// Resizes the window to the bar after the action list or the scale changed (`SizeToContent`).
-    fn fit(&mut self, wanted: (f32, f32), window: &mut Window, cx: &mut Context<Self>) {
-        self.size = wanted;
+    fn fit(&mut self, bar: &BarLayout, window: &mut Window, cx: &mut Context<Self>) {
+        (self.size, self.device) = (bar.size(), bar.device);
         match crate::platform::window_rect(window) {
-            Some((x, y, _, _)) => {
-                let (w, h) = physical_size(wanted, window.scale_factor());
-                crate::platform::set_window_rect(window, (x, y, w, h), cx);
-            }
-            None => window.resize(size(px(wanted.0), px(wanted.1))),
+            Some((x, y, _, _)) => crate::platform::set_window_rect(window, (x, y, bar.device.0, bar.device.1), cx),
+            None => window.resize(size(px(self.size.0), px(self.size.1))),
         }
         // `Dispatcher.UIThread.Post(ClampAndSavePosition)`, once the new size is in place.
         cx.defer_in(window, |this, window, cx| this.clamp_and_save(window, cx));
@@ -916,10 +915,10 @@ impl Render for ActionsToolbarWindow {
 
         let scale = window.scale_factor();
         let bar = layout(title_width(window, cx), &list, scale);
-        let wanted = bar.size();
-        // A change of a device pixel at any scale (the size is whole device pixels).
-        if (wanted.0 - self.size.0).abs() > 0.5 / scale || (wanted.1 - self.size.1).abs() > 0.5 / scale {
-            cx.defer_in(window, move |this, window, cx| this.fit(wanted, window, cx));
+        // In device pixels: a scale change can keep the logical size (253 at 100%, 505 / 2 at 200%).
+        if bar.device != self.device {
+            let wanted = bar.clone();
+            cx.defer_in(window, move |this, window, cx| this.fit(&wanted, window, cx));
         }
         (self.item_inset, self.item_height) = (bar.inset(), bar.button());
         // Each item at its own rounded position ([`BarLayout`]): as flex items with a gap, GPUI would round the 2.5

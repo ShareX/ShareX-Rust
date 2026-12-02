@@ -180,6 +180,8 @@ pub(crate) fn nav_button(id: impl Into<gpui::ElementId>, label: &'static str, ic
     let grid_top = center(height - top - bottom, grid, scale);
     let icon_top = grid_top + center(grid, icon_size, scale);
     let label_top = grid_top + center(grid, line, scale);
+    let chevron_size = round_up(14.0, scale);
+    let chevron_top = grid_top + center(grid, chevron_size, scale);
     // A `Button` named after its label, as the C# navigation buttons are, also for the entries that open a menu.
     sharex_ui::a11y::button(div().id(id), label)
         .relative()
@@ -205,7 +207,9 @@ pub(crate) fn nav_button(id: impl Into<gpui::ElementId>, label: &'static str, ic
                 .text_color(hsla(p.text_secondary))
                 .child(label),
         )
-        .when(is_menu, |d| d.child(div().ml(px(5.0)).opacity(0.7).child(icon(i::CHEVRON_RIGHT, 14.0, p.accent_icon))))
+        .when(is_menu, |d| {
+            d.child(div().ml(px(5.0)).h(px(chevron_size)).self_start().mt(px(chevron_top)).flex().items_center().opacity(0.7).child(icon(i::CHEVRON_RIGHT, 14.0, p.accent_icon)))
+        })
 }
 
 /// The navigation separator (`Separator`, margin 5,2, 1px high), its lengths rounded to device pixels at `scale` as
