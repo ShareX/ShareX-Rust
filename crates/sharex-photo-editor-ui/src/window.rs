@@ -722,7 +722,8 @@ impl PhotoEditorWindow {
                 .id(("pe-menu", i))
                 .relative()
                 .h(px(m::MENU_HEADER_HEIGHT))
-                .px(px(m::MENU_HEADER_PADDING_X))
+                // `Padding="9,3"`, rounded to device pixels as Avalonia rounds a thickness (13.5 is 14 at 150%, #1087).
+                .px(px(sharex_ui::layout_round::round(m::MENU_HEADER_PADDING_X, window.scale_factor())))
                 .rounded(px(m::MENU_HEADER_RADIUS))
                 .flex()
                 .items_center()
@@ -953,7 +954,7 @@ pub fn caption_button(id: &'static str, tip: &'static str, path: &str, area: Win
     sharex_ui::a11y::button(div().id(id), tip)
         .group(group)
         .flex_none()
-        .w(px(m::CAPTION_BUTTON_WIDTH))
+        .w(px(sharex_ui::layout_round::round_up(m::CAPTION_BUTTON_WIDTH, sharex_ui::border::scale())))
         .h(px(m::TITLE_BAR_HEIGHT))
         .flex()
         .items_center()
