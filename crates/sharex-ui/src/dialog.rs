@@ -44,7 +44,8 @@ pub fn size_to_content() -> impl IntoElement {
     gpui::canvas(
         |bounds, window, _| {
             let viewport = window.viewport_size();
-            let height = bounds.size.height.ceil();
+            // Up to whole device pixels: in logical pixels a 297 pixel height at 125% (237.6) went up to 238, 297.5 (#1087).
+            let height = px(crate::layout_round::round_up(f32::from(bounds.size.height), window.scale_factor()));
             let first = FITTED.with(|f| f.borrow_mut().insert(window.window_handle().window_id()));
             if (viewport.height - height).abs() > px(0.5) {
                 window.on_next_frame(move |window, cx| {
