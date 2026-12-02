@@ -17,6 +17,7 @@
 //! Recordings open the window in file-only mode (`show_file`), with the already-saved file path and no in-memory image.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::component::input::InputState;
 use gpui::{
@@ -987,7 +988,7 @@ impl Render for AfterCaptureWindow {
             }))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             // The window's `TextBlock`s: SemiBold in the secondary text color.

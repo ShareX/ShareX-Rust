@@ -4,6 +4,7 @@
 //! at once and reaches a running highlighter (`RefreshOptions`).
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::component::input::{InputEvent, InputState};
 use gpui::{
@@ -328,7 +329,7 @@ impl MouseHighlighterSettings {
         // `CheckBox` hands its content (measured on the C# page of a hotkey that takes the default tools settings: 216
         // dark, where a check box with a string label greys to 124). A plain `CheckBox` has no margin.
         let font = Theme::get(cx).font_family;
-        let label_el = div().font_family(font).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(label);
+        let label_el = div().text_font(font).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(label);
         sharex_ui::a11y::name(
             form::check_box_with(id, label_el, value, enabled, p, move |on, _, cx| {
                 let _ = view.update(cx, |this, cx| this.change(|o| f(o, on), cx));
@@ -593,7 +594,7 @@ impl Render for MouseHighlighterWindow {
             .id("mouse-highlighter-window")
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

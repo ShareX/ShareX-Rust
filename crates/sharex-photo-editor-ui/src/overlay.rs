@@ -234,7 +234,7 @@ pub fn paint(items: &[OverlayItem], origin: Point<Pixels>, accent: Rgba8, window
                 let bg = background.as_ref().map_or(LABEL, |b| fill_color(b, accent));
                 let fg = if background.is_some() { text_on(bg) } else { LIGHT_TEXT };
                 let font_size = px(11.0);
-                let run = TextRun { len: text.len(), font: gpui::font("Segoe UI"), color: hsla(fg), background_color: None, underline: None, strikethrough: None };
+                let run = TextRun { len: text.len(), font: sharex_ui::fonts::font("Segoe UI"), color: hsla(fg), background_color: None, underline: None, strikethrough: None };
                 let line = window.text_system().shape_line(SharedString::from(text.clone()), font_size, &[run], None);
                 let (x, y) = ((at.x + offset.x) as f32, (at.y + offset.y) as f32);
                 let line_height = px(15.0);

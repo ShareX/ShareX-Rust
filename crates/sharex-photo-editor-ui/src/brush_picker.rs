@@ -359,7 +359,7 @@ impl PhotoEditorWindow {
 
 /// The width of `text` in the editor's 12px font.
 pub(crate) fn text_width(text: &str, family: &'static str, window: &mut Window) -> f32 {
-    let font = gpui::font(family);
+    let font = sharex_ui::fonts::font(family);
     let run = gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
     f32::from(window.text_system().shape_line(gpui::SharedString::from(text.to_owned()), px(12.0), &[run], None).width)
 }

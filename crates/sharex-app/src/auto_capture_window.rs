@@ -4,6 +4,7 @@
 //! other tasks are still working. The settings are `ApplicationConfig.AutoCapture*`, saved as they change.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use crate::tray::ToolTrayIcon;
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -495,7 +496,7 @@ impl Render for AutoCaptureWindow {
                 id,
                 text,
                 RadioContent::Text,
-                div().font_family(sharex_ui::fonts::INTER).text_size(px(14.0)).font_weight(FontWeight::NORMAL).child(text),
+                div().text_font(sharex_ui::fonts::INTER).text_size(px(14.0)).font_weight(FontWeight::NORMAL).child(text),
                 self.fullscreen == fullscreen,
                 &p,
                 move |_, cx| {
@@ -518,7 +519,7 @@ impl Render for AutoCaptureWindow {
             .gap(px(7.0))
             .text_color(hsla(button_text(ButtonContent::TextBlock, select_enabled, &p).rest))
             .child(button_icon(i::REGION, 13.0, false, select_enabled, &p))
-            .child(div().font_family(theme.font_family).child(select_label))
+            .child(div().text_font(theme.font_family).child(select_label))
             .when(select_enabled, |d| d.on_click(cx.listener(|this, _, w, cx| this.select_region(w, cx))));
         let region_panel = tool_panel(&p)
             .flex()
@@ -576,7 +577,7 @@ impl Render for AutoCaptureWindow {
             .gap(px(8.0))
             .text_color(hsla(button_text(ButtonContent::TextBlock, has_region, &p).rest))
             .child(button_icon(execute_icon, 13.0, false, has_region, &p))
-            .child(div().font_family(theme.font_family).child(execute_text))
+            .child(div().text_font(theme.font_family).child(execute_text))
             .when(has_region, |d| d.on_click(cx.listener(|this, _, w, cx| this.execute(w, cx))));
 
         // `UpdateStatus` while running, `Ready` with a gray icon after Stop, the secondary text colour before.
@@ -616,7 +617,7 @@ impl Render for AutoCaptureWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

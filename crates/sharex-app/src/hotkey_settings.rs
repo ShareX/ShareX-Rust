@@ -2,6 +2,7 @@
 //! menu grouped by category), an edit button, the hotkey (click, then press the keys) and its registration state.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::{
@@ -341,7 +342,7 @@ fn text_width(text: &str, family: &'static str, size: f32, window: &Window) -> f
     if text.is_empty() {
         return 0.0;
     }
-    let run = gpui::TextRun { len: text.len(), font: gpui::font(family), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+    let run = gpui::TextRun { len: text.len(), font: sharex_ui::fonts::font(family), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
     f32::from(window.text_system().layout_line(text, px(size), &[run], None).width)
 }
 
@@ -683,7 +684,7 @@ impl Render for HotkeySettingsWindow {
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .text_color(hsla(p.text))
@@ -892,7 +893,7 @@ impl Render for HotkeySettingsWindow {
                                     .vertical_scroll_bar(&snippet_scroll, cx)
                                     .child(
                                         div()
-                                            .font_family("Cascadia Mono")
+                                            .text_font("Cascadia Mono")
                                             .text_size(px(12.0))
                                             .line_height(px(16.0))
                                             .font_weight(FontWeight::NORMAL)

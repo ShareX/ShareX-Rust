@@ -183,7 +183,7 @@ pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) +
 /// menu's bottom nor leaves a gap under it, and at most the work area's `work_height`, where the menu scrolls; the
 /// width, which follows the text, rounds up.
 fn window_size(menu: gpui::Size<Pixels>, device_height: f32, scale: f32, work_height: i32) -> (i32, i32) {
-    ((f32::from(menu.width) * scale).ceil() as i32, (device_height as i32).min(work_height))
+    ((f32::from(menu.width) * scale - 1e-3).ceil() as i32, (device_height as i32).min(work_height))
 }
 
 /// Where the menu window opens: the menu's logical bounds and display, and its desktop rectangle (x, y, width,
@@ -194,15 +194,18 @@ struct Place {
     rect: (i32, i32, i32, i32),
 }
 
+/// `anchor` is Continue's centre in the menu; across, it is the middle of the width the menu gets on the pointer's monitor.
 fn place(menu: &Entity<FlyoutMenu>, size: gpui::Size<Pixels>, anchor: gpui::Point<Pixels>, cx: &App) -> Option<Place> {
     let cursor = sharex_capture::cursor_position()?;
     let screens = crate::actions_toolbar::screens();
     let screen = crate::actions_toolbar::screen_at(&screens, cursor)?;
     let device = |v: Pixels| (f32::from(v) * screen.scale).round() as i32;
     let work = (screen.work.x, screen.work.y, screen.work.width, screen.work.height);
+    // As wide as the menu lays out on that monitor, whatever the scale of the window that rendered last.
+    let size = gpui::size(menu.read(cx).size_at(screen.scale, cx).width, size.height);
     // The window's own size places it, so it slides into the work area exactly.
     let (width, height) = window_size(size, menu.read(cx).device_height(screen.scale, cx), screen.scale, screen.work.height);
-    let (x, y) = menu_origin(cursor, (width, height), (device(anchor.x), device(anchor.y)), work);
+    let (x, y) = menu_origin(cursor, (width, height), ((width as f32 / 2.0).round() as i32, device(anchor.y)), work);
     let logical = gpui::size(size.width, px(height as f32 / screen.scale));
     let (bounds, display) = crate::actions_toolbar::placement((x, y), logical, cx)?;
     Some(Place { bounds, display, rect: (x, y, width, height) })
@@ -294,6 +297,8 @@ mod tests {
         assert_eq!(window_size(size(px(293.0), px(326.0)), 407.0, 1.25, 1032), (367, 407));
         // Taller than the work area, the window stops at it and the menu scrolls inside.
         assert_eq!(window_size(size(px(293.0), px(900.0)), 1350.0, 1.5, 1000), (440, 1000));
+        // A width measured on device pixels stays there: 449 at 175% is 256.57 logical, which comes back as 449.00003.
+        assert_eq!(window_size(size(px(449.0 / 1.75), px(326.0)), 571.0, 1.75, 1032).0, 449);
     }
 
     #[test]

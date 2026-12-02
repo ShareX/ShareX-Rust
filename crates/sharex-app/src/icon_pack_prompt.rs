@@ -8,6 +8,7 @@
 //! that had the start screen turned off before this prompt existed, which reads `ShowIconPackPrompt` as on.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::start_screen::{fit_window, icon_pack, measure, primary_button, set_icon_pack, text_block, Fit, Placement};
 use crate::state::AppState;
 use gpui::{
@@ -229,7 +230,7 @@ impl Render for IconPackPrompt {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

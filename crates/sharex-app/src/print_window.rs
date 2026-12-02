@@ -13,6 +13,7 @@
 //! by 300.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::print::{render_image_page, PrintSettings};
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -465,7 +466,7 @@ impl Render for PrintWindow {
             .map(sharex_ui::focus::tab_navigation)
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -570,7 +571,7 @@ impl Render for PrintPreview {
         .size_full();
         div()
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))

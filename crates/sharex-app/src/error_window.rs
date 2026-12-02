@@ -10,6 +10,7 @@
 //! waits for that, so the window just opens.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::tasks::TaskItem;
 use gpui::component::input::{InputEvent, RopeExt, Textarea, TextareaState};
 use gpui::component::Sizable as _;
@@ -217,7 +218,7 @@ impl ErrorWindow {
             // The extra-small textarea pads its text 4 left and right, so 5 more makes the 9.
             .px(px(5.0))
             .py(px(7.0))
-            .font_family("Cascadia Mono")
+            .text_font("Cascadia Mono")
             .text_size(px(12.0))
             .text_color(hsla(p.text))
             .child(sharex_ui::text_menu::frame(true))
@@ -271,7 +272,7 @@ impl Render for ErrorWindow {
             .map(sharex_ui::focus::tab_navigation)
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

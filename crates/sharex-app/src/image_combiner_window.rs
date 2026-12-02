@@ -7,6 +7,7 @@
 //! writes them back to the shared options object.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::image_resizer_window::{is_nav_modifiers, is_select_all_key, row_label, section_heading, text_block, tool_panel, ImageList};
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -587,7 +588,7 @@ impl ImageCombinerWindow {
             // Its content is a `TextBlock FontWeight="Normal"`, so the global `TextBlock` style draws it in the TextBlock
             // font and `Text.Secondary`, checked or not, not in Inter (#575).
             let label = div()
-                .font_family(theme.font_family)
+                .text_font(theme.font_family)
                 .line_height(gpui::relative(theme.line_height))
                 .text_color(hsla(p.text_secondary))
                 .child(sharex_ui::rounded_text::rounded_text(text));
@@ -688,7 +689,7 @@ impl Render for ImageCombinerWindow {
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

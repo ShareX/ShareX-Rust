@@ -1,6 +1,7 @@
 //! Form pieces of ShareX's tool windows: text boxes, combo boxes, buttons, empty states and the checkered background.
 
 use crate::border::ScaledBorder;
+use crate::fonts::TextFont as _;
 use gpui::{
     div, fill, point, prelude::FluentBuilder, px, size, App, Bounds, ElementId, FontWeight, InteractiveElement, IntoElement,
     ParentElement, SharedString, Styled, Window,
@@ -145,7 +146,7 @@ fn text_width(text: &str, family: &'static str, weight: FontWeight, size: f32, w
     if text.is_empty() {
         return 0.0;
     }
-    let font = gpui::Font { weight, ..gpui::font(family) };
+    let font = gpui::Font { weight, ..crate::fonts::font(family) };
     let run = gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
     f32::from(window.text_system().layout_line(text, px(size), &[run], None).width).ceil()
 }
@@ -228,7 +229,7 @@ pub fn textarea_watermark(state: &gpui::Entity<gpui::component::input::TextareaS
 fn watermark_text(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
     let theme = crate::Theme::get(cx);
     div()
-        .font_family(theme.font_family)
+        .text_font(theme.font_family)
         .line_height(gpui::relative(theme.line_height))
         .text_size(px(13.0))
         .font_weight(FontWeight::SEMIBOLD)

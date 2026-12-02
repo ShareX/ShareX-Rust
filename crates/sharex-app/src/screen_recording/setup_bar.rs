@@ -1,6 +1,7 @@
 //! Pre-recording floating setup toolbar (`ScreenRecorderBarWindow.axaml(.cs)` & `ScreenRecorderBarSettings.cs`).
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::region_border::{BorderAccent, RegionOutlineWindow};
 use crate::actions_toolbar::{self, Rect, Screen};
@@ -2071,7 +2072,7 @@ impl Render for ScreenRecorderBarWindow {
             .id("screen-recorder-bar")
             .track_focus(&self.focus)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .text_color(hsla(p.text))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {

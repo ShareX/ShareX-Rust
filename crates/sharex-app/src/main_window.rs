@@ -11,6 +11,7 @@ pub(crate) mod task_menu;
 pub(crate) mod thumbnails;
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::menus::{self, NavAction};
 use crate::state::AppState;
@@ -622,7 +623,7 @@ impl MainWindow {
         let p = Theme::get(cx).palette.clone();
         let state = AppState::get(cx);
         // The hotkey column is as wide as the widest hotkey (`SharedSizeGroup="HotkeyTipHotkey"`), at least 155px.
-        let font = gpui::Font { family: monospace_font().into(), weight: FontWeight::SEMIBOLD, ..gpui::font(monospace_font()) };
+        let font = gpui::Font { family: monospace_font().into(), weight: FontWeight::SEMIBOLD, ..sharex_ui::fonts::font(monospace_font()) };
         let hotkey_width = state
             .hotkeys
             .hotkeys
@@ -659,7 +660,7 @@ impl MainWindow {
                     .child(
                         div()
                             .w(px(hotkey_width))
-                            .font_family(monospace_font())
+                            .text_font(monospace_font())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(p.text_secondary))
                             .child(h.hotkey_info.display()),
@@ -905,7 +906,7 @@ impl Render for MainWindow {
             .relative()
             .flex()
             .flex_col()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .text_color(hsla(p.text))

@@ -2,6 +2,7 @@
 //! (360), the preview, and the button row.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::{ComboId, EffectsModel, ImageEffectsWindow, Mode, IMAGE_EFFECTS_PAGE};
 use crate::image_resizer_window::{image_bounds, paint_checkerboard, section_heading, text_block, tool_panel};
@@ -346,7 +347,7 @@ impl Render for ImageEffectsWindow {
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

@@ -16,6 +16,7 @@
 //! editor is its modal dialog (`ShowDialog(this)`). See [`TopmostChange`].
 
 use crate::state::AppState;
+use sharex_ui::fonts::TextFont as _;
 use gpui::{
     div, point, prelude::FluentBuilder, px, size, AnyView, App, AppContext, Bounds, Context, ExternalPaths, FocusHandle,
     FontWeight, Global, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
@@ -447,18 +448,16 @@ fn is_modal(cx: &App) -> bool {
     crate::actions_toolbar_editor::is_open(cx)
 }
 
-/// The width of the "ShareX" title before a window exists to measure it with: the sum of the glyph advances.
+/// The width of the "ShareX" title before a window exists to measure it with, shaped as the window shapes it.
 fn estimated_title_width(cx: &App) -> f32 {
     let theme = Theme::get(cx);
-    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(theme.font_family) };
-    let text = cx.text_system();
-    let id = text.resolve_font(&font);
-    TITLE.chars().map(|c| text.advance(id, px(TITLE_FONT), c).map_or(TITLE_FONT * 0.6, |s| f32::from(s.width))).sum::<f32>()
+    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..sharex_ui::fonts::font(theme.font_family) };
+    sharex_ui::fonts::Shaper::new(cx).width(TITLE, &font, TITLE_FONT)
 }
 
 fn title_width(window: &mut Window, cx: &App) -> f32 {
     let theme = Theme::get(cx);
-    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(theme.font_family) };
+    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..sharex_ui::fonts::font(theme.font_family) };
     let text = SharedString::from(TITLE);
     let run = gpui::TextRun { len: text.len(), font, color: hsla(theme.palette.text), background_color: None, underline: None, strikethrough: None };
     f32::from(window.text_system().shape_line(text, px(TITLE_FONT), &[run], None).width)
@@ -1017,7 +1016,7 @@ impl Render for ActionsToolbarWindow {
             .size_full()
             // `Window.Background` and the frame both use the toolbar brush.
             .bg(hsla(p.background_toolbar))
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .text_color(hsla(p.text))
             .child(

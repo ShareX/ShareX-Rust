@@ -12,6 +12,7 @@
 //! The desktop's notifications on Linux keep their own timeout and show no preview.
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::{
     canvas, div, img, point, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, DispatchPhase,
@@ -1043,7 +1044,7 @@ fn card_layout(config: &NotificationConfig, body_lines: impl FnOnce(f32) -> usiz
 fn count_body_lines(text: &str, width: f32, cx: &App) -> usize {
     let theme = sharex_ui::Theme::get(cx);
     // SemiBold, as ShareX's `TextBlock` style sets it.
-    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(theme.font_family) };
+    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..sharex_ui::fonts::font(theme.font_family) };
     let shaper = gpui::WindowTextSystem::new(cx.text_system().clone());
     wrap_text(text, width, BODY_MAX_LINES + 1, |paragraph| pen_positions(paragraph, &font, 13.0, &shaper)).1.len().max(1)
 }
@@ -1282,24 +1283,23 @@ fn word_cut(line: &str, length: usize) -> usize {
 }
 
 /// The last kept line cut short with "…" as `TextEllipsisHelper.Collapse` cuts it, at the line's own width with its
-/// trailing spaces (`CollapseForTruncation`): a line narrower than "…" is drawn empty; otherwise it keeps the characters
+/// trailing spaces (`CollapseForTruncation`): a line narrower than "…" is drawn empty; otherwise it keeps the clusters
 /// that fit with "…" after them, spaces included (`CharacterEllipsis`), or, with `words`, only up to a word segment
-/// ([`word_cut`], `WordEllipsis`). `width_of` gives a character's advance.
-fn ellipsis_line(line: &str, width_of: impl Fn(char) -> f32, words: bool) -> String {
-    let ellipsis = width_of('…');
-    let width: f32 = line.chars().map(&width_of).sum();
+/// ([`word_cut`], `WordEllipsis`). `pen` is the line's [`pen_positions`]: the reference adds up the shaped glyphs'
+/// advances (`TryMeasureCharacters`), kerning included. `ellipsis` is the width of "…".
+fn ellipsis_line(line: &str, pen: &[(usize, f32)], ellipsis: f32, words: bool) -> String {
+    let width = pen.last().map_or(0.0, |p| p.1);
     if width < ellipsis {
         return String::new();
     }
-    // `FindLeadingCharCountWithinWidth`: the characters whose advances add up to the room left, give or take rounding.
+    // `FindLeadingCharCountWithinWidth`: the clusters whose advances add up to the room left, give or take rounding.
     let room = width - ellipsis;
-    let (mut used, mut length) = (0.0, 0);
-    for (i, c) in line.char_indices() {
-        used += width_of(c);
-        if used > room + 0.001 {
+    let mut length = 0;
+    for &(end, x) in pen.iter().skip(1) {
+        if x > room + 0.001 {
             break;
         }
-        length = i + c.len_utf8();
+        length = end;
     }
     if words && length > 0 && length < line.len() {
         length = word_cut(line, length);
@@ -1311,13 +1311,14 @@ fn ellipsis_line(line: &str, width_of: impl Fn(char) -> f32, words: bool) -> Str
 /// wrapped, and the last line kept cut short with "…" ([`ellipsis_line`]) when wrapping broke it and more is left
 /// ([`clamp_lines`]); `words` is `WordEllipsis`, otherwise `CharacterEllipsis`.
 fn clamp_text(text: &str, font: gpui::Font, size: f32, width: f32, max_lines: usize, words: bool, cx: &App) -> String {
-    let text_system = cx.text_system();
-    let font_id = text_system.resolve_font(&font);
     // One line past `max_lines` tells whether more is left.
     let limit = if max_lines == 0 { usize::MAX } else { max_lines + 1 };
-    let shaper = gpui::WindowTextSystem::new(text_system.clone());
+    let shaper = gpui::WindowTextSystem::new(cx.text_system().clone());
     let (paragraphs, lines) = wrap_text(text, width, limit, |paragraph| pen_positions(paragraph, &font, size, &shaper));
-    clamp_lines(&paragraphs, &lines, max_lines, |line| ellipsis_line(line, |c| f32::from(text_system.layout_width(font_id, px(size), c)), words))
+    clamp_lines(&paragraphs, &lines, max_lines, |line| {
+        let ellipsis = sharex_ui::fonts::line_width(&shaper, "…", &font, size);
+        ellipsis_line(line, &pen_positions(line, &font, size, &shaper), ellipsis, words)
+    })
 }
 
 /// A monitor's work area in GPUI's logical coordinates, with its display and scale.
@@ -1774,7 +1775,7 @@ impl NotificationWindow {
         let text = SharedString::from(button_label(b));
         let theme = sharex_ui::Theme::get(cx);
         const FONT_SIZE: f32 = 13.0;
-        let font = gpui::font(theme.font_family);
+        let font = sharex_ui::fonts::font(theme.font_family);
         // The text is `ShareX.Brush.Text.Secondary` (#D8DADB measured), in the regular weight (the 87 px width).
         let color = hsla(Palette::dark().text_secondary);
         let run = gpui::TextRun { len: text.len(), font, color, background_color: None, underline: None, strikethrough: None };
@@ -1789,7 +1790,7 @@ impl NotificationWindow {
                 .left(px(x))
                 .top(px(y))
                 .max_w(px(320.0))
-                .font_family(theme.font_family)
+                .text_font(theme.font_family)
                 .text_size(px(FONT_SIZE))
                 .line_height(px(line))
                 .text_color(color)
@@ -1809,7 +1810,7 @@ impl NotificationWindow {
     fn text_content(&self, p: &Palette, cx: &App) -> AnyElement {
         let c = &self.config;
         let font = sharex_ui::Theme::get(cx).font_family;
-        let semibold = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(font) };
+        let semibold = gpui::Font { weight: FontWeight::SEMIBOLD, ..sharex_ui::fonts::font(font) };
         // `TextTrimming="WordEllipsis"`, `MaxLines="6"`.
         let body = clamp_text(&c.text, semibold, 13.0, body_wrap_width(self.layout.width), BODY_MAX_LINES, true, cx);
         let has_title = !c.title.trim().is_empty();
@@ -1880,7 +1881,7 @@ impl NotificationWindow {
         let theme = sharex_ui::Theme::get(cx);
         let line = |size: f32| px((size * theme.line_height).ceil());
         // `TextTrimming="CharacterEllipsis"`, `MaxLines="2"`, inside the 10 px padding.
-        let semibold = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(theme.font_family) };
+        let semibold = gpui::Font { weight: FontWeight::SEMIBOLD, ..sharex_ui::fonts::font(theme.font_family) };
         let width = self.layout.width - 2.0 - 20.0;
         let title = clamp_text(&c.title, semibold.clone(), 13.0, width, 2, false, cx);
         let body = clamp_text(&c.text, semibold, 12.0, width, 2, false, cx);
@@ -1992,7 +1993,7 @@ impl Render for NotificationWindow {
             .relative()
             .size_full()
             .p(px(shadow_margin(self.layout_scale)))
-            .font_family(font)
+            .text_font(font)
             .opacity(self.opacity)
             .child(moves)
             .child(card)
@@ -2554,7 +2555,7 @@ mod tests {
     /// `text` as the toast lays it out: wrapped and cut to `max_lines` as `clamp_text` does, in the toast's fonts.
     fn clamped(text: &str, size: f32, width: f32, max_lines: usize, words: bool) -> String {
         let (paragraphs, lines) = wrap_text(text, width, max_lines + 1, |p| font_pen(p, size));
-        clamp_lines(&paragraphs, &lines, max_lines, |line| ellipsis_line(line, |c| advance(c, size), words))
+        clamp_lines(&paragraphs, &lines, max_lines, |line| ellipsis_line(line, &font_pen(line, size), advance('…', size), words))
     }
 
     /// The text card's body width and the image card's caption width for `ToastWindowSize` 400 x 300 (an 800 x 450
@@ -2746,16 +2747,24 @@ mod tests {
     #[test]
     fn the_last_line_is_cut_as_avalonia_cuts_it() {
         // One unit a character, "…" two: what's left of the line's own width after "…".
-        let w = |c: char| if c == '…' { 2.0 } else { 1.0 };
+        let cut = |line: &str, words: bool| ellipsis_line(line, &unit_pen(line, 1.0), 2.0, words);
         // `CharacterEllipsis` keeps a space before "…" ("x yy zzz x …" on the reference); `WordEllipsis` cuts before it.
-        assert_eq!(ellipsis_line("ab cd", w, false), "ab …");
-        assert_eq!(ellipsis_line("ab cd", w, true), "ab…");
-        assert_eq!(ellipsis_line(r"Folder14\Folder15\Folder16", w, true), "Folder14\\Folder15\\…");
-        assert_eq!(ellipsis_line(r"Folder14\Folder15\Folder16", w, false), "Folder14\\Folder15\\Folder…");
+        assert_eq!(cut("ab cd", false), "ab …");
+        assert_eq!(cut("ab cd", true), "ab…");
+        assert_eq!(cut(r"Folder14\Folder15\Folder16", true), "Folder14\\Folder15\\…");
+        assert_eq!(cut(r"Folder14\Folder15\Folder16", false), "Folder14\\Folder15\\Folder…");
         // Narrower than "…": drawn empty (the reference leaves a wrapped "i " line blank).
-        assert_eq!(ellipsis_line("i ", |c| if c == '…' { 10.0 } else { 3.0 }, true), "");
+        assert_eq!(ellipsis_line("i ", &unit_pen("i ", 3.0), 10.0, true), "");
         // Exactly as wide as "…": only "…".
-        assert_eq!(ellipsis_line("ab", w, false), "…");
+        assert_eq!(cut("ab", false), "…");
+        // The line is as wide as it is shaped: "AV" kerned half a unit makes it 3.5, which leaves room for one "x" before
+        // a 1.7 "…" (unkerned it would be 4, with room for both).
+        assert_eq!(ellipsis_line("xxAV", &[(0, 0.0), (1, 1.0), (2, 2.0), (3, 2.5), (4, 3.5)], 1.7, false), "x…");
+    }
+
+    /// The pen positions of `line` with every character `advance` wide.
+    fn unit_pen(line: &str, advance: f32) -> Vec<(usize, f32)> {
+        line.char_indices().map(|(i, _)| i).chain([line.len()]).enumerate().map(|(k, i)| (i, k as f32 * advance)).collect()
     }
 
     #[test]

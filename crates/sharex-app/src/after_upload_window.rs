@@ -9,6 +9,7 @@
 //! A left press on the preview shows its image in the image viewer (`ImageViewerWindowIntegration.ShowImage`).
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::tasks::TaskItem;
 use gpui::{
@@ -552,7 +553,7 @@ impl AfterUploadWindow {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .font_family("Cascadia Mono")
+                            .text_font("Cascadia Mono")
                             .text_size(px(12.0))
                             .tip(text.clone())
                             .child(item.text.clone()),
@@ -760,7 +761,7 @@ impl Render for AfterUploadWindow {
             }))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             // The window's `TextBlock`s: SemiBold in the secondary text color.
