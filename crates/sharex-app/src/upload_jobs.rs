@@ -557,7 +557,7 @@ fn download_url(url: String, upload: bool, task: TaskSettings, cx: &mut App) {
         let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == id) else { return };
         begin_download_row(t)
     };
-    let head_job = sharex_uploaders::Job { progress: None, cancel, proxy: crate::upload::job_proxy(&AppState::get(cx).config), known_hosts: None };
+    let head_job = sharex_uploaders::Job { progress: None, cancel, proxy: crate::upload::job_proxy(&AppState::get(cx).config), known_hosts: None, early_url: None };
     crate::main_window::refresh(cx);
     cx.spawn(async move |cx| {
         let server_name = if use_pattern {

@@ -240,7 +240,7 @@ fn before_upload_data(payload: &Payload) -> Option<crate::before_upload_window::
 fn download_then_upload(item_id: u64, url: String, path: PathBuf, kind: DataKind, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
     let state = AppState::get(cx);
     let cancel = state.tasks.iter().find(|t| t.id == item_id).and_then(|t| t.upload_cancel.clone()).unwrap_or_default();
-    let download_job = Job { progress: None, cancel, proxy: job_proxy(&state.config), known_hosts: None };
+    let download_job = Job { progress: None, cancel, proxy: job_proxy(&state.config), known_hosts: None, early_url: None };
     let work = cx.background_executor().spawn(async move {
         let data = sharex_uploaders::http::download_file(&download_job, &url, &path).and_then(|_| Ok(std::fs::read(&path)?));
         let image = data.as_ref().ok().filter(|_| kind == DataKind::Image).and_then(|d| image::load_from_memory(d).ok()).map(|i| Arc::new(i.to_rgba8()));
@@ -389,6 +389,10 @@ fn begin(
     let progress: Arc<Mutex<Option<Progress>>> = Arc::new(Mutex::new(None));
     // A download task has its stop flag from the moment it is listed (`upload_jobs::begin_download_row`).
     let cancel = state.tasks.iter().find(|t| t.id == item_id).and_then(|t| t.upload_cancel.clone()).unwrap_or_default();
+    // `EarlyURLCopyRequested`: with Copy URL to clipboard and "Early copy URL", the URL an uploader knows before it
+    // sends the file goes to the clipboard at once.
+    let early_copied: Arc<Mutex<Option<String>>> = Arc::default();
+    let early_copy = task.after_upload_job.contains(AfterUploadTasks::CopyURLToClipboard) && task.advanced().early_copy_url;
     let job = Job {
         progress: Some({
             let p = progress.clone();
@@ -397,6 +401,15 @@ fn begin(
         cancel: cancel.clone(),
         proxy,
         known_hosts: state.paths.sftp_known_hosts_file(),
+        early_url: early_copy.then(|| {
+            let copied = early_copied.clone();
+            let f: sharex_uploaders::http::EarlyUrlFn = Arc::new(move |url: &str| {
+                if crate::tasks::copy_text(url).is_ok() {
+                    *copied.lock().unwrap() = Some(url.to_string());
+                }
+            });
+            f
+        }),
     };
     // `DownloadFromURL` runs while the task is `Preparing`, without progress; an upload is working (`DoUploadJob`).
     let downloads = matches!(payload, Payload::Download { .. } | Payload::DownloadFailed(_));
@@ -525,6 +538,14 @@ fn begin(
         let (result, elapsed, cancelled, downloaded_image, routed) = work.await;
         let (host, route_tags) = final_route(routed.as_ref(), host, route_tags);
         let last_progress = *progress.lock().unwrap();
+        // `ThreadDoWork`: a URL copied early that the upload never got (stopped, or no URL) is taken off the clipboard,
+        // when the clipboard still holds it.
+        let early = early_copied.lock().unwrap().take();
+        if let Some(url) = early.filter(|_| cancelled || result.url.is_empty())
+            && arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()).is_some_and(|text| text == url)
+        {
+            let _ = sharex_core::clipboard::clear();
+        }
         let _ = cx.update(|cx| {
             if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
                 if let Some(image) = downloaded_image {
