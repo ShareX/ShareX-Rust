@@ -93,6 +93,8 @@ pub struct MainWindow {
     combine: combine::CombineDrag,
     title_icon: Option<Arc<RenderImage>>,
     topmost: bool,
+    /// The window's `MinHeight`: the height that fits the navigation when it was last set ([`fitting_height`]).
+    min_height: f32,
 }
 
 /// `ApplicationInfo.Title` with "Rust" after the name, so the port is easy to tell from the C# ShareX:
@@ -110,36 +112,50 @@ pub(crate) fn title_for(portable: bool) -> String {
     t
 }
 
-/// The navigation panel height: the panel's top margin, the buttons and the 5px separators
-/// (`ConfigureWindowHeightFromNavigation`), with the sidebar spacing `d`.
-fn navigation_height(d: &sharex_theme::Density, cx: &App) -> f32 {
+/// The navigation panel's parts: its margins, the buttons and the 5px separators, with the sidebar spacing `d`.
+fn navigation_parts(d: &sharex_theme::Density, cx: &App) -> f32 {
     let n = menus::navigation(cx).len();
-    // The reference window is 8px taller than the sum of its parts; matched by measurement.
-    d.nav_panel_margin.top + d.nav_panel_margin.bottom + n as f32 * d.nav_button_height + 4.0 * 5.0 + 8.0
+    d.nav_panel_margin.top + d.nav_panel_margin.bottom + n as f32 * d.nav_button_height + 4.0 * 5.0
+}
+
+/// `ConfigureWindowHeightFromNavigation` at `scale`, for navigation parts `parts` pixels high: the navigation's
+/// measured height up to a whole pixel, the title bar and the 1px frame above and below, as a client area that
+/// Avalonia truncates to whole device pixels. The reference's measure comes out 7 device pixels taller than the parts
+/// (`7 / scale`): matched by measurement, the window is 703, 702, 701 and 700 pixels high at 100%, 125%, 150% and 175%
+/// (575 down to 572 with the compact sidebar), where the parts are 656 (528).
+fn reference_height(parts: f32, scale: f32) -> f32 {
+    let navigation = (parts + 7.0 / scale).ceil();
+    let device = (navigation + TITLE_BAR_HEIGHT + 2.0) * scale;
+    // `(int)` of the device height; the epsilon keeps a whole product (700 x 1.75) whole through `f32` noise.
+    (device + 1e-3).floor() / scale
 }
 
 /// `MinWidth` of the main window.
 const MIN_WIDTH: f32 = 760.0;
 
-/// The window's content height that fits the navigation (its `MinHeight`).
-fn fitting_height(d: &sharex_theme::Density, cx: &App) -> f32 {
-    navigation_height(d, cx) + TITLE_BAR_HEIGHT + 2.0
+/// The window's content height that fits the navigation (its `MinHeight`) on a display at `scale`.
+fn fitting_height(d: &sharex_theme::Density, scale: f32, cx: &App) -> f32 {
+    reference_height(navigation_parts(d, cx), scale)
 }
 
 /// `MainWindow.OnSpacingChanged`: a window sized to fit the navigation follows the sidebar spacing, and one now
 /// shorter than the navigation grows to fit it (its `MinHeight` rises).
 pub fn spacing_changed(old: &sharex_theme::Density, cx: &mut App) {
     let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) else { return };
-    let (before, after) = (fitting_height(old, cx), fitting_height(&Theme::get(cx).density, cx));
-    if before == after {
-        return;
-    }
-    let _ = handle.update(cx, |_, window, _| {
+    let _ = handle.update(cx, |this, window, cx| {
+        let scale = window.scale_factor();
+        if fitting_height(old, scale, cx) == fitting_height(&Theme::get(cx).density, scale, cx) {
+            return;
+        }
+        let after = fitting_height(&Theme::get(cx).density, scale, cx);
         let viewport = window.viewport_size();
         let height = f32::from(viewport.height);
+        // `Math.Abs(Height - MinHeight) < 1`: against the minimum it was given, whatever scale that was at.
+        let fits_navigation = (height - this.min_height).abs() < 1.0;
         // `MinHeight` follows the spacing too; before the resize, which the old minimum would clamp.
+        this.min_height = after;
         sharex_ui::set_min_size(window, MIN_WIDTH, after);
-        if !window.is_maximized() && ((height - before).abs() < 1.0 || height < after) {
+        if !window.is_maximized() && (fits_navigation || height < after) {
             window.resize(size(viewport.width, px(after)));
         }
     });
@@ -193,7 +209,9 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
     }
     // A silent start has no window to observe the system's colors with until now.
     crate::theme::system_colors_changed(cx);
-    let height = fitting_height(&Theme::get(cx).density, cx);
+    // At the scale of the display it opens on, where that is known before it opens; at 100% otherwise.
+    let scale = sharex_ui::window_place::display_scale(None, cx).unwrap_or(1.0);
+    let height = fitting_height(&Theme::get(cx).density, scale, cx);
     let bounds = sharex_ui::window_place::centered_with_own_title_bar(None, size(px(WINDOW_WIDTH), px(height)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -231,6 +249,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 combine: Default::default(),
                 title_icon: None,
                 topmost: false,
+                min_height: height,
             }
         })
     })?;
@@ -1084,5 +1103,20 @@ mod icon_tests {
         // Between frames the next larger one is scaled down; past the largest it is scaled up.
         assert_eq!(app_icon_rgba(20).unwrap().dimensions(), (20, 20));
         assert_eq!(app_icon_rgba(300).unwrap().dimensions(), (300, 300));
+    }
+}
+
+#[cfg(test)]
+mod height_tests {
+    use super::reference_height;
+
+    #[test]
+    fn the_window_height_follows_the_reference_measure_at_each_scale() {
+        // Client heights the C# window opens at (Tesseract, `SHAREX_DEBUG_SCALE_FACTOR`), default and compact sidebar.
+        for (parts, expected) in [(656.0, [703, 877, 1051, 1225]), (528.0, [575, 717, 859, 1001])] {
+            for (scale, device) in [1.0, 1.25, 1.5, 1.75].into_iter().zip(expected) {
+                assert_eq!((reference_height(parts, scale) * scale).round() as i32, device, "{parts} at {scale}");
+            }
+        }
     }
 }

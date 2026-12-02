@@ -1064,7 +1064,7 @@ impl Render for FlyoutMenu {
         let style = self.style();
         let presenter = style.padding(&d);
         // A separator's line as drawn below (rounded up to device pixels), so the sums match what is laid out.
-        let heights: Vec<f32> = entries.iter().map(|e| entry_height_with(e, style, &d, crate::layout_round::round_up(1.0, window.scale_factor()), &|v| v)).collect();
+        let heights: Vec<f32> = entries.iter().map(|e| entry_height_with(e, style, &d, window.scale_factor(), &|v| v)).collect();
         let extent = 8.0 + heights.iter().sum::<f32>();
         let area = f32::from(self.max_height(window.viewport_size().height)) - 2.0 * crate::border::width_at(1.0, window.scale_factor()) - presenter.top - presenter.bottom;
         let laid_out_max = (self.scroll.bounds().size.height > px(0.0)).then(|| f32::from(self.scroll.max_offset().y));
@@ -1104,7 +1104,8 @@ impl Render for FlyoutMenu {
                     .h(sep_line)
                     .bg(hsla(p.separator))
                     .into_any_element(),
-                FlyoutEntry::Separator if full => div().mb(px(1.0)).h(sep_line).bg(hsla(p.separator)).into_any_element(),
+                // The 1px bottom margin rounded as a margin: 2 device pixels at 150%, where GPUI would draw 1.
+                FlyoutEntry::Separator if full => div().mb(sep_x(FULL_SEPARATOR_MARGIN_BOTTOM)).h(sep_line).bg(hsla(p.separator)).into_any_element(),
                 FlyoutEntry::Separator if self.plain_separators => div().h(sep_line).bg(hsla(p.separator)).into_any_element(),
                 FlyoutEntry::Separator => div()
                     .ml(sep_x(d.menu_separator_margin.left))
@@ -1650,6 +1651,8 @@ impl Style {
 /// The `MenuFlyoutPresenter MenuItem` and `MenuFlyoutPresenter Separator` margins of ShareX's styles: across, along.
 const FLYOUT_ITEM_MARGIN: (f32, f32) = (6.0, 2.0);
 const FLYOUT_SEPARATOR_MARGIN: (f32, f32) = (6.0, 4.0);
+/// The bottom margin of a separator in a full (`ContextMenu`) menu.
+const FULL_SEPARATOR_MARGIN_BOTTOM: f32 = 1.0;
 
 /// The height of a menu row: items, or separators.
 fn entry_height(entry: &FlyoutEntry, style: Style, d: &sharex_theme::Density) -> f32 {
@@ -1657,8 +1660,11 @@ fn entry_height(entry: &FlyoutEntry, style: Style, d: &sharex_theme::Density) ->
 }
 
 /// The height of a menu row with each length the row is drawn with passed through `len` (as authored in `render`).
-/// `line` is a separator's line as `render` authors it (1px, rounded up to device pixels at the window's scale).
-fn entry_height_with(entry: &FlyoutEntry, style: Style, d: &sharex_theme::Density, line: f32, len: &dyn Fn(f32) -> f32) -> f32 {
+/// `scale` is the window's: a separator's line and margins are authored rounded to device pixels there.
+fn entry_height_with(entry: &FlyoutEntry, style: Style, d: &sharex_theme::Density, scale: f32, len: &dyn Fn(f32) -> f32) -> f32 {
+    // A separator's line and the full separator's margin as they are drawn at `scale` (rounded the Avalonia way).
+    let line = crate::layout_round::round_up(1.0, scale);
+    let full_margin = crate::layout_round::round(FULL_SEPARATOR_MARGIN_BOTTOM, scale);
     if let Some(l) = style.look {
         return match entry {
             FlyoutEntry::Separator => 2.0 * len(l.separator_margin_y) + len(line),
@@ -1667,7 +1673,7 @@ fn entry_height_with(entry: &FlyoutEntry, style: Style, d: &sharex_theme::Densit
     }
     match entry {
         FlyoutEntry::Separator if style.menu_flyout => 2.0 * len(FLYOUT_SEPARATOR_MARGIN.1) + len(line),
-        FlyoutEntry::Separator if style.full => len(1.0) + len(line),
+        FlyoutEntry::Separator if style.full => len(full_margin) + len(line),
         FlyoutEntry::Separator if style.plain_separators => len(line),
         FlyoutEntry::Separator => len(d.menu_separator_margin.top) + len(line) + len(d.menu_separator_margin.bottom),
         _ if style.menu_flyout => len(34.0) + 2.0 * len(FLYOUT_ITEM_MARGIN.1),
@@ -1705,8 +1711,7 @@ fn own_window_scroll_space(entries: &[FlyoutEntry], style: Style, d: &sharex_the
 /// The scrolling list: its 4px scroller margins and the rows, in device pixels ([`device_height`]).
 fn device_list_height(entries: &[FlyoutEntry], style: Style, d: &sharex_theme::Density, scale: f32) -> f32 {
     let len = |v: f32| device_len(v, scale);
-    let line = crate::layout_round::round_up(1.0, scale);
-    2.0 * len(4.0) + entries.iter().map(|e| entry_height_with(e, style, d, line, &len)).sum::<f32>()
+    2.0 * len(4.0) + entries.iter().map(|e| entry_height_with(e, style, d, scale, &len)).sum::<f32>()
 }
 
 
@@ -1944,6 +1949,19 @@ mod tests {
         assert_eq!(entry_height(&FlyoutEntry::Separator, plain, &d), 1.0);
         assert_eq!(entry_height(&FlyoutEntry::Separator, Style::default(), &d), d.menu_separator_margin.top + 1.0 + d.menu_separator_margin.bottom);
         assert_eq!(entry_height(&FlyoutEntry::Separator, Style { full: true, ..plain }, &d), 2.0);
+    }
+
+    #[test]
+    fn the_full_separators_margin_is_rounded_as_a_margin() {
+        // A `ContextMenu` separator: the 1px line and its 1px bottom margin, 2 + 2 device pixels at 150% as Avalonia
+        // rounds them (GPUI alone would give the margin 1), and 1 + 1 at 100%. The sums count what is drawn.
+        let d = sharex_theme::Density::default();
+        let full = Style { full: true, ..Style::default() };
+        let device = |scale: f32| entry_height_with(&FlyoutEntry::Separator, full, &d, scale, &|v| device_len(v, scale));
+        assert_eq!(device(1.0), 2.0);
+        assert_eq!(device(1.25), 3.0);
+        assert_eq!(device(1.5), 4.0);
+        assert!((entry_height_with(&FlyoutEntry::Separator, full, &d, 1.5, &|v| v) * 1.5 - 4.0).abs() < 1e-4);
     }
 
     #[test]
