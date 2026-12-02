@@ -19,7 +19,7 @@ use gpui::{
     WindowOptions,
 };
 use sharex_icons::app as i;
-use sharex_l10n::{tools as s, tr};
+use sharex_l10n::{main as m, tools as s, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_tools::image_resizer as resizer;
 use sharex_tools::image_thumbnailer as thumbnailer;
@@ -522,7 +522,7 @@ impl ImageThumbnailerWindow {
                                 .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
                         )
                         .child(
-                            sharex_ui::controls::button_frame("thumbnail-remove", p, false, !can_remove)
+                            sharex_ui::a11y::name(sharex_ui::controls::button_frame("thumbnail-remove", p, false, !can_remove), tr(m::AccessibleName_Remove))
                                 .min_h(px(40.0))
                                 .px(px(10.0))
                                 .flex()
