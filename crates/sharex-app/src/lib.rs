@@ -742,6 +742,8 @@ pub fn show_forwarded_startup_errors(startup: sharex_core::paths::PersonalPathSt
     theme::init_for_message_box(&config.theme_options, cx);
     sharex_l10n::set_language(&language_code(config.language));
     cx.set_quit_mode(gpui::QuitMode::Explicit);
+    // Closing a box with its caption's close button or Alt+F4 goes through GPUI, as in the app (#1039, #1067).
+    sharex_ui::native::close_windows_through_gpui(cx);
     message_box::show_startup_errors(startup.errors, |cx| cx.quit(), cx);
 }
 
