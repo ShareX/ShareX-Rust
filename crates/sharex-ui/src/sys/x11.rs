@@ -215,6 +215,17 @@ fn reparented(x: &X, id: u32) -> bool {
     x.conn.query_tree(id).ok().and_then(|c| c.reply().ok()).is_some_and(|tree| tree.parent != x.root)
 }
 
+/// Whether the window has the keyboard: the input focus, or the window manager's active window.
+fn focused(x: &X, id: u32) -> bool {
+    let input = x.conn.get_input_focus().ok().and_then(|c| c.reply().ok()).is_some_and(|f| f.focus == id);
+    input
+        || x.conn
+            .get_property(false, x.root, x.atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW, 0, 1)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some_and(|r| r.value32().and_then(|mut v| v.next()) == Some(id))
+}
+
 /// Waits up to `limit` for `done`.
 fn wait_for(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let until = Instant::now() + limit;
@@ -251,6 +262,10 @@ fn retake(x: &X, id: u32) -> bool {
     // states ShareX asked for are put back before it is mapped again: a frameless window is off the taskbar and the
     // pager, and above the others while `set_topmost` says so. They aren't read back from the window, which may not
     // show a state the window manager hasn't handled yet.
+    // Whether the window manager gave it the keyboard as a new window (it may do that just after `WM_STATE`), which it
+    // gets back after the new map. One that didn't (i3 behind a fullscreen window) isn't asked to: that would end the
+    // fullscreen.
+    let had_focus = wait_for(Duration::from_millis(50), || focused(x, id));
     let mut states = vec![x.atoms._NET_WM_STATE_SKIP_TASKBAR, x.atoms._NET_WM_STATE_SKIP_PAGER];
     if x.above.lock().is_ok_and(|above| above.contains(&id)) {
         states.push(x.atoms._NET_WM_STATE_ABOVE);
@@ -265,19 +280,17 @@ fn retake(x: &X, id: u32) -> bool {
     }
     let withdrawn = wait_for(Duration::from_millis(200), || !managed());
     let restored = x.conn.change_property32(PropMode::REPLACE, id, x.atoms._NET_WM_STATE, AtomEnum::ATOM, &states).is_ok();
-    // A window mapped the second time isn't given the keyboard as a new one is (openbox keeps it where it was), so the
-    // window asks for it, as GPUI's `activate` does (an application's request, at the current time), and as the pin
-    // does on Windows when it opens.
+    // A window mapped the second time isn't given the keyboard as a new one is (openbox keeps it where it was), so a
+    // window that had it asks for it again, as GPUI's `activate` does (an application's request, at the current time).
     let activate = ClientMessageEvent::new(32, id, x.atoms._NET_ACTIVE_WINDOW, [1, 0, 0, 0, 0]);
-    if !restored
-        || x.conn.map_window(id).is_err()
-        || x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, activate).is_err()
-        || x.conn.flush().is_err()
-    {
+    let mapped = restored && x.conn.map_window(id).is_ok();
+    let activated =
+        !had_focus || x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, activate).is_ok();
+    if !mapped || !activated || x.conn.flush().is_err() {
         log::warn!("mapping X window {id:#x} again failed");
         return false;
     }
-    log::debug!("X window {id:#x} taken in again for its fixed size (withdrawn: {withdrawn})");
+    log::debug!("X window {id:#x} taken in again for its fixed size (withdrawn: {withdrawn}, had the keyboard: {had_focus})");
     true
 }
 
