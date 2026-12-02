@@ -60,16 +60,16 @@ type Resolved = (fontdb::ID, Vec<([u8; 4], f32)>, Option<GlyphFace>);
 /// `GetFirstMatchingFont`; fontconfig's `FcFontMatch` on Linux, kept when it has the family), the font database's
 /// otherwise. `None` when the family isn't there. Remembered per name
 /// and style.
-fn resolve(family: &str, bold: bool, italic: bool) -> Option<Resolved> {
-    static CACHE: OnceLock<Mutex<HashMap<(String, bool, bool), Option<Resolved>>>> = OnceLock::new();
+fn resolve(family: &str, weight: u16, italic: bool) -> Option<Resolved> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, u16, bool), Option<Resolved>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    let key = (family.to_string(), bold, italic);
+    let key = (family.to_string(), weight, italic);
     if let Some(found) = cache.lock().unwrap().get(&key) {
         return found.clone();
     }
-    let found = match sys::match_face(family, bold, italic, &|s| face_of(s).is_some()) {
+    let found = match sys::match_face(family, weight, italic, &|s| face_of(s).is_some()) {
         Some(system) => system.and_then(|s| face_of(&s).map(|id| (id, s.axes, s.glyphs))),
-        None => query(family, bold, italic).map(|id| (id, Vec::new(), None)),
+        None => query(family, weight, italic).map(|id| (id, Vec::new(), None)),
     };
     cache.lock().unwrap().insert(key, found.clone());
     found
@@ -79,22 +79,22 @@ fn resolve(family: &str, bold: bool, italic: bool) -> Option<Resolved> {
 /// isn't there is fontconfig's match for no family on Linux. Without one (Windows, where DirectWrite's fallback gives
 /// Segoe UI, macOS, or no fontconfig): Segoe UI, the font database's sans-serif, the usual system families, then any
 /// installed face. Remembered per name and style.
-fn face_for(family: &str, bold: bool, italic: bool) -> Option<Resolved> {
-    static CACHE: OnceLock<Mutex<HashMap<(String, bool, bool), Option<Resolved>>>> = OnceLock::new();
+fn face_for(family: &str, weight: u16, italic: bool) -> Option<Resolved> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, u16, bool), Option<Resolved>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    let key = (family.to_string(), bold, italic);
+    let key = (family.to_string(), weight, italic);
     if let Some(found) = cache.lock().unwrap().get(&key) {
         return found.clone();
     }
     let db = database();
-    let found = resolve(family, bold, italic)
-        .or_else(|| sys::default_face(bold, italic).and_then(|s| face_of(&s).map(|id| (id, s.axes, s.glyphs))))
-        .or_else(|| resolve(DEFAULT_FAMILY, bold, italic))
+    let found = resolve(family, weight, italic)
+        .or_else(|| sys::default_face(weight, italic).and_then(|s| face_of(&s).map(|id| (id, s.axes, s.glyphs))))
+        .or_else(|| resolve(DEFAULT_FAMILY, weight, italic))
         .or_else(|| {
-            db.query(&Query { families: &[Family::SansSerif], weight: weight(bold), stretch: Stretch::Normal, style: style(italic) })
+            db.query(&Query { families: &[Family::SansSerif], weight: Weight(weight), stretch: Stretch::Normal, style: style(italic) })
                 .map(|id| (id, Vec::new(), None))
         })
-        .or_else(|| FALLBACK_FAMILIES.iter().find_map(|f| resolve(f, bold, italic)))
+        .or_else(|| FALLBACK_FAMILIES.iter().find_map(|f| resolve(f, weight, italic)))
         .or_else(|| db.faces().next().map(|f| (f.id, Vec::new(), None)));
     cache.lock().unwrap().insert(key, found.clone());
     found
@@ -102,14 +102,15 @@ fn face_for(family: &str, bold: bool, italic: bool) -> Option<Resolved> {
 
 /// The font database's face for a family in a style. DirectWrite finds family names ignoring case; fontdb compares
 /// them exactly, so this uses the installed spelling.
-fn query(family: &str, bold: bool, italic: bool) -> Option<fontdb::ID> {
+fn query(family: &str, weight: u16, italic: bool) -> Option<fontdb::ID> {
     let db = database();
     let canonical = db.faces().flat_map(|f| f.families.iter()).find(|(n, _)| n.eq_ignore_ascii_case(family)).map_or_else(|| family.to_string(), |(n, _)| n.clone());
-    db.query(&Query { families: &[Family::Name(&canonical)], weight: weight(bold), stretch: Stretch::Normal, style: style(italic) })
+    db.query(&Query { families: &[Family::Name(&canonical)], weight: Weight(weight), stretch: Stretch::Normal, style: style(italic) })
 }
 
-fn weight(bold: bool) -> Weight {
-    if bold { Weight::BOLD } else { Weight::NORMAL }
+/// `SKFontStyleWeight.Bold` or `Normal`.
+fn weight(bold: bool) -> u16 {
+    if bold { Weight::BOLD.0 } else { Weight::NORMAL.0 }
 }
 
 fn style(italic: bool) -> Style {
@@ -229,6 +230,9 @@ pub struct Font {
     /// Aliased text (`SKFontEdging.Alias`): Skia's DirectWrite backend then measures in GDI's classic mode, with
     /// whole-pixel metrics and advances.
     pub aliased: bool,
+    /// Glyphs placed at quarter pixels (`SKFont.Subpixel`), as the text layers draw them; off, each glyph's origin is
+    /// rounded to a whole pixel, as a plain `new SKFont(typeface, size)` draws them (the Image Editor's effects).
+    pub subpixel: bool,
 }
 
 /// Vertical metrics in pixels (`SKFontMetrics`): `ascent` is negative, above the baseline.
@@ -353,8 +357,14 @@ impl Font {
     /// The family in a weight and slant, or the default family when it is not installed
     /// (`SKTypeface.FromFamilyName(...) ?? SKTypeface.Default`).
     pub fn new(family: &str, bold: bool, italic: bool, size: f32) -> Font {
-        let (face, axes, glyphs) = face_for(family, bold, italic).map_or((None, Vec::new(), None), |(id, axes, glyphs)| (Some(id), axes, glyphs));
-        Font { face, axes, glyphs, size, embolden: false, skew_x: 0.0, aliased: false }
+        Self::with_weight(family, weight(bold), italic, size)
+    }
+
+    /// [`Font::new`] in any weight (`SKFontStyleWeight`, 100 to 900: Medium is 500), which the system font manager
+    /// matches as it matches a style (DirectWrite's `GetFirstMatchingFont`).
+    pub fn with_weight(family: &str, weight: u16, italic: bool, size: f32) -> Font {
+        let (face, axes, glyphs) = face_for(family, weight, italic).map_or((None, Vec::new(), None), |(id, axes, glyphs)| (Some(id), axes, glyphs));
+        Font { face, axes, glyphs, size, embolden: false, skew_x: 0.0, aliased: false, subpixel: true }
     }
 
     /// Whether a family is installed under that name (for the system font manager where it decides, DirectWrite on
@@ -362,7 +372,7 @@ impl Font {
     /// aliases, which [`Font::new`] draws with, as Skia does, but Arial isn't installed (#997). So where fontconfig
     /// matches, the family must also be in its list of family names.
     pub fn family_exists(family: &str) -> bool {
-        resolve(family, false, false).is_some() && (!sys::matches_through_aliases() || listed(family))
+        resolve(family, weight(false), false).is_some() && (!sys::matches_through_aliases() || listed(family))
     }
 
     /// The revision of the font file this font draws with (`head.fontRevision`, 16.16 fixed point), to tell versions of
@@ -899,7 +909,7 @@ mod tests {
         // On a Linux machine without Arial, fontconfig's metric aliases match it to Liberation Sans; the tests that
         // compare text with C#'s Arial must then skip (#997). Where no such alias resolves, there is nothing to check.
         for family in ["Arial", "Times New Roman", "Courier New", "Helvetica"] {
-            if sys::matches_through_aliases() && resolve(family, false, false).is_some() && !listed(family) {
+            if sys::matches_through_aliases() && resolve(family, weight(false), false).is_some() && !listed(family) {
                 assert!(!Font::family_exists(family), "{family} is only fontconfig's substitute here");
             }
         }
@@ -907,14 +917,14 @@ mod tests {
 
     /// Whether a family gives a face of its own, not a fallback, in every style the text layer asks for.
     fn resolves_family(family: &str) -> bool {
-        [(false, false), (true, false), (false, true), (true, true)].into_iter().all(|(bold, italic)| resolve(family, bold, italic).is_some())
+        [(false, false), (true, false), (false, true), (true, true)].into_iter().all(|(bold, italic)| resolve(family, weight(bold), italic).is_some())
     }
 
     /// Whether the system font manager gives no face the font database can read for a listed family in a style: Skia
     /// rejects its match (a configuration rule renamed the font), or every face it could take is in a format the font
     /// database can't read (Type 1 or bitmap only on Linux, DIFFERENCES.md D094). The default face draws it then.
     fn system_falls_back(family: &str, bold: bool, italic: bool) -> bool {
-        sys::may_list_unmatched_families() && matches!(sys::match_face(family, bold, italic, &|s| face_of(s).is_some()), Some(None))
+        sys::may_list_unmatched_families() && matches!(sys::match_face(family, weight(bold), italic, &|s| face_of(s).is_some()), Some(None))
     }
 
     #[test]
@@ -946,8 +956,8 @@ mod tests {
         for name in names {
             for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
                 // Skia's own choice, whatever its format, and the face this takes.
-                let Some(first) = sys::match_face(name, bold, italic, &|_| true) else { continue };
-                let taken = sys::match_face(name, bold, italic, &|s| face_of(s).is_some()).flatten();
+                let Some(first) = sys::match_face(name, weight(bold), italic, &|_| true) else { continue };
+                let taken = sys::match_face(name, weight(bold), italic, &|s| face_of(s).is_some()).flatten();
                 checked += 1;
                 let style = format!("{name} (bold {bold}, italic {italic})");
                 let want = match (&first, &taken) {
@@ -968,7 +978,7 @@ mod tests {
                     }
                     _ => {
                         fallback.push(style.clone());
-                        face_for("No Such Family 7f3a", bold, italic).map(|(id, _, _)| id)
+                        face_for("No Such Family 7f3a", weight(bold), italic).map(|(id, _, _)| id)
                     }
                 };
                 if dump {
@@ -976,7 +986,7 @@ mod tests {
                     let face = first.as_ref().map_or(String::new(), |f| format!("{}:{}:{}", f.path.display(), f.index, u8::from(!f.axes.is_empty())));
                     println!("\nmatch\t{name}\t{bold}\t{italic}\t{face}");
                 }
-                let got = face_for(name, bold, italic).map(|(id, _, _)| id);
+                let got = face_for(name, weight(bold), italic).map(|(id, _, _)| id);
                 if want.is_none() || got != want {
                     let drawn = got.and_then(|id| database().face(id)).map(|f| (f.source.clone(), f.index));
                     wrong.push(format!("{style}: Skia {first:?}, drawn with {drawn:?}"));
@@ -1048,8 +1058,8 @@ mod tests {
         // fixed list elsewhere or without fontconfig.
         let font = Font::new("No Such Family 7f3a", false, false, 12.0);
         let name = font.face.and_then(|id| database().face(id)).map(|f| f.families.first().map(|(n, _)| n.clone()).unwrap_or_default());
-        println!("default face: {name:?}, fontconfig: {:?}", sys::default_face(false, false));
-        if let Some(system) = sys::default_face(false, false) {
+        println!("default face: {name:?}, fontconfig: {:?}", sys::default_face(weight(false), false));
+        if let Some(system) = sys::default_face(weight(false), false) {
             assert_eq!(font.face, face_of(&system), "the face fontconfig gives");
         }
         if !database().is_empty() {

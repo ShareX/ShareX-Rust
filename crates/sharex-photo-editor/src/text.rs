@@ -535,7 +535,7 @@ impl TextContent {
         for run in self.layout(&font) {
             // Each glyph blends on its own, so overlapping characters build up, as in C#.
             let tracking = (self.tracking != 0.0).then(|| self.tracking_space());
-            crate::glyphs::draw_run(target, &font, &run.text, run.origin, tracking, self.color, transform);
+            crate::glyphs::draw_run(&mut target.as_mut(), &font, &run.text, run.origin, tracking, self.color, transform);
             if !self.vertical && (self.underline || self.strikethrough) && run.width > 0.0 {
                 let thickness = (self.font_size / 15.0).max(1.0);
                 let line = Stroke { width: thickness, line_cap: LineCap::Butt, ..Stroke::default() };
@@ -579,7 +579,7 @@ pub(crate) fn fill_through(target: &mut Pixmap, path: &Path, paint: &tiny_skia::
 }
 
 /// [`fill_through`] with `path` already centered at `(0, 0)` and positioned at baseline `at`.
-pub(crate) fn fill_through_at(target: &mut Pixmap, path: &Path, at: Point, paint: &tiny_skia::Paint, matrix: &Matrix) {
+pub(crate) fn fill_through_at(target: &mut tiny_skia::PixmapMut<'_>, path: &Path, at: Point, paint: &tiny_skia::Paint, matrix: &Matrix) {
     match matrix.to_transform() {
         Some(t) => target.fill_path(path, paint, tiny_skia::FillRule::Winding, t.pre_translate(at.x, at.y), None),
         None => {
