@@ -79,6 +79,14 @@ an upgrade. With 0.12.0 everything built and passed while the text in every text
 GPUI Kit now paints it in its own theme's colour. `sharex_ui::text_menu::inherit_text_color` gives it back the colour of
 the box around it, and `crates/sharex-ui/tests/text_box_colour.rs` checks that in a headless window.
 
+## Measuring Region Capture startup
+
+`SHAREX_PROFILE_STARTUP=1` logs `startup: <ms> ms <step>` lines from the hotkey or `-RectangleRegion` command to each
+overlay's first frame (`sharex-capture/src/profile.rs`); a launch that starts the capture also logs when its process
+started. On Windows, `pwsh scripts/measure-region-startup.ps1 -Runs 15` measures a running ShareX and `-Cold` a new
+launch each run, in a `-sandbox` ShareX, and prints each step's median, min and max. Build release first. `-Compare`
+measures the debug and the release build and prints their medians side by side.
+
 ## A string that exists only in the Rust app
 
 UI strings come from the original RESX catalogs under `legacy/`, which we do not edit. For a string the C# app does not
