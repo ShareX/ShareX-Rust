@@ -960,14 +960,14 @@ impl Render for ActionsToolbarWindow {
         let mut row = div().relative().size_full().child(title);
         for (index, job) in list.iter().copied().enumerate() {
             if job == HotkeyType::None {
-                // `Width="1" Height="22" Margin="3,0"`, centred: the offset rounds to the nearest device pixel.
+                // `Width="1" Height="22" Margin="3,0"`, centred as Avalonia centres it.
                 let (line, margin, height) = bar.separator;
-                let top = ((bar.button - height) / 2.0).round_ties_even();
+                let top = sharex_ui::layout_round::center(bar.button(), height / scale, scale);
                 row = row.child(
                     div()
                         .absolute()
                         .left(px((bar.positions[index + 1] + margin) / scale))
-                        .top(px(top / scale))
+                        .top(px(top))
                         .w(px(line / scale))
                         .h(px(height / scale))
                         .bg(hsla(p.border)),
@@ -1111,6 +1111,17 @@ mod tests {
         assert_eq!(layout(40.0, &[], 1.0).device, (62, 40));
         // The title text rounds up to whole pixels.
         assert_eq!(layout(39.2, &[], 1.0).device, (62, 40));
+    }
+
+    #[test]
+    fn a_separator_is_a_line_between_two_margins() {
+        // `Width="1" Height="22" Margin="3,0"` between two spacings; drawn in the border colour (D104: the C# bar keeps the
+        // slot but finds no brush for the line).
+        let bar = layout(40.0, &[HotkeyType::None], 1.0);
+        assert_eq!(bar.separator, (1.0, 3.0, 22.0));
+        assert_eq!(bar.device, (62 + 2 + 7, 40));
+        // At 150% the line is 2 device pixels wide and 33 high, its margins 4 (4.5 to even).
+        assert_eq!(layout(40.0, &[HotkeyType::None], 1.5).separator, (2.0, 4.0, 33.0));
     }
 
     #[test]
