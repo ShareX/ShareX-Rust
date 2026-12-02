@@ -9,7 +9,7 @@ use gpui::{
     div, img, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, CursorStyle, FocusHandle,
     FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
     ParentElement, Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowDecorations, WindowHandle, WindowKind,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowDecorations, WindowHandle,
 };
 use image::RgbaImage;
 use sharex_core::settings::task::PinToScreenOptions;
@@ -86,6 +86,25 @@ pub fn placement_position(placement: ContentAlignment, offset: i32, area: (i32, 
     (ax + x, ay + y)
 }
 
+/// `ResizeWindow`: where the window goes when its size changes from `old` (x, y, width, height) to `size`: its top
+/// left stays, or with `KeepCenterLocation` its centre (C#'s integer halving).
+pub fn resized_origin(old: (i32, i32, i32, i32), size: (i32, i32), keep_center: bool) -> (i32, i32) {
+    let (x, y, w, h) = old;
+    if keep_center { (x + (w - size.0) / 2, y + (h - size.1) / 2) } else { (x, y) }
+}
+
+/// `OnKeyDown`'s arrow keys: how far the window moves, 1 pixel, 10 with Shift.
+pub fn arrow_step(key: &str, shift: bool) -> Option<(i32, i32)> {
+    let distance = if shift { 10 } else { 1 };
+    match key {
+        "left" => Some((-distance, 0)),
+        "right" => Some((distance, 0)),
+        "up" => Some((0, -distance)),
+        "down" => Some((0, distance)),
+        _ => None,
+    }
+}
+
 /// `UpdateToolbarVisibility`: the toolbar shows while the pointer is over a window of at least 155x55 DIPs.
 pub fn toolbar_visible(pointer_inside: bool, width: f32, height: f32) -> bool {
     pointer_inside && width >= 155.0 && height >= 55.0
@@ -157,7 +176,8 @@ pub fn pin(image: RgbaImage, location: Option<(i32, i32)>, task: &TaskSettings, 
         window_decorations: Some(WindowDecorations::Client),
         is_resizable: false,
         is_minimizable: false,
-        kind: WindowKind::PopUp,
+        // A popup, except on Linux, where it is a normal window the window manager moves and focuses (#1166, #1167).
+        kind: sharex_ui::native::frameless_kind(),
         window_background: WindowBackgroundAppearance::Transparent,
         app_id: Some("ShareX".into()),
         ..Default::default()
@@ -170,6 +190,12 @@ pub fn pin(image: RgbaImage, location: Option<(i32, i32)>, task: &TaskSettings, 
         crate::platform::make_menu_popup(window, true, Some((x, y, w, h)), cx);
         if !top_most {
             crate::platform::set_topmost(window, false);
+        }
+        // The same on X11 (nothing elsewhere): no frame, off the taskbar, on top, and moved to its place, which the
+        // window manager doesn't take from GPUI (#1169).
+        sharex_ui::native::make_frameless(window, top_most);
+        if sharex_ui::native::wm_places_windows(window) {
+            crate::platform::set_placed_window_rect(window, (x, y, w, h), cx);
         }
         // The root takes the focus back when a focused toolbar button goes with the toolbar, so the keys still work.
         cx.new(|cx| PinnedImage { focus: Some(sharex_ui::focus::initial_focus(window, cx)), scaling: window.scale_factor(), ..view })
@@ -273,15 +299,8 @@ impl PinnedImage {
         self.scaling = scaling;
         self.update_shown(scaling);
         let (w, h) = self.window_size(scaling);
-        let (mut x, mut y) = (0, 0);
-        if let Some((ox, oy, ow, oh)) = crate::platform::window_rect(window) {
-            (x, y) = (ox, oy);
-            if keep_center {
-                x += (ow - w) / 2;
-                y += (oh - h) / 2;
-            }
-        }
-        crate::platform::set_window_rect(window, (x, y, w, h), cx);
+        let (x, y) = crate::platform::placed_window_rect(window).map_or((0, 0), |old| resized_origin(old, (w, h), keep_center));
+        crate::platform::set_placed_window_rect(window, (x, y, w, h), cx);
         cx.notify();
     }
 
@@ -327,7 +346,7 @@ impl PinnedImage {
         let handle = window.window_handle();
         let options = self.options.clone();
         let owner = crate::platform::owner(window);
-        let owner_rect = crate::platform::window_rect(window);
+        let owner_rect = crate::platform::placed_window_rect(window);
         let display = window.display(cx).map(|d| d.id());
         cx.defer(move |cx| {
             crate::pin_to_screen_options::show(
@@ -402,17 +421,9 @@ impl PinnedImage {
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
-        let distance = if k.modifiers.shift { 10 } else { 1 };
-        let step = match k.key.as_str() {
-            "left" => Some((-distance, 0)),
-            "right" => Some((distance, 0)),
-            "up" => Some((0, -distance)),
-            "down" => Some((0, distance)),
-            _ => None,
-        };
-        if let Some((dx, dy)) = step {
-            if let Some((x, y, w, h)) = crate::platform::window_rect(window) {
-                crate::platform::set_window_rect(window, (x + dx, y + dy, w, h), cx);
+        if let Some((dx, dy)) = arrow_step(k.key.as_str(), k.modifiers.shift) {
+            if let Some((x, y, w, h)) = crate::platform::placed_window_rect(window) {
+                crate::platform::set_placed_window_rect(window, (x + dx, y + dy, w, h), cx);
             }
             return cx.stop_propagation();
         }
@@ -864,6 +875,27 @@ mod tests {
         assert_eq!(placement_position(ContentAlignment::MiddleCenter, 10, area, (200, 100)), (500, 300));
         assert_eq!(placement_position(ContentAlignment::BottomRight, 10, area, (200, 100)), (890, 540));
         assert_eq!(placement_position(ContentAlignment::TopRight, 0, area, (201, 100)), (899, 50));
+    }
+
+    #[test]
+    fn resizing_keeps_the_top_left_or_the_centre() {
+        let old = (100, 50, 420, 320);
+        assert_eq!(resized_origin(old, (630, 470), false), (100, 50));
+        // Twice the size around the same centre: (420 - 630) / 2 = -105, (320 - 470) / 2 = -75.
+        assert_eq!(resized_origin(old, (630, 470), true), (-5, -25));
+        assert_eq!(resized_origin(old, (210, 160), true), (205, 130));
+        // An odd difference drops the half pixel towards zero, as C#'s integer division does.
+        assert_eq!(resized_origin((0, 0, 101, 101), (100, 100), true), (0, 0));
+        assert_eq!(resized_origin((0, 0, 100, 100), (101, 101), true), (0, 0));
+    }
+
+    #[test]
+    fn arrows_move_one_pixel_or_ten_with_shift() {
+        assert_eq!(arrow_step("left", false), Some((-1, 0)));
+        assert_eq!(arrow_step("right", true), Some((10, 0)));
+        assert_eq!(arrow_step("up", true), Some((0, -10)));
+        assert_eq!(arrow_step("down", false), Some((0, 1)));
+        assert_eq!(arrow_step("a", false), None);
     }
 
     #[test]

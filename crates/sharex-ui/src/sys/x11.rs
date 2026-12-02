@@ -1,0 +1,298 @@
+//! Window operations on X11 that GPUI has no call for (`native`), over ShareX's own connection to the X server GPUI
+//! draws on: a window's place in desktop pixels with its frame, moving it, keeping it on top and off the taskbar,
+//! taking its frame away, its owner, and the pointer and the desktop's work area. They follow the EWMH and ICCCM, which
+//! every X11 window manager reads. Each one takes a GPUI window on X11 only: a Wayland window has no X window, so they
+//! answer `None` or do nothing there.
+
+use gpui::Window;
+use std::collections::HashSet;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use x11rb::connection::Connection as _;
+use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
+use x11rb::protocol::xproto::{
+    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, Gravity, MapState, PropMode,
+};
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
+
+/// x, y, width, height in desktop pixels.
+pub type Rect = (i32, i32, i32, i32);
+
+x11rb::atom_manager! {
+    Atoms: AtomsCookie {
+        _NET_SUPPORTED,
+        _NET_FRAME_EXTENTS,
+        _NET_REQUEST_FRAME_EXTENTS,
+        _NET_WM_STATE,
+        _NET_WM_STATE_ABOVE,
+        _NET_WM_STATE_SKIP_TASKBAR,
+        _NET_WM_STATE_SKIP_PAGER,
+        _NET_WORKAREA,
+        _NET_CURRENT_DESKTOP,
+        _MOTIF_WM_HINTS,
+    }
+}
+
+struct X {
+    conn: RustConnection,
+    root: u32,
+    atoms: Atoms,
+    /// Whether the window manager answers `_NET_REQUEST_FRAME_EXTENTS` (read once, when connecting).
+    estimates_frames: bool,
+    /// The windows whose frame was asked for already, so a window manager that doesn't answer is waited for once.
+    frames_asked: Mutex<HashSet<u32>>,
+    /// The windows made frameless ([`make_frameless`]): they have no frame even before the window manager has read
+    /// that, which it may do after it framed them as it mapped them.
+    frameless: Mutex<HashSet<u32>>,
+}
+
+/// The connection, made on first use; `None` when the X server can't be reached.
+fn x() -> Option<&'static X> {
+    static X: OnceLock<Option<X>> = OnceLock::new();
+    X.get_or_init(|| {
+        let connect = || -> anyhow::Result<X> {
+            let (conn, screen) = RustConnection::connect(None)?;
+            let root = conn.setup().roots.get(screen).ok_or_else(|| anyhow::anyhow!("no X screen {screen}"))?.root;
+            let atoms = Atoms::new(&conn)?.reply()?;
+            let supported = conn.get_property(false, root, atoms._NET_SUPPORTED, AtomEnum::ATOM, 0, 1024)?.reply()?;
+            let estimates_frames = supported.value32().is_some_and(|mut v| v.any(|a| a == atoms._NET_REQUEST_FRAME_EXTENTS));
+            Ok(X { conn, root, atoms, estimates_frames, frames_asked: Mutex::new(HashSet::new()), frameless: Mutex::new(HashSet::new()) })
+        };
+        connect().map_err(|e| log::warn!("X11 window operations are off: {e:#}")).ok()
+    })
+    .as_ref()
+}
+
+/// Whether GPUI runs on X11 here: it takes Wayland when the session names a Wayland display.
+fn x11_session() -> bool {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    set("DISPLAY") && !set("WAYLAND_DISPLAY")
+}
+
+/// The X window of a GPUI window, when it is one.
+fn window_id(window: &Window) -> Option<u32> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Xlib(h) => u32::try_from(h.window).ok(),
+        RawWindowHandle::Xcb(h) => Some(h.window.get()),
+        _ => None,
+    }
+}
+
+/// The connection and the X window, for a GPUI window on X11.
+fn target(window: &Window) -> Option<(&'static X, u32)> {
+    let id = window_id(window)?;
+    Some((x()?, id))
+}
+
+/// `_NET_FRAME_EXTENTS` (left, right, top, bottom): the frame the window manager put around a window. A window it
+/// hasn't framed yet (one that just opened) is asked for with `_NET_REQUEST_FRAME_EXTENTS`, which the window manager
+/// answers with the frame it will give it, waited for up to 100 ms, once per window. An override-redirect window and a
+/// frameless one have no frame.
+fn frame_extents(x: &X, id: u32) -> (i32, i32, i32, i32) {
+    if x.frameless.lock().is_ok_and(|f| f.contains(&id)) {
+        return (0, 0, 0, 0);
+    }
+    let read = || -> Option<(i32, i32, i32, i32)> {
+        let reply = x.conn.get_property(false, id, x.atoms._NET_FRAME_EXTENTS, AtomEnum::CARDINAL, 0, 4).ok()?.reply().ok()?;
+        let v: Vec<u32> = reply.value32()?.collect();
+        (v.len() == 4).then(|| (v[0] as i32, v[1] as i32, v[2] as i32, v[3] as i32))
+    };
+    if let Some(extents) = read() {
+        return extents;
+    }
+    let override_redirect = x.conn.get_window_attributes(id).ok().and_then(|c| c.reply().ok()).is_none_or(|a| a.override_redirect);
+    let first = x.frames_asked.lock().map(|mut asked| asked.insert(id)).unwrap_or(false);
+    if override_redirect || !x.estimates_frames || !first {
+        return (0, 0, 0, 0);
+    }
+    let ask = ClientMessageEvent::new(32, id, x.atoms._NET_REQUEST_FRAME_EXTENTS, [0u32; 5]);
+    if x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, ask).is_err() || x.conn.flush().is_err() {
+        return (0, 0, 0, 0);
+    }
+    let until = Instant::now() + Duration::from_millis(100);
+    while Instant::now() < until {
+        if let Some(extents) = read() {
+            return extents;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    (0, 0, 0, 0)
+}
+
+/// The window's outer rectangle (its frame included) from its client area and the frame around it.
+pub(crate) fn outer_rect(client: Rect, (left, right, top, bottom): (i32, i32, i32, i32)) -> Rect {
+    (client.0 - left, client.1 - top, client.2 + left + right, client.3 + top + bottom)
+}
+
+/// The client area to ask for so the outer rectangle is `outer`: with the default `NorthWest` gravity the window
+/// manager puts the frame's top left where the client asks to be (ICCCM 4.1.2.3), and the client area is the rest.
+pub(crate) fn client_request(outer: Rect, (left, right, top, bottom): (i32, i32, i32, i32)) -> Rect {
+    (outer.0, outer.1, (outer.2 - left - right).max(1), (outer.3 - top - bottom).max(1))
+}
+
+/// The window's rectangle in desktop pixels, its frame included (as `GetWindowRect` gives it on Windows).
+pub fn window_rect(window: &Window) -> Option<Rect> {
+    let (x, id) = target(window)?;
+    let geometry = x.conn.get_geometry(id).ok()?.reply().ok()?;
+    let at = x.conn.translate_coordinates(id, x.root, 0, 0).ok()?.reply().ok()?;
+    let client = (at.dst_x as i32, at.dst_y as i32, geometry.width as i32, geometry.height as i32);
+    Some(outer_rect(client, frame_extents(x, id)))
+}
+
+/// Moves and sizes the window so its outer rectangle is `rect` (desktop pixels). Its size hints say the place and size
+/// were asked for, so a window manager that hasn't placed the window yet puts it there rather than where it would
+/// choose (ICCCM `USPosition`); one that has, moves it as asked. Returns whether the window is an X window.
+pub fn set_window_rect(window: &Window, rect: Rect) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    let (cx, cy, cw, ch) = client_request(rect, frame_extents(x, id));
+    let mut hints = WmSizeHints::get_normal_hints(&x.conn, id).ok().and_then(|c| c.reply().ok()).flatten().unwrap_or_default();
+    hints.position = Some((WmSizeHintsSpecification::UserSpecified, cx, cy));
+    hints.size = Some((WmSizeHintsSpecification::UserSpecified, cw, ch));
+    hints.win_gravity = Some(Gravity::NORTH_WEST);
+    let sent = hints.set_normal_hints(&x.conn, id).is_ok()
+        && x.conn.configure_window(id, &ConfigureWindowAux::new().x(cx).y(cy).width(cw as u32).height(ch as u32)).is_ok();
+    if !sent || x.conn.flush().is_err() {
+        log::warn!("moving X window {id:#x} failed");
+    }
+    true
+}
+
+/// Adds `states` to the window's `_NET_WM_STATE`, or takes them off. A window the window manager hasn't mapped yet
+/// gets them in its property, which the window manager reads when it maps it; a mapped one is asked with a client
+/// message, as the EWMH says. Both are done for a window still being mapped, so neither order misses.
+fn change_state(x: &X, id: u32, add: bool, states: [u32; 2]) -> bool {
+    let mapped = x.conn.get_window_attributes(id).ok().and_then(|c| c.reply().ok()).is_some_and(|a| a.map_state == MapState::VIEWABLE);
+    if !mapped {
+        let current: Vec<u32> = x
+            .conn
+            .get_property(false, id, x.atoms._NET_WM_STATE, AtomEnum::ATOM, 0, 64)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|r| r.value32().map(|v| v.collect()))
+            .unwrap_or_default();
+        let wanted = states.into_iter().filter(|&s| s != 0);
+        let next: Vec<u32> = if add {
+            current.iter().copied().chain(wanted.filter(|s| !current.contains(s))).collect()
+        } else {
+            let gone: Vec<u32> = wanted.collect();
+            current.into_iter().filter(|s| !gone.contains(s)).collect()
+        };
+        let _ = x.conn.change_property32(PropMode::REPLACE, id, x.atoms._NET_WM_STATE, AtomEnum::ATOM, &next);
+    }
+    // `_NET_WM_STATE_ADD` (1) or `_REMOVE` (0), the two states, and 1: the request comes from an application.
+    let message = ClientMessageEvent::new(32, id, x.atoms._NET_WM_STATE, [u32::from(add), states[0], states[1], 1, 0]);
+    let sent = x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, message).is_ok();
+    sent && x.conn.flush().is_ok()
+}
+
+/// Whether the window has `state` in its `_NET_WM_STATE`.
+fn has_state(x: &X, id: u32, state: u32) -> bool {
+    x.conn
+        .get_property(false, id, x.atoms._NET_WM_STATE, AtomEnum::ATOM, 0, 64)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .is_some_and(|r| r.value32().is_some_and(|mut v| v.any(|s| s == state)))
+}
+
+/// Keeps the window above the others (`_NET_WM_STATE_ABOVE`) or not. Returns whether the window is an X window.
+pub fn set_topmost(window: &Window, topmost: bool) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    if !change_state(x, id, topmost, [x.atoms._NET_WM_STATE_ABOVE, 0]) {
+        log::warn!("keeping X window {id:#x} on top failed");
+    }
+    true
+}
+
+/// Takes the window manager's frame away (`_MOTIF_WM_HINTS` with no decorations, which GPUI only asks for when a
+/// compositor draws shadows) and keeps the window off the taskbar and the pager. Returns whether the window is an X
+/// window.
+pub fn make_frameless(window: &Window) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    if let Ok(mut frameless) = x.frameless.lock() {
+        frameless.insert(id);
+    }
+    // flags: MWM_HINTS_DECORATIONS; functions, decorations (none), input mode, status.
+    let hints = [2u32, 0, 0, 0, 0];
+    let framed = x.conn.change_property32(PropMode::REPLACE, id, x.atoms._MOTIF_WM_HINTS, x.atoms._MOTIF_WM_HINTS, &hints).is_ok();
+    let listed = change_state(x, id, true, [x.atoms._NET_WM_STATE_SKIP_TASKBAR, x.atoms._NET_WM_STATE_SKIP_PAGER]);
+    if !framed || !listed {
+        log::warn!("making X window {id:#x} frameless failed");
+    }
+    true
+}
+
+/// The window as an owner: its X window.
+pub fn owner(window: &Window) -> Option<u32> {
+    target(window).map(|(_, id)| id)
+}
+
+/// Makes `window` belong to `owner` (`WM_TRANSIENT_FOR`), so the window manager keeps it above its owner; an owner
+/// kept above the others puts it in that layer too, as on Windows. An owner that isn't on screen (minimized, which is
+/// how ShareX hides a window on Linux) is left out: window managers minimize a window with its owner, and would hide it.
+pub fn set_owner(window: &Window, owner: u32) {
+    let Some((x, id)) = target(window) else { return };
+    let shown = x.conn.get_window_attributes(owner).ok().and_then(|c| c.reply().ok()).is_some_and(|a| a.map_state == MapState::VIEWABLE);
+    if !shown {
+        return;
+    }
+    let _ = x.conn.change_property32(PropMode::REPLACE, id, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[owner]);
+    if has_state(x, owner, x.atoms._NET_WM_STATE_ABOVE) {
+        change_state(x, id, true, [x.atoms._NET_WM_STATE_ABOVE, 0]);
+    }
+    let _ = x.conn.flush();
+}
+
+/// The pointer's position in desktop pixels, on X11.
+pub fn pointer_position() -> Option<(i32, i32)> {
+    if !x11_session() {
+        return None;
+    }
+    let x = x()?;
+    let reply = x.conn.query_pointer(x.root).ok()?.reply().ok()?;
+    Some((reply.root_x as i32, reply.root_y as i32))
+}
+
+/// The desktop's work area (`_NET_WORKAREA` of the current desktop): the screen without the panels the window manager
+/// keeps windows off. One rectangle over every monitor.
+pub fn work_area() -> Option<Rect> {
+    if !x11_session() {
+        return None;
+    }
+    let x = x()?;
+    let desktop = x
+        .conn
+        .get_property(false, x.root, x.atoms._NET_CURRENT_DESKTOP, AtomEnum::CARDINAL, 0, 1)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .and_then(|r| r.value32().and_then(|mut v| v.next()))
+        .unwrap_or(0) as usize;
+    let reply = x.conn.get_property(false, x.root, x.atoms._NET_WORKAREA, AtomEnum::CARDINAL, 0, 4096).ok()?.reply().ok()?;
+    let areas: Vec<u32> = reply.value32()?.collect();
+    let area = areas.chunks_exact(4).nth(desktop).or_else(|| areas.chunks_exact(4).next())?;
+    Some((area[0] as i32, area[1] as i32, area[2] as i32, area[3] as i32))
+}
+
+/// Whether the window is an X window: the window manager decides where a new one goes.
+pub fn is_x11(window: &Window) -> bool {
+    window_id(window).is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_frame_goes_around_the_client_area() {
+        // openbox's default frame: 1 px sides and bottom, a 22 px title.
+        let frame = (1, 1, 22, 1);
+        assert_eq!(outer_rect((100, 200, 760, 560), frame), (99, 178, 762, 583));
+        assert_eq!(client_request((99, 178, 762, 583), frame), (99, 178, 760, 560));
+        // No frame (a frameless or override-redirect window): the same rectangle.
+        assert_eq!(outer_rect((5, 6, 7, 8), (0, 0, 0, 0)), (5, 6, 7, 8));
+        assert_eq!(client_request((5, 6, 7, 8), (0, 0, 0, 0)), (5, 6, 7, 8));
+        // Never smaller than a pixel.
+        assert_eq!(client_request((0, 0, 1, 1), frame), (0, 0, 1, 1));
+    }
+}
