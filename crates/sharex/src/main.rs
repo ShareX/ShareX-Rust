@@ -153,6 +153,7 @@ fn restart(as_admin: bool, args: &[String]) {
 }
 
 fn main() {
+    sharex_capture::profile::process_started();
     let (raw_args, restart_after) = take_restart_after(std::env::args().skip(1).collect());
     if let Some(pid) = restart_after {
         sys::wait_for_exit(pid, std::time::Duration::from_secs(10));

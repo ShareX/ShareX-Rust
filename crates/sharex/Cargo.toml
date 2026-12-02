@@ -13,6 +13,7 @@ path = "src/main.rs"
 gpui.workspace = true
 sharex-annotate.workspace = true
 sharex-app.workspace = true
+sharex-capture.workspace = true
 sharex-core.workspace = true
 sharex-editor.workspace = true
 sharex-imaging.workspace = true
