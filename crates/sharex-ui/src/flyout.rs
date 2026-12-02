@@ -23,6 +23,7 @@ mod nav;
 mod scroll;
 
 use crate::border::ScaledBorder;
+use crate::tooltip::TooltipExt as _;
 use crate::scroll_bar::ScrollBarExt as _;
 use crate::tool_grid::{ToolGrid, ToolGridSource};
 use crate::{controls::disabled_foreground, hsla, icon, Theme};
@@ -123,6 +124,8 @@ pub struct FlyoutItem {
     pub stays_open: bool,
     pub action: Option<Action>,
     pub children: Option<SubmenuSource>,
+    /// `ToolTip.SetTip` on the `MenuItem` ([`FlyoutEntry::tooltip`]).
+    pub tooltip: Option<SharedString>,
 }
 
 /// What an item opens: a cascading menu, or the Tools grid.
@@ -159,6 +162,7 @@ impl FlyoutEntry {
             stays_open: false,
             action: Some(Rc::new(action)),
             children: None,
+            tooltip: None,
         })
     }
 
@@ -175,6 +179,7 @@ impl FlyoutEntry {
             stays_open: false,
             action: None,
             children: Some(SubmenuSource::Menu(Rc::new(children))),
+            tooltip: None,
         })
     }
 
@@ -221,6 +226,13 @@ impl FlyoutEntry {
     pub fn accent_text(self, text: impl Into<SharedString>) -> Self {
         let t = text.into();
         self.map_item(|i| i.accent_text = Some(t))
+    }
+
+    /// Shows `text` as the item's tooltip while it's enabled. SemiBold: the tooltip's `TextBlock` takes the global
+    /// style, which a `MenuItem`'s own header (an `AccessText`) doesn't.
+    pub fn tooltip(self, text: impl Into<SharedString>) -> Self {
+        let t = text.into();
+        self.map_item(|i| i.tooltip = Some(t))
     }
 
     pub fn badge(self, text: impl Into<SharedString>) -> Self {
@@ -1175,6 +1187,7 @@ impl Render for FlyoutMenu {
                     let a11y = item_a11y(&item, open_row == Some(index), keyboard_item == Some(index));
                     let mut row = a11y
                         .apply(div().id(index))
+                        .when_some(item.tooltip.clone().filter(|_| item.enabled), |r, t| r.tip(t))
                         .group(group)
                         .h(px(if full { 34.0 } else { d.menu_item_height }))
                         .map(|r| if full { r.px(px(12.0)).py(px(2.0)) } else { thickness_padding(r, d.menu_item_padding) })
@@ -1407,6 +1420,7 @@ impl FlyoutMenu {
         let a11y = item_a11y(&item, r.open, r.keyboard);
         let mut row = a11y
             .apply(div().id(index))
+            .when_some(item.tooltip.clone().filter(|_| item.enabled), |r, t| r.tip(t))
             .group(group)
             .h(px(l.item_height))
             .px(px(l.item_padding_x))

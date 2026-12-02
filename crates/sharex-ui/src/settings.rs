@@ -67,7 +67,8 @@ pub enum Row {
     /// A row with the text it shows that the settings search can't read from it ([`Row::search_text`]).
     Searched { texts: Vec<SharedString>, row: Box<Row> },
     /// A row with a tooltip on its label and control (`Row(label, editor, tooltip)`: `ToolTip.SetTip` on both).
-    Tip { text: SharedString, row: Box<Row> },
+    /// `when`: the tooltip shows only while it's true ([`Row::tooltip_when`]).
+    Tip { text: SharedString, when: Option<Get<bool>>, row: Box<Row> },
     /// Anything else, built on render.
     Custom(Build),
     /// A label with anything built on render in the control column (`Row(label, control)` with a control the
@@ -207,7 +208,13 @@ impl Row {
 
     /// Shows `text` as the row's tooltip ([`Row::Tip`]).
     pub fn tooltip(self, text: impl Into<SharedString>) -> Self {
-        Row::Tip { text: text.into(), row: Box::new(self) }
+        Row::Tip { text: text.into(), when: None, row: Box::new(self) }
+    }
+
+    /// [`Row::tooltip`] only while `when` is true (a `ToolTip.Tip` bound to a setting, null otherwise). It shows on a
+    /// disabled row too (`ToolTip.ShowOnDisabled`), which is what the C# app uses it for: saying why a control is off.
+    pub fn tooltip_when(self, text: impl Into<SharedString>, when: impl Fn(&App) -> bool + 'static) -> Self {
+        Row::Tip { text: text.into(), when: Some(Rc::new(when)), row: Box::new(self) }
     }
 
     fn is_visible(&self, cx: &App) -> bool {
@@ -240,7 +247,7 @@ impl Row {
             Row::TextButtons { get, set, buttons, spacing, height, .. } => Row::TextButtons { get, set, buttons, spacing, height, enabled: e },
             Row::Visible { visible, row } => Row::Visible { visible, row: Box::new(row.with_enabled(enabled)) },
             Row::Searched { texts, row } => Row::Searched { texts, row: Box::new(row.with_enabled(enabled)) },
-            Row::Tip { text, row } => Row::Tip { text, row: Box::new(row.with_enabled(enabled)) },
+            Row::Tip { text, when, row } => Row::Tip { text, when, row: Box::new(row.with_enabled(enabled)) },
             r => r,
         }
     }
@@ -1222,14 +1229,16 @@ impl SettingsView {
                 labeled(label, wrapper.into_any_element())
             }
             Row::Visible { row, .. } | Row::Searched { row, .. } => self.row(key, row, label_width, window, cx),
-            Row::Tip { text, row } => {
-                // The row's control also takes the text as its help text.
+            Row::Tip { text, when, row } => {
+                let shown = when.as_ref().is_none_or(|when| when(cx));
+                // The row's control also takes the text as its help text. The wrapper stays while the tip is off, so
+                // the control keeps its element state when it comes and goes.
                 let id = SharedString::from(format!("{key}-tip"));
-                let control = crate::a11y::with_help(text.clone(), || self.row(key, row, label_width, window, cx));
+                let control = if shown { crate::a11y::with_help(text.clone(), || self.row(key, row, label_width, window, cx)) } else { self.row(key, row, label_width, window, cx) };
                 use crate::tooltip::TooltipExt as _;
                 // SemiBold: the tip is on the row's label and its control, not on a `Button` (measured on the C#
                 // Task settings > Image > PNG compression level: 315 wide, where Regular is narrower).
-                div().id(id).tip(text.clone()).child(control).into_any_element()
+                div().id(id).when(shown, |d| d.tip(text.clone())).child(control).into_any_element()
             }
             Row::Hint(text) => hint(text.clone(), &p).my(px(self.compact_margin)).into_any_element(),
             Row::Custom(build) => build(window, cx),

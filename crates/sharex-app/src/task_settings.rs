@@ -926,7 +926,8 @@ impl Pages {
                         self.combo(m::TaskSettingsWindow_MiddleClick, r("RegionCaptureActionMiddleClick"), "RegionCaptureAction", ACTIONS, g),
                         self.combo(m::TaskSettingsWindow_Mouse4Click, r("RegionCaptureActionX1Click"), "RegionCaptureAction", ACTIONS, g),
                         self.combo(m::TaskSettingsWindow_Mouse5Click, r("RegionCaptureActionX2Click"), "RegionCaptureAction", ACTIONS, g),
-                        self.combo(m::TaskSettingsWindow_MouseWheel, r("MagnifierScrollAction"), "RegionCaptureMagnifierScrollAction", &["Resize", "Zoom"], g),
+                        self.combo(m::TaskSettingsWindow_MouseWheel, r("MagnifierScrollAction"), "RegionCaptureMagnifierScrollAction", &["Resize", "Zoom"], g)
+                            .tooltip(tr(m::TaskSettingsWindow_MouseWheelTooltip)),
                     ],
                 ),
                 Card::new(

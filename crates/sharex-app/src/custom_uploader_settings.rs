@@ -881,6 +881,12 @@ fn token_entries(set: SyntaxTokenSet, insert: impl Fn(&'static str, &mut App) + 
 
 /// `TextBox.dense`: min height 30, padding 7,4, with its watermark. `name` names it for screen readers: the label
 /// drawn above it, or its watermark when it has none (D034). A syntax box gets its syntax tokens menu on a right-click.
+/// Which of a key/value editor's rows have a name another row has too (`CustomUploaderKeyValueCollection.Synchronize`:
+/// names compared as they are, empty names never).
+fn duplicate_keys(keys: &[String]) -> Vec<bool> {
+    keys.iter().map(|k| !k.is_empty() && keys.iter().filter(|other| *other == k).count() > 1).collect()
+}
+
 fn dense(state: &Entity<InputState>, mark: Option<&'static str>, name: &'static str, syntax: Option<sharex_ui::text_menu::TextBoxMenu>, p: &Palette, cx: &App) -> gpui::Div {
     let is_syntax = syntax.is_some();
     let text_box = syntax.unwrap_or_else(|| sharex_ui::text_menu::input(sharex_ui::a11y::text_input(input(state), name), state));
@@ -1031,9 +1037,9 @@ impl CustomUploaderSettings {
                         div()
                             .flex()
                             .gap(px(4.0))
-                            .child(compact("duplicate", ButtonContent::TextBlock, has_selection, &p).flex_1().h(px(40.0)).child(button_icon(i::COPY, 15.0, false, has_selection, &p)).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.duplicate(w, cx)))))
-                            .child(compact("export", ButtonContent::TextBlock, has_selection, &p).flex_1().h(px(40.0)).child(button_icon(i::UPLOAD, 15.0, false, has_selection, &p)).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.export(w, cx)))))
-                            .child(compact("remove", ButtonContent::TextBlock, has_selection, &p).flex_1().h(px(40.0)).child(button_icon(i::TRASH, 15.0, false, has_selection, &p)).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.remove(w, cx))))),
+                            .child(sharex_ui::a11y::name(compact("duplicate", ButtonContent::TextBlock, has_selection, &p), tr(m::CustomUploaderSettingsWindow_Duplicate)).flex_1().h(px(40.0)).child(button_icon(i::COPY, 15.0, false, has_selection, &p)).when(has_selection, |d| d.button_tip(tr(m::CustomUploaderSettingsWindow_Duplicate)).on_click(cx.listener(|this, _, w, cx| this.duplicate(w, cx)))))
+                            .child(sharex_ui::a11y::name(compact("export", ButtonContent::TextBlock, has_selection, &p), tr(m::CustomUploaderSettingsWindow_Export)).flex_1().h(px(40.0)).child(button_icon(i::UPLOAD, 15.0, false, has_selection, &p)).when(has_selection, |d| d.button_tip(tr(m::CustomUploaderSettingsWindow_Export)).on_click(cx.listener(|this, _, w, cx| this.export(w, cx)))))
+                            .child(sharex_ui::a11y::name(compact("remove", ButtonContent::TextBlock, has_selection, &p), tr(m::CustomUploaderSettingsWindow_Remove)).flex_1().h(px(40.0)).child(button_icon(i::TRASH, 15.0, false, has_selection, &p)).when(has_selection, |d| d.button_tip(tr(m::CustomUploaderSettingsWindow_Remove)).on_click(cx.listener(|this, _, w, cx| this.remove(w, cx))))),
                     )
                     .child(
                         div()
@@ -1055,6 +1061,8 @@ impl CustomUploaderSettings {
         };
         let scroll = sharex_ui::focus::keyed_scroll(&format!("kv-{title}"), window, cx);
         let mut list = div().id(SharedString::from(format!("kv-{title}"))).flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).flex().flex_col().gap(px(3.0));
+        let keys: Vec<String> = rows.iter().map(|(k, _)| k.read(cx).value().to_string()).collect();
+        let duplicates = duplicate_keys(&keys);
         for (n, (k, v)) in rows.iter().enumerate() {
             let value_target = match map {
                 Map::Parameters => SyntaxTarget::ParameterValue(n),
@@ -1065,9 +1073,18 @@ impl CustomUploaderSettings {
                 div()
                     .flex()
                     .gap(px(4.0))
-                    .child(div().flex_basis(gpui::relative(0.38)).flex_grow(0.38).min_w_0().child(dense(k, Some(tr(m::CustomUploaderKeyValueEditor_Name)), tr(m::CustomUploaderKeyValueEditor_Name), None, &p, cx)))
+                    // `ToolTip.Tip="{Binding Error}"`: only on a name another row has too.
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("kv-name-{title}-{n}")))
+                            .flex_basis(gpui::relative(0.38))
+                            .flex_grow(0.38)
+                            .min_w_0()
+                            .when(duplicates[n], |d| d.tip(tr(m::CustomUploaderSettingsWindow_DuplicateNamesNotAllowed)))
+                            .child(dense(k, Some(tr(m::CustomUploaderKeyValueEditor_Name)), tr(m::CustomUploaderKeyValueEditor_Name), None, &p, cx)),
+                    )
                     .child(div().flex_basis(gpui::relative(0.62)).flex_grow(0.62).min_w_0().child(self.syntax_dense(v, Some(tr(m::CustomUploaderKeyValueEditor_Value)), tr(m::CustomUploaderKeyValueEditor_Value), value_target, &p, cx)))
-                    .child(compact(SharedString::from(format!("kv-remove-{title}-{n}")), ButtonContent::TextBlock, true, &p).w(px(30.0)).px_0().child(button_icon(i::TRASH, 14.0, false, true, &p)).on_click(cx.listener(move |this, _, _, cx| this.remove_row(map, n, cx)))),
+                    .child(sharex_ui::a11y::name(compact(SharedString::from(format!("kv-remove-{title}-{n}")), ButtonContent::TextBlock, true, &p), tr(m::CustomUploaderKeyValueEditor_Remove)).button_tip(tr(m::CustomUploaderKeyValueEditor_Remove)).w(px(30.0)).px_0().child(button_icon(i::TRASH, 14.0, false, true, &p)).on_click(cx.listener(move |this, _, _, cx| this.remove_row(map, n, cx)))),
             );
         }
         div()
@@ -1085,7 +1102,7 @@ impl CustomUploaderSettings {
                     .flex()
                     .items_center()
                     .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(compact(SharedString::from(format!("kv-add-{title}")), ButtonContent::TextBlock, true, &p).w(px(30.0)).px_0().child(button_icon(i::PLUS, 15.0, false, true, &p)).on_click(cx.listener(move |this, _, w, cx| this.add_row(map, w, cx)))),
+                    .child(sharex_ui::a11y::name(compact(SharedString::from(format!("kv-add-{title}")), ButtonContent::TextBlock, true, &p), tr(m::CustomUploaderKeyValueEditor_Add)).button_tip(tr(m::CustomUploaderKeyValueEditor_Add)).w(px(30.0)).px_0().child(button_icon(i::PLUS, 15.0, false, true, &p)).on_click(cx.listener(move |this, _, w, cx| this.add_row(map, w, cx)))),
             )
             .child(list.vertical_scroll_bar(&scroll, cx))
             .into_any_element()
@@ -1703,6 +1720,14 @@ impl Render for CustomUploaderSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_names_are_marked_on_every_row_that_has_them() {
+        let keys: Vec<String> = ["a", "b", "a", "", "", "A", "b "].iter().map(|k| k.to_string()).collect();
+        // Case and spaces count, and empty names are never duplicates.
+        assert_eq!(duplicate_keys(&keys), [true, false, true, false, false, false, false]);
+        assert!(duplicate_keys(&[]).is_empty());
+    }
 
     #[test]
     fn the_window_opens_on_the_image_uploader() {
