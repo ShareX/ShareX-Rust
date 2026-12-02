@@ -234,8 +234,14 @@ fn serve_once() -> (String, Arc<Mutex<String>>, TcpListener) {
                 break;
             }
             buf.extend_from_slice(&tmp[..n]);
-            if buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() > 200 {
-                break;
+            // Up to the end of the body: closing with part of the request unread makes Windows reset the connection,
+            // and the client then fails to read the reply (os error 10054).
+            if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                let length = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+                if buf.len() >= end + 4 + length {
+                    break;
+                }
             }
         }
         *rec.lock().unwrap() = String::from_utf8_lossy(&buf).into_owned();
