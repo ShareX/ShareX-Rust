@@ -44,11 +44,28 @@ pub fn toolbar_button(id: impl Into<ElementId>, icon_key: &'static str, label: i
         .px(px(10.0))
         .flex()
         .items_center()
-        .gap(px(7.0))
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(text))
-        .child(button_icon(icon_key, 14.0, active && enabled, enabled, p))
-        .child(label)
+        .child(icon_slot(button_icon(icon_key, 14.0, active && enabled, enabled, p)))
+        .child(div().ml(px(crate::layout_round::round(8.0, crate::border::scale()))).child(crate::rounded_text::rounded_text(label)))
+}
+
+/// Where a button's `IconPresenter` sits beside its `TextBlock` (`StackPanel Orientation="Horizontal" Spacing="8"`): a
+/// box as wide and high as the button's font size (13), rounded up to device pixels, centred on the text line the
+/// Avalonia way, with the 8px spacing after it rounded on its own. At 125% that is a 17 device pixel box 3 pixels down
+/// the 22 pixel line and the text 27 pixels in, where a 14px icon and a 7px gap came to 26 and put the icon a pixel
+/// high: History's toolbar buttons were a pixel narrower each (#1087). `icon` is the 14px icon drawn from the box's top
+/// left, as at 100%, where nothing moves.
+pub fn icon_slot(icon: impl IntoElement) -> gpui::Div {
+    let scale = crate::border::scale();
+    let line = crate::form::text_block_line_scaled(13.0);
+    let slot = crate::layout_round::round_up(13.0, scale);
+    div()
+        .relative()
+        .flex_none()
+        .w(px(slot))
+        .h(px(line))
+        .child(div().absolute().left_0().top(px(crate::layout_round::center(line, slot, scale))).child(icon))
 }
 
 /// A `Button` with a string label (height 40, padding 10,6), its text in the colour of each state

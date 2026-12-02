@@ -63,6 +63,37 @@ pub fn stack(sizes: &[f32], spacing: f32, scale: f32) -> (Vec<f32>, f32) {
     (gaps, extent.max(end) / scale)
 }
 
+/// The sizes Avalonia's `Grid` gives its `Auto` and fixed rows (or columns) when it is arranged `available` long, the
+/// spacings left out (`Grid.SetFinalSizeMaxDiscrepancy` with layout rounding). It rounds each track to the nearest
+/// device pixel, and when they then come to less than `available` it hands out the rest a device pixel at a time, one
+/// per track at most, the tracks rounded down the most first and in order among equals. So a `Grid` stretched taller
+/// than its rows, as a panel beside a taller one is, makes its first rows a device pixel taller each: the Color picker's
+/// right panel is 4px shorter than its left one at 100%, and its first four rows are 63px, its last 62 (#1087). Tracks
+/// never shrink: an `Auto` track is never less than its content, which is what `sizes` are, in logical pixels.
+pub fn grid_tracks(sizes: &[f32], available: f32, scale: f32) -> Vec<f32> {
+    let exact: Vec<f64> = sizes.iter().map(|s| f64::from(*s) * f64::from(scale)).collect();
+    let mut device: Vec<f64> = exact.iter().map(|s| s.round_ties_even()).collect();
+    let available = f64::from(available) * f64::from(scale);
+    let mut total: f64 = device.iter().sum();
+    // Avalonia's `MathUtilities.AreClose`, on device pixels: the f32 noise of the lengths is far below a pixel.
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-3;
+    if total < available && !close(total, available) {
+        let mut order: Vec<usize> = (0..device.len()).collect();
+        // A stable sort, as .NET's insertion sort is for the few tracks a grid has.
+        // Lengths already on device pixels carry `f32` noise, which is no rounding error: ties stay in order.
+        let error = |i: usize| if close(device[i], exact[i]) { 0.0 } else { device[i] - exact[i] };
+        order.sort_by(|a, b| error(*a).total_cmp(&error(*b)));
+        for i in order {
+            if total >= available || close(total, available) {
+                break;
+            }
+            device[i] += 1.0;
+            total += 1.0;
+        }
+    }
+    device.iter().map(|d| (*d / f64::from(scale)) as f32).collect()
+}
+
 /// The sizes of a row's or column's children as GPUI laid them out on the last frame, for the [`stack`] gaps between
 /// them where a child's size depends on its content (a button's text). Keep one in the view, put a [`Measured::probe`]
 /// in each child and author the gaps from [`Measured::gaps`]: a child's size doesn't depend on the gaps, so the second
@@ -74,45 +105,86 @@ impl Measured {
     /// The gaps before children 1 to `count - 1`, [`stack`]'s for the sizes measured last frame; `spacing` itself until
     /// every child has been measured.
     pub fn gaps(&self, count: usize, spacing: f32, scale: f32) -> Vec<f32> {
-        self.gaps_and_trailing(count, spacing, scale).0
-    }
-
-    /// [`Measured::gaps`] and what the panel's rounded-up extent leaves after its last child (a device pixel or
-    /// nothing), which belongs to the panel.
-    fn gaps_and_trailing(&self, count: usize, spacing: f32, scale: f32) -> (Vec<f32>, f32) {
         // Sizes of children past `count` are stale: a later frame with more children measures them again.
         self.0.borrow_mut().truncate(count);
         let sizes = self.0.borrow();
         match sizes.get(..count) {
-            Some(sizes) if sizes.iter().all(|s| *s >= 0.0) => {
-                let (gaps, extent) = stack(sizes, spacing, scale);
-                let end = sizes.iter().sum::<f32>() + gaps.iter().sum::<f32>();
-                let trailing = ((extent - end) * scale).round().max(0.0) / scale;
-                (gaps, trailing)
-            }
-            _ => (vec![spacing; count.saturating_sub(1)], 0.0),
+            Some(sizes) if sizes.iter().all(|s| *s >= 0.0) => stack(sizes, spacing, scale).0,
+            _ => vec![spacing; count.saturating_sub(1)],
         }
     }
 
-    /// A column of `children` (a `StackPanel` or a `Grid`'s rows with `spacing`) with the gaps Avalonia leaves: each
-    /// child in a wrapper with its gap above and a probe. The wrappers stretch their child across the column unless
-    /// `align_start` (the column's `items_start`). A hidden row that keeps its spacing is an empty child.
+    /// The rows of a `Grid` of `Auto` rows with `spacing` for the sizes measured last frame: each row's track (its
+    /// child's size, or a device pixel more), the gaps before rows 1 to `count - 1`, and what the panel's extent leaves
+    /// after the last row (a device pixel, nothing, or a pixel less when the last row runs past it). The `Grid` is
+    /// arranged as long as its desired size, which is rounded up, so when the spacings leave half a device pixel (10px at
+    /// 125% between an odd number of rows) [`grid_tracks`] hands it to the first row: the Image combiner's Layout
+    /// heading row is 26 device pixels for its 25 pixel heading at 125%, and the rows after it start a pixel lower
+    /// (#1087). `None` until every row has been measured.
+    #[allow(clippy::type_complexity)]
+    fn grid_rows(&self, count: usize, spacing: f32, scale: f32) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>, f32)> {
+        // Sizes of children past `count` are stale: a later frame with more children measures them again.
+        self.0.borrow_mut().truncate(count);
+        let sizes = self.0.borrow();
+        let sizes = sizes.get(..count).filter(|s| s.iter().all(|s| *s >= 0.0))?.to_vec();
+        let (_, extent) = stack(&sizes, spacing, scale);
+        let spacings = count.saturating_sub(1) as f32 * spacing;
+        let tracks = grid_tracks(&sizes, extent - spacings, scale);
+        let (gaps, _) = stack(&tracks, spacing, scale);
+        let end = tracks.iter().sum::<f32>() + gaps.iter().sum::<f32>();
+        let trailing = ((extent - end) * scale).round() / scale;
+        Some((sizes, tracks, gaps, trailing))
+    }
+
+    /// The rows of a `Grid` (`RowDefinitions` all `Auto`, `RowSpacing` `spacing`) with the gaps Avalonia leaves, each
+    /// child in a wrapper with its gap above and a probe. A row a device pixel taller than its child (see
+    /// [`Measured::grid_rows`]) centres it, as a `VerticalAlignment="Center"` child is; the rows that hold one have
+    /// it. The wrappers stretch their child across the column unless `align_start` (the column's `items_start`). A hidden
+    /// row that keeps its spacing is an empty child.
     pub fn column(&self, children: Vec<gpui::AnyElement>, spacing: f32, align_start: bool, scale: f32) -> Vec<gpui::AnyElement> {
         use gpui::{IntoElement, ParentElement, Styled};
         let count = children.len();
-        let (gaps, trailing) = self.gaps_and_trailing(count, spacing, scale);
+        let rows = self.grid_rows(count, spacing, scale);
         children
             .into_iter()
             .enumerate()
             .map(|(i, child)| {
-                let gap = if i == 0 { 0.0 } else { gaps.get(i - 1).copied().unwrap_or(spacing) };
-                // The panel's rounded-up extent leaves its last device pixel, if any, after the last row.
-                let after = if i + 1 == count { trailing } else { 0.0 };
-                let wrapper = gpui::div().relative().flex().flex_col().mt(gpui::px(gap)).mb(gpui::px(after));
-                let wrapper = if align_start { wrapper.items_start() } else { wrapper };
-                wrapper.child(child).child(self.probe(i, false)).into_any_element()
+                let inner = gpui::div().relative().flex().flex_col();
+                let inner = if align_start { inner.items_start() } else { inner };
+                let mut inner = inner.child(child).child(self.probe(i, false));
+                let mut wrapper = gpui::div().flex().flex_col();
+                if align_start {
+                    wrapper = wrapper.items_start();
+                }
+                match &rows {
+                    Some((sizes, tracks, gaps, trailing)) => {
+                        let gap = if i == 0 { 0.0 } else { gaps[i - 1] };
+                        wrapper = wrapper.mt(gpui::px(gap));
+                        // Only a row the Grid made taller gets a height of its own (never at 100%), at least the
+                        // track, so a child that grew since it was measured isn't cut until the probe's next frame.
+                        if (tracks[i] - sizes[i]) * scale > 0.5 {
+                            inner = inner.mt(gpui::px(center(tracks[i], sizes[i], scale)));
+                            wrapper = wrapper.min_h(gpui::px(tracks[i]));
+                        }
+                        // The panel's extent: its last device pixel, if any, after the last row.
+                        if i + 1 == count {
+                            wrapper = wrapper.mb(gpui::px(*trailing));
+                        }
+                    }
+                    None => {
+                        if i > 0 {
+                            wrapper = wrapper.mt(gpui::px(spacing));
+                        }
+                    }
+                }
+                wrapper.child(inner).into_any_element()
             })
             .collect()
+    }
+
+    /// Child `index`'s size as measured last frame, if it has been.
+    pub fn size(&self, index: usize) -> Option<f32> {
+        self.0.borrow().get(index).copied().filter(|s| *s >= 0.0)
     }
 
     /// Gives child `index` a known size instead of a measured one (a fixed column), so it needs no probe.
@@ -167,7 +239,49 @@ pub fn center(space: f32, child: f32, scale: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{center, margin_at, round, round_up, stack};
+    use super::{center, grid_tracks, margin_at, round, round_up, stack};
+
+    #[test]
+    fn a_grid_hands_its_half_pixel_to_the_first_row() {
+        let dp = |v: &[f32], scale: f32| v.iter().map(|v| (v * scale * 1000.0).round() / 1000.0).collect::<Vec<_>>();
+        // The Image combiner's Layout panel at 125%, as measured on the reference (#1087): a 25 device pixel heading,
+        // a 40 pixel row and two of 50, RowSpacing 10 (12.5). The Grid is 203 high (202.5 rounded up), so the heading's
+        // row gets the half pixel as a whole one: rows at 0, 38, 91 and 154, the last running a pixel past the panel.
+        let m = super::Measured::default();
+        for (i, size) in [25.0, 40.0, 50.0, 50.0].iter().enumerate() {
+            m.set(i, size / 1.25);
+        }
+        let (_, tracks, gaps, trailing) = m.grid_rows(4, 10.0, 1.25).unwrap();
+        assert_eq!(dp(&tracks, 1.25), vec![26.0, 40.0, 50.0, 50.0]);
+        assert_eq!(dp(&gaps, 1.25), vec![12.0, 13.0, 13.0]);
+        assert_eq!(dp(&[trailing], 1.25), vec![-1.0]);
+        // At 100% nothing moves.
+        let m = super::Measured::default();
+        for (i, size) in [20.0, 32.0, 40.0, 40.0].iter().enumerate() {
+            m.set(i, *size);
+        }
+        assert_eq!(m.grid_rows(4, 10.0, 1.0).unwrap(), (vec![20.0, 32.0, 40.0, 40.0], vec![20.0, 32.0, 40.0, 40.0], vec![10.0; 3], 0.0));
+    }
+
+    #[test]
+    fn a_stretched_grid_gives_its_first_rows_a_pixel_each() {
+        let device = |sizes: Vec<f32>, scale: f32| sizes.iter().map(|s| (s * scale * 1000.0).round() / 1000.0).collect::<Vec<_>>();
+        // The Color picker's right panel, as measured on the reference: five 62px rows (label, 4, box) with RowSpacing 9
+        // in a panel the left one stretches 4px taller: the first four rows get a pixel each.
+        assert_eq!(grid_tracks(&[62.0; 5], 350.0 - 36.0, 1.0), vec![63.0, 63.0, 63.0, 63.0, 62.0]);
+        // At 125% 77 device pixel rows in 393 (438 less four 11.25 spacings): 8 over, one each, 78.
+        assert_eq!(device(grid_tracks(&[77.0 / 1.25; 5], (438.0 - 45.0) / 1.25, 1.25), 1.25), vec![78.0; 5]);
+        // At 150% 92 in 471: 93 each.
+        assert_eq!(device(grid_tracks(&[92.0 / 1.5; 5], (525.0 - 54.0) / 1.5, 1.5), 1.5), vec![93.0; 5]);
+        // A grid as long as its rows, or shorter, keeps them.
+        assert_eq!(grid_tracks(&[18.0, 40.0], 58.0, 1.0), vec![18.0, 40.0]);
+        assert_eq!(grid_tracks(&[18.0, 40.0], 50.0, 1.0), vec![18.0, 40.0]);
+        // Lengths already on device pixels tie whatever their f32 noise: 41 and 25 device pixels at 125%, one over, the
+        // first gets it.
+        assert_eq!(device(grid_tracks(&[41.0 / 1.25, 25.0 / 1.25], 67.0 / 1.25, 1.25), 1.25), vec![42.0, 25.0]);
+        // Rounded down the most goes first: 20.2 rounds to 20, 10.4 to 10, 30.6 up to 31; the one pixel left goes to 10.4's.
+        assert_eq!(grid_tracks(&[20.2, 10.4, 30.6], 62.0, 1.0), vec![20.0, 11.0, 31.0]);
+    }
 
     #[test]
     fn a_margin_rounds_with_its_slot_start() {
