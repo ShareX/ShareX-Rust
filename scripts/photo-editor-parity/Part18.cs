@@ -29,7 +29,12 @@ static class Part18
         catch (DocumentOpenException e) { return e.Message; }
     }
 
-    public static void Write(string output)
+    /// <summary>
+    /// Writes heif.txt and heif.bin. The pixels depend on this machine's HEIF, HEVC and AV1 codecs, so nothing is
+    /// replaced unless WIC decodes every intact file. <paramref name="required"/> (the "heif" mode) throws then; the
+    /// full run leaves the committed files as they are and says so.
+    /// </summary>
+    public static void Write(string output, bool required)
     {
         string dir = Path.Combine(output, "heif");
         string scratch = Path.Combine(Path.GetTempPath(), "photo-editor-parity-heif");
@@ -43,7 +48,8 @@ static class Part18
             files.Add(cut);
         }
         StringBuilder sb = new();
-        using PixelWriter w = new(Path.Combine(output, "heif.bin"));
+        List<(string Name, SKBitmap Bitmap)> pixels = [];
+        List<string> missing = [];
         foreach (string path in files)
         {
             string name = Path.GetFileName(path);
@@ -58,14 +64,26 @@ static class Part18
                 using MemoryStream ms = new();
                 png.Save(ms);
                 ms.Position = 0;
-                using SKBitmap bitmap = SKBitmap.Decode(ms);
+                SKBitmap bitmap = SKBitmap.Decode(ms);
                 sb.Append($"wic {name}: {bitmap.Width}x{bitmap.Height}\n");
-                w.Add($"wic/{name}", bitmap);
+                pixels.Add((name, bitmap));
             }
             catch (Exception e)
             {
                 sb.Append($"wic {name}: failed 0x{Marshal.GetHRForException(e):X8}\n");
+                if (!name.StartsWith("cut_")) missing.Add(name);
             }
+        }
+        if (missing.Count > 0)
+        {
+            string why = $"WIC can't decode {string.Join(", ", missing)}: this machine lacks the HEIF, HEVC or AV1 codec";
+            if (required) throw new InvalidOperationException(why);
+            Console.WriteLine($"heif.txt and heif.bin left as they are: {why}");
+            return;
+        }
+        using (PixelWriter w = new(Path.Combine(output, "heif.bin")))
+        {
+            foreach ((string name, SKBitmap bitmap) in pixels) { w.Add($"wic/{name}", bitmap); bitmap.Dispose(); }
         }
         File.WriteAllText(Path.Combine(output, "heif.txt"), sb.ToString().ReplaceLineEndings("\n"));
     }

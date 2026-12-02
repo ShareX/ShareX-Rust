@@ -53,7 +53,7 @@ if (args.Length > 1 && args[1] == "families")
 }
 if (args.Length > 1 && args[1] == "heif")
 {
-    Part18.Write(output);
+    Part18.Write(output, required: true);
     return;
 }
 if (args.Length > 2 && args[1] == "glyph-case")
@@ -82,7 +82,7 @@ Part14.Write(output);
 Part15.Write(output);
 Part16.Write(output);
 Part17.Write(output);
-Part18.Write(output);
+Part18.Write(output, required: false);
 Part7.Write(output);
 Part8.Write(output);
 Part9.Write(output);

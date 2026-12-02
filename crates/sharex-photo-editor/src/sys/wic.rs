@@ -28,6 +28,8 @@ impl Drop for Com {
 /// Decodes a HEIF file (HEIC, AVIF) to straight BGRA, or `None` where WIC can't: no HEIF decoder or no codec for the
 /// image's coding on this Windows, or a damaged, cut-off or too large file.
 pub(crate) fn decode_heif(bytes: &[u8], max_bytes: u64) -> Option<SystemImage> {
+    // WIC's buffer sizes are `u32`, and the bindings panic on a longer slice: a file of 4 GiB or more fails instead.
+    u32::try_from(bytes.len()).ok()?;
     let _com = Com(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok());
     unsafe {
         let factory: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -40,12 +42,13 @@ pub(crate) fn decode_heif(bytes: &[u8], max_bytes: u64) -> Option<SystemImage> {
         let frame = decoder.GetFrame(0).ok()?;
         let (mut width, mut height) = (0, 0);
         frame.GetSize(&mut width, &mut height).ok()?;
-        // tiny-skia's limit on a row, and the decode limit on the whole image.
-        if width == 0 || height == 0 || width > i32::MAX as u32 / 4 || u64::from(width) * u64::from(height) * 4 > max_bytes {
+        // tiny-skia's limit on a row, the decode limit on the whole image, and WIC's own: its buffer size is a `u32`.
+        let total = u64::from(width) * u64::from(height) * 4;
+        if width == 0 || height == 0 || width > i32::MAX as u32 / 4 || total > max_bytes || u32::try_from(total).is_err() {
             return None;
         }
         let source = WICConvertBitmapSource(&GUID_WICPixelFormat32bppBGRA, &frame).ok()?;
-        let mut bgra = vec![0u8; width as usize * 4 * height as usize];
+        let mut bgra = vec![0u8; usize::try_from(total).ok()?];
         source.CopyPixels(std::ptr::null(), width * 4, &mut bgra).ok()?;
         Some(SystemImage { width, height, bgra })
     }

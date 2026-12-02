@@ -409,7 +409,8 @@ fn heif_dir() -> PathBuf {
 /// same decoder through WPF, saved as PNG and opened with `SKBitmap.Decode`). Where a file doesn't decode (Linux,
 /// macOS, a Windows without the HEIF, HEVC or AV1 extension, a cut-off file) it fails with C#'s message. The system
 /// reports a missing codec in ways that aren't measured, so an intact file that doesn't decode counts as "no codec
-/// here"; but a codec decodes all of its files or none of them.
+/// here"; but a codec decodes all of its files or none of them. `SHAREX_REQUIRE_HEIF_CODECS=1` (Windows with the
+/// extensions) makes every intact file have to open.
 #[test]
 fn heif_and_avif_open_through_the_system_codecs() {
     let goldens = read_pixels("heif.bin");
@@ -471,6 +472,15 @@ fn heif_and_avif_open_through_the_system_codecs() {
         println!("{coding}: {} opened, {} not decoded here (no codec; failed with C#'s message)", opened.len(), not.len());
         if !opened.is_empty() && !not.is_empty() {
             failures.push(format!("{coding}: {opened:?} decode but {not:?} don't"));
+        }
+    }
+    // On a Windows that has the HEVC and AV1 extensions, set SHAREX_REQUIRE_HEIF_CODECS: every intact file must open, so
+    // a regression that rejects them all can't pass as "no codec here".
+    if cfg!(windows) && std::env::var_os("SHAREX_REQUIRE_HEIF_CODECS").is_some() {
+        for coding in ["hevc", "av1"] {
+            if codings.get(coding).is_none_or(|(opened, not)| opened.is_empty() || !not.is_empty()) {
+                failures.push(format!("{coding}: SHAREX_REQUIRE_HEIF_CODECS is set, but its files don't all open"));
+            }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
