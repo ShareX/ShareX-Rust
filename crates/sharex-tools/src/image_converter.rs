@@ -584,6 +584,14 @@ pub fn default_output_folder(first_image: &Path) -> &Path {
 }
 
 /// The encode half of [`save`], one branch per format, mirroring `ImageConverterService.Encode`.
+/// Encodes `image` with `options` into memory: the converter's encoder for the capture pipeline's
+/// `TaskHelpers.SaveImageAsStream`, which takes the same choices from the task's image settings.
+pub fn encode_to_vec(image: &RgbaImage, options: &ConvertOptions) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    encode(image, &mut out, options)?;
+    Ok(out)
+}
+
 fn encode<W: Write>(image: &RgbaImage, mut writer: W, options: &ConvertOptions) -> Result<()> {
     match options.format {
         ImageConverterOutputFormat::Png => encode_png(image, options, &mut writer),
