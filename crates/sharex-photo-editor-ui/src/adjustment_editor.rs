@@ -22,6 +22,11 @@ use sharex_ui::hsla;
 use crate::form::FormView;
 use crate::window::PhotoEditorWindow;
 
+/// The LUT picker's types (`ColorLookupEditor`): LUT files (`*.cube`, `*.3dl`), then every file.
+fn lut_types() -> Vec<sharex_ui::save_dialog::FileType> {
+    sharex_ui::open_dialog::type_and_all(tr(s::ColorLookupEditor_LutFiles), &["cube", "3dl"])
+}
+
 /// What a change in the editor runs (`changed`).
 pub(crate) type Changed = Rc<dyn Fn(&mut App)>;
 
@@ -692,7 +697,7 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
                     .child(crate::controls::button("pe-adjust-load-lut", tr(s::ColorLookupEditor_LoadLutEllipsis), None).on_click(cx.listener(move |_, _, window, cx| {
                         crate::dialogs::system_dialog_opened();
-                        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(s::ColorLookupEditor_LoadLut)), cx);
+                        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(lut_types()).title(tr(s::ColorLookupEditor_LoadLut)), cx);
                         let owner = window.window_handle();
                         let (settings, changed, name) = (settings.clone(), changed.clone(), name.clone());
                         cx.spawn_in(window, async move |this, cx| {
@@ -1499,6 +1504,15 @@ impl PhotoEditorWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lut_picker_lists_lut_files_then_all() {
+        let types = lut_types();
+        assert_eq!(types.len(), 2);
+        assert_eq!(types[0].name, tr(s::ColorLookupEditor_LutFiles));
+        assert_eq!(types[0].pattern(), "*.cube;*.3dl");
+        assert_eq!(types[1], sharex_ui::open_dialog::all_files());
+    }
 
     #[test]
     fn curves_start_as_the_identity_and_own_editors_leave_room() {

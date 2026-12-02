@@ -307,7 +307,7 @@ impl VideoPlayerWindow {
             return;
         }
         self.dialog_open = true;
-        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(t::VideoTrimmer_Open)), cx);
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(crate::picker_types::trimmer_video_types()).title(tr(t::VideoTrimmer_Open)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let path = match receiver.await {
                 Ok(Ok(Some(paths))) => paths.into_iter().next(),

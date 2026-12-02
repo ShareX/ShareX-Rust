@@ -491,7 +491,7 @@ impl DirectoryIndexerWindow {
         if self.busy {
             return;
         }
-        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(s::DirectoryIndexerWindow_Select_CSS_file_dialog)), cx);
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(crate::picker_types::css_types()).title(tr(s::DirectoryIndexerWindow_Select_CSS_file_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(file) = paths.into_iter().next()

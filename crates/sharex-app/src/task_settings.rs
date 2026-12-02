@@ -1756,10 +1756,9 @@ fn browse_screenshots_folder(t: Target, cx: &mut App) {
     .detach();
 }
 
-/// "..." of a custom sound: picks the WAV file (`PickFileAsync(ChooseAudioFile, WaveAudio, "*.wav")`; GPUI's file
-/// dialog has no file type filter).
+/// "..." of a custom sound: picks the WAV file (`PickFileAsync(ChooseAudioFile, WaveAudio, "*.wav")`).
 fn browse_sound(t: Target, file_path: &'static str, cx: &mut App) {
-    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(m::TaskSettingsWindow_ChooseAudioFile)), cx);
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(crate::picker_types::wave_types()).title(tr(m::TaskSettingsWindow_ChooseAudioFile)), cx);
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await
             && let Some(path) = paths.into_iter().next()

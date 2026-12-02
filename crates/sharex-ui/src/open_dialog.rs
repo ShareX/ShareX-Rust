@@ -6,7 +6,7 @@
 
 use crate::save_dialog::FileType;
 use gpui::{App, PathPromptOptions, SharedString};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The result of a picker, as GPUI's `App::prompt_for_paths` gives it: the chosen paths, or `None` when the picker was
 /// cancelled. Keep it until it resolves: dropping it closes the picker.
@@ -60,6 +60,13 @@ impl OpenOptions {
         self
     }
 
+    /// The folder it opens on when there is one: a caller that works one out ([`existing_folder`], [`folder_of`])
+    /// passes it as it is.
+    pub fn start_folder_opt(mut self, folder: Option<PathBuf>) -> Self {
+        self.start_folder = folder;
+        self
+    }
+
     /// The types the dialog lists: none for a folder picker, every file ([`all_files`]) when none are given, as
     /// `Win32StorageProvider.FiltersToPointer` does for an empty `FileTypeFilter`.
     pub fn dialog_types(&self) -> Vec<FileType> {
@@ -87,6 +94,47 @@ impl OpenOptions {
 /// Every file (`FilePickerFileTypes.All`: "All", `*.*`).
 pub fn all_files() -> FileType {
     FileType::all("All")
+}
+
+/// `FilePickerFileTypes.ImageAll`: "All Images", the formats Avalonia lists for an image picker.
+pub fn image_all() -> FileType {
+    FileType::new("All Images", &["png", "jpg", "jpeg", "gif", "bmp", "webp"])
+}
+
+/// `FileTypeFilter = [FilePickerFileTypes.ImageAll]`, the file types of most image pickers.
+pub fn image_all_types() -> Vec<FileType> {
+    vec![image_all()]
+}
+
+/// The five types of `SkiaImageHelpers.OpenImageFileDialog`: Image files, PNG, JPEG, GIF and BMP.
+pub fn image_file_types() -> Vec<FileType> {
+    let image_files = sharex_l10n::tr(sharex_l10n::helpers::ImageHelpers_Image_files);
+    vec![
+        FileType::new(format!("{image_files} (*.png, *.jpg, *.jpeg, *.jpe, *.jfif, *.gif, *.bmp)"), &["png", "jpg", "jpeg", "jpe", "jfif", "gif", "bmp"]),
+        FileType::new("PNG (*.png)", &["png"]),
+        FileType::new("JPEG (*.jpg, *.jpeg, *.jpe, *.jfif)", &["jpg", "jpeg", "jpe", "jfif"]),
+        FileType::new("GIF (*.gif)", &["gif"]),
+        FileType::new("BMP (*.bmp)", &["bmp"]),
+    ]
+}
+
+/// A type that reads `extensions` (without the dot, any case) followed by every file (`FilePickerFileTypes.All`), as
+/// the custom pickers list them.
+pub fn type_and_all(name: impl Into<String>, extensions: &[&str]) -> Vec<FileType> {
+    vec![FileType::new(name, extensions), all_files()]
+}
+
+/// A folder as a picker's `SuggestedStartLocation` has it: `path` when it is a non-blank existing folder (C# passes
+/// one only after `Directory.Exists`); otherwise none, and the system chooses.
+pub fn existing_folder(path: impl AsRef<Path>) -> Option<PathBuf> {
+    let path = path.as_ref();
+    (!path.as_os_str().is_empty() && path.is_dir()).then(|| path.to_path_buf())
+}
+
+/// The folder a file is in, when it exists (`Path.GetDirectoryName(file)` then `Directory.Exists`); none for a blank
+/// path or a file with no folder part.
+pub fn folder_of(file: impl AsRef<Path>) -> Option<PathBuf> {
+    file.as_ref().parent().and_then(existing_folder)
 }
 
 /// Asks for files or a folder. The picker is owned by the active window, which it blocks until it closes, and the
@@ -133,5 +181,47 @@ mod tests {
         let missing = here.join("sharex-ui-no-such-start-folder");
         assert_eq!(OpenOptions::folder().start_folder(missing).existing_start_folder(), None);
         assert_eq!(OpenOptions::file().existing_start_folder(), None);
+    }
+
+    #[test]
+    fn the_image_presets_are_the_c_sharp_ones() {
+        let all = image_all();
+        assert_eq!(all.name, "All Images");
+        assert_eq!(all.pattern(), "*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.webp");
+        assert_eq!(image_all_types(), vec![all]);
+        let five = image_file_types();
+        assert_eq!(five.len(), 5);
+        assert_eq!(five[0].pattern(), "*.png;*.jpg;*.jpeg;*.jpe;*.jfif;*.gif;*.bmp");
+        assert!(five[0].name.ends_with(" (*.png, *.jpg, *.jpeg, *.jpe, *.jfif, *.gif, *.bmp)"));
+        assert_eq!(five[2].name, "JPEG (*.jpg, *.jpeg, *.jpe, *.jfif)");
+        assert_eq!(five[4].pattern(), "*.bmp");
+        let custom = type_and_all("CSS files", &["css"]);
+        assert_eq!(custom, vec![FileType::new("CSS files", &["css"]), all_files()]);
+    }
+
+    #[test]
+    fn a_start_folder_is_the_folder_when_it_exists() {
+        let here = std::env::temp_dir();
+        assert_eq!(existing_folder(&here), Some(here.clone()));
+        assert_eq!(existing_folder(""), None);
+        assert_eq!(existing_folder(here.join("sharex-ui-no-such-start-folder")), None);
+        // A file is not a folder.
+        let file = here.join(format!("sharex-ui-start-folder-{}.txt", std::process::id()));
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(existing_folder(&file), None);
+        assert_eq!(folder_of(&file), Some(here.clone()));
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn the_folder_of_a_file_needs_a_folder_that_exists() {
+        let here = std::env::temp_dir();
+        assert_eq!(folder_of(here.join("sharex-ui-no-such-file.mp4")), Some(here.clone()));
+        assert_eq!(folder_of(here.join("sharex-ui-no-such-folder").join("clip.mp4")), None);
+        assert_eq!(folder_of(""), None);
+        assert_eq!(folder_of("clip.mp4"), None);
+        let picker = OpenOptions::file().start_folder_opt(folder_of(here.join("clip.mp4")));
+        assert_eq!(picker.existing_start_folder(), Some(here.as_path()));
+        assert_eq!(OpenOptions::file().start_folder_opt(None).existing_start_folder(), None);
     }
 }
