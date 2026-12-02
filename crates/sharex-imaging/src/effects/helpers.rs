@@ -217,6 +217,25 @@ pub fn new_canvas(width: u32, height: u32) -> sharex_render::sk_canvas::Canvas {
     }
 }
 
+/// A canvas over a copy of `image` (`source.Copy()` drawn on with an `SKCanvas`): premultiplied as Skia rounds it, or
+/// straight when the effect runs on an unpremultiplied bitmap ([`straight_store`]).
+pub fn canvas_from_image(image: &RgbaImage) -> sharex_render::sk_canvas::Canvas {
+    let (w, h) = (image.width(), image.height());
+    if straight_store() {
+        let mut canvas = sharex_render::sk_canvas::Canvas::new_unpremul(w, h);
+        canvas.pixels_mut().copy_from_slice(&skia_pixels(image));
+        return canvas;
+    }
+    let px = image
+        .pixels()
+        .map(|p| {
+            let c = tiny_skia::ColorU8::from_rgba(p.0[0], p.0[1], p.0[2], p.0[3]).premultiply();
+            [c.red(), c.green(), c.blue(), c.alpha()]
+        })
+        .collect();
+    sharex_render::sk_canvas::Canvas::from_pixels(w, h, px)
+}
+
 /// A tiny-skia view of a premultiplied canvas's pixels, to draw what the canvas does not (images, shaders, blurred
 /// layers) in between its own draws.
 pub fn canvas_pixmap(canvas: &mut sharex_render::sk_canvas::Canvas) -> tiny_skia::PixmapMut<'_> {
