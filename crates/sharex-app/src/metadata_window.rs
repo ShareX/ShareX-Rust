@@ -620,7 +620,8 @@ fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, en
 /// A `TextBlock` inside a button's `StackPanel`: the TextBlock font, not the Inter of a button's own text.
 fn text_block(text: &'static str, cx: &App) -> gpui::Div {
     let theme = Theme::get(cx);
-    div().text_font(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::NORMAL).child(text)
+    // The line is `icon_label`'s, as Avalonia rounds it.
+    div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(sharex_ui::rounded_text::rounded_text(text))
 }
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.

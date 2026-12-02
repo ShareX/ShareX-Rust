@@ -68,7 +68,8 @@ pub fn icon_label_sized(size: f32, line: f32, spacing: f32, icon: impl FnOnce(f3
         .flex()
         .items_center()
         .child(icon_slot(size, line, icon))
-        .child(div().ml(px(gap)).mr(px(trailing)).child(label))
+        // The `TextBlock`'s line as Avalonia rounds it, whatever line the button's own content style sets.
+        .child(div().ml(px(gap)).mr(px(trailing)).line_height(px(line)).child(label))
 }
 
 /// Where an `IconPresenter` of `FontSize="{size}"` sits beside text on a line `line` high: its box is `size` square
