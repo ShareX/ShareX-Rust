@@ -9,6 +9,12 @@ use tiny_skia::{Pixmap, PremultipliedColorU8};
 /// Line height relative to the font size; Segoe UI's natural line spacing (ascent + descent + gap).
 pub const LINE_HEIGHT: f32 = 1.33;
 
+/// The number of lines of `text` laid out in `runs` layout lines. Text ending in a line ending has an empty line after
+/// it, which the buffer leaves out; it counts, as a text box shows it, so the text's box grows when a line is started.
+fn line_count(runs: usize, text: &str) -> usize {
+    runs.max(1) + usize::from(text.ends_with(['\n', '\r']))
+}
+
 pub struct TextEngine {
     fonts: FontSystem,
     cache: SwashCache,
@@ -55,7 +61,7 @@ impl TextEngine {
             width = width.max(run.line_w);
             lines += 1;
         }
-        (width, lines.max(1) as f32 * spec.size * LINE_HEIGHT)
+        (width, line_count(lines, spec.text) as f32 * spec.size * LINE_HEIGHT)
     }
 
     /// Draws text with its layout box's top-left at (`x`, `y`) device pixels, scaled by `scale`.
@@ -149,7 +155,7 @@ impl TextEngine {
             width = width.max(run.line_w);
             lines += 1;
         }
-        (width, lines.max(1) as f32 * spec.size * LINE_HEIGHT)
+        (width, line_count(lines, spec.text) as f32 * spec.size * LINE_HEIGHT)
     }
 
     /// The glyph outlines of `spec`, wrapped at `max_width`, lines aligned within `max_width` (or the widest line).
@@ -200,7 +206,7 @@ impl TextEngine {
                 }
             }
         }
-        let height = runs.len().max(1) as f32 * spec.size * LINE_HEIGHT;
+        let height = line_count(runs.len(), spec.text) as f32 * spec.size * LINE_HEIGHT;
         let baseline = runs.first().map_or(spec.size, |r| r.0);
         TextOutline { path: pb.finish(), width: text_width, height, baseline }
     }
@@ -223,8 +229,7 @@ pub struct CaretLine {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CaretLayout {
     pub lines: Vec<CaretLine>,
-    /// The drawn text's height (the outline's), which places the text in its box. A line after a final line ending
-    /// draws nothing, so it is not counted.
+    /// The text's height, the outline's, which places the text in its box.
     pub height: f32,
     /// A space's width at the font size, for showing a selected line ending.
     pub space: f32,
@@ -338,14 +343,14 @@ impl TextEngine {
             }
             lines.push(CaretLine { top: *top, height: line_height, start, end, stops });
         }
-        let drawn = lines.len().max(1) as f32 * line_height;
         if lines.is_empty() || ends_with_break {
             let top = lines.last().map_or(0.0, |l| l.top + l.height);
             let at = offset;
             lines.push(CaretLine { top, height: line_height, start: at, end: at, stops: vec![(at, dx(0.0))] });
         }
         let space = self.measure(&TextSpec { text: " ", ..spec.clone() }).0;
-        CaretLayout { lines, height: drawn, space }
+        let height = line_count(runs.len(), spec.text) as f32 * line_height;
+        CaretLayout { lines, height, space }
     }
 }
 
