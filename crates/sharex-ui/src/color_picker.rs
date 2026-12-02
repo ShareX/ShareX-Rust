@@ -226,6 +226,38 @@ enum Drag {
     Alpha,
 }
 
+/// The C# control a host opens its color picker from. The three things a host can change about the popup (alpha,
+/// eyedropper, tooltip weight) follow from it, so a host names its control instead of picking flags one by one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorPickerKind {
+    /// ShareX's `ColorPickerPanel` (under a `ColorPickerDropdown`): alpha bar and the screen eyedropper. The default.
+    Panel,
+    /// Avalonia's `ColorPicker` (a `DropDownButton`) with `IsAlphaEnabled="False" IsAlphaVisible="False"`: no alpha bar,
+    /// and no eyedropper (that control has none). Every color is opaque.
+    ColorPickerOpaque,
+    /// Avalonia's `ColorView` in a `Button.Flyout`: alpha bar, no eyedropper, Regular palette tooltips.
+    FlyoutView,
+    /// A `FlyoutView` whose host drops the alpha, so the picker hides the bar too (Monitor test's `RgbColor`).
+    FlyoutViewOpaque,
+}
+
+impl ColorPickerKind {
+    /// Whether the popup has the alpha bar and reports translucent colors.
+    pub fn has_alpha(self) -> bool {
+        matches!(self, Self::Panel | Self::FlyoutView)
+    }
+
+    /// Whether the popup has the screen eyedropper button.
+    pub fn has_eyedropper(self) -> bool {
+        matches!(self, Self::Panel)
+    }
+
+    /// Whether the C# control sits in a `Button.Flyout` (Regular palette tooltips).
+    pub fn in_button_flyout(self) -> bool {
+        matches!(self, Self::FlyoutView | Self::FlyoutViewOpaque)
+    }
+}
+
 pub struct ColorPicker {
     hsv: Hsv,
     alpha: u8,
@@ -260,9 +292,25 @@ impl ColorPicker {
         Self { hsv: Hsv::from_rgb(color), alpha: color.a, original: color, hex, drag: None, syncing: false, rgb_only: false, no_eyedropper: false, in_button_flyout: false, _subscriptions: vec![sub] }
     }
 
+    /// Opens the picker as the C# control `kind` does ([`ColorPickerKind`]).
+    pub fn kind(self, kind: ColorPickerKind) -> Self {
+        let mut picker = self;
+        if !kind.has_alpha() {
+            picker = picker.rgb_only();
+        }
+        if !kind.has_eyedropper() {
+            picker = picker.without_eyedropper();
+        }
+        if kind.in_button_flyout() {
+            picker = picker.in_button_flyout();
+        }
+        picker
+    }
+
     /// Avalonia's `ColorPicker` with `IsAlphaEnabled="False"`, as the tool windows use it: no alpha bar and no
     /// eyedropper (that control has none). Every colour it reports is opaque: a translucent hex is taken at full
-    /// opacity, and the transparent and translucent swatches are left out.
+    /// opacity, and the transparent and translucent swatches are left out. It hides the alpha and the eyedropper
+    /// together; [`ColorPicker::without_eyedropper`] hides the eyedropper alone.
     pub fn rgb_only(mut self) -> Self {
         self.rgb_only = true;
         self.alpha = 255;
@@ -582,6 +630,20 @@ mod tests {
         push_recent(&mut colors, Rgba8::rgb(20));
         assert_eq!(colors[0], Rgba8::rgb(20));
         assert_eq!(colors.iter().filter(|c| **c == Rgba8::rgb(20)).count(), 1);
+    }
+
+    #[test]
+    fn picker_kinds_follow_the_csharp_controls() {
+        use ColorPickerKind::*;
+        // (kind, alpha bar, eyedropper, in a Button.Flyout)
+        for (kind, alpha, eyedropper, flyout) in [
+            (Panel, true, true, false),
+            (ColorPickerOpaque, false, false, false),
+            (FlyoutView, true, false, true),
+            (FlyoutViewOpaque, false, false, true),
+        ] {
+            assert_eq!((kind.has_alpha(), kind.has_eyedropper(), kind.in_button_flyout()), (alpha, eyedropper, flyout), "{kind:?}");
+        }
     }
 
     #[test]

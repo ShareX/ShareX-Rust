@@ -27,7 +27,11 @@ use sharex_tools::image_converter::{
     self as converter, BmpBitDepth, ConvertOptions, GifQuality, ImageConverterOutputFormat as Format, JpegSubsampling,
     PngBitDepth, PngFilter,
 };
-use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+
+/// The background color's picker: `ColorPicker` with `IsAlphaEnabled="False" IsAlphaVisible="False"`
+/// (`ImageConverterWindow.axaml:145`).
+const BACKGROUND_PICKER: ColorPickerKind = ColorPickerKind::ColorPickerOpaque;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form, form::combo_list, hsla, icon, slider::Slider, Theme};
@@ -348,7 +352,7 @@ impl ImageConverterWindow {
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().multiple(true).title(tr(s::ImageThumbnailerWindow_Add_images_dialog)), cx);
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).multiple(true).title(tr(s::ImageThumbnailerWindow_Add_images_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 let _ = this.update_in(cx, |this, window, cx| this.add_files(paths, window, cx));
@@ -363,7 +367,7 @@ impl ImageConverterWindow {
     }
 
     fn browse_output_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(tr(s::ImageThumbnailerWindow_Choose_output_folder_dialog)), cx);
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().start_folder_opt(sharex_ui::open_dialog::existing_folder(&self.output_folder)).title(tr(s::ImageThumbnailerWindow_Choose_output_folder_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(folder) = paths.into_iter().next()
@@ -431,7 +435,7 @@ impl ImageConverterWindow {
             return;
         }
         let [r, g, b, _] = self.options.background_color.0;
-        let picker = cx.new(|cx| ColorPicker::new(Rgba8 { r, g, b, a: 255 }, window, cx).rgb_only());
+        let picker = cx.new(|cx| ColorPicker::new(Rgba8 { r, g, b, a: 255 }, window, cx).kind(BACKGROUND_PICKER));
         let subscription = cx.subscribe_in(&picker, window, |this: &mut Self, _, e: &ColorPickerEvent, window, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 // `IsAlphaEnabled="False"`: the color is always opaque.
@@ -968,6 +972,11 @@ impl Render for ImageConverterWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_picker_has_no_alpha_and_no_eyedropper() {
+        assert!(!BACKGROUND_PICKER.has_alpha() && !BACKGROUND_PICKER.has_eyedropper());
+    }
 
     #[test]
     fn each_combo_is_named_after_its_label() {

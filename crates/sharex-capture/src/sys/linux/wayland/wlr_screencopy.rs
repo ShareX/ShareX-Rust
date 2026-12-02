@@ -161,7 +161,7 @@ fn check_globals(conn: &Connection) -> Result<()> {
 fn globals_supported(globals: &[(String, u32)]) -> Result<()> {
     let version = |name: &str| globals.iter().filter(|(i, _)| i == name).map(|(_, v)| *v).max();
     ensure!(version("zwlr_screencopy_manager_v1").is_some_and(|v| v >= 3), "no wlr-screencopy v3");
-    ensure!(version("zxdg_output_manager_v1").is_some_and(|v| v >= 3), "no xdg-output v3");
+    ensure!(super::xdg_output::version_supported(version("zxdg_output_manager_v1")), "no xdg-output v3");
     ensure!(version("wl_shm").is_some(), "no wl_shm");
     let outputs: Vec<u32> = globals.iter().filter(|(i, _)| i == "wl_output").map(|(_, v)| *v).collect();
     ensure!(!outputs.is_empty() && outputs.iter().all(|&v| v >= 4), "no wl_output, or one older than version 4");

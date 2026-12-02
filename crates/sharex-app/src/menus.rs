@@ -117,8 +117,7 @@ fn capture_menu(cx: &App, hide: bool) -> Vec<FlyoutEntry> {
 }
 
 fn format_delay(v: f64) -> String {
-    let s = format!("{v:.1}");
-    s.trim_end_matches(".0").to_string()
+    sharex_core::locale::decimal_up_to(v, 1)
 }
 
 /// `BuildWindowMenu`: the visible windows with their icons; one is restored, activated and captured

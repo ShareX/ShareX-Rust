@@ -546,6 +546,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
             title: tr(m::ApplicationSettingsWindow_Print).into(),
             cards: vec![Card::untitled(vec![
                 other_check(m::ApplicationSettingsWindow_DontShowImagePrintSettingsDialog, "DontShowPrintSettingsDialog", false),
+                Row::button(tr(m::ApplicationSettingsWindow_ImagePrintSettings), show_image_print_settings),
                 Row::check(
                     tr(m::ApplicationSettingsWindow_DontShowWindowsPrintDialog),
                     |cx| !AppState::get(cx).config.other_bool("PrintSettings.ShowPrintDialog", true),
@@ -690,6 +691,15 @@ pub fn pages(cx: &App) -> Vec<Page> {
         }
     }
     pages
+}
+
+/// `ApplicationSettingsViewModel.ShowImagePrintSettings`: captures the active monitor and opens the Print window in
+/// preview-only mode as a modal dialog of Application settings.
+fn show_image_print_settings(window: &mut gpui::Window, cx: &mut App) {
+    let task = AppState::get(cx).config.default_task_settings.clone();
+    let Some(image) = crate::jobs::capture_active_monitor(&task) else { return };
+    let settings = crate::print::PrintSettings::load(&AppState::get(cx).config);
+    crate::print_window::show(std::sync::Arc::new(image), settings, true, Some(window.window_handle()), cx);
 }
 
 /// The open Application settings window: opening it again brings it to the front (`ApplicationSettingsIntegration.Show`).

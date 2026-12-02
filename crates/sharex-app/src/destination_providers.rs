@@ -64,18 +64,14 @@ fn run_provider_task<T: Send + 'static>(
     cx.spawn(async move |cx| {
         let result = work.await;
         cx.update(|cx| {
-            if persist_token(&result, cx) {
-                ui.read(cx).invalidate_config();
-                if ui.read(cx).closed() {
-                    AppState::get_mut(cx).save_uploaders();
-                }
+            if persist_token(&result, cx) && ui.read(cx).closed() {
+                AppState::get_mut(cx).save_uploaders();
             }
             if !ui.read(cx).is_current(request_key, generation) || ui.read(cx).closed() {
                 return;
             }
             apply_ui(result, cx);
-            ui.update(cx, |ui, cx| {
-                ui.invalidate_config();
+            ui.update(cx, |_, cx| {
                 cx.notify();
             });
             cx.refresh_windows();
@@ -516,7 +512,6 @@ pub(crate) fn remote_folder_card(provider: RemoteProvider, ui: &Entity<Destinati
             });
             if let Some(item) = item {
                 write_selected_remote_folder(provider, &mut AppState::get_mut(cx).uploaders, &item);
-                pick_ui.read(cx).invalidate_config();
                 cx.refresh_windows();
             }
         });
@@ -560,7 +555,6 @@ pub(crate) fn remote_folder_card(provider: RemoteProvider, ui: &Entity<Destinati
             Rc::new(move |_, cx| {
                 let root = root_ui.update(cx, |ui, _| ensure_remote_state(ui, provider).prepare_root(provider));
                 write_selected_remote_folder(provider, &mut AppState::get_mut(cx).uploaders, &root);
-                root_ui.read(cx).invalidate_config();
                 load_remote_folder(&root_ui, provider, root.id, cx);
             }),
         ),
@@ -801,7 +795,6 @@ fn select_mega_node(ui: &Entity<DestinationUiState>, node_id: u64, cx: &mut App)
     });
     if let Some(folder) = folder {
         AppState::get_mut(cx).uploaders.mega_selected_folder = folder;
-        ui.read(cx).invalidate_config();
         cx.refresh_windows();
     }
 }

@@ -24,7 +24,11 @@ use sharex_tools::image_watermark::{
     self as watermark, ImageWatermarkOptions, ImageWatermarkOutputFormat as Format, ImageWatermarkPosition as Position,
     ImageWatermarkType as WatermarkType,
 };
-use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+
+/// The text and background colors' picker: `ColorPicker` with `IsAlphaEnabled="False" IsAlphaVisible="False"`
+/// (`ImageWatermarkWindow.axaml:102`, `:170`).
+const COLOR_PICKER: ColorPickerKind = ColorPickerKind::ColorPickerOpaque;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form::combo_list, hsla, icon, slider::Slider, Theme};
@@ -427,7 +431,7 @@ impl ImageWatermarkWindow {
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().multiple(true).title(tr(s::ImageThumbnailerWindow_Add_images_dialog)), cx);
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).multiple(true).title(tr(s::ImageThumbnailerWindow_Add_images_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 let _ = this.update_in(cx, |this, window, cx| this.add_files(paths, window, cx));
@@ -443,7 +447,7 @@ impl ImageWatermarkWindow {
 
     /// `BrowseWatermarkImageAsync`: one image file, as the watermark.
     fn browse_watermark_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(s::IconConverterViewModel_Select_image_dialog)), cx);
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).title(tr(s::IconConverterViewModel_Select_image_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(file) = paths.into_iter().next()
@@ -458,7 +462,7 @@ impl ImageWatermarkWindow {
     }
 
     fn browse_output_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(tr(s::ImageThumbnailerWindow_Choose_output_folder_dialog)), cx);
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().start_folder_opt(sharex_ui::open_dialog::existing_folder(&self.output_folder)).title(tr(s::ImageThumbnailerWindow_Choose_output_folder_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(folder) = paths.into_iter().next()
@@ -558,7 +562,7 @@ impl ImageWatermarkWindow {
             cx.notify();
             return;
         }
-        let picker = cx.new(|cx| ColorPicker::new(self.picker_color(which), window, cx).rgb_only());
+        let picker = cx.new(|cx| ColorPicker::new(self.picker_color(which), window, cx).kind(COLOR_PICKER));
         let subscription = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &ColorPickerEvent, window, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 // `IsAlphaEnabled="False"`: the colour is always opaque.
@@ -1139,6 +1143,11 @@ impl Render for ImageWatermarkWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_pickers_have_no_alpha_and_no_eyedropper() {
+        assert!(!COLOR_PICKER.has_alpha() && !COLOR_PICKER.has_eyedropper());
+    }
 
     #[test]
     fn combos_list_the_view_model_options() {

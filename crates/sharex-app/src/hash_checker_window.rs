@@ -232,7 +232,7 @@ impl HashCheckerWindow {
             return;
         }
         let receiver = sharex_ui::open_dialog::prompt_for_paths(
-            sharex_ui::open_dialog::OpenOptions::file().title(tr(if second { t::HashCheckerViewModel_Select_second_file_dialog } else { t::HashCheckerViewModel_Select_file_dialog })),
+            sharex_ui::open_dialog::OpenOptions::file().file_types(crate::picker_types::every_file_types()).start_folder_opt(sharex_ui::open_dialog::folder_of(Self::text(if second { &self.second } else { &self.first }, cx))).title(tr(if second { t::HashCheckerViewModel_Select_second_file_dialog } else { t::HashCheckerViewModel_Select_file_dialog })),
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {

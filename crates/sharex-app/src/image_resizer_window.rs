@@ -16,7 +16,11 @@ use sharex_icons::app as i;
 use sharex_l10n::{tools as s, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_tools::image_resizer::{self as resizer, ImageResizeMode, ImageResizeOutputFormat};
-use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+
+/// The background color's picker: Avalonia's `ColorPicker` with `IsAlphaEnabled="False" IsAlphaVisible="False"`
+/// (`ImageResizerWindow.axaml:152`).
+const BACKGROUND_PICKER: ColorPickerKind = ColorPickerKind::ColorPickerOpaque;
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form::combo_list, hsla, icon, slider::Slider, Theme};
@@ -480,7 +484,7 @@ impl ImageResizerWindow {
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().multiple(true).title(tr(s::ImageThumbnailerWindow_Add_images_dialog)), cx);
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).multiple(true).title(tr(s::ImageThumbnailerWindow_Add_images_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 let _ = this.update_in(cx, |this, window, cx| this.add_files(paths, window, cx));
@@ -495,7 +499,7 @@ impl ImageResizerWindow {
     }
 
     fn browse_output_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(tr(s::ImageThumbnailerWindow_Choose_output_folder_dialog)), cx);
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().start_folder_opt(sharex_ui::open_dialog::existing_folder(&self.output_folder)).title(tr(s::ImageThumbnailerWindow_Choose_output_folder_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(folder) = paths.into_iter().next()
@@ -567,7 +571,7 @@ impl ImageResizerWindow {
             cx.notify();
             return;
         }
-        let picker = cx.new(|cx| ColorPicker::new(self.background, window, cx));
+        let picker = cx.new(|cx| ColorPicker::new(self.background, window, cx).kind(BACKGROUND_PICKER));
         let subscription = cx.subscribe_in(&picker, window, |this: &mut Self, _, e: &ColorPickerEvent, window, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 // `IsAlphaEnabled="False"`: the color is always opaque.
@@ -1111,6 +1115,12 @@ impl Render for ImageResizerWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_picker_has_no_alpha_and_no_eyedropper() {
+        // #1069: the C# `ColorPicker` is `IsAlphaEnabled="False" IsAlphaVisible="False"`.
+        assert!(!BACKGROUND_PICKER.has_alpha() && !BACKGROUND_PICKER.has_eyedropper());
+    }
 
     fn temp_files(names: &[&str]) -> (PathBuf, Vec<PathBuf>) {
         let dir = std::env::temp_dir().join(format!("sharex-image-resizer-{}-{}", std::process::id(), names.join("-")));

@@ -21,11 +21,24 @@ use sharex_photo_editor::transforms::{self, CanvasAnchor};
 use sharex_photo_editor::{compositor, image_io, PhotoDocument, ResampleMethod};
 use sharex_theme::photo_editor::colors as c;
 use sharex_ui::hsla;
+use sharex_ui::save_dialog::FileType;
 
 use crate::dialogs;
 use crate::doc_commands::{could_not, fits_bitmap, ALLOC_FAILED};
 use crate::form::FormView;
 use crate::window::PhotoEditorWindow;
+
+/// The types of `PickOpenFilesAsync` (Open, Place Embedded, Place into Frame): All supported images, then each format
+/// the editor opens (`ImageIO.Formats`), then every file. An extension loses the format's dot.
+pub(crate) fn open_file_types() -> Vec<FileType> {
+    let formats = image_io::formats();
+    let extensions = |f: &image_io::FileFormatInfo| f.extensions.iter().map(|e| e.trim_start_matches('.')).collect::<Vec<_>>();
+    let all: Vec<&str> = formats.iter().flat_map(|f| f.extensions.iter().map(|e| e.trim_start_matches('.'))).collect();
+    let mut types = vec![FileType::new(tr(s::ImageIO_AllSupportedImages), &all)];
+    types.extend(formats.iter().map(|f| FileType::new(f.name.clone(), &extensions(f))));
+    types.push(sharex_ui::open_dialog::all_files());
+    types
+}
 
 /// `string.Format` with positional arguments.
 fn format(template: &str, args: &[&str]) -> String {
@@ -764,7 +777,7 @@ impl PhotoEditorWindow {
     /// One image file picked in the system's dialog titled `title`, then placed (`PlaceFile`).
     fn pick_place(&mut self, title: Key, window: &mut Window, cx: &mut Context<Self>) {
         crate::dialogs::system_dialog_opened();
-        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(title)), cx);
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(open_file_types()).start_folder_opt(self.services.default_folder.clone()).title(tr(title)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(path) = paths.into_iter().next()
@@ -839,6 +852,22 @@ impl PhotoEditorWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_open_dialog_lists_all_supported_each_format_and_all() {
+        let types = open_file_types();
+        let formats = image_io::formats();
+        assert_eq!(types.len(), formats.len() + 2);
+        assert_eq!(types[0].name, tr(s::ImageIO_AllSupportedImages));
+        assert_eq!(
+            types[0].pattern(),
+            "*.sxpe;*.png;*.jpg;*.jpeg;*.jpe;*.jfif;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.ico;*.heic;*.heif;*.avif"
+        );
+        assert_eq!(types[1].name, formats[0].name);
+        assert_eq!(types[1].pattern(), "*.sxpe");
+        assert_eq!((types[3].name.as_str(), types[3].pattern().as_str()), ("JPEG", "*.jpg;*.jpeg;*.jpe;*.jfif"));
+        assert_eq!(types[types.len() - 1], sharex_ui::open_dialog::all_files());
+    }
 
     #[test]
     fn presets_leave_out_an_empty_clipboard() {

@@ -1,4 +1,5 @@
-//! Windows registry reads for the system options (`SystemOptions`, `RegistryHelpers.GetValueString`).
+//! Windows registry reads for the system options (`SystemOptions`, `RegistryHelpers.GetValueString`), and the
+//! user's regional formats (`GetLocaleInfoEx`, `GetDateFormatEx`, `GetTimeFormatEx`).
 
 use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
@@ -300,6 +301,108 @@ pub fn rename_no_replace(from: &std::path::Path, to: &std::path::Path) -> std::i
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+// --- Regional formats (`CultureInfo.CurrentCulture`), read with the user's default locale ---
+
+/// `GetLocaleInfoEx` with a null locale name, the user's default locale.
+pub(super) fn locale_info(item: super::LocaleItem) -> Option<String> {
+    use super::LocaleItem::*;
+    use windows_sys::Win32::Globalization::{
+        GetLocaleInfoEx, LOCALE_S1159, LOCALE_S2359, LOCALE_SABBREVDAYNAME1, LOCALE_SABBREVMONTHNAME1,
+        LOCALE_SDAYNAME1, LOCALE_SDECIMAL, LOCALE_SLONGDATE, LOCALE_SMONTHNAME1, LOCALE_SSHORTDATE, LOCALE_STHOUSAND,
+        LOCALE_STIMEFORMAT,
+    };
+    let lc_type = match item {
+        DecimalSeparator => LOCALE_SDECIMAL,
+        GroupSeparator => LOCALE_STHOUSAND,
+        ShortDatePattern => LOCALE_SSHORTDATE,
+        LongDatePattern => LOCALE_SLONGDATE,
+        LongTimePattern => LOCALE_STIMEFORMAT,
+        AmDesignator => LOCALE_S1159,
+        PmDesignator => LOCALE_S2359,
+        // The day constants start on Monday, as the index does.
+        DayName(i) => LOCALE_SDAYNAME1 + u32::from(i.min(6)),
+        AbbreviatedDayName(i) => LOCALE_SABBREVDAYNAME1 + u32::from(i.min(6)),
+        MonthName(i) => LOCALE_SMONTHNAME1 + u32::from(i.min(11)),
+        AbbreviatedMonthName(i) => LOCALE_SABBREVMONTHNAME1 + u32::from(i.min(11)),
+    };
+    let mut buf = [0u16; 128];
+    // SAFETY: the buffer is valid for its length; a null locale name is the user's default locale.
+    let n = unsafe { GetLocaleInfoEx(std::ptr::null(), lc_type, buf.as_mut_ptr(), buf.len() as i32) };
+    (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
+}
+
+/// `LOCALE_IFIRSTDAYOFWEEK`, where 0 is Monday.
+pub(super) fn first_day_of_week() -> Option<chrono::Weekday> {
+    use windows_sys::Win32::Globalization::LOCALE_IFIRSTDAYOFWEEK;
+    let n = locale_number(LOCALE_IFIRSTDAYOFWEEK)?;
+    (n < 7).then(|| chrono::Weekday::try_from(n as u8).ok()).flatten()
+}
+
+fn locale_number(lc_type: u32) -> Option<u32> {
+    use windows_sys::Win32::Globalization::GetLocaleInfoEx;
+    let mut buf = [0u16; 16];
+    // SAFETY: the buffer is valid for its length; a null locale name is the user's default locale.
+    let n = unsafe { GetLocaleInfoEx(std::ptr::null(), lc_type, buf.as_mut_ptr(), buf.len() as i32) };
+    (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]).trim().parse().ok()).flatten()
+}
+
+fn system_time(date: chrono::NaiveDate, time: chrono::NaiveTime) -> windows_sys::Win32::Foundation::SYSTEMTIME {
+    use chrono::{Datelike as _, Timelike as _};
+    windows_sys::Win32::Foundation::SYSTEMTIME {
+        wYear: date.year() as u16,
+        wMonth: date.month() as u16,
+        wDayOfWeek: date.weekday().num_days_from_sunday() as u16,
+        wDay: date.day() as u16,
+        wHour: time.hour() as u16,
+        wMinute: time.minute() as u16,
+        wSecond: time.second().min(59) as u16,
+        wMilliseconds: 0,
+    }
+}
+
+/// `GetDateFormatEx` with the user's default locale: the short date (`DATE_SHORTDATE`) without a picture, else the
+/// picture (`d`, `dd`, `ddd`, `dddd`, `M` .. `MMMM`, `y` .. `yyyy`, quoted text).
+pub(super) fn format_date(date: &chrono::NaiveDate, picture: Option<&str>) -> Option<String> {
+    use windows_sys::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx};
+    let st = system_time(*date, chrono::NaiveTime::MIN);
+    let picture = picture.map(wide);
+    let mut buf = [0u16; 256];
+    // SAFETY: the buffer is valid for its length; the picture, when there is one, is NUL-terminated; a null locale
+    // name is the user's default locale.
+    let n = unsafe {
+        GetDateFormatEx(
+            std::ptr::null(),
+            if picture.is_some() { 0 } else { DATE_SHORTDATE },
+            &st,
+            picture.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
+            buf.as_mut_ptr(),
+            buf.len() as i32,
+            std::ptr::null(),
+        )
+    };
+    (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
+}
+
+/// `GetTimeFormatEx` with the user's default locale and time format, without the seconds (`TIME_NOSECONDS`) unless
+/// `seconds`.
+pub(super) fn format_time(time: &chrono::NaiveTime, seconds: bool) -> Option<String> {
+    use windows_sys::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
+    let st = system_time(chrono::NaiveDate::from_ymd_opt(2000, 1, 1).unwrap_or_default(), *time);
+    let mut buf = [0u16; 128];
+    // SAFETY: the buffer is valid for its length; a null locale name is the user's default locale.
+    let n = unsafe {
+        GetTimeFormatEx(
+            std::ptr::null(),
+            if seconds { 0 } else { TIME_NOSECONDS },
+            &st,
+            std::ptr::null(),
+            buf.as_mut_ptr(),
+            buf.len() as i32,
+        )
+    };
+    (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
 }
 
 #[cfg(test)]

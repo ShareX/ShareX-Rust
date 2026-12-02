@@ -7,3 +7,4 @@ pub(crate) mod hyprland_ipc;
 pub(crate) mod kwin;
 pub(crate) mod portal;
 pub(crate) mod wlr_screencopy;
+pub(crate) mod xdg_output;

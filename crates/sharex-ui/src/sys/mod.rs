@@ -18,8 +18,17 @@ mod windows_save;
 mod windows_open;
 #[cfg(windows)]
 mod windows_place;
+#[cfg(windows)]
+mod windows_scale;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod linux_portal;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod linux_save;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod linux_open;
+#[cfg(target_os = "macos")]
+mod macos_dialogs;
+mod dialog_types;
 pub mod native;
 
 /// The numeric keypad's +, -, * or / (Avalonia's `Key.Add`, `Key.Subtract`, `Key.Multiply`, `Key.Divide`) as GPUI names
@@ -42,7 +51,8 @@ pub(crate) fn keypad_operator(key: &str) -> Option<&'static str> {
 }
 
 /// A save dialog listing `types` ([`crate::save_dialog`]): the system's `IFileSaveDialog` on Windows, the XDG desktop
-/// portal's FileChooser with a filter for each type on Linux. macOS uses GPUI's prompt, without the types, for now (#852).
+/// portal's FileChooser with a filter for each type on Linux, and AppKit's `NSSavePanel` limited to the types on macOS
+/// (with a Format menu of them from macOS 15).
 pub(crate) fn prompt_for_new_path(
     directory: &std::path::Path,
     suggested_name: Option<&str>,
@@ -58,23 +68,35 @@ pub(crate) fn prompt_for_new_path(
     {
         linux_save::prompt_for_new_path(directory, suggested_name, types, cx)
     }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_dialogs::prompt_for_new_path(directory, suggested_name, types, cx)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd", target_os = "macos")))]
     {
         let _ = types;
         cx.prompt_for_new_path(directory, suggested_name)
     }
 }
 
-/// The open-file or folder picker ([`crate::open_dialog`]): the system's `IFileOpenDialog` with the C# app's title,
-/// file types and start folder on Windows. Linux and macOS use GPUI's prompt for now, which shows the title as the OK
-/// button's text and has no file types or start folder (#829).
+/// The open-file or folder picker ([`crate::open_dialog`]) with the C# app's title, file types and start folder: the
+/// system's `IFileOpenDialog` on Windows, the XDG desktop portal's FileChooser on Linux and AppKit's `NSOpenPanel` on
+/// macOS (#829, #1046). Elsewhere GPUI's prompt, which shows the title as the OK button's text.
 pub(crate) fn prompt_for_paths(options: crate::open_dialog::OpenOptions, cx: &gpui::App) -> crate::open_dialog::OpenReceiver {
     #[cfg(windows)]
     {
         let _ = cx;
         windows_open::prompt_for_paths(options)
     }
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        linux_open::prompt_for_paths(options, cx)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_dialogs::prompt_for_paths(options, cx)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd", target_os = "macos")))]
     {
         cx.prompt_for_paths(options.to_gpui())
     }
@@ -260,9 +282,13 @@ fn opaque_rgba(mut bgra: Vec<u8>, width: u32, height: u32) -> Option<image::Rgba
 /// ([`crate::cursor::CustomCursor`]) where views ask for `CursorStyle::Crosshair`, `OpenHand` or `ClosedHand`: GPUI
 /// draws the system cross there and the arrow for both hands. macOS, X11 and Wayland keep GPUI's themed cursors of
 /// those names; GPUI has no custom cursor images there.
+///
+/// In a debug build on Windows, `SHAREX_DEBUG_SCALE_FACTOR` first makes the process see its displays at another scale
+/// (`windows_scale`), for comparing windows with the C# app at 125% or 150%.
 pub fn application() -> gpui::Application {
     #[cfg(windows)]
     {
+        windows_scale::install_from_env();
         windows::application()
     }
     #[cfg(not(windows))]

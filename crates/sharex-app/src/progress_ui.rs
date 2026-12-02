@@ -34,24 +34,10 @@ pub fn average_progress(tasks: impl IntoIterator<Item = (TaskStatus, Option<f64>
     working.then(|| if count == 0 { 0.0 } else { sum / count as f64 })
 }
 
-/// A percentage as .NET formats it with `{0:0.0}`: the double is first taken to 15 significant digits, then rounded
-/// to one decimal with halves away from zero. Rust's `{:.1}` rounds the exact binary value instead, so 1.45 (just
-/// under 1.45 in binary) would be 1.4 where ShareX shows 1.5. Percentages are never negative.
+/// A percentage as .NET formats it with `{0:0.0}` in the system's regional format. Percentages are never negative.
 fn format_percentage(value: f64) -> String {
     let value = if value.is_finite() { value.max(0.0) } else { 0.0 };
-    // `d.dddddddddddddde<exp>`: 15 significant digits.
-    let scientific = format!("{value:.14e}");
-    let (mantissa, exp) = scientific.split_once('e').unwrap_or((&scientific, "0"));
-    let exp: i64 = exp.parse().unwrap_or(0);
-    let digits: Vec<u64> = mantissa.bytes().filter(u8::is_ascii_digit).map(|b| (b - b'0') as u64).collect();
-    // The digits up to the tenths, then the next one rounds.
-    let keep = exp + 2;
-    let digit = |i: i64| if i < 0 { 0 } else { digits.get(i as usize).copied().unwrap_or(0) };
-    let mut tenths = (0..keep).fold(0u64, |n, i| n.saturating_mul(10).saturating_add(digit(i)));
-    if keep >= 0 && digit(keep) >= 5 {
-        tenths += 1;
-    }
-    format!("{}.{}", tenths / 10, tenths % 10)
+    sharex_core::locale::decimal(value, 1)
 }
 
 /// The main window's title: `{0} - {1:0.0}%` while tasks work, the plain title otherwise.
@@ -128,32 +114,35 @@ mod tests {
 
     #[test]
     fn percentage_formats_like_dotnet_0_0() {
-        // Each expected string is what .NET's `string.Format("{0:0.0}", value)` gave for the same double.
+        // Each expected string is what .NET's `string.Format("{0:0.0}", value)` gave for the same double, with the
+        // region's decimal separator.
+        let r = |s: &str| s.replace('.', &sharex_core::locale::decimal_separator());
         let f = format_percentage;
-        assert_eq!(f(0.0), "0.0");
-        assert_eq!(f(50.6), "50.6");
-        assert_eq!(f(100.0), "100.0");
-        assert_eq!(f(33.333333333), "33.3");
-        assert_eq!(f(99.96), "100.0");
-        assert_eq!(f(0.04), "0.0");
-        assert_eq!(f(0.004), "0.0");
+        assert_eq!(f(0.0), r("0.0"));
+        assert_eq!(f(50.6), r("50.6"));
+        assert_eq!(f(100.0), r("100.0"));
+        assert_eq!(f(33.333333333), r("33.3"));
+        assert_eq!(f(99.96), r("100.0"));
+        assert_eq!(f(0.04), r("0.0"));
+        assert_eq!(f(0.004), r("0.0"));
         // Halves go away from zero, where Rust's `{:.1}` goes to even (0.25) or follows the binary value (1.45, 0.35).
-        assert_eq!(f(0.25), "0.3");
-        assert_eq!(f(12.75), "12.8");
-        assert_eq!(f(0.05), "0.1");
-        assert_eq!(f(0.35), "0.4");
-        assert_eq!(f(1.45), "1.5");
-        assert_eq!(f(0.15), "0.2");
-        assert_eq!(f(10.45), "10.5");
-        assert_eq!(f(99.95), "100.0");
-        assert_eq!(f(0.049999999999999996), "0.1");
-        assert_eq!(f(2.0 / 3.0 * 100.0), "66.7");
+        assert_eq!(f(0.25), r("0.3"));
+        assert_eq!(f(12.75), r("12.8"));
+        assert_eq!(f(0.05), r("0.1"));
+        assert_eq!(f(0.35), r("0.4"));
+        assert_eq!(f(1.45), r("1.5"));
+        assert_eq!(f(0.15), r("0.2"));
+        assert_eq!(f(10.45), r("10.5"));
+        assert_eq!(f(99.95), r("100.0"));
+        assert_eq!(f(0.049999999999999996), r("0.1"));
+        assert_eq!(f(2.0 / 3.0 * 100.0), r("66.7"));
     }
 
     #[test]
     fn title_shows_the_percentage_only_while_tasks_work() {
-        assert_eq!(title("ShareX Rust 22.4 Dev Portable", Some(50.6)), "ShareX Rust 22.4 Dev Portable - 50.6%");
-        assert_eq!(title("ShareX Rust 22.4 Dev", Some(0.0)), "ShareX Rust 22.4 Dev - 0.0%");
+        let sep = sharex_core::locale::decimal_separator();
+        assert_eq!(title("ShareX Rust 22.4 Dev Portable", Some(50.6)), format!("ShareX Rust 22.4 Dev Portable - 50{sep}6%"));
+        assert_eq!(title("ShareX Rust 22.4 Dev", Some(0.0)), format!("ShareX Rust 22.4 Dev - 0{sep}0%"));
         assert_eq!(title("ShareX Rust 22.4 Dev", None), "ShareX Rust 22.4 Dev");
     }
 

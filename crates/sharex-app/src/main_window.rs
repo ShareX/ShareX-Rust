@@ -291,6 +291,13 @@ pub fn refresh(cx: &mut App) {
     }
 }
 
+/// The pixel density to keep fallback thumbnails at: the main window's when higher, and at least 200% so a window
+/// opened later or moved to a high-DPI monitor stays sharp (`AnimatedImagePreview` uses `2x` for the same reason).
+pub(crate) fn thumbnail_scale(cx: &mut App) -> f32 {
+    let handle = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle);
+    handle.and_then(|h| h.update(cx, |_, window, _| window.scale_factor()).ok()).unwrap_or(2.0).max(2.0)
+}
+
 /// Sets the main window's title, in its title bar and for the system (`MainWindow.SetTitle`).
 pub fn set_title(text: &str, cx: &mut App) {
     if let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) {
@@ -310,6 +317,11 @@ pub fn visible_display(cx: &mut App) -> Option<gpui::DisplayId> {
         .update(cx, |_, window, cx| crate::sys::is_visible(crate::platform::native_handle(window)).then(|| window.display(cx).map(|d| d.id())).flatten())
         .ok()
         .flatten()
+}
+
+/// The main window, while it is open (even hidden in the tray), as the owner of a window shown over it.
+pub fn handle(cx: &App) -> Option<gpui::AnyWindowHandle> {
+    cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle).map(Into::into)
 }
 
 /// The main window's native handle (`TaskbarManager.MainWindowHandle`), while it is open, even hidden in the tray.

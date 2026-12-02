@@ -355,6 +355,24 @@ pub(crate) fn capture_screen(task: &TaskSettings) -> anyhow::Result<Screenshot> 
     Ok(screenshot)
 }
 
+/// `TaskHelpers.GetScreenshot().CaptureActiveMonitor()`: the monitor under the pointer, with the cursor when the
+/// task's capture settings ask for it.
+pub(crate) fn capture_active_monitor(task: &TaskSettings) -> Option<image::RgbaImage> {
+    let mut screenshot = match capture_screen(task) {
+        Ok(s) => s,
+        Err(e) => {
+            log::error!("capture failed: {e:#}");
+            return None;
+        }
+    };
+    let cursor = screenshot.pointer();
+    if task.capture().show_cursor {
+        draw_cursor(&mut screenshot);
+    }
+    let (x, y) = cursor.unwrap_or(screenshot.origin);
+    screenshot.monitor_at(x, y).and_then(|m| screenshot.crop(m.bounds)).or(Some(screenshot.image))
+}
+
 /// `CaptureActiveWindowTransparent` and `CaptureWindowTransparent`: the window with transparent corners (and its shadow)
 /// when the task's Capture transparent is on and it isn't capturing the client area only; `None` otherwise, or when it
 /// could not be done, for the plain capture.
@@ -723,7 +741,7 @@ pub fn open_image_beautifier(path: Option<std::path::PathBuf>, task: TaskSetting
     match path {
         Some(path) => open(path, cx),
         None => {
-            let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file(), cx);
+            let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_file_types()), cx);
             cx.spawn(async move |cx| {
                 if let Ok(Ok(Some(paths))) = receiver.await
                     && let Some(path) = paths.into_iter().next()
@@ -973,7 +991,7 @@ fn screenshots_folder_to_open(sub: std::path::PathBuf, parent: std::path::PathBu
 /// `TaskHelpers.StripMetadata()`: asks for a file (`FileHelpers.BrowseFile`), then strips it; nothing happens when
 /// the dialog is cancelled.
 fn strip_metadata_dialog(task: TaskSettings, cx: &mut App) {
-    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file(), cx);
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(crate::picker_types::every_file_types()), cx);
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await
             && let Some(file) = paths.into_iter().next()

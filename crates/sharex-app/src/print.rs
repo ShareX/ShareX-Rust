@@ -184,7 +184,8 @@ pub fn print_image(image: Arc<RgbaImage>, cx: &mut App) {
     if config.other_bool("DontShowPrintSettingsDialog", false) {
         print(image, settings, cx);
     } else {
-        crate::print_window::show(image, settings, false, cx);
+        // `owner: MainWindowIntegration.Instance`.
+        crate::print_window::show(image, settings, false, crate::main_window::handle(cx), cx);
     }
 }
 
