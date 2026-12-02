@@ -1623,12 +1623,18 @@ impl Render for CustomUploaderSettings {
                             .rounded(px(4.0))
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
                             .text_color(hsla(fg))
                             .when(selected, |d| d.bg(accent_gradient(&p)))
                             .map(|d| sharex_ui::list_item::hover_fill(d, n.to_string().into(), (!selected).then_some(p.control_background_hover), &pointer, window, cx))
-                            .child(icon(icon_key, 15.0, sharex_ui::controls::list_item_icon_color(selected, &p)))
-                            .child(section_title(n))
+                            // `StackPanel Orientation="Horizontal" Spacing="6"`: an `IconPresenter FontSize="15"` and a
+                            // `TextBlock`, laid out as Avalonia rounds them (#1116).
+                            .child(sharex_ui::fields::icon_label_sized(
+                                15.0,
+                                sharex_ui::form::text_block_line_scaled(sharex_ui::fields::BUTTON_FONT_SIZE),
+                                6.0,
+                                |size| icon(icon_key, size, sharex_ui::controls::list_item_icon_color(selected, &p)),
+                                sharex_ui::rounded_text::rounded_text(section_title(n)),
+                            ))
                             .when(ring && selected, |d| d.child(sharex_ui::combo::focus_ring(&p)))
                             .map(|d| {
                                 let view = cx.entity().downgrade();

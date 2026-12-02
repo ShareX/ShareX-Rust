@@ -44,23 +44,39 @@ pub fn margin_at(start: f32, margin: f32, scale: f32) -> f32 {
 /// rounds desired sizes up). Returns the gap to author before each child after the first, and the panel's extent: its
 /// desired size, rounded up, which can be a device pixel more than the children and the gaps.
 pub fn stack(sizes: &[f32], spacing: f32, scale: f32) -> (Vec<f32>, f32) {
-    let device: Vec<f32> = sizes.iter().map(|s| (s * scale).round()).collect();
-    let spacing = spacing * scale;
+    offsets(sizes, spacing, scale, false)
+}
+
+/// [`stack`] for the `Auto` columns (or rows) of a `Grid` with `ColumnSpacing`: the same, but `Grid` adds each track to
+/// the offset before the spacing (`FinalOffset + SizeCache + spacing`), where `StackPanel` adds the size and the spacing
+/// together first, and their noise decides different halves: widths 108, 156 and 43 at 125% with 6 between put the
+/// fourth column at 329 device pixels in a `Grid`, 330 in a `StackPanel` (#1116).
+pub fn grid_columns(sizes: &[f32], spacing: f32, scale: f32) -> (Vec<f32>, f32) {
+    offsets(sizes, spacing, scale, true)
+}
+
+fn offsets(sizes: &[f32], spacing: f32, scale: f32, grid: bool) -> (Vec<f32>, f32) {
+    // As Avalonia holds them: each rounded size in logical pixels and the spacing added up in `double`s, so their noise
+    // decides an exact half (115.2 + 6 + 96 + 6 + 34.4 + 6 is 263.59999999999997, 329.49999999999994 device pixels at
+    // 125%, which rounds to 329 where the device pixel sum 329.5 would go to 330).
+    let s = f64::from(scale);
+    let device: Vec<f64> = sizes.iter().map(|v| (f64::from(*v) * s).round()).collect();
+    let spacing = f64::from(spacing);
     let mut gaps = Vec::new();
-    let (mut sum, mut end) = (0.0_f32, 0.0_f32);
+    let (mut offset, mut end) = (0.0_f64, 0.0_f64);
     for (i, size) in device.iter().enumerate() {
         if i > 0 {
-            let origin = (sum + i as f32 * spacing).round_ties_even();
-            gaps.push((origin - end) / scale);
+            offset = if grid { (offset + device[i - 1] / s) + spacing } else { offset + (device[i - 1] / s + spacing) };
+            let origin = (offset * s).round_ties_even();
+            gaps.push(((origin - end) / s) as f32);
             end = origin;
         }
-        sum += size;
         end += size;
     }
-    let raw = sum + device.len().saturating_sub(1) as f32 * spacing;
+    let raw = device.last().map_or(0.0, |last| (offset + last / s) * s);
     let whole = raw.round();
     let extent = if (raw - whole).abs() < 1e-3 { whole } else { raw.ceil() };
-    (gaps, extent.max(end) / scale)
+    (gaps, (extent.max(end) / s) as f32)
 }
 
 /// The sizes Avalonia's `Grid` gives its `Auto` and fixed rows (or columns) when it is arranged `available` long, the
@@ -182,6 +198,30 @@ impl Measured {
             .collect()
     }
 
+    /// The children of a horizontal `StackPanel` with `Spacing`, or of a `Grid` of `Auto` columns with `ColumnSpacing`
+    /// `spacing` (`Border.docked-top-toolbar > Grid`), with the gaps Avalonia leaves ([`Measured::gaps`]), each child in a
+    /// wrapper with its gap before it and a probe of its width. At 125% a 6px spacing is 7.5 device pixels: after a
+    /// button 104 device pixels wide Avalonia starts the next column at 111.5, rounded to 112, where a flex `gap(6)`
+    /// leaves 7, so every button after the first sat a pixel or two left (#1116).
+    pub fn row(&self, children: Vec<gpui::AnyElement>, spacing: f32, scale: f32) -> Vec<gpui::AnyElement> {
+        use gpui::{IntoElement, ParentElement, Styled};
+        let count = children.len();
+        // Sizes of children past `count` are stale: a later frame with more children measures them again.
+        self.0.borrow_mut().truncate(count);
+        let gaps = match self.0.borrow().get(..count) {
+            Some(sizes) if sizes.iter().all(|s| *s >= 0.0) => grid_columns(sizes, spacing, scale).0,
+            _ => vec![spacing; count.saturating_sub(1)],
+        };
+        children
+            .into_iter()
+            .enumerate()
+            .map(|(i, child)| {
+                let gap = if i == 0 { 0.0 } else { gaps[i - 1] };
+                gpui::div().relative().flex_none().flex().ml(gpui::px(gap)).child(child).child(self.probe(i, true)).into_any_element()
+            })
+            .collect()
+    }
+
     /// Child `index`'s size as measured last frame, if it has been.
     pub fn size(&self, index: usize) -> Option<f32> {
         self.0.borrow().get(index).copied().filter(|s| *s >= 0.0)
@@ -224,6 +264,15 @@ impl Measured {
     }
 }
 
+/// Where `ContentPresenter` puts content `child` long when it centres it in a box `outer` long with `inset` (its padding
+/// and border, each already rounded) on both sides, from the box's edge: it rounds the middle of the whole presenter
+/// (`child + 2 * inset`) in `outer`, then takes the inset off, so the inset doesn't shift the half. At 125% a 17 device
+/// pixel icon in a 50 pixel button with no padding and a 1 pixel border is 17 from the edge, where centring it in the
+/// 48 inside the border gives 16 (#1116). All lengths in logical pixels, whole device pixels at `scale`.
+pub fn content_offset(outer: f32, child: f32, inset: f32, scale: f32) -> f32 {
+    center(outer, child + 2.0 * inset, scale) + inset
+}
+
 /// Where a child `child` long goes when centred in `space` (`VerticalAlignment.Center` and the like), both whole device
 /// pixels at `scale`, as `Layoutable.ArrangeCore` places it: half the difference in logical pixels, rounded to the
 /// nearest device pixel, halves to even. Avalonia does that in `double`s on lengths it has already rounded (`device /
@@ -239,7 +288,7 @@ pub fn center(space: f32, child: f32, scale: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{center, grid_tracks, margin_at, round, round_up, stack};
+    use super::{center, content_offset, grid_columns, grid_tracks, margin_at, round, round_up, stack, Measured};
 
     #[test]
     fn a_grid_hands_its_half_pixel_to_the_first_row() {
@@ -306,6 +355,34 @@ mod tests {
         assert_eq!(device(stack(&[150.0, 26.0 / 1.5], 3.0, 1.5), 1.5), (vec![5.0], 256.0));
         // At 100% nothing changes.
         assert_eq!(stack(&[18.0, 150.0], 3.0, 1.0), (vec![3.0], 171.0));
+    }
+
+    #[test]
+    fn grid_columns_add_each_track_before_the_spacing() {
+        let dev = |v: Vec<f32>| v.iter().map(|g| (g * 1.25 * 1000.0).round() / 1000.0).collect::<Vec<_>>();
+        // A docked toolbar at 125% (`Grid ColumnSpacing="6"`, 7.5 device pixels): buttons 104 and 109 device pixels wide,
+        // then two 34px square buttons (43). Columns at 111.5 -> 112, 228 and 278.5 -> 278: gaps 8, 7, 7, where a flex
+        // `gap(6)` gives 7 each time.
+        let w = |d: [f32; 4]| d.map(|v| v / 1.25);
+        assert_eq!(dev(grid_columns(&w([104.0, 109.0, 43.0, 43.0]), 6.0, 1.25).0), vec![8.0, 7.0, 7.0]);
+        // Widths 108, 156, 43: a `Grid` adds (offset + width) + spacing, 263.59999999999997 logical pixels, so the fourth
+        // column is at 329.49999999999994 -> 329; a `StackPanel` adds offset + (width + spacing), 263.6, 329.5 -> 330.
+        assert_eq!(dev(grid_columns(&w([108.0, 156.0, 43.0, 43.0]), 6.0, 1.25).0), vec![8.0, 7.0, 7.0]);
+        assert_eq!(dev(stack(&w([108.0, 156.0, 43.0, 43.0]), 6.0, 1.25).0), vec![8.0, 7.0, 8.0]);
+        // Until every child is measured, Measured::gaps gives the spacing as it is.
+        assert_eq!(Measured::default().gaps(3, 6.0, 1.25), vec![6.0, 6.0]);
+    }
+
+    #[test]
+    fn content_is_centred_with_its_inset() {
+        // OCR's 40px icon buttons at 125% (Padding 0, a 1px border): the 17 device pixel icon is 17 from the edge, where
+        // centring it inside the border gives 1 + 15.
+        assert_eq!((content_offset(40.0, 17.0 / 1.25, 0.8, 1.25) * 1.25).round(), 17.0);
+        assert_eq!(((0.8 + center(40.0 - 1.6, 17.0 / 1.25, 1.25)) * 1.25).round(), 16.0);
+        // A 40px tool button's 13px icon (padding 6 -> 8, border 1) is 17 down at 125%, 20 at 150% and 13 at 100%.
+        assert_eq!((content_offset(40.0, 17.0 / 1.25, 7.2, 1.25) * 1.25).round(), 17.0);
+        assert_eq!((content_offset(40.0, 20.0 / 1.5, 22.0 / 3.0, 1.5) * 1.5).round(), 20.0);
+        assert_eq!(content_offset(40.0, 13.0, 7.0, 1.0), 13.0);
     }
 
     #[test]

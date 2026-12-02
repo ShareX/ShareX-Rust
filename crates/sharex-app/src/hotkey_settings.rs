@@ -352,6 +352,7 @@ impl Render for HotkeySettingsWindow {
         let show_trigger_banner = wayland_snippet.as_ref().is_some_and(|ctx| ctx.trigger_only);
 
         // Toolbar: `Border.tool-panel.docked-top-toolbar` (padding 8, border 1,0,1,1, radius 0,0,4,4, spacing 6).
+        let widths = window.use_keyed_state("hotkey-settings-toolbar", cx, |_, _| sharex_ui::layout_round::Measured::default()).read(cx).clone();
         let toolbar = div()
             .p(px(8.0))
             .bg(hsla(p.background_panel))
@@ -363,70 +364,73 @@ impl Render for HotkeySettingsWindow {
             .rounded_br(px(4.0))
             .flex()
             .gap(px(6.0))
-            .child(self.toolbar_button("add", i::PLUS, tr(m::HotkeySettingsWindow_Add), true, cx, |v, cx| {
-                let list = &mut AppState::get_mut(cx).hotkeys.hotkeys;
-                list.push(HotkeySettings::new(HotkeyType::None, InputKey::NONE));
-                v.selected = Some(list.len() - 1);
-                cx.notify();
-            }))
-            .child(self.toolbar_button("remove", i::TRASH, tr(m::HotkeySettingsWindow_Remove), has_selection, cx, |v, cx| {
-                if let Some(s) = v.selected.take() {
-                    let list = &mut AppState::get_mut(cx).hotkeys.hotkeys;
-                    if s < list.len() {
-                        list.remove(s);
-                    }
-                    if !list.is_empty() {
-                        v.selected = Some(s.min(list.len() - 1));
-                    }
-                    hotkeys_changed(cx);
-                }
-                cx.notify();
-            }))
-            .child(self.toolbar_button("edit", i::SETTINGS, tr(m::HotkeySettingsWindow_EditTask), has_selection, cx, |v, cx| {
-                if let Some(s) = v.selected {
-                    crate::task_settings::open_for_hotkey(s, cx);
-                }
-            }))
-            .child(self.toolbar_button("duplicate", i::DUPLICATE, tr(m::HotkeySettingsWindow_Duplicate), has_selection, cx, |v, cx| {
-                if let Some(s) = v.selected {
-                    let list = &mut AppState::get_mut(cx).hotkeys.hotkeys;
-                    if let Some(h) = list.get(s).cloned() {
-                        // A duplicate keeps the task and its settings but not the hotkey.
-                        list.insert(s + 1, HotkeySettings { hotkey_info: HotkeyInfo::default(), ..h });
-                        v.selected = Some(s + 1);
-                    }
-                }
-                cx.notify();
-            }))
-            .child(
-                sharex_ui::controls::IconButton::new("move-up", i::CHEVRON_UP).size(34.0).icon_size(16.0).disabled(!can_move).tooltip(tr(m::HotkeySettingsWindow_MoveUp)).on_click({
-                    let e = cx.entity();
-                    move |_, _, cx| {
-                        e.update(cx, |v, cx| {
-                            if let Some(s) = v.selected.filter(|s| *s > 0) {
-                                AppState::get_mut(cx).hotkeys.hotkeys.swap(s, s - 1);
-                                v.selected = Some(s - 1);
-                                cx.notify();
+            // `Grid ColumnSpacing="6"`: each column starts at the widths and spacings before it, rounded.
+            .child(div().flex().children(widths.row(
+                vec![
+                    self.toolbar_button("add", i::PLUS, tr(m::HotkeySettingsWindow_Add), true, cx, |v, cx| {
+                        let list = &mut AppState::get_mut(cx).hotkeys.hotkeys;
+                        list.push(HotkeySettings::new(HotkeyType::None, InputKey::NONE));
+                        v.selected = Some(list.len() - 1);
+                        cx.notify();
+                    }).into_any_element(),
+                    self.toolbar_button("remove", i::TRASH, tr(m::HotkeySettingsWindow_Remove), has_selection, cx, |v, cx| {
+                        if let Some(s) = v.selected.take() {
+                            let list = &mut AppState::get_mut(cx).hotkeys.hotkeys;
+                            if s < list.len() {
+                                list.remove(s);
                             }
-                        })
-                    }
-                }),
-            )
-            .child(
-                sharex_ui::controls::IconButton::new("move-down", i::CHEVRON_DOWN).size(34.0).icon_size(16.0).disabled(!can_move).tooltip(tr(m::HotkeySettingsWindow_MoveDown)).on_click({
-                    let e = cx.entity();
-                    move |_, _, cx| {
-                        e.update(cx, |v, cx| {
-                            let len = AppState::get(cx).hotkeys.hotkeys.len();
-                            if let Some(s) = v.selected.filter(|s| s + 1 < len) {
-                                AppState::get_mut(cx).hotkeys.hotkeys.swap(s, s + 1);
+                            if !list.is_empty() {
+                                v.selected = Some(s.min(list.len() - 1));
+                            }
+                            hotkeys_changed(cx);
+                        }
+                        cx.notify();
+                    }).into_any_element(),
+                    self.toolbar_button("edit", i::SETTINGS, tr(m::HotkeySettingsWindow_EditTask), has_selection, cx, |v, cx| {
+                        if let Some(s) = v.selected {
+                            crate::task_settings::open_for_hotkey(s, cx);
+                        }
+                    }).into_any_element(),
+                    self.toolbar_button("duplicate", i::DUPLICATE, tr(m::HotkeySettingsWindow_Duplicate), has_selection, cx, |v, cx| {
+                        if let Some(s) = v.selected {
+                            let list = &mut AppState::get_mut(cx).hotkeys.hotkeys;
+                            if let Some(h) = list.get(s).cloned() {
+                                // A duplicate keeps the task and its settings but not the hotkey.
+                                list.insert(s + 1, HotkeySettings { hotkey_info: HotkeyInfo::default(), ..h });
                                 v.selected = Some(s + 1);
-                                cx.notify();
                             }
-                        })
-                    }
-                }),
-            )
+                        }
+                        cx.notify();
+                    }).into_any_element(),
+                    sharex_ui::controls::IconButton::new("move-up", i::CHEVRON_UP).size(34.0).icon_size(16.0).disabled(!can_move).tooltip(tr(m::HotkeySettingsWindow_MoveUp)).on_click({
+                            let e = cx.entity();
+                            move |_, _, cx| {
+                                e.update(cx, |v, cx| {
+                                    if let Some(s) = v.selected.filter(|s| *s > 0) {
+                                        AppState::get_mut(cx).hotkeys.hotkeys.swap(s, s - 1);
+                                        v.selected = Some(s - 1);
+                                        cx.notify();
+                                    }
+                                })
+                            }
+                        }).into_any_element(),
+                    sharex_ui::controls::IconButton::new("move-down", i::CHEVRON_DOWN).size(34.0).icon_size(16.0).disabled(!can_move).tooltip(tr(m::HotkeySettingsWindow_MoveDown)).on_click({
+                            let e = cx.entity();
+                            move |_, _, cx| {
+                                e.update(cx, |v, cx| {
+                                    let len = AppState::get(cx).hotkeys.hotkeys.len();
+                                    if let Some(s) = v.selected.filter(|s| s + 1 < len) {
+                                        AppState::get_mut(cx).hotkeys.hotkeys.swap(s, s + 1);
+                                        v.selected = Some(s + 1);
+                                        cx.notify();
+                                    }
+                                })
+                            }
+                        }).into_any_element(),
+                ],
+                6.0,
+                sharex_ui::border::scale(),
+            )))
             .child(div().flex_1())
             .when(wayland_snippet.is_some(), |d| {
                 d.child(

@@ -292,11 +292,6 @@ impl ImageSplitterWindow {
     }
 }
 
-/// A `TextBlock` inside a button's `StackPanel`: the TextBlock font in SemiBold, not the Inter of a button's own text.
-fn text_block(text: &'static str, cx: &App) -> gpui::Div {
-    let theme = Theme::get(cx);
-    div().text_font(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::SEMIBOLD).child(text)
-}
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
 fn tool_panel(p: &Palette) -> gpui::Div {
@@ -372,11 +367,9 @@ impl Render for ImageSplitterWindow {
                                 .py(px(6.0))
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_split, &p).rest))
-                                .child(sharex_ui::controls::button_icon(i::SPLIT, 12.0, false, can_split, &p))
-                                .child(text_block(tr(s::ImageSplitterWindow_Split_image), cx))
+                                .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(i::SPLIT, size, false, can_split, &p), sharex_ui::fields::button_text_block(tr(s::ImageSplitterWindow_Split_image), cx)))
                                 .when(can_split, |d| d.on_click(cx.listener(|this, _, window, cx| this.split(window, cx)))),
                         ),
                     )

@@ -10,7 +10,7 @@
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
-use crate::image_resizer_window::{image_count_text, path_text, row_label, section_heading, text_block, tool_panel};
+use crate::image_resizer_window::{image_count_text, path_text, row_label, section_heading, tool_panel};
 use crate::image_thumbnailer_window::ThumbnailList;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -415,7 +415,7 @@ impl AnimatedGifMakerWindow {
         let can_up = active.is_some_and(|i| i > 0);
         let can_down = active.is_some_and(|i| i + 1 < self.list.images.len());
         let icon_button = |id: &'static str, glyph: &'static str, enabled: bool| {
-            button_frame(id, p, false, !enabled).min_h(px(40.0)).px(px(10.0)).flex().items_center().child(button_icon(glyph, 12.0, false, enabled, p))
+            button_frame(id, p, false, !enabled).min_h(px(40.0)).px(px(10.0)).flex().items_center().child(sharex_ui::fields::icon_only(40.0, 13.0, |size| button_icon(glyph, size, false, enabled, p)))
         };
         tool_panel(p)
             .w(px(360.0))
@@ -430,9 +430,7 @@ impl AnimatedGifMakerWindow {
                     .gap(px(8.0))
                     .child(
                         sharex_ui::a11y::name(dialog::button_for("gif-add", ButtonContent::TextBlock, true, p), tr(s::ImageThumbnailerWindow_Add))
-                            .gap(px(8.0))
-                            .child(button_icon(i::PLUS, 12.0, false, true, p))
-                            .child(text_block(tr(s::ImageThumbnailerWindow_Add), cx))
+                            .child(sharex_ui::fields::icon_label(8.0, |size| button_icon(i::PLUS, size, false, true, p), sharex_ui::fields::button_text_block(tr(s::ImageThumbnailerWindow_Add), cx)))
                             .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
                     )
                     .child(icon_button("gif-remove", i::TRASH, can_remove).when(can_remove, |d| d.on_click(cx.listener(|this, _, window, cx| this.remove(window, cx)))))
@@ -613,10 +611,8 @@ impl Render for AnimatedGifMakerWindow {
                         .py(px(6.0))
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
                         .text_color(hsla(button_text(ButtonContent::TextBlock, can_create, &p).rest))
-                        .child(button_icon(i::FILM, 12.0, false, can_create, &p))
-                        .child(text_block(tr(s::AnimatedGifMakerWindow_Create_GIF), cx))
+                        .child(sharex_ui::fields::icon_label(8.0, |size| button_icon(i::FILM, size, false, can_create, &p), sharex_ui::fields::button_text_block(tr(s::AnimatedGifMakerWindow_Create_GIF), cx)))
                         .when(can_create, |d| d.on_click(cx.listener(|this, _, window, cx| this.create(window, cx)))),
                 ),
             )

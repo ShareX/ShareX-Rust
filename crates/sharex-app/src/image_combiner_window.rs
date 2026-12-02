@@ -7,7 +7,7 @@
 //! writes them back to the shared options object.
 
 use sharex_ui::fonts::TextFont as _;
-use crate::image_resizer_window::{is_nav_modifiers, is_select_all_key, row_label, section_heading, text_block, tool_panel, ImageList};
+use crate::image_resizer_window::{is_nav_modifiers, is_select_all_key, row_label, section_heading, tool_panel, ImageList};
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -403,7 +403,7 @@ impl ImageCombinerWindow {
             .px(px(10.0))
             .flex()
             .items_center()
-            .child(sharex_ui::controls::button_icon(key, 12.0, false, enabled, p))
+            .child(sharex_ui::fields::icon_only(40.0, 13.0, |size| sharex_ui::controls::button_icon(key, size, false, enabled, p)))
             .when(enabled, |d| d.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| on_click(this, window, cx))))
     }
 
@@ -460,10 +460,7 @@ impl ImageCombinerWindow {
             .gap(px(8.0))
             .child(
                 sharex_ui::a11y::name(sharex_ui::dialog::button_for("combine-add", sharex_ui::controls::ButtonContent::TextBlock, true, p), tr(s::ImageCombinerWindow_Add))
-                    .gap(px(8.0))
-                    // The icon at the button's font size, and a `TextBlock` at Normal weight, as the C# button draws them.
-                    .child(sharex_ui::controls::button_icon(i::PLUS, 13.0, false, true, p))
-                    .child(text_block(tr(s::ImageCombinerWindow_Add), cx).font_weight(FontWeight::NORMAL))
+                    .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(i::PLUS, size, false, true, p), sharex_ui::fields::button_text_block(tr(s::ImageCombinerWindow_Add), cx)))
                     .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
             )
             .child(self.icon_button("combine-remove", i::TRASH, can_remove, p, |this, window, cx| this.remove(window, cx), cx))
@@ -707,10 +704,8 @@ impl Render for ImageCombinerWindow {
                         .py(px(6.0))
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
                         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_combine, &p).rest))
-                        .child(sharex_ui::controls::button_icon(i::COMBINE, 12.0, false, can_combine, &p))
-                        .child(text_block(tr(s::ImageCombinerWindow_Combine_images), cx))
+                        .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(i::COMBINE, size, false, can_combine, &p), sharex_ui::fields::button_text_block(tr(s::ImageCombinerWindow_Combine_images), cx)))
                         .when(can_combine, |d| d.on_click(cx.listener(|this, _, window, cx| this.combine(window, cx)))),
                 ),
             )
