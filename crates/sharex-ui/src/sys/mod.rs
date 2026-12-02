@@ -26,6 +26,8 @@ mod linux_portal;
 mod linux_save;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod linux_open;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod x11;
 #[cfg(target_os = "macos")]
 mod macos_dialogs;
 mod dialog_types;
@@ -152,11 +154,13 @@ pub(crate) fn wheel_amounts() -> (f32, f32) {
     }
 }
 
-/// Whether the pointer has left `window` without a `MouseExitEvent`. GPUI on Windows only clears its hovered flag on
-/// `WM_MOUSELEAVE`; X11, Wayland and macOS send the event (and on macOS `is_window_hovered` means active, so it can't
-/// be used there).
+/// Whether the pointer has left `window`, by the window's own hover flag, which GPUI keeps from the system's enter and
+/// leave and redraws the window on. GPUI on Windows sends no `MouseExitEvent` (the flag clears on `WM_MOUSELEAVE`). X11
+/// and Wayland send one, but an element's hover is tested again at the next frame against the last pointer position,
+/// still inside, so a hover over the whole window came back: a pinned image kept its toolbar after the pointer left
+/// on X11. On macOS `is_window_hovered` means active, so it can't be used there.
 pub(crate) fn pointer_left_window(window: &gpui::Window) -> bool {
-    cfg!(windows) && !window.is_window_hovered()
+    cfg!(any(windows, target_os = "linux", target_os = "freebsd")) && !window.is_window_hovered()
 }
 
 /// Starts dragging `files` out of `window` with `effects`, and calls `on_end` when it is over. Windows has ShareX's own

@@ -6,10 +6,10 @@ use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use gpui::{
-    div, img, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, CursorStyle, FocusHandle,
-    FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent,
+    canvas, div, img, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, CursorStyle, DispatchPhase, FocusHandle,
+    FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement, Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowDecorations, WindowHandle, WindowKind,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowDecorations, WindowHandle,
 };
 use image::RgbaImage;
 use sharex_core::settings::task::PinToScreenOptions;
@@ -86,6 +86,89 @@ pub fn placement_position(placement: ContentAlignment, offset: i32, area: (i32, 
     (ax + x, ay + y)
 }
 
+/// `ResizeWindow`: where the window goes when its size changes from `old` (x, y, width, height) to `size`: its top
+/// left stays, or with `KeepCenterLocation` its centre (C#'s integer halving).
+pub fn resized_origin(old: (i32, i32, i32, i32), size: (i32, i32), keep_center: bool) -> (i32, i32) {
+    let (x, y, w, h) = old;
+    if keep_center { (x + (w - size.0) / 2, y + (h - size.1) / 2) } else { (x, y) }
+}
+
+/// The rectangle (x, y, width, height, desktop pixels) a window was last asked to take, until it has it. On Windows the
+/// window is moved and sized only after the current event (`set_window_rect`), so in the meantime the window still
+/// reports its old place and size: a frame drawn then, or a second key handled before the move, would read the old
+/// rectangle and undo the move, or keep the centre of the wrong one (#1176). Like C#'s `Position` and
+/// `_windowPixelSize`, which `ResizeWindow` reads, the place asked for is where the window is from then on.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PendingPlace {
+    asked: Option<(u64, (i32, i32, i32, i32))>,
+    last: u64,
+}
+
+impl PendingPlace {
+    /// Remembers `rect` as asked for; [`Self::applied`] with the number returned clears it once the window has it.
+    pub fn ask(&mut self, rect: (i32, i32, i32, i32)) -> u64 {
+        self.last += 1;
+        self.asked = Some((self.last, rect));
+        self.last
+    }
+
+    /// The move asked for as number `id` has been made. A later one still waits.
+    pub fn applied(&mut self, id: u64) -> bool {
+        let done = self.asked.is_some_and(|(asked, _)| asked == id);
+        if done {
+            self.asked = None;
+        }
+        done
+    }
+
+    /// Whether a move is waiting: the window doesn't have the size it was asked for yet, which is no reason to ask again.
+    pub fn waiting(&self) -> bool {
+        self.asked.is_some()
+    }
+
+    /// Where the window is: the place asked for while it waits, otherwise what the window reports (`actual`).
+    pub fn rect(&self, actual: Option<(i32, i32, i32, i32)>) -> Option<(i32, i32, i32, i32)> {
+        self.asked.map(|(_, rect)| rect).or(actual)
+    }
+}
+
+/// Where a dragged window goes with the pointer at `pointer` (desktop pixels) so that the point `grip` of the window
+/// (window pixels, where the image was pressed) stays under it.
+pub fn dragged_origin(pointer: (i32, i32), grip: (i32, i32)) -> (i32, i32) {
+    (pointer.0 - grip.0, pointer.1 - grip.1)
+}
+
+/// Where a dragged window that has moved ends when the button goes up at `released` on the window (window pixels).
+/// The release was measured against wherever the window was when it was made: one of the places the drag asked for
+/// (`asked`, oldest first), as the window manager may not have caught up with the last. The one that puts the release
+/// where the pointer is now (`pointer`, desktop pixels) is it, and the window ends with the grip under the pointer. If
+/// none does (the pointer moved on since), it ends at the last place asked for.
+pub fn ended_origin(asked: &[(i32, i32)], grip: (i32, i32), released: (i32, i32), pointer: Option<(i32, i32)>) -> Option<(i32, i32)> {
+    let last = *asked.last()?;
+    let Some(pointer) = pointer else { return Some(last) };
+    let measured_from = asked.iter().rev().any(|a| (a.0 + released.0, a.1 + released.1) == pointer);
+    Some(if measured_from { dragged_origin(pointer, grip) } else { last })
+}
+
+/// Where a dragged window that hasn't moved yet ends when the button goes up at `released` on the window (window
+/// pixels) while it is at `origin`: moved by what is left between the grip and the release, so the image ends held
+/// where it was pressed.
+pub fn released_origin(origin: (i32, i32), grip: (i32, i32), released: (i32, i32)) -> (i32, i32) {
+    (origin.0 + released.0 - grip.0, origin.1 + released.1 - grip.1)
+}
+
+/// `OnKeyDown`'s arrow keys: how far the window moves, 1 pixel, 10 with Shift.
+pub fn arrow_step(key: &str, shift: bool) -> Option<(i32, i32)> {
+    let distance = if shift { 10 } else { 1 };
+    match key {
+        "left" => Some((-distance, 0)),
+        "right" => Some((distance, 0)),
+        "up" => Some((0, -distance)),
+        "down" => Some((0, distance)),
+        _ => None,
+    }
+}
+
 /// `UpdateToolbarVisibility`: the toolbar shows while the pointer is over a window of at least 155x55 DIPs.
 pub fn toolbar_visible(pointer_inside: bool, width: f32, height: f32) -> bool {
     pointer_inside && width >= 155.0 && height >= 55.0
@@ -157,7 +240,8 @@ pub fn pin(image: RgbaImage, location: Option<(i32, i32)>, task: &TaskSettings, 
         window_decorations: Some(WindowDecorations::Client),
         is_resizable: false,
         is_minimizable: false,
-        kind: WindowKind::PopUp,
+        // A popup, except on Linux, where it is a normal window the window manager moves and focuses (#1166, #1167).
+        kind: sharex_ui::native::frameless_kind(),
         window_background: WindowBackgroundAppearance::Transparent,
         app_id: Some("ShareX".into()),
         ..Default::default()
@@ -170,6 +254,12 @@ pub fn pin(image: RgbaImage, location: Option<(i32, i32)>, task: &TaskSettings, 
         crate::platform::make_menu_popup(window, true, Some((x, y, w, h)), cx);
         if !top_most {
             crate::platform::set_topmost(window, false);
+        }
+        // The same on X11 (nothing elsewhere): no frame, off the taskbar, on top, and moved to its place, which the
+        // window manager doesn't take from GPUI (#1169).
+        sharex_ui::native::make_frameless(window, top_most);
+        if sharex_ui::native::wm_places_windows(window) {
+            crate::platform::set_placed_window_rect(window, (x, y, w, h), cx);
         }
         // The root takes the focus back when a focused toolbar button goes with the toolbar, so the keys still work.
         cx.new(|cx| PinnedImage { focus: Some(sharex_ui::focus::initial_focus(window, cx)), scaling: window.scale_factor(), ..view })
@@ -209,6 +299,13 @@ pub struct PinnedImage {
     /// The scale factor the window was last sized for.
     scaling: f32,
     hovered: bool,
+    /// X11, while the image is dragged: where it was pressed (window pixels) and the window's top left last asked for
+    /// (desktop pixels).
+    drag: Option<Drag>,
+    /// X11: the size last asked for, which isn't asked for again while the window manager keeps another one.
+    asked: Option<(i32, i32)>,
+    /// The place and size last asked for with [`Self::place`], until the window has them.
+    pending: PendingPlace,
     /// Set when the window is created.
     focus: Option<FocusHandle>,
 }
@@ -228,6 +325,9 @@ impl PinnedImage {
             shown_size: (0, 0),
             scaling,
             hovered: false,
+            drag: None,
+            asked: None,
+            pending: PendingPlace::default(),
             focus: None,
         };
         view.update_shown(scaling);
@@ -273,16 +373,32 @@ impl PinnedImage {
         self.scaling = scaling;
         self.update_shown(scaling);
         let (w, h) = self.window_size(scaling);
-        let (mut x, mut y) = (0, 0);
-        if let Some((ox, oy, ow, oh)) = crate::platform::window_rect(window) {
-            (x, y) = (ox, oy);
-            if keep_center {
-                x += (ow - w) / 2;
-                y += (oh - h) / 2;
-            }
-        }
-        crate::platform::set_window_rect(window, (x, y, w, h), cx);
+        let (x, y) = self.window_rect(window).map_or((0, 0), |old| resized_origin(old, (w, h), keep_center));
+        self.asked = Some((w, h));
+        self.place((x, y, w, h), window, cx);
         cx.notify();
+    }
+
+    /// The window's rectangle in desktop pixels: where it was last asked to go while it hasn't got there yet.
+    fn window_rect(&self, window: &Window) -> Option<(i32, i32, i32, i32)> {
+        self.pending.rect(crate::platform::placed_window_rect(window))
+    }
+
+    /// Moves and sizes the window, which on Windows happens after the current event. Until then the place asked for is
+    /// the window's ([`PendingPlace`]); the task that clears it runs after the move, as tasks on the main thread run in
+    /// the order they were spawned.
+    fn place(&mut self, rect: (i32, i32, i32, i32), window: &mut Window, cx: &mut Context<Self>) {
+        let id = self.pending.ask(rect);
+        crate::platform::set_placed_window_rect(window, rect, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let _ = this.update(cx, |view, cx| {
+                if view.pending.applied(id) {
+                    // Checked again with the size the window has now (the size retry in `render`).
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// `ChangeScale`.
@@ -326,8 +442,8 @@ impl PinnedImage {
         let this = cx.entity().downgrade();
         let handle = window.window_handle();
         let options = self.options.clone();
-        let owner = crate::platform::owner(window);
-        let owner_rect = crate::platform::window_rect(window);
+        let owner = sharex_ui::native::placed_owner(window);
+        let owner_rect = crate::platform::placed_window_rect(window);
         let display = window.display(cx).map(|d| d.id());
         cx.defer(move |cx| {
             crate::pin_to_screen_options::show(
@@ -350,7 +466,7 @@ impl PinnedImage {
     fn apply_options(&mut self, options: PinToScreenOptions, window: &mut Window, cx: &mut Context<Self>) {
         self.options = options;
         (self.save_options)(&self.options, cx);
-        crate::platform::set_topmost(window, self.options.top_most);
+        sharex_ui::native::set_placed_topmost(window, self.options.top_most);
         // Scaled again: the quality may have changed.
         self.shown_size = (0, 0);
         self.resize(self.options.keep_center_location, window, cx);
@@ -367,9 +483,61 @@ impl PinnedImage {
         if e.click_count > 1 {
             self.toggle_minimized(window, cx);
             cx.stop_propagation();
+        } else if sharex_ui::native::wm_places_windows(window) {
+            // X11: ShareX moves the window itself as the pointer moves ([`Self::on_any_mouse_move`]). The grip is where
+            // the event says, not where the pointer is by the time ShareX handles it.
+            let grip = window_pixels(e.position, window.scale_factor());
+            self.drag = crate::platform::placed_window_rect(window).map(|(x, y, _, _)| Drag { grip, origin: (x, y), moved: false, asked: vec![(x, y)] });
         } else {
-            // Left unhandled, so the window's drag area moves it.
+            // Left unhandled, so the window's drag area moves it on Windows; the window manager does on macOS and Wayland.
             crate::platform::begin_move_drag(window);
+        }
+    }
+
+    /// `BeginMoveDrag` on X11, where ShareX moves the window with the pointer itself, anywhere the pointer goes while the
+    /// left button is held (the window keeps the pointer). Handing the move to the window manager
+    /// (`_NET_WM_MOVERESIZE`) raced the release: one that reached ShareX first left openbox moving the window with the
+    /// pointer and taking its keys until the next click (#1166), and not every window manager takes such a move back.
+    ///
+    /// Each step follows the pointer as the X server has it now, while it still has the button down: an event can be
+    /// handled after the window moved, so its own position, relative to the window, would be off by that move. Once the
+    /// button is up the release ends it ([`Self::on_any_left_up`]). The steps are bare moves, not waited for.
+    fn on_any_mouse_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.as_mut() else { return };
+        if e.pressed_button != Some(MouseButton::Left) {
+            self.drag = None;
+            return;
+        }
+        let Some((pointer, held)) = sharex_ui::native::pointer_and_left_button() else { return };
+        let origin = dragged_origin(pointer, drag.grip);
+        if !held || origin == drag.origin {
+            return;
+        }
+        drag.origin = origin;
+        drag.moved = true;
+        if drag.asked.len() == DRAG_PLACES_KEPT {
+            drag.asked.remove(0);
+        }
+        drag.asked.push(origin);
+        sharex_ui::native::move_placed_window(window, origin, cx);
+    }
+
+    /// X11: the left button went up anywhere in the window, which ends a drag. One that moved ends with the grip under
+    /// the pointer where the release was ([`ended_origin`]: the release's position on the window is measured against a
+    /// place the window manager may not have caught up with), asked for and waited for, so the arrow keys and scaling read
+    /// the window's place. One that didn't move (a quick drag whose only move came after the release) ends by what is left
+    /// between the grip and the release on the window, which hasn't moved; a click leaves it where it is.
+    fn on_any_left_up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else { return };
+        let released = window_pixels(e.position, window.scale_factor());
+        let (x, y) = if drag.moved {
+            ended_origin(&drag.asked, drag.grip, released, sharex_ui::native::pointer_position()).unwrap_or(drag.origin)
+        } else {
+            released_origin(drag.origin, drag.grip, released)
+        };
+        if drag.moved || (x, y) != drag.origin {
+            let (w, h) = self.window_size(window.scale_factor());
+            crate::platform::set_placed_window_rect(window, (x, y, w, h), cx);
         }
     }
 
@@ -402,17 +570,9 @@ impl PinnedImage {
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
-        let distance = if k.modifiers.shift { 10 } else { 1 };
-        let step = match k.key.as_str() {
-            "left" => Some((-distance, 0)),
-            "right" => Some((distance, 0)),
-            "up" => Some((0, -distance)),
-            "down" => Some((0, distance)),
-            _ => None,
-        };
-        if let Some((dx, dy)) = step {
-            if let Some((x, y, w, h)) = crate::platform::window_rect(window) {
-                crate::platform::set_window_rect(window, (x + dx, y + dy, w, h), cx);
+        if let Some((dx, dy)) = arrow_step(k.key.as_str(), k.modifiers.shift) {
+            if let Some((x, y, w, h)) = self.window_rect(window) {
+                self.place((x + dx, y + dy, w, h), window, cx);
             }
             return cx.stop_propagation();
         }
@@ -501,7 +661,12 @@ impl Render for PinnedImage {
         let viewport = window.viewport_size();
         let actual = ((f32::from(viewport.width) * scale).round() as i32, (f32::from(viewport.height) * scale).round() as i32);
         let wanted = self.window_size(scale);
-        if (scale - self.scaling).abs() > f32::EPSILON || (actual.0 - wanted.0).abs() > 1 || (actual.1 - wanted.1).abs() > 1 {
+        let wrong_size = (actual.0 - wanted.0).abs() > 1 || (actual.1 - wanted.1).abs() > 1;
+        // A size already asked for that the window doesn't have yet isn't asked for again: from the old place, it would
+        // undo keeping the centre (#1176). On X11 the window manager moves and sizes the window after it was asked, and
+        // may keep a size of its own: the size is asked for once, not on every frame until it changes.
+        let ask = wrong_size && !self.pending.waiting() && !(sharex_ui::native::wm_places_windows(window) && self.asked == Some(wanted));
+        if (scale - self.scaling).abs() > f32::EPSILON || ask {
             self.scaling = scale;
             cx.defer_in(window, |this, window, cx| this.resize(false, window, cx));
         }
@@ -562,7 +727,53 @@ impl Render for PinnedImage {
                     .children(self.shown.clone().map(|shown| img(shown).w(dip(iw)).h(dip(ih)))),
             )
             .when(show_toolbar, |d| d.child(self.toolbar(&p, cx)))
+            .child(any_mouse_listener(cx.entity()))
     }
+}
+
+/// A drag of the image on X11 ([`PinnedImage::on_any_mouse_move`]).
+#[derive(Clone)]
+struct Drag {
+    /// Where the image was pressed, in window pixels.
+    grip: (i32, i32),
+    /// The window's top left last asked for, in desktop pixels.
+    origin: (i32, i32),
+    /// Whether a step moved the window.
+    moved: bool,
+    /// The last places asked for, the press's first, oldest first ([`ended_origin`]).
+    asked: Vec<(i32, i32)>,
+}
+
+/// How many of the places a drag asked for it keeps ([`Drag::asked`]).
+const DRAG_PLACES_KEPT: usize = 16;
+
+/// A position on the window in window (device) pixels.
+fn window_pixels(at: gpui::Point<gpui::Pixels>, scale: f32) -> (i32, i32) {
+    ((f32::from(at.x) * scale).round() as i32, (f32::from(at.y) * scale).round() as i32)
+}
+
+/// The moves and the left button's release anywhere in the window, not only over the image as `on_mouse_move` and
+/// `on_mouse_up` hear them, for a drag on X11.
+fn any_mouse_listener(view: gpui::Entity<PinnedImage>) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            let v = view.clone();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble {
+                    v.update(cx, |this, cx| this.on_any_mouse_move(e, window, cx));
+                }
+            });
+            let v = view.clone();
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
+                    v.update(cx, |this, cx| this.on_any_left_up(e, window, cx));
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_full()
 }
 
 /// The pin options of a task (`ToolsSettingsReference.PinToScreenOptions`).
@@ -857,6 +1068,49 @@ mod tests {
         assert_eq!((border_pixels(&plain, 2.0), shadow_pixels(&plain, 2.0)), (0, 0));
     }
 
+    /// #1176: what the C# pin did on Windows (a 400 x 300 image with the default border and shadow, opened at 2126,1058):
+    /// +, +, - and the wheel keep its centre. Here each step reads the window before Windows has moved it.
+    #[test]
+    fn scaling_keeps_the_centre_before_the_window_moves() {
+        let mut pending = PendingPlace::default();
+        let reported = Some((2126, 1058, 424, 324));
+        let mut step = |size: (i32, i32)| {
+            let old = pending.rect(reported).unwrap();
+            let (x, y) = resized_origin(old, size, true);
+            pending.ask((x, y, size.0, size.1));
+            (x, y, size.0, size.1)
+        };
+        // Two quick + keys, then -, then the wheel twice: every step starts from the one before, not from the old place
+        // the window still reports.
+        assert_eq!(step((464, 354)), (2106, 1043, 464, 354));
+        assert_eq!(step((504, 384)), (2086, 1028, 504, 384));
+        assert_eq!(step((464, 354)), (2106, 1043, 464, 354));
+        assert_eq!(step((504, 384)), (2086, 1028, 504, 384));
+        assert_eq!(step((544, 414)), (2066, 1013, 544, 414));
+        // The size retry waits while a move is on its way.
+        assert!(pending.waiting());
+    }
+
+    #[test]
+    fn a_pending_place_clears_only_for_its_own_move() {
+        let mut pending = PendingPlace::default();
+        assert!(!pending.waiting());
+        assert_eq!(pending.rect(Some((1, 2, 3, 4))), Some((1, 2, 3, 4)));
+        assert_eq!(pending.rect(None), None);
+        let first = pending.ask((10, 10, 100, 100));
+        let second = pending.ask((5, 5, 110, 110));
+        // The first move's task runs before the second move: the second still waits.
+        assert!(!pending.applied(first));
+        assert!(pending.waiting());
+        assert_eq!(pending.rect(Some((10, 10, 100, 100))), Some((5, 5, 110, 110)));
+        assert!(pending.applied(second));
+        assert!(!pending.waiting());
+        // Then the window's own report counts again, so a scale change between monitors is sized from where Windows put
+        // the window.
+        assert_eq!(pending.rect(Some((3000, 10, 110, 110))), Some((3000, 10, 110, 110)));
+        assert!(!pending.applied(second));
+    }
+
     #[test]
     fn placement_follows_helpers_get_position() {
         let area = (100, 50, 1000, 600);
@@ -864,6 +1118,52 @@ mod tests {
         assert_eq!(placement_position(ContentAlignment::MiddleCenter, 10, area, (200, 100)), (500, 300));
         assert_eq!(placement_position(ContentAlignment::BottomRight, 10, area, (200, 100)), (890, 540));
         assert_eq!(placement_position(ContentAlignment::TopRight, 0, area, (201, 100)), (899, 50));
+    }
+
+    #[test]
+    fn resizing_keeps_the_top_left_or_the_centre() {
+        let old = (100, 50, 420, 320);
+        assert_eq!(resized_origin(old, (630, 470), false), (100, 50));
+        // Twice the size around the same centre: (420 - 630) / 2 = -105, (320 - 470) / 2 = -75.
+        assert_eq!(resized_origin(old, (630, 470), true), (-5, -25));
+        assert_eq!(resized_origin(old, (210, 160), true), (205, 130));
+        // An odd difference drops the half pixel towards zero, as C#'s integer division does.
+        assert_eq!(resized_origin((0, 0, 101, 101), (100, 100), true), (0, 0));
+        assert_eq!(resized_origin((0, 0, 100, 100), (101, 101), true), (0, 0));
+    }
+
+    #[test]
+    fn a_dragged_window_keeps_the_pointer_where_it_was_pressed() {
+        // Pressed 212, 162 into the window; the pointer is at 1598, 833.
+        assert_eq!(dragged_origin((1598, 833), (212, 162)), (1386, 671));
+        assert_eq!(dragged_origin((-20, 300), (5, 5)), (-25, 295));
+        // Released 3 px right of the grip with the window not moved yet (a quick drag): 3 px right.
+        assert_eq!(released_origin((1389, 681), (212, 162), (215, 162)), (1392, 681));
+        // Released on the grip (a click): where it is.
+        assert_eq!(released_origin((1389, 681), (212, 162), (212, 162)), (1389, 681));
+    }
+
+    #[test]
+    fn a_moved_drag_ends_with_the_grip_under_the_released_pointer() {
+        let grip = (20, 0);
+        // A step asked for 140 while the window was still at 100 when the button went up at pointer 160: 140.
+        assert_eq!(ended_origin(&[(100, 0), (140, 0)], grip, (60, 0), Some((160, 0))), Some((140, 0)));
+        // The window got to 140, the pointer went 40 px further and the button went up there before the step for that
+        // move was made: 180, not 140.
+        assert_eq!(ended_origin(&[(100, 0), (140, 0)], grip, (60, 0), Some((200, 0))), Some((180, 0)));
+        // The pointer moved on after the release (no place puts the release there): the last place asked for.
+        assert_eq!(ended_origin(&[(100, 0), (140, 0)], grip, (60, 0), Some((400, 50))), Some((140, 0)));
+        assert_eq!(ended_origin(&[(100, 0), (140, 0)], grip, (60, 0), None), Some((140, 0)));
+        assert_eq!(ended_origin(&[], grip, (60, 0), None), None);
+    }
+
+    #[test]
+    fn arrows_move_one_pixel_or_ten_with_shift() {
+        assert_eq!(arrow_step("left", false), Some((-1, 0)));
+        assert_eq!(arrow_step("right", true), Some((10, 0)));
+        assert_eq!(arrow_step("up", true), Some((0, -10)));
+        assert_eq!(arrow_step("down", false), Some((0, 1)));
+        assert_eq!(arrow_step("a", false), None);
     }
 
     #[test]

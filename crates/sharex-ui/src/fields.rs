@@ -308,19 +308,40 @@ pub fn by_value<T: 'static, V: 'static>(
 /// A `TextBox` watermark, shown while the text box is empty: Fluent's `PART_Watermark` is a `TextBlock`, so it is
 /// drawn in the TextBlock font (`ShareX.FontFamily.Default` SemiBold) while typed text is Inter.
 /// Place it over the input, in a `relative` parent, `inset` pixels left of where the input's text starts. Inputs
-/// that use it have no placeholder of their own.
+/// that use it have no placeholder of their own: when the input is drawn through [`crate::text_menu::input`], the text
+/// reaches assistive technology as the input's placeholder, as C#'s watermark does (UI Automation `HelpText`).
 pub fn watermark(state: &gpui::Entity<gpui::component::input::InputState>, text: impl Into<SharedString>, inset: f32, cx: &App) -> Option<gpui::Div> {
+    let text = text.into();
+    crate::a11y::note_watermark(state.entity_id(), text.clone());
     state.read(cx).value().is_empty().then(|| watermark_text(text, cx).absolute().inset_0().pl(px(inset)).flex().items_center())
 }
 
-/// The watermark of a multi-line text box, at its top left (`TextareaState` has the same `value`).
+/// A [`watermark`] centred over a centred text box (`HorizontalContentAlignment="Center"`, a `NumericUpDown`'s box),
+/// from the parent's left edge to its right. Avalonia centres a line only while it fits (`TextLine` offsets it by half
+/// the free width, and none when there is none), so in a box narrower than the text it starts at the left and the end
+/// is cut off, as it is here: the text sits between auto margins, which are never below zero, and the rest is clipped.
+pub fn watermark_centred(state: &gpui::Entity<gpui::component::input::InputState>, text: impl Into<SharedString>, cx: &App) -> Option<gpui::Div> {
+    let text = text.into();
+    crate::a11y::note_watermark(state.entity_id(), text.clone());
+    state.read(cx).value().is_empty().then(|| {
+        watermark_style(div(), cx).absolute().inset_0().flex().items_center().child(div().flex_none().mx_auto().child(text))
+    })
+}
+
+/// The watermark of a multi-line text box, at its top left (`TextareaState` has the same `value`). It is drawn only:
+/// GPUI Kit's `Textarea` builds its input inside its own render, so nothing can hand the text to its node
+/// (DIFFERENCES.md).
 pub fn textarea_watermark(state: &gpui::Entity<gpui::component::input::TextareaState>, text: impl Into<SharedString>, left: f32, top: f32, cx: &App) -> Option<gpui::Div> {
     state.read(cx).value().is_empty().then(|| watermark_text(text, cx).absolute().inset_0().pl(px(left)).pt(px(top)))
 }
 
 fn watermark_text(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
+    watermark_style(div(), cx).child(text.into())
+}
+
+fn watermark_style(element: gpui::Div, cx: &App) -> gpui::Div {
     let theme = crate::Theme::get(cx);
-    div()
+    element
         .text_font(theme.font_family)
         .line_height(gpui::relative(theme.line_height))
         .text_size(px(13.0))
@@ -329,7 +350,6 @@ fn watermark_text(text: impl Into<SharedString>, cx: &App) -> gpui::Div {
         .text_color(hsla(theme.palette.placeholder()))
         .whitespace_nowrap()
         .overflow_hidden()
-        .child(text.into())
 }
 
 /// A text input for a `text_box` frame, without its own padding (the frame has the `TextBox` padding). Name it after

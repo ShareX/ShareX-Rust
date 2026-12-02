@@ -572,6 +572,13 @@ mod list_tests {
     }
 
     #[test]
+    fn the_spinner_buttons_have_names() {
+        let (up, down) = (spin_button_name(true), spin_button_name(false));
+        assert!(!up.is_empty() && !down.is_empty());
+        assert_ne!(up, down);
+    }
+
+    #[test]
     fn spinner_chevrons_are_fluents_paths_scaled_into_16_by_8() {
         assert_eq!(spinner_points(true)[1], (8.0, 0.0));
         assert_eq!(spinner_points(true)[3], (15.2, 8.0));
@@ -921,8 +928,7 @@ pub fn number_box_spin(
     // The frame's border as laid out at the window's scale, for the disabled spinner's own edge.
     let border = crate::border::width_at(TEXT_BOX_BORDER, crate::border::scale());
     let button = |suffix: &str, up: bool| {
-        div()
-            .id(SharedString::from(format!("{id}-{suffix}")))
+        spin_button_node(SharedString::from(format!("{id}-{suffix}")), up)
             .h_full()
             .flex()
             .items_center()
@@ -943,6 +949,17 @@ pub fn number_box_spin(
     frame.child(text.child(input)).child(spinner.ml(px(-border)).child(edge).child(buttons))
 }
 
+/// The name of a `NumericUpDown`'s spinner button for screen readers: Avalonia's `RepeatButton`s show only a chevron and
+/// have no name, so these have one (#511, DIFFERENCES.md).
+fn spin_button_name(up: bool) -> SharedString {
+    sharex_l10n::tr(if up { sharex_l10n::main::AccessibleName_Increase } else { sharex_l10n::main::AccessibleName_Decrease }).into()
+}
+
+/// The element of a spinner button, a `Button` node named [`spin_button_name`].
+fn spin_button_node(id: impl Into<gpui::ElementId>, up: bool) -> gpui::Stateful<gpui::Div> {
+    crate::a11y::button(div().id(id), spin_button_name(up))
+}
+
 /// One of a `NumericUpDown`'s two spinner buttons (Fluent's `ButtonSpinner` `RepeatButton`s) in an enabled box's frame:
 /// 34px wide behind a 1px left border in [`Palette::border`], the down button (`up` false) with the box's rounded right
 /// corners, and Fluent's 16x8 chevron ([`spinner_glyph`]). `on` is whether it steps: false at its end of the range,
@@ -961,8 +978,7 @@ pub fn spin_button(
     let hover = hsla(p.control_background_hover);
     // The 16px chevron is centred in the 33px after the button's left border, 8.5px in, which Avalonia's layout
     // rounding puts at 9 (measured: 10px from the border's left edge) and GPUI's at 8: start it a pixel in.
-    div()
-        .id(id)
+    spin_button_node(id, up)
         .w(px(34.0))
         .h_full()
         .flex_none()

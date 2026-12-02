@@ -224,6 +224,7 @@ impl RemoteTransfer for FtpTransfer {
             Ok(p) => p,
             Err(e) => return failure(&self.account, &e),
         };
+        job.early_url_known(&plan.url);
         let mut session = match self.connect(job) {
             Ok(s) => s,
             Err(_) if job.is_cancelled() => return UploadResult::default(),

@@ -192,6 +192,12 @@ fn open_task_editor(image: image::RgbaImage, task: &TaskSettings, background: bo
     }
 }
 
+/// An image file uploaded with `ProcessImagesDuringFileUpload`: its after capture tasks, without the Quick task menu or
+/// the After capture window (`CreateFileUploaderTask` makes it a `TaskJob.Job` directly), named `file_name` when given.
+pub fn run_file_image_task(image: image::RgbaImage, task: TaskSettings, file_name: Option<String>, owner: Option<AnyWindowHandle>, cx: &mut App) {
+    run_image_task(image, TaskMetadata::default(), task, file_name, owner, cx);
+}
+
 /// Runs the after capture tasks for a captured image (`WorkerTask.DoAfterCaptureJobs` and `DoFileJobs`).
 /// `file_name` is the name typed in the After capture window, without its extension.
 fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSettings, file_name: Option<String>, owner: Option<AnyWindowHandle>, cx: &mut App) {
@@ -808,6 +814,8 @@ pub fn add_to_history_with_tags(
     extra_tags: &[(String, String)],
     cx: &mut App,
 ) {
+    // `TaskManager.Task_TaskCompleted`: a task with a file or a link joins the recent tasks, history or not.
+    crate::recent_tasks::add(item, cx);
     let state = AppState::get(cx);
     if !state.config.history_save_tasks || state.paths.sandbox {
         return;
