@@ -127,42 +127,30 @@ fn close_cancels_all_in_flight_page_requests() {
 }
 
 #[test]
-fn close_clears_transient_fields_pending_signins_and_cached_config() {
+fn close_clears_transient_fields_and_pending_signins() {
     use crate::destination_accounts::Pending;
     use sharex_uploaders::oauth::OAuthInfo;
 
     let mut ui = super::DestinationUiState::default();
-    let config = sharex_uploaders::UploadersConfig { mega_password: "secret-pw".into(), ..Default::default() };
-    let _ = ui.config_json(&config);
     ui.set_field("mega", "password", "typed-secret".into());
     ui.set_pending("flickr", Pending::OAuth1(OAuthInfo::default()));
 
     ui.close();
     assert!(ui.field("mega", "password").is_empty());
     assert!(ui.pending("flickr").is_none());
-    assert!(ui.config_json.borrow().is_none());
 }
 
 #[test]
-fn config_json_is_cached_across_reads_and_invalidated_on_mutation() {
-    let mut ui = super::DestinationUiState::default();
+fn direct_reads_reflect_config_mutations_immediately() {
     let mut config = sharex_uploaders::UploadersConfig { immich_url: "https://one.example".into(), ..Default::default() };
-
-    let first = ui.config_json(&config);
-    let second = ui.config_json(&config);
-    assert!(std::rc::Rc::ptr_eq(&first, &second), "expected cached Rc<Value> across reads");
-    assert_eq!(pages::get_text_from(&ui.config_json(&config), &[pages::Step::Key("ImmichURL")]), "https://one.example");
+    let path = [pages::Step::Key("ImmichURL")];
+    assert_eq!(pages::get_text(&config, &path), "https://one.example");
 
     config.immich_url = "https://two.example".into();
-    // Still cached until invalidated (or next `settings_pages` render pass).
-    assert_eq!(pages::get_text_from(&ui.config_json(&config), &[pages::Step::Key("ImmichURL")]), "https://one.example");
+    assert_eq!(pages::get_text(&config, &path), "https://two.example");
 
-    ui.invalidate_config();
-    assert_eq!(pages::get_text_from(&ui.config_json(&config), &[pages::Step::Key("ImmichURL")]), "https://two.example");
-
-    config.immich_url = "https://three.example".into();
-    ui.forget("immich");
-    assert_eq!(pages::get_text_from(&ui.config_json(&config), &[pages::Step::Key("ImmichURL")]), "https://three.example");
+    config.amazon_s3_settings.use_path_style = true;
+    assert!(pages::get_bool(&config, &[pages::Step::Key("AmazonS3Settings"), pages::Step::Key("UsePathStyle")]));
 }
 
 #[test]

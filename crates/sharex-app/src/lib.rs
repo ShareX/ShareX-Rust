@@ -18,6 +18,7 @@ pub mod debug_log_window;
 pub mod destination_form;
 pub mod destination_menu_model;
 mod destination_accounts;
+mod destination_fields;
 mod destination_pages;
 pub mod destination_settings;
 // The instances and routes screens (R008), built only with `routes-ui`.

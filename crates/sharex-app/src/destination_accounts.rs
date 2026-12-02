@@ -312,7 +312,6 @@ fn run<T: Send + 'static>(
             }
             let (text, connected) = apply(result, cx);
             ui.update(cx, |ui, cx| {
-                ui.invalidate_config();
                 ui.set_status(page, text, connected);
                 cx.notify();
             });
@@ -361,16 +360,14 @@ fn own_box(ui: &Entity<DestinationUiState>, page: &'static str, field: &'static 
 }
 
 /// A text box over a setting.
-fn setting_box(ui: &Entity<DestinationUiState>, label: sharex_l10n::Key, path: Vec<Step>) -> Row {
-    let (get, get_ui, set_ui) = (path.clone(), ui.clone(), ui.clone());
+fn setting_box(label: sharex_l10n::Key, path: Vec<Step>) -> Row {
+    let get = path.clone();
     Row::text(
         tr(label),
-        move |cx| pages::get_text_from(&get_ui.read(cx).config_json(&AppState::get(cx).uploaders), &get),
+        move |cx| pages::get_text(&AppState::get(cx).uploaders, &get),
         move |value, cx| {
             if let Err(e) = pages::set(&mut AppState::get_mut(cx).uploaders, &path, Value::String(value)) {
                 log::warn!("destination settings: {e}");
-            } else {
-                set_ui.read(cx).invalidate_config();
             }
         },
     )
@@ -896,7 +893,7 @@ fn key_login_card(page: &'static str, service: &'static str, key_path: Vec<Step>
         vec![
             own_box(ui, page, "username", s::DestinationSettings_Email_or_username),
             own_box(ui, page, "password", s::DestinationSettings_Password).password(),
-            setting_box(ui, s::DestinationSettings_API_key, key_path).password(),
+            setting_box(s::DestinationSettings_API_key, key_path).password(),
             Row::buttons(vec![button(s::DestinationSettings_Log_in, move |cx| {
                 let username = login.read(cx).field(page, "username");
                 let password = login.read(cx).field(page, "password");
@@ -931,7 +928,7 @@ fn key_login_card(page: &'static str, service: &'static str, key_path: Vec<Step>
 }
 
 fn pushbullet_card(page: &'static str, ui: &Entity<DestinationUiState>, config: &UploadersConfig) -> Card {
-    let (refresh, combo_ui) = (ui.clone(), ui.clone());
+    let refresh = ui.clone();
     let count = status_row(ui, page, s::DestinationSettings_Status, |cx| {
         let count = AppState::get(cx).uploaders.pushbullet_settings.device_list.len();
         let text = match count {
@@ -944,7 +941,7 @@ fn pushbullet_card(page: &'static str, ui: &Entity<DestinationUiState>, config: 
     Card::new(
         tr(s::DestinationSettings_Account_and_devices),
         vec![
-            setting_box(ui, s::DestinationSettings_API_key, vec![Step::Key("PushbulletSettings"), Step::Key("UserAPIKey")]).password(),
+            setting_box(s::DestinationSettings_API_key, vec![Step::Key("PushbulletSettings"), Step::Key("UserAPIKey")]).password(),
             Row::combo(
                 tr(s::DestinationSettings_Device),
                 device_names(config),
@@ -952,9 +949,8 @@ fn pushbullet_card(page: &'static str, ui: &Entity<DestinationUiState>, config: 
                     let s = &AppState::get(cx).uploaders.pushbullet_settings;
                     usize::try_from(s.selected_device).ok().filter(|&i| i < s.device_list.len()).unwrap_or(0)
                 },
-                move |index, cx| {
+                |index, cx| {
                     AppState::get_mut(cx).uploaders.pushbullet_settings.selected_device = index as i32;
-                    combo_ui.update(cx, |ui, _| ui.invalidate_config());
                 },
             ),
             Row::buttons(vec![button(s::DestinationSettings_Refresh_devices, move |cx| {

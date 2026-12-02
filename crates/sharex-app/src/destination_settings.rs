@@ -90,21 +90,10 @@ pub(crate) struct DestinationUiState {
     pending: HashMap<&'static str, Pending>,
     /// Each page's latest request, and the flag that cancels it.
     pub(crate) requests: HashMap<&'static str, (u64, Arc<AtomicBool>)>,
-    /// Cached `serde_json::Value` of `AppState::uploaders` so rendering a page does not serialize all 48 uploaders per row.
-    config_json: std::cell::RefCell<Option<Rc<Value>>>,
     closed: bool,
 }
 
 impl DestinationUiState {
-    pub(crate) fn config_json(&self, config: &sharex_uploaders::UploadersConfig) -> Rc<Value> {
-        let mut cached = self.config_json.borrow_mut();
-        cached.get_or_insert_with(|| Rc::new(pages::json_of(config).unwrap_or(Value::Null))).clone()
-    }
-
-    pub(crate) fn invalidate_config(&self) {
-        *self.config_json.borrow_mut() = None;
-    }
-
     pub(crate) fn field(&self, page: &'static str, name: &'static str) -> String {
         self.fields.get(&(page, name)).cloned().unwrap_or_default()
     }
@@ -165,7 +154,6 @@ impl DestinationUiState {
 
     /// Disconnect: drops the page's request, waiting sign-in, typed code, status line, and provider controls state.
     pub(crate) fn forget(&mut self, page: &'static str) {
-        self.invalidate_config();
         self.restart(page);
         self.pending.remove(page);
         self.status.remove(page);
@@ -192,7 +180,6 @@ impl DestinationUiState {
         self.remote_folders.clear();
         self.mega_tree = providers::MegaTreeState::default();
         self.pending.clear();
-        self.invalidate_config();
     }
 
     pub(crate) fn s3_endpoint_selected(&mut self, endpoint: &str) -> Option<usize> {
@@ -240,11 +227,9 @@ pub(crate) fn status_row(
     })
 }
 
-fn write(ui: &Entity<DestinationUiState>, path: &[Step], value: Value, cx: &mut App) {
+fn write(path: &[Step], value: Value, cx: &mut App) {
     if let Err(e) = pages::set(&mut AppState::get_mut(cx).uploaders, path, value) {
         log::warn!("destination settings: {e}");
-    } else {
-        ui.read(cx).invalidate_config();
     }
 }
 
@@ -270,68 +255,60 @@ fn editor_row(ui: &Entity<DestinationUiState>, editor: &Editor, account: Option<
     let label = format!("{}:", editor.label);
     let account_ctx = account.map(|a| (ui.clone(), a));
     let (get_path, set_path) = (path_of(&editor.path, account_ctx.clone()), path_of(&editor.path, account_ctx.clone()));
-    let text_ui = ui.clone();
-    let text = move |cx: &App| {
-        get_path(cx)
-            .map(|p| pages::get_text_from(&text_ui.read(cx).config_json(&AppState::get(cx).uploaders), &p))
-            .unwrap_or_default()
-    };
+    let text = move |cx: &App| get_path(cx).map(|p| pages::get_text(&AppState::get(cx).uploaders, &p)).unwrap_or_default();
     let (get_path, kind) = (path_of(&editor.path, account_ctx), editor.member.kind);
     let row = match kind {
         Kind::Bool => {
-            let (get, get_ui, set_ui) = (get_path.clone(), ui.clone(), ui.clone());
+            let get = get_path.clone();
             Row::check(
                 editor.label.clone(),
-                move |cx| get(cx).is_some_and(|p| pages::get_bool_from(&get_ui.read(cx).config_json(&AppState::get(cx).uploaders), &p)),
+                move |cx| get(cx).is_some_and(|p| pages::get_bool(&AppState::get(cx).uploaders, &p)),
                 move |value, cx| {
                     if let Some(path) = set_path(cx) {
-                        write(&set_ui, &path, Value::Bool(value), cx);
+                        write(&path, Value::Bool(value), cx);
                     }
                 },
             )
         }
         Kind::Text => {
-            let set_ui = ui.clone();
             let row = Row::text(label, text, move |value, cx| {
                 if let Some(path) = set_path(cx) {
-                    write(&set_ui, &path, Value::String(value), cx);
+                    write(&path, Value::String(value), cx);
                 }
             });
             if pages::is_secret(editor.member) { row.password() } else { row }
         }
-        Kind::Int { min, max } => number_row(ui, label, min as f64, max as f64, kind, get_path, set_path),
-        Kind::Float => number_row(ui, label, -1_000_000_000.0, 1_000_000_000.0, kind, get_path, set_path),
+        Kind::Int { min, max } => number_row(label, min as f64, max as f64, kind, get_path, set_path),
+        Kind::Float => number_row(label, -1_000_000_000.0, 1_000_000_000.0, kind, get_path, set_path),
         Kind::Choice(choices) => {
-            let (get, get_ui, set_ui) = (get_path.clone(), ui.clone(), ui.clone());
+            let get = get_path.clone();
             Row::combo(
                 label,
                 choices.labels().into_iter().map(SharedString::from).collect(),
                 move |cx| {
-                    let value = get(cx)
-                        .map(|p| pages::get_from(&get_ui.read(cx).config_json(&AppState::get(cx).uploaders), &p))
-                        .unwrap_or(Value::Null);
+                    let value = get(cx).map(|p| pages::get(&AppState::get(cx).uploaders, &p)).unwrap_or(Value::Null);
                     // A shared folder from before `RemoteProtocol` was kept uploads over http.
                     choices.index_of(value.as_str().unwrap_or("http"))
                 },
                 move |index, cx| {
                     if let (Some(path), Some((value, _))) = (set_path(cx), choices.values.get(index)) {
-                        write(&set_ui, &path, Value::String((*value).into()), cx);
+                        write(&path, Value::String((*value).into()), cx);
                     }
                 },
             )
         }
         Kind::Selection(list) => {
-            let (get, get_ui, set_ui) = (get_path.clone(), ui.clone(), ui.clone());
+            let get = get_path.clone();
             Row::combo(
                 label,
                 list.titles(config).into_iter().map(SharedString::from).collect(),
                 move |cx| {
                     let cfg = &AppState::get(cx).uploaders;
-                    get(cx).and_then(|p| pages::selected_index_from(&get_ui.read(cx).config_json(cfg), list.len(cfg), &p)).unwrap_or(0)
+                    get(cx).and_then(|p| pages::selected_index(cfg, list, &p)).unwrap_or(0)
                 },
                 move |index, cx| {
                     if let Some(path) = set_path(cx) {
-                        write(&set_ui, &path, Value::from(index), cx);
+                        write(&path, Value::from(index), cx);
                     }
                 },
             )
@@ -345,7 +322,6 @@ fn editor_row(ui: &Entity<DestinationUiState>, editor: &Editor, account: Option<
 }
 
 fn number_row(
-    ui: &Entity<DestinationUiState>,
     label: String,
     min: f64,
     max: f64,
@@ -353,22 +329,15 @@ fn number_row(
     get_path: impl Fn(&App) -> Option<Vec<Step>> + 'static,
     set_path: impl Fn(&App) -> Option<Vec<Step>> + 'static,
 ) -> Row {
-    let (get_ui, set_ui) = (ui.clone(), ui.clone());
     Row::number(
         label,
         min,
         max,
-        move |cx| {
-            get_path(cx)
-                .map(|p| pages::get_number_from(&get_ui.read(cx).config_json(&AppState::get(cx).uploaders), &p))
-                .unwrap_or(0.0)
-        },
+        move |cx| get_path(cx).map(|p| pages::get_number(&AppState::get(cx).uploaders, &p)).unwrap_or(0.0),
         move |value, cx| {
             let Some(path) = set_path(cx) else { return };
             if let Err(e) = pages::set_number(&mut AppState::get_mut(cx).uploaders, kind, &path, value) {
                 log::warn!("destination settings: {e}");
-            } else {
-                set_ui.read(cx).invalidate_config();
             }
         },
     )
@@ -469,10 +438,7 @@ fn account_buttons(ui: &Entity<DestinationUiState>, list: Accounts) -> Row {
             Rc::new(move |_: &mut gpui::Window, cx: &mut App| {
                 list.add(&mut AppState::get_mut(cx).uploaders);
                 let last = list.len(&AppState::get(cx).uploaders).checked_sub(1);
-                add.update(cx, |ui, _| {
-                    ui.invalidate_config();
-                    ui.select(list, last);
-                });
+                add.update(cx, |ui, _| ui.select(list, last));
                 cx.refresh_windows();
             }),
         ),
@@ -482,10 +448,7 @@ fn account_buttons(ui: &Entity<DestinationUiState>, list: Accounts) -> Row {
                 let len = list.len(&AppState::get(cx).uploaders);
                 let Some(selected) = duplicate.read(cx).selected(list, len) else { return };
                 list.duplicate(&mut AppState::get_mut(cx).uploaders, selected);
-                duplicate.update(cx, |ui, _| {
-                    ui.invalidate_config();
-                    ui.select(list, Some(len));
-                });
+                duplicate.update(cx, |ui, _| ui.select(list, Some(len)));
                 cx.refresh_windows();
             }),
         ),
@@ -496,10 +459,7 @@ fn account_buttons(ui: &Entity<DestinationUiState>, list: Accounts) -> Row {
                 let Some(selected) = remove.read(cx).selected(list, len) else { return };
                 list.remove(&mut AppState::get_mut(cx).uploaders, selected);
                 // C# leaves nothing selected after a removal.
-                remove.update(cx, |ui, _| {
-                    ui.invalidate_config();
-                    ui.select(list, None);
-                });
+                remove.update(cx, |ui, _| ui.select(list, None));
                 cx.refresh_windows();
             }),
         ),
@@ -566,26 +526,24 @@ fn s3_label(key: &'static str) -> String {
     format!("{}:", crate::destination_form::format_label(key))
 }
 
-fn s3_read_text(ui: &Entity<DestinationUiState>, key: &'static str, cx: &App) -> String {
-    pages::get_text_from(&ui.read(cx).config_json(&AppState::get(cx).uploaders), &s3_path(key))
+fn s3_read_text(key: &'static str, cx: &App) -> String {
+    pages::get_text(&AppState::get(cx).uploaders, &s3_path(key))
 }
 
-fn s3_text_row(ui: &Entity<DestinationUiState>, key: &'static str, secret: bool) -> Row {
-    let (get_ui, set_ui) = (ui.clone(), ui.clone());
+fn s3_text_row(key: &'static str, secret: bool) -> Row {
     let row = Row::text(
         s3_label(key),
-        move |cx| s3_read_text(&get_ui, key, cx),
-        move |value, cx| write(&set_ui, &s3_path(key), Value::String(value), cx),
+        move |cx| s3_read_text(key, cx),
+        move |value, cx| write(&s3_path(key), Value::String(value), cx),
     );
     if secret { row.password() } else { row }
 }
 
-fn s3_check_row(ui: &Entity<DestinationUiState>, key: &'static str) -> Row {
-    let (get_ui, set_ui) = (ui.clone(), ui.clone());
+fn s3_check_row(key: &'static str) -> Row {
     Row::check(
         crate::destination_form::format_label(key),
-        move |cx| pages::get_bool_from(&get_ui.read(cx).config_json(&AppState::get(cx).uploaders), &s3_path(key)),
-        move |value, cx| write(&set_ui, &s3_path(key), Value::Bool(value), cx),
+        move |cx| pages::get_bool(&AppState::get(cx).uploaders, &s3_path(key)),
+        move |value, cx| write(&s3_path(key), Value::Bool(value), cx),
     )
 }
 
@@ -598,14 +556,14 @@ fn ensure_s3_input(
     if let Some((state, _)) = ui.read(cx).s3_inputs.get(key) {
         return state.clone();
     }
-    let initial = s3_read_text(ui, key, cx);
+    let initial = s3_read_text(key, cx);
     let state = cx.new(|cx| gpui::component::input::InputState::new(window, cx).default_value(initial.clone()));
     let ui_cb = ui.clone();
     let sub = cx.subscribe(&state, move |state, event: &gpui::component::input::InputEvent, cx| {
         if matches!(event, gpui::component::input::InputEvent::Change) {
             let value = state.read(cx).value().to_string();
-            write(&ui_cb, &s3_path(key), Value::String(value), cx);
-            let stored = s3_read_text(&ui_cb, key, cx);
+            write(&s3_path(key), Value::String(value), cx);
+            let stored = s3_read_text(key, cx);
             ui_cb.update(cx, |ui, _| {
                 ui.s3_synced.insert(key, stored);
             });
@@ -628,7 +586,7 @@ fn s3_text_with_button_row(ui: &Entity<DestinationUiState>, key: &'static str, b
         let p = Theme::get(cx).palette.clone();
         let d = window_density();
         let state = ensure_s3_input(&ui, key, window, cx);
-        let current = s3_read_text(&ui, key, cx);
+        let current = s3_read_text(key, cx);
         let editing = window.is_window_active() && gpui::Focusable::focus_handle(&state, cx).is_focused(window);
         let changed = ui.update(cx, |ui, _| {
             let shown = ui.s3_synced.entry(key).or_insert_with(|| current.clone());
@@ -830,10 +788,7 @@ fn s3_endpoints_row(ui: &Entity<DestinationUiState>) -> Row {
             if let Err(e) = pages::apply_s3_endpoint(&mut AppState::get_mut(cx).uploaders, idx) {
                 log::warn!("destination settings: {e}");
             } else {
-                set_ui.update(cx, |ui, _| {
-                    ui.invalidate_config();
-                    ui.set_s3_endpoint_selected(Some(idx));
-                });
+                set_ui.update(cx, |ui, _| ui.set_s3_endpoint_selected(Some(idx)));
             }
         },
         None,
@@ -848,7 +803,6 @@ fn s3_storage_class_row(ui: &Entity<DestinationUiState>) -> Row {
         .map(SharedString::from)
         .collect();
     let search = options.clone();
-    let set_ui = ui.clone();
     custom_combo_row(
         ui,
         "StorageClass",
@@ -857,7 +811,7 @@ fn s3_storage_class_row(ui: &Entity<DestinationUiState>) -> Row {
         |cx| Some(pages::S3_STORAGE_CLASS.index_of(AppState::get(cx).uploaders.amazon_s3_settings.storage_class.name())),
         move |idx, cx| {
             if let Some((value, _)) = pages::S3_STORAGE_CLASS.values.get(idx) {
-                write(&set_ui, &s3_path("StorageClass"), Value::String((*value).into()), cx);
+                write(&s3_path("StorageClass"), Value::String((*value).into()), cx);
             }
         },
         Some(("?", AWS_S3_STORAGE_CLASSES_URL)),
@@ -872,22 +826,19 @@ fn s3_preview_row() -> Row {
     })
 }
 
-fn s3_remove_extensions_row(ui: &Entity<DestinationUiState>) -> Row {
+fn s3_remove_extensions_row() -> Row {
     const EXTENSIONS: [(&str, &str); 3] = [
         ("RemoveExtensionImage", "Image"),
         ("RemoveExtensionVideo", "Video"),
         ("RemoveExtensionText", "Text"),
     ];
     let labels: Vec<String> = EXTENSIONS.iter().map(|(_, l)| crate::destination_form::format_label(l)).collect();
-    let ui = ui.clone();
     Row::labeled(s3_label("RemoveFileExtensionOn"), move |_, cx| {
         let p = Theme::get(cx).palette.clone();
         let d = window_density();
-        let json = ui.read(cx).config_json(&AppState::get(cx).uploaders);
         let mut boxes = div().flex().items_center().gap(px(12.0));
         for (i, (key, _)) in EXTENSIONS.iter().enumerate() {
-            let checked = pages::get_bool_from(&json, &s3_path(key));
-            let ui_cb = ui.clone();
+            let checked = pages::get_bool(&AppState::get(cx).uploaders, &s3_path(key));
             boxes = boxes.child(
                 sharex_ui::form::check_box(
                     SharedString::from(format!("s3-{key}")),
@@ -896,7 +847,7 @@ fn s3_remove_extensions_row(ui: &Entity<DestinationUiState>) -> Row {
                     true,
                     &p,
                     move |value, window, cx| {
-                        write(&ui_cb, &s3_path(key), Value::Bool(value), cx);
+                        write(&s3_path(key), Value::Bool(value), cx);
                         crate::main_window::refresh(cx);
                         window.refresh();
                     },
@@ -922,31 +873,29 @@ fn s3_cards(ui: &Entity<DestinationUiState>) -> Vec<Card> {
         tr(s::DestinationSettings_Settings),
         vec![
             s3_text_with_button_row(ui, "AccessKeyID", "...", AWS_IAM_CREDENTIALS_URL),
-            s3_text_row(ui, "SecretAccessKey", true),
+            s3_text_row("SecretAccessKey", true),
             s3_endpoints_row(ui),
-            s3_text_row(ui, "Endpoint", false),
-            s3_text_row(ui, "Region", false),
+            s3_text_row("Endpoint", false),
+            s3_text_row("Region", false),
             s3_text_with_button_row(ui, "Bucket", "...", AWS_S3_CONSOLE_URL),
-            s3_text_row(ui, "ObjectPrefix", false),
-            s3_check_row(ui, "UseCustomCNAME"),
-            s3_text_row(ui, "CustomDomain", false)
+            s3_text_row("ObjectPrefix", false),
+            s3_check_row("UseCustomCNAME"),
+            s3_text_row("CustomDomain", false)
                 .enabled_when(|cx| s3_custom_domain_enabled(&AppState::get(cx).uploaders.amazon_s3_settings)),
             s3_preview_row(),
         ],
     );
-    let set_concurrency = ui.clone();
-    let get_concurrency = ui.clone();
     let advanced = Card::new(
         crate::destination_form::format_label("Advanced"),
         vec![
             s3_storage_class_row(ui),
-            s3_check_row(ui, "SignedPayload"),
-            s3_check_row(ui, "UseMultipartUpload"),
+            s3_check_row("SignedPayload"),
+            s3_check_row("UseMultipartUpload"),
             Row::number(
                 s3_label("MultipartConcurrency"),
                 1.0,
                 16.0,
-                move |cx| pages::get_number_from(&get_concurrency.read(cx).config_json(&AppState::get(cx).uploaders), &s3_path("MultipartConcurrency")),
+                |cx| pages::get_number(&AppState::get(cx).uploaders, &s3_path("MultipartConcurrency")),
                 move |value, cx| {
                     if let Err(e) = pages::set_number(
                         &mut AppState::get_mut(cx).uploaders,
@@ -955,15 +904,13 @@ fn s3_cards(ui: &Entity<DestinationUiState>) -> Vec<Card> {
                         value,
                     ) {
                         log::warn!("destination settings: {e}");
-                    } else {
-                        set_concurrency.read(cx).invalidate_config();
                     }
                 },
             )
             .enabled_when(|cx| s3_multipart_concurrency_enabled(&AppState::get(cx).uploaders.amazon_s3_settings)),
-            s3_check_row(ui, "SetPublicACL"),
-            s3_check_row(ui, "UsePathStyle"),
-            s3_remove_extensions_row(ui),
+            s3_check_row("SetPublicACL"),
+            s3_check_row("UsePathStyle"),
+            s3_remove_extensions_row(),
         ],
     );
     vec![settings, advanced]
@@ -1027,9 +974,6 @@ fn page_cards(def: &pages::PageDef, ui: &Entity<DestinationUiState>, cx: &App) -
 
 /// The window's pages: each group, then its uploaders under it.
 pub(crate) fn settings_pages(ui: &Entity<DestinationUiState>, cx: &App) -> Vec<Page> {
-    // Drop any previous frame's snapshot so external changes (Settings import/reset, EmailLastTo) never stay stale,
-    // while all row getters within this render frame share one serialized `Rc<Value>`.
-    ui.read(cx).invalidate_config();
     let mut all = Vec::new();
     for category in pages::CATEGORIES {
         all.push(Page { id: category.id, level: 0, icon: category.icon, title: tr(category.title).into(), cards: Vec::new() });
@@ -1121,9 +1065,7 @@ pub fn open(cx: &mut App) {
             view.redirect = Some(Rc::new(first_page_of));
             view.on_select = Some(Rc::new(move |id, cx| {
                 for_select.update(cx, |ui, _| ui.open_combo = None);
-                if pages::clamp_page_selections(id, &mut AppState::get_mut(cx).uploaders) {
-                    for_select.update(cx, |ui, _| ui.invalidate_config());
-                }
+                pages::clamp_page_selections(id, &mut AppState::get_mut(cx).uploaders);
             }));
             view.on_close(window, cx, move |_, cx| closing(&for_close, cx));
             view
