@@ -12,6 +12,7 @@ use x11rb::connection::Connection as _;
 use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
 use x11rb::protocol::xproto::{
     AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, Gravity, MapState, PropMode,
+    UnmapNotifyEvent, UNMAP_NOTIFY_EVENT,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -160,25 +161,106 @@ pub fn set_window_rect(window: &Window, rect: Rect) -> bool {
     let Some((x, id)) = target(window) else { return false };
     let (cx, cy, cw, ch) = client_request(rect, frame_extents(x, id));
     let mut hints = WmSizeHints::get_normal_hints(&x.conn, id).ok().and_then(|c| c.reply().ok()).flatten().unwrap_or_default();
+    let was_fixed = is_fixed_size(hints.min_size, hints.max_size);
     hints.position = Some((WmSizeHintsSpecification::UserSpecified, cx, cy));
     hints.size = Some((WmSizeHintsSpecification::UserSpecified, cw, ch));
     hints.win_gravity = Some(Gravity::NORTH_WEST);
-    if x.frameless.lock().is_ok_and(|f| f.contains(&id)) {
+    let frameless = x.frameless.lock().is_ok_and(|f| f.contains(&id));
+    if frameless {
         // A fixed size, as Avalonia gives a window that can't be resized (`CanResize="False"`): window managers offer no
         // resizing for it, and tiling ones (i3) float it rather than tile it.
         hints.min_size = Some((cw, ch));
         hints.max_size = Some((cw, ch));
     }
-    let sent = hints.set_normal_hints(&x.conn, id).is_ok()
-        && x.conn.configure_window(id, &ConfigureWindowAux::new().x(cx).y(cy).width(cw as u32).height(ch as u32)).is_ok();
+    let configure = ConfigureWindowAux::new().x(cx).y(cy).width(cw as u32).height(ch as u32);
+    let sent = hints.set_normal_hints(&x.conn, id).is_ok() && x.conn.configure_window(id, &configure).is_ok();
     if !sent || x.conn.flush().is_err() {
         log::warn!("moving X window {id:#x} failed");
         return true;
+    }
+    // Asked again once the window manager has it back: i3 floats it 2 x 18 px off its hinted place (the room for a
+    // border and title it then leaves out, as the window has none). The window manager handles the request after the map.
+    if frameless && !was_fixed && retake(x, id) && (x.conn.configure_window(id, &configure).is_err() || x.conn.flush().is_err()) {
+        log::warn!("moving X window {id:#x} failed");
     }
     let until = Instant::now() + Duration::from_millis(50);
     while rect_of(x, id).is_some_and(|now| now != rect) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(1));
     }
+    true
+}
+
+/// Whether size hints with this minimum and maximum make a window's size fixed (min = max), which is what makes a
+/// tiling window manager float it.
+pub(crate) fn is_fixed_size(min: Option<(i32, i32)>, max: Option<(i32, i32)>) -> bool {
+    min.is_some() && min == max
+}
+
+/// Whether a `WM_STATE` property (its first value, `None` when the window has none) says a window manager has the
+/// window: Normal (1) or Iconic (3), not Withdrawn (0).
+pub(crate) fn wm_has_window(state: Option<u32>) -> bool {
+    state.is_some_and(|s| s != 0)
+}
+
+fn wm_state(x: &X, id: u32) -> Option<u32> {
+    let reply = x.conn.get_property(false, id, x.atoms.WM_STATE, x.atoms.WM_STATE, 0, 2).ok()?.reply().ok()?;
+    reply.value32()?.next()
+}
+
+/// Waits up to `limit` for `done`.
+fn wait_for(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let until = Instant::now() + limit;
+    loop {
+        if done() {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Has the window manager take the window in again, now that it has a fixed size. GPUI maps a window before the app
+/// can set anything on it, and a window manager that decides once, as it takes a window in, whether to tile or float
+/// it (i3 floats one whose size is fixed) has decided by then: i3 tiled the pinned image every time (#1179). ICCCM
+/// 4.1.4: the window is withdrawn (unmapped, with the synthetic `UnmapNotify` for a reparenting window manager), which
+/// the window manager confirms by taking `WM_STATE` away or setting it to Withdrawn, and mapped again, so the window
+/// manager reads its hints as for a new window. That is done whatever the window manager is: one can't tell whether it
+/// read the hints before they were set (i3 reads them before it sets `WM_STATE`), and one that floats every window
+/// (openbox) just shows it again. A window no window manager takes in within 100 ms is left as GPUI mapped it. Returns
+/// whether the window was mapped again.
+fn retake(x: &X, id: u32) -> bool {
+    // The window manager may still be on GPUI's map: waited for, briefly.
+    if !wait_for(Duration::from_millis(100), || wm_has_window(wm_state(x, id))) {
+        log::debug!("X window {id:#x} isn't managed yet; its size hints are read when it is");
+        return false;
+    }
+    // The window manager takes `_NET_WM_STATE` away from a withdrawn window (the EWMH asks it to; openbox does), so the
+    // states ShareX gave it (above, off the taskbar and pager) are put back before it is mapped again.
+    let ours = [x.atoms._NET_WM_STATE_ABOVE, x.atoms._NET_WM_STATE_SKIP_TASKBAR, x.atoms._NET_WM_STATE_SKIP_PAGER];
+    let states: Vec<u32> = x
+        .conn
+        .get_property(false, id, x.atoms._NET_WM_STATE, AtomEnum::ATOM, 0, 64)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .and_then(|r| r.value32().map(|v| v.filter(|s| ours.contains(s)).collect()))
+        .unwrap_or_default();
+    let unmapped = UnmapNotifyEvent { response_type: UNMAP_NOTIFY_EVENT, sequence: 0, event: x.root, window: id, from_configure: false };
+    let sent = x.conn.unmap_window(id).is_ok()
+        && x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, unmapped).is_ok()
+        && x.conn.flush().is_ok();
+    if !sent {
+        log::warn!("withdrawing X window {id:#x} failed");
+        return false;
+    }
+    let withdrawn = wait_for(Duration::from_millis(200), || !wm_has_window(wm_state(x, id)));
+    let restored = x.conn.change_property32(PropMode::REPLACE, id, x.atoms._NET_WM_STATE, AtomEnum::ATOM, &states).is_ok();
+    if !restored || x.conn.map_window(id).is_err() || x.conn.flush().is_err() {
+        log::warn!("mapping X window {id:#x} again failed");
+        return false;
+    }
+    log::debug!("X window {id:#x} taken in again for its fixed size (withdrawn: {withdrawn})");
     true
 }
 
@@ -237,7 +319,7 @@ pub fn make_frameless(window: &Window) -> bool {
         frameless.insert(id);
     }
     // GPUI maps a window before the app sees it, so a window manager may already have taken it in with GPUI's hints; one
-    // that reads them only then (a tiling one) keeps what it decided.
+    // that reads them only then (a tiling one) takes it in again once `set_window_rect` has fixed its size (`retake`).
     let managed = x.conn.get_property(false, id, x.atoms.WM_STATE, x.atoms.WM_STATE, 0, 2).ok().and_then(|c| c.reply().ok()).is_some_and(|r| r.value_len > 0);
     log::debug!("making X window {id:#x} frameless, already managed: {managed}");
     // flags: MWM_HINTS_DECORATIONS; functions, decorations (none), input mode, status.
@@ -327,6 +409,23 @@ pub fn is_x11(window: &Window) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fixed_size_is_min_equal_to_max() {
+        // GPUI's own hints: no minimum, the GPU's texture size as the maximum.
+        assert!(!is_fixed_size(None, Some((16384, 16384))));
+        assert!(!is_fixed_size(Some((424, 324)), Some((16384, 16384))));
+        assert!(is_fixed_size(Some((424, 324)), Some((424, 324))));
+        assert!(!is_fixed_size(None, None));
+    }
+
+    #[test]
+    fn wm_state_withdrawn_means_no_window_manager_has_it() {
+        assert!(!wm_has_window(None));
+        assert!(!wm_has_window(Some(0)));
+        assert!(wm_has_window(Some(1)));
+        assert!(wm_has_window(Some(3)));
+    }
 
     #[test]
     fn wayland_sessions_are_not_x11() {
