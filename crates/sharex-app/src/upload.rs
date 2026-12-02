@@ -734,7 +734,7 @@ fn finish(
             crate::sound::play_general(NotificationSound::TaskCompleted, &general);
         }
         // The toast first, then the After upload window. `TaskManager.Task_TaskCompleted` nests the window inside the
-        // toast's condition; here it depends only on its own setting (DIFFERENCES D-after-upload-toast).
+        // toast's condition; here it depends only on its own setting (DIFFERENCES.md D113).
         notify_upload_done(&item, &result, elapsed, &advanced, &general, cx);
         if shows_after_upload_window(after, job) {
             crate::after_upload_window::show(item.clone(), Some(elapsed), advanced.auto_close_after_upload_form, cx);
