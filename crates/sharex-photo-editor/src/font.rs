@@ -8,16 +8,16 @@
 //! `SKFontManager.Default` where the system's font manager decides it (`crate::sys`): DirectWrite on Windows, and
 //! fontconfig on Linux.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path as FilePath;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use cosmic_text::fontdb::{self, Database, Family, Query, Source, Stretch, Style, Weight};
 use cosmic_text::ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
 use tiny_skia::{Path, PathBuilder, Stroke};
 
 use crate::geometry::Point;
-use crate::glyphs::{MeasureStrike, PathStrike};
+use crate::glyphs::{MeasureStrike, PathStrike, insert_bounded};
 use crate::sys::{self, GlyphFace, SystemFace};
 
 fn database() -> &'static Database {
@@ -238,6 +238,117 @@ pub struct FontMetrics {
     pub descent: f32,
 }
 
+type FaceBytes = (Arc<[u8]>, u32);
+
+const MAX_FACE_CACHE_ENTRIES: usize = 64;
+const MAX_FACE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_FACE_CACHE_SINGLE_BYTES: usize = MAX_FACE_CACHE_BYTES / 2;
+const MAX_GLYPH_PATHS: usize = 2048;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum FaceSourceKey {
+    Path(String),
+    Binary { ptr: usize, len: usize },
+}
+
+/// Bounded LRU byte cache shared across faces backed by the same font file or memory buffer.
+struct FaceByteCache<K> {
+    max_entries: usize,
+    max_bytes: usize,
+    max_single_bytes: usize,
+    total_bytes: usize,
+    entries: HashMap<K, Arc<[u8]>>,
+    order: VecDeque<K>,
+}
+
+impl<K: Clone + Eq + std::hash::Hash> FaceByteCache<K> {
+    fn new(max_entries: usize, max_bytes: usize, max_single_bytes: usize) -> Self {
+        Self {
+            max_entries,
+            max_bytes,
+            max_single_bytes,
+            total_bytes: 0,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn get(&mut self, key: &K) -> Option<Arc<[u8]>> {
+        let bytes = self.entries.get(key).cloned()?;
+        self.touch(key);
+        Some(bytes)
+    }
+
+    fn touch(&mut self, key: &K) {
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+            self.order.push_back(key.clone());
+        }
+    }
+
+    fn insert(&mut self, key: K, bytes: Arc<[u8]>) -> Arc<[u8]> {
+        if let Some(existing) = self.entries.get(&key).cloned() {
+            self.touch(&key);
+            return existing;
+        }
+        let len = bytes.len();
+        if self.max_entries == 0 || len > self.max_single_bytes || len > self.max_bytes {
+            return bytes;
+        }
+        while self.entries.len() >= self.max_entries || self.total_bytes.saturating_add(len) > self.max_bytes {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.len());
+            }
+        }
+        self.total_bytes += len;
+        self.order.push_back(key.clone());
+        self.entries.insert(key, bytes.clone());
+        bytes
+    }
+}
+
+fn face_source_info(id: fontdb::ID) -> Option<(FaceSourceKey, u32)> {
+    let info = database().face(id)?;
+    let key = match &info.source {
+        Source::File(path) | Source::SharedFile(path, _) => FaceSourceKey::Path(sys::path_key(path)),
+        Source::Binary(data) => {
+            let slice = data.as_ref().as_ref();
+            FaceSourceKey::Binary { ptr: slice.as_ptr() as usize, len: slice.len() }
+        }
+    };
+    Some((key, info.index))
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct GlyphPathKey {
+    face: fontdb::ID,
+    axes: Vec<([u8; 4], u32)>,
+    glyph: u16,
+    scale_bits: u32,
+    skew_bits: u32,
+    bold_bits: Option<u32>,
+}
+
+fn glyph_path_cache() -> &'static Mutex<HashMap<GlyphPathKey, Option<Arc<Path>>>> {
+    static CACHE: OnceLock<Mutex<HashMap<GlyphPathKey, Option<Arc<Path>>>>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn face_bytes(id: fontdb::ID) -> Option<FaceBytes> {
+    static CACHE: OnceLock<Mutex<FaceByteCache<FaceSourceKey>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(FaceByteCache::new(MAX_FACE_CACHE_ENTRIES, MAX_FACE_CACHE_BYTES, MAX_FACE_CACHE_SINGLE_BYTES)));
+    let (source_key, index) = face_source_info(id)?;
+    if let Some(bytes) = cache.lock().unwrap().get(&source_key) {
+        return Some((bytes, index));
+    }
+    let (loaded, loaded_index) = database().with_face_data(id, |data, face_index| (Arc::<[u8]>::from(data), face_index))?;
+    let cached = cache.lock().unwrap().insert(source_key, loaded);
+    Some((cached, loaded_index))
+}
+
 impl Font {
     /// The family in a weight and slant, or the default family when it is not installed
     /// (`SKTypeface.FromFamilyName(...) ?? SKTypeface.Default`).
@@ -265,16 +376,12 @@ impl Font {
     }
 
     pub(crate) fn with_face<R>(&self, f: impl FnOnce(&Face) -> R) -> Option<R> {
-        let id = self.face?;
-        database()
-            .with_face_data(id, |data, index| {
-                let mut face = Face::parse(data, index).ok()?;
-                for &(tag, value) in &self.axes {
-                    face.set_variation(Tag::from_bytes(&tag), value);
-                }
-                Some(f(&face))
-            })
-            .flatten()
+        let (bytes, index) = face_bytes(self.face?)?;
+        let mut face = Face::parse(&bytes, index).ok()?;
+        for &(tag, value) in &self.axes {
+            face.set_variation(Tag::from_bytes(&tag), value);
+        }
+        Some(f(&face))
     }
 
     fn scale(&self, face: &Face) -> f32 {
@@ -343,6 +450,7 @@ impl Font {
 
     /// A character's glyph as Skia finds it: through the system font manager where it maps characters (DirectWrite on
     /// Windows, which maps a symbol font's characters onto its symbol range), else from the font's `cmap`.
+    #[allow(dead_code)]
     fn glyph_of(&self, face: &Face, c: char) -> GlyphId {
         match self.glyphs.and_then(|f| crate::glyphs::glyph_index(f, c)) {
             Some(glyph) => GlyphId(glyph),
@@ -350,20 +458,92 @@ impl Font {
         }
     }
 
-    /// A glyph's path with its baseline origin at `at`, grown by `bold_width` with fake bold. Where Skia builds paths
-    /// through the system scaler context (DirectWrite on Windows, whose outlines carry its simulated bold and oblique),
-    /// from the 64 px path strike scaled to the size (`SkFont::getPaths`); otherwise from the font's own outline at
-    /// the size.
-    fn glyph_path(&self, paths: Option<&PathStrike>, face: &Face, glyph: GlyphId, at: Point, bold_width: f32) -> Option<Path> {
-        if let Some(ps) = paths {
-            let path = ps.glyph_path(glyph.0, self.embolden.then(|| bold_width / ps.scale))?;
-            return path.transform(tiny_skia::Transform::from_row(ps.scale, 0.0, 0.0, ps.scale, at.x, at.y));
+    fn resolve_glyphs(&self, face: &Face, chars: impl Iterator<Item = char>) -> HashMap<char, GlyphId> {
+        match self.glyphs {
+            Some(glyph_face) => crate::glyphs::resolve_glyph_indices(glyph_face, chars)
+                .into_iter()
+                .map(|(c, g)| (c, g.map(GlyphId).unwrap_or_else(|| Self::glyph(face, c))))
+                .collect(),
+            None => {
+                let mut out = HashMap::new();
+                for c in chars {
+                    out.entry(c).or_insert_with(|| Self::glyph(face, c));
+                }
+                out
+            }
         }
-        let mut one = PathBuilder::new();
-        let mut sink = Sink { pb: &mut one, x: at.x, y: at.y, scale: self.scale(face), skew: self.skew_x };
-        face.outline_glyph(glyph, &mut sink);
-        let path = one.finish()?;
-        Some(if self.embolden { embolden(&path, bold_width) } else { path })
+    }
+
+    fn glyph_path_key(&self, face: &Face, glyph: GlyphId, bold_width: f32) -> Option<GlyphPathKey> {
+        let id = self.face?;
+        Some(GlyphPathKey {
+            face: id,
+            axes: self.axes.iter().map(|&(t, v)| (t, v.to_bits())).collect(),
+            glyph: glyph.0,
+            scale_bits: self.scale(face).to_bits(),
+            skew_bits: self.skew_x.to_bits(),
+            bold_bits: self.embolden.then(|| bold_width.to_bits()),
+        })
+    }
+
+    fn cached_origin_glyph_paths(
+        &self,
+        paths: Option<&PathStrike>,
+        face: &Face,
+        glyphs: impl Iterator<Item = GlyphId>,
+        bold_width: f32,
+    ) -> HashMap<u16, Option<Arc<Path>>> {
+        if let Some(ps) = paths {
+            let mut out = HashMap::new();
+            for glyph in glyphs {
+                if out.contains_key(&glyph.0) {
+                    continue;
+                }
+                let made = ps
+                    .glyph_path(glyph.0, self.embolden.then(|| bold_width / ps.scale))
+                    .and_then(|p| p.transform(tiny_skia::Transform::from_scale(ps.scale, ps.scale)))
+                    .map(Arc::new);
+                out.insert(glyph.0, made);
+            }
+            return out;
+        }
+        let mut out = HashMap::new();
+        let mut misses = Vec::new();
+        {
+            let cache = glyph_path_cache().lock().unwrap();
+            for glyph in glyphs {
+                if out.contains_key(&glyph.0) {
+                    continue;
+                }
+                if let Some(key) = self.glyph_path_key(face, glyph, bold_width) {
+                    if let Some(found) = cache.get(&key) {
+                        out.insert(glyph.0, found.clone());
+                    } else {
+                        out.insert(glyph.0, None);
+                        misses.push((glyph, key));
+                    }
+                }
+            }
+        }
+        if !misses.is_empty() {
+            let scale = self.scale(face);
+            let resolved: Vec<(u16, GlyphPathKey, Option<Arc<Path>>)> = misses
+                .into_iter()
+                .map(|(glyph, key)| {
+                    let mut one = PathBuilder::new();
+                    let mut sink = Sink { pb: &mut one, x: 0.0, y: 0.0, scale, skew: self.skew_x };
+                    face.outline_glyph(glyph, &mut sink);
+                    let path = one.finish().map(|p| if self.embolden { embolden(&p, bold_width) } else { p }).map(Arc::new);
+                    (glyph.0, key, path)
+                })
+                .collect();
+            for (g, _, path) in &resolved {
+                out.insert(*g, path.clone());
+            }
+            let mut cache = glyph_path_cache().lock().unwrap();
+            insert_bounded(&mut cache, MAX_GLYPH_PATHS, resolved.len(), resolved.into_iter().map(|(_, key, path)| (key, path)));
+        }
+        out
     }
 
     /// The whole pixel size GDI's classic mode works at: the size rounded half up.
@@ -384,12 +564,13 @@ impl Font {
     }
 
     /// The strike Skia measures this font with, where it measures through the system's scaler context.
-    fn measurer(&self) -> Option<MeasureStrike> {
+    pub(crate) fn measurer(&self) -> Option<MeasureStrike> {
         crate::glyphs::measure_strike(self)
     }
 
     /// A glyph's advance as Skia positions glyphs (`getPos`): the measuring strike's advance times its scale back to
     /// the size, or the font's own as above.
+    #[allow(dead_code)]
     fn advance_in(&self, measurer: Option<&MeasureStrike>, face: &Face, glyph: GlyphId, scale: f32) -> f32 {
         match measurer {
             Some(m) => m.advance(glyph.0) * m.scale,
@@ -397,19 +578,36 @@ impl Font {
         }
     }
 
+    /// Resolves unscaled character advances (times `m.scale` only after summing when `measurer` is 64 px).
+    pub(crate) fn resolve_char_raw_advances(
+        &self,
+        face: &Face,
+        measurer: Option<&MeasureStrike>,
+        chars: impl Iterator<Item = char>,
+    ) -> (HashMap<char, f32>, f32) {
+        let char_glyphs = self.resolve_glyphs(face, chars);
+        match measurer {
+            Some(m) => {
+                let adv_map = m.resolve_advances(char_glyphs.values().map(|g| g.0));
+                let out = char_glyphs.into_iter().map(|(c, g)| (c, adv_map.get(&g.0).copied().unwrap_or(0.0))).collect();
+                (out, m.scale)
+            }
+            None => {
+                let s = self.scale(face);
+                let out = char_glyphs.into_iter().map(|(c, g)| (c, self.advance(face, g, s))).collect();
+                (out, 1.0)
+            }
+        }
+    }
+
     /// `SKFont.MeasureText`: the sum of the characters' advances, scaled back to the size after the sum when the
     /// measuring strike is a 64 px one.
     pub fn measure_text(&self, text: &str) -> f32 {
         let measurer = self.measurer();
-        self.with_face(|face| match &measurer {
-            Some(m) => {
-                let width: f32 = text.chars().map(|c| m.advance(self.glyph_of(face, c).0)).sum();
-                if m.scale != 1.0 { width * m.scale } else { width }
-            }
-            None => {
-                let s = self.scale(face);
-                text.chars().map(|c| self.advance(face, self.glyph_of(face, c), s)).sum()
-            }
+        self.with_face(|face| {
+            let (advs, scale) = self.resolve_char_raw_advances(face, measurer.as_ref(), text.chars());
+            let width: f32 = text.chars().map(|c| advs.get(&c).copied().unwrap_or(0.0)).sum();
+            if scale != 1.0 { width * scale } else { width }
         })
         .unwrap_or(0.0)
     }
@@ -428,15 +626,17 @@ impl Font {
         self.size / 32.0
     }
 
-    /// Each glyph's outline of `text` on its own, grown by `bold_width` with fake bold, for drawing glyph by glyph as
-    /// Skia blends each glyph. With `tracking`, the extra space comes after each UTF-16 unit, as C#'s
-    /// `foreach (char c in text)` draws: each half of a surrogate pair draws nothing and adds the space on its own.
-    /// The face is opened once for the whole text.
-    pub fn for_each_glyph_path(&self, text: &str, origin: Point, bold_width: f32, tracking: Option<f32>, mut f: impl FnMut(Path)) {
+    /// Each glyph's outline of `text` at `(0, 0)` along with its baseline origin `at`, batched to minimize mutex locks
+    /// and repeated font parsing.
+    pub(crate) fn for_each_glyph_path_at(&self, text: &str, origin: Point, bold_width: f32, tracking: Option<f32>, mut f: impl FnMut(&Path, Point)) {
         let measurer = self.measurer();
         let paths = crate::glyphs::path_strike(self);
         self.with_face(|face| {
             let s = self.scale(face);
+            let glyph_map = self.resolve_glyphs(face, text.chars().filter(|c| tracking.is_none() || c.len_utf16() != 2));
+            let m = measurer.as_ref();
+            let adv_map = m.map(|m| m.resolve_advances(glyph_map.values().map(|g| g.0)));
+            let origin_paths = self.cached_origin_glyph_paths(paths.as_ref(), face, glyph_map.values().copied(), bold_width);
             let mut x = origin.x;
             for c in text.chars() {
                 if let Some(extra) = tracking
@@ -446,11 +646,27 @@ impl Font {
                     x += extra;
                     continue;
                 }
-                let glyph = self.glyph_of(face, c);
-                if let Some(path) = self.glyph_path(paths.as_ref(), face, glyph, Point::new(x, origin.y), bold_width) {
-                    f(path);
+                let glyph = glyph_map.get(&c).copied().unwrap_or(GlyphId(0));
+                if let Some(Some(path)) = origin_paths.get(&glyph.0) {
+                    f(path, Point::new(x, origin.y));
                 }
-                x += self.advance_in(measurer.as_ref(), face, glyph, s) + tracking.unwrap_or(0.0);
+                let adv = match (m, &adv_map) {
+                    (Some(m), Some(map)) => map.get(&glyph.0).copied().unwrap_or(0.0) * m.scale,
+                    _ => self.advance(face, glyph, s),
+                };
+                x += adv + tracking.unwrap_or(0.0);
+            }
+        });
+    }
+
+    /// Each glyph's outline of `text` on its own, grown by `bold_width` with fake bold, for drawing glyph by glyph as
+    /// Skia blends each glyph. With `tracking`, the extra space comes after each UTF-16 unit, as C#'s
+    /// `foreach (char c in text)` draws: each half of a surrogate pair draws nothing and adds the space on its own.
+    /// The face is opened once for the whole text.
+    pub fn for_each_glyph_path(&self, text: &str, origin: Point, bold_width: f32, tracking: Option<f32>, mut f: impl FnMut(Path)) {
+        self.for_each_glyph_path_at(text, origin, bold_width, tracking, |path, at| {
+            if let Some(moved) = path.clone().transform(tiny_skia::Transform::from_translate(at.x, at.y)) {
+                f(moved);
             }
         });
     }
@@ -463,14 +679,19 @@ impl Font {
         let s = self.scale(face);
         let measurer = self.measurer();
         let m = measurer.as_ref();
+        let glyph_map = self.resolve_glyphs(face, text.chars().filter(|c| tracking.is_none() || c.len_utf16() != 2));
+        let adv_map = m.map(|m| m.resolve_advances(glyph_map.values().map(|g| g.0)));
         let mut glyphs = Vec::with_capacity(text.len());
         match tracking {
             None => {
                 let mut x = 0f32;
                 for c in text.chars() {
-                    let glyph = self.glyph_of(face, c);
+                    let glyph = glyph_map.get(&c).copied().unwrap_or(GlyphId(0));
                     glyphs.push((glyph, origin, Point::new(x, 0.0)));
-                    x += self.advance_in(m, face, glyph, s);
+                    x += match (m, &adv_map) {
+                        (Some(m), Some(map)) => map.get(&glyph.0).copied().unwrap_or(0.0) * m.scale,
+                        _ => self.advance(face, glyph, s),
+                    };
                 }
             }
             Some(extra) => {
@@ -481,9 +702,13 @@ impl Font {
                         x += extra;
                         continue;
                     }
-                    let glyph = self.glyph_of(face, c);
+                    let glyph = glyph_map.get(&c).copied().unwrap_or(GlyphId(0));
                     glyphs.push((glyph, Point::new(x, origin.y), Point::new(0.0, 0.0)));
-                    x += self.advance_in(m, face, glyph, s) + extra;
+                    let adv = match (m, &adv_map) {
+                        (Some(m), Some(map)) => map.get(&glyph.0).copied().unwrap_or(0.0) * m.scale,
+                        _ => self.advance(face, glyph, s),
+                    };
+                    x += adv + extra;
                 }
             }
         }
@@ -491,17 +716,9 @@ impl Font {
     }
 
     fn append_glyphs(&self, pb: &mut PathBuilder, text: &str, origin: Point, bold_width: f32) {
-        let measurer = self.measurer();
-        let paths = crate::glyphs::path_strike(self);
-        self.with_face(|face| {
-            let s = self.scale(face);
-            let mut x = origin.x;
-            for c in text.chars() {
-                let glyph = self.glyph_of(face, c);
-                if let Some(path) = self.glyph_path(paths.as_ref(), face, glyph, Point::new(x, origin.y), bold_width) {
-                    pb.push_path(&path);
-                }
-                x += self.advance_in(measurer.as_ref(), face, glyph, s);
+        self.for_each_glyph_path_at(text, origin, bold_width, None, |path, at| {
+            if let Some(moved) = path.clone().transform(tiny_skia::Transform::from_translate(at.x, at.y)) {
+                pb.push_path(&moved);
             }
         });
     }
@@ -838,5 +1055,128 @@ mod tests {
         if !database().is_empty() {
             assert!(font.face.is_some());
         }
+    }
+
+    #[test]
+    fn face_cache_and_batched_glyphs_match_direct_lookup() {
+        let font = Font::new(DEFAULT_FAMILY, false, false, 24.0);
+        let rev1 = font.revision();
+        let rev2 = font.revision();
+        assert_eq!(rev1, rev2);
+        let sample = "The quick brown fox jumps over 12345!";
+        let expected_w: f32 = font
+            .with_face(|face| {
+                let s = font.scale(face);
+                let m = font.measurer();
+                let w: f32 = sample
+                    .chars()
+                    .map(|c| {
+                        let g = font.glyph_of(face, c);
+                        match &m {
+                            Some(ms) => ms.advance(g.0),
+                            None => font.advance(face, g, s),
+                        }
+                    })
+                    .sum();
+                match m {
+                    Some(ms) if ms.scale != 1.0 => w * ms.scale,
+                    _ => w,
+                }
+            })
+            .unwrap_or(0.0);
+        assert_eq!(font.measure_text(sample), expected_w);
+
+        let expected_run = font
+            .with_face(|face| {
+                let s = font.scale(face);
+                let m = font.measurer();
+                let mut x = 0.0f32;
+                let mut out = Vec::new();
+                for c in sample.chars() {
+                    let g = font.glyph_of(face, c);
+                    out.push((g, Point::new(10.0, 30.0), Point::new(x, 0.0)));
+                    x += font.advance_in(m.as_ref(), face, g, s);
+                }
+                out
+            })
+            .unwrap_or_default();
+        let batched_run = font.with_face(|face| font.glyph_run(face, sample, Point::new(10.0, 30.0), None)).unwrap_or_default();
+        assert_eq!(batched_run, expected_run);
+
+        let mut via_at = Vec::new();
+        font.for_each_glyph_path_at(sample, Point::new(10.0, 30.0), font.embolden_width(), Some(1.2), |p, pt| {
+            if let Some(moved) = p.clone().transform(tiny_skia::Transform::from_translate(pt.x, pt.y)) {
+                via_at.push(moved);
+            }
+        });
+        let mut via_direct = Vec::new();
+        font.for_each_glyph_path(sample, Point::new(10.0, 30.0), font.embolden_width(), Some(1.2), |p| via_direct.push(p));
+        assert_eq!(via_at.len(), via_direct.len());
+        for (a, b) in via_at.iter().zip(&via_direct) {
+            assert_eq!(a.bounds(), b.bounds());
+        }
+    }
+
+    #[test]
+    fn face_byte_cache_shares_source_and_enforces_lru_and_byte_budget() {
+        let mut cache = FaceByteCache::new(4, 16, 10);
+        let a1: Arc<[u8]> = Arc::from([1u8; 6].as_slice());
+        let cached_a = cache.insert("a.ttc", a1.clone());
+        assert!(Arc::ptr_eq(&cached_a, &a1));
+        assert_eq!(cache.total_bytes, 6);
+
+        let a2: Arc<[u8]> = Arc::from([9u8; 6].as_slice());
+        let reused_a = cache.insert("a.ttc", a2);
+        assert!(Arc::ptr_eq(&reused_a, &cached_a));
+        assert_eq!(cache.total_bytes, 6);
+
+        let b: Arc<[u8]> = Arc::from([2u8; 6].as_slice());
+        cache.insert("b.ttf", b);
+        assert_eq!(cache.total_bytes, 12);
+
+        // Touch a.ttc so b.ttf is evicted first when inserting c.ttf pushes total past 16 bytes.
+        assert!(cache.get(&"a.ttc").is_some());
+        let c: Arc<[u8]> = Arc::from([3u8; 8].as_slice());
+        cache.insert("c.ttf", c);
+        assert!(cache.total_bytes <= 16);
+        assert_eq!(cache.total_bytes, 14);
+        assert!(cache.get(&"b.ttf").is_none());
+        assert!(cache.get(&"a.ttc").is_some());
+        assert!(cache.get(&"c.ttf").is_some());
+
+        // Single font exceeding max_single_bytes bypasses the cache without evicting existing entries.
+        let huge: Arc<[u8]> = Arc::from([4u8; 12].as_slice());
+        let returned_huge = cache.insert("huge.ttf", huge.clone());
+        assert!(Arc::ptr_eq(&returned_huge, &huge));
+        assert_eq!(cache.entries.len(), 2);
+        assert_eq!(cache.total_bytes, 14);
+    }
+
+    #[test]
+    fn face_bytes_shares_allocation_across_collection_faces() {
+        let mut by_source: HashMap<FaceSourceKey, Vec<(fontdb::ID, u32)>> = HashMap::new();
+        for face in database().faces() {
+            if let Some((key, index)) = face_source_info(face.id) {
+                by_source.entry(key).or_default().push((face.id, index));
+            }
+        }
+        if let Some(faces) = by_source.values().find(|faces| faces.len() >= 2 && faces[0].1 != faces[1].1) {
+            let (first_bytes, first_index) = face_bytes(faces[0].0).expect("first collection face bytes");
+            let (second_bytes, second_index) = face_bytes(faces[1].0).expect("second collection face bytes");
+            assert_ne!(first_index, second_index);
+            assert!(Arc::ptr_eq(&first_bytes, &second_bytes));
+        }
+    }
+
+    #[test]
+    fn cached_origin_glyph_paths_caps_large_batches_while_returning_all_glyphs() {
+        let font = Font::new(DEFAULT_FAMILY, false, false, 24.0);
+        let bold_width = font.embolden_width();
+        let batch: Vec<GlyphId> = (0..(MAX_GLYPH_PATHS as u16 + 300)).map(GlyphId).collect();
+        let resolved = font
+            .with_face(|face| font.cached_origin_glyph_paths(None, face, batch.iter().copied(), bold_width))
+            .expect("resolved glyph paths");
+        assert_eq!(resolved.len(), batch.len());
+        assert!(glyph_path_cache().lock().unwrap().len() <= MAX_GLYPH_PATHS);
     }
 }
