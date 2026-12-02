@@ -551,6 +551,33 @@ pub fn find_window(title: &str) -> Option<u64> {
     }
 }
 
+/// Whether the desktop's icons are showing (`DesktopIconManager.AreDesktopIconsVisible`). Windows only: elsewhere
+/// there are none to hide, as in C#, and this is false.
+pub fn desktop_icons_visible() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::desktop_icons::visible()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Shows or hides the desktop's icons (`DesktopIconManager.SetDesktopIconsVisibility`); whether there was a desktop to
+/// do it on. Windows only.
+pub fn set_desktop_icons_visible(show: bool) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::desktop_icons::set_visible(show)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = show;
+        false
+    }
+}
+
 /// Restores a minimized window and brings it to the front (`CaptureWindow.Execute`). Returns (was minimized, was
 /// active), which say how long to wait before capturing it; `(false, true)` where windows cannot be raised.
 pub fn restore_and_activate_window(handle: u64) -> (bool, bool) {
