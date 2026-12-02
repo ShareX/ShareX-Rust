@@ -24,6 +24,7 @@ mod migration_fixtures;
 mod oauth;
 mod oauth_null_roundtrip;
 mod oauth_signin;
+mod protected;
 mod proxy;
 mod request_replay;
 mod routes;
