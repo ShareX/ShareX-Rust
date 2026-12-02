@@ -133,10 +133,20 @@ pub fn open(path: &Path) -> Result<PhotoDocument, OpenError> {
 }
 
 /// Decodes an image file to premultiplied pixels with its EXIF orientation applied (`DecodeImage`), or `None`.
+///
+/// Where the decoder fails, C# falls back to GDI+ on Windows, which opens none of the HEIF and AVIF files its format
+/// list offers. Those open here through the system's HEIF decoder instead, on Windows where its codecs are installed
+/// (#1022, #1028). Damaged files of other formats still fail (#930).
 pub fn decode_image(path: &Path) -> Option<Pixmap> {
     let bytes = std::fs::read(path).ok()?;
     // Skia applies the EXIF orientation; TIFF, which C# opens through GDI+, keeps its pixels as stored (`codec`).
-    codec::decode_oriented(&bytes).ok()
+    codec::decode_oriented(&bytes).ok().or_else(|| looks_like_heif(&bytes).then(|| codec::decode_system_heif(&bytes)).flatten())
+}
+
+/// An ISO base media file (`ftyp` first), the container HEIF and AVIF use; anything else isn't handed to the system's
+/// HEIF decoder.
+fn looks_like_heif(bytes: &[u8]) -> bool {
+    bytes.get(4..8) == Some(b"ftyp")
 }
 
 /// A one-layer document of an image (`FromBitmap`). An opaque image becomes a locked Background layer, anything
