@@ -166,15 +166,26 @@ pub fn upload_files(files: Vec<PathBuf>, task: TaskSettings, cx: &mut App) {
         upload_file(f, task.clone(), cx);
     }
 }
-fn start_directory(cx: &App) -> PathBuf {
-    let dir = PathBuf::from(&AppState::get(cx).config.file_upload_default_directory);
-    if dir.is_dir() { dir } else { dirs::desktop_dir().unwrap_or_default() }
+/// The upload pickers' start folder (`UploadManager.UploadFile`, `UploadFolder`): `FileUploadDefaultDirectory` when it
+/// exists, else the desktop folder when it exists.
+fn upload_start_folder(configured: &str, desktop: Option<PathBuf>) -> Option<PathBuf> {
+    sharex_ui::open_dialog::existing_folder(configured).or_else(|| desktop.and_then(sharex_ui::open_dialog::existing_folder))
+}
+
+fn start_directory(cx: &App) -> Option<PathBuf> {
+    upload_start_folder(&AppState::get(cx).config.file_upload_default_directory, dirs::desktop_dir())
 }
 
 /// `UploadManager.UploadFile`: picks files and uploads them.
 pub fn upload_file_dialog(task: TaskSettings, cx: &mut App) {
-    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().multiple(true).title(format!("ShareX - {}", tr(m::UploadManager_UploadFile_File_upload))), cx);
-    let _ = start_directory(cx);
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(
+        sharex_ui::open_dialog::OpenOptions::file()
+            .file_types(crate::picker_types::every_file_types())
+            .multiple(true)
+            .start_folder_opt(start_directory(cx))
+            .title(format!("ShareX - {}", tr(m::UploadManager_UploadFile_File_upload))),
+        cx,
+    );
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await {
             let _ = cx.update(|cx| {
@@ -190,7 +201,12 @@ pub fn upload_file_dialog(task: TaskSettings, cx: &mut App) {
 
 /// `UploadManager.UploadFolder`: picks a folder and uploads its files.
 pub fn upload_folder_dialog(task: TaskSettings, cx: &mut App) {
-    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(format!("ShareX - {}", tr(m::UploadManager_UploadFolder_Folder_upload))), cx);
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(
+        sharex_ui::open_dialog::OpenOptions::folder()
+            .start_folder_opt(start_directory(cx))
+            .title(format!("ShareX - {}", tr(m::UploadManager_UploadFolder_Folder_upload))),
+        cx,
+    );
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await {
             if let Some(dir) = paths.into_iter().next() {
@@ -725,6 +741,17 @@ mod tests {
         let img = decode_data_url_image(data_url).expect("should decode data URL PNG");
         assert_eq!(img.dimensions(), (1, 1));
         assert!(decode_data_url_image("https://example.com/a.png").is_none());
+    }
+
+    #[test]
+    fn upload_pickers_start_in_configured_folder_else_desktop() {
+        let here = std::env::temp_dir();
+        let missing = here.join("sharex-upload-no-such-folder");
+        assert_eq!(upload_start_folder(&here.to_string_lossy(), Some(missing.clone())), Some(here.clone()));
+        assert_eq!(upload_start_folder(&missing.to_string_lossy(), Some(here.clone())), Some(here.clone()));
+        assert_eq!(upload_start_folder("", Some(here.clone())), Some(here.clone()));
+        assert_eq!(upload_start_folder(&missing.to_string_lossy(), Some(missing.clone())), None);
+        assert_eq!(upload_start_folder("", None), None);
     }
 
     #[test]

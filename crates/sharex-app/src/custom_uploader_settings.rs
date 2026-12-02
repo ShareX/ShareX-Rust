@@ -589,7 +589,7 @@ impl CustomUploaderSettings {
     }
 
     fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().multiple(true).title(tr(m::CustomUploaderSettingsWindow_ImportDialogTitle)), cx);
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(crate::picker_types::custom_uploader_types()).multiple(true).title(tr(m::CustomUploaderSettingsWindow_ImportDialogTitle)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 let _ = this.update_in(cx, |this, window, cx| this.import_paths(paths, window, cx));

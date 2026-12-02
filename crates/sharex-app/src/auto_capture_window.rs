@@ -114,7 +114,7 @@ pub fn stop(cx: &mut App) {
 pub(crate) fn countdown(delay_ms: u64, elapsed_ms: u64) -> (String, i32) {
     let time_left = delay_ms.saturating_sub(elapsed_ms);
     let percentage = if delay_ms > 0 { (100.0 - time_left as f64 / delay_ms as f64 * 100.0) as i32 } else { 100 };
-    (format!("{:.1}", time_left as f64 / 1000.0), percentage)
+    (sharex_core::locale::decimal(time_left as f64 / 1000.0, 1), percentage)
 }
 
 /// `FormatString="0.0"` for the repeat time.
@@ -633,9 +633,10 @@ mod tests {
 
     #[test]
     fn countdown_matches_update_status() {
-        assert_eq!(countdown(60_000, 0), ("60.0".to_owned(), 0));
-        assert_eq!(countdown(60_000, 15_000), ("45.0".to_owned(), 25));
-        assert_eq!(countdown(1_000, 5_000), ("0.0".to_owned(), 100));
+        let sep = sharex_core::locale::decimal_separator();
+        assert_eq!(countdown(60_000, 0), (format!("60{sep}0"), 0));
+        assert_eq!(countdown(60_000, 15_000), (format!("45{sep}0"), 25));
+        assert_eq!(countdown(1_000, 5_000), (format!("0{sep}0"), 100));
         assert_eq!(countdown(0, 0).1, 100);
     }
 

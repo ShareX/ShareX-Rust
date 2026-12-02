@@ -741,7 +741,7 @@ pub fn open_image_beautifier(path: Option<std::path::PathBuf>, task: TaskSetting
     match path {
         Some(path) => open(path, cx),
         None => {
-            let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file(), cx);
+            let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_file_types()), cx);
             cx.spawn(async move |cx| {
                 if let Ok(Ok(Some(paths))) = receiver.await
                     && let Some(path) = paths.into_iter().next()
@@ -991,7 +991,7 @@ fn screenshots_folder_to_open(sub: std::path::PathBuf, parent: std::path::PathBu
 /// `TaskHelpers.StripMetadata()`: asks for a file (`FileHelpers.BrowseFile`), then strips it; nothing happens when
 /// the dialog is cancelled.
 fn strip_metadata_dialog(task: TaskSettings, cx: &mut App) {
-    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file(), cx);
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(crate::picker_types::every_file_types()), cx);
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await
             && let Some(file) = paths.into_iter().next()

@@ -123,17 +123,9 @@ pub(crate) fn send(request: &ai::Request, proxy: Option<sharex_uploaders::http::
     }
 }
 
-/// `{0:N0}`: whole numbers with a thousands separator.
+/// `{0:N0}`: whole numbers with the region's thousands separator.
 fn thousands(n: u128) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+    sharex_core::locale::number(n.min(i64::MAX as u128) as i64)
 }
 
 /// `AnalyzeImageViewModel.PresetPrompts`.
@@ -307,7 +299,7 @@ impl AnalyzeImageWindow {
         if !self.idle() {
             return;
         }
-        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().title(tr(t::AnalyzeImageWindow_Select_image_dialog)), cx);
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).title(tr(t::AnalyzeImageWindow_Select_image_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(path) = paths.into_iter().next()
@@ -747,10 +739,11 @@ mod tests {
 
     #[test]
     fn milliseconds_get_a_thousands_separator() {
+        let sep = sharex_core::locale::group_separator();
         assert_eq!(thousands(0), "0");
         assert_eq!(thousands(999), "999");
-        assert_eq!(thousands(1234), "1,234");
-        assert_eq!(thousands(1234567), "1,234,567");
+        assert_eq!(thousands(1234), format!("1{sep}234"));
+        assert_eq!(thousands(1234567), format!("1{sep}234{sep}567"));
     }
 
     #[test]

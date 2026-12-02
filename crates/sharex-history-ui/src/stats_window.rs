@@ -128,8 +128,7 @@ fn share(value: usize, total: usize) -> String {
     }
     let share = value as f64 * 100.0 / total as f64;
     if (share > 0.0 && share < 10.0) || (share > 99.0 && share < 100.0) {
-        let s = format!("{share:.1}");
-        format!("{}%", s.trim_end_matches('0').trim_end_matches('.'))
+        format!("{}%", locale::decimal_up_to(share, 1))
     } else {
         format!("{}%", share.round())
     }
@@ -181,16 +180,12 @@ fn hour_span(h: usize) -> String {
 }
 
 fn compact(v: f64) -> String {
-    let short = |x: f64| {
-        let s = format!("{x:.1}");
-        s.trim_end_matches('0').trim_end_matches('.').to_string()
-    };
     if v >= 1_000_000.0 {
-        format!("{}M", short(v / 1_000_000.0))
+        format!("{}M", locale::decimal_up_to(v / 1_000_000.0, 1))
     } else if v >= 1_000.0 {
-        format!("{}k", short(v / 1_000.0))
+        format!("{}k", locale::decimal_up_to(v / 1_000.0, 1))
     } else {
-        format!("{v:.0}")
+        locale::decimal(v, 0)
     }
 }
 
@@ -233,8 +228,7 @@ fn rate(total: usize, days: usize) -> String {
         if v >= 10.0 {
             locale::number(v.round() as i64)
         } else {
-            let s = format!("{v:.1}");
-            s.trim_end_matches('0').trim_end_matches('.').to_string()
+            locale::decimal_up_to(v, 1)
         }
     };
     if per_day >= 1.0 {
