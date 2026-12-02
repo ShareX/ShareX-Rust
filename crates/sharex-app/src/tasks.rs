@@ -66,7 +66,8 @@ fn prepare_image(image: &image::RgbaImage, settings: &sharex_core::settings::Tas
         }
         bytes
     } else {
-        jpeg(options.quality)?
+        // `ImageJPEGQuality`, also when the format is WebP (whose quality is in `options.quality`).
+        jpeg(settings.image_jpeg_quality.clamp(0, 100) as u8)?
     };
     Ok(sharex_imaging::Encoded { bytes, format: image::ImageFormat::Jpeg })
 }
@@ -908,6 +909,10 @@ mod tests {
         // Small enough as a PNG: left as it is.
         let small = prepare_image(&noisy(2, 2), &TaskSettingsImage { image_auto_use_jpeg: true, image_auto_use_jpeg_size: 1000, ..Default::default() }).unwrap();
         assert_eq!(small.format, image::ImageFormat::Png);
+        // A WebP task falls back to a JPEG at the JPEG quality, not the WebP quality.
+        let webp = prepare_image(&image, &TaskSettingsImage { image_format: ImageFormat::WEBP, image_web_p_quality: 10, image_jpeg_quality: 90, image_auto_use_jpeg: true, image_auto_use_jpeg_size: 1, ..Default::default() }).unwrap();
+        assert_eq!(webp.format, image::ImageFormat::Jpeg);
+        assert_eq!(webp.bytes, fixed.bytes);
     }
 
     #[test]
