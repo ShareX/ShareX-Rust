@@ -281,7 +281,8 @@ pub fn work_area() -> Option<Rect> {
         .unwrap_or(0) as usize;
     let reply = x.conn.get_property(false, x.root, x.atoms._NET_WORKAREA, AtomEnum::CARDINAL, 0, 4096).ok()?.reply().ok()?;
     let areas: Vec<u32> = reply.value32()?.collect();
-    let area = areas.chunks_exact(4).nth(desktop).or_else(|| areas.chunks_exact(4).next())?;
+    let (areas, _) = areas.as_chunks::<4>();
+    let area = areas.get(desktop).or_else(|| areas.first())?;
     Some((area[0] as i32, area[1] as i32, area[2] as i32, area[3] as i32))
 }
 
