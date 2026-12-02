@@ -6,7 +6,9 @@
 //!
 //! - A rectangular blur, pixelate or highlight, and spotlights, are painted by the GPU from a texture of the whole
 //!   image with the effect applied, cut to the shape (`CreateInteractionCacheBitmap`). The texture is made once per
-//!   effect setting, so moving and resizing cost no CPU work. A rectangular spotlight shows the image through a hole
+//!   effect setting, so moving and resizing cost no CPU work. It is made on a background thread from the moment the
+//!   effect is pressed, so it is usually ready when the drag starts; until it is, the effect is drawn exactly by the
+//!   CPU in its own area, and no frame waits for it. A rectangular spotlight shows the image through a hole
 //!   the GPU cuts; an ellipse or rotated one, which the GPU can't cut, is drawn by the CPU in its own box only, kept
 //!   while that box doesn't change.
 //! - Anything else is drawn by the CPU into a layer of its own size; effects fill it from the same whole-image copy.
@@ -53,36 +55,106 @@ type EffectTiles = Arc<Vec<(Rect, Arc<RenderImage>)>>;
 #[derive(Default)]
 pub struct EffectTextures {
     entries: Vec<((usize, EffectKey), EffectTiles)>,
+    pending: Vec<PendingTexture>,
     evicted: Vec<Arc<RenderImage>>,
+    /// Made on the calling thread, for tests that check what is painted once the texture is ready.
+    #[cfg(test)]
+    blocking: bool,
+}
+
+/// A whole-image effect copy and its texture being made on a background thread, from the image pixmap `source`.
+struct PendingTexture {
+    key: (usize, EffectKey),
+    source: Arc<tiny_skia::Pixmap>,
+    job: std::thread::JoinHandle<(Arc<tiny_skia::Pixmap>, EffectTiles)>,
+}
+
+/// The whole image with the effect applied, and its texture in GPU tiles.
+fn make_texture(source: &tiny_skia::Pixmap, key: EffectKey, blurred: Option<&tiny_skia::Pixmap>) -> (Arc<tiny_skia::Pixmap>, EffectTiles) {
+    let copy = sharex_render::effect_copy(source, key, blurred);
+    let mut tiles = Vec::new();
+    let (w, h) = (copy.width(), copy.height());
+    for y in (0..h).step_by(TILE as usize) {
+        for x in (0..w).step_by(TILE as usize) {
+            let r = PixelRect { x, y, width: TILE.min(w - x), height: TILE.min(h - y) };
+            let rect = Rect::from_xywh(x as f32, y as f32, r.width as f32, r.height as f32);
+            tiles.push((rect, surface::pixmap_region_image(&copy, r)));
+        }
+    }
+    (Arc::new(copy), Arc::new(tiles))
 }
 
 impl EffectTextures {
-    fn get(&mut self, renderer: &mut Renderer, editor: &Editor, key: EffectKey) -> EffectTiles {
-        let k = (Arc::as_ptr(&editor.document.image) as usize, key);
-        if let Some(i) = self.entries.iter().position(|(e, _)| *e == k) {
-            let entry = self.entries.remove(i);
-            let tiles = entry.1.clone();
-            self.entries.push(entry);
-            return tiles;
+    fn key(editor: &Editor, key: EffectKey) -> (usize, EffectKey) {
+        (Arc::as_ptr(&editor.document.image) as usize, key)
+    }
+
+    /// Starts making the copy and texture for `key` on a background thread, unless they are made or being made.
+    fn prepare(&mut self, renderer: &mut Renderer, editor: &Editor, key: EffectKey) {
+        let k = Self::key(editor, key);
+        if self.entries.iter().any(|(e, _)| *e == k) || self.pending.iter().any(|p| p.key == k) {
+            return;
         }
-        let copy = renderer.effect_copy(&editor.document, key);
-        let mut tiles = Vec::new();
-        let (w, h) = (copy.width(), copy.height());
-        for y in (0..h).step_by(TILE as usize) {
-            for x in (0..w).step_by(TILE as usize) {
-                let r = PixelRect { x, y, width: TILE.min(w - x), height: TILE.min(h - y) };
-                let rect = Rect::from_xywh(x as f32, y as f32, r.width as f32, r.height as f32);
-                tiles.push((rect, surface::pixmap_region_image(&copy, r)));
+        let source = renderer.source(&editor.document.image);
+        // A spotlight drawn at rest has blurred the image already.
+        let blurred = match key {
+            EffectKey::SpotlightOutside { blur, .. } if blur > 0 => renderer.cached_spotlight_blur(blur),
+            _ => None,
+        };
+        #[cfg(test)]
+        if self.blocking {
+            let (copy, tiles) = make_texture(&source, key, blurred.as_deref());
+            renderer.add_effect_copy(&source, key, copy);
+            self.insert(k, tiles);
+            return;
+        }
+        let image = source.clone();
+        let job = std::thread::Builder::new().name("effect texture".into()).spawn(move || make_texture(&image, key, blurred.as_deref()));
+        if let Ok(job) = job {
+            self.pending.push(PendingTexture { key: k, source, job });
+        }
+    }
+
+    /// Takes in the textures finished on their threads, and hands their copies to `renderer`. Those of an image that
+    /// was replaced since are dropped.
+    fn collect(&mut self, renderer: &mut Renderer, editor: &Editor) {
+        let image = Arc::as_ptr(&editor.document.image) as usize;
+        let (done, pending): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending).into_iter().partition(|p| p.job.is_finished());
+        self.pending = pending;
+        for p in done {
+            let Ok((copy, tiles)) = p.job.join() else { continue };
+            if p.key.0 == image {
+                renderer.add_effect_copy(&p.source, p.key.1, copy);
+                self.insert(p.key, tiles);
             }
         }
-        let tiles = Arc::new(tiles);
+    }
+
+    /// The texture for `key`, if it is made.
+    fn ready(&mut self, editor: &Editor, key: EffectKey) -> Option<EffectTiles> {
+        let k = Self::key(editor, key);
+        let i = self.entries.iter().position(|(e, _)| *e == k)?;
+        let entry = self.entries.remove(i);
+        let tiles = entry.1.clone();
+        self.entries.push(entry);
+        Some(tiles)
+    }
+
+    fn insert(&mut self, key: (usize, EffectKey), tiles: EffectTiles) {
         // Each texture is as large as the image.
         if self.entries.len() >= 3 {
             let (_, old) = self.entries.remove(0);
             self.evicted.extend(old.iter().map(|(_, i)| i.clone()));
         }
-        self.entries.push((k, tiles.clone()));
-        tiles
+        self.entries.push((key, tiles));
+    }
+
+    /// Waits for the textures being made (tests).
+    #[cfg(test)]
+    fn finish(&mut self) {
+        while self.pending.iter().any(|p| !p.job.is_finished()) {
+            std::thread::yield_now();
+        }
     }
 
     /// Textures that are no longer used, for every window that painted them to drop.
@@ -250,25 +322,38 @@ fn part_of(editor: &Editor, part: Part) -> Vec<&Annotation> {
         .collect()
 }
 
+/// The whole-image copy dragging annotation `id` draws from: its effect's, or for a spotlight everything outside all
+/// spotlights, blurred and darkened by the strongest of them.
+fn effect_key(editor: &Editor, id: Uuid) -> Option<EffectKey> {
+    let a = editor.document.find(id)?;
+    if !is_spotlight(a) {
+        return EffectKey::of(a);
+    }
+    let (mut blur, mut darken) = (0.0f32, 0u8);
+    for s in editor.document.annotations.iter() {
+        if let Kind::Spotlight { darken_opacity, blur: b, .. } = s.kind {
+            blur = blur.max(b);
+            darken = darken.max(darken_opacity);
+        }
+    }
+    Some(EffectKey::SpotlightOutside { blur: (blur.max(0.0) * 100.0) as u32, darken })
+}
+
 /// How the GPU can paint the dragged annotation: a rectangle of an effect with a whole-image copy, or all spotlights.
 /// Other ellipses and rotated shapes are drawn by the CPU.
 fn gpu_plan(editor: &Editor, id: Uuid) -> Option<Plan> {
     let a = editor.document.find(id)?;
     if is_spotlight(a) {
-        let (mut blur, mut darken) = (0.0f32, 0u8);
         let (mut holes, mut patches) = (Vec::new(), Vec::new());
         for s in editor.document.annotations.iter().filter(|a| is_spotlight(a)) {
-            let Kind::Spotlight { darken_opacity, blur: b, ellipse } = s.kind else { continue };
-            blur = blur.max(b);
-            darken = darken.max(darken_opacity);
+            let Kind::Spotlight { ellipse, .. } = s.kind else { continue };
             if ellipse || s.rotation != 0.0 {
                 patches.push(spotlight_box(s));
             } else {
                 holes.push(s.rect());
             }
         }
-        let key = EffectKey::SpotlightOutside { blur: (blur.max(0.0) * 100.0) as u32, darken };
-        return Some(Plan::Spotlight { key, holes, patches });
+        return Some(Plan::Spotlight { key: effect_key(editor, id)?, holes, patches });
     }
     let ellipse = matches!(a.kind, Kind::Blur { ellipse: true, .. } | Kind::Pixelate { ellipse: true, .. });
     if ellipse || a.rotation != 0.0 {
@@ -316,6 +401,11 @@ impl AnnotationLayers {
         old_patches: &mut Vec<(PatchKey, SpotlightPatch)>,
     ) {
         let drop = |l: &mut Option<Layer>, stale: &mut Vec<Arc<RenderImage>>| stale.extend(l.take().map(|l| l.image));
+        textures.collect(renderer, editor);
+        // An effect pressed, even before it moves: its whole-image copy starts now, off this thread.
+        if let Some(key) = editor.interacting_id().and_then(|id| effect_key(editor, id)) {
+            textures.prepare(renderer, editor, key);
+        }
         let moved = self.moved_active(editor, target);
         if moved.is_none() {
             drop(&mut self.active, stale);
@@ -368,13 +458,24 @@ impl AnnotationLayers {
             self.static_key = Some(key);
         }
 
-        match gpu_plan(editor, id) {
-            Some(Plan::Effect { key, clip }) => {
-                let tiles = textures.get(renderer, editor, key);
+        // Until the whole-image copy is made, the dragged effect (all spotlights, for one) is drawn exactly by the CPU,
+        // as at rest.
+        let plan = gpu_plan(editor, id);
+        let copy = match &plan {
+            Some(Plan::Effect { key, .. } | Plan::Spotlight { key, .. }) => textures.ready(editor, *key),
+            None => None,
+        };
+        if plan.is_some() && copy.is_none() {
+            self.active = render(renderer, Part::Only(id));
+            return;
+        }
+        match plan {
+            Some(Plan::Effect { clip, .. }) => {
+                let tiles = copy.expect("checked above");
                 self.gpu = Some(GpuPaint::Effect { tiles, clip });
             }
-            Some(Plan::Spotlight { key, holes, patches }) => {
-                let tiles = textures.get(renderer, editor, key);
+            Some(Plan::Spotlight { holes, patches, .. }) => {
+                let tiles = copy.expect("checked above");
                 let spots = part_of(editor, Part::Only(id));
                 for area in patches {
                     if let Some(patch) = Self::patch(renderer, editor, &spots, area, target, old_patches) {
@@ -388,7 +489,9 @@ impl AnnotationLayers {
                     layer.bounds = bounds;
                     return;
                 }
-                renderer.set_interacting(Some(id));
+                // An ellipse or rotated effect fills its shape from the whole-image copy once it is made.
+                let from_copy = effect_key(editor, id).is_none_or(|key| renderer.has_effect_copy(key));
+                renderer.set_interacting(from_copy.then_some(id));
                 self.active = render(renderer, Part::Only(id));
                 renderer.set_interacting(None);
                 self.active_source = self.active.as_ref().and_then(|layer| {
@@ -648,7 +751,8 @@ mod tests {
         let pixelate = draw(&mut e, EditorTool::Pixelate, P::new(13.0, 17.0), P::new(150.0, 120.0));
         let (mut layers, mut r, t) = (AnnotationLayers::default(), Renderer::new(), target(600, 450));
         let at_rest = |layers: &AnnotationLayers| layers.gpu.is_none() && layers.active.is_none() && layers.above.is_none() && layers.below.is_some();
-        let update = |layers: &mut AnnotationLayers, r: &mut Renderer, e: &Editor| layers.update(r, e, &mut EffectTextures::default(), &t, &mut Vec::new());
+        let mut textures = blocking_textures();
+        let mut update = |layers: &mut AnnotationLayers, r: &mut Renderer, e: &Editor| layers.update(r, e, &mut textures, &t, &mut Vec::new());
 
         e.press(P::new(100.0, 80.0), Modifiers::default());
         assert_eq!(e.interacting_id(), Some(pixelate));
@@ -740,10 +844,49 @@ mod tests {
         assert!(gpu_plan(&e, blur).is_none());
     }
 
+    /// Textures made on the calling thread, ready on the frame that asks for them.
+    fn blocking_textures() -> EffectTextures {
+        EffectTextures { blocking: true, ..Default::default() }
+    }
+
+    #[test]
+    fn an_effect_texture_is_made_off_the_ui_thread_from_the_press() {
+        let mut e = Editor::new(image::RgbaImage::from_pixel(400, 300, image::Rgba([40, 120, 200, 255])), EditorOptions::default());
+        let blur = draw(&mut e, EditorTool::Blur, P::new(20.0, 20.0), P::new(150.0, 120.0));
+        let (mut layers, mut r, t, mut textures) = (AnnotationLayers::default(), Renderer::new(), target(600, 450), EffectTextures::default());
+        let update = |layers: &mut AnnotationLayers, r: &mut Renderer, e: &Editor, textures: &mut EffectTextures| layers.update(r, e, textures, &t, &mut Vec::new());
+
+        // Pressed: drawn as at rest, the texture started on its own thread.
+        e.press(P::new(80.0, 70.0), Modifiers::default());
+        update(&mut layers, &mut r, &e, &mut textures);
+        assert_eq!(textures.pending.len() + textures.entries.len(), 1);
+        assert!(layers.gpu.is_none() && layers.active.is_none());
+
+        // Dragged before it is made: the CPU draws the effect, nothing waits. Once made, the GPU paints it.
+        e.drag(P::new(90.0, 75.0), Modifiers::default());
+        update(&mut layers, &mut r, &e, &mut textures);
+        assert!(matches!(layers.gpu, Some(GpuPaint::Effect { .. })) || (layers.gpu.is_none() && layers.active.is_some()));
+        textures.finish();
+        e.drag(P::new(95.0, 80.0), Modifiers::default());
+        update(&mut layers, &mut r, &e, &mut textures);
+        assert!(matches!(layers.gpu, Some(GpuPaint::Effect { .. })) && layers.active.is_none());
+        let key = effect_key(&e, blur).unwrap();
+        assert!(r.has_effect_copy(key), "the copy is handed to the renderer for ellipse and rotated effects");
+        e.release(P::new(95.0, 80.0), Modifiers::default());
+
+        // A texture finished for an image that was replaced meanwhile is dropped.
+        let (mut r, mut textures) = (Renderer::new(), EffectTextures::default());
+        textures.prepare(&mut r, &e, key);
+        e.replace_image(image::RgbaImage::from_pixel(400, 300, image::Rgba([0, 0, 0, 255])));
+        textures.finish();
+        textures.collect(&mut r, &e);
+        assert!(textures.entries.is_empty() && textures.pending.is_empty() && !r.has_effect_copy(key));
+    }
+
     /// Updates `layers` and returns the images of the spotlight patches painted, and the images dropped as stale.
     fn spotlight_patches(layers: &mut AnnotationLayers, r: &mut Renderer, e: &Editor, t: &LayerTarget) -> (Vec<Arc<RenderImage>>, Vec<Arc<RenderImage>>) {
         let mut stale = Vec::new();
-        layers.update(r, e, &mut EffectTextures::default(), t, &mut stale);
+        layers.update(r, e, &mut blocking_textures(), t, &mut stale);
         let Some(GpuPaint::Spotlight { patches, .. }) = &layers.gpu else { panic!("spotlights not painted by the GPU") };
         (patches.iter().filter_map(|p| p.layer.as_ref().map(|l| l.image.clone())).collect(), stale)
     }
