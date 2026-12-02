@@ -145,15 +145,16 @@ pub fn spacing_changed(old: &sharex_theme::Density, cx: &mut App) {
 }
 
 /// A navigation button (`Button.nav-button` with `MainWindow.CreateNavigationContent`): the accent icon in a 20px
-/// column, the label, and a chevron for sections that open a menu. Sizes follow the sidebar spacing.
-pub(crate) fn nav_button(id: impl Into<gpui::ElementId>, label: &'static str, icon_key: &'static str, is_menu: bool, cx: &App) -> gpui::Stateful<gpui::Div> {
+/// column, the label, and a chevron for sections that open a menu. Sizes follow the sidebar spacing; the height is
+/// rounded up to device pixels at `scale`, as Avalonia rounds the button's `Height` (38 at 125%, not 37.5).
+pub(crate) fn nav_button(id: impl Into<gpui::ElementId>, label: &'static str, icon_key: &'static str, is_menu: bool, scale: f32, cx: &App) -> gpui::Stateful<gpui::Div> {
     let theme = Theme::get(cx);
     let (p, d) = (&theme.palette, &theme.density);
     let hover = hsla(p.control_background_hover);
     // A `Button` named after its label, as the C# navigation buttons are, also for the entries that open a menu.
     sharex_ui::a11y::button(div().id(id), label)
         .relative()
-        .h(px(d.nav_button_height))
+        .h(px(sharex_ui::layout_round::round_up(d.nav_button_height, scale)))
         .pl(px(d.nav_button_padding.left))
         .pr(px(d.nav_button_padding.right))
         .pt(px(d.nav_button_padding.top))
@@ -175,9 +176,11 @@ pub(crate) fn nav_button(id: impl Into<gpui::ElementId>, label: &'static str, ic
         .when(is_menu, |d| d.child(div().ml(px(5.0)).opacity(0.7).child(icon(i::CHEVRON_RIGHT, 14.0, p.accent_icon))))
 }
 
-/// The navigation separator (`Separator`, margin 5,2).
-pub(crate) fn nav_separator(cx: &App) -> gpui::Div {
-    div().mx(px(5.0)).my(px(2.0)).h(px(1.0)).bg(hsla(Theme::get(cx).palette.separator))
+/// The navigation separator (`Separator`, margin 5,2, 1px high), its lengths rounded to device pixels at `scale` as
+/// Avalonia rounds them: at 125% and 150% the line is 2 device pixels (#1080).
+pub(crate) fn nav_separator(scale: f32, cx: &App) -> gpui::Div {
+    use sharex_ui::layout_round::{round, round_up};
+    div().mx(px(round(5.0, scale))).my(px(round(2.0, scale))).h(px(round_up(1.0, scale))).bg(hsla(Theme::get(cx).palette.separator))
 }
 
 pub fn open(cx: &mut App) -> anyhow::Result<()> {
@@ -505,25 +508,26 @@ impl MainWindow {
             })
     }
 
-    fn navigation(&mut self, scroll: gpui::ScrollHandle, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn navigation(&mut self, scroll: gpui::ScrollHandle, scale: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = Theme::get(cx);
         let (p, d) = (theme.palette.clone(), theme.density.clone());
         let sections = menus::navigation(cx);
-        // `ShareX.Density.Nav.PanelMargin`.
+        // `ShareX.Density.Nav.PanelMargin`, rounded to device pixels as Avalonia rounds a margin.
+        let round = |v: f32| px(sharex_ui::layout_round::round(v, scale));
         let mut panel = div()
             .flex()
             .flex_col()
-            .pl(px(d.nav_panel_margin.left))
-            .pt(px(d.nav_panel_margin.top))
-            .pr(px(d.nav_panel_margin.right))
-            .pb(px(d.nav_panel_margin.bottom));
+            .pl(round(d.nav_panel_margin.left))
+            .pt(round(d.nav_panel_margin.top))
+            .pr(round(d.nav_panel_margin.right))
+            .pb(round(d.nav_panel_margin.bottom));
         for (index, section) in sections.into_iter().enumerate() {
             if matches!(index, 4 | 7 | 12 | 16) {
-                panel = panel.child(nav_separator(cx));
+                panel = panel.child(nav_separator(scale, cx));
             }
             let is_menu = matches!(section.action, NavAction::Menu(_) | NavAction::Grid(_));
             let p = Theme::get(cx).palette.clone();
-            let mut button = sharex_ui::focus::tab_stop(nav_button(("nav", index), section.label, section.icon, is_menu, cx), true, &p);
+            let mut button = sharex_ui::focus::tab_stop(nav_button(("nav", index), section.label, section.icon, is_menu, scale, cx), true, &p);
             match section.action {
                 NavAction::Command(run) => {
                     button = button.on_click(cx.listener(move |v, _, _, cx| {
@@ -826,7 +830,7 @@ impl Render for MainWindow {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let title_bar = self.title_bar(window, cx);
-        let navigation = self.navigation(sharex_ui::focus::keyed_scroll("navigation", window, cx), cx);
+        let navigation = self.navigation(sharex_ui::focus::keyed_scroll("navigation", window, cx), window.scale_factor(), cx);
         if is_list_view(cx) {
             self.release_thumbnails();
         } else {

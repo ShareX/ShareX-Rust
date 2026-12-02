@@ -203,7 +203,13 @@ impl RenderOnce for Menu {
         };
         for (i, entry) in self.entries.into_iter().enumerate() {
             let child: AnyElement = match entry {
-                MenuEntry::Separator => div().mx(px(sep_mx)).my(px(sep_my)).h(px(1.0)).bg(hsla(p.separator)).into_any_element(),
+                // The 1px line and side margins rounded as Avalonia rounds a `Separator` (#1080): 2 device pixels at 125%.
+                MenuEntry::Separator => div()
+                    .mx(px(crate::layout_round::round(sep_mx, window.scale_factor())))
+                    .my(px(sep_my))
+                    .h(px(crate::layout_round::round_up(1.0, window.scale_factor())))
+                    .bg(hsla(p.separator))
+                    .into_any_element(),
                 MenuEntry::Item { icon: icon_key, label, gesture, enabled, action } => {
                     let hover_bg = accent_gradient(&p);
                     let fg_hover = hsla(p.accent_foreground);

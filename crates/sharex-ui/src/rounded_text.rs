@@ -45,20 +45,7 @@ fn painted_baseline(line_height: f32, ascent: f32, descent: f32) -> f32 {
     (line_height - ascent - descent) / 2.0 + ascent
 }
 
-/// Avalonia's `LayoutHelper.RoundLayoutValueUp`: `value` (in logical pixels) rounded up to whole device pixels at
-/// `scale`. At 100% that is a plain ceiling, as in Avalonia. At other scales a width that is a whole number of device
-/// pixels stays: Avalonia cuts its doubles to 8 decimal places for that (`RoundTo8Digits`), which is finer than an
-/// `f32` holds, so this lets the `f32` noise of the multiplication (1e-4 of a device pixel, under one Inter font unit
-/// at 13px) through.
-fn round_layout_up(value: f32, scale: f32) -> f32 {
-    if scale == 1.0 {
-        return value.ceil();
-    }
-    let device = value * scale;
-    let whole = device.round();
-    let device = if (device - whole).abs() < 1e-4 { whole } else { device.ceil() };
-    device / scale
-}
+use crate::layout_round::round_up as round_layout_up;
 
 /// `features` with `kern` turned on, which HarfBuzz applies by default and GPUI's DirectWrite path doesn't.
 fn kerned(features: &FontFeatures) -> FontFeatures {
