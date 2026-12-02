@@ -1188,7 +1188,7 @@ impl Render for FlyoutMenu {
                     let a11y = item_a11y(&item, open_row == Some(index), keyboard_item == Some(index));
                     let mut row = a11y
                         .apply(div().id(index))
-                        .when_some(item.tooltip.as_deref().filter(|_| item.enabled).cloned(), |r, t| r.tip(t))
+                        .when_some(item.tooltip.as_deref().cloned(), |r, t| r.tip_if_enabled(item.enabled, t))
                         .group(group)
                         .h(px(if full { 34.0 } else { d.menu_item_height }))
                         .map(|r| if full { r.px(px(12.0)).py(px(2.0)) } else { thickness_padding(r, d.menu_item_padding) })
@@ -1421,7 +1421,7 @@ impl FlyoutMenu {
         let a11y = item_a11y(&item, r.open, r.keyboard);
         let mut row = a11y
             .apply(div().id(index))
-            .when_some(item.tooltip.as_deref().filter(|_| item.enabled).cloned(), |r, t| r.tip(t))
+            .when_some(item.tooltip.as_deref().cloned(), |r, t| r.tip_if_enabled(item.enabled, t))
             .group(group)
             .h(px(l.item_height))
             .px(px(l.item_padding_x))

@@ -879,14 +879,14 @@ fn token_entries(set: SyntaxTokenSet, insert: impl Fn(&'static str, &mut App) + 
         .collect()
 }
 
-/// `TextBox.dense`: min height 30, padding 7,4, with its watermark. `name` names it for screen readers: the label
-/// drawn above it, or its watermark when it has none (D034). A syntax box gets its syntax tokens menu on a right-click.
 /// Which of a key/value editor's rows have a name another row has too (`CustomUploaderKeyValueCollection.Synchronize`:
 /// names compared as they are, empty names never).
 fn duplicate_keys(keys: &[String]) -> Vec<bool> {
     keys.iter().map(|k| !k.is_empty() && keys.iter().filter(|other| *other == k).count() > 1).collect()
 }
 
+/// `TextBox.dense`: min height 30, padding 7,4, with its watermark. `name` names it for screen readers: the label
+/// drawn above it, or its watermark when it has none (D034). A syntax box gets its syntax tokens menu on a right-click.
 fn dense(state: &Entity<InputState>, mark: Option<&'static str>, name: &'static str, syntax: Option<sharex_ui::text_menu::TextBoxMenu>, p: &Palette, cx: &App) -> gpui::Div {
     let is_syntax = syntax.is_some();
     let text_box = syntax.unwrap_or_else(|| sharex_ui::text_menu::input(sharex_ui::a11y::text_input(input(state), name), state));
@@ -1037,9 +1037,9 @@ impl CustomUploaderSettings {
                         div()
                             .flex()
                             .gap(px(4.0))
-                            .child(sharex_ui::a11y::name(compact("duplicate", ButtonContent::TextBlock, has_selection, &p), tr(m::CustomUploaderSettingsWindow_Duplicate)).flex_1().h(px(40.0)).child(button_icon(i::COPY, 15.0, false, has_selection, &p)).when(has_selection, |d| d.button_tip(tr(m::CustomUploaderSettingsWindow_Duplicate)).on_click(cx.listener(|this, _, w, cx| this.duplicate(w, cx)))))
-                            .child(sharex_ui::a11y::name(compact("export", ButtonContent::TextBlock, has_selection, &p), tr(m::CustomUploaderSettingsWindow_Export)).flex_1().h(px(40.0)).child(button_icon(i::UPLOAD, 15.0, false, has_selection, &p)).when(has_selection, |d| d.button_tip(tr(m::CustomUploaderSettingsWindow_Export)).on_click(cx.listener(|this, _, w, cx| this.export(w, cx)))))
-                            .child(sharex_ui::a11y::name(compact("remove", ButtonContent::TextBlock, has_selection, &p), tr(m::CustomUploaderSettingsWindow_Remove)).flex_1().h(px(40.0)).child(button_icon(i::TRASH, 15.0, false, has_selection, &p)).when(has_selection, |d| d.button_tip(tr(m::CustomUploaderSettingsWindow_Remove)).on_click(cx.listener(|this, _, w, cx| this.remove(w, cx))))),
+                            .child(sharex_ui::a11y::name(compact("duplicate", ButtonContent::TextBlock, has_selection, &p), tr(m::CustomUploaderSettingsWindow_Duplicate)).flex_1().h(px(40.0)).child(button_icon(i::COPY, 15.0, false, has_selection, &p)).button_tip_if_enabled(has_selection, tr(m::CustomUploaderSettingsWindow_Duplicate)).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.duplicate(w, cx)))))
+                            .child(sharex_ui::a11y::name(compact("export", ButtonContent::TextBlock, has_selection, &p), tr(m::CustomUploaderSettingsWindow_Export)).flex_1().h(px(40.0)).child(button_icon(i::UPLOAD, 15.0, false, has_selection, &p)).button_tip_if_enabled(has_selection, tr(m::CustomUploaderSettingsWindow_Export)).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.export(w, cx)))))
+                            .child(sharex_ui::a11y::name(compact("remove", ButtonContent::TextBlock, has_selection, &p), tr(m::CustomUploaderSettingsWindow_Remove)).flex_1().h(px(40.0)).child(button_icon(i::TRASH, 15.0, false, has_selection, &p)).button_tip_if_enabled(has_selection, tr(m::CustomUploaderSettingsWindow_Remove)).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.remove(w, cx))))),
                     )
                     .child(
                         div()

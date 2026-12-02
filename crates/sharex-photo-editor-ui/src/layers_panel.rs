@@ -796,13 +796,13 @@ impl PhotoEditorWindow {
             // `IconButton`: `Button.icon`, padding 5, 28 by 26, a 16px icon.
             controls::icon_button(("pe-layers-button", n), tip, key, 16.0, (28.0, 26.0), checked)
                 .relative()
-                .when(has_doc, |d| d.tip_styled(tip, crate::window::tooltip_style()))
+                .map(|d| if has_doc { d.tip_styled(tip, crate::window::tooltip_style()) } else { sharex_ui::a11y::help_text(d, tip) })
                 .on_click(cx.listener(move |v, _, window, cx| v.execute(id, window, cx)))
         };
         let adjust_store = self.layers.adjust.clone();
         let adjust = controls::icon_button(("pe-layers-button", 3usize), tr(s::LayersPanel_NewFillOrAdjustmentTip), icons::ADJUSTMENT, 16.0, (28.0, 26.0), false)
             .relative()
-            .when(has_doc, |d| d.tip_styled(tr(s::LayersPanel_NewFillOrAdjustmentTip), crate::window::tooltip_style()))
+            .map(|d| if has_doc { d.tip_styled(tr(s::LayersPanel_NewFillOrAdjustmentTip), crate::window::tooltip_style()) } else { sharex_ui::a11y::help_text(d, tr(s::LayersPanel_NewFillOrAdjustmentTip)) })
             .child(measure(adjust_store))
             .on_click(cx.listener(|v, _, window, cx| v.open_adjustment_flyout(window, cx)));
         let trash_store = self.layers.trash.clone();

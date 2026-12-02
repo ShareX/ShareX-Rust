@@ -272,7 +272,7 @@ fn list(t: Target, state: &Entity<ActionsState>, window: &mut Window, cx: &mut A
                     });
                 })
             })
-            .tip(tr(m::TaskSettingsWindow_EnableAction));
+            .tip_if_enabled(enabled, tr(m::TaskSettingsWindow_EnableAction));
         let select_state = state.clone();
         list = list.child(
             sharex_ui::a11y::OptionA11y::new(SharedString::from(action.name.clone()), index, is_selected, false)

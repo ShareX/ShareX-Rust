@@ -617,7 +617,8 @@ impl Pages {
                         NumberSpec::int(0.0, 100.0),
                         own,
                     )
-                    .tooltip(tr(m::TaskSettingsWindow_WebPCompressionEffortHint)),
+                    // Built on render, so its card's condition is given here: no tip while the section is inherited.
+                    .tooltip_when(tr(m::TaskSettingsWindow_WebPCompressionEffortHint), own),
             });
         }
 
