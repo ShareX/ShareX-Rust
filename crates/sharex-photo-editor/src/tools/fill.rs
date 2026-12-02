@@ -325,7 +325,7 @@ impl Tool for PaintBucketTool {
         let doc = host.document_mut().unwrap();
         let changed = match &pattern {
             Some(pattern) => layer_ops::composite_masked(doc, layer, |x, y| pattern.sample(x, y), Some(&mask), self.opacity, self.blend_mode, None),
-            None => layer_ops::composite_masked(doc, layer, |_, _| fill, Some(&mask), self.opacity, self.blend_mode, None),
+            None => layer_ops::composite_solid_masked(doc, layer, fill, Some(&mask), self.opacity, self.blend_mode, None),
         };
         push_history(host, tr(s::FillTools_PaintBucket));
         host.invalidate_canvas(Some(changed));

@@ -12,7 +12,6 @@ use crate::blend::LayerBlendMode;
 use crate::color::{self, Color};
 use crate::document::ActivePath;
 use crate::geometry::{Matrix, Point, Rect};
-use crate::imaging::mask_ops;
 use crate::layer::{Layer, LayerContent};
 use crate::layer_ops;
 use crate::shape::{ShapeContent, StrokePosition};
@@ -396,8 +395,7 @@ impl ShapeTool {
                 let fill = color::from_color(host.foreground());
                 let doc = host.document_mut().unwrap();
                 let vector = path.to_vector_path(FillType::Winding);
-                let mask = mask_ops::from_path(vector.to_path().as_ref(), FillType::Winding, doc.width(), doc.height(), true);
-                let changed = layer_ops::composite_masked(doc, layer, |_, _| fill, Some(&mask), 1.0, LayerBlendMode::Normal, None);
+                let changed = layer_ops::composite_path_solid(doc, layer, vector.to_path().as_ref(), FillType::Winding, true, fill, 1.0, LayerBlendMode::Normal);
                 push_history(host, history);
                 host.invalidate_canvas(Some(changed));
                 return;

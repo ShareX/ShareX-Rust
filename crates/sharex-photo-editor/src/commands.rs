@@ -140,7 +140,7 @@ impl PhotoDocument {
             }
             if layer.lock_transparency {
                 let fill = color::from_color(background);
-                layer_ops::composite_masked(self, active, |_, _| fill, None, 1.0, LayerBlendMode::Normal, None);
+                layer_ops::composite_solid_masked(self, active, fill, None, 1.0, LayerBlendMode::Normal, None);
             } else {
                 layer_ops::erase_masked(self, active, None, 1.0);
             }

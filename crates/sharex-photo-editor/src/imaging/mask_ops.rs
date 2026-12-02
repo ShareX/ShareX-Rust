@@ -44,12 +44,39 @@ impl SelectionMode {
 ///
 /// The path goes through the port of Skia's scan converters (`sharex_render::scan`), which matches SkiaSharp exactly.
 pub fn from_path(path: Option<&Path>, fill: FillType, width: i32, height: i32, anti_alias: bool) -> Mask {
-    // Skia's own scan converters, inverse fills included (`SKCanvas.DrawPath` into the cleared A8 bitmap).
-    let mut result = Mask::new(width, height, 0);
-    let (w, h) = (result.width() as u32, result.height() as u32);
-    let data = sharex_render::scan::fill_path_mask(path, fill.rule(), fill.is_inverse(), anti_alias, w, h);
-    result.make_mut().data_mut().copy_from_slice(&data);
-    result
+    let (w, h) = (width.max(1) as u32, height.max(1) as u32);
+    let Some(path) = path else {
+        return Mask::new(w as i32, h as i32, if fill.is_inverse() { 255 } else { 0 });
+    };
+    if !fill.is_inverse() && w <= 8191 && h <= 8191 {
+        let b = path.bounds();
+        let l = (b.left().floor() as i64 - 1).max(0);
+        let t = (b.top().floor() as i64 - 1).max(0);
+        let r = (b.right().ceil() as i64 + 1).min(w as i64);
+        let bt = (b.bottom().ceil() as i64 + 1).min(h as i64);
+        if l >= r || t >= bt {
+            return Mask::new(w as i32, h as i32, 0);
+        }
+        let cov_area = (r - l) as u64 * (bt - t) as u64;
+        let doc_area = w as u64 * h as u64;
+        if cov_area < doc_area / 2 {
+            let mut result = Mask::new(w as i32, h as i32, 0);
+            if let Some(cov) = sharex_render::scan::fill_path_coverage(path, fill.rule(), anti_alias, w, h) {
+                let dst = result.make_mut().data_mut();
+                let stride = w as usize;
+                let cw = cov.width as usize;
+                for row in 0..cov.height as usize {
+                    let dst_start = (cov.top as usize + row) * stride + cov.left as usize;
+                    let src_start = row * cw;
+                    dst[dst_start..dst_start + cw].copy_from_slice(&cov.alpha[src_start..src_start + cw]);
+                }
+            }
+            return result;
+        }
+    }
+    // Skia's own scan converters, inverse fills and >8191 px tiled devices included (`SKCanvas.DrawPath`).
+    let data = sharex_render::scan::fill_path_mask(Some(path), fill.rule(), fill.is_inverse(), anti_alias, w, h);
+    Mask::from_data(w as i32, h as i32, data)
 }
 
 /// [`from_path`] for an editable path (`MaskOps.FromPath(path.ToSKPath(), ...)`), with the path's own fill type.
