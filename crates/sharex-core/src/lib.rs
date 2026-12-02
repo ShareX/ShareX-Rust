@@ -2,6 +2,7 @@
 //! compatible with ShareX's JSON files, enums, paths, file naming and the task pipeline.
 
 pub mod clipboard;
+pub mod clipboard_read;
 pub mod debug_log;
 pub mod destinations;
 pub mod drawing;

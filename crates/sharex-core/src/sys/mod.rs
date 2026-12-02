@@ -4,6 +4,8 @@
 mod unix;
 #[cfg(windows)]
 mod windows;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod wayland_clipboard;
 
 use std::path::Path;
 
@@ -58,6 +60,19 @@ pub fn open_append_owner_only(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(not(unix))]
     {
         std::fs::OpenOptions::new().create(true).append(true).open(path)
+    }
+}
+
+/// The bytes of the image on the Wayland clipboard in a format arboard does not read ([`crate::clipboard::pick_image_mime`]
+/// picks it); `None` elsewhere, or without the data-control protocol or such an image.
+pub fn read_clipboard_image_bytes() -> Option<Vec<u8>> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        wayland_clipboard::read_image_bytes()
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        None
     }
 }
 
