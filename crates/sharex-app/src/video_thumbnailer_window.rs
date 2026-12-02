@@ -260,14 +260,11 @@ impl VideoThumbnailerWindow {
             .iter()
             .map(|n| {
                 let value = n.clamp(n.get(&options)).to_string();
-                cx.new(|cx| {
-                    let state = InputState::new(window, cx).default_value(value);
-                    if *n == Number::MaxWidth { state.placeholder(tr(t::VideoThumbnailerWindow_0_keeps_original_size)) } else { state }
-                })
+                cx.new(|cx| InputState::new(window, cx).default_value(value))
             })
             .collect();
         let suffix = cx.new(|cx| InputState::new(window, cx).default_value(options.filename_suffix.clone()));
-        let custom_folder = cx.new(|cx| InputState::new(window, cx).default_value(options.custom_output_directory.clone()).placeholder(tr(t::VideoThumbnailerWindow_Choose_an_output_folder)));
+        let custom_folder = cx.new(|cx| InputState::new(window, cx).default_value(options.custom_output_directory.clone()));
         let mut subscriptions: Vec<Subscription> = Number::ALL
             .iter()
             .zip(&numbers)
@@ -469,7 +466,16 @@ impl VideoThumbnailerWindow {
             .h(px(40.0))
             .pr(px(0.0))
             .when(!enabled, |d| d.opacity(0.5))
-            .child(div().flex_1().min_w_0().mr(px(8.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().disabled(!enabled), number.label()).text_center(), &state)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .mr(px(8.0))
+                    .relative()
+                    .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().disabled(!enabled), number.label()).text_center(), &state))
+                    // The maximum width's placeholder, centred over the text as the centred `TextBox` draws it.
+                    .children(if number == Number::MaxWidth { fields::watermark(&state, tr(t::VideoThumbnailerWindow_0_keeps_original_size), 0.0, cx).map(|w| w.justify_center()) } else { None }),
+            )
             .child(
                 sharex_ui::text_menu::keeps_press(div().h_full().flex())
                     .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-up")), true, can_up, p, step(true)))
@@ -478,12 +484,14 @@ impl VideoThumbnailerWindow {
             .into_any_element()
     }
 
-    fn text_input(&self, state: &Entity<InputState>, name: &'static str, p: &Palette) -> gpui::AnyElement {
+    fn text_input(&self, state: &Entity<InputState>, name: &'static str, placeholder: Option<&'static str>, p: &Palette, cx: &App) -> gpui::AnyElement {
         fields::text_box(p)
             .flex_1()
             .min_w_0()
             .h(px(40.0))
+            .relative()
             .child(div().flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), name), state)))
+            .children(placeholder.and_then(|text| fields::watermark(state, text, 8.0, cx)))
             .into_any_element()
     }
 
@@ -592,7 +600,7 @@ impl Render for VideoThumbnailerWindow {
             .child(row(Number::Count.label(), 125.0, self.numeric(Number::Count, true, &p, cx)))
             .child(row(tr(t::VideoThumbnailerWindow_Image_format), 125.0, self.combo(OpenCombo::Format, &p, window, cx)))
             .child(row(Number::MaxWidth.label(), 125.0, self.numeric(Number::MaxWidth, true, &p, cx)))
-            .child(row(tr(t::VideoThumbnailerWindow_Filename_suffix), 125.0, self.text_input(&self.suffix, tr(t::VideoThumbnailerWindow_Filename_suffix), &p)))
+            .child(row(tr(t::VideoThumbnailerWindow_Filename_suffix), 125.0, self.text_input(&self.suffix, tr(t::VideoThumbnailerWindow_Filename_suffix), None, &p, cx)))
             .child(self.switch("vt-random", tr(t::VideoThumbnailerWindow_Choose_a_random_frame_for_each_thumbnail), o.random_frame, true, |o, v| o.random_frame = v, &p, cx));
 
         let custom = o.output_location == ThumbnailLocationType::CustomFolder;
@@ -609,7 +617,7 @@ impl Render for VideoThumbnailerWindow {
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(self.text_input(&self.custom_folder, tr(t::VideoThumbnailerWindow_Choose_an_output_folder), &p))
+                        .child(self.text_input(&self.custom_folder, tr(t::VideoThumbnailerWindow_Choose_an_output_folder), Some(tr(t::VideoThumbnailerWindow_Choose_an_output_folder)), &p, cx))
                         .child(text_button("vt-browse-folder", tr(t::VideoThumbnailerWindow_Browse), idle, &p).when(idle, |d| d.on_click(cx.listener(|this, _, w, cx| this.browse_folder(w, cx))))),
                 )
             })

@@ -201,8 +201,7 @@ impl QuickTaskMenuEditor {
     /// `ShowItemEditor`: the preset's values (or a new preset's), with the menu text focused and selected.
     fn open_editor(&mut self, editing: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let task = editing.and_then(|i| presets(cx).get(i).cloned()).unwrap_or_default();
-        let placeholder = name_placeholder(task.after_capture_tasks, task.after_upload_tasks);
-        let name = cx.new(|cx| InputState::new(window, cx).default_value(task.name.clone().unwrap_or_default()).placeholder(placeholder));
+        let name = cx.new(|cx| InputState::new(window, cx).default_value(task.name.clone().unwrap_or_default()));
         name.update(cx, |state, cx| {
             state.focus(window, cx);
             state.select_all(window, cx);
@@ -227,12 +226,11 @@ impl QuickTaskMenuEditor {
         self.changed(cx);
     }
 
-    /// A task's check box changed: the editor's tasks and the menu text's placeholder follow.
-    fn set_tasks(&mut self, change: impl FnOnce(&mut ItemEditor), window: &mut Window, cx: &mut Context<Self>) {
+    /// A task's check box changed: the editor's tasks change, and the menu text's placeholder (drawn from them at each
+    /// render, as a `fields::watermark`) follows.
+    fn set_tasks(&mut self, change: impl FnOnce(&mut ItemEditor), _window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = &mut self.editor else { return };
         change(editor);
-        let placeholder = name_placeholder(editor.capture, editor.upload);
-        editor.name.update(cx, |state, cx| state.set_placeholder(placeholder, window, cx));
         cx.notify();
     }
 
@@ -414,7 +412,12 @@ impl QuickTaskMenuEditor {
                     .gap(px(3.0))
                     .child(div().line_height(px(18.0)).font_weight(FontWeight::NORMAL).child(menu_text))
                     // `TextBox.form-control`: at least 32 high, padding 8,4.
-                    .child(sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&editor.name, cx), true, &p).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(sharex_ui::form::frame_input(&editor.name).w_full(), menu_text), &editor.name)))
+                    .child(
+                        sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&editor.name, cx), true, &p)
+                            .relative()
+                            .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(sharex_ui::form::frame_input(&editor.name).w_full(), menu_text), &editor.name))
+                            .children(sharex_ui::fields::watermark(&editor.name, name_placeholder(editor.capture, editor.upload), 8.0, cx)),
+                    )
                     .child(hint(tr(m::QuickTaskMenuEditorWindow_MenuTextHint), &p)),
             )
             .child(

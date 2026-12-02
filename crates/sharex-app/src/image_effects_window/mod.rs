@@ -339,8 +339,9 @@ impl ImageEffectsWindow {
     ) -> Self {
         let model = EffectsModel::new(presets, selected);
         let source = Arc::new(source.unwrap_or_else(|| sample::sample_image(&Theme::get(cx).palette)));
-        let preset_name = cx.new(|cx| InputState::new(window, cx).placeholder(tr(s::ImageEffectsWindow_Preset_name)));
-        let effect_name = cx.new(|cx| InputState::new(window, cx).placeholder(tr(s::ImageEffectsWindow_Custom_effect_name)));
+        // Their placeholders are `fields::watermark`s, in the Fluent placeholder colour (the kit's own is not).
+        let preset_name = cx.new(|cx| InputState::new(window, cx));
+        let effect_name = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = vec![
             // `PresetName`.
             cx.subscribe_in(&preset_name, window, |this: &mut Self, state, e: &InputEvent, _, cx| {
