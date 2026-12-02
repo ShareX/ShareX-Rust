@@ -249,8 +249,8 @@ pub fn text_card_height(has_title: bool, body_lines: usize, buttons: Option<f32>
 
 /// Where the window goes in a work area (`GetHorizontalPosition`, `GetVerticalPosition`). `inset` is the card's
 /// distance from the edge; the shadow margin lies outside the card, so it is taken off.
-pub fn window_origin(placement: ContentAlignment, area: Bounds<Pixels>, window: (f32, f32), inset: f32) -> (f32, f32) {
-    let offset = inset.max(0.0) - SHADOW_MARGIN;
+pub fn window_origin(placement: ContentAlignment, area: Bounds<Pixels>, window: (f32, f32), inset: f32, margin: f32) -> (f32, f32) {
+    let offset = inset.max(0.0) - margin;
     let (ax, ay) = (f32::from(area.origin.x), f32::from(area.origin.y));
     let (aw, ah) = (f32::from(area.size.width), f32::from(area.size.height));
     use ContentAlignment::*;
@@ -850,9 +850,9 @@ pub struct LayerToast {
 /// a surface that is not anchored on that axis; with no anchor it sits in the middle). The margin is the card's
 /// `inset` from the edge less the shadow margin, as in [`window_origin`], on the anchored edges only. `size` is never
 /// below 1x1: a 0x0 surface becomes a 0x0 viewport, a protocol error that drops the connection.
-pub fn layer_toast(placement: ContentAlignment, window: (f32, f32), inset: f32) -> LayerToast {
+pub fn layer_toast(placement: ContentAlignment, window: (f32, f32), inset: f32, shadow: f32) -> LayerToast {
     use ContentAlignment::*;
-    let margin = inset.max(0.0) - SHADOW_MARGIN;
+    let margin = inset.max(0.0) - shadow;
     let top = matches!(placement, TopLeft | TopCenter | TopRight);
     let bottom = matches!(placement, BottomLeft | BottomCenter | BottomRight);
     let left = matches!(placement, TopLeft | MiddleLeft | BottomLeft);
@@ -1358,17 +1358,42 @@ fn fallback_action(is_layer: bool, unsupported: bool) -> (bool, bool) {
     (is_layer, is_layer && unsupported)
 }
 
+/// The shadow margin around the card at `scale`: Avalonia rounds it on its own (14px is 17.5 device pixels at 125%: 18,
+/// 24.5 at 175%: 24), so the window, the card's place, its hit rectangle and the placement all take this one (#1087).
+/// `scale` is the display's scale where it is known before the window opens (Windows); elsewhere 1.0, which keeps the
+/// logical sizes (a Wayland layer surface learns its scale from the compositor only after it opens).
+fn shadow_margin(scale: f32) -> f32 {
+    sharex_ui::layout_round::round(SHADOW_MARGIN, scale)
+}
+
+/// The card's size at `scale`, rounded up to device pixels as Avalonia rounds a desired size; at 100% as it was.
+fn card_size(layout: &CardLayout, scale: f32) -> (f32, f32) {
+    if scale == 1.0 {
+        return (layout.width, layout.height);
+    }
+    (sharex_ui::layout_round::round_up(layout.width, scale), sharex_ui::layout_round::round_up(layout.height, scale))
+}
+
+/// The toast window: the card and the shadow margin around it, so at 125% the window is 536x130 as the reference's.
+fn window_size(layout: &CardLayout, scale: f32) -> (f32, f32) {
+    let (w, h) = card_size(layout, scale);
+    let margin = 2.0 * shadow_margin(scale);
+    (w + margin, h + margin)
+}
+
 fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, place: Placement, cx: &mut App) {
     // ShareX loads the new notification into the window on screen (`LoadConfig`), so one replacing another never
     // leaves the screen empty: the one on screen stays until the new window has drawn its first frame.
     let previous = cx.default_global::<NotificationGlobal>().window.take();
     let layout = card_layout(&config, |width| count_body_lines(&config.text, width, cx));
-    let window_size = (layout.width + 2.0 * SHADOW_MARGIN, layout.height + 2.0 * SHADOW_MARGIN);
+    let layered = presentation() == ToastPresentation::LayerWindow;
+    let layout_scale = sharex_ui::window_place::display_scale(place.display, cx).filter(|_| !layered).unwrap_or(1.0);
+    let window_size = window_size(&layout, layout_scale);
     // `Offset` is in device pixels, as in ShareX, while the shadow margin scales with the monitor.
     let inset = config.offset.max(0) as f32 / place.scale;
-    let (x, y) = window_origin(config.placement, place.area, window_size, inset);
+    let (x, y) = window_origin(config.placement, place.area, window_size, inset, shadow_margin(layout_scale));
     // On a Wayland compositor the card is a layer surface: it anchors itself, so `x` and `y` are not used there.
-    let layer_spec = (presentation() == ToastPresentation::LayerWindow).then(|| layer_toast(config.placement, window_size, inset));
+    let layer_spec = (presentation() == ToastPresentation::LayerWindow).then(|| layer_toast(config.placement, window_size, inset, shadow_margin(layout_scale)));
     let layer = layer_spec.as_ref().and_then(crate::sys::layer_toast::window_kind);
     let is_layer = layer.is_some();
     let (bw, bh) = layer_spec.filter(|_| is_layer).map(|spec| spec.size).unwrap_or(window_size);
@@ -1395,15 +1420,16 @@ fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, pl
         let scale = window.scale_factor();
         let device = |v: f32| (v * scale).round() as i32;
         let rect = (device(x), device(y), device(window_size.0), device(window_size.1));
-        let margin = device(SHADOW_MARGIN);
+        let margin = device(shadow_margin(layout_scale));
         let card_rect = (rect.0 + margin, rect.1 + margin, rect.2 - 2 * margin, rect.3 - 2 * margin);
         crate::platform::make_notification_window(window, rect, cx);
         if is_layer {
-            let card = Bounds::new(point(px(SHADOW_MARGIN), px(SHADOW_MARGIN)), size(px(layout.width), px(layout.height)));
+            let (m, (w, h)) = (shadow_margin(layout_scale), card_size(&layout, layout_scale));
+            let card = Bounds::new(point(px(m), px(m)), size(px(w), px(h)));
             crate::sys::layer_toast::restrict_input(window, card);
         }
         cx.new(|cx| {
-            let mut view = NotificationWindow::new(config, layout, preview, card_rect);
+            let mut view = NotificationWindow::new(config, layout, preview, card_rect, layout_scale);
             view.replaces = previous;
             cx.spawn_in(window, async move |this, cx| {
                 loop {
@@ -1454,6 +1480,8 @@ pub struct NotificationWindow {
     /// The card in desktop pixels (x, y, width, height) when the window opened, for where the window's place cannot
     /// be read.
     card_rect: (i32, i32, i32, i32),
+    /// The scale the card and its margin are rounded at ([`shadow_margin`]): the display's on Windows, else 1.0.
+    layout_scale: f32,
     /// A hover button was pressed, so the card's own click does not run.
     button_pressed: bool,
     /// The hover button held down by the left button, drawn pressed.
@@ -1473,9 +1501,10 @@ pub struct NotificationWindow {
 }
 
 impl NotificationWindow {
-    fn new(config: Arc<NotificationConfig>, layout: CardLayout, preview: Option<Arc<RenderImage>>, card_rect: (i32, i32, i32, i32)) -> Self {
+    fn new(config: Arc<NotificationConfig>, layout: CardLayout, preview: Option<Arc<RenderImage>>, card_rect: (i32, i32, i32, i32), layout_scale: f32) -> Self {
         let clock = ToastClock::new(config.duration, config.fade_duration, Instant::now());
         Self {
+            layout_scale,
             config,
             layout,
             preview,
@@ -1511,7 +1540,7 @@ impl NotificationWindow {
         // notification that opens under a still pointer stays; where it is unknown, the card's hover events.
         let scale = window.scale_factor();
         let card = crate::platform::window_rect(window).map_or(self.card_rect, |(x, y, w, h)| {
-            let margin = (SHADOW_MARGIN * scale).round() as i32;
+            let margin = (shadow_margin(self.layout_scale) * scale).round() as i32;
             (x + margin, y + margin, w - 2 * margin, h - 2 * margin)
         });
         let pointer = sharex_capture::cursor_position();
@@ -1907,13 +1936,14 @@ impl Render for NotificationWindow {
         let p = Palette::dark();
         let font = sharex_ui::Theme::get(cx).font_family;
         let layout = self.layout;
+        let (card_w, card_h) = card_size(&layout, self.layout_scale);
         let has_image = self.preview.is_some();
         let show_buttons = self.hovered && !self.config.visible_buttons().is_empty();
         let mut card = div()
             .id("notification-card")
             .relative()
-            .w(px(layout.width))
-            .h(px(layout.height))
+            .w(px(card_w))
+            .h(px(card_h))
             .rounded(px(4.0))
             .scaled_border(1.0)
             .border_color(hsla(p.accent_border))
@@ -1961,7 +1991,7 @@ impl Render for NotificationWindow {
         div()
             .relative()
             .size_full()
-            .p(px(SHADOW_MARGIN))
+            .p(px(shadow_margin(self.layout_scale)))
             .font_family(font)
             .opacity(self.opacity)
             .child(moves)
@@ -2126,12 +2156,12 @@ mod tests {
     fn windows_go_in_the_corner_of_the_work_area() {
         // The window is the card plus 14 px of shadow; the card sits `offset` px from the edge.
         let w = (428.0, 128.0);
-        assert_eq!(window_origin(ContentAlignment::BottomRight, area(), w, 5.0), (100.0 + 1000.0 - 428.0 + 9.0, 50.0 + 600.0 - 128.0 + 9.0));
-        assert_eq!(window_origin(ContentAlignment::TopLeft, area(), w, 5.0), (100.0 - 9.0, 50.0 - 9.0));
-        assert_eq!(window_origin(ContentAlignment::MiddleCenter, area(), w, 5.0), (100.0 + 286.0, 50.0 + 236.0));
-        assert_eq!(window_origin(ContentAlignment::TopCenter, area(), w, -20.0), (386.0, 50.0 - 14.0));
+        assert_eq!(window_origin(ContentAlignment::BottomRight, area(), w, 5.0, SHADOW_MARGIN), (100.0 + 1000.0 - 428.0 + 9.0, 50.0 + 600.0 - 128.0 + 9.0));
+        assert_eq!(window_origin(ContentAlignment::TopLeft, area(), w, 5.0, SHADOW_MARGIN), (100.0 - 9.0, 50.0 - 9.0));
+        assert_eq!(window_origin(ContentAlignment::MiddleCenter, area(), w, 5.0, SHADOW_MARGIN), (100.0 + 286.0, 50.0 + 236.0));
+        assert_eq!(window_origin(ContentAlignment::TopCenter, area(), w, -20.0, SHADOW_MARGIN), (386.0, 50.0 - 14.0));
         // At 200% the 5 device pixels are 2.5 logical pixels: ShareX keeps the card 5 device pixels from the edge.
-        assert_eq!(window_origin(ContentAlignment::TopLeft, area(), w, 2.5), (100.0 - 11.5, 50.0 - 11.5));
+        assert_eq!(window_origin(ContentAlignment::TopLeft, area(), w, 2.5, SHADOW_MARGIN), (100.0 - 11.5, 50.0 - 11.5));
     }
 
     #[test]
@@ -2197,21 +2227,21 @@ mod tests {
             (BottomRight, (false, true, true, false), (0.0, m, m, 0.0)),
         ];
         for (placement, (top, right, bottom, left), margin) in cases {
-            let spec = layer_toast(placement, w, 5.0);
+            let spec = layer_toast(placement, w, 5.0, SHADOW_MARGIN);
             assert_eq!((spec.top, spec.right, spec.bottom, spec.left), (top, right, bottom, left), "{placement:?}");
             assert_eq!(spec.margin, margin, "{placement:?}");
             assert_eq!(spec.size, w);
         }
         // A larger inset moves the card in, a negative one is no inset.
-        assert_eq!(layer_toast(ContentAlignment::BottomRight, w, 40.0).margin, (0.0, 26.0, 26.0, 0.0));
-        assert_eq!(layer_toast(ContentAlignment::BottomRight, w, -20.0).margin, (0.0, -14.0, -14.0, 0.0));
+        assert_eq!(layer_toast(ContentAlignment::BottomRight, w, 40.0, SHADOW_MARGIN).margin, (0.0, 26.0, 26.0, 0.0));
+        assert_eq!(layer_toast(ContentAlignment::BottomRight, w, -20.0, SHADOW_MARGIN).margin, (0.0, -14.0, -14.0, 0.0));
     }
 
     #[test]
     fn a_layer_surface_is_never_empty() {
         for placement in [ContentAlignment::TopLeft, ContentAlignment::MiddleCenter, ContentAlignment::BottomRight] {
-            assert_eq!(layer_toast(placement, (0.0, 0.0), 5.0).size, (1.0, 1.0));
-            assert_eq!(layer_toast(placement, (-3.0, 0.2), 5.0).size, (1.0, 1.0));
+            assert_eq!(layer_toast(placement, (0.0, 0.0), 5.0, SHADOW_MARGIN).size, (1.0, 1.0));
+            assert_eq!(layer_toast(placement, (-3.0, 0.2), 5.0, SHADOW_MARGIN).size, (1.0, 1.0));
         }
     }
 

@@ -143,6 +143,8 @@ impl Number {
 }
 
 pub struct ImageCombinerWindow {
+    /// The Layout panel's rows, for the Grid's `RowSpacing="10"` (#1087).
+    layout_rows: sharex_ui::layout_round::Measured,
     list: ImageList,
     task: TaskSettings,
     options: ImageCombinerOptions,
@@ -169,6 +171,7 @@ impl ImageCombinerWindow {
             cx.subscribe_in(&wrap_input, window, |this: &mut Self, state, e: &InputEvent, window, cx| this.number_event(Number::WrapAfter, state, e, window, cx)),
         ];
         Self {
+            layout_rows: Default::default(),
             list: ImageList::default(),
             task,
             options,
@@ -595,25 +598,20 @@ impl ImageCombinerWindow {
                 text,
             )
         };
-        tool_panel(p)
-            .p(px(16.0))
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(section_heading(tr(s::ImageCombinerWindow_Layout), p))
-            .child(div().flex().items_center().gap(px(10.0)).child(label(tr(s::ImageCombinerWindow_Orientation))).child(div().flex().items_center().gap(px(16.0)).child(horizontal).child(vertical)))
-            .child(
-                div()
+        // Avalonia places the Grid's rows at the running sum of their heights and the 10px spacings, rounded.
+        let rows = vec![
+            section_heading(tr(s::ImageCombinerWindow_Layout), p).into_any_element(),
+            div().flex().items_center().gap(px(10.0)).child(label(tr(s::ImageCombinerWindow_Orientation))).child(div().flex().items_center().gap(px(16.0)).child(horizontal).child(vertical)).into_any_element(),
+            div()
                     .flex()
                     .items_center()
                     .gap(px(10.0))
                     .child(label(tr(s::ImageCombinerWindow_Alignment)))
                     .child(self.alignment_combo(p, window, cx))
                     .child(label(tr(s::ImageCombinerWindow_Spacing)))
-                    .child(self.numeric(Number::Space, p, cx)),
-            )
-            .child(
-                div()
+                    .child(self.numeric(Number::Space, p, cx))
+                .into_any_element(),
+            div()
                     .flex()
                     .items_center()
                     .gap(px(10.0))
@@ -621,8 +619,10 @@ impl ImageCombinerWindow {
                     .child(self.numeric(Number::WrapAfter, p, cx))
                     // `Grid.ColumnSpan="2"` over the 120px label column and the `*` column, so the number box keeps the
                     // width of the Alignment box above it. The check box is left aligned in it.
-                    .child(div().flex_grow(1.0).flex_shrink(1.0).flex_basis(px(130.0)).min_w_0().flex().child(auto_fill)),
-            )
+                    .child(div().flex_grow(1.0).flex_shrink(1.0).flex_basis(px(130.0)).min_w_0().flex().child(auto_fill))
+                .into_any_element(),
+        ];
+        tool_panel(p).p(px(16.0)).flex().flex_col().children(self.layout_rows.column(rows, 10.0, false, window.scale_factor()))
     }
 
     fn preview_panel(&self, p: &Palette) -> impl IntoElement {
