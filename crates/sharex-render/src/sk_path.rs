@@ -97,6 +97,11 @@ mod arc_tests {
         let mut oval = SkPath::new();
         oval.add_oval(0.0, 0.0, 20.0, 20.0, 1);
         assert_eq!(full, oval);
+        let mut back = SkPath::new();
+        back.add_arc(0.0, 0.0, 20.0, 20.0, 0.0, -360.0);
+        let mut ccw = SkPath::new();
+        ccw.add_oval_dir(0.0, 0.0, 20.0, 20.0, true, 1);
+        assert_eq!(back, ccw);
         // An arc after a point lines to its start unless it is already there.
         let mut p = SkPath::new();
         p.move_to(5.0, 5.0);
@@ -277,18 +282,18 @@ impl SkPath {
     }
 
     /// `addArc(oval, startAngle, sweepAngle)` (`SKPath.AddArc`), angles in degrees: a sweep of a full turn or more
-    /// from a multiple of 90 degrees is the oval (clockwise only here), else `arcTo` with a forced move.
+    /// from a multiple of 90 degrees is the oval, in the sweep's direction, else `arcTo` with a forced move.
     pub fn add_arc(&mut self, l: f32, t: f32, r: f32, b: f32, start: f32, sweep: f32) {
         if !(l < r && t < b) || sweep == 0.0 {
             return;
         }
-        if sweep >= 360.0 {
+        if sweep >= 360.0 || sweep <= -360.0 {
             let over90 = start / 90.0;
             let over90_i = (over90 + 0.5).floor();
             if (over90 - over90_i).abs() <= NEARLY_ZERO {
                 let index = (over90_i + 1.0) % 4.0;
                 let index = if index < 0.0 { index + 4.0 } else { index };
-                self.add_oval(l, t, r, b, index as usize);
+                self.add_oval_dir(l, t, r, b, sweep < 0.0, index as usize);
                 return;
             }
         }

@@ -9343,14 +9343,21 @@ fn stripe_overlay(source: &RgbaImage, v: &Values) -> RgbaImage {
     let c = with_alpha(c, (c[3] as f32 * alpha) as u8);
     let diagonal = (w * w + h * h).sqrt();
     let count = (diagonal / period as f32) as i32 + 2;
-    // `SKCanvas.RotateDegrees(angle, px, py)`: `SkMatrix::setSinCos(sin, cos, px, py)` with the sine and cosine
-    // snapped to 0 near it. A rectangle drawn under a rotation is a path mapped to the device.
-    let rad = v.int("angle") as f32 * (PI / 180.0);
-    let snap = |x: f32| if x.abs() <= 1.0 / 65536.0 { 0.0 } else { x };
-    let (sin, cos) = (snap(rad.sin()), snap(rad.cos()));
+    // `SKCanvas.RotateDegrees(angle, px, py)`: nothing for a whole turn, else SkiaSharp's `Translate(px, py)`,
+    // `RotateDegrees(angle)` (sine and cosine snapped to 0 near it) and `Translate(-px, -py)`, the last folded into
+    // the matrix by `SkMatrix::preTranslate`. A rectangle drawn under a rotation is a path mapped to the device.
+    let angle = v.int("angle");
     let (px, py) = (w / 2.0, h / 2.0);
-    let one_minus_cos = 1.0 - cos;
-    let transform = Transform::from_row(cos, sin, -sin, cos, sin * py + one_minus_cos * px, -sin * px + one_minus_cos * py);
+    let transform = if angle % 360 == 0 {
+        Transform::identity()
+    } else {
+        let rad = angle as f32 * (PI / 180.0);
+        let snap = |x: f32| if x.abs() <= 1.0 / 65536.0 { 0.0 } else { x };
+        let (sin, cos) = (snap(rad.sin()), snap(rad.cos()));
+        let tx = px + (cos * -px + -sin * -py);
+        let ty = py + (sin * -px + cos * -py);
+        Transform::from_row(cos, sin, -sin, cos, tx, ty)
+    };
     let start_x = -diagonal / 2.0 + w / 2.0;
     let start_y = -diagonal / 2.0 + h / 2.0;
     for i in 0..count {

@@ -742,9 +742,10 @@ impl Canvas {
         self.apply(&writes, color, through_aa_clip);
     }
 
-    /// `SKCanvas.Clear(color)`: every pixel set to `color` (straight), whatever the clip. Skia draws it through the
-    /// raster pipeline's uniform colour: premultiplied in floats and stored as `(v * 255 + 0.5)` truncated, or the
-    /// colour itself on an unpremultiplied bitmap.
+    /// `SKCanvas.Clear(color)`: the pixels inside the clip set to `color` (straight). Skia draws it through the
+    /// raster pipeline's uniform colour with Source blending: premultiplied in floats and stored as `(v * 255 + 0.5)`
+    /// truncated, or the colour itself on an unpremultiplied bitmap. A partly covering antialiased clip blends it
+    /// by the coverage, in floats; that case isn't checked against Skia, as no effect clears through one.
     pub fn clear(&mut self, color: [u8; 4]) {
         let px = if self.unpremul {
             color
@@ -753,7 +754,30 @@ impl Canvas {
             let pm = |c: u8| ((c as f32 * (1.0 / 255.0)) * a * 255.0 + 0.5) as u8;
             [pm(color[0]), pm(color[1]), pm(color[2]), color[3]]
         };
-        self.pixels.fill(px);
+        if self.empty {
+            return;
+        }
+        let w = self.width as usize;
+        match &self.clip {
+            Clip::Rect(r) => {
+                for y in r.top().max(0)..r.bottom().min(self.height as i32) {
+                    let row = y as usize * w;
+                    self.pixels[row + r.left().max(0) as usize..row + r.right().min(w as i32) as usize].fill(px);
+                }
+            }
+            Clip::Aa { alpha, .. } => {
+                for (d, &c) in self.pixels.iter_mut().zip(alpha.iter()) {
+                    match c {
+                        0 => {}
+                        255 => *d = px,
+                        c => {
+                            let t = c as f32 * (1.0 / 255.0);
+                            *d = [0, 1, 2, 3].map(|k| (d[k] as f32 + (px[k] as f32 - d[k] as f32) * t + 0.5) as u8);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// `SKCanvas.DrawRect(rect, paint)` with an antialiased stroke paint of `width` (more than 0) and miter joins,
@@ -981,6 +1005,20 @@ mod tests {
         c.draw_image(0, 0, 8, &[[255, 0, 0, 255]; 64], false);
         assert_eq!(c.pixels()[0], [0, 0, 0, 0]);
         assert_eq!(c.pixels()[4 * 8 + 4], [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn clear_keeps_to_the_clip() {
+        let mut c = Canvas::new(4, 4);
+        c.clear([255, 0, 0, 128]);
+        assert_eq!(c.pixels()[0], [128, 0, 0, 128]);
+        let mut rect = SkPath::new();
+        rect.add_rect(1.0, 1.0, 3.0, 3.0, 0);
+        c.save();
+        c.clip_path(&rect, FillRule::Winding);
+        c.clear([0, 0, 255, 255]);
+        c.restore();
+        assert_eq!((c.pixels()[0], c.pixels()[5]), ([128, 0, 0, 128], [0, 0, 255, 255]));
     }
 
     #[test]
