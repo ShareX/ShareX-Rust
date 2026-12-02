@@ -409,6 +409,13 @@ impl Palette {
         }
     }
 
+    /// A `TextBox`'s placeholder: Fluent's `PART_Watermark` draws `TextControlPlaceholderForeground` (the base colour at
+    /// 0x99) under its 0.5 opacity, so the base colour at 0x4C. Measured on the C# Hash checker (#1123): #ACACAD at the
+    /// darkest over the light #F5F5F7 and #6C6C6C over the dark #2E2E2E.
+    pub fn placeholder(&self) -> Rgba8 {
+        Rgba8 { a: 0x4C, ..self.text_strong }
+    }
+
     /// Fluent's `RepeatButtonBackgroundDisabled` (`SystemControlBackgroundBaseLowBrush`, the base colour at 0x33) over
     /// `under`, flattened: a spinner button at the end of its range. Measured on the C# QR code window's size box at
     /// 0, #1112: #585858 over the dark #2E2E2E and #C4C4C6 over the light #F5F5F7.
@@ -525,6 +532,9 @@ mod tests {
         // The Capture menu's submenu chevrons: black at 0xCC over the light menu, `Text` on the dark one.
         assert_eq!(over(light.submenu_chevron(), 0xF2), 0x30);
         assert_eq!(dark.submenu_chevron(), dark.text);
+        // The Hash checker's placeholders over each theme's control background.
+        assert_eq!(over(light.placeholder(), 0xF5), 0xAC);
+        assert_eq!(over(dark.placeholder(), 0x2E), 0x6C);
     }
 
     #[test]

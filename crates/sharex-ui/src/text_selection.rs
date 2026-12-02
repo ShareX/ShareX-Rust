@@ -15,8 +15,8 @@
 //! different from the reference is in `docs/rust/DIFFERENCES.md`: a masked box (a password) draws no decorations, so
 //! its dots keep the text colour on the accent.
 //!
-//! ShareX sets no other text decorations on its boxes, so this owns them; a box that ever needs its own has to merge
-//! them with these.
+//! This owns the boxes' text decorations: the only others ShareX sets, the link underlines of a box
+//! [`crate::text_links::underline`] marks, are merged in here.
 
 use crate::{hsla, Theme};
 use gpui::component::input::{InputState, TextDecoration, TextareaState};
@@ -79,6 +79,7 @@ trait Selectable: Sized + 'static {
     fn focus(&self, cx: &App) -> FocusHandle;
     fn shows_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Range<usize>>;
     fn decorate(&mut self, decorations: Vec<TextDecoration>, cx: &mut Context<Self>);
+    fn text(&self) -> String;
 }
 
 macro_rules! selectable {
@@ -98,6 +99,10 @@ macro_rules! selectable {
             fn decorate(&mut self, decorations: Vec<TextDecoration>, cx: &mut Context<Self>) {
                 // It compares, and redraws only on a change.
                 self.set_decorations(decorations, cx);
+            }
+
+            fn text(&self) -> String {
+                self.value().to_string()
             }
         }
     };
@@ -150,6 +155,7 @@ fn follow<S: Selectable>(s: &mut S, window: Option<&mut Window>, cx: &mut Contex
 fn refresh<S: Selectable>(s: &mut S, popup: &Rc<RefCell<Option<Subscription>>>, window: &mut Window, cx: &mut Context<S>) {
     let Some(theme) = cx.try_global::<Theme>() else { return };
     let colour = selected_text(&theme.palette);
+    let link = hsla(theme.palette.link);
     let range = s.shows_selection(window, cx);
     // Shown through a popup's focus: look again when that focus leaves.
     let through_popup = range.as_ref().is_some_and(|r| !r.is_empty()) && !s.focus(cx).is_focused(window);
@@ -157,7 +163,11 @@ fn refresh<S: Selectable>(s: &mut S, popup: &Rc<RefCell<Option<Subscription>>>, 
         let popup = popup.clone();
         cx.on_focus_out(&f, window, move |s, _, window, cx| refresh(s, &popup, window, cx))
     });
-    s.decorate(decorations(range.clone().unwrap_or_default(), range.is_some(), colour), cx);
+    let mut list = decorations(range.clone().unwrap_or_default(), range.is_some(), colour);
+    if crate::text_links::marked(cx.entity_id(), cx) {
+        list.extend(crate::text_links::underlines(&s.text(), link));
+    }
+    s.decorate(list, cx);
 }
 
 #[cfg(test)]

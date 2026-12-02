@@ -446,13 +446,14 @@ impl UploadDialog {
             .min_h_0()
             .flex()
             .child(
+                // The `TextBox`'s own `Background="Transparent"` and `BorderThickness="0"` outrank ShareX's untriggered
+                // `PART_BorderElement` style (a template binding beats a style setter), so at rest the box shows the
+                // card through it with no border. Only ShareX's `:pointerover` fill and Fluent's `:focus` border
+                // (`TextControlBorderThemeThicknessFocused`, a triggered style) apply.
                 content_text(div())
                     .flex_1()
                     .min_w_0()
                     .rounded(px(4.0))
-                    .scaled_border(1.0)
-                    .border_color(hsla(p.border))
-                    .bg(hsla(p.control_background))
                     .hover(move |s| s.bg(hover))
                     .child(sharex_ui::text_menu::frame(true))
                     .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(state, cx), true, p))

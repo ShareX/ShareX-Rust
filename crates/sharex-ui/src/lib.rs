@@ -40,6 +40,7 @@ pub mod save_dialog;
 pub mod scroll_bar;
 pub mod selectable_text;
 pub mod text_area;
+pub mod text_links;
 pub mod text_menu;
 pub mod text_selection;
 pub mod tooltip;
