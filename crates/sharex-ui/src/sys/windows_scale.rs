@@ -45,7 +45,7 @@ mod patch {
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
     /// Rewrites the three functions. Each function's body is longer than the code written over its start (checked on
-    /// Windows 11 26300: 40 bytes or more before the first return).
+    /// Windows 11 26300: 28 bytes or more before the first return).
     pub(super) unsafe fn install(dpi: u32) -> Result<(), &'static str> {
         let d = dpi.to_le_bytes();
         // GetDpiForWindow(hwnd): mov eax, dpi; ret

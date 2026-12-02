@@ -15,12 +15,12 @@ using System;
 using System.Globalization;
 using System.Runtime.InteropServices;
 
-internal static unsafe class StartupHook
+internal static class StartupHook
 {
     public static void Initialize()
     {
         var value = Environment.GetEnvironmentVariable("SHAREX_DEBUG_SCALE_FACTOR");
-        if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var scale) || scale < 1 || scale > 4)
+        if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var scale) || !(scale >= 1 && scale <= 4))
         {
             return;
         }
