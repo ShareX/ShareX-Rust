@@ -3,6 +3,31 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::RwLock;
+
+/// `HelpersOptions.BrowserPath`: the program links open in, empty for the system's default browser.
+static BROWSER_PATH: RwLock<String> = RwLock::new(String::new());
+
+/// Sets the program [`open_url`] opens links in (`ApplicationConfig.BrowserPath`); empty for the default browser.
+pub fn set_browser_path(path: &str) {
+    if let Ok(mut current) = BROWSER_PATH.write()
+        && *current != path
+    {
+        *current = path.to_string();
+    }
+}
+
+/// The program links open in, when one is set.
+fn browser_path() -> Option<String> {
+    BROWSER_PATH.read().ok().map(|p| p.trim().to_string()).filter(|p| !p.is_empty())
+}
+
+/// How [`open_url`] opens `url`: with the chosen browser, the URL its one argument, or with the system.
+fn url_opener(url: &str, browser: Option<String>) -> Option<Command> {
+    let mut command = Command::new(browser?);
+    command.arg(url);
+    Some(command)
+}
 
 /// Validates that `raw` is a trimmed `http://` or `https://` URL with a non-empty host and no whitespace or control
 /// characters (`URLHelpers.OpenURL`).
@@ -75,6 +100,13 @@ pub fn open_url(url: &str) {
         log::warn!("refused to open invalid URL: {}", redact_url_for_log(url));
         return;
     };
+    // `URLHelpers.OpenURL`: the chosen browser with the URL, and nothing else when it fails to start.
+    if let Some(mut command) = url_opener(valid, browser_path()) {
+        if let Err(e) = command.spawn() {
+            log::error!("cannot open {} in the chosen browser: {e}", redact_url_for_log(valid));
+        }
+        return;
+    }
     #[cfg(target_os = "windows")]
     let r = Command::new("rundll32")
         .args(["url.dll,FileProtocolHandler", valid])
@@ -121,6 +153,15 @@ pub fn show_in_explorer(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_open_in_the_chosen_browser_when_there_is_one() {
+        assert!(url_opener("https://example.com/", None).is_none(), "the system opens it");
+        let command = url_opener("https://example.com/a b", Some("C:/Browsers/firefox.exe".into())).expect("the browser");
+        assert_eq!(command.get_program(), "C:/Browsers/firefox.exe");
+        // The URL is one argument, spaces and all.
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["https://example.com/a b"]);
+    }
 
     #[test]
     fn validate_open_url_accepts_http_and_https_and_trims() {

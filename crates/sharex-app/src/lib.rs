@@ -750,6 +750,7 @@ pub fn show_forwarded_startup_errors(startup: sharex_core::paths::PersonalPathSt
 /// The rest of `run`, after the start screen: recent colors, hotkeys, tray, the main window and the command line.
 fn start(options: StartOptions, silent: bool, cx: &mut App) {
     bind_recent_colors(cx);
+    bind_browser_path(cx);
     hotkeys::init(cx);
     tray::init(cx);
     // Without a tray icon a silent start would leave no way to reach ShareX.
@@ -922,6 +923,14 @@ fn bind_recent_colors(cx: &mut App) {
         AppState::get_mut(cx).config.recent_colors = colors;
     })
     .detach();
+}
+
+/// `HelpersOptions.BrowserPath = settings.BrowserPath` (`ApplicationSettingsRuntime.ApplyCore`): links open in the
+/// chosen browser, from now on and whenever the setting changes.
+fn bind_browser_path(cx: &mut App) {
+    sharex_core::shell::set_browser_path(AppState::get(cx).config.browser_path.as_deref().unwrap_or(""));
+    cx.observe_global::<AppState>(|cx| sharex_core::shell::set_browser_path(AppState::get(cx).config.browser_path.as_deref().unwrap_or("")))
+        .detach();
 }
 
 /// Shares `ApplicationConfig.RecentColors` with the color pickers, and lets their screen color picker button pick
