@@ -59,7 +59,7 @@ fn fixed_borders(line: &str) -> Vec<String> {
         for (at, _) in line.match_indices(&call) {
             let rest = &line[at + call.len()..];
             let literal: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
-            if !literal.is_empty() && rest[literal.len()..].starts_with("))") && literal.trim_matches(['0', '.']) != "" {
+            if !literal.is_empty() && rest[literal.len()..].starts_with("))") && !literal.trim_matches(['0', '.']).is_empty() {
                 found.push(format!("{call}{literal}))"));
             }
         }
