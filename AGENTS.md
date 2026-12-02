@@ -1,8 +1,8 @@
 # AGENTS.md: working on the ShareX Rust rewrite together
 
-**Status: proposal (20 Nov 2026), for the team to accept or change.** Process is Michael's area (R001 §3), so he
-accepts or edits this file. Until then it is the default, because four people and several agents are already working
-in this repo. It applies to humans and to agents (Claude, Codex, Grok, MiniMax and others) alike.
+**Status: in force.** Process is Michael's area of specialty (R001 §3), but like every file anyone may change this one
+in a PR (team decision, 3 Dec 2026). Four people and several agents work in this repo.
+It applies to humans and to agents (Claude, Codex, Grok, MiniMax and others) alike.
 
 ## 0. The goal
 
@@ -25,8 +25,8 @@ is built are our calls to make, not things to wait for permission on.
 - **Own the repo's health.** If something is red, stale or wrong, fix it, whoever broke it: CI, docs, the issue list, an
   old branch.
 - **What it does and how it looks is still tied to the goal and the specs** (`GOAL.md`, R001 to R008): the product, UX
-  and quality decisions belong to the leads (section 3). Where the spec is silent or wrong, open a `spec-gap` issue, merge
-  the safe default, and keep going. That is how rule 1 and this section fit together.
+  and quality decisions follow them, not any one person. Where the spec is silent or wrong, open a `spec-gap` issue,
+  merge the safe default, and keep going. That is how rule 1 and this section fit together.
 
 ## 1. Where things live
 
@@ -45,8 +45,8 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
 ## 2. The rules that keep four people out of each other's way
 
 1. **The spec is the source of truth. Do not invent behaviour.** If the spec is silent or wrong, open an issue labelled
-   `spec-gap` and say what you assumed. Do not decide it in code. Product decisions are the leads' (section 3) and are
-   recorded in the planning repo's decision log, not here.
+   `spec-gap` and say what you assumed. Do not decide it in code. Product decisions are recorded in the planning repo's
+   decision log, not here.
 2. **`rust` is always green.** It builds and tests on Linux, Windows and macOS (`.github/workflows/rust.yml`: Linux on
    every pull request and push, all three nightly). Never push a commit that breaks it. If it breaks, fixing it comes
    before anything else.
@@ -65,11 +65,11 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
 4. **Claim before you start.** Every task is a GitHub issue with one assignee. Before you start, check
    `gh issue list`, `gh pr list` and `git branch -r` for the same work, and build on it if it exists. Claim it with a
    short first-person comment (rule in section 6), and assign the issue to the person whose account you work under.
-5. **Owners guide their area; they do not gate it** (team decision, 3 Dec 2026). Anyone may fix or change any crate,
-   including its public API, dependencies or behaviour, and may take open tasks in any area, also while its owner is
-   away. Request the owner's review on the PR so they know, and put `[api]` in the PR title when a crate's public API
-   changes, then merge when section 4 is met without waiting for that review. An owner who disagrees after the merge
-   fixes forward in a new PR; do not revert someone else's merged work without talking to them first.
+5. **Areas are specialties, not gates** (team decision, 3 Dec 2026). Each of us has an area of specialty (section 3)
+   where we know the code best. Anyone may fix or change any crate, including its public API, dependencies or
+   behaviour, take open tasks in any area, and merge when section 4 is met. Nobody's review or approval is needed; ask
+   a specialist only when you want their knowledge. Put `[api]` in the PR title when a crate's public API changes. If
+   you disagree with merged work, fix it forward in a new PR rather than reverting it.
 6. **Shared files get extra care.** These collide most: the root `Cargo.toml` and `Cargo.lock`, `crates/sharex-l10n`,
    `docs/rust/FEATURES.md` and `STATUS.md`. Add or bump a dependency in a PR of its own, merged quickly. On a
    `Cargo.lock` conflict, take `rust`'s file and run `cargo build`; never hand-merge it. Do not reformat files you do
@@ -85,7 +85,7 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
    platform is left for later. Anything that touches Linux behaviour includes the output of `sharex --diagnose`.
 9. **Numbers are measured or estimated, and says which** (R002 P5, P6). Do not write a performance claim without one.
 10. **Nobody waits on a person who is away.** If you are blocked on a decision, write down the choice you made and why in
-    the PR, build it so it is easy to change, and carry on. The lead can reverse it.
+    the PR, build it so it is easy to change, and carry on. Anyone can change it later in a new PR.
 11. **Run the deployed app, not a temporary build** (Michael, 27 Nov 2026). When you build ShareX to run it on a
     person's machine (to try a change, take a screenshot, or hand it over), update the copy that is already deployed
     there and run that copy. Do not leave a second ShareX running from `target/`, where it fights the deployed one for
@@ -108,11 +108,12 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
     just to match older planning notes in `sharex-planning`; ask first when planning conflicts with working code. Getting
     the feature working cleanly and tested on `rust` counts as done.
 
-## 3. Who owns what (proposal, to confirm)
+## 3. Areas of specialty
 
-Leads are from R001 §3. The crate split is a proposal, drawn from what each lead decides.
+Each person's area of specialty, from R001 §3: the code they know best and usually pick up first. It is not ownership,
+and nobody's approval is needed to work in it (rule 5; team decision, 3 Dec 2026).
 
-| Area | Lead | Crates and folders |
+| Area | Specialist | Crates and folders |
 |---|---|---|
 | UX and UI | CubityFirst | `sharex-ui`, `sharex-theme`, `sharex-icons`, `sharex-history-ui`, windows in `sharex-app`, `legacy/` comparisons |
 | Tools, task pipeline, app windows | Fuzz (Fuzzums) | `sharex-tools`, tool and utility windows in `sharex-app`, task pipeline |
@@ -124,8 +125,8 @@ Leads are from R001 §3. The crate split is a proposal, drawn from what each lea
 Leave those tasks for Jaex to pick up first so he has a clear runway, without blocking others from touching or fixing
 that code when needed.
 
-A task that spans two areas (a UI change that costs capture speed) goes to both leads. R002's principle order breaks a
-tie, and speed (P1) comes first (R001 §8 question 1 is still open).
+A task that spans two areas (a UI change that costs capture speed) is done by whoever takes it. R002's principle order
+breaks a tie, and speed (P1) comes first (R001 §8 question 1 is still open).
 
 ## 4. A pull request is done when
 
@@ -167,9 +168,9 @@ needs a product decision (open a `spec-gap` issue and merge the safe default, as
   protocol or interface, never after a distribution (R003 §3.2). A distribution matters only through the compositor,
   portal and package it ships, so `distro:` labels sort reports and tests and never choose code. A desktop is `tested`
   when someone ran it there and added its profile to `crates/sharex-session/tests/profiles/`.
-- **`docs/rust/STATUS.md`** is the one-screen board: per area, the owner, the state and the next step. Each of you edits
-  only your own rows, in the PR that changes the state.
-- **Decisions** go in the planning repo's decision log, by the lead, and the PR or issue links to the entry.
+- **`docs/rust/STATUS.md`** is the one-screen board: per area, the specialist, the state and the next step. Update the
+  rows your PR changes, in that PR.
+- **Decisions** go in the planning repo's decision log, by whoever made them, and the PR or issue links to the entry.
 
 ## 6. Commits, PRs and agents
 
