@@ -16,6 +16,9 @@
 //!
 //! Rule: a module is named after a protocol or an interface, never after a distribution. A compositor gets its own
 //! module only when it has an interface nobody else has, as KDE does.
+//!
+//! `wallpaper.rs` here, the desktop wallpaper for the editor's background, is declared in `sys/mod.rs` instead, so its
+//! parsers are built and tested on every system.
 
 pub(crate) mod wayland;
 pub(crate) mod x11;
