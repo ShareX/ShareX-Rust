@@ -16,7 +16,6 @@ use sharex_icons::app as i;
 use sharex_l10n::{tools as t, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_tools::qr_code as qr;
-use sharex_ui::controls::{button_frame, button_icon, button_text, ButtonContent};
 use sharex_ui::{fields, hsla, icon, Theme};
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -269,18 +268,9 @@ impl QrCodeWindow {
 
     #[allow(clippy::too_many_arguments)]
     fn action_button(&self, id: &'static str, key: &'static str, label: &'static str, enabled: bool, p: &Palette, f: fn(&mut Self, &mut Window, &mut Context<Self>), cx: &mut Context<Self>) -> impl IntoElement {
-        // A `Button` holding an icon and a `TextBlock` (measured: 40 tall).
-        sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
-            .h(px(40.0))
-            .px(px(10.0))
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .font_weight(FontWeight::NORMAL)
-            .text_color(hsla(button_text(ButtonContent::TextBlock, enabled, p).rest))
-            .child(button_icon(key, 16.0, false, enabled, p))
-            .child(label)
-            .when(enabled, |d| d.on_click(cx.listener(move |this, _, window, cx| f(this, window, cx))))
+        // A `Button` holding an `IconPresenter` and a `TextBlock`: the icon is the button's 13px font size, not 16, which
+        // made each button 3px wider than the reference's (#1087).
+        fields::toolbar_button(id, key, label, false, enabled, p).when(enabled, |d| d.on_click(cx.listener(move |this, _, window, cx| f(this, window, cx))))
     }
 }
 
