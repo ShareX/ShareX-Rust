@@ -399,6 +399,93 @@ fn cut_off_bmps_and_gifs_open_as_in_csharp() {
     assert!(failures.is_empty(), "{} of {checked}:\n{}", failures.len(), failures.iter().take(40).cloned().collect::<Vec<_>>().join("\n"));
 }
 
+fn heif_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/heif")
+}
+
+/// HEIF and AVIF files (#1022), from `Part18` in `scripts/photo-editor-parity/Part18.cs`. C# opens none of them, on
+/// any platform: Skia has no codec for them and GDI+, its fallback, has none either (#1028). Here they open on
+/// Windows through WIC's HEIF decoder, to exactly the pixels C#'s fallback would hand on if its decoder were WIC (the
+/// same decoder through WPF, saved as PNG and opened with `SKBitmap.Decode`). Where a file doesn't decode (Linux,
+/// macOS, a Windows without the HEIF, HEVC or AV1 extension, a cut-off file) it fails with C#'s message. The system
+/// reports a missing codec in ways that aren't measured, so an intact file that doesn't decode counts as "no codec
+/// here"; but a codec decodes all of its files or none of them. `SHAREX_REQUIRE_HEIF_CODECS=1` (Windows with the
+/// extensions) makes every intact file have to open.
+#[test]
+fn heif_and_avif_open_through_the_system_codecs() {
+    let goldens = read_pixels("heif.bin");
+    let text = read_text("heif.txt");
+    let scratch = std::env::temp_dir().join(format!("photo-editor-heif-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    // Part18's cut-off copies: half of the HEIC, the AVIF without its last 60 bytes.
+    for (file, keep) in [("hevc.heic", (|n: usize| n / 2) as fn(usize) -> usize), ("av1.avif", |n| n - 60)] {
+        let bytes = std::fs::read(heif_dir().join(file)).unwrap();
+        std::fs::write(scratch.join(format!("cut_{file}")), &bytes[..keep(bytes.len())]).unwrap();
+    }
+    let mut failures = Vec::new();
+    // Per coding (the file name's prefix): intact files that opened, and that didn't.
+    let mut codings: std::collections::BTreeMap<&str, (Vec<&str>, Vec<&str>)> = Default::default();
+    let mut cut = 0;
+    for line in text.lines().filter_map(|l| l.strip_prefix("file ")) {
+        let (file, outcome) = line.split_once(": ").expect("a file line");
+        assert_ne!(outcome, "opened", "{file}: C# opens it now, so #1028 no longer holds");
+        let path = if file.starts_with("cut_") { scratch.join(file) } else { heif_dir().join(file) };
+        let wic = text.lines().find_map(|l| l.strip_prefix(&format!("wic {file}: "))).expect("a wic line");
+        let decoded = image_io::decode_image(&path);
+        let coding = file.split(['_', '.']).next().unwrap();
+        if file.starts_with("cut_") {
+            assert!(wic.starts_with("failed"), "{file}: WIC decoded the cut-off copy when the goldens were made");
+            cut += 1;
+        } else if decoded.is_some() {
+            codings.entry(coding).or_default().0.push(file);
+        } else {
+            codings.entry(coding).or_default().1.push(file);
+        }
+        let Some(decoded) = decoded else {
+            match image_io::open(&path) {
+                Ok(_) => failures.push(format!("{file}: opens here but does not decode")),
+                Err(e) if e.to_string() != outcome => failures.push(format!("{file}: {e}, C# says {outcome}")),
+                Err(_) => {}
+            }
+            continue;
+        };
+        let golden = &goldens.iter().find(|(n, _)| *n == format!("wic/{file}")).unwrap_or_else(|| panic!("no golden for {file}")).1;
+        if (decoded.width() as i32, decoded.height() as i32) != (golden.width, golden.height) {
+            failures.push(format!("{file}: {}x{}, WIC through C# {}x{}", decoded.width(), decoded.height(), golden.width, golden.height));
+            continue;
+        }
+        let d = diff(decoded.data(), &golden.rgba);
+        if d.max > 0 {
+            failures.push(format!("{file}: max {} in {} channels", d.max, d.channels));
+        }
+        // It opens as any opaque image does: one locked Background layer, titled by the file.
+        match image_io::open(&path) {
+            Ok(doc) if doc.title == file && doc.root().children().len() == 1 && doc.root().children()[0].is_background => {}
+            Ok(doc) => failures.push(format!("{file}: opened as \"{}\" with {} layers", doc.title, doc.root().children().len())),
+            Err(e) => failures.push(format!("{file}: {e}")),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+    assert_eq!(cut, 2, "cut-off files");
+    assert_eq!(codings.values().map(|(o, n)| o.len() + n.len()).sum::<usize>(), 6, "intact files");
+    for (coding, (opened, not)) in &codings {
+        println!("{coding}: {} opened, {} not decoded here (no codec; failed with C#'s message)", opened.len(), not.len());
+        if !opened.is_empty() && !not.is_empty() {
+            failures.push(format!("{coding}: {opened:?} decode but {not:?} don't"));
+        }
+    }
+    // On a Windows that has the HEVC and AV1 extensions, set SHAREX_REQUIRE_HEIF_CODECS: every intact file must open, so
+    // a regression that rejects them all can't pass as "no codec here".
+    if cfg!(windows) && std::env::var_os("SHAREX_REQUIRE_HEIF_CODECS").is_some() {
+        for coding in ["hevc", "av1"] {
+            if codings.get(coding).is_none_or(|(opened, not)| opened.is_empty() || !not.is_empty()) {
+                failures.push(format!("{coding}: SHAREX_REQUIRE_HEIF_CODECS is set, but its files don't all open"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// A JPEG cut inside its SOS header fails on every platform, with C#'s message (#930, DIFFERENCES D112). Skia's codec
 /// refuses such a file; C# on Windows then opens some of these lengths through its GDI+ fallback (three lengths of each
 /// JPEG measured), which this port does not copy. Here every length from just before the SOS marker to the byte before

@@ -35,9 +35,10 @@ kurbo.workspace = true
 # and DirectWrite feature `sharex-render` already builds. Text is drawn as Skia's DirectWrite scaler context draws it
 # (#700, #937): glyph outlines come through a geometry sink of our own (`ID2D1SimplifiedGeometrySink` in
 # `Win32_Graphics_Direct2D_Common`, its points `windows-numerics`' `Vector2`, the sink made with `windows-core`'s
-# `#[implement]`), the versions `sharex-render` and `sharex-ui` already build.
+# `#[implement]`), the versions `sharex-render` and `sharex-ui` already build. HEIF and AVIF images open through WIC's
+# HEIF decoder (`src/sys/wic.rs`, #1022): `Win32_Graphics_Imaging` and `Win32_System_Com` of the same crate.
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Globalization", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite"] }
+windows = { version = "0.62", features = ["Win32_Globalization", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Imaging", "Win32_System_Com"] }
 windows-core = "0.62"
 windows-numerics = "0.3"
 

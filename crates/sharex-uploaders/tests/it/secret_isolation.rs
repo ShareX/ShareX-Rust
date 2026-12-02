@@ -203,7 +203,8 @@ fn saving_the_legacy_uploaders_file_keeps_every_oauth_secret_for_csharp_sharex()
     std::fs::write(&path, json).unwrap();
     let mut cfg = UploadersConfig::load(&path, None);
     cfg.save(&path, None).unwrap();
-    let saved = std::fs::read_to_string(&path).unwrap();
+    // On Windows the secrets are saved encrypted, as C# saves them; what they hold is what C# reads back.
+    let saved = crate::protected::decrypted(&std::fs::read_to_string(&path).unwrap());
     for s in ["CSECRET-XYZ", "ACCESS-XYZ", "REFRESH-XYZ", "CONSUMER-SECRET-XYZ", "USER-SECRET-XYZ"] {
         assert!(saved.contains(s), "{s} was dropped from UploadersConfig.json");
     }
@@ -233,8 +234,14 @@ fn serve_once() -> (String, Arc<Mutex<String>>, TcpListener) {
                 break;
             }
             buf.extend_from_slice(&tmp[..n]);
-            if buf.windows(4).any(|w| w == b"\r\n\r\n") && buf.len() > 200 {
-                break;
+            // Up to the end of the body: closing with part of the request unread makes Windows reset the connection,
+            // and the client then fails to read the reply (os error 10054).
+            if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                let length = head.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+                if buf.len() >= end + 4 + length {
+                    break;
+                }
             }
         }
         *rec.lock().unwrap() = String::from_utf8_lossy(&buf).into_owned();
