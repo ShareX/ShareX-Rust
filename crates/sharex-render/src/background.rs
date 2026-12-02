@@ -6,11 +6,11 @@
 //! and the box, the GPU's box shadow for the shadow) and only the few small [`corner_patches`] where the rounded box
 //! covers the image on the CPU, so moving a slider does not redraw and upload the whole output.
 
-use crate::effects::{gaussian_blur, radius_to_sigma};
+use crate::effects::{gaussian_blur, par_bands, radius_to_sigma};
 use image::RgbaImage;
 use sharex_annotate::{Rect, Rgba8};
 use std::sync::Arc;
-use tiny_skia::{FillRule, FilterQuality, GradientStop, LinearGradient, Paint, PathBuilder, Pattern, Pixmap, PixmapPaint, SpreadMode, Transform};
+use tiny_skia::{FillRule, FilterQuality, GradientStop, IntSize, LinearGradient, Mask, Paint, PathBuilder, Pattern, Pixmap, PixmapMut, PixmapPaint, PixmapRef, SpreadMode, Transform};
 
 /// How far the shadow falls (`CanvasShadowOffsetY`).
 const SHADOW_OFFSET_Y: f32 = 10.0;
@@ -264,27 +264,38 @@ fn paint_fill(pixmap: &mut Pixmap, layout: &Layout, s: &Settings, backdrop: Opti
     }
 }
 
-/// Everything below the image: the fill, the shadow and the rounded box in `corner_color`, the image's top-left
-/// pixel, which fills the padding (`SmartPaddingColor`).
-fn under(layout: &Layout, s: &Settings, corner_color: Rgba8) -> Option<Pixmap> {
+/// The frame's shadow, blurred, on a pixmap the size of the output, or `None` when it has none.
+fn shadow_layer(layout: &Layout, s: &Settings) -> Option<Pixmap> {
+    let sh = shadow(layout, s)?;
+    let path = rounded(layout.frame_box, s.corner_radius)?;
+    let mut shadow = Pixmap::new(layout.width, layout.height)?;
+    let mut paint = Paint::default();
+    paint.set_color(color(sh.color));
+    paint.anti_alias = true;
+    shadow.fill_path(&path, &paint, FillRule::Winding, Transform::from_translate(0.0, SHADOW_OFFSET_Y), None);
+    Some(gaussian_blur(&shadow, sh.sigma))
+}
+
+/// Everything below the image: the fill, the `shadow` ([`shadow_layer`]) and the rounded box in `corner_color`, the
+/// image's top-left pixel, which fills the padding (`SmartPaddingColor`). The shadow is waited for only once the fill
+/// is drawn, so it can be made on another thread meanwhile.
+fn under(layout: &Layout, s: &Settings, corner_color: Rgba8, shadow: impl FnOnce() -> Option<Pixmap>) -> Option<Pixmap> {
     let (w, h) = (layout.width, layout.height);
     let mut under = Pixmap::new(w, h)?;
     paint_fill(&mut under, layout, s, None, Transform::identity());
-    let box_path = rounded(layout.frame_box, s.corner_radius);
-    if let (Some(sh), Some(path)) = (shadow(layout, s), &box_path) {
-        let mut shadow = Pixmap::new(w, h)?;
-        let mut paint = Paint::default();
-        paint.set_color(color(sh.color));
-        paint.anti_alias = true;
-        shadow.fill_path(path, &paint, FillRule::Winding, Transform::from_translate(0.0, SHADOW_OFFSET_Y), None);
-        let blurred = gaussian_blur(&shadow, sh.sigma);
-        under.draw_pixmap(0, 0, blurred.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    if let Some(blurred) = shadow() {
+        let blurred = blurred.data();
+        in_bands(&mut under, |band, top, rows| {
+            if let Some(part) = PixmapRef::from_bytes(&blurred[(top * w * 4) as usize..][..(rows * w * 4) as usize], w, rows) {
+                band.draw_pixmap(0, 0, part, &PixmapPaint::default(), Transform::identity(), None);
+            }
+        });
     }
-    if let Some(path) = &box_path {
+    if let Some(path) = rounded(layout.frame_box, s.corner_radius) {
         let mut paint = Paint::default();
         paint.set_color(color(corner_color));
         paint.anti_alias = true;
-        under.fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
+        under.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
     Some(under)
 }
@@ -353,6 +364,25 @@ pub fn corner_patches(layout: &Layout, s: &Settings, backdrop: Option<(Rgba8, Rg
 }
 
 
+/// The result of a scoped thread, with its panic passed on.
+fn join<T>(handle: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    handle.join().unwrap_or_else(|e| std::panic::resume_unwind(e))
+}
+
+/// Runs `f(band, first_row, rows)` over bands of rows of `target` on the render pool. Each band is drawn as one
+/// draw of the whole pixmap would draw those rows when nothing in it is cut at a band's edge: whole-pixel offsets and
+/// rectangles that span the pixmap. A pixmap that tiny-skia tiles (over 8191 pixels a side) is one band.
+fn in_bands(target: &mut Pixmap, f: impl Fn(&mut PixmapMut, u32, u32) + Sync) {
+    let (w, h) = (target.width(), target.height());
+    let pixels = if w > 8191 || h > 8191 { 0 } else { w as usize * h as usize };
+    par_bands(target.data_mut(), w as usize * 4, h as usize, pixels, |top, rows| {
+        let n = (rows.len() / (w as usize * 4)) as u32;
+        if let Some(mut band) = PixmapMut::from_bytes(rows, w, n) {
+            f(&mut band, top as u32, n);
+        }
+    });
+}
+
 /// Where the image shows: the viewport inside the rounded box.
 fn hole_mask(layout: &Layout, s: &Settings) -> Option<tiny_skia::Mask> {
     let (w, h) = (layout.width, layout.height);
@@ -373,11 +403,37 @@ pub fn compose(image: &RgbaImage, source: &RgbaImage, s: &Settings) -> RgbaImage
     let insets = if s.smart_padding { smart_insets(source) } else { (0, 0, 0, 0) };
     let layout = layout(image.width(), image.height(), insets, s);
     let corner = source.get_pixel_checked(0, 0).map(|p| Rgba8 { r: p.0[0], g: p.0[1], b: p.0[2], a: p.0[3] }).unwrap_or(Rgba8::TRANSPARENT);
-    let Some(mut under) = under(&layout, s, corner) else { return image.clone() };
-    if let Some(img) = crate::effects::pixmap_from_rgba(image.width().max(1), image.height().max(1), image.as_raw()) {
-        let clip = hole_mask(&layout, s);
-        let t = Transform::from_translate(layout.image_origin.0, layout.image_origin.1);
-        under.draw_pixmap(0, 0, img.as_ref(), &PixmapPaint { quality: FilterQuality::Nearest, ..Default::default() }, t, clip.as_ref());
+    // The shadow, and the image with where it shows, are made on threads of their own while the fill is drawn: none
+    // depends on another, so the result is the same as making them one after another.
+    let parts = std::thread::scope(|scope| {
+        let shadow = scope.spawn(|| shadow_layer(&layout, s));
+        let picture = scope.spawn(|| (crate::effects::pixmap_from_rgba(image.width().max(1), image.height().max(1), image.as_raw()), hole_mask(&layout, s)));
+        let under = under(&layout, s, corner, || join(shadow));
+        under.map(|under| (under, join(picture)))
+    });
+    let Some((mut under, (img, clip))) = parts else { return image.clone() };
+    if let Some(img) = img {
+        let (x, y) = layout.image_origin;
+        let paint = PixmapPaint { quality: FilterQuality::Nearest, ..Default::default() };
+        if x.fract() == 0.0 && y.fract() == 0.0 {
+            // At a whole-pixel offset, every band samples the same image pixels one draw would.
+            let (w, h) = (under.width(), under.height());
+            in_bands(&mut under, |band, top, rows| {
+                let part;
+                let mask = match &clip {
+                    Some(m) if rows < h => {
+                        part = Mask::from_vec(m.data()[(top * w) as usize..][..(rows * w) as usize].to_vec(), IntSize::from_wh(w, rows).unwrap());
+                        part.as_ref()
+                    }
+                    whole => whole.as_ref(),
+                };
+                if clip.is_none() || mask.is_some() {
+                    band.draw_pixmap(0, 0, img.as_ref(), &paint, Transform::from_translate(x, y - top as f32), mask);
+                }
+            });
+        } else {
+            under.draw_pixmap(0, 0, img.as_ref(), &paint, Transform::from_translate(x, y), clip.as_ref());
+        }
     }
     RgbaImage::from_raw(under.width(), under.height(), crate::effects::rgba_from_pixmap(&under)).unwrap_or_else(|| image.clone())
 }
@@ -545,5 +601,107 @@ mod tests {
         let out = compose(&img, &img, &s);
         assert_eq!(out.get_pixel(10, 10).0[3], 0, "the image's corner is cut");
         assert_eq!(out.get_pixel(30, 30).0, [255, 0, 0, 255]);
+    }
+
+    /// `compose` as it was before it drew on several threads: the fill, then the shadow, then the image, each drawn in
+    /// one piece, and the colors converted one pixel after another.
+    fn compose_in_one_piece(image: &RgbaImage, source: &RgbaImage, s: &Settings) -> RgbaImage {
+        let insets = if s.smart_padding { smart_insets(source) } else { (0, 0, 0, 0) };
+        let layout = layout(image.width(), image.height(), insets, s);
+        let corner = source.get_pixel_checked(0, 0).map(|p| Rgba8 { r: p.0[0], g: p.0[1], b: p.0[2], a: p.0[3] }).unwrap_or(Rgba8::TRANSPARENT);
+        let (w, h) = (layout.width, layout.height);
+        let mut under = Pixmap::new(w, h).unwrap();
+        paint_fill(&mut under, &layout, s, None, Transform::identity());
+        let box_path = rounded(layout.frame_box, s.corner_radius);
+        if let (Some(sh), Some(path)) = (shadow(&layout, s), &box_path) {
+            let mut shadow = Pixmap::new(w, h).unwrap();
+            let mut paint = Paint::default();
+            paint.set_color(color(sh.color));
+            paint.anti_alias = true;
+            shadow.fill_path(path, &paint, FillRule::Winding, Transform::from_translate(0.0, SHADOW_OFFSET_Y), None);
+            let blurred = gaussian_blur(&shadow, sh.sigma);
+            under.draw_pixmap(0, 0, blurred.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        }
+        if let Some(path) = &box_path {
+            let mut paint = Paint::default();
+            paint.set_color(color(corner));
+            paint.anti_alias = true;
+            under.fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
+        }
+        let mut img = Pixmap::new(image.width(), image.height()).unwrap();
+        for (dst, p) in img.pixels_mut().iter_mut().zip(image.pixels()) {
+            *dst = tiny_skia::ColorU8::from_rgba(p.0[0], p.0[1], p.0[2], p.0[3]).premultiply();
+        }
+        let clip = hole_mask(&layout, s);
+        let t = Transform::from_translate(layout.image_origin.0, layout.image_origin.1);
+        under.draw_pixmap(0, 0, img.as_ref(), &PixmapPaint { quality: FilterQuality::Nearest, ..Default::default() }, t, clip.as_ref());
+        let mut out = Vec::new();
+        for p in under.pixels() {
+            let c = p.demultiply();
+            out.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+        }
+        RgbaImage::from_raw(w, h, out).unwrap()
+    }
+
+    #[test]
+    fn compose_is_what_drawing_in_one_piece_gives() {
+        // A screenshot with a uniform border (for smart padding) and see-through pixels, large enough that the frame
+        // is drawn in bands on the pool.
+        let (w, h) = (620u32, 430u32);
+        let image = RgbaImage::from_fn(w, h, |x, y| {
+            if x < 23 || y < 17 || x >= w - 31 || y >= h - 9 {
+                image::Rgba([240, 240, 240, 255])
+            } else {
+                let a = if (x / 7 + y / 5) % 6 == 0 { ((x * 3 + y) % 256) as u8 } else { 255 };
+                image::Rgba([(x * 7 % 256) as u8, (y * 13 % 256) as u8, ((x ^ y) % 256) as u8, a])
+            }
+        });
+        let see_through_corner = RgbaImage::from_fn(w, h, |x, y| image::Rgba([90, (x % 256) as u8, (y % 256) as u8, if x < 5 && y < 5 { 100 } else { 255 }]));
+        let picture = Arc::new(RgbaImage::from_fn(37, 23, |x, y| image::Rgba([(x * 6) as u8, (y * 11) as u8, 128, 255])));
+        let fills = [
+            Fill::Transparent,
+            Fill::Color(Rgba8::rgb(0x222222)),
+            Fill::Color(Rgba8::argb(0x80336699)),
+            Fill::Gradient(Rgba8::rgb(0xFF7E5F), Rgba8::argb(0xC0FEB47B)),
+            Fill::Image(picture),
+        ];
+        let shadows = [Rgba8::argb(0x80000000), Rgba8::argb(0xC0336699), Rgba8::argb(0xFF777777)];
+        let base = Settings { margin: 0.0, padding: 0.0, smart_padding: false, corner_radius: 0.0, shadow_radius: 0.0, shadow_color: shadows[0], ratio: None, fill: Fill::Transparent };
+        let mut cases = vec![
+            // Nothing around the image: it lands at (0, 0).
+            base.clone(),
+            Settings { shadow_radius: 20.0, ..base.clone() },
+            // Boxes too wide for 16-bit blur sums.
+            Settings { margin: 40.0, padding: 10.0, corner_radius: 30.0, shadow_radius: 300.0, fill: fills[3].clone(), ..base.clone() },
+            // A shadow larger than the margin, cut by the output's edge.
+            Settings { margin: 8.0, corner_radius: 400.0, shadow_radius: 60.0, shadow_color: shadows[1], ..base.clone() },
+        ];
+        // Settings picked from the lists below by a fixed sequence, so every value meets several others.
+        let mut seed = 12345u32;
+        let mut pick = |n: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 16) as usize % n
+        };
+        for _ in 0..28 {
+            cases.push(Settings {
+                margin: [0.0, 30.0, 17.5, 80.0][pick(4)],
+                padding: [0.0, 12.0, 3.25][pick(3)],
+                smart_padding: pick(2) == 0,
+                corner_radius: [0.0, 25.0, 400.0][pick(3)],
+                shadow_radius: [0.0, 20.0, 45.0][pick(3)],
+                shadow_color: shadows[pick(3)],
+                ratio: [None, Some(1.0), Some(16.0 / 9.0), Some(0.6)][pick(4)],
+                fill: fills[pick(fills.len())].clone(),
+            });
+        }
+        for (i, s) in cases.iter().enumerate() {
+            for source in [&image, &see_through_corner] {
+                let expected = compose_in_one_piece(source, source, s);
+                let got = compose(source, source, s);
+                assert_eq!(got.dimensions(), expected.dimensions(), "case {i}: {s:?}");
+                let differ = got.pixels().zip(expected.pixels()).filter(|(a, b)| a != b).count();
+                assert_eq!(differ, 0, "case {i}: {differ} pixels differ, {s:?}");
+            }
+        }
     }
 }

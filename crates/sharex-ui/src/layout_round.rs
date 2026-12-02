@@ -63,6 +63,95 @@ pub fn stack(sizes: &[f32], spacing: f32, scale: f32) -> (Vec<f32>, f32) {
     (gaps, extent.max(end) / scale)
 }
 
+/// The sizes of a row's or column's children as GPUI laid them out on the last frame, for the [`stack`] gaps between
+/// them where a child's size depends on its content (a button's text). Keep one in the view, put a [`Measured::probe`]
+/// in each child and author the gaps from [`Measured::gaps`]: a child's size doesn't depend on the gaps, so the second
+/// frame has them right, and the probes ask for it.
+#[derive(Clone, Default)]
+pub struct Measured(std::rc::Rc<std::cell::RefCell<Vec<f32>>>);
+
+impl Measured {
+    /// The gaps before children 1 to `count - 1`, [`stack`]'s for the sizes measured last frame; `spacing` itself until
+    /// every child has been measured.
+    pub fn gaps(&self, count: usize, spacing: f32, scale: f32) -> Vec<f32> {
+        self.gaps_and_trailing(count, spacing, scale).0
+    }
+
+    /// [`Measured::gaps`] and what the panel's rounded-up extent leaves after its last child (a device pixel or
+    /// nothing), which belongs to the panel.
+    fn gaps_and_trailing(&self, count: usize, spacing: f32, scale: f32) -> (Vec<f32>, f32) {
+        // Sizes of children past `count` are stale: a later frame with more children measures them again.
+        self.0.borrow_mut().truncate(count);
+        let sizes = self.0.borrow();
+        match sizes.get(..count) {
+            Some(sizes) if sizes.iter().all(|s| *s >= 0.0) => {
+                let (gaps, extent) = stack(sizes, spacing, scale);
+                let end = sizes.iter().sum::<f32>() + gaps.iter().sum::<f32>();
+                let trailing = ((extent - end) * scale).round().max(0.0) / scale;
+                (gaps, trailing)
+            }
+            _ => (vec![spacing; count.saturating_sub(1)], 0.0),
+        }
+    }
+
+    /// A column of `children` (a `StackPanel` or a `Grid`'s rows with `spacing`) with the gaps Avalonia leaves: each
+    /// child in a wrapper with its gap above and a probe. The wrappers stretch their child across the column unless
+    /// `align_start` (the column's `items_start`). A hidden row that keeps its spacing is an empty child.
+    pub fn column(&self, children: Vec<gpui::AnyElement>, spacing: f32, align_start: bool, scale: f32) -> Vec<gpui::AnyElement> {
+        use gpui::{IntoElement, ParentElement, Styled};
+        let count = children.len();
+        let (gaps, trailing) = self.gaps_and_trailing(count, spacing, scale);
+        children
+            .into_iter()
+            .enumerate()
+            .map(|(i, child)| {
+                let gap = if i == 0 { 0.0 } else { gaps.get(i - 1).copied().unwrap_or(spacing) };
+                // The panel's rounded-up extent leaves its last device pixel, if any, after the last row.
+                let after = if i + 1 == count { trailing } else { 0.0 };
+                let wrapper = gpui::div().relative().flex().flex_col().mt(gpui::px(gap)).mb(gpui::px(after));
+                let wrapper = if align_start { wrapper.items_start() } else { wrapper };
+                wrapper.child(child).child(self.probe(i, false)).into_any_element()
+            })
+            .collect()
+    }
+
+    /// Gives child `index` a known size instead of a measured one (a fixed column), so it needs no probe.
+    pub fn set(&self, index: usize, size: f32) {
+        let mut sizes = self.0.borrow_mut();
+        if sizes.len() <= index {
+            sizes.resize(index + 1, -1.0);
+        }
+        sizes[index] = size;
+    }
+
+    /// Records child `index`'s width (`horizontal`) or height each frame and asks for the next frame when it changed
+    /// (not at 100%, where the gaps are whole pixels whatever the sizes). It fills the child's padding box, so the child
+    /// must be `relative` and have no border along the measured axis, or the same on both sides. A child's size must not
+    /// depend on the gaps (give a row's children `flex_none`), or the frames would not settle.
+    pub fn probe(&self, index: usize, horizontal: bool) -> impl gpui::IntoElement {
+        use gpui::Styled;
+        let store = self.clone();
+        gpui::canvas(
+            move |bounds, window, _| {
+                let size = f32::from(if horizontal { bounds.size.width } else { bounds.size.height });
+                let mut sizes = store.0.borrow_mut();
+                if sizes.len() <= index {
+                    sizes.resize(index + 1, -1.0);
+                }
+                if (sizes[index] - size).abs() > 1e-3 {
+                    sizes[index] = size;
+                    if window.scale_factor() != 1.0 {
+                        window.on_next_frame(|window, _| window.refresh());
+                    }
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
 /// Where a child `child` long goes when centred in `space` (`VerticalAlignment.Center` and the like), both whole device
 /// pixels at `scale`, as `Layoutable.ArrangeCore` places it: half the difference in logical pixels, rounded to the
 /// nearest device pixel, halves to even. Avalonia does that in `double`s on lengths it has already rounded (`device /

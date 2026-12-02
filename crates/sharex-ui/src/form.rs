@@ -420,6 +420,13 @@ fn text_block_line(size: f32) -> f32 {
     (size * spacing - 0.001).ceil()
 }
 
+/// [`text_block_line`] at the scale of the window being drawn ([`crate::border::scale`]), rounded up to whole device
+/// pixels as Avalonia rounds a `TextBlock`'s desired height: Segoe UI 13 is 18 at 100% and 26 device pixels at 150%.
+pub fn text_block_line_scaled(size: f32) -> f32 {
+    let spacing = if crate::default_font_family() == "Segoe UI" { 2724.0 / 2048.0 } else { crate::fonts::INTER_LINE_HEIGHT };
+    crate::layout_round::round_up(size * spacing, crate::border::scale())
+}
+
 /// The size of the text in a drop-down list (`ShareX.FontSize.Default`).
 const LIST_TEXT_SIZE: f32 = 13.0;
 

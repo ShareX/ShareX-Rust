@@ -30,6 +30,12 @@ use sharex_tools::image_converter::{
 };
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
 
+/// A one-line 13px `TextBlock`'s height: Avalonia rounds its line up to whole device pixels (18 at 100%, 26 device
+/// pixels at 150%, where 18px would be 27).
+fn text_line() -> f32 {
+    sharex_ui::form::text_block_line_scaled(13.0)
+}
+
 /// The background color's picker: `ColorPicker` with `IsAlphaEnabled="False" IsAlphaVisible="False"`
 /// (`ImageConverterWindow.axaml:145`).
 const BACKGROUND_PICKER: ColorPickerKind = ColorPickerKind::ColorPickerOpaque;
@@ -213,6 +219,8 @@ pub struct ImageConverterWindow {
     file_name_input: Entity<InputState>,
     open_combo: Option<Combo>,
     picker: Option<(Entity<ColorPicker>, Subscription)>,
+    /// The Output panel's rows, for the Grid's `RowSpacing="10"` (#1087).
+    output_rows: sharex_ui::layout_round::Measured,
     preview: Option<Preview>,
     preview_size: String,
     preview_loading: bool,
@@ -245,6 +253,7 @@ impl ImageConverterWindow {
             file_name_input,
             open_combo: None,
             picker: None,
+            output_rows: Default::default(),
             preview: None,
             preview_size: String::new(),
             preview_loading: false,
@@ -528,7 +537,7 @@ impl ImageConverterWindow {
     /// A label above its combo box (the `StackPanel Spacing="8"` of the PNG, BMP, GIF and JPEG options).
     fn stacked(label: AnyElement, combo: impl IntoElement) -> gpui::Div {
         // A one-line TextBlock takes 18px after Avalonia's layout rounding (measured on the reference).
-        div().flex().flex_col().items_start().gap(px(8.0)).child(div().min_h(px(18.0)).child(label)).child(combo)
+        div().flex().flex_col().items_start().gap(px(8.0)).child(div().min_h(px(text_line())).child(label)).child(combo)
     }
 
     /// `Grid.Row="2"`: the options of the chosen format.
@@ -645,18 +654,20 @@ impl ImageConverterWindow {
         } else {
             div()
         };
-        let output = tool_panel(p)
-            .p(px(16.0))
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(section_heading(tr(s::ImageThumbnailerWindow_Output), p))
-            .child(row(tr(s::ImageConverterWindow_OutputFormat), self.combo(Combo::Format, p, window, cx).into_any_element()))
-            .child(self.format_options(p, window, cx))
-            .child(jpeg_subsampling)
-            .child(background)
-            .child(row_label(tr(s::ImageConverterWindow_FileNameTemplate), p).min_h(px(18.0)))
-            .child(fields::text_box_for(&gpui::Focusable::focus_handle(&self.file_name_input, cx), true, p).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.file_name_input), tr(s::ImageConverterWindow_FileNameTemplate)), &self.file_name_input)));
+        // Avalonia places the Grid's rows at the running sum of their heights and the 10px spacings, rounded, so at 125%
+        // (12.5 device pixels) the gaps alternate 13 and 12.
+        let rows = vec![
+            section_heading(tr(s::ImageThumbnailerWindow_Output), p).into_any_element(),
+            row(tr(s::ImageConverterWindow_OutputFormat), self.combo(Combo::Format, p, window, cx).into_any_element()).into_any_element(),
+            self.format_options(p, window, cx).into_any_element(),
+            jpeg_subsampling.into_any_element(),
+            background.into_any_element(),
+            row_label(tr(s::ImageConverterWindow_FileNameTemplate), p).min_h(px(text_line())).into_any_element(),
+            fields::text_box_for(&gpui::Focusable::focus_handle(&self.file_name_input, cx), true, p)
+                .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.file_name_input), tr(s::ImageConverterWindow_FileNameTemplate)), &self.file_name_input))
+                .into_any_element(),
+        ];
+        let output = tool_panel(p).p(px(16.0)).flex().flex_col().children(self.output_rows.column(rows, 10.0, false, window.scale_factor()));
         let folder = tool_panel(p).p(px(16.0)).flex().items_center().gap(px(8.0)).child(path_text(self.output_folder.clone(), p).flex_1()).child(
             sharex_ui::a11y::name(dialog::button("convert-browse", p), tr(s::ImageThumbnailerWindow_Browse))
                 .child(tr(s::ImageThumbnailerWindow_Browse))
