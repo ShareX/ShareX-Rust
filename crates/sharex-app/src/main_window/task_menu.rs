@@ -673,6 +673,9 @@ fn text(p: &Path) -> String {
 
 /// `TaskManager.Remove` for each task: stops it and takes it off the list.
 fn remove_tasks(ids: &[u64], cx: &mut App) {
+    // `RemoveSelectedTasks`: their recent tasks go too.
+    let removed: Vec<_> = AppState::get(cx).tasks.iter().filter(|t| ids.contains(&t.id)).cloned().collect();
+    crate::recent_tasks::remove(&removed, cx);
     crate::upload::stop(ids, cx);
     AppState::get_mut(cx).tasks.retain(|t| !ids.contains(&t.id));
     cx.defer(super::refresh);

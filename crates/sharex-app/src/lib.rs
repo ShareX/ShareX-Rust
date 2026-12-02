@@ -74,6 +74,7 @@ pub mod network_monitor_window;
 pub mod oauth_listener_window;
 pub mod ocr_window;
 pub mod pin_to_screen;
+pub mod recent_tasks;
 pub mod pin_to_screen_options;
 pub mod photo_editor;
 pub mod picker_types;
@@ -752,6 +753,8 @@ pub fn show_forwarded_startup_errors(startup: sharex_core::paths::PersonalPathSt
 fn start(options: StartOptions, silent: bool, cx: &mut App) {
     bind_recent_colors(cx);
     bind_browser_path(cx);
+    // `RecentManager.InitItems`, before the main window lists its tasks.
+    recent_tasks::init(cx);
     hotkeys::init(cx);
     tray::init(cx);
     // Without a tray icon a silent start would leave no way to reach ShareX.

@@ -761,6 +761,7 @@ fn switch_task_view_mode(cx: &mut App) {
 fn clear_tasks(cx: &mut App) {
     crate::upload::stop_all(cx);
     AppState::get_mut(cx).tasks.clear();
+    crate::recent_tasks::clear(cx);
     cx.defer(refresh);
 }
 

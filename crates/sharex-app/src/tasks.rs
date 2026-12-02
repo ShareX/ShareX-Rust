@@ -729,6 +729,8 @@ pub fn add_to_history_with_tags(
     extra_tags: &[(String, String)],
     cx: &mut App,
 ) {
+    // `TaskManager.Task_TaskCompleted`: a task with a file or a link joins the recent tasks, history or not.
+    crate::recent_tasks::add(item, cx);
     let state = AppState::get(cx);
     if !state.config.history_save_tasks || state.paths.sandbox {
         return;
