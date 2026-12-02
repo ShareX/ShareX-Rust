@@ -141,8 +141,11 @@ fn preview_size(width: u32, height: u32, max_w: u32, max_h: u32) -> (u32, u32) {
 /// pixels) centres as 139 in a 188 pixel box: 24, not 25 (#1087). The box itself is drawn at its exact size.
 fn centered_offset(space: f32, size: f32, scale: f32) -> f32 {
     let scale = if scale > 0.0 { scale } else { 1.0 };
-    let desired = sharex_ui::layout_round::round_up(size, scale) * scale;
-    ((space * scale - desired) / 2.0).round_ties_even() / scale
+    let desired = (sharex_ui::layout_round::round_up(size, scale) * scale).round();
+    // A whole device length stays whole through the f32 round trip, so a half pixel stays a half.
+    let space = space * scale;
+    let space = if (space - space.round()).abs() < 1e-3 { space.round() } else { space };
+    ((space - desired) / 2.0).round_ties_even() / scale
 }
 
 /// An RGBA image as a GPUI image (GPUI takes BGRA), with its size.
@@ -356,10 +359,16 @@ impl HistoryView {
         // 313x188 device pixels and the 4px margin 5 (#1087).
         let layout_scale = if self.scale_factor > 0.0 { self.scale_factor } else { 1.0 };
         let (box_w, box_h) = (round_up(tw, layout_scale), round_up(th, layout_scale));
-        let name_line = { let t = Theme::get(cx); round_up(t.font_size * t.line_height, layout_scale) };
+        // The name's line: 18 at 100%, as it always was (Segoe UI's 17.3 rounded up), and the theme font's line rounded
+        // up at other scales.
+        let name_line = if layout_scale == 1.0 { 18.0 } else { let t = Theme::get(cx); round_up(t.font_size * t.line_height, layout_scale) };
         let card_edge = round(4.0, layout_scale);
         // The name and the thumbnail are a `StackPanel Spacing="3"`, whose offsets and height round as a whole.
-        let shown = if matches!(header, HeaderPosition::Top | HeaderPosition::Bottom) { vec![name_line, box_h] } else { vec![box_h] };
+        let shown = match header {
+            HeaderPosition::Top => vec![name_line, box_h],
+            HeaderPosition::Bottom => vec![box_h, name_line],
+            HeaderPosition::None => vec![box_h],
+        };
         let (gaps, stack_height) = sharex_ui::layout_round::stack(&shown, 3.0, layout_scale);
         let stack_gap = gaps.first().copied().unwrap_or(0.0);
         let scale = 1.0_f32.max(self.scale_factor);
@@ -712,5 +721,7 @@ mod tests {
         // At 125% (#1087): a 111px high thumbnail is 138.75 device pixels, centred as 139 in the 188 pixel box (150
         // rounded up): 24.5, to even 24, as measured on the reference.
         assert!((centered_offset(188.0 / 1.25, 111.0, 1.25) * 1.25 - 24.0).abs() < 1e-4);
+        // A half pixel that the f32 round trip would nudge below .5 at 175%: (188 - 121) / 2 = 33.5, to even 34.
+        assert!((centered_offset(188.0 / 1.75, 121.0 / 1.75, 1.75) * 1.75 - 34.0).abs() < 1e-3);
     }
 }

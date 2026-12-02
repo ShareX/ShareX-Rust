@@ -556,9 +556,9 @@ impl UploadDialog {
         let trailing = (extent - widths[0] - gap - widths[1]).max(0.0);
         div()
             .flex_none()
-            .pl(px(18.0))
+            .pl(px(sharex_ui::layout_round::round(18.0, scale)))
             .pr(px(sharex_ui::layout_round::round(18.0, scale) + trailing))
-            .pb(px(18.0))
+            .pb(px(sharex_ui::layout_round::round(18.0, scale)))
             .flex()
             .items_center()
             .child(div().flex_1().min_w_0().mr(px(gap)).flex().children(left))
@@ -572,8 +572,9 @@ impl UploadDialog {
 fn button_width(label: &str, min_width: f32, scale: f32, window: &Window) -> f32 {
     let font = gpui::Font { weight: FontWeight::NORMAL, ..gpui::font(sharex_ui::fonts::INTER) };
     let run = gpui::TextRun { len: label.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-    let text = f32::from(window.text_system().layout_line(label, px(13.0), &[run], None).width);
-    sharex_ui::layout_round::round_up((text + 2.0 * 14.0 + 2.0).max(min_width), scale)
+    let text = sharex_ui::layout_round::round_up(f32::from(window.text_system().layout_line(label, px(13.0), &[run], None).width), scale);
+    let frame = 2.0 * (sharex_ui::layout_round::round(14.0, scale) + sharex_ui::border::width_at(1.0, scale));
+    (text + frame).max(sharex_ui::layout_round::round_up(min_width, scale))
 }
 
 /// The height of a one-line `TextBlock`: Avalonia rounds the line height up to whole device pixels, at the scale of the
@@ -638,7 +639,7 @@ fn dialog_button(id: &'static str, label: &'static str, min_width: f32, primary:
     sharex_ui::a11y::name(text_button_frame(id, content, enabled, p), label)
         .min_w(px(min_width))
         .h(px(40.0))
-        .px(px(14.0))
+        .px(px(sharex_ui::layout_round::round(14.0, sharex_ui::border::scale())))
         .flex()
         .items_center()
         .justify_center()

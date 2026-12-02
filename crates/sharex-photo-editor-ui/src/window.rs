@@ -924,7 +924,7 @@ fn status_bar(zoom: String, doc_info: String, cursor_info: String, status: Strin
             // Avalonia rounds the 11px line (14.6px) up to 15 and centres it at 3.5px, which its layout rounding takes
             // to 4 (halves to even); GPUI would put it at 3.
             .line_height(px(line))
-            .pt(px(round_half_even((height - line) / 2.0 * scale) / scale))
+            .pt(px((((height * scale).round() - (line * scale).round()) / 2.0).round_ties_even() / scale))
             .text_color(hsla(c::TEXT_DIM))
             // `_zoomBox`: a 54px borderless text box.
             .child(div().flex_none().w(px(54.0)).px(px(4.0)).whitespace_nowrap().overflow_hidden().text_color(hsla(c::TEXT)).child(zoom))

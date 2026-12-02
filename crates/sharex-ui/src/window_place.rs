@@ -86,6 +86,9 @@ fn place(display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App, origin: im
 /// (812.5) is 812 high in the reference and was 813 here (#1087). The result is a whole number of device pixels, which
 /// GPUI keeps; a length that already is one (allowing for `f32` noise) stays as it is.
 fn client_length(logical: f32, scale: f32) -> f32 {
+    if scale == 1.0 {
+        return logical;
+    }
     let device = logical * scale;
     let whole = device.round();
     let device = if (device - whole).abs() < 1e-3 { whole } else { device.floor() };

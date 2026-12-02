@@ -16,14 +16,14 @@ pub fn round(value: f32, scale: f32) -> f32 {
 /// `LayoutHelper.RoundLayoutValueUp`: a desired size of `value` logical pixels at `scale`, up to whole device pixels.
 /// At 100% that is a plain ceiling. At other scales a size that is a whole number of device pixels stays: Avalonia
 /// cuts its doubles to 8 decimal places for that (`RoundTo8Digits`), which is finer than an `f32` holds, so this lets
-/// the `f32` noise of the multiplication (1e-4 of a device pixel) through.
+/// the `f32` noise of the multiplication and of summed lengths (up to 1e-3 of a device pixel) through.
 pub fn round_up(value: f32, scale: f32) -> f32 {
     if scale == 1.0 {
         return value.ceil();
     }
     let device = value * scale;
     let whole = device.round();
-    let device = if (device - whole).abs() < 1e-4 { whole } else { device.ceil() };
+    let device = if (device - whole).abs() < 1e-3 { whole } else { device.ceil() };
     device / scale
 }
 
@@ -86,6 +86,8 @@ mod tests {
         // An Image history card at 150%: a 26 pixel name, Spacing 3 (4.5), a 225 pixel thumbnail: the thumbnail at 30.5
         // -> 30, and the panel 255.5 -> 256 high.
         assert_eq!(device(stack(&[26.0 / 1.5, 150.0], 3.0, 1.5), 1.5), (vec![4.0], 256.0));
+        // The order counts: with the name under the thumbnail the name is at 225 + 4.5 -> 230, a gap of 5.
+        assert_eq!(device(stack(&[150.0, 26.0 / 1.5], 3.0, 1.5), 1.5), (vec![5.0], 256.0));
         // At 100% nothing changes.
         assert_eq!(stack(&[18.0, 150.0], 3.0, 1.0), (vec![3.0], 171.0));
     }
