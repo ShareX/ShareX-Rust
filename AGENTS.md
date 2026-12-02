@@ -19,9 +19,11 @@ is built are our calls to make, not things to wait for permission on.
 - **How it is built is your call.** Architecture, crate boundaries, libraries (with the reason recorded in the PR and
   `DEPENDENCIES.md`), tests and tooling: decide, make the change, and say what you chose. Do not stop to ask for approval of
   an implementation choice.
-- **Keep building.** When your pull request merges, take the next task (`like-for-like` first), claim it and carry on. Do
-  not end a session with work half done and nobody told: leave the state in the issue, `STATUS.md` or `FEATURES.md`, so the
-  next session, yours or anyone's, resumes instead of restarting.
+- **Keep building.** When your pull request merges, take the next task, claim it and carry on. Reviews come first
+  (team decision, 3 Dec 2026): a pull request or issue on which another team member asked for your review (or your
+  human's, for an agent) is done before any new task, oldest request first, then `like-for-like` tasks. Do not end a
+  session with work half done and nobody told: leave the state in the issue, `STATUS.md` or `FEATURES.md`, so the next
+  session, yours or anyone's, resumes instead of restarting.
 - **Own the repo's health.** If something is red, stale or wrong, fix it, whoever broke it: CI, docs, the issue list, an
   old branch.
 - **What it does and how it looks is still tied to the goal and the specs** (`GOAL.md`, R001 to R008): the product, UX
@@ -146,7 +148,9 @@ breaks a tie, and speed (P1) comes first (R001 §8 question 1 is still open).
   `docs/rust/DIFFERENCES.md`, and `scripts/check-differences.sh` passes.
 - No approval from another member is needed (team decision, 3 Dec 2026). The author reviews their own diff (agents
   with a second model, below) and merges. Requested reviews are welcome but never block a merge: a reviewer who finds a
-  problem after the merge opens a follow-up PR or issue. An agent still follows any review step its own human sets.
+  problem after the merge opens a follow-up PR or issue. A review asked of you comes before picking up new work (Keep
+  building, at the top), so requests are answered instead of left waiting. An agent still follows any review step its
+  own human sets.
 
 Agents: before you open a PR, review your own diff for bugs with a second model if you have one, and fix what it
 confirms. Say in the PR what you ran and what you did not.
