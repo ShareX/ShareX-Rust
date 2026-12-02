@@ -34,13 +34,16 @@ fn icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
     Some((image.into_raw(), w, h))
 }
 
-/// The tray icon showing an upload percentage (`Helpers.GetProgressIconBytes` with ShareX's blue).
-fn progress_icon(percentage: i32, (w, h): (u32, u32)) -> Option<(Vec<u8>, u32, u32)> {
+/// ShareX's blue, the upload percentage's fill (`Color.FromArgb(16, 116, 193)` in `TaskManager.UpdateTrayIcon`).
+const UPLOAD_PROGRESS_FILL: (u8, u8, u8) = (16, 116, 193);
+
+/// A tray icon showing a percentage, filled with `fill` from the bottom (`Helpers.GetProgressIconBytes`).
+pub(crate) fn progress_icon(percentage: i32, (w, h): (u32, u32), fill: (u8, u8, u8)) -> Option<(Vec<u8>, u32, u32)> {
     use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, PremultipliedColorU8, Rect, Stroke, Transform};
     let percentage = percentage.clamp(0, 100);
     let mut pixmap = Pixmap::new(w, h)?;
     pixmap.fill(Color::from_rgba8(39, 39, 39, 255));
-    let (r, g, b) = (16u8, 116u8, 193u8);
+    let (r, g, b) = fill;
     let height = (h as f32 * (percentage as f32 / 100.0)) as u32;
     let mut paint = Paint::default();
     paint.anti_alias = true;
@@ -104,7 +107,7 @@ pub fn update_progress(average: Option<f64>, cx: &mut App) {
     }
     // Drawn off the main thread: the first text loads the system fonts.
     let size = crate::platform::small_icon_size();
-    let icon = cx.background_executor().spawn(async move { progress_icon(progress, size) });
+    let icon = cx.background_executor().spawn(async move { progress_icon(progress, size, UPLOAD_PROGRESS_FILL) });
     cx.spawn(async move |cx| {
         let icon = icon.await;
         let _ = cx.update(|cx| {
@@ -215,13 +218,28 @@ struct ToolClicks(std::collections::HashMap<String, std::rc::Rc<dyn Fn(&mut App)
 
 impl Global for ToolClicks {}
 
+/// The entries of a tool tray icon's menu, built when it opens.
+pub type ToolMenu = std::rc::Rc<dyn Fn(&App) -> Vec<sharex_ui::flyout::FlyoutEntry>>;
+
+/// The menus of the tools' tray icons that have one, by the icon's id.
+#[derive(Default)]
+struct ToolMenus(std::collections::HashMap<String, ToolMenu>);
+
+impl Global for ToolMenus {}
+
 #[cfg(any(windows, target_os = "macos"))]
 fn on_event(event: TrayIconEvent, cx: &mut App) {
-    // A tool's icon: `TrayIcon.Clicked` is a left click.
+    // A tool's icon: `TrayIcon.Clicked` is a left click; a right click opens its `Menu`, if it has one.
     let click = cx.try_global::<ToolClicks>().and_then(|t| t.0.get(&event.id().0).cloned());
     if let Some(click) = click {
-        if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
-            click(cx);
+        match event {
+            TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => click(cx),
+            TrayIconEvent::Click { button: MouseButton::Right, button_state: MouseButtonState::Up, position, ref id, .. } => {
+                if let Some(menu) = cx.try_global::<ToolMenus>().and_then(|m| m.0.get(&id.0).cloned()) {
+                    crate::tray_menu::show_context_menu(Some((position.x as i32, position.y as i32)), None, move |cx| menu(cx), cx);
+                }
+            }
+            _ => {}
         }
         return;
     }
@@ -361,7 +379,18 @@ mod linux {
             .collect()
     }
 
-    fn to_ksni(nodes: &[Node]) -> Vec<ksni::MenuItem<ShareXTray>> {
+    /// A tray whose menu items report their id when chosen.
+    pub trait MenuSink: ksni::Tray {
+        fn menu_chosen(&mut self, id: usize);
+    }
+
+    impl MenuSink for ShareXTray {
+        fn menu_chosen(&mut self, id: usize) {
+            let _ = self.events.send(TrayMessage::Menu(id));
+        }
+    }
+
+    fn to_ksni<T: MenuSink>(nodes: &[Node]) -> Vec<ksni::MenuItem<T>> {
         nodes
             .iter()
             .map(|n| {
@@ -377,18 +406,14 @@ mod linux {
                         label: n.label.clone(),
                         enabled: n.enabled,
                         checked,
-                        activate: Box::new(move |t: &mut ShareXTray| {
-                            let _ = t.events.send(TrayMessage::Menu(id));
-                        }),
+                        activate: Box::new(move |t: &mut T| t.menu_chosen(id)),
                         ..Default::default()
                     }
                     .into(),
                     None => ksni::menu::StandardItem {
                         label: n.label.clone(),
                         enabled: n.enabled,
-                        activate: Box::new(move |t: &mut ShareXTray| {
-                            let _ = t.events.send(TrayMessage::Menu(id));
-                        }),
+                        activate: Box::new(move |t: &mut T| t.menu_chosen(id)),
                         ..Default::default()
                     }
                     .into(),
@@ -467,12 +492,31 @@ mod linux {
             .detach();
     }
 
-    /// A tool's tray icon ([`super::ToolTrayIcon`]): an icon and a tooltip; activating it is a click.
+    /// What a tool's tray icon shows; the tray thread copies the newest of it, so the last change wins whatever
+    /// order the updates run in.
+    #[derive(Clone)]
+    pub struct ToolTrayLatest {
+        pub title: String,
+        pub icon: ksni::Icon,
+        pub menu: Vec<Node>,
+    }
+
+    /// A tool's tray icon ([`super::ToolTrayIcon`]): an icon, a tooltip and a menu; activating it is a click.
     pub struct ToolTray {
         id: &'static str,
-        title: String,
-        icon: ksni::Icon,
-        events: mpsc::Sender<()>,
+        shown: ToolTrayLatest,
+        events: mpsc::Sender<ToolMessage>,
+    }
+
+    pub enum ToolMessage {
+        Activate,
+        Menu(usize),
+    }
+
+    impl MenuSink for ToolTray {
+        fn menu_chosen(&mut self, id: usize) {
+            let _ = self.events.send(ToolMessage::Menu(id));
+        }
     }
 
     impl ksni::Tray for ToolTray {
@@ -481,43 +525,93 @@ mod linux {
         }
 
         fn title(&self) -> String {
-            self.title.clone()
+            self.shown.title.clone()
         }
 
         fn tool_tip(&self) -> ksni::ToolTip {
-            ksni::ToolTip { title: self.title.clone(), ..Default::default() }
+            ksni::ToolTip { title: self.shown.title.clone(), ..Default::default() }
         }
 
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-            vec![self.icon.clone()]
+            vec![self.shown.icon.clone()]
         }
 
         fn activate(&mut self, _x: i32, _y: i32) {
-            let _ = self.events.send(());
+            let _ = self.events.send(ToolMessage::Activate);
+        }
+
+        fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+            to_ksni(&self.shown.menu)
         }
     }
 
-    pub fn spawn_tool(id: &'static str, title: String, icon: ksni::Icon, cx: &mut App) -> Option<ksni::blocking::Handle<ToolTray>> {
+    /// The actions of the tools' tray menus, by the icon's id.
+    #[derive(Default)]
+    struct ToolActions(std::collections::HashMap<&'static str, Vec<sharex_ui::flyout::Action>>);
+    impl Global for ToolActions {}
+
+    /// A tool's tray menu as menu nodes; their actions are kept for when one is chosen.
+    pub fn tool_menu(id: &'static str, entries: Vec<FlyoutEntry>, cx: &mut App) -> Vec<Node> {
+        let mut actions = Vec::new();
+        let nodes = convert(entries, &mut actions, cx);
+        cx.default_global::<ToolActions>().0.insert(id, actions);
+        nodes
+    }
+
+    /// Changes what a tool's tray icon shows, sent off the main thread as [`set_icon`] does.
+    pub fn update_tool(
+        handle: &ksni::blocking::Handle<ToolTray>,
+        latest: &std::sync::Arc<std::sync::Mutex<ToolTrayLatest>>,
+        change: impl FnOnce(&mut ToolTrayLatest),
+        cx: &App,
+    ) {
+        change(&mut latest.lock().unwrap_or_else(|e| e.into_inner()));
+        let (handle, latest) = (handle.clone(), latest.clone());
+        cx.background_executor()
+            .spawn(async move {
+                handle.update(move |t: &mut ToolTray| t.shown = latest.lock().unwrap_or_else(|e| e.into_inner()).clone());
+            })
+            .detach();
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub fn spawn_tool(
+        id: &'static str,
+        title: String,
+        icon: ksni::Icon,
+        menu: Vec<Node>,
+        cx: &mut App,
+    ) -> Option<(ksni::blocking::Handle<ToolTray>, std::sync::Arc<std::sync::Mutex<ToolTrayLatest>>)> {
         use ksni::blocking::TrayMethods;
         let (tx, rx) = mpsc::channel();
-        let handle = ToolTray { id, title, icon, events: tx }.spawn().map_err(|e| log::error!("creating the {id} tray icon failed: {e}")).ok()?;
+        let shown = ToolTrayLatest { title, icon, menu };
+        let latest = std::sync::Arc::new(std::sync::Mutex::new(shown.clone()));
+        let handle = ToolTray { id, shown, events: tx }.spawn().map_err(|e| log::error!("creating the {id} tray icon failed: {e}")).ok()?;
         let alive = handle.clone();
         cx.spawn(async move |cx| loop {
             cx.background_executor().timer(Duration::from_millis(30)).await;
             if alive.is_closed() {
                 break;
             }
-            while rx.try_recv().is_ok() {
-                let _ = cx.update(|cx| {
-                    let click = cx.try_global::<super::ToolClicks>().and_then(|t| t.0.get(id).cloned());
-                    if let Some(click) = click {
-                        click(cx);
+            while let Ok(message) = rx.try_recv() {
+                let _ = cx.update(|cx| match message {
+                    ToolMessage::Activate => {
+                        let click = cx.try_global::<super::ToolClicks>().and_then(|t| t.0.get(id).cloned());
+                        if let Some(click) = click {
+                            click(cx);
+                        }
+                    }
+                    ToolMessage::Menu(index) => {
+                        let action = cx.try_global::<ToolActions>().and_then(|a| a.0.get(id)?.get(index).cloned());
+                        if let Some(action) = action {
+                            cx.defer(move |cx| action(cx));
+                        }
                     }
                 });
             }
         })
         .detach();
-        Some(handle)
+        Some((handle, latest))
     }
 
     pub fn init(title: String, cx: &mut App) {
@@ -561,14 +655,18 @@ mod linux {
     }
 }
 
-/// A tool's own tray icon next to ShareX's, shown while the tool is hidden in the tray (Auto capture's `TrayIcon`,
-/// drawn with `TrayIconImage` from an app icon in white, or black on a light taskbar). A left click runs `on_click`.
-/// Dropping it removes the icon.
+/// A tool's own tray icon next to ShareX's: Auto capture's while it is hidden in the tray, the screen recording's
+/// while it records (their `TrayIcon`s, drawn with `TrayIconImage` from an app icon). A left click runs `on_click`, a
+/// right click opens its menu if it has one. Dropping it removes the icon.
 pub struct ToolTrayIcon {
     #[cfg(any(windows, target_os = "macos"))]
-    _icon: TrayIcon,
+    icon: TrayIcon,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    id: &'static str,
     #[cfg(all(unix, not(target_os = "macos")))]
     handle: ksni::blocking::Handle<linux::ToolTray>,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    latest: std::sync::Arc<std::sync::Mutex<linux::ToolTrayLatest>>,
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -581,19 +679,51 @@ impl Drop for ToolTrayIcon {
     }
 }
 
-/// The 32px image of an app icon for a tray (`TrayIconImage.CreateImage` with the theme's icon colour).
-fn tool_icon_rgba(key: &str, cx: &App) -> Option<(Vec<u8>, u32, u32)> {
-    let light = matches!(cx.window_appearance(), gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight);
-    let color = if light { [0, 0, 0, 255] } else { [255, 255, 255, 255] };
-    let bitmap = sharex_icons::rasterize(key, sharex_ui::Theme::get(cx).icon_pack, !light, color, 32)?;
+/// An RGBA image and its size.
+pub type TrayImage = (Vec<u8>, u32, u32);
+
+/// The size, in pixels, an app icon is drawn at for a tray: on Windows the small icon size, the image the system
+/// picks from `TrayIconImage`'s multi-size icon; elsewhere 32px, which the host scales to its panel.
+pub fn tray_image_size() -> u32 {
+    if cfg!(windows) { crate::platform::small_icon_size().0 } else { 32 }
+}
+
+/// Whether the tray's icons are drawn black (`TrayIconImage.GetThemeIconColor`): on Windows when the taskbar is light
+/// (`SystemUsesLightTheme`), elsewhere when the system theme is.
+fn light_tray(cx: &App) -> bool {
+    crate::sys::light_taskbar()
+        .unwrap_or_else(|| matches!(cx.window_appearance(), gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight))
+}
+
+/// An app icon drawn for a tray in `color`, or in the tray's icon colour, white or black (`TrayIconImage`).
+pub fn app_icon_image(key: &str, color: Option<[u8; 4]>, cx: &App) -> Option<TrayImage> {
+    let light = light_tray(cx);
+    let color = color.unwrap_or(if light { [0, 0, 0, 255] } else { [255, 255, 255, 255] });
+    let bitmap = sharex_icons::rasterize(key, sharex_ui::Theme::get(cx).icon_pack, !light, color, tray_image_size())?;
     Some((bitmap.rgba, bitmap.width, bitmap.height))
 }
 
 impl ToolTrayIcon {
     /// Shows a tray icon `id` (one per tool) drawing the app icon `icon`, with `tooltip`.
     pub fn new(id: &'static str, icon: &str, tooltip: &str, on_click: impl Fn(&mut App) + 'static, cx: &mut App) -> Option<Self> {
-        let (rgba, w, h) = tool_icon_rgba(icon, cx)?;
+        let image = app_icon_image(icon, None, cx)?;
+        Self::with_image(id, image, tooltip, on_click, None, cx)
+    }
+
+    /// Shows a tray icon `id` with `image` and `tooltip`, and `menu` on a right click.
+    pub fn with_image(
+        id: &'static str,
+        (rgba, w, h): TrayImage,
+        tooltip: &str,
+        on_click: impl Fn(&mut App) + 'static,
+        menu: Option<ToolMenu>,
+        cx: &mut App,
+    ) -> Option<Self> {
         cx.default_global::<ToolClicks>().0.insert(id.to_owned(), std::rc::Rc::new(on_click));
+        match &menu {
+            Some(menu) => cx.default_global::<ToolMenus>().0.insert(id.to_owned(), menu.clone()),
+            None => cx.default_global::<ToolMenus>().0.remove(id),
+        };
         #[cfg(any(windows, target_os = "macos"))]
         {
             let image = tray_icon::Icon::from_rgba(rgba, w, h).map_err(|e| log::error!("tool tray icon: {e}")).ok()?;
@@ -606,13 +736,60 @@ impl ToolTrayIcon {
                 .map_err(|e| log::error!("creating the {id} tray icon failed: {e}"))
                 .ok()?;
             listen(cx);
-            Some(Self { _icon: icon })
+            Some(Self { icon })
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            let handle = linux::spawn_tool(id, tooltip.to_owned(), linux::ksni_icon(&rgba, w, h), cx)?;
-            Some(Self { handle })
+            let nodes = menu.map(|m| linux::tool_menu(id, m(cx), cx)).unwrap_or_default();
+            let (handle, latest) = linux::spawn_tool(id, tooltip.to_owned(), linux::ksni_icon(&rgba, w, h), nodes, cx)?;
+            Some(Self { id, handle, latest })
         }
+    }
+
+    /// Shows `image` instead.
+    pub fn set_image(&self, (rgba, w, h): TrayImage, cx: &App) {
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            let _ = cx;
+            let result = tray_icon::Icon::from_rgba(rgba, w, h).map_err(|e| e.to_string());
+            if let Err(e) = result.and_then(|icon| self.icon.set_icon(Some(icon)).map_err(|e| e.to_string())) {
+                log::error!("tool tray icon: {e}");
+            }
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let icon = linux::ksni_icon(&rgba, w, h);
+            linux::update_tool(&self.handle, &self.latest, |l| l.icon = icon, cx);
+        }
+    }
+
+    /// Sets the tooltip (on Linux the StatusNotifierItem's title and tooltip).
+    pub fn set_tooltip(&self, text: &str, cx: &App) {
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            let _ = cx;
+            if let Err(e) = self.icon.set_tooltip(Some(text)) {
+                log::error!("tool tray tooltip: {e}");
+            }
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let title = text.to_owned();
+            linux::update_tool(&self.handle, &self.latest, |l| l.title = title, cx);
+        }
+    }
+
+    /// Builds the menu again after what it shows changed. Windows and macOS build it each time it opens; a
+    /// StatusNotifierItem host reads the menu ShareX last sent.
+    pub fn refresh_menu(&self, cx: &mut App) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let Some(menu) = cx.try_global::<ToolMenus>().and_then(|m| m.0.get(self.id).cloned()) else { return };
+            let nodes = linux::tool_menu(self.id, menu(cx), cx);
+            linux::update_tool(&self.handle, &self.latest, |l| l.menu = nodes, cx);
+        }
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        let _ = cx;
     }
 }
 
@@ -622,7 +799,7 @@ mod tests {
 
     #[test]
     fn progress_icon_fills_from_the_bottom() {
-        let (rgba, w, h) = progress_icon(50, (16, 16)).unwrap();
+        let (rgba, w, h) = progress_icon(50, (16, 16), UPLOAD_PROGRESS_FILL).unwrap();
         assert_eq!((w, h, rgba.len()), (16, 16, 16 * 16 * 4));
         let px = |x: u32, y: u32| {
             let i = ((y * w + x) * 4) as usize;
@@ -636,7 +813,10 @@ mod tests {
         assert_eq!(px(1, 1), [39, 39, 39, 255]);
         assert_eq!(px(1, 14), [16, 116, 193, 255]);
         // 0% and 100% have no edge line and do not panic.
-        assert_eq!(progress_icon(0, (16, 16)).unwrap().0[(16 + 1) * 4 * 14..][..4], [39, 39, 39, 255]);
-        assert!(progress_icon(100, (24, 24)).is_some());
+        assert_eq!(progress_icon(0, (16, 16), UPLOAD_PROGRESS_FILL).unwrap().0[(16 + 1) * 4 * 14..][..4], [39, 39, 39, 255]);
+        assert!(progress_icon(100, (24, 24), UPLOAD_PROGRESS_FILL).is_some());
+        // The recording's encoding fill.
+        let (rgba, _, _) = progress_icon(50, (16, 16), (140, 0, 36)).unwrap();
+        assert_eq!(rgba[(14 * 16 + 1) * 4..][..4], [140, 0, 36, 255]);
     }
 }

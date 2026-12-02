@@ -3,7 +3,6 @@
 
 use super::record_window::{
     RecordControlAction, RecordControlState, ScreenRecordState, ScreenRecordWindow,
-    ScreenRecordingStatus,
 };
 use super::setup_bar::{self, ScreenRecorderBarWindow};
 use crate::state::AppState;
@@ -14,13 +13,11 @@ use sharex_core::enums::{FFmpegVideoCodec, ScreenRecordOutput, ScreenRecordStart
 use sharex_core::settings::{FFmpegOptions, TaskSettings, TaskSettingsCapture};
 use sharex_core::task_helpers::{self, TaskMetadata};
 use sharex_core::{AfterCaptureTasks, TaskJob, TaskStatus};
-use sharex_icons::app as i;
-use sharex_l10n::{main as m, screen_capture as sc, tr};
+use sharex_l10n::{main as m, tr};
 use sharex_record::{
     PixelRect, RecorderBackend, RecorderCallbacks, RecordingOptions, RecordingResult,
     RecordingTarget,
 };
-use sharex_ui::flyout::FlyoutEntry;
 use sharex_uploaders::DataKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -585,66 +582,6 @@ pub fn is_recording(cx: &App) -> bool {
         .is_some_and(|g| !matches!(g.phase, ActivePhase::Idle))
 }
 
-/// Tray menu entries shown at the top of the tray menu while a recording is active.
-pub fn recording_tray_entries(cx: &App) -> Vec<FlyoutEntry> {
-    let Some(global) = cx.try_global::<ScreenRecordGlobal>() else {
-        return Vec::new();
-    };
-    match &global.phase {
-        ActivePhase::SetupBar(_) => vec![
-            FlyoutEntry::item(tr(m::ScreenRecorderBar_Record), i::CIRCLE_PLAY, |cx| {
-                if let Some(g) = cx.try_global::<ScreenRecordGlobal>()
-                    && let ActivePhase::SetupBar(bar) = g.phase
-                {
-                    let _ = bar.update(cx, |view, window, cx| view.request_record(window, cx));
-                }
-            }),
-            FlyoutEntry::item(tr(m::TaskSettingsWindow_Cancel), i::CLOSE, abort_recording),
-            FlyoutEntry::Separator,
-        ],
-        ActivePhase::Recording { window, .. } => {
-            let status = window
-                .read_with(cx, |view, _| view.state.status)
-                .unwrap_or(ScreenRecordingStatus::Recording);
-            let (start_label, start_icon) = match status {
-                ScreenRecordingStatus::Working
-                | ScreenRecordingStatus::Recording
-                | ScreenRecordingStatus::Paused => (tr(sc::ScreenRecordForm_Stop), i::STOP),
-                _ => (tr(sc::ScreenRecordForm_Start), i::CIRCLE_PLAY),
-            };
-            let (pause_label, pause_icon) = match status {
-                ScreenRecordingStatus::Waiting | ScreenRecordingStatus::Paused => {
-                    (tr(sc::Resume), i::PLAY)
-                }
-                _ => (tr(sc::Pause), i::PAUSE),
-            };
-            let can_restart = matches!(
-                status,
-                ScreenRecordingStatus::Recording | ScreenRecordingStatus::Paused
-            );
-            let mut entries = vec![
-                FlyoutEntry::item(start_label, start_icon, stop_recording),
-                FlyoutEntry::item(pause_label, pause_icon, pause_resume_recording),
-            ];
-            if can_restart {
-                entries.push(FlyoutEntry::item(
-                    tr(sc::ScreenRecordWindow_Restart),
-                    i::RESET,
-                    restart_recording,
-                ));
-            }
-            entries.push(FlyoutEntry::item(
-                tr(sc::ScreenRecordWindow_Abort),
-                i::CLOSE,
-                abort_recording,
-            ));
-            entries.push(FlyoutEntry::Separator);
-            entries
-        }
-        ActivePhase::Idle | ActivePhase::SelectingRegion => Vec::new(),
-    }
-}
-
 /// Toggle entrypoint matching `ScreenRecordManager.StartStopRecording`.
 pub fn start_stop_recording(
     output: ScreenRecordOutput,
@@ -707,15 +644,6 @@ pub fn pause_resume_recording(cx: &mut App) {
     {
         let window = *window;
         let _ = window.update(cx, |view, _, cx| view.pause_resume(cx));
-    }
-}
-
-/// Restarts the active recording from the tray menu.
-pub fn restart_recording(cx: &mut App) {
-    if let ActivePhase::Recording { window, .. } = &cx.default_global::<ScreenRecordGlobal>().phase
-    {
-        let window = *window;
-        let _ = window.update(cx, |view, win, cx| view.restart(win, cx));
     }
 }
 
@@ -1149,8 +1077,10 @@ fn launch_recording_window_and_runner(
                 }
                 RunnerEvent::Finished(outcome) => {
                     stop_recording_highlighter(cx);
-                    let _ = record_window.update(cx, |_, win, _| win.remove_window());
-                    crate::tray::set_tooltip(&crate::progress_ui::shown_title(cx), cx);
+                    let _ = record_window.update(cx, |view, win, _| {
+                        view.remove_tray();
+                        win.remove_window();
+                    });
                     match outcome {
                         RecordingSessionOutcome::Completed { path, result } => {
                             log::info!(

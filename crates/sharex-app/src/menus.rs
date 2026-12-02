@@ -794,8 +794,7 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
     let state = AppState::get(cx);
     let uploads = !state.config.disable_upload;
     let hotkeys_disabled = state.config.disable_hotkeys;
-    let mut v = crate::screen_recording::recording_tray_entries(cx);
-    v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Capture), i::CAMERA, |cx| capture_menu(cx, false)));
+    let mut v = vec![FlyoutEntry::parent(tr(m::MainMenuBuilder_Capture), i::CAMERA, |cx| capture_menu(cx, false))];
     if uploads {
         v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Upload), i::UPLOAD, upload_menu));
     }
