@@ -144,4 +144,7 @@
   <data name="TaskSettingsWindow_ShowFPS" xml:space="preserve">
     <value>Show FPS</value>
   </data>
+  <data name="CustomUploaderSettingsWindow_InsertSyntaxToken" xml:space="preserve">
+    <value>Insert syntax token</value>
+  </data>
 </root>
