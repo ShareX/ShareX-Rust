@@ -160,4 +160,7 @@
   <data name="AccessibleName_Decrease" xml:space="preserve">
     <value>Decrease</value>
   </data>
+  <data name="CustomUploaderSettingsWindow_InsertSyntaxToken" xml:space="preserve">
+    <value>Insert syntax token</value>
+  </data>
 </root>
