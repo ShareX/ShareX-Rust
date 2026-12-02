@@ -2,14 +2,58 @@
 
 use sharex_l10n::photo_editor as s;
 
+use tiny_skia::{Path, Pixmap};
+
 use crate::blend::{LayerBlendMode, composite_pixel};
 use crate::color::{self, scale_pixel};
 use crate::document::PhotoDocument;
 use crate::geometry::{Point, RectI};
 use crate::layer::{Layer, LayerId};
 use crate::resources::{GradientDefinition, GradientType};
-use tiny_skia::Pixmap;
-use crate::surface::Mask;
+use crate::surface::{self, Mask};
+use crate::vector::FillType;
+
+#[derive(Clone, Copy)]
+struct Coverage<'a> {
+    left: i32,
+    top: i32,
+    width: i32,
+    data: &'a [u8],
+}
+
+impl Coverage<'_> {
+    #[inline]
+    fn row(&self, y: i32, x_start: i32, len: usize) -> &[u8] {
+        let start = (y - self.top) as usize * self.width as usize + (x_start - self.left) as usize;
+        &self.data[start..start + len]
+    }
+}
+
+fn mask_coverage(mask: &Mask) -> Coverage<'_> {
+    Coverage { left: 0, top: 0, width: mask.width(), data: mask.data() }
+}
+
+fn mask_rect(cov: &Coverage<'_>, height: i32) -> RectI {
+    RectI::from_xywh(cov.left, cov.top, cov.width, height)
+}
+
+fn clip_area(
+    bounds: RectI,
+    coverage: Option<(&Coverage<'_>, i32)>,
+    selection: Option<&Mask>,
+    limit: Option<RectI>,
+    cov_bounds: Option<RectI>,
+) -> RectI {
+    let mut area = limit.or(cov_bounds).unwrap_or(bounds);
+    if let Some((cov, cov_h)) = coverage {
+        area.intersect(mask_rect(cov, cov_h));
+    }
+    if let Some(sel) = selection {
+        area.intersect(sel.bounds());
+    }
+    area.intersect(bounds);
+    area
+}
 
 /// Composites a per-pixel source onto a raster layer, weighted by an optional coverage mask and the selection; masks
 /// are in document coordinates. Returns the changed document rectangle (`LayerOps.CompositeMasked`). The source
@@ -28,39 +72,299 @@ pub fn composite_masked(
     let Some(lock_alpha) = doc.find_layer(layer).filter(|l| l.is_raster()).map(|l| l.lock_transparency) else {
         return RectI::EMPTY;
     };
+    let cov_bounds = limit.is_none().then(|| coverage.map(|c| c.bounds())).flatten();
+    let cov = coverage.map(|c| (mask_coverage(c), c.height()));
+    let area = clip_area(bounds, cov.as_ref().map(|(c, h)| (c, *h)), selection.as_ref(), limit, cov_bounds);
     let raster = doc.raster_mut(layer).expect("raster layer");
     raster.ensure_covers(bounds);
-    let mut area = limit.unwrap_or_else(|| coverage.map_or(bounds, |c| c.bounds()));
-    if let Some(sel) = &selection {
-        area.intersect(sel.bounds());
-    }
-    area.intersect(bounds);
-    if area.is_empty() {
+    if area.is_empty() || opacity <= 0.0 {
         return area;
     }
     let offset = raster.offset;
     let pixmap = raster.surface.make_mut();
     let stride = pixmap.width() as usize;
     let pixels = pixmap.data_mut();
+    let row_w = area.width() as usize;
+    let x_off = (area.left - offset.x) as usize;
+    let sel_cov = selection.as_ref().map(mask_coverage);
     for y in area.top..area.bottom {
-        for x in area.left..area.right {
-            let mut weight = opacity;
-            if let Some(c) = coverage {
-                weight *= c.get(x, y) as f32 / 255.0;
+        let row_start = ((y - offset.y) as usize * stride + x_off) * 4;
+        let pix_row = &mut pixels[row_start..row_start + row_w * 4];
+        let cov_row = cov.as_ref().map(|(c, _)| c.row(y, area.left, row_w));
+        let sel_row = sel_cov.as_ref().map(|s| s.row(y, area.left, row_w));
+        for col in 0..row_w {
+            let c_val = cov_row.map_or(255, |r| r[col]);
+            if c_val == 0 {
+                continue;
             }
-            if let Some(sel) = &selection {
-                weight *= sel.get(x, y) as f32 / 255.0;
+            let s_val = sel_row.map_or(255, |r| r[col]);
+            if s_val == 0 {
+                continue;
+            }
+            let mut weight = opacity;
+            if cov_row.is_some() {
+                weight *= c_val as f32 / 255.0;
+            }
+            if sel_row.is_some() {
+                weight *= s_val as f32 / 255.0;
             }
             if weight <= 0.0 {
                 continue;
             }
-            let (r, g, b, a) = color::unpack(source(x, y));
-            let i = ((y - offset.y) as usize * stride + (x - offset.x) as usize) * 4;
-            let p = color::load(&pixels[i..i + 4]);
-            color::store(&mut pixels[i..i + 4], composite_pixel(p, r, g, b, a * weight, mode, lock_alpha));
+            let (r, g, b, a) = color::unpack(source(area.left + col as i32, y));
+            let px = &mut pix_row[col * 4..col * 4 + 4];
+            let p = color::load(px);
+            color::store(px, composite_pixel(p, r, g, b, a * weight, mode, lock_alpha));
         }
     }
     area
+}
+
+/// [`composite_masked`] specialized for a solid premultiplied `0xAARRGGBB` fill color.
+pub fn composite_solid_masked(
+    doc: &mut PhotoDocument,
+    layer: LayerId,
+    fill: u32,
+    coverage: Option<&Mask>,
+    opacity: f32,
+    mode: LayerBlendMode,
+    limit: Option<RectI>,
+) -> RectI {
+    let Some(lock_alpha) = doc.find_layer(layer).filter(|l| l.is_raster()).map(|l| l.lock_transparency) else {
+        return RectI::EMPTY;
+    };
+    let cov_bounds = limit.is_none().then(|| coverage.map(|c| c.bounds())).flatten();
+    let bounds = doc.bounds();
+    let selection = doc.selection().cloned();
+    let area = {
+        let cov = coverage.map(|c| (mask_coverage(c), c.height()));
+        clip_area(bounds, cov.as_ref().map(|(c, h)| (c, *h)), selection.as_ref(), limit, cov_bounds)
+    };
+    let cov = coverage.map(mask_coverage);
+    composite_solid_in_area(doc, layer, lock_alpha, fill, cov, selection.as_ref(), opacity, mode, area, bounds)
+}
+
+/// Composites a solid premultiplied `0xAARRGGBB` fill of `path` onto a raster layer without allocating a
+/// full-document [`Mask`] for non-inverse fills up to 8191 px (`SKCanvas.DrawPath` tight coverage fast path).
+#[allow(clippy::too_many_arguments)]
+pub fn composite_path_solid(
+    doc: &mut PhotoDocument,
+    layer: LayerId,
+    path: Option<&Path>,
+    fill_type: FillType,
+    anti_alias: bool,
+    fill: u32,
+    opacity: f32,
+    mode: LayerBlendMode,
+) -> RectI {
+    let Some(lock_alpha) = doc.find_layer(layer).filter(|l| l.is_raster()).map(|l| l.lock_transparency) else {
+        return RectI::EMPTY;
+    };
+    let bounds = doc.bounds();
+    let (w, h) = (bounds.width(), bounds.height());
+    if !fill_type.is_inverse() && w >= 1 && h >= 1 && w <= 8191 && h <= 8191 {
+        let Some(path) = path else {
+            return RectI::EMPTY;
+        };
+        if opacity <= 0.0 || (fill >> 24) == 0 {
+            return RectI::EMPTY;
+        }
+        let Some(cov) = sharex_render::scan::fill_path_coverage(path, fill_type.rule(), anti_alias, w as u32, h as u32) else {
+            return RectI::EMPTY;
+        };
+        let local = surface::slice_bounds(cov.width, cov.height, &cov.alpha);
+        if local.is_empty() {
+            return RectI::EMPTY;
+        }
+        let cov_bounds = RectI::from_xywh(cov.left + local.left, cov.top + local.top, local.width(), local.height());
+        let coverage = Coverage { left: cov.left, top: cov.top, width: cov.width, data: &cov.alpha };
+        let selection = doc.selection().cloned();
+        let area = clip_area(bounds, Some((&coverage, cov.height)), selection.as_ref(), None, Some(cov_bounds));
+        if area.is_empty() {
+            return area;
+        }
+        return composite_solid_in_area(doc, layer, lock_alpha, fill, Some(coverage), selection.as_ref(), opacity, mode, area, bounds);
+    }
+    let mask = crate::imaging::mask_ops::from_path(path, fill_type, w, h, anti_alias);
+    composite_solid_masked(doc, layer, fill, Some(&mask), opacity, mode, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn composite_solid_in_area(
+    doc: &mut PhotoDocument,
+    layer: LayerId,
+    lock_alpha: bool,
+    fill: u32,
+    coverage: Option<Coverage<'_>>,
+    selection: Option<&Mask>,
+    opacity: f32,
+    mode: LayerBlendMode,
+    area: RectI,
+    bounds: RectI,
+) -> RectI {
+    let raster = doc.raster_mut(layer).expect("raster layer");
+    raster.ensure_covers(bounds);
+    if area.is_empty() || opacity <= 0.0 {
+        return area;
+    }
+    let (sr, sg, sb, src_a) = color::unpack(fill);
+    if src_a <= 0.0 {
+        return area;
+    }
+    let offset = raster.offset;
+    let pixmap = raster.surface.make_mut();
+    let stride = pixmap.width() as usize;
+    let pixels = pixmap.data_mut();
+    let row_w = area.width() as usize;
+    let row_h = area.height() as usize;
+    let row_bytes = stride * 4;
+    let x_byte = (area.left - offset.x) as usize * 4;
+    let first_row = (area.top - offset.y) as usize;
+    let pix_slice = &mut pixels[first_row * row_bytes..(first_row + row_h) * row_bytes];
+    let sel_cov = selection.map(mask_coverage);
+    let opaque_replace = mode == LayerBlendMode::Normal && !lock_alpha && (fill >> 24) == 255 && opacity >= 1.0;
+    let px_bytes = [(fill >> 16) as u8, (fill >> 8) as u8, fill as u8, 255];
+
+    let process_band = |byte_off: usize, band: &mut [u8]| {
+        let start_dy = byte_off / row_bytes;
+        for (local_dy, full_row) in band.chunks_exact_mut(row_bytes).enumerate() {
+            let y = area.top + (start_dy + local_dy) as i32;
+            let pix_row = &mut full_row[x_byte..x_byte + row_w * 4];
+            let cov_row = coverage.as_ref().map(|c| c.row(y, area.left, row_w));
+            let sel_row = sel_cov.as_ref().map(|s| s.row(y, area.left, row_w));
+            composite_solid_row(pix_row, cov_row, sel_row, &px_bytes, sr, sg, sb, src_a, opacity, mode, lock_alpha, opaque_replace);
+        }
+    };
+
+    if mode == LayerBlendMode::Dissolve {
+        process_band(0, pix_slice);
+    } else {
+        let rows_per_chunk = (row_h / (4 * crate::imaging::cpu_threads())).max(1);
+        crate::imaging::par_chunks_mut_with_work(pix_slice, rows_per_chunk * row_bytes, row_w * row_h, process_band);
+    }
+    area
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn composite_normal_weighted_row(
+    pix_row: &mut [u8],
+    mask_row: &[u8],
+    px_bytes: &[u8; 4],
+    sr: f32,
+    sg: f32,
+    sb: f32,
+    src_a: f32,
+    opacity: f32,
+) {
+    for (px, &m) in pix_row.as_chunks_mut::<4>().0.iter_mut().zip(mask_row) {
+        if m == 0 {
+            continue;
+        }
+        if m == 255 {
+            *px = *px_bytes;
+            continue;
+        }
+        composite_normal_pixel(px, sr, sg, sb, src_a * (opacity * (m as f32 / 255.0)));
+    }
+}
+
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn composite_solid_row(
+    pix_row: &mut [u8],
+    cov_row: Option<&[u8]>,
+    sel_row: Option<&[u8]>,
+    px_bytes: &[u8; 4],
+    sr: f32,
+    sg: f32,
+    sb: f32,
+    src_a: f32,
+    opacity: f32,
+    mode: LayerBlendMode,
+    lock_alpha: bool,
+    opaque_replace: bool,
+) {
+    if opaque_replace {
+        match (cov_row, sel_row) {
+            (None, None) => {
+                pix_row.as_chunks_mut::<4>().0.fill(*px_bytes);
+                return;
+            }
+            (Some(mask), None) | (None, Some(mask)) => {
+                composite_normal_weighted_row(pix_row, mask, px_bytes, sr, sg, sb, src_a, opacity);
+                return;
+            }
+            (Some(cov), Some(sel)) => {
+                for ((px, &c), &s) in pix_row.as_chunks_mut::<4>().0.iter_mut().zip(cov).zip(sel) {
+                    if c == 0 || s == 0 {
+                        continue;
+                    }
+                    if c == 255 && s == 255 {
+                        *px = *px_bytes;
+                        continue;
+                    }
+                    let weight = opacity * (c as f32 / 255.0) * (s as f32 / 255.0);
+                    composite_normal_pixel(px, sr, sg, sb, src_a * weight);
+                }
+                return;
+            }
+        }
+    }
+
+    let normal_fast = mode == LayerBlendMode::Normal && !lock_alpha;
+    for (col, px) in pix_row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let mut weight = opacity;
+        if let Some(cov) = cov_row {
+            let c = cov[col];
+            if c == 0 {
+                continue;
+            }
+            weight *= c as f32 / 255.0;
+        }
+        if let Some(sel) = sel_row {
+            let s = sel[col];
+            if s == 0 {
+                continue;
+            }
+            weight *= s as f32 / 255.0;
+        }
+        if weight <= 0.0 {
+            continue;
+        }
+        let sa = src_a * weight;
+        if normal_fast {
+            composite_normal_pixel(px, sr, sg, sb, sa);
+        } else {
+            let p = color::load(px);
+            color::store(px, composite_pixel(p, sr, sg, sb, sa, mode, lock_alpha));
+        }
+    }
+}
+
+/// Normal-mode, unlocked-alpha compositing preserving exact [`composite_pixel`] float math while skipping
+/// division when destination alpha is `0` or `255`.
+#[inline]
+fn composite_normal_pixel(px: &mut [u8], sr: f32, sg: f32, sb: f32, mut sa: f32) {
+    if sa <= 0.0 {
+        return;
+    }
+    if sa > 1.0 {
+        sa = 1.0;
+    }
+    match px[3] {
+        0 => color::store(px, color::pack(sr * sa, sg * sa, sb * sa, sa)),
+        255 => {
+            let inv = 1.0 - sa;
+            let dr = px[0] as f32 / 255.0;
+            let dg = px[1] as f32 / 255.0;
+            let db = px[2] as f32 / 255.0;
+            color::store(px, color::pack(sr * sa + dr * inv, sg * sa + dg * inv, sb * sa + db * inv, sa + inv));
+        }
+        _ => {
+            color::store(px, composite_pixel(color::load(px), sr, sg, sb, sa, LayerBlendMode::Normal, false));
+        }
+    }
 }
 
 /// `LayerOps.StrokeSelection` (Edit > Stroke): a ring `width` wide along the selection's outline (inside it, centred
@@ -85,7 +389,7 @@ pub fn stroke_selection(
     mask_ops::blur(ring.make_mut(), 0.75);
     let c = color::from_color(color);
     doc.set_selection_live(None);
-    let changed = composite_masked(doc, layer, |_, _| c, Some(&ring), opacity, mode, None);
+    let changed = composite_solid_masked(doc, layer, c, Some(&ring), opacity, mode, None);
     doc.set_selection_live(Some(selection));
     changed
 }
@@ -156,5 +460,206 @@ pub fn unlock_background(layer: &mut Layer) {
     layer.lock_position = false;
     if layer.name == sharex_l10n::tr(s::LayerNames_Background) {
         layer.name = sharex_l10n::tr(s::LayerNames_Layer0).to_string();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::color::Color;
+    use crate::geometry::{PointI, Rect};
+    use crate::imaging::mask_ops;
+    use crate::sk_path::SkPath;
+    use crate::surface::Surface;
+    use tiny_skia::{Path, PathBuilder};
+
+    fn seeded_doc(w: i32, h: i32, lock_alpha: bool, selection: Option<Mask>) -> (PhotoDocument, LayerId) {
+        let mut pixmap = crate::surface::new_pixmap(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let a = match (x + y * 3) % 5 {
+                    0 => 0,
+                    1 => 255,
+                    2 => 128,
+                    3 => 64,
+                    _ => 255,
+                };
+                let c = Color::rgba(((x * 17) & 255) as u8, ((y * 29) & 255) as u8, (((x ^ y) * 13) & 255) as u8, a);
+                let i = (y * w + x) as usize * 4;
+                color::store(&mut pixmap.data_mut()[i..i + 4], color::from_color(c));
+            }
+        }
+        let mut doc = PhotoDocument::with_options(w, h, 72.0, false, None);
+        let root = doc.root().id();
+        let mut layer = Layer::raster("Base", Surface::from_pixmap(pixmap), PointI::new(0, 0));
+        layer.lock_transparency = lock_alpha;
+        let id = layer.id();
+        doc.add_to_group(root, layer, None);
+        doc.set_selection_live(selection);
+        (doc, id)
+    }
+
+    fn gradient_mask(w: i32, h: i32) -> Mask {
+        let mut m = Mask::new(w, h, 0);
+        let data = m.make_mut().data_mut();
+        for y in 2..(h - 3) {
+            for x in 3..(w - 2) {
+                data[(y * w + x) as usize] = if (x + y) % 7 == 0 {
+                    0
+                } else if x > w / 3 && x < w * 2 / 3 && y > h / 3 && y < h * 2 / 3 {
+                    255
+                } else {
+                    ((x * 11 + y * 5) % 254 + 1) as u8
+                };
+            }
+        }
+        m
+    }
+
+    fn rect_path(l: f32, t: f32, r: f32, b: f32) -> Path {
+        let mut sk = SkPath::new();
+        sk.add_rect(Rect::new(l, t, r, b), 0);
+        sk.to_vector_path(FillType::Winding).to_path().unwrap()
+    }
+
+    fn ellipse_path(l: f32, t: f32, r: f32, b: f32) -> Path {
+        let mut sk = SkPath::new();
+        sk.add_oval(Rect::new(l, t, r, b), 1);
+        sk.to_vector_path(FillType::Winding).to_path().unwrap()
+    }
+
+    fn star_path(cx: f32, cy: f32, r: f32) -> Path {
+        let mut pb = PathBuilder::new();
+        for k in 0..5 {
+            let a = -std::f32::consts::FRAC_PI_2 + (k * 2 % 5) as f32 * std::f32::consts::TAU / 5.0;
+            let (s, c) = a.sin_cos();
+            let (x, y) = (cx + c * r, cy + s * r);
+            if k == 0 {
+                pb.move_to(x, y);
+            } else {
+                pb.line_to(x, y);
+            }
+        }
+        pb.close();
+        pb.finish().unwrap()
+    }
+
+    #[test]
+    fn composite_path_solid_matches_reference_from_path() {
+        let (w, h) = (64, 48);
+        let sel = gradient_mask(w, h);
+        let rect = rect_path(6.0, 5.0, 54.0, 41.0);
+        let sub_rect = rect_path(6.25, 5.5, 42.75, 35.25);
+        let oval = ellipse_path(8.0, 6.0, 56.0, 42.0);
+        let star = star_path(32.0, 24.0, 20.0);
+        let clipped = rect_path(-10.0, -5.0, 28.0, 22.0);
+        let outside = rect_path(100.0, 100.0, 120.0, 120.0);
+
+        let paths: [(&str, Option<&Path>); 7] = [
+            ("rect", Some(&rect)),
+            ("sub_rect", Some(&sub_rect)),
+            ("ellipse", Some(&oval)),
+            ("star", Some(&star)),
+            ("clipped", Some(&clipped)),
+            ("outside", Some(&outside)),
+            ("empty", None),
+        ];
+
+        let fills = [FillType::Winding, FillType::EvenOdd, FillType::InverseWinding, FillType::InverseEvenOdd];
+        let colors = [color::from_color(Color::rgb(210, 40, 90)), color::from_color(Color::rgba(30, 140, 220, 160))];
+        let modes = [LayerBlendMode::Normal, LayerBlendMode::Multiply, LayerBlendMode::Screen, LayerBlendMode::LinearDodge, LayerBlendMode::Clear];
+
+        for (pname, path) in paths {
+            for fill_type in fills {
+                for aa in [true, false] {
+                    for fill in colors {
+                        for opacity in [1.0f32, 0.55] {
+                            for use_sel in [false, true] {
+                                for lock_alpha in [false, true] {
+                                    for mode in modes {
+                                        let selection = use_sel.then(|| sel.clone());
+                                        let (mut doc_ref, id_ref) = seeded_doc(w, h, lock_alpha, selection.clone());
+                                        let (mut doc_fast, id_fast) = seeded_doc(w, h, lock_alpha, selection);
+
+                                        let mask = mask_ops::from_path(path, fill_type, w, h, aa);
+                                        let area_ref = composite_masked(&mut doc_ref, id_ref, |_, _| fill, Some(&mask), opacity, mode, None);
+                                        let area_fast = composite_path_solid(&mut doc_fast, id_fast, path, fill_type, aa, fill, opacity, mode);
+
+                                        assert_eq!(
+                                            area_fast, area_ref,
+                                            "dirty rect mismatch: path={pname} fill_type={fill_type:?} aa={aa} opacity={opacity} sel={use_sel} lock={lock_alpha} mode={mode:?}"
+                                        );
+                                        assert_eq!(
+                                            doc_fast.find_layer(id_fast).unwrap().as_raster().unwrap().surface.pixmap().data(),
+                                            doc_ref.find_layer(id_ref).unwrap().as_raster().unwrap().surface.pixmap().data(),
+                                            "pixel mismatch: path={pname} fill_type={fill_type:?} aa={aa} fill={fill:#08x} opacity={opacity} sel={use_sel} lock={lock_alpha} mode={mode:?}"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn composite_solid_masked_parallel_and_modes_match_reference() {
+        let (w, h) = (320, 240);
+        let cov = gradient_mask(w, h);
+        let sel = gradient_mask(w, h);
+        let fill = color::from_color(Color::rgb(25, 180, 95));
+
+        for mode in crate::blend::paint_modes().into_iter().filter(|&m| m != LayerBlendMode::Dissolve) {
+            for lock_alpha in [false, true] {
+                for opacity in [0.0f32, 0.45, 1.0] {
+                    let (mut doc_ref, id_ref) = seeded_doc(w, h, lock_alpha, Some(sel.clone()));
+                    let (mut doc_fast, id_fast) = seeded_doc(w, h, lock_alpha, Some(sel.clone()));
+
+                    let area_ref = composite_masked(&mut doc_ref, id_ref, |_, _| fill, Some(&cov), opacity, mode, None);
+                    let area_fast = composite_solid_masked(&mut doc_fast, id_fast, fill, Some(&cov), opacity, mode, None);
+
+                    assert_eq!(area_fast, area_ref, "area mismatch for {mode:?} lock={lock_alpha} opacity={opacity}");
+                    assert_eq!(
+                        doc_fast.find_layer(id_fast).unwrap().as_raster().unwrap().surface.pixmap().data(),
+                        doc_ref.find_layer(id_ref).unwrap().as_raster().unwrap().surface.pixmap().data(),
+                        "pixel mismatch for {mode:?} lock={lock_alpha} opacity={opacity}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn from_path_and_mask_bounds_match_reference() {
+        let (w, h) = (120, 90);
+        let small = rect_path(10.0, 10.0, 30.0, 30.0);
+        let large = ellipse_path(5.0, 5.0, 115.0, 85.0);
+        let clipped = star_path(-5.0, 45.0, 40.0);
+        let outside = rect_path(200.0, 200.0, 240.0, 240.0);
+
+        for (name, path) in [("small", Some(&small)), ("large", Some(&large)), ("clipped", Some(&clipped)), ("outside", Some(&outside)), ("none", None)] {
+            for fill_type in FillType::ALL {
+                for aa in [true, false] {
+                    let expected = sharex_render::scan::fill_path_mask(path, fill_type.rule(), fill_type.is_inverse(), aa, w as u32, h as u32);
+                    let got = mask_ops::from_path(path, fill_type, w, h, aa);
+                    assert_eq!(got.data(), expected.as_slice(), "from_path mismatch for {name} {fill_type:?} aa={aa}");
+                }
+            }
+        }
+
+        let empty = Mask::new(w, h, 0);
+        assert_eq!(empty.bounds(), RectI::EMPTY);
+        for (px, py) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1), (47, 53)] {
+            let mut single = Mask::new(w, h, 0);
+            single.make_mut().set(px, py, 1);
+            assert_eq!(single.bounds(), RectI::from_xywh(px, py, 1, 1));
+        }
+        let mut disjoint = Mask::new(w, h, 0);
+        disjoint.make_mut().set(80, 12, 5);
+        disjoint.make_mut().set(14, 77, 255);
+        disjoint.make_mut().set(99, 40, 128);
+        assert_eq!(disjoint.bounds(), RectI::new(14, 12, 100, 78));
     }
 }
