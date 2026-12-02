@@ -733,13 +733,22 @@ fn finish(
         if !url.is_empty() || item.file_path.is_some() {
             crate::sound::play_general(NotificationSound::TaskCompleted, &general);
         }
-        // `TaskManager.Task_TaskCompleted` opens the After upload window right after the toast, when it shows one.
-        if notify_upload_done(&item, &result, elapsed, &advanced, &general, cx) && after.contains(AfterUploadTasks::ShowAfterUploadWindow) && uploads(job) {
+        // The toast first, then the After upload window. `TaskManager.Task_TaskCompleted` nests the window inside the
+        // toast's condition; here it depends only on its own setting (DIFFERENCES D-after-upload-toast).
+        notify_upload_done(&item, &result, elapsed, &advanced, &general, cx);
+        if shows_after_upload_window(after, job) {
             crate::after_upload_window::show(item.clone(), Some(elapsed), advanced.auto_close_after_upload_form, cx);
         }
     }
     crate::tasks::release_image(item_id, cx);
     crate::main_window::refresh(cx);
+}
+
+/// Whether a finished task opens the After upload window: the task's "Show After upload window" is on and the task
+/// uploads. The toast settings (`ShowToastNotificationAfterTaskCompleted`, `DisableNotificationsOnFullscreen`) play no
+/// part.
+fn shows_after_upload_window(after: AfterUploadTasks, job: TaskJob) -> bool {
+    after.contains(AfterUploadTasks::ShowAfterUploadWindow) && uploads(job)
 }
 
 /// The notification of a finished upload (`TaskManager.Task_TaskCompleted`): the URL, or the file path when there is
@@ -792,6 +801,32 @@ pub fn stop(ids: &[u64], cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The After upload window depends only on its own setting: not on the toast being on, nor on a full screen
+    /// application suppressing it (C# nests the window inside the toast's condition; DIFFERENCES.md).
+    #[test]
+    fn the_after_upload_window_ignores_the_toast_settings() {
+        for toast_on in [false, true] {
+            for suppress_on_fullscreen in [false, true] {
+                for fullscreen_in_front in [false, true] {
+                    for window_on in [false, true] {
+                        let general = sharex_core::settings::task::TaskSettingsGeneral {
+                            show_toast_notification_after_task_completed: toast_on,
+                            disable_notifications_on_fullscreen: suppress_on_fullscreen,
+                            ..Default::default()
+                        };
+                        let toast = crate::notification::completed_toast_allowed(&general, || fullscreen_in_front);
+                        assert_eq!(toast, toast_on && !(suppress_on_fullscreen && fullscreen_in_front));
+                        let after = if window_on { AfterUploadTasks::ShowAfterUploadWindow } else { AfterUploadTasks::None };
+                        let label = format!("toast {toast_on}, suppress {suppress_on_fullscreen}, fullscreen {fullscreen_in_front}, window {window_on}");
+                        assert_eq!(shows_after_upload_window(after, TaskJob::FileUpload), window_on, "{label}");
+                        // A task that does not upload never opens it.
+                        assert!(!shows_after_upload_window(after, TaskJob::Download), "{label}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_shared_url_keeps_the_share_service_error_title() {
