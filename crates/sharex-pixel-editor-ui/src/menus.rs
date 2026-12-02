@@ -33,6 +33,40 @@ impl MenuBarState {
     }
 }
 
+/// Who hears a key first, in the window's capture phase (`OnKeyDownTunnel`, before the focused element).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum KeyTurn {
+    /// The focused element has the key first; the window's handler hears what it leaves.
+    Later,
+    /// The window's handler (the tools and the commands' shortcuts), then the menu bar and the open menu what it
+    /// leaves.
+    Window,
+    /// Only the menu bar and the open menu: the window's tools and commands don't hear it.
+    Menu,
+}
+
+/// The turn of `keystroke` while one of the editor's menus has the keyboard (`menu`: the main menu, a context menu
+/// or a flyout open, or a header of the menu bar with the keyboard) or a splitter does.
+///
+/// The C# window's tunnel handler takes every key before an open menu, so Up and Down change the layer, Left and Right
+/// the frame, Home and End go to the first and last frame and Enter plays, and the menu can't be worked from the
+/// keyboard. Here the menu keeps its navigation keys (#872): Up, Down, Left, Right, Home, End, Page Up, Page Down,
+/// Enter, Escape and Space, with Shift too (the menu takes Shift+Down as Down), but not with Ctrl, Alt or the platform
+/// key, which are the window's shortcuts (Ctrl+S saves and Alt+Left moves the frame with the menu open, as in C#).
+/// Tab stays the window's, as in C# (it toggles the panels). A splitter with the keyboard still hears only what the
+/// window leaves.
+pub(crate) fn key_turn(menu: bool, splitter: bool, keystroke: &gpui::Keystroke) -> KeyTurn {
+    let m = &keystroke.modifiers;
+    let navigation = matches!(keystroke.key.as_str(), "up" | "down" | "left" | "right" | "home" | "end" | "pageup" | "pagedown" | "enter" | "escape" | "space");
+    if menu && navigation && !(m.control || m.alt || m.platform) {
+        KeyTurn::Menu
+    } else if menu || splitter {
+        KeyTurn::Window
+    } else {
+        KeyTurn::Later
+    }
+}
+
 /// Runs a command in the window after the menu's own update.
 fn run(view: &WeakEntity<PixelEditorWindow>, window: AnyWindowHandle, id: &'static str) -> impl Fn(&mut App) + 'static {
     on(view, window, Rc::new(move |v, window, cx| v.execute(id, window, cx)))
@@ -227,6 +261,12 @@ impl PixelEditorWindow {
         self.menu_bar.open.is_some()
     }
 
+    /// Whether one of the editor's menus has the keyboard: the main menu open or a header with the keyboard, or a
+    /// context menu or flyout with the focus.
+    pub(crate) fn menu_has_keyboard(&self, window: &Window) -> bool {
+        self.menu_open() || self.menu_bar_has_keyboard() || sharex_ui::flyout::has_focus(window)
+    }
+
     /// Tells the menu bar whether the open menu's own items have the keyboard.
     pub(crate) fn sync_menu_focus(&mut self, cx: &App) {
         let open = self.menu_bar.open.as_ref().map(|(_, m)| m.clone());
@@ -386,5 +426,60 @@ impl MenuBarHost for PixelEditorWindow {
 
     fn root_focus(&self) -> gpui::FocusHandle {
         self.focus.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{KeyTurn, key_turn};
+    use gpui::Keystroke;
+    use sharex_pixel_editor::settings::EditorSettings;
+
+    fn k(s: &'static str) -> Keystroke {
+        Keystroke::parse(s).unwrap()
+    }
+
+    /// The command a key runs in the window, as `key_down_capture` and `key_down` route it with the default
+    /// shortcuts: none when the menu keeps the key.
+    fn command(menu: bool, key: &'static str) -> Option<&'static str> {
+        let k = k(key);
+        if key_turn(menu, false, &k) == KeyTurn::Menu {
+            return None;
+        }
+        let m = &k.modifiers;
+        crate::commands::find_by(&EditorSettings::default(), |g| sharex_photo_editor_ui::commands::matches(g, &k.key, m.control, m.shift, m.alt, m.platform)).map(|c| c.id)
+    }
+
+    #[test]
+    fn an_open_menu_keeps_its_navigation_keys_from_the_commands() {
+        // No menu: the keys run their commands, as before (#872).
+        let before = [("up", "layer.above"), ("down", "layer.below"), ("left", "frame.previous"), ("right", "frame.next"), ("enter", "frame.play"), ("home", "frame.first"), ("end", "frame.last"), ("ctrl-s", "file.save")];
+        for (key, id) in before {
+            assert_eq!(command(false, key), Some(id), "{key} without a menu");
+        }
+        // A menu open: the layer and the frame stay, Enter doesn't play, and the menu has the keys.
+        for key in ["up", "down", "left", "right", "enter", "home", "end", "pageup", "pagedown", "escape", "space", "shift-down"] {
+            assert_eq!(key_turn(true, false, &k(key)), KeyTurn::Menu, "{key}");
+            assert_eq!(command(true, key), None, "{key} with a menu open");
+        }
+        // The other shortcuts still run with the menu open, as in C#: Ctrl+S saves, Alt+Left moves the frame, and the
+        // Ctrl+Shift arrows shift the pixels.
+        assert_eq!(command(true, "ctrl-s"), Some("file.save"));
+        assert_eq!(command(true, "alt-left"), Some("frame.moveLeft"));
+        assert_eq!(command(true, "ctrl-shift-up"), Some("edit.shiftUp"));
+        assert_eq!(key_turn(true, false, &k("ctrl-s")), KeyTurn::Window);
+        assert_eq!(key_turn(true, false, &k("tab")), KeyTurn::Window);
+        assert_eq!(key_turn(true, false, &k("b")), KeyTurn::Window);
+    }
+
+    #[test]
+    fn keys_wait_for_the_focused_element_without_a_menu() {
+        for key in ["up", "enter", "ctrl-s", "b", "space"] {
+            assert_eq!(key_turn(false, false, &k(key)), KeyTurn::Later, "{key}");
+        }
+        // A splitter with the keyboard still hears only what the window leaves, navigation keys too.
+        for key in ["up", "down", "left", "enter", "ctrl-s"] {
+            assert_eq!(key_turn(false, true, &k(key)), KeyTurn::Window, "{key}");
+        }
     }
 }

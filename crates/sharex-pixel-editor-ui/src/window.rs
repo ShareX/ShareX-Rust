@@ -33,6 +33,7 @@ use sharex_ui::{Theme, hsla, icon};
 use crate::canvas::{self, CanvasState};
 use crate::documents;
 use crate::layout;
+use crate::menus::{self, KeyTurn};
 use crate::rulers;
 use crate::settings_file::SettingsFile;
 use crate::start_screen;
@@ -718,8 +719,9 @@ impl PixelEditorWindow {
     }
 
     /// `OnKeyDownTunnel` while a menu is open: the window's handler has the key before the menu, as Avalonia routes a
-    /// popup's keys through the window (measured in the C# app: Down changes the layer and Ctrl+S saves with the File
-    /// menu open). What it leaves goes on to the menu.
+    /// popup's keys through the window (measured in the C# app: Ctrl+S saves with the File menu open). What it leaves
+    /// goes on to the menu. The menu's navigation keys are the menu's alone ([`menus::key_turn`], #872), where C#'s
+    /// handler takes them too (Down changes the layer with the File menu open).
     fn key_down_capture(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // `AccessKeyHandler.OnPreviewKeyDown` hears every key the window's handler doesn't take; keys from the open
         // menu's items aren't the window's.
@@ -731,15 +733,28 @@ impl PixelEditorWindow {
             cx.stop_propagation();
             return;
         }
-        // A dock splitter with the keyboard hears only what the window leaves (`OnKeyDownTunnel` comes first: Up and
-        // Down are the layer commands, the arrows the Move tool's nudges).
-        // So does the menu bar while a header has it (the header is in the window, under its tunnel handler).
-        if !(self.menu_open() || self.splitter_has_keyboard(window) || self.menu_bar_has_keyboard()) || sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
+        if sharex_photo_editor_ui::dialogs::blocks(window.window_handle(), cx) {
             return;
         }
-        if self.route_key(e, window, cx) {
+        // A dock splitter with the keyboard hears only what the window leaves (`OnKeyDownTunnel` comes first: Up and
+        // Down are the layer commands, the arrows the Move tool's nudges). So do the menu bar while a header has it
+        // (the header is in the window, under its tunnel handler) and an open menu, context menu or flyout (its
+        // popup's keys come through the window in C#), but for the menu's navigation keys.
+        let taken = match menus::key_turn(self.menu_has_keyboard(window), self.splitter_has_keyboard(window), &e.keystroke) {
+            KeyTurn::Later => return,
+            KeyTurn::Window => self.route_key(e, window, cx),
+            // An open menu with the keyboard answers it itself (the main menu passes the header's keys on to the menu
+            // bar); with none, the header that has the keyboard does.
+            KeyTurn::Menu => !sharex_ui::flyout::has_focus(window) && self.title_bar_shown(window) && self.menu_bar_key(&e.keystroke, window, cx),
+        };
+        if taken {
             cx.stop_propagation();
         }
+    }
+
+    /// Whether the title bar with the main menu shows.
+    fn title_bar_shown(&self, window: &Window) -> bool {
+        layout::visibility(&self.editor.settings, self.panels_hidden, window.is_fullscreen(), self.editor.sprite().is_some()).title_bar
     }
 
     /// `OnKeyDownTunnel` with no menu open: Space held makes the left button pan, then the tools' keys (`tool_key`).
@@ -750,7 +765,7 @@ impl PixelEditorWindow {
             return;
         }
         // An open menu, a dock splitter or the menu bar had its turn in the capture phase; what's left is theirs.
-        if self.menu_open() || self.splitter_has_keyboard(window) || self.menu_bar_has_keyboard() {
+        if self.menu_has_keyboard(window) || self.splitter_has_keyboard(window) {
             return;
         }
         if self.route_key(e, window, cx) {
@@ -762,8 +777,7 @@ impl PixelEditorWindow {
     /// nothing else took the key (`AccessKeyHandler` gets what the window's handler leaves, also from a text box), not
     /// while the title bar with the menu isn't shown.
     fn route_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let full_screen = window.is_fullscreen();
-        let title_bar = layout::visibility(&self.editor.settings, self.panels_hidden, full_screen, self.editor.sprite().is_some()).title_bar;
+        let title_bar = self.title_bar_shown(window);
         // An open list or menu of the options bar closes on Escape.
         if e.keystroke.key == "escape" && (self.options_bar.open_combo.is_some() || self.options_bar.preset_menu.is_some()) {
             self.options_bar.open_combo = None;
