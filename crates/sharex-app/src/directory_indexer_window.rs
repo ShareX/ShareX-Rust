@@ -646,21 +646,11 @@ impl DirectoryIndexerWindow {
 
     /// A `NumericUpDown` (height 40) with its placeholder: the number box, with the two spinner buttons side by side.
     fn depth_box(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let hover = hsla(p.control_background_hover);
-        let spin = |suffix: &'static str, key: &'static str, delta: i32, last: bool| {
-            div()
-                .id(SharedString::from(format!("indexer-depth-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .scaled_border_l(1.0)
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(move |s| s.bg(hover))
-                .on_click(cx.listener(move |this, _, window, cx| this.step_depth(delta, window, cx)))
-                .child(icon(key, 24.0, p.text))
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let value = self.settings.max_depth_level;
+        let spin = |suffix: &'static str, up: bool, delta: i32| {
+            let on = if up { value < MAX_DEPTH } else { value > 0 };
+            sharex_ui::form::spin_button(SharedString::from(format!("indexer-depth-{suffix}")), up, on, p, cx.listener(move |this, _, window, cx| this.step_depth(delta, window, cx)))
         };
         // `TextAlignment="Center"`: the input is as wide as its text (and the caret), centred in the box.
         let text = SharedString::from(self.depth_input.read(cx).value().to_string());
@@ -677,7 +667,7 @@ impl DirectoryIndexerWindow {
                     .child(div().w(px(text_width)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&self.depth_input).appearance(false).px_0(), tr(s::DirectoryIndexerWindow_Maximum_depth)), &self.depth_input))),
             )
             .children(fields::watermark(&self.depth_input, tr(s::DirectoryIndexerWindow_0_is_unlimited), 8.0, cx))
-            .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", i::CHEVRON_UP, 1, false)).child(spin("down", i::CHEVRON_DOWN, -1, true)))
+            .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", true, 1)).child(spin("down", false, -1)))
     }
 
     fn output_combo(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
