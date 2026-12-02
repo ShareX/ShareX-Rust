@@ -95,6 +95,8 @@ pub fn upload_file_over(path: PathBuf, task: TaskSettings, owner: Option<AnyWind
     if task.advanced().use_after_capture_tasks_during_file_upload {
         let original = path.clone();
         let is_image = find_data_type(&path, &task) == DataKind::Image;
+        // `DoThreadJob` clears the clipboard before the file jobs, so a path they copy stays.
+        crate::tasks::auto_clear_clipboard(&task);
         crate::tasks::file_upload_jobs(path, task.clone(), is_image, cx, move |path, cx| {
             if let Some(path) = path {
                 upload_existing_file(path, Some(original), task, owner, cx);

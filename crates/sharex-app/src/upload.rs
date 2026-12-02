@@ -281,6 +281,37 @@ fn stop_before_upload(item_id: u64, cx: &mut App) {
     }
     crate::tasks::release_image(item_id, cx);
     crate::main_window::refresh(cx);
+    crate::tasks::task_completed(cx);
+}
+
+/// Whether a task of `job` already had `AutoClearClipboard` applied before its jobs ran
+/// ([`crate::tasks::auto_clear_clipboard`]): a capture (`TaskJob::Job`, its after capture tasks) and a file upload with
+/// "Use after capture tasks during file upload" (its file jobs).
+fn cleared_before_jobs(job: TaskJob, task: &TaskSettings) -> bool {
+    job == TaskJob::Job || (job == TaskJob::FileUpload && task.advanced().use_after_capture_tasks_during_file_upload)
+}
+
+/// `MaxUploadFailRetry` as a number of extra tries: none when it is 0 or less.
+fn retry_count(setting: i32) -> u32 {
+    u32::try_from(setting).unwrap_or(0)
+}
+
+/// `DoUploadJob`: runs `attempt`, and while its result `failed` tries it again after `wait` (a second), up to `retries`
+/// more times, unless the task was `cancelled`. The last try's result is the task's.
+fn with_retries<T>(retries: u32, cancelled: impl Fn() -> bool, failed: impl Fn(&T) -> bool, wait: impl Fn(), mut attempt: impl FnMut() -> T) -> T {
+    let mut result = attempt();
+    for _ in 0..retries {
+        if !failed(&result) || cancelled() {
+            break;
+        }
+        log::info!("Upload failed. Retrying upload.");
+        wait();
+        if cancelled() {
+            break;
+        }
+        result = attempt();
+    }
+    result
 }
 
 /// The Before upload window, when the After capture task "Show before upload window" is on (`DoUploadJob`): Upload
@@ -386,6 +417,8 @@ fn begin(
         (outcome.host_name(), tags)
     };
     let proxy = job_proxy(&state.config);
+    // `MaxUploadFailRetry`: how many more times a failed upload is tried.
+    let retries = retry_count(state.config.max_upload_fail_retry);
     let progress: Arc<Mutex<Option<Progress>>> = Arc::new(Mutex::new(None));
     // A download task has its stop flag from the moment it is listed (`upload_jobs::begin_download_row`).
     let cancel = state.tasks.iter().find(|t| t.id == item_id).and_then(|t| t.upload_cancel.clone()).unwrap_or_default();
@@ -423,6 +456,11 @@ fn begin(
     let after = task.after_upload_job;
     let advanced = task.advanced();
     let general = task.general();
+    // `DoThreadJob`: `AutoClearClipboard` empties the clipboard as an upload task starts (`IsUploadJob`). A task that
+    // ran its after capture or file jobs first cleared it before them, so what they copied stays.
+    if !download_only && !cleared_before_jobs(task_job, &task) {
+        crate::tasks::auto_clear_clipboard(&task);
+    }
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(crate::upload_dialogs::AppInteraction::new(cx));
     let secrets = AppState::get(cx).secrets.clone();
     let work = cx.background_executor().spawn(async move {
@@ -432,20 +470,23 @@ fn begin(
         let mut routed = None;
         let mut result = match payload {
             Payload::Data(kind, data) => {
-                let r = sharex_uploaders::upload_routed_for_task_with_secrets(
-                    &job,
-                    &config,
-                    &destinations,
-                    &routes,
-                    Some(secrets.as_ref()),
-                    &task_route_overrides,
-                    &upload_settings.uploader_filters,
-                    explicit.as_ref(),
-                    kind,
-                    data,
-                    &file_name,
-                    &interaction,
-                );
+                let upload = || {
+                    sharex_uploaders::upload_routed_for_task_with_secrets(
+                        &job,
+                        &config,
+                        &destinations,
+                        &routes,
+                        Some(secrets.as_ref()),
+                        &task_route_overrides,
+                        &upload_settings.uploader_filters,
+                        explicit.as_ref(),
+                        kind,
+                        data.clone(),
+                        &file_name,
+                        &interaction,
+                    )
+                };
+                let r = with_retries(retries, || job.is_cancelled(), |r: &sharex_uploaders::RoutedUpload| r.result.is_error(), || std::thread::sleep(std::time::Duration::from_secs(1)), upload);
                 routed = r.resolution;
                 r.result
             }
@@ -715,6 +756,7 @@ fn finish(
     // The task's file is only deleted after a successful upload, the same condition the after upload jobs use.
     let succeeded = upload_succeeded(cancelled, &result, &url);
     let item = item.clone();
+    crate::tasks::task_completed(cx);
     delete_captured_file(delete_file.as_ref(), item.file_path.as_deref(), succeeded);
     if cancelled {
         crate::tasks::release_image(item_id, cx);
@@ -882,6 +924,56 @@ mod tests {
         // A task that does not upload.
         assert!(!shows_after_upload_window(on, TaskJob::Download, true));
         assert!(!shows_after_upload_window(AfterUploadTasks::None, TaskJob::FileUpload, true));
+    }
+
+    #[test]
+    fn the_clipboard_is_cleared_before_the_jobs_that_copy_to_it() {
+        // A capture and a file upload with its file jobs clear it before those jobs; the rest as the upload starts.
+        let mut task = TaskSettings::default();
+        task.advanced_settings.get_or_insert_default().use_after_capture_tasks_during_file_upload = false;
+        assert!(cleared_before_jobs(TaskJob::Job, &task));
+        for job in [TaskJob::FileUpload, TaskJob::TextUpload, TaskJob::DownloadUpload, TaskJob::ShortenURL, TaskJob::ShareURL] {
+            assert!(!cleared_before_jobs(job, &task), "{job:?}");
+        }
+        task.advanced_settings.get_or_insert_default().use_after_capture_tasks_during_file_upload = true;
+        assert!(cleared_before_jobs(TaskJob::FileUpload, &task));
+        assert!(!cleared_before_jobs(TaskJob::TextUpload, &task));
+    }
+
+    #[test]
+    fn a_failed_upload_is_tried_again_up_to_the_retry_count() {
+        use std::cell::Cell;
+        // Fails twice, then succeeds: with two retries the third try's result is kept, a wait before each retry.
+        let (tries, waits) = (Cell::new(0), Cell::new(0));
+        let attempt = || {
+            tries.set(tries.get() + 1);
+            tries.get() >= 3
+        };
+        let ok = with_retries(2, || false, |ok: &bool| !*ok, || waits.set(waits.get() + 1), attempt);
+        assert!(ok);
+        assert_eq!((tries.get(), waits.get()), (3, 2));
+        // One retry is not enough: the second failure is the result.
+        tries.set(0);
+        let ok = with_retries(1, || false, |ok: &bool| !*ok, || {}, || {
+            tries.set(tries.get() + 1);
+            false
+        });
+        assert!(!ok);
+        assert_eq!(tries.get(), 2);
+        // A success, or a stopped task, is not tried again.
+        tries.set(0);
+        let _ = with_retries(5, || false, |ok: &bool| !*ok, || {}, || {
+            tries.set(tries.get() + 1);
+            true
+        });
+        assert_eq!(tries.get(), 1);
+        tries.set(0);
+        let _ = with_retries(5, || true, |ok: &bool| !*ok, || {}, || {
+            tries.set(tries.get() + 1);
+            false
+        });
+        assert_eq!(tries.get(), 1);
+        assert_eq!((retry_count(-1), retry_count(0), retry_count(3)), (0, 0, 3));
     }
 
     #[test]
