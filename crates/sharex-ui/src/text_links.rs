@@ -88,7 +88,9 @@ impl Global for Marked {}
 /// every edit, and the theme and accent.
 pub fn underline(state: &Entity<TextareaState>, cx: &mut App) {
     let id = state.entity_id();
-    cx.default_global::<Marked>().0.insert(id);
+    if !cx.default_global::<Marked>().0.insert(id) {
+        return;
+    }
     state.update(cx, |_, cx| {
         cx.on_release(move |_, cx| {
             if cx.has_global::<Marked>() {
@@ -179,12 +181,19 @@ pub fn ctrl_click(
                 }
             }
         })
+        // Typing must not count as the pointer leaving: by default a key press drops hover until the pointer moves.
+        .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
         .on_hover({
             let pointer = pointer.clone();
             move |hovered: &bool, window, cx| {
                 if !*hovered {
-                    pointer.update(cx, |p, _| p.at = None);
-                    window.refresh();
+                    let showing = pointer.update(cx, |p, _| {
+                        p.at = None;
+                        p.over_link
+                    });
+                    if showing {
+                        window.refresh();
+                    }
                 }
             }
         })

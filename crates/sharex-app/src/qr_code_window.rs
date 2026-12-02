@@ -105,7 +105,7 @@ impl QrCodeWindow {
                 }
             }),
         ];
-        let mut this = Self { text, size_box, size: 0, available: Rc::new(Cell::new(400)), preview: None, generation: 0, scanning: false, focus: cx.focus_handle(), _subs: subs };
+        let mut this = Self { text, size_box, size: 0, available: Rc::new(Cell::new(400)), preview: None, generation: 0, scanning: false, focus: sharex_ui::focus::initial_focus(window, cx), _subs: subs };
         // `InitializeAsync`.
         this.regenerate(cx);
         match start {
