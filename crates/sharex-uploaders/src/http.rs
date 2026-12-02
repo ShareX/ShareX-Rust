@@ -34,6 +34,9 @@ impl Progress {
 
 pub type ProgressFn = Arc<dyn Fn(Progress) + Send + Sync>;
 
+/// What an uploader calls with the URL a file will have, before it sends it (`EarlyURLCopyRequested`).
+pub type EarlyUrlFn = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// What an upload reports to and is controlled by: progress, cancellation and the accumulated errors.
 #[derive(Clone)]
 pub struct Job {
@@ -44,17 +47,27 @@ pub struct Job {
     /// The known hosts file SFTP trusts host keys through (`<settings folder>/SftpKnownHosts`), set by the app. None
     /// refuses SFTP, as a key that cannot be remembered is never accepted.
     pub known_hosts: Option<std::path::PathBuf>,
+    /// Told the URL as soon as an uploader that knows it beforehand has it (S3, Azure, Google Cloud Storage, FTP and
+    /// SFTP), for "Early copy URL".
+    pub early_url: Option<EarlyUrlFn>,
 }
 
 impl Default for Job {
     fn default() -> Self {
-        Self { progress: None, cancel: Arc::new(AtomicBool::new(false)), proxy: None, known_hosts: None }
+        Self { progress: None, cancel: Arc::new(AtomicBool::new(false)), proxy: None, known_hosts: None, early_url: None }
     }
 }
 
 impl Job {
     pub fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// `OnEarlyURLCopyRequested`: hands a non-empty `url` to [`Job::early_url`].
+    pub fn early_url_known(&self, url: &str) {
+        if let Some(f) = self.early_url.as_ref().filter(|_| !url.is_empty()) {
+            f(url);
+        }
     }
 }
 

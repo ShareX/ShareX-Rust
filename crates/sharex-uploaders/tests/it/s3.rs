@@ -230,3 +230,32 @@ fn s3_list_objects_and_delete_and_lambda_upload() {
     assert!(reqs[2].starts_with("PUT /api/upload HTTP/1.1"), "{}", reqs[2]);
     assert!(reqs[2].contains("name=\"api_key\"\r\n\r\nlam-key\r\n"), "{}", reqs[2]);
 }
+
+#[test]
+fn s3_tells_the_url_before_it_sends_the_file() {
+    // `OnEarlyURLCopyRequested(resultURL)`: the URL is known, and told, before the request is made.
+    let (address, recorded) = serve_sequence(vec![MockResp::ok("")]);
+    let settings = AmazonS3Settings {
+        access_key_id: Some("AKID".into()),
+        secret_access_key: Some("SECRET".into()),
+        endpoint: Some(address.clone()),
+        region: Some("us-west-2".into()),
+        use_path_style: true,
+        bucket: Some("shots".into()),
+        ..Default::default()
+    };
+    let told: Arc<Mutex<Vec<(String, usize)>>> = Arc::default();
+    let (seen, requests) = (told.clone(), recorded.clone());
+    let job = Job { early_url: Some(Arc::new(move |url: &str| seen.lock().unwrap().push((url.to_string(), requests.lock().unwrap().len())))), ..Job::default() };
+    let result = s3::upload_with_part_size(&job, &settings, Arc::from(b"image-data".to_vec()), "early.png", 1024);
+    assert!(result.is_success, "{:?}", result.errors);
+    // Once, with the URL the upload ends with, while no request had reached the server yet.
+    assert_eq!(*told.lock().unwrap(), [(result.url.clone(), 0)]);
+    // Without a listener nothing is told.
+    Job::default().early_url_known("https://example.com/x");
+    let empty: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = empty.clone();
+    let job = Job { early_url: Some(Arc::new(move |url: &str| sink.lock().unwrap().push(url.into()))), ..Job::default() };
+    job.early_url_known("");
+    assert!(empty.lock().unwrap().is_empty(), "an empty URL is not told");
+}

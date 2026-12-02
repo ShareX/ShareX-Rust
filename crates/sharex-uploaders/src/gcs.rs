@@ -161,6 +161,7 @@ pub fn upload_with_oauth_at(
     };
 
     let upload_path = get_upload_path(config, file_name);
+    job.early_url_known(&generate_url(&config.google_cloud_storage_bucket, &config.google_cloud_storage_domain, &upload_path));
     let metadata = build_metadata(&upload_path, config.google_cloud_storage_set_public_acl);
 
     let upload_url = format!(
