@@ -18,8 +18,6 @@
 //!   So an activation change during the drop reaches GPUI right after the update, for windows GPUI still has, and a
 //!   window's deactivation while GPUI destroys it stays with Windows (GPUI has nothing left to tell). With the first point, every GPUI window
 //!   destroyed on this thread is one GPUI removed already, or one Windows destroys with its owner.
-//! - **ShareX hides the active window at once** (`native::hide_now`, #1067): the activation of the window Windows
-//!   activates instead reaches GPUI right after the update, the same way.
 //!
 //! Only GPUI's own windows (class `Zed::Window`) are touched.
 
@@ -51,8 +49,6 @@ thread_local! {
     static REMOVING: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
     /// Whether GPUI is dropping a window it removed (from its window-closed observers to the end of that app update).
     static DROPPING: Cell<bool> = const { Cell::new(false) };
-    /// Whether ShareX is hiding one of GPUI's windows at once, maybe inside an app update ([`activation_after_update_during`]).
-    static HIDING: Cell<bool> = const { Cell::new(false) };
 }
 
 #[link(name = "kernel32")]
@@ -162,7 +158,7 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, wparam: WPARAM, lparam:
             DefWindowProcW(h, msg, wparam, lparam)
         },
         // GPUI hears of it after the update, unless the window is the one it dropped.
-        WM_ACTIVATE if DROPPING.get() || HIDING.get() => {
+        WM_ACTIVATE if DROPPING.get() => {
             activation_after_update(h as isize, wparam);
             unsafe { DefWindowProcW(h, msg, wparam, lparam) }
         }
@@ -174,18 +170,6 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         _ => unsafe { CallWindowProcW(gpui, h, msg, wparam, lparam) },
     }
-}
-
-/// Runs `hide`, a native call that hides one of GPUI's windows at once, possibly inside an app update (#1067). Hiding
-/// the active window makes Windows activate the next one right there, and GPUI (`events.rs` `handle_activate_msg`)
-/// reports an activated window's modifier keys at once, which fails inside the update ("dispatching input: RefCell
-/// already borrowed"). So, as while GPUI drops a window, the activation changes the hide causes reach GPUI right after
-/// the update, for windows it still has. Without [`install`] the windows keep GPUI's own procedure and this only runs
-/// `hide`.
-pub(super) fn activation_after_update_during(hide: impl FnOnce()) {
-    let was = HIDING.replace(true);
-    hide();
-    HIDING.set(was);
 }
 
 fn spawn(f: impl AsyncFnOnce(&mut gpui::AsyncApp) + 'static) {

@@ -149,12 +149,24 @@ unsafe extern "system" fn no_activate_proc(
     unsafe { CallWindowProcW(proc, h, msg, wparam, lparam) }
 }
 
-/// Hides a window at once (Windows), before GPUI destroys it later, so a capture that starts right away (or a look at
-/// the window under a point) does not see it. Elsewhere closing the window is enough. Only for a window that is going,
-/// or one kept hidden for reuse (the Actions toolbar's tooltip): `native::hide_now` is safe inside an app update, while
-/// a window still in use is hidden with [`set_window_visible`].
+/// Hides a window at once (Windows), before GPUI destroys it later, so a capture that starts right away does not see
+/// it. Elsewhere closing the window is enough. Only for a window that is going: hiding it inside an app update is safe
+/// with `SetWindowPos` (it never sends the `WM_SIZE` and `WM_MOVE` that the first `ShowWindow` of a window shown as a
+/// popup does, #1039), but a window still in use is hidden with [`set_window_visible`].
 pub fn hide_window_now(window: &mut Window) {
-    sharex_ui::native::hide_now(window);
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        };
+        if let Some(h) = hwnd(window) {
+            unsafe {
+                SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = window;
 }
 
 /// Moves a hidden popup over `rect` (desktop pixels: x, y, width, height), shows it in front of everything and
