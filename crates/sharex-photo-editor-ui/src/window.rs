@@ -93,6 +93,8 @@ pub struct PhotoEditorWindow {
     /// The open documents (`_views`) and the active one (`_view`).
     pub(crate) docs: Vec<DocumentEntry>,
     pub(crate) active: Option<usize>,
+    /// The number of the last clipboard paste or New from Clipboard; an older one still reading is dropped.
+    pub(crate) clipboard_request: u64,
     canvas: Rc<Cell<CanvasGeometry>>,
     /// The last pointer position over the canvas while panning with the middle button or Space (`_panLast`).
     pan_last: Option<(f32, f32)>,
@@ -226,6 +228,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             menu_keys: crate::menu_keys::MenuBarKeyboard::new(crate::commands::MENU_HEADERS.len(), cx),
             spring_return: None,
             closing_confirmed: false,
+            clipboard_request: 0,
             dock: crate::dock_view::DockState::new(crate::dock::from_settings(&settings_panels)),
             layers: crate::layers_panel::LayersPanel::new(window, cx),
             side: Default::default(),
