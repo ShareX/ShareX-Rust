@@ -1029,7 +1029,9 @@ impl ScreenRecorderBarWindow {
             })
             .when(enabled, |d| d.cursor_pointer())
             .text_color(hsla(fg))
-            .tip(tooltip_text.clone())
+            // Start delay and the sources: `TwoLineToolTip`, centred. The cursor and highlighter's one line is the same
+            // either way. None on a disabled toggle (a missing source that is off), which keeps it as its help text.
+            .map(|d| if enabled { d.centered_tip(tooltip_text.clone()) } else { sharex_ui::a11y::help_text(d, tooltip_text.clone()) })
             .child(icon(glyph, 16.0, fg));
 
         if show_labels {
@@ -1830,7 +1832,7 @@ impl Render for ScreenRecorderBarWindow {
                     .on_click(cx.listener(|this, _, window, cx| this.request_record(window, cx)))
             })
             .when(!can_record, |d| d.opacity(0.35))
-            .button_tip(tr(m::ScreenRecorderBar_Record))
+            .button_tip_if_enabled(can_record, tr(m::ScreenRecorderBar_Record))
             .child(icon(i::CIRCLE, 16.0, Rgba8::WHITE))
             .when(show_labels, |d| {
                 d.child(div().whitespace_nowrap().child(tr(m::ScreenRecorderBar_Record)))

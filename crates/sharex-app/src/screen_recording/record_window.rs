@@ -951,7 +951,7 @@ impl ScreenRecordWindow {
             .when(!enabled, |d| d.bg(hsla(p.control_background_disabled)))
             .text_color(hsla(fg))
             .when(!show_labels, |d| {
-                d.button_tip(label)
+                d.button_tip_if_enabled(enabled, label)
             })
             .child(icon(icon_key, 15.0, icon_color))
             .when(show_labels, |d| d.child(div().whitespace_nowrap().child(label)))

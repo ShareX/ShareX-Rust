@@ -1372,7 +1372,7 @@ impl FfmpegOptionsWindow {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .button_tip(browse_tip)
+                        .button_tip_if_enabled(override_cli, browse_tip)
                         .child(icon(
                             i::FOLDER_OPEN,
                             16.0,

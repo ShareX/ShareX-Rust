@@ -24,10 +24,16 @@ use std::rc::Rc;
 /// "Upload result" submenu: the same list as the Advanced upload format boxes' (`UploadInfoTokens`).
 pub const RESULT_TOKENS: [&str; 13] = sharex_ui::code_menu::UPLOAD_RESULT_TOKENS;
 
+/// A variable and its description.
+pub type Variable = (&'static str, Option<sharex_l10n::Key>);
+
+/// What a variable menu item does: inserts its variable.
+type Insert = Rc<dyn Fn(&'static str, &mut App)>;
+
 /// `CodeMenuEntryFilename`, grouped by category in declaration order (`GroupBy` keeps the first appearance);
 /// `%n` has no category and sits at the root of the menu. The same list as the name pattern boxes' menus. Each
 /// variable comes with its description, the menu item's tooltip (`CreateClipboardTokenItem(token, description)`).
-pub fn filename_token_groups() -> Vec<(Option<sharex_l10n::Key>, Vec<(&'static str, Option<sharex_l10n::Key>)>)> {
+pub fn filename_token_groups() -> Vec<(Option<sharex_l10n::Key>, Vec<Variable>)> {
     sharex_ui::code_menu::groups(&sharex_ui::code_menu::FILENAME)
         .into_iter()
         .map(|(category, entries)| (category, entries.iter().map(|e| (e.pattern, e.description)).collect()))
@@ -210,7 +216,7 @@ impl ClipboardFormatsPage {
             });
         });
         // An upload variable has no description, so no tooltip.
-        let item = |(token, description): (&'static str, Option<sharex_l10n::Key>), insert: &Rc<dyn Fn(&'static str, &mut App)>| {
+        let item = |(token, description): Variable, insert: &Insert| {
             let insert = insert.clone();
             let entry = FlyoutEntry::item(token, "", move |cx| insert(token, cx));
             match description.map(tr).filter(|d| !d.is_empty()) {
@@ -218,7 +224,7 @@ impl ClipboardFormatsPage {
                 None => entry,
             }
         };
-        let insert: Rc<dyn Fn(&'static str, &mut App)> = insert;
+        let insert: Insert = insert;
         let mut entries = Vec::new();
         let ins = insert.clone();
         entries.push(FlyoutEntry::parent(tr(m::ApplicationSettingsWindow_UploadResult), "", move |_| RESULT_TOKENS.iter().map(|t| item((t, None), &ins)).collect()));

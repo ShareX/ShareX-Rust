@@ -789,18 +789,20 @@ impl PhotoEditorWindow {
         let has_selection = self.active_doc().is_some_and(|d| d.has_selection());
         let over_trash = self.layers.drag.as_ref().is_some_and(|d| d.over_trash);
         let mask = if has_selection { "layer.mask.revealSelection" } else { "layer.mask.revealAll" };
+        // The panel is disabled without a document (`IsEnabled = doc != null`), so its buttons show no tooltips then.
+        let has_doc = self.active_doc().is_some();
         let button = |n: usize, key: &'static str, tip: Key, id: &'static str, checked: bool, cx: &mut Context<Self>| {
             let tip = tr(tip);
             // `IconButton`: `Button.icon`, padding 5, 28 by 26, a 16px icon.
             controls::icon_button(("pe-layers-button", n), tip, key, 16.0, (28.0, 26.0), checked)
                 .relative()
-                .tip_styled(tip, crate::window::tooltip_style())
+                .when(has_doc, |d| d.tip_styled(tip, crate::window::tooltip_style()))
                 .on_click(cx.listener(move |v, _, window, cx| v.execute(id, window, cx)))
         };
         let adjust_store = self.layers.adjust.clone();
         let adjust = controls::icon_button(("pe-layers-button", 3usize), tr(s::LayersPanel_NewFillOrAdjustmentTip), icons::ADJUSTMENT, 16.0, (28.0, 26.0), false)
             .relative()
-            .tip_styled(tr(s::LayersPanel_NewFillOrAdjustmentTip), crate::window::tooltip_style())
+            .when(has_doc, |d| d.tip_styled(tr(s::LayersPanel_NewFillOrAdjustmentTip), crate::window::tooltip_style()))
             .child(measure(adjust_store))
             .on_click(cx.listener(|v, _, window, cx| v.open_adjustment_flyout(window, cx)));
         let trash_store = self.layers.trash.clone();

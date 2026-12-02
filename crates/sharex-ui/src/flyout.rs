@@ -124,8 +124,9 @@ pub struct FlyoutItem {
     pub stays_open: bool,
     pub action: Option<Action>,
     pub children: Option<SubmenuSource>,
-    /// `ToolTip.SetTip` on the `MenuItem` ([`FlyoutEntry::tooltip`]).
-    pub tooltip: Option<SharedString>,
+    /// `ToolTip.SetTip` on the `MenuItem` ([`FlyoutEntry::tooltip`]). Boxed: few items have one, and it keeps
+    /// [`FlyoutEntry`] under clippy's `large_enum_variant` size.
+    pub tooltip: Option<Box<SharedString>>,
 }
 
 /// What an item opens: a cascading menu, or the Tools grid.
@@ -232,7 +233,7 @@ impl FlyoutEntry {
     /// style, which a `MenuItem`'s own header (an `AccessText`) doesn't.
     pub fn tooltip(self, text: impl Into<SharedString>) -> Self {
         let t = text.into();
-        self.map_item(|i| i.tooltip = Some(t))
+        self.map_item(|i| i.tooltip = Some(Box::new(t)))
     }
 
     pub fn badge(self, text: impl Into<SharedString>) -> Self {
@@ -1187,7 +1188,7 @@ impl Render for FlyoutMenu {
                     let a11y = item_a11y(&item, open_row == Some(index), keyboard_item == Some(index));
                     let mut row = a11y
                         .apply(div().id(index))
-                        .when_some(item.tooltip.clone().filter(|_| item.enabled), |r, t| r.tip(t))
+                        .when_some(item.tooltip.as_deref().filter(|_| item.enabled).cloned(), |r, t| r.tip(t))
                         .group(group)
                         .h(px(if full { 34.0 } else { d.menu_item_height }))
                         .map(|r| if full { r.px(px(12.0)).py(px(2.0)) } else { thickness_padding(r, d.menu_item_padding) })
@@ -1420,7 +1421,7 @@ impl FlyoutMenu {
         let a11y = item_a11y(&item, r.open, r.keyboard);
         let mut row = a11y
             .apply(div().id(index))
-            .when_some(item.tooltip.clone().filter(|_| item.enabled), |r, t| r.tip(t))
+            .when_some(item.tooltip.as_deref().filter(|_| item.enabled).cloned(), |r, t| r.tip(t))
             .group(group)
             .h(px(l.item_height))
             .px(px(l.item_padding_x))
