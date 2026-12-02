@@ -26,6 +26,8 @@ mod linux_portal;
 mod linux_save;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod linux_open;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod x11;
 #[cfg(target_os = "macos")]
 mod macos_dialogs;
 mod dialog_types;
