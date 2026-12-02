@@ -18,9 +18,8 @@
 //! It also draws what those effects draw besides paths: stroked rectangles (`SkScan::AntiFrameRect`), blurred
 //! rectangles (Skia's analytic nine-patch blur), and bitmaps at whole-pixel offsets through the clip.
 //!
-//! Not covered yet: exact strokes wider than a hairline (see [`Canvas::stroke_path`]), shaders, blend modes other than
-//! Source Over, non-antialiased clips that aren't whole-pixel rectangles, and bitmaps wider or taller than 8191 pixels
-//! (Skia draws those in tiles).
+//! Not covered yet: shaders, blend modes other than Source Over, non-antialiased clips that aren't whole-pixel
+//! rectangles, and bitmaps wider or taller than 8191 pixels (Skia draws those in tiles).
 
 use crate::scan::{
     self,
@@ -567,9 +566,11 @@ impl Canvas {
     /// - A stroke of width 0, or an antialiased one no wider than a pixel, is a hairline (`SkDrawTreatAsHairline`),
     ///   the latter with the paint's alpha scaled by the width as `SkDraw::drawPath` scales it. It is drawn as Skia
     ///   draws it, by the port of its hairline rasterizers ([`crate::scan`]), with the stroke's cap.
-    /// - A wider stroke is close to Skia's, not exact yet: the outline from tiny-skia's port of Skia's stroker
-    ///   (`SkStroke`), filled as Skia fills it (non-zero winding); its round joins and caps are quads where Skia's
-    ///   are conics.
+    /// - A wider stroke is the outline Skia's stroker builds (`SkStroke::strokePath`, ported in
+    ///   [`crate::sk_stroke`], conics and all), filled as Skia fills it (non-zero winding). Nothing is drawn when the
+    ///   path or the outline has a coordinate that isn't finite (`SkCanvas::onDrawPath`,
+    ///   `skpathutils::FillPathWithPaint`). tiny-skia's `MiterClip` join, which Skia doesn't have, still goes
+    ///   through tiny-skia's stroker.
     pub fn stroke_path(&mut self, path: &SkPath, stroke: &tiny_skia::Stroke, color: [u8; 4], anti_alias: bool) {
         if stroke.width.is_nan() || stroke.width < 0.0 || self.clipped_out() {
             return;
@@ -587,9 +588,19 @@ impl Canvas {
             self.apply(&writes, [color[0], color[1], color[2], alpha], through_aa_clip);
             return;
         }
-        let Some(flat) = path.to_path() else { return };
-        let Some(outline) = flat.stroke(stroke, 1.0) else { return };
-        self.fill_path(&SkPath::from_path(&outline), FillRule::Winding, color, anti_alias);
+        if !path.is_finite() {
+            return;
+        }
+        if !crate::sk_stroke::supports(stroke) {
+            let Some(flat) = path.to_path() else { return };
+            let Some(outline) = flat.stroke(stroke, 1.0) else { return };
+            self.fill_path(&SkPath::from_path(&outline), FillRule::Winding, color, anti_alias);
+            return;
+        }
+        let outline = crate::sk_stroke::stroke_path(path, stroke, 1.0);
+        if outline.is_finite() {
+            self.fill_path(&outline, FillRule::Winding, color, anti_alias);
+        }
     }
 
     /// A hairline's writes, and whether they go through the antialiased clip's blitter.
@@ -729,6 +740,44 @@ impl Canvas {
             .filter(|wr| wr.x >= 0 && wr.y >= 0 && wr.x < w && wr.y < h)
             .collect();
         self.apply(&writes, color, through_aa_clip);
+    }
+
+    /// `SKCanvas.Clear(color)`: the pixels inside the clip set to `color` (straight). Skia draws it through the
+    /// raster pipeline's uniform colour with Source blending: premultiplied in floats and stored as `(v * 255 + 0.5)`
+    /// truncated, or the colour itself on an unpremultiplied bitmap. A partly covering antialiased clip blends it
+    /// by the coverage, in floats; that case isn't checked against Skia, as no effect clears through one.
+    pub fn clear(&mut self, color: [u8; 4]) {
+        let px = if self.unpremul {
+            color
+        } else {
+            let a = color[3] as f32 * (1.0 / 255.0);
+            let pm = |c: u8| ((c as f32 * (1.0 / 255.0)) * a * 255.0 + 0.5) as u8;
+            [pm(color[0]), pm(color[1]), pm(color[2]), color[3]]
+        };
+        if self.empty {
+            return;
+        }
+        let w = self.width as usize;
+        match &self.clip {
+            Clip::Rect(r) => {
+                for y in r.top().max(0)..r.bottom().min(self.height as i32) {
+                    let row = y as usize * w;
+                    self.pixels[row + r.left().max(0) as usize..row + r.right().min(w as i32) as usize].fill(px);
+                }
+            }
+            Clip::Aa { alpha, .. } => {
+                for (d, &c) in self.pixels.iter_mut().zip(alpha.iter()) {
+                    match c {
+                        0 => {}
+                        255 => *d = px,
+                        c => {
+                            let t = c as f32 * (1.0 / 255.0);
+                            *d = [0, 1, 2, 3].map(|k| (d[k] as f32 + (px[k] as f32 - d[k] as f32) * t + 0.5) as u8);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// `SKCanvas.DrawRect(rect, paint)` with an antialiased stroke paint of `width` (more than 0) and miter joins,
@@ -956,6 +1005,20 @@ mod tests {
         c.draw_image(0, 0, 8, &[[255, 0, 0, 255]; 64], false);
         assert_eq!(c.pixels()[0], [0, 0, 0, 0]);
         assert_eq!(c.pixels()[4 * 8 + 4], [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn clear_keeps_to_the_clip() {
+        let mut c = Canvas::new(4, 4);
+        c.clear([255, 0, 0, 128]);
+        assert_eq!(c.pixels()[0], [128, 0, 0, 128]);
+        let mut rect = SkPath::new();
+        rect.add_rect(1.0, 1.0, 3.0, 3.0, 0);
+        c.save();
+        c.clip_path(&rect, FillRule::Winding);
+        c.clear([0, 0, 255, 255]);
+        c.restore();
+        assert_eq!((c.pixels()[0], c.pixels()[5]), ([128, 0, 0, 128], [0, 0, 255, 255]));
     }
 
     #[test]
