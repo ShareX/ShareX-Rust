@@ -25,8 +25,6 @@ effect/disposable_camera/alternate 1 1
 effect/dream_glow/defaults 1 297
 effect/dream_glow/alternate 1 400
 effect/edge_feather/defaults 1 4
-effect/embroidery/defaults 15 288
-effect/embroidery/alternate 16 143
 effect/film_strip_frame/defaults 3 33
 effect/film_strip_frame/alternate 4 72
 effect/frost_ice_border/defaults 1 101
