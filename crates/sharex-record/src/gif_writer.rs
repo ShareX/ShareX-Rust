@@ -1513,6 +1513,63 @@ mod bench {
         }
     }
 
+    /// Compares current LZ4 delta cache vs Deflate `Compression::fast()` (C#'s `CompressionLevel.Fastest`) on
+    /// incompressible 3840x2160 RGBA random noise (#719).
+    /// `cargo test --release -p sharex-record gif_cache_noise_lz4_vs_deflate_4k -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn gif_cache_noise_lz4_vs_deflate_4k() {
+        use flate2::{Compression, write::DeflateEncoder};
+        let (width, height) = (3840usize, 2160usize);
+        let frame_bytes = width * height * 4;
+        let frames = 24usize;
+        let sources: Vec<Vec<u8>> = (0..4).map(|i| cache_workload("noise", width, height, i)).collect();
+        let raw_mb = (frame_bytes * frames) as f64 / 1e6;
+
+        let mut lz4_out = Vec::new();
+        let mut lz4_write_s = 0.0;
+        bench_cache_write(&sources, frames, &mut lz4_out, &mut lz4_write_s);
+
+        let mut deflate_total = 0usize;
+        let mut deflate_write_s = 0.0;
+        let mut prev = vec![0u8; frame_bytes];
+        let mut packed = vec![0u8; width * height * 3];
+        for i in 0..frames {
+            let cur = &sources[i % sources.len()];
+            let t = Instant::now();
+            for ((d, c), p) in packed
+                .as_chunks_mut::<3>()
+                .0
+                .iter_mut()
+                .zip(cur.as_chunks::<4>().0)
+                .zip(prev.as_chunks::<4>().0)
+            {
+                *d = [c[0] ^ p[0], c[1] ^ p[1], c[2] ^ p[2]];
+            }
+            let mut enc = DeflateEncoder::new(Vec::with_capacity(packed.len() + 1024), Compression::fast());
+            enc.write_all(&packed).unwrap();
+            let compressed = enc.finish().unwrap();
+            deflate_write_s += t.elapsed().as_secs_f64();
+            deflate_total += compressed.len();
+            prev.copy_from_slice(cur);
+        }
+
+        println!(
+            "GIF 4K noise ({frames} frames): LZ4 delta write {:6.0} MB/s, {:6.2} MB total ({:5.2} MB/frame, {:5.0} MB/s @ 30fps)",
+            raw_mb / lz4_write_s,
+            lz4_out.len() as f64 / 1e6,
+            lz4_out.len() as f64 / frames as f64 / 1e6,
+            lz4_out.len() as f64 / frames as f64 / 1e6 * 30.0,
+        );
+        println!(
+            "GIF 4K noise ({frames} frames): Deflate fast write {:6.0} MB/s, {:6.2} MB total ({:5.2} MB/frame, {:5.0} MB/s @ 30fps)",
+            raw_mb / deflate_write_s,
+            deflate_total as f64 / 1e6,
+            deflate_total as f64 / frames as f64 / 1e6,
+            deflate_total as f64 / frames as f64 / 1e6 * 30.0,
+        );
+    }
+
     /// Sustained 4K capture through `GifWriter` paced at 30 fps, counting frames the bounded queue
     /// dropped. Writes about 150 frames of cache to `SHAREX_GIF_BENCH_DIR` (or the temp directory).
     /// `cargo test --release -p sharex-record gif_cache_sustained -- --ignored --nocapture`
