@@ -273,7 +273,8 @@ impl Render for ActionsToolbarEditor {
         // The Add button with its menu below it (`PlacementMode.BottomEdgeAlignedLeft`).
         let mut add = div().relative().child(self.text_button("add", i::PLUS, tr(m::ActionsToolbarEditorWindow_Add), true, cx, |v, cx| v.open_add_menu(cx)));
         if let Some(menu) = &self.add_menu {
-            add = add.child(div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
+            // Under the button's bottom edge, as tall as `toolbar_button` lays it out.
+            add = add.child(div().absolute().top(px(sharex_ui::layout_round::round_up(34.0, sharex_ui::border::scale()))).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
         }
         let entity = cx.entity();
         let square = |id: &'static str, key: &'static str, tip: &'static str, enabled: bool, offset: isize| {
