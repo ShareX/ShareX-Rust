@@ -81,6 +81,24 @@ impl Measured {
         }
     }
 
+    /// A column of `children` (a `StackPanel` or a `Grid`'s rows with `spacing`) with the gaps Avalonia leaves: each
+    /// child in a wrapper with its gap above and a probe. The wrappers stretch their child across the column unless
+    /// `align_start` (the column's `items_start`). A hidden row that keeps its spacing is an empty child.
+    pub fn column(&self, children: Vec<gpui::AnyElement>, spacing: f32, align_start: bool, scale: f32) -> Vec<gpui::AnyElement> {
+        use gpui::{IntoElement, ParentElement, Styled};
+        let gaps = self.gaps(children.len(), spacing, scale);
+        children
+            .into_iter()
+            .enumerate()
+            .map(|(i, child)| {
+                let gap = if i == 0 { 0.0 } else { gaps.get(i - 1).copied().unwrap_or(spacing) };
+                let wrapper = gpui::div().relative().flex().flex_col().mt(gpui::px(gap));
+                let wrapper = if align_start { wrapper.items_start() } else { wrapper };
+                wrapper.child(child).child(self.probe(i, false)).into_any_element()
+            })
+            .collect()
+    }
+
     /// Records child `index`'s width (`horizontal`) or height each frame and asks for the next frame when it changed.
     /// It fills the child, which must be `relative`.
     pub fn probe(&self, index: usize, horizontal: bool) -> impl gpui::IntoElement {
