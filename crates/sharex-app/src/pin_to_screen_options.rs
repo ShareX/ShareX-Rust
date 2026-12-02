@@ -176,6 +176,9 @@ pub fn show(
         titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
         window_min_size: Some(size(px(700.0), px(520.0))),
         is_resizable: true,
+        // `ShowDialog(this)`: modal, and transient for the pin before it is mapped on X11, where a tiling window
+        // manager would tile it otherwise (#1184). The pin has the keyboard: its gear was just clicked.
+        kind: sharex_ui::native::owned_dialog_kind(),
         display_id: display,
         app_id: Some("ShareX".into()),
         ..Default::default()
