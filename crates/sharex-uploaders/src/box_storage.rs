@@ -145,7 +145,7 @@ fn check_auth(
 }
 
 fn without_progress(job: &Job) -> Job {
-    Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None }
+    Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None }
 }
 
 /// Lists items inside a Box folder (`Box.GetFilesAsync`).

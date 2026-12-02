@@ -69,8 +69,13 @@ fn visible(x: f32, w: f32, width: f32) -> Option<(f32, f32)> {
 /// An indeterminate bar `height` high and [`MIN_WIDTH`] wide, `elapsed` into its animation. It asks for the next
 /// frame, so it moves for as long as it is drawn.
 pub fn indeterminate_bar(elapsed: Duration, height: f32, p: &Palette, window: &mut Window) -> impl IntoElement {
+    indeterminate_bar_width(elapsed, MIN_WIDTH, height, p, window)
+}
+
+/// [`indeterminate_bar`] stretched to `width` (a `ProgressBar` laid out across its parent), at least [`MIN_WIDTH`].
+pub fn indeterminate_bar_width(elapsed: Duration, width: f32, height: f32, p: &Palette, window: &mut Window) -> impl IntoElement {
     window.request_animation_frame();
-    let width = MIN_WIDTH;
+    let width = width.max(MIN_WIDTH);
     let accent = hsla(p.accent_start);
     // The track clips the bars to its rounded corners; a bar cut by an edge takes the track's radius there and keeps
     // its own on the other side, both 3, so each visible part is drawn with radius 3 all round.

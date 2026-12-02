@@ -3,6 +3,7 @@
 //! `Border.vsep`. The Pixel editor uses them too (it applies the same theme).
 
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     canvas, div, px, relative, App, Bounds, ElementId, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
@@ -213,6 +214,30 @@ pub fn field(focus: &FocusHandle, window: &Window, cx: &App) -> gpui::Div {
         .when(!focused, |d| d.hover(|s| s.border_color(hsla(FIELD_BORDER_HOVER))))
         .bg(hsla(c::FIELD))
         .text_color(hsla(c::TEXT))
+}
+
+/// The placeholder of the editor theme's `TextBox`, shown while `state` is empty: its `PART_Placeholder` is a
+/// `TextBlock`, which the theme draws in `PE.Font` at 12, Regular, in [`c::PLACEHOLDER`] (#1135). Place it over the
+/// input in a `relative` [`field`], `inset` pixels in from the field's border, where the input's text starts. Like
+/// [`sharex_ui::fields::watermark`], it reaches assistive technology as the input's placeholder.
+pub fn watermark(state: &gpui::Entity<gpui::component::input::InputState>, text: impl Into<SharedString>, inset: f32, cx: &App) -> Option<gpui::Div> {
+    let text = text.into();
+    sharex_ui::a11y::note_watermark(state.entity_id(), text.clone());
+    state.read(cx).value().is_empty().then(|| {
+        div()
+            .absolute()
+            .inset_0()
+            .pl(px(inset))
+            .flex()
+            .items_center()
+            .text_font(Theme::get(cx).font_family)
+            .text_size(px(12.0))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(hsla(c::PLACEHOLDER))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .child(text)
+    })
 }
 
 /// `Border.vsep`: a 1px divider 20 high with 6 on each side.

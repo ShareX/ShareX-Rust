@@ -331,6 +331,7 @@ impl RemoteTransfer for SftpTransfer {
             Ok(p) => p,
             Err(e) => return failure(&self.account, &e),
         };
+        job.early_url_known(&plan.url);
         match run(job, self.upload_async(job, data, &plan)) {
             Ok(Some(Ok(()))) if job.is_cancelled() => UploadResult::default(),
             Ok(Some(Ok(()))) => UploadResult { url: plan.url, is_success: true, ..Default::default() },

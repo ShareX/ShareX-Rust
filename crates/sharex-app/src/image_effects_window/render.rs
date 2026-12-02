@@ -76,7 +76,12 @@ impl ImageEffectsWindow {
                     .child(picker_button("effects-preset-down", i::ARROW_DOWN, tr(s::ImageEffectsWindow_Move_down), true, p).on_click(moved(1))),
             )
             .child(self.combo_box(ComboId::Preset, items, selected, tr(s::ImageEffectsWindow_Presets), 290.0, p, window, cx))
-            .child(fields::text_box(p).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.preset_name), tr(s::ImageEffectsWindow_Preset_name)), &self.preset_name)))
+            .child(
+                fields::text_box(p)
+                    .relative()
+                    .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.preset_name), tr(s::ImageEffectsWindow_Preset_name)), &self.preset_name))
+                    .children(fields::watermark(&self.preset_name, tr(s::ImageEffectsWindow_Preset_name), 8.0, cx)),
+            )
     }
 
     fn on_list_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -206,7 +211,12 @@ impl ImageEffectsWindow {
                         .on_click(cx.listener(|this, _, window, cx| this.queue_preview(window, cx))),
                 ),
             )
-            .child(fields::text_box_with(has_effect, p).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.effect_name), tr(s::ImageEffectsWindow_Custom_effect_name)), &self.effect_name)))
+            .child(
+                fields::text_box_with(has_effect, p)
+                    .relative()
+                    .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.effect_name), tr(s::ImageEffectsWindow_Custom_effect_name)), &self.effect_name))
+                    .children(fields::watermark(&self.effect_name, tr(s::ImageEffectsWindow_Custom_effect_name), 8.0, cx)),
+            )
             .child(
                 div()
                     .flex_1()

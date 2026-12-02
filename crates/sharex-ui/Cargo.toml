@@ -38,6 +38,9 @@ windows-core = "0.62"
 # handle gives). GPUI already builds this version with `async-io`, `file_chooser` and `wayland`.
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser", "wayland"] }
 raw-window-handle = "0.6"
+# Window places, keeping on top, owners and the work area on X11 (`sys/x11.rs`): the version `sharex-capture` already
+# builds, its pure Rust connection and no extension.
+x11rb = { version = "0.13", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Open and save dialogs with C# titles, start folders, and file types (`open_dialog`, `save_dialog`, #852, #1046):

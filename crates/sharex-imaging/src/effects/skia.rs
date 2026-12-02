@@ -187,12 +187,16 @@ fn gauss_row(src: &[[u8; 4]], dst: &mut [[u8; 4]], passes: &[(usize, usize); 3],
         }
         std::mem::swap(&mut a, &mut b);
     }
-    let half = divisor / 2;
+    // `skvx::ScaledDividerU32`: the sum starts at `(divisor + 1) >> 1` and is multiplied by the rounded 32-bit
+    // reciprocal, keeping the high half.
+    let half = (divisor + 1) >> 1;
+    let factor = ((1.0 / divisor as f64) * (1u64 << 32) as f64).round() as u64;
+    let divide = |v: u64| (((v + half) & 0xFFFF_FFFF) * factor) >> 32;
     for (x, d) in dst.iter_mut().enumerate() {
         let v = a[left + x];
-        let alpha = ((v[3] + half) / divisor).min(255) as u8;
+        let alpha = divide(v[3]).min(255) as u8;
         let limit = if premultiplied { alpha } else { 255 };
-        let ch = |c: usize| (((v[c] + half) / divisor).min(255) as u8).min(limit);
+        let ch = |c: usize| (divide(v[c]).min(255) as u8).min(limit);
         *d = [ch(0), ch(1), ch(2), alpha];
     }
 }

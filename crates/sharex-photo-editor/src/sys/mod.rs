@@ -1,4 +1,5 @@
-//! The system's own font manager, where C#'s `SKFontManager.Default` uses one the font database (`fontdb`) can't stand
+//! The system's image decoders where C# has none (HEIF and AVIF through WIC on Windows, #1022), and the system's own
+//! font manager, where C#'s `SKFontManager.Default` uses one the font database (`fontdb`) can't stand
 //! in for: DirectWrite on Windows and fontconfig on Linux (the family list, the face a family name and style give, and
 //! the default face for a family that isn't installed). Elsewhere, and when these aren't there, `crate::font` uses
 //! the font database alone. macOS, where C# uses CoreText's names, keeps the font database's (#878).
@@ -7,6 +8,8 @@ use std::path::PathBuf;
 
 #[cfg(windows)]
 mod directwrite;
+#[cfg(windows)]
+mod wic;
 #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
 mod fontconfig;
 #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
@@ -261,6 +264,27 @@ pub(crate) fn default_face(weight: u16, italic: bool) -> Option<SystemFace> {
     #[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
     {
         let _ = (weight, italic);
+        None
+    }
+}
+
+/// An image a system decoder returned: straight BGRA, row by row, `width * 4` bytes a row.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct SystemImage {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+
+/// Decodes a HEIF file (HEIC, AVIF) through the system's codecs: WIC's HEIF decoder on Windows (#1022). C# can open
+/// neither anywhere (#1028), so Linux and macOS have no decoder, as C# has none there. `None` where the system has
+/// no decoder or codec for the file, or the file is damaged; `max_bytes` caps the decoded pixels.
+pub(crate) fn decode_heif(bytes: &[u8], max_bytes: u64) -> Option<SystemImage> {
+    #[cfg(windows)]
+    return wic::decode_heif(bytes, max_bytes);
+    #[cfg(not(windows))]
+    {
+        let _ = (bytes, max_bytes);
         None
     }
 }

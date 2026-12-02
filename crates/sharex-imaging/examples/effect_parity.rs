@@ -177,7 +177,14 @@ fn run(id: &str, input: &str, output: &str, values: &[String]) {
         let i = v.index_of(k).unwrap_or_else(|| panic!("{id} has no parameter {k}"));
         v.set(i, parse_value(def.params[i].kind, text));
     }
-    let src = image::open(input).expect("read the input").to_rgba8();
+    let mut src = image::open(input).expect("read the input").to_rgba8();
+    // C# decodes the input premultiplied, and its straight mode unpremultiplies that, as the Photo editor's layers
+    // (premultiplied) hand it over; `apply` does the same for the Image Editor's.
+    if std::env::var("STRAIGHT").as_deref() == Ok("1") {
+        if let Some(held) = effects::premultiplied_round_trip(&src) {
+            src = held;
+        }
+    }
     let start = std::time::Instant::now();
     // STRAIGHT=1: as the Photo editor's smart filters run it, on an unpremultiplied bitmap.
     let out = if std::env::var("STRAIGHT").as_deref() == Ok("1") { def.apply_unpremultiplied(&src, &v) } else { def.apply(&src, &v) };

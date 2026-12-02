@@ -121,8 +121,8 @@ pub(crate) fn parse_bitrate(text: &str) -> Option<i32> {
 
 impl VideoConverterWindow {
     fn new(task: TaskSettings, ffmpeg: PathBuf, options: VideoConverterOptions, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let folder = cx.new(|cx| InputState::new(window, cx).default_value(options.output_folder_path.clone()).placeholder(tr(t::VideoConverterWindow_Choose_an_output_folder)));
-        let name = cx.new(|cx| InputState::new(window, cx).default_value(options.output_file_name.clone()).placeholder(tr(t::VideoConverterWindow_video_output)));
+        let folder = cx.new(|cx| InputState::new(window, cx).default_value(options.output_folder_path.clone()));
+        let name = cx.new(|cx| InputState::new(window, cx).default_value(options.output_file_name.clone()));
         let bitrate = cx.new(|cx| InputState::new(window, cx).default_value(options.video_quality_bitrate.clamp(BITRATE_RANGE.0, BITRATE_RANGE.1).to_string()));
         let subscriptions = vec![
             cx.subscribe_in(&folder, window, |this: &mut Self, state, e: &InputEvent, _, cx| {
@@ -439,13 +439,16 @@ impl VideoConverterWindow {
             .into_any_element()
     }
 
-    fn text_input(&self, state: &Entity<InputState>, name: &'static str, enabled: bool, p: &Palette) -> gpui::AnyElement {
+    /// A `TextBox` named `name`, with `placeholder` drawn as a [`fields::watermark`] (inside the box, so a disabled one dims it with the text).
+    fn text_input(&self, state: &Entity<InputState>, name: &'static str, placeholder: &'static str, enabled: bool, p: &Palette, cx: &App) -> gpui::AnyElement {
         fields::text_box(p)
             .flex_1()
             .min_w_0()
             .h(px(40.0))
+            .relative()
             .when(!enabled, |d| d.opacity(0.5))
             .child(div().flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0().disabled(!enabled), name), state)))
+            .children(fields::watermark(state, placeholder, 8.0, cx))
             .into_any_element()
     }
 }
@@ -564,9 +567,9 @@ impl Render for VideoConverterWindow {
             .flex_col()
             .child(heading(tr(t::VideoConverterWindow_Output), &p))
             .child(field_label(tr(t::VideoConverterWindow_Folder), &p))
-            .child(div().flex().items_center().gap(px(8.0)).mb(px(12.0)).child(self.text_input(&self.folder, tr(t::VideoConverterWindow_Folder), idle, &p)).child(browse_folder))
+            .child(div().flex().items_center().gap(px(8.0)).mb(px(12.0)).child(self.text_input(&self.folder, tr(t::VideoConverterWindow_Folder), tr(t::VideoConverterWindow_Choose_an_output_folder), idle, &p, cx)).child(browse_folder))
             .child(field_label(tr(t::VideoConverterWindow_File_name), &p))
-            .child(div().flex().mb(px(8.0)).child(self.text_input(&self.name, tr(t::VideoConverterWindow_File_name), idle, &p)))
+            .child(div().flex().mb(px(8.0)).child(self.text_input(&self.name, tr(t::VideoConverterWindow_File_name), tr(t::VideoConverterWindow_video_output), idle, &p, cx)))
             .child(div().mb(px(12.0)).min_h(px(18.0)).overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(output_text))
             .child(div().flex().child(auto_open));
 

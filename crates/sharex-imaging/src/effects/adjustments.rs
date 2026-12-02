@@ -1071,8 +1071,10 @@ mod tests {
         for id in changes {
             assert_ne!(run(id, &src, &[]), src, "{id} should change the image");
         }
+        // As C#'s `source.Copy()` of a premultiplied bitmap hands it back.
+        let held = premultiplied_round_trip(&src).unwrap_or_else(|| src.clone());
         for id in keeps {
-            assert_eq!(run(id, &src, &[]), src, "{id} should keep the image at its defaults");
+            assert_eq!(run(id, &src, &[]), held, "{id} should keep the image at its defaults");
         }
     }
 
@@ -1085,8 +1087,9 @@ mod tests {
         assert_eq!(run("posterize", &one([60, 200, 128, 255]), &[("levels", Value::Number(2.0))]).get_pixel(0, 0).0, [0, 255, 255, 255]);
         assert_eq!(run("exposure", &one([100, 50, 200, 255]), &[("amount", Value::Number(1.0))]).get_pixel(0, 0).0, [200, 100, 255, 255]);
         assert_eq!(run("channel_swap", &one([1, 2, 3, 255]), &[("mode", Value::Choice(3))]).get_pixel(0, 0).0, [3, 1, 2, 255]);
-        // Gamma 2: (128 / 255)^(1/2) * 255 = 180.66, truncated.
-        assert_eq!(run("gamma", &one([128, 0, 255, 77]), &[("amount", Value::Number(2.0))]).get_pixel(0, 0).0, [180, 0, 255, 77]);
+        // Gamma 2 on 128 at alpha 77, which reads back as 129 (premultiplied 39): (129 / 255)^(1/2) * 255 = 181.37,
+        // truncated.
+        assert_eq!(run("gamma", &one([128, 0, 255, 77]), &[("amount", Value::Number(2.0))]).get_pixel(0, 0).0, [181, 0, 255, 77]);
         let levels = run("levels", &one([100, 150, 200, 255]), &[("input_black", Value::Number(100.0)), ("input_white", Value::Number(200.0))]);
         assert_eq!(levels.get_pixel(0, 0).0, [0, 128, 255, 255]);
         let stretched = run("auto_contrast", &from_pixels(2, 1, vec![[50, 50, 50, 255], [150, 150, 150, 255]]), &[("clip_percent", Value::Number(0.0))]);

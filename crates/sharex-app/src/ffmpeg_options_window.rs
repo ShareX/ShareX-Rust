@@ -772,10 +772,9 @@ impl FfmpegOptionsWindow {
         );
         let mut subs = Vec::new();
 
+        // The placeholders of these two boxes are `fields::watermark`s (the kit's own would be in its `muted_foreground`).
         let cli_path_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(model.options.cli_path.clone())
-                .placeholder(tr(sc::FFmpegOptionsWindow_Path_to_ffmpeg))
+            InputState::new(window, cx).default_value(model.options.cli_path.clone())
         });
         subs.push(cx.subscribe_in(
             &cli_path_input,
@@ -789,9 +788,7 @@ impl FfmpegOptionsWindow {
         ));
 
         let user_args_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(model.options.user_args.clone())
-                .placeholder(tr(sc::FFmpegOptionsWindow_Arguments_example))
+            InputState::new(window, cx).default_value(model.options.user_args.clone())
         });
         subs.push(cx.subscribe_in(
             &user_args_input,
@@ -1334,6 +1331,7 @@ impl FfmpegOptionsWindow {
                         div().relative().flex_1().min_w_0().child(
                             fields::text_box_for(&cli_focus, override_cli, p)
                                 .w_full()
+                                .relative()
                                 .child(
                                     div().flex_1().min_w_0().child(
                                         sharex_ui::text_menu::input(
@@ -1348,6 +1346,7 @@ impl FfmpegOptionsWindow {
                                         ),
                                     ),
                                 )
+                                .children(fields::watermark(&self.cli_path_input, tr(sc::FFmpegOptionsWindow_Path_to_ffmpeg), 8.0, cx))
                                 .when(!override_cli, |d| d.child(fields::disabled_input_cover())),
                         ),
                     )
@@ -2174,6 +2173,7 @@ impl FfmpegOptionsWindow {
             .child(
                 fields::text_box_for(&user_args_focus, true, p)
                     .w_full()
+                    .relative()
                     .child(
                         div().flex_1().min_w_0().child(sharex_ui::text_menu::input(
                             sharex_ui::a11y::text_input(
@@ -2182,7 +2182,8 @@ impl FfmpegOptionsWindow {
                             ),
                             &self.user_args_input,
                         )),
-                    ),
+                    )
+                    .children(fields::watermark(&self.user_args_input, tr(sc::FFmpegOptionsWindow_Arguments_example), 8.0, cx)),
             );
 
         let command_card = section_card(p)
