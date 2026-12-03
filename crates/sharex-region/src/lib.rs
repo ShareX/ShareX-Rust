@@ -785,6 +785,9 @@ impl RegionCapture {
                             let changes = self.editor.begin_text_edit(id);
                             self.apply(changes, window, cx);
                             sharex_editor::text_box::sync_text_box(self, window, cx);
+                            // The window's click-to-focus runs after this press and would take the focus back from
+                            // the text box just opened, leaving no caret and no typing.
+                            window.prevent_default();
                             return;
                         }
                         Some(DoubleClick::PickEmoji(id)) => {

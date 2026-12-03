@@ -165,7 +165,12 @@ pub fn sync_text_box<H: TextBoxHost>(host: &mut H, window: &mut Window, cx: &mut
             cx.notify();
         }
     });
-    state.update(cx, |s, cx| s.focus(window, cx));
+    // The caret starts after the text, so typing adds to it (`CreateTextEditor`).
+    state.update(cx, |s, cx| {
+        let end = s.value().len();
+        s.set_selected_range(end..end, cx);
+        s.focus(window, cx);
+    });
     let caret = Rc::new(CaretState {
         layout: RefCell::new(None),
         moved: Cell::new(Instant::now()),
