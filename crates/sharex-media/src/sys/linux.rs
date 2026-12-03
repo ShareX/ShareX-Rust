@@ -520,29 +520,37 @@ impl Session {
         let clock = Arc::new(Clock::default());
         let video_end = Arc::new(Mutex::new(None));
         let (video_slot, audio_slot) = (Slot::default(), Slot::default());
+        // Set once the first picture is decoded (or there is none): finding it can take a while after a seek, and the
+        // sound waits for it.
+        let pictured = Arc::new(AtomicBool::new(false));
         // Sound first, so the server is ready by the first picture. Without sound the first picture starts the clock.
         let sound = source.probe.has_audio.then(|| Output::open(RATE, CHANNELS, AUDIO_BUFFER, "Video")).flatten();
         let has_sound = sound.is_some();
         let sound_done = sound.map(|out| {
             let done = Arc::new(AtomicBool::new(false));
-            let (source, stop, clock, gain, slot, flag) = (source.clone(), stop.clone(), clock.clone(), gain.clone(), audio_slot.clone(), done.clone());
+            let (source, stop, clock, gain, slot, flag, pictured) = (source.clone(), stop.clone(), clock.clone(), gain.clone(), audio_slot.clone(), done.clone(), pictured.clone());
             std::thread::spawn(move || {
-                play_sound(&source, at, out, &stop, &clock, &gain, &slot);
+                play_sound(&source, at, out, &stop, &pictured, &clock, &gain, &slot);
                 flag.store(true, Ordering::Relaxed);
             });
             done
         });
         let video = {
-            let (source, stop, clock, state, slot, end) = (source.clone(), stop.clone(), clock.clone(), state.clone(), video_slot.clone(), video_end.clone());
+            let (source, stop, clock, state, slot, end, pictured) = (source.clone(), stop.clone(), clock.clone(), state.clone(), video_slot.clone(), video_end.clone(), pictured.clone());
             std::thread::spawn(move || {
                 let size = (source.probe.width, source.probe.height);
-                let first = Instant::now();
+                // When the first picture was decoded: the sound has had since then to start the clock.
+                let mut first: Option<Instant> = None;
                 let mut last = at;
                 // From the seek point that reaches the frame shown at `at` (a direct seek can land past it), passing
                 // on frames from that one.
                 let start = source.start_point(at, &slot);
                 let result = start.and_then(|(from, p)| source.decode(from, Some(p.unwrap_or(at) - 0.0001), None, size, &slot, |frame| {
                     let due = frame.position;
+                    let first = *first.get_or_insert_with(|| {
+                        pictured.store(true, Ordering::Relaxed);
+                        Instant::now()
+                    });
                     loop {
                         if stop.load(Ordering::Relaxed) {
                             return false;
@@ -564,6 +572,7 @@ impl Session {
                     s.version += 1;
                     true
                 }));
+                pictured.store(true, Ordering::Relaxed);
                 if !stop.load(Ordering::Relaxed) {
                     *end.lock().unwrap_or_else(|e| e.into_inner()) = Some(result.map(|_| last).map_err(|e| format!("{e:#}")));
                 }
@@ -610,8 +619,10 @@ impl Session {
     }
 }
 
-/// The sound thread: FFmpeg's samples, at the volume asked for, into PulseAudio; the clock follows what is heard.
-fn play_sound(source: &Source, at: f64, mut out: Output, stop: &AtomicBool, clock: &Clock, gain: &Gain, slot: &Slot) {
+/// The sound thread: FFmpeg's samples, at the volume asked for, into PulseAudio, from when `pictured` is set; the clock
+/// follows what is heard.
+#[allow(clippy::too_many_arguments)]
+fn play_sound(source: &Source, at: f64, mut out: Output, stop: &AtomicBool, pictured: &AtomicBool, clock: &Clock, gain: &Gain, slot: &Slot) {
     let mut c = source.command(at, "error", false);
     // `first_pts=0` with `async` keeps the sound's own timeline: silence where it starts late or has gaps.
     c.args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-af", "aresample=async=1:first_pts=0", "-f", "f32le", "-ac", &CHANNELS.to_string(), "-ar", &RATE.to_string(), "pipe:1"]);
@@ -631,6 +642,10 @@ fn play_sound(source: &Source, at: f64, mut out: Output, stop: &AtomicBool, cloc
     let mut bytes = vec![0u8; AUDIO_CHUNK * channels * 4];
     let mut samples = vec![0f32; AUDIO_CHUNK * channels];
     let mut written = 0usize;
+    // FFmpeg starts decoding meanwhile; nothing is heard before the first picture is ready.
+    while !pictured.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
     while let Some(pipe) = stdout.as_mut()
         && !stop.load(Ordering::Relaxed)
     {
