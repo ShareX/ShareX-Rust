@@ -1029,7 +1029,14 @@ fn border_style_of(a: &sharex_annotate::Annotation) -> Option<BorderStyle> {
 ///
 /// A press outside only closes it (`IsLightDismissEnabled`, no pass-through): the dismiss layer under it takes the press.
 fn popup_panel<H: ToolbarHost>(content: impl IntoElement, viewport: Viewport, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
-    div().child(close_layer("popup-dismiss", viewport, cx)).child(popup_surface(content, p))
+    popup_anchor().child(close_layer("popup-dismiss", viewport, cx)).child(popup_surface(content, p))
+}
+
+/// The box a dropdown's popup and dismiss layer hang from: laid over the top of the dropdown's wrapper, so the popup's
+/// `top` counts from the button's top edge. A plain `div` there is a block below the button and pushed the popup down
+/// by the button's height.
+fn popup_anchor() -> gpui::Div {
+    div().absolute().top_0().left_0().right_0()
 }
 
 /// The window's size, for the dismiss layer under a popup.
@@ -1535,7 +1542,7 @@ fn shadow_options<H: ToolbarHost>(host: &H, viewport: Viewport, p: &sharex_theme
         .child(slider_row("shadow-offset-y", tr(s::AnnotationToolbar_OffsetY), o.shadow_offset_y, -200.0, 200.0, 1.0, format!("{:.0} px", o.shadow_offset_y), |o, v| o.shadow_offset_y = v, cx));
     // `Placement="Bottom"`: centred under the button, 4px below it.
     let top = metrics().button() + 4.0;
-    div().child(close_layer("shadow-dismiss", viewport, cx)).child(
+    popup_anchor().child(close_layer("shadow-dismiss", viewport, cx)).child(
         deferred(
             div().absolute().top(px(top)).left_0().right_0().flex().justify_center().child(panel).with_animation(
                 "shadow-options-open",
