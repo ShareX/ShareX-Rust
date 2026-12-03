@@ -1243,9 +1243,12 @@ mod tests {
         let ids: Vec<&str> = sorted.iter().map(|(id, _)| id.as_str()).collect();
         // Ordinally ')' (41) comes before '+' (43), so "(UTC)" comes before "(UTC+00:00)".
         assert_eq!(ids, ["Dateline Standard Time", "UTC", "GMT Standard Time", "Tokyo Standard Time"]);
-        // Windows lists its own zones, UTC among them under its .NET name.
+        // Windows lists its own zones, UTC among them as "(UTC) <name>". The name follows the machine's UI language
+        // (the Windows tests in `sys` check the English one), so only its form is checked here.
         if cfg!(windows) {
-            assert!(TimeZone::system_time_zones().contains(&("UTC".into(), "(UTC) Coordinated Universal Time".into())));
+            let zones = TimeZone::system_time_zones();
+            let utc = zones.iter().find(|(id, _)| id == "UTC").expect("Windows lists UTC");
+            assert!(utc.1.starts_with("(UTC) "), "{}", utc.1);
         }
         // A Windows id still resolves for the file names.
         assert_eq!(TimeZone::from_id("Tokyo Standard Time").iana_id(), Some("Asia/Tokyo"));

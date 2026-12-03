@@ -146,12 +146,59 @@ pub fn registry_string(hive: HKEY, key: &str, name: &str) -> Option<String> {
     None
 }
 
+/// `RegLoadMUIStringW` of the indirect string value `name` (such as `@tzres.dll,-930`) of the open `key`, in the
+/// user's language. `None` when it can't be loaded or is empty.
+fn load_mui_string(key: HKEY, name: &str) -> Option<String> {
+    use windows_sys::Win32::System::Registry::RegLoadMUIStringW;
+    let mut text = [0u16; 256];
+    let mut written = 0u32;
+    let name = wide(name);
+    // SAFETY: `text` is valid for its size in bytes and `name` is NUL-terminated; no directory is given, so the
+    // system's is used.
+    let status = unsafe {
+        RegLoadMUIStringW(key, name.as_ptr(), text.as_mut_ptr(), (text.len() * 2) as u32, &mut written, 0, std::ptr::null())
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    let text = &text[..(written as usize / 2).min(text.len())];
+    let text = String::from_utf16_lossy(&text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())]);
+    (!text.is_empty()).then_some(text)
+}
+
+/// Whether the user's UI language is English, as `CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "en"`.
+fn ui_language_is_english() -> bool {
+    use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
+    const LANG_ENGLISH: u16 = 0x09;
+    // SAFETY: takes no arguments and returns the language id.
+    let language = unsafe { GetUserDefaultUILanguage() };
+    language & 0x3ff == LANG_ENGLISH
+}
+
+/// The display name .NET gives `UTC`, which `GetSystemTimeZones` takes from `TimeZoneInfo.Utc` and not from the
+/// registry: `"(UTC) "` and `GetUtcStandardDisplayName`. That is the fixed "Coordinated Universal Time" for an
+/// English UI language (where the registry may say "Co-ordinated"), else the registry's `MUI_Std` in the user's
+/// language, then `Std`, with the fixed name again for nothing, "GMT" or "UTC".
+fn utc_display_name(english_ui: bool, mui_std: Option<String>, std: Option<String>) -> String {
+    const FIXED: &str = "Coordinated Universal Time";
+    let standard = if english_ui {
+        None
+    } else {
+        mui_std.or(std.filter(|s| !s.is_empty()))
+    };
+    let standard = match standard.as_deref() {
+        None | Some("GMT" | "UTC") => FIXED,
+        Some(name) => name,
+    };
+    format!("(UTC) {standard}")
+}
+
 /// The time zones under `HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Time Zones`, as .NET's
 /// `TimeZoneInfo.GetSystemTimeZones` reads them on Windows: the key name is the id, the display name is the
-/// localized `MUI_Display` (`Display` when that can't be loaded), and the base offset is minus the `TZI` bias.
-/// `None` when the key can't be read.
+/// localized `MUI_Display` (`Display` when that can't be loaded) except for `UTC` (`utc_display_name`), and the
+/// base offset is minus the `TZI` bias. `None` when the key can't be read.
 pub fn system_time_zones() -> Option<Vec<super::SystemTimeZone>> {
-    use windows_sys::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegLoadMUIStringW, RegOpenKeyExW, KEY_READ, RRF_RT_REG_BINARY};
+    use windows_sys::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, KEY_READ, RRF_RT_REG_BINARY};
     const KEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Time Zones";
     let key = wide(KEY);
     let mut root: HKEY = std::ptr::null_mut();
@@ -177,19 +224,14 @@ pub fn system_time_zones() -> Option<Vec<super::SystemTimeZone>> {
         if unsafe { RegOpenKeyExW(root, sub.as_ptr(), 0, KEY_READ, &mut zone) } != ERROR_SUCCESS {
             continue;
         }
-        // `MUI_Display` names a string in tzres.dll in the user's language.
-        let mut display = [0u16; 256];
-        let mut written = 0u32;
-        let mui = wide("MUI_Display");
-        // SAFETY: `display` is valid for its size in bytes; no directory is given, so the system's is used.
-        let loaded = unsafe {
-            RegLoadMUIStringW(zone, mui.as_ptr(), display.as_mut_ptr(), (display.len() * 2) as u32, &mut written, 0, std::ptr::null())
-        } == ERROR_SUCCESS;
-        let display = if loaded {
-            let text = &display[..(written as usize / 2).min(display.len())];
-            String::from_utf16_lossy(&text[..text.iter().position(|&c| c == 0).unwrap_or(text.len())])
+        let display = if id.eq_ignore_ascii_case("UTC") {
+            let std = registry_string(HKEY_LOCAL_MACHINE, &format!(r"{KEY}\{id}"), "Std");
+            utc_display_name(ui_language_is_english(), load_mui_string(zone, "MUI_Std"), std)
         } else {
-            registry_string(HKEY_LOCAL_MACHINE, &format!(r"{KEY}\{id}"), "Display").unwrap_or_else(|| id.clone())
+            // `MUI_Display` names a string in tzres.dll in the user's language.
+            load_mui_string(zone, "MUI_Display")
+                .or_else(|| registry_string(HKEY_LOCAL_MACHINE, &format!(r"{KEY}\{id}"), "Display"))
+                .unwrap_or_else(|| id.clone())
         };
         // `TZI`: a `REG_TZI_FORMAT`, whose first field is the bias in minutes (UTC = local + bias).
         let mut tzi = [0u8; 44];
@@ -405,12 +447,57 @@ pub(super) fn format_time(time: &chrono::NaiveTime, seconds: bool) -> Option<Str
     (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
 }
 
+/// `EndsWith(suffix, OrdinalIgnoreCase)` for an ASCII suffix, without slicing inside a character.
+fn ends_with_ignore_case(text: &str, suffix: &str) -> bool {
+    let start = text.len().wrapping_sub(suffix.len());
+    text.len() >= suffix.len() && text.is_char_boundary(start) && text[start..].eq_ignore_ascii_case(suffix)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use windows_sys::Win32::System::Registry::{
         REG_BINARY, REG_MULTI_SZ, RegDeleteTreeW, RegSetKeyValueW,
     };
+
+    fn some(text: &str) -> Option<String> {
+        Some(text.to_string())
+    }
+
+    #[test]
+    fn utc_name_is_the_fixed_one_for_an_english_ui() {
+        // The registry of an en-GB machine says "Co-ordinated"; .NET ignores it for English UI languages.
+        assert_eq!(
+            utc_display_name(true, some("Co-ordinated Universal Time"), some("Co-ordinated Universal Time")),
+            "(UTC) Coordinated Universal Time"
+        );
+        assert_eq!(utc_display_name(true, None, None), "(UTC) Coordinated Universal Time");
+    }
+
+    #[test]
+    fn utc_name_comes_from_the_registry_for_other_languages() {
+        // `MUI_Std` in the user's language wins over `Std`.
+        assert_eq!(utc_display_name(false, some("Koordinierte Weltzeit"), some("Co-ordinated Universal Time")), "(UTC) Koordinierte Weltzeit");
+        // Without it `Std` is used, as it is when no language file is installed.
+        assert_eq!(utc_display_name(false, None, some("Co-ordinated Universal Time")), "(UTC) Co-ordinated Universal Time");
+        // Nothing, "GMT" and "UTC" give the fixed name again.
+        for std in [None, some(""), some("GMT"), some("UTC")] {
+            assert_eq!(utc_display_name(false, None, std), "(UTC) Coordinated Universal Time");
+        }
+        assert_eq!(utc_display_name(false, some("GMT"), some("Co-ordinated Universal Time")), "(UTC) Coordinated Universal Time");
+    }
+
+    #[test]
+    fn system_utc_zone_is_listed_under_its_dotnet_name() {
+        let zones = system_time_zones().expect("the time zone key can be read");
+        let utc: Vec<_> = zones.iter().filter(|z| z.id == "UTC").collect();
+        assert_eq!(utc.len(), 1, "UTC is listed once");
+        assert_eq!(utc[0].base_utc_offset_minutes, 0);
+        assert!(utc[0].display_name.starts_with("(UTC) "), "{}", utc[0].display_name);
+        if ui_language_is_english() {
+            assert_eq!(utc[0].display_name, "(UTC) Coordinated Universal Time");
+        }
+    }
 
     /// A throwaway key under `HKEY_CURRENT_USER\Software`, deleted with everything in it when dropped. Never
     /// ShareX's own key.
@@ -545,10 +632,4 @@ mod tests {
         );
         assert_eq!(system_option_string(&key.0, "Other"), None);
     }
-}
-
-/// `EndsWith(suffix, OrdinalIgnoreCase)` for an ASCII suffix, without slicing inside a character.
-fn ends_with_ignore_case(text: &str, suffix: &str) -> bool {
-    let start = text.len().wrapping_sub(suffix.len());
-    text.len() >= suffix.len() && text.is_char_boundary(start) && text[start..].eq_ignore_ascii_case(suffix)
 }
