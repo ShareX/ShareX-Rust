@@ -1317,11 +1317,9 @@ impl PhotoEditorWindow {
         let alt = e.keystroke.modifiers.alt;
         let access = |v: &Self| alt && v.title_bar_shown() && !v.tools.pointer_down;
         if self.open_menu.is_some() {
-            // The open menu kept the keys it answers; Alt keys come through, to the window's own handler first.
-            if alt && !self.tools.pointer_down && self.run_shortcut(e, window, cx) {
-                self.menu_keys.keys.window_took_key();
-                cx.stop_propagation();
-            } else if access(self) && self.menu_access_key(e, window, cx) {
+            // The window's own handler had the key first ([`Self::main_menu_key`]); the open menu kept the keys it
+            // answers, and Alt keys come through to the access keys.
+            if access(self) && self.menu_access_key(e, window, cx) {
                 cx.stop_propagation();
             }
             return;
@@ -1358,6 +1356,25 @@ impl PhotoEditorWindow {
             if !alt && self.menu_access_key(e, window, cx) {
                 cx.stop_propagation();
             }
+        }
+    }
+
+    /// `OnKeyDownTunnel` while the main menu is open: the window's handler has the key before the menu, as the C#
+    /// window's tunnel handler has the main menu's keys, whether the menu was opened with a click or from the keyboard
+    /// (#1216: Ctrl+S saves, Ctrl+Z undoes and a tool's letter selects the tool with the File menu open, and the menu
+    /// stays open). What it leaves goes on to the menu. The menu keeps its navigation keys
+    /// ([`crate::menu_keys::key_turn`], #872). A context menu keeps its keys, as C#'s does.
+    fn main_menu_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::menu_keys::{KeyTurn, MenuInUse, key_turn};
+        if self.open_menu.is_none() || key_turn(MenuInUse::Main, false, &e.keystroke) != KeyTurn::Window {
+            return;
+        }
+        // `run_shortcut` swallows every key while slow work runs (`IsBusy`) or a press is dragged, as the tunnel does.
+        if self.run_shortcut(e, window, cx) {
+            self.menu_keys.keys.window_took_key();
+            cx.stop_propagation();
+            // A frame, in which `menu_keys::sync` closes the menu if the command opened a dialog.
+            cx.notify();
         }
     }
 
@@ -1616,11 +1633,16 @@ impl Render for PhotoEditorWindow {
             .font_weight(FontWeight::NORMAL)
             .text_color(hsla(c::TEXT))
             .on_key_down(cx.listener(Self::on_key_down))
-            // `OnKeyDownTunnel` while `IsTextEditing`, wherever the keyboard is: Escape cancels, Ctrl+Enter commits.
+            // `OnKeyDownTunnel` while `IsTextEditing`, wherever the keyboard is: Escape cancels, Ctrl+Enter commits. With
+            // the main menu open the window's shortcuts come before the menu.
             .capture_key_down(cx.listener(|v, e: &KeyDownEvent, window, cx| {
                 // `AccessKeyHandler.OnPreviewKeyDown` hears every key the window's handler doesn't take.
                 v.menu_keys.keys.key_down();
-                if v.text_editing.is_none() || Self::dialog_open(window, cx) {
+                if Self::dialog_open(window, cx) {
+                    return;
+                }
+                if v.text_editing.is_none() {
+                    v.main_menu_key(e, window, cx);
                     return;
                 }
                 let k = &e.keystroke;
@@ -1639,6 +1661,18 @@ impl Render for PhotoEditorWindow {
             // it forgets the press.
             .on_mouse_up(MouseButton::Right, cx.listener(|v, e: &gpui::MouseUpEvent, window, cx| crate::dock_view::right_release(v, e.position, window, cx)))
             .on_mouse_up_out(MouseButton::Right, cx.listener(|v, _: &gpui::MouseUpEvent, _, _| v.dock.forget_right_press()))
+            // Tab with the main menu open is the window's too (`OnKeyDownTunnel` has it before the menu, #1216): it
+            // toggles the panels and the menu stays open, but not during a stroke or slow work, which swallow it. While
+            // a type layer is edited the tunnel leaves it to the menu.
+            .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
+                if v.open_menu.is_none() || v.text_editing.is_some() || Self::dialog_open(window, cx) {
+                    return;
+                }
+                if !v.tools.busy && !v.tools.pointer_down {
+                    v.toggle_panels(cx);
+                }
+                cx.stop_propagation();
+            }))
             // Tab is the window's focus action (`TogglePanels` in the reference, which takes it before focus moves).
             .on_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
                 // No Tab while a dialog is open, a tool's slow work runs or a press is dragged.

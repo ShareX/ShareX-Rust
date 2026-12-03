@@ -22,6 +22,7 @@ use sharex_photo_editor_ui::chrome::{self, caption_button};
 use sharex_photo_editor_ui::dock;
 use sharex_photo_editor_ui::dock_view::{self, DockState};
 use sharex_photo_editor_ui::layout as placement;
+use sharex_photo_editor_ui::menu_keys::{KeyTurn, key_turn};
 use sharex_pixel_editor::editor::Editor;
 use sharex_pixel_editor::settings::equals_ignore_case;
 use sharex_pixel_editor::tools::ToolManager;
@@ -33,7 +34,6 @@ use sharex_ui::{Theme, hsla, icon};
 use crate::canvas::{self, CanvasState};
 use crate::documents;
 use crate::layout;
-use crate::menus::{self, KeyTurn};
 use crate::rulers;
 use crate::settings_file::SettingsFile;
 use crate::start_screen;
@@ -714,10 +714,11 @@ impl PixelEditorWindow {
         }
     }
 
-    /// `OnKeyDownTunnel` while a menu is open: the window's handler has the key before the menu, as Avalonia routes a
-    /// popup's keys through the window (measured in the C# app: Ctrl+S saves with the File menu open). What it leaves
-    /// goes on to the menu. The menu's navigation keys are the menu's alone ([`menus::key_turn`], #872), where C#'s
-    /// handler takes them too (Down changes the layer with the File menu open).
+    /// `OnKeyDownTunnel` while the main menu is open: the window's handler has the key before the menu, as the C#
+    /// window's tunnel handler has the main menu's keys (measured in the C# app: Ctrl+S saves with the File menu open,
+    /// opened with a click or with Alt+F). What it leaves goes on to the menu. The menu's navigation keys are the
+    /// menu's alone ([`key_turn`], #872), where C#'s handler takes them too (Down changes the layer with the File menu
+    /// open). A context menu keeps its keys, as C#'s does (#1216).
     fn key_down_capture(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // `AccessKeyHandler.OnPreviewKeyDown` hears every key the window's handler doesn't take; keys from the open
         // menu's items aren't the window's.
@@ -734,10 +735,11 @@ impl PixelEditorWindow {
         }
         // A dock splitter with the keyboard hears only what the window leaves (`OnKeyDownTunnel` comes first: Up and
         // Down are the layer commands, the arrows the Move tool's nudges). So do the menu bar while a header has it
-        // (the header is in the window, under its tunnel handler) and an open menu, context menu or flyout (its
-        // popup's keys come through the window in C#), but for the navigation keys of a menu in use.
+        // (the header is in the window, under its tunnel handler) and the open main menu (its keys come through the
+        // window in C#), but for the menu's navigation keys. A context menu or flyout with the keyboard has every key
+        // first, and keeps them but the Alt ones, as C#'s context menus do.
         let window_first = self.splitter_has_keyboard(window) || self.menu_bar_has_keyboard();
-        let taken = match menus::key_turn(self.menu_in_use(window), window_first, &e.keystroke) {
+        let taken = match key_turn(self.which_menu_in_use(window), window_first, &e.keystroke) {
             KeyTurn::Later => return,
             KeyTurn::Window => self.route_key(e, window, cx),
             // An open menu with the keyboard answers it itself (the main menu passes the header's keys on to the menu
@@ -746,6 +748,8 @@ impl PixelEditorWindow {
         };
         if taken {
             cx.stop_propagation();
+            // A frame, in which `menu_keys::sync` closes an open menu if the key opened a dialog.
+            cx.notify();
         }
     }
 

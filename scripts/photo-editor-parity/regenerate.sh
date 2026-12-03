@@ -10,11 +10,25 @@
 #   scripts/photo-editor-parity/regenerate.sh bench brushes   # the same for brush strokes
 #   scripts/photo-editor-parity/regenerate.sh bench retouch   # the same for healing, selection and fill
 #   scripts/photo-editor-parity/regenerate.sh bench tools   # the same for the Eyedropper's sampling and the view
+#   scripts/photo-editor-parity/regenerate.sh linux-glyphs   # on Linux: the text goldens FreeType draws (#943)
 #
 # Needs the .NET SDK and Windows (the legacy project targets net11.0-windows). The cases are in Program.cs and
 # Commands.cs; the Rust side builds the same documents in crates/sharex-photo-editor/tests.
+#
+# linux-glyphs runs on Linux instead: it builds linux/PhotoEditorLinuxRef.csproj (the core's own sources for net10.0
+# with SkiaSharp's Linux library), writes glyphs_linux.bin and glyphs_linux_cases.txt (cases in linux/Part19.cs) and
+# runs glyphs_render_as_csharp_on_linux. A case whose family isn't installed is skipped by the test, so regenerate on
+# a machine with fonts-dejavu, fonts-liberation, fonts-urw-base35, fonts-ubuntu and fonts-noto-color-emoji.
 set -e
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+if [ "${1:-}" = linux-glyphs ]; then
+    OUT="$ROOT/target/photo-editor-ref/linux"
+    mkdir -p "$OUT"
+    dotnet build "$ROOT/scripts/photo-editor-parity/linux/PhotoEditorLinuxRef.csproj" -c Release -o "$OUT" -v q > "$OUT/build.log" 2>&1 || { cat "$OUT/build.log"; exit 1; }
+    "$OUT/PhotoEditorLinuxRef" "$ROOT/crates/sharex-photo-editor/tests/golden"
+    cargo test -q -p sharex-photo-editor --test layers --manifest-path "$ROOT/Cargo.toml" glyphs_render_as_csharp_on_linux -- --nocapture
+    exit
+fi
 OUT="$ROOT/target/photo-editor-ref/bin"
 EXE="$OUT/PhotoEditorRef"; [ -f "$EXE.exe" ] && EXE="$EXE.exe"
 mkdir -p "$OUT"

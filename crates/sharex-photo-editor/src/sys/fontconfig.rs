@@ -11,13 +11,13 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use fontconfig_sys::constants::{
-    FC_FAMILY, FC_FILE, FC_INDEX, FC_SLANT, FC_SLANT_ITALIC, FC_SLANT_ROMAN, FC_WEIGHT, FC_WIDTH,
+    FC_EMBOLDEN, FC_FAMILY, FC_FILE, FC_INDEX, FC_MATRIX, FC_SLANT, FC_SLANT_ITALIC, FC_SLANT_ROMAN, FC_WEIGHT, FC_WIDTH,
     FC_WIDTH_NORMAL,
 };
 use fontconfig_sys::{
     FcChar8, FcConfigGetFonts, FcConfigSubstitute, FcDefaultSubstitute, FcFontMatch, FcFontRenderPrepare, FcFontSetDestroy, FcFontSort,
-    FcMatchPattern, FcPattern, FcPatternAddInteger, FcPatternAddString, FcPatternCreate, FcPatternDestroy, FcPatternGetInteger,
-    FcPatternGetString, FcResult, FcResultMatch, FcResultNoId, FcResultNoMatch, FcSetApplication, FcSetSystem, FcStrCmpIgnoreCase,
+    FcMatchPattern, FcPattern, FcPatternAddInteger, FcPatternAddString, FcPatternCreate, FcPatternDestroy, FcPatternGetBool, FcPatternGetInteger,
+    FcPatternGetMatrix, FcPatternGetString, FcResult, FcResultMatch, FcResultNoId, FcResultNoMatch, FcSetApplication, FcSetSystem, FcStrCmpIgnoreCase,
 };
 
 use super::SystemFace;
@@ -254,7 +254,9 @@ fn sorted_find(pattern: *mut FcPattern, mut pick: impl FnMut(*mut FcPattern) -> 
     }
 }
 
-/// The file, face and named instance of a matched pattern; `None` when its file can't be read.
+/// The file, face and named instance of a matched pattern, and its FreeType face for drawing glyphs with fontconfig's
+/// synthetic oblique matrix and bold, as Skia's fontconfig typeface draws it (`onFilterRec`); `None` when its file
+/// can't be read.
 fn system_face(font: *mut FcPattern) -> Option<SystemFace> {
     let file = strings(font, FC_FILE, 1).into_iter().next()?;
     let mut index = 0;
@@ -268,7 +270,13 @@ fn system_face(font: *mut FcPattern) -> Option<SystemFace> {
     let face = (index & 0xFFFF) as u32;
     let instance = (index >> 16) as usize;
     let axes = if instance > 0 { named_instance(&path, face, instance - 1).unwrap_or_default() } else { Vec::new() };
-    Some(SystemFace { path, index: face, axes, glyphs: None })
+    let mut matrix = std::ptr::null_mut();
+    let matrix = (unsafe { FcPatternGetMatrix(font, FC_MATRIX.as_ptr(), 0, &mut matrix) } == FcResultMatch && !matrix.is_null())
+        .then(|| unsafe { [(*matrix).xx, (*matrix).xy, (*matrix).yx, (*matrix).yy] });
+    let mut embolden = 0;
+    let embolden = unsafe { FcPatternGetBool(font, FC_EMBOLDEN.as_ptr(), 0, &mut embolden) } == FcResultMatch && embolden != 0;
+    let glyphs = super::freetype::register(&path, i64::from(index), matrix, embolden);
+    Some(SystemFace { path, index: face, axes, glyphs })
 }
 
 /// The font fontconfig gives for no family in a weight, normal width and upright or italic slant.
