@@ -47,6 +47,15 @@ pub(crate) fn target_screen(cx: &mut App) -> Option<sharex_ui::window_place::Tar
     })
 }
 
+/// Runs `open` with [`target_screen`] once the current update returns: the Tools menu, the task list, the thumbnails
+/// and their shortcuts run inside the main window's update, where its screen can't be read.
+pub(crate) fn on_target_screen(cx: &mut App, open: impl FnOnce(Option<sharex_ui::window_place::TargetScreen>, &mut App) + 'static) {
+    cx.defer(move |cx| {
+        let screen = target_screen(cx);
+        open(screen, cx);
+    });
+}
+
 /// `TaskHelpers.OpenPhotoEditor(filePaths, image, taskSettings)`: the editor with the files (and the image, titled
 /// "Screenshot"), run with `task` or the default task settings.
 /// Deferred, as `Show` posts to the UI thread: the Tools menu and the task menu run inside the main window's update,

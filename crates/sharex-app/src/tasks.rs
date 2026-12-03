@@ -206,9 +206,12 @@ fn open_task_editor(image: image::RgbaImage, task: &TaskSettings, background: bo
         open_background_panel: background,
         ..Default::default()
     };
-    if let Err(e) = sharex_editor::open_editor_task(image, options, config, crate::photo_editor::target_screen(cx), cx, done) {
-        log::error!("opening the editor failed: {e:#}");
-    }
+    // Upload file (Ctrl+U) with Process images during file upload gets here inside the main window's update.
+    crate::photo_editor::on_target_screen(cx, move |screen, cx| {
+        if let Err(e) = sharex_editor::open_editor_task(image, options, config, screen, cx, done) {
+            log::error!("opening the editor failed: {e:#}");
+        }
+    });
 }
 
 /// An image file uploaded with `ProcessImagesDuringFileUpload`: its after capture tasks, without the Quick task menu or
