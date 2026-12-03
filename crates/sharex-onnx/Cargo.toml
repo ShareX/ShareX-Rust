@@ -8,3 +8,10 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 ort.workspace = true
+
+# The build script puts Microsoft's ONNX Runtime next to the executables: it downloads the NuGet packages (`ureq`, as
+# `sharex-uploaders` uses it), checks them (`sha2`) and takes the library out of them (`zip`, as `sharex-core`).
+[build-dependencies]
+sha2.workspace = true
+ureq = "2"
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
