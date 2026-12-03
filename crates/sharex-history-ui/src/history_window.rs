@@ -1,6 +1,8 @@
 //! The History window (`HistoryWindow.axaml`): a toolbar (search, Advanced, Favorites, Stats, Import, Settings),
 //! the item list with configurable columns, and the preview pane (with the advanced filters above it).
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::columns::{ColumnLayout, HistoryColumn, MIN_COLUMN_WIDTH};
 use crate::dialogs::Modal;
 use crate::widgets::{by_value, checkered, combo, empty_state, toolbar_button, watermark};
@@ -17,6 +19,7 @@ use sharex_core::settings::{HistorySettings, ImageHistorySettings};
 use sharex_history::{History, HistoryFilter, HistoryItem};
 use sharex_icons::app as i;
 use sharex_l10n::{history as s, tr};
+use sharex_ui::dismiss::Kind as DismissKind;
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu, Toggle};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::date_picker::{self, Field, Ymd};
@@ -90,6 +93,8 @@ pub struct HistoryView {
     pub(crate) kind: WindowSettings,
     /// The thumbnail grid of the Image history window.
     pub(crate) grid: Option<crate::image_grid::Grid>,
+    /// The toolbar's children's widths, for its `ColumnSpacing="6"` (#1087).
+    toolbar_widths: sharex_ui::layout_round::Measured,
     on_save: Rc<dyn Fn(WindowSettings, &mut App)>,
     pub(crate) services: HistoryServices,
     pub(crate) window_handle: AnyWindowHandle,
@@ -139,6 +144,9 @@ pub struct HistoryView {
     drag: Option<Drag>,
     /// A press on a row or card that may become a drag of the selected files out of the window (HI-04).
     pub(crate) file_drag: sharex_ui::file_drag::Gesture,
+    /// The row (Image history: the card) under the pointer and the one a left press is held on, by row or card index as
+    /// the elements' ids are (#697, #745); set at each render.
+    pub(crate) pointer: Option<gpui::Entity<sharex_ui::list_item::ListPointer>>,
     filter_task: Option<Task<()>>,
     suppress_filter: bool,
     title: String,
@@ -238,10 +246,10 @@ fn open_window(
     };
     let common = settings.common();
     let ws = &common.window_state;
-    let mut bounds = gpui::Bounds::centered(None, default_size, cx);
+    let mut bounds = sharex_ui::window_place::centered(None, default_size, cx);
     if common.remember_window_state {
         if ws.size.width > 0 && ws.size.height > 0 {
-            bounds = gpui::Bounds::centered(None, gpui::size(px(ws.size.width as f32), px(ws.size.height as f32)), cx);
+            bounds = sharex_ui::window_place::centered(None, gpui::size(px(ws.size.width as f32), px(ws.size.height as f32)), cx);
         }
         if ws.location.x != 0 || ws.location.y != 0 {
             let origin = gpui::point(px(ws.location.x as f32), px(ws.location.y as f32));
@@ -344,6 +352,7 @@ impl HistoryView {
         };
         let grid = matches!(kind, WindowSettings::Images(_)).then(crate::image_grid::Grid::default);
         let mut view = Self {
+            toolbar_widths: Default::default(),
             db_path,
             settings,
             kind,
@@ -382,6 +391,7 @@ impl HistoryView {
             scale_factor: 1.0,
             drag: None,
             file_drag: Default::default(),
+            pointer: None,
             filter_task: None,
             suppress_filter: false,
             title: String::new(),
@@ -1128,22 +1138,37 @@ impl HistoryView {
     pub(crate) fn toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         let images = self.grid.is_some();
-        // `Border.tool-panel.docked-top-toolbar`: padding 8, border 1,0,1,1, radius 0,0,4,4; column spacing 6.
+        // `Border.tool-panel.docked-top-toolbar`: padding 8, border 1,0,1,1, radius 0,0,4,4; column spacing 6, which
+        // Avalonia rounds as each column's offset (7.5 device pixels at 125%: 320, 474.5 -> 474, ...), not each gap.
+        let widths = self.toolbar_widths.clone();
+        // The search box's column is fixed (it may still shrink when the window is too narrow): the gaps take the width
+        // GPUI gives it (a length rounds half toward zero: 312.5 is 312 at 125%), so no measured size depends on them.
+        let search_width = if images { 280.0 } else { 250.0 };
+        let scale = sharex_ui::border::scale();
+        widths.set(0, (search_width * scale - 0.5).ceil() / scale);
+        let gaps = widths.gaps(if images { 5 } else { 6 }, 6.0, sharex_ui::border::scale());
+        let advanced = usize::from(!images);
+        fn spaced<E: Styled + ParentElement>(d: E, column: usize, gaps: &[f32], widths: &sharex_ui::layout_round::Measured) -> E {
+            if column == 0 {
+                return d;
+            }
+            let gap = gaps.get(column - 1).copied().unwrap_or(6.0);
+            d.relative().ml(px(gap)).child(widths.probe(column, true))
+        }
         div()
             .p(px(8.0))
             .bg(hsla(p.background_panel))
-            .border_l_1()
-            .border_r_1()
-            .border_b_1()
+            .scaled_border_l(1.0)
+            .scaled_border_r(1.0)
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .rounded_bl(px(4.0))
             .rounded_br(px(4.0))
             .flex()
-            .gap(px(6.0))
-            .child(
+            .child(spaced(
                 // `AutoCompleteBox` (padding 12,7,38,7) with the search icon 12px from the right.
                 div()
-                    .w(px(if images { 280.0 } else { 250.0 }))
+                    .w(px(search_width))
                     .relative()
                     .child(
                         sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(&self.search, cx), true, &p)
@@ -1154,30 +1179,40 @@ impl HistoryView {
                             .child(div().flex_1().relative().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(crate::widgets::input(&self.search), tr(s::HistoryWindows_Search_file_names_and_tags)), &self.search)).children(watermark(&self.search, tr(s::HistoryWindows_Search_file_names_and_tags), 1.0, cx))),
                     )
                     .child(div().absolute().right(px(12.0)).top_0().bottom_0().flex().items_center().child(icon(i::SEARCH, 14.0, p.text_secondary)))
-                    .when(self.popup == Some(Popup::Search), |d| d.child(self.search_popup(cx))),
-            )
-            .when(!images, |d| d.child(
+                    .when(self.popup == Some(Popup::Search), |d| sharex_ui::combo::with_drop_down(d, self.search_popup(cx), 2)),
+                0,
+                &gaps,
+                &widths,
+            ))
+            .when(!images, |d| d.child(spaced(
                 toolbar_button("advanced", i::FILTER, tr(s::HistoryWindows_Advanced), self.advanced_visible, true, &p).on_click(cx.listener(|this, _, _, cx| {
                     this.advanced_visible = !this.advanced_visible;
                     this.apply_filter(cx);
                 })),
-            ))
-            .child(
+                1,
+                &gaps,
+                &widths,
+            )))
+            .child(spaced(
                 toolbar_button("favorites", i::STAR, tr(s::HistoryWindows_Favorites), self.settings.favorites, true, &p).on_click(cx.listener(|this, _, _, cx| {
                     this.settings.favorites = !this.settings.favorites;
                     this.notify_settings(cx);
                     this.apply_filter(cx);
                 })),
-            )
-            .child(toolbar_button("stats", i::BAR_CHART, tr(s::HistoryWindows_Stats), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_stats(window, cx))))
-            .child(toolbar_button("import", i::FOLDER_SEARCH, tr(s::HistoryWindows_Import), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_import(window, cx))))
-            .child(toolbar_button("settings", i::SETTINGS, tr(s::HistoryWindows_Settings), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))))
+                advanced + 1,
+                &gaps,
+                &widths,
+            ))
+            .child(spaced(toolbar_button("stats", i::BAR_CHART, tr(s::HistoryWindows_Stats), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_stats(window, cx))), advanced + 2, &gaps, &widths))
+            .child(spaced(toolbar_button("import", i::FOLDER_SEARCH, tr(s::HistoryWindows_Import), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_import(window, cx))), advanced + 3, &gaps, &widths))
+            .child(spaced(toolbar_button("settings", i::SETTINGS, tr(s::HistoryWindows_Settings), false, true, &p).on_click(cx.listener(|this, _, window, cx| this.show_settings(window, cx))), advanced + 4, &gaps, &widths))
     }
 
     fn search_popup(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         let items: Vec<SharedString> = self.search_suggestions().into_iter().map(SharedString::from).collect();
-        let list = sharex_ui::form::combo_list(
+        // The `AutoCompleteBox` gets the process names as strings, so they are SemiBold `TextBlock`s in `ListBoxItem`s.
+        let list = sharex_ui::form::suggestion_list(
             "search-suggestions",
             items.clone(),
             self.search_selected.unwrap_or(usize::MAX),
@@ -1191,13 +1226,20 @@ impl HistoryView {
                 this.close_search(cx);
             }),
         );
-        gpui::deferred(gpui::anchored().child(div().pt(px(42.0)).child(list))).with_priority(2)
+        list
     }
 
     fn header(&self, width: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let p = Theme::get(cx).palette.clone();
+        let theme = Theme::get(cx);
+        let p = theme.palette.clone();
         let fill = self.columns.fill_column();
-        let mut cells = div().relative().h(px(18.0)).w(px(width));
+        // A `TextBlock` line of the 13px text, and the `Padding="10,8"` around it, rounded to device pixels as Avalonia
+        // rounds them at the window's scale: the line is 18, 22 and 26 device pixels at 100%, 125% and 150%, where a
+        // fixed 18 would be 27 at 150% (#1086).
+        let scale = sharex_ui::border::scale();
+        let line = sharex_ui::layout_round::round_up(13.0 * theme.line_height, scale);
+        let pad = |v: f32| px(sharex_ui::layout_round::round(v, scale));
+        let mut cells = div().relative().h(px(line)).w(px(width));
         for (column, x, w) in self.columns.arrange(width) {
             if column == HistoryColumn::Icon {
                 continue;
@@ -1240,10 +1282,10 @@ impl HistoryView {
         }
         div()
             .id("history-header")
-            .px(px(10.0))
-            .py(px(8.0))
+            .px(pad(10.0))
+            .py(pad(8.0))
             .bg(hsla(p.control_background))
-            .border_b_1()
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(p.text_secondary))
@@ -1255,7 +1297,6 @@ impl HistoryView {
         let p = Theme::get(cx).palette.clone();
         let ring = sharex_ui::focus::keyboard_focused(&self.list_focus, window, cx);
         let cells = self.columns.arrange(width);
-        let hover = hsla(p.control_background_hover);
         range
             .filter_map(|row| {
                 let item = &self.items[*self.filtered.get(row)?];
@@ -1294,7 +1335,11 @@ impl HistoryView {
                         .h(px(ROW_HEIGHT))
                         .px(px(10.0))
                         .when(selected, |d| d.bg(accent_gradient(&p)))
-                        .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                        // `Control.Background.Hover` under the pointer, which a held press keeps (#697).
+                        .map(|d| match &self.pointer {
+                            Some(pointer) => sharex_ui::list_item::hover_fill(d, row.to_string().into(), (!selected).then_some(p.control_background_hover), pointer, window, cx),
+                            None => d,
+                        })
                         .child(line)
                         .when(ring && self.cursor == Some(row), |d| d.child(sharex_ui::combo::focus_ring(&p)))
                         .on_mouse_down(
@@ -1355,7 +1400,7 @@ impl HistoryView {
             .flex_col()
             .overflow_hidden()
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .child(self.header(width, cx))
@@ -1367,6 +1412,7 @@ impl HistoryView {
                     .min_h_0()
                     .font_weight(FontWeight::NORMAL)
                     .child(list)
+                    .children(self.pointer.as_ref().map(sharex_ui::list_item::exit_tracker))
                     .child(sharex_ui::scroll_bar::vertical(&self.scroll))
                     .when(!self.loaded, |d| d.child(empty_state(i::LOADING, 44.0, p.accent_icon, tr(s::HistoryWindows_Loading), &p)))
                     .when(self.loaded && count == 0, |d| d.child(empty_state(i::HISTORY, 44.0, p.text_secondary, empty_text, &p))),
@@ -1446,8 +1492,12 @@ impl HistoryView {
                     .cursor_pointer()
                     .child(icon(i::CHEVRON_DOWN, 14.0, p.text))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        // A press on the combo focuses it, and it gives the focus to its text box (`OnGotFocus`).
-                        this.adv.host.update(cx, |s, cx| s.focus(window, cx));
+                        // A press on the combo focuses it, and it gives the focus to its text box and selects the text
+                        // (`ComboBox.OnGotFocus`: `_inputTextBox.Focus(); _inputTextBox.SelectAll();`).
+                        this.adv.host.update(cx, |s, cx| {
+                            s.focus(window, cx);
+                            s.select_all(window, cx);
+                        });
                         this.popup = if this.popup == Some(Popup::Host) { None } else { Some(Popup::Host) };
                         cx.notify();
                     })),
@@ -1481,7 +1531,7 @@ impl HistoryView {
         };
         div()
             .p(px(12.0))
-            .border_b_1()
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .flex()
             .flex_col()
@@ -1521,7 +1571,7 @@ impl HistoryView {
                                 window,
                                 cx,
                             ))
-                            .when(self.popup == Some(Popup::Type), |d| d.child(self.list_popup(Popup::Type, type_nav.read(cx).list(), None, 96.0, cx))),
+                            .when(self.popup == Some(Popup::Type), |d| sharex_ui::combo::with_drop_down(d, self.list_popup(Popup::Type, type_nav.read(cx).list(), None, 96.0, cx), 2)),
                     ),
             )
             .child(
@@ -1538,6 +1588,9 @@ impl HistoryView {
                             .relative()
                             .flex_1()
                             .min_w_0()
+                            // The box first, in a wrapper as wide as the box: its list is placed from the first
+                            // child's bounds and is at least as wide as the wrapper.
+                            .child(div().relative().flex().w(px(host_width)).max_w_full().child(host_frame).when_some(host_list, |d, list| sharex_ui::combo::with_drop_down(d, list, 2)))
                             .child(
                                 gpui::canvas(
                                     move |bounds, window, _| {
@@ -1552,8 +1605,6 @@ impl HistoryView {
                                 .absolute()
                                 .inset_0(),
                             )
-                            .child(host_frame)
-                            .children(host_list)
                     }),
             )
             // Fluent's `CheckBox` is left aligned, so it is as wide as its label (97 on the reference), not the panel.
@@ -1594,6 +1645,7 @@ impl HistoryView {
             _ => editable.as_ref().and_then(|(_, keys)| edit_combo::matching_item(&keys.items, &self.adv.host.read(cx).value())).unwrap_or(usize::MAX),
         };
         let labels: Vec<SharedString> = items.iter().cloned().map(SharedString::from).collect();
+        // `TypeFilterComboBox` and `HostFilterComboBox` get plain strings as items, so they are SemiBold `TextBlock`s.
         let list = sharex_ui::form::combo_list(
             "filter-list",
             labels,
@@ -1614,7 +1666,10 @@ impl HistoryView {
             Some((state, keys)) => edit_combo::list(&state, keys, list, cx).into_any_element(),
             None => list,
         };
-        gpui::deferred(gpui::anchored().child(div().pt(px(42.0)).child(list))).with_priority(2)
+        // Placed by `combo::with_drop_down`: Fluent's popup (`Placement="Bottom"`) opens on the box's bottom edge, centred
+        // on it, so a Host list wider than the box (a long host) sticks out on both sides. `min_width` is the Host box's
+        // laid-out width.
+        list
     }
 
     /// A `DatePicker` (`FromDatePicker` or `ToDatePicker`).
@@ -1661,7 +1716,7 @@ impl HistoryView {
                 .inset_0()
                 .overflow_hidden()
                 .rounded(px(4.0))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(p.border))
                 .cursor_pointer()
                 .child(checkered(p.checker_base, p.checker_alt))
@@ -1698,9 +1753,12 @@ impl HistoryView {
 
 impl Render for HistoryView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         for img in self.stale_images.drain(..) {
             let _ = window.drop_image(img);
         }
+        let rows = self.filtered.len();
+        self.pointer = Some(sharex_ui::list_item::pointer("history-list", |k| k.parse().is_ok_and(|r: usize| r < rows), window, cx));
         // The suggestions close when the search box loses the keyboard (`AutoCompleteBox.OnLostFocus`).
         if self.popup == Some(Popup::Search) && !self.search.read(cx).focus_handle(cx).is_focused(window) {
             self.popup = None;
@@ -1760,7 +1818,7 @@ impl Render for HistoryView {
             })
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -1770,25 +1828,23 @@ impl Render for HistoryView {
             // open list or date flyout in the body stays above the layer that closes it.
             .when(self.popup.is_some() && self.popup != Some(Popup::Search), |d| {
                 let e = cx.entity().downgrade();
-                d.child(dismiss_layer(move |_, cx| {
+                d.child(dismiss_layer(DismissKind::Popup, move |_, cx| {
                     let _ = e.update(cx, |v, cx| v.close_overlays(cx));
                 }))
             })
-            // The search suggestions' popup is light-dismiss: a press of any button outside it closes them and goes
+            // The search suggestions' popup is light-dismiss too: a press of any button outside it closes them and goes
             // no further, and the search box keeps the keyboard.
             .when(self.popup == Some(Popup::Search), |d| {
                 let e = cx.entity().downgrade();
-                d.child(
-                    gpui::deferred(div().id("search-dismiss").absolute().inset_0().occlude().on_any_mouse_down(move |_, _, cx| {
-                        let _ = e.update(cx, |v, cx| v.close_search(cx));
-                        cx.stop_propagation();
-                    }))
-                    .with_priority(2),
-                )
+                d.child(dismiss_layer(DismissKind::Popup, move |_, cx| {
+                    let _ = e.update(cx, |v, cx| v.close_search(cx));
+                }))
             })
             .child(body)
+            // The item and column menus are `ContextMenu`s: the press that closes them goes on (a right-click on another
+            // row selects it and opens its menu).
             .when_some(menu, |d, (pos, menu)| {
-                d.child(dismiss_layer({
+                d.child(dismiss_layer(DismissKind::ContextMenu, {
                     let e = cx.entity().downgrade();
                     move |_, cx| {
                         let _ = e.update(cx, |v, cx| v.close_overlays(cx));

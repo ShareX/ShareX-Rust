@@ -8,6 +8,8 @@ pub mod accent;
 pub mod choice;
 pub mod density;
 pub mod known_colors;
+pub mod photo_editor;
+pub mod pixel_editor;
 pub use known_colors::KNOWN_COLORS;
 
 pub use accent::AccentPalette;
@@ -92,6 +94,8 @@ pub enum ThemeKind {
 pub struct Palette {
     pub kind: ThemeKind,
 
+    /// The accent color the accent colors below were derived from (`ApplyAccentColor`'s `accentColor`).
+    pub accent: Rgba8,
     pub accent_start: Rgba8,
     pub accent_end: Rgba8,
     pub accent_foreground: Rgba8,
@@ -190,6 +194,7 @@ impl Palette {
     /// Replaces the accent colors with the ones derived from `accent` for this theme's surfaces.
     pub fn with_accent(mut self, accent: Rgba8) -> Palette {
         let a = AccentPalette::new(accent, &self.accent_surfaces()).expect("a palette always has surfaces");
+        self.accent = accent;
         self.accent_start = a.fill_start;
         self.accent_end = a.fill_end;
         self.accent_foreground = a.on_fill;
@@ -207,6 +212,7 @@ impl Palette {
         let accent = DEFAULT_ACCENT;
         Palette {
             kind: ThemeKind::Dark,
+            accent,
             accent_start: accent,
             accent_end: accent,
             accent_foreground: accent,
@@ -256,6 +262,7 @@ impl Palette {
         let accent = DEFAULT_ACCENT;
         Palette {
             kind: ThemeKind::Light,
+            accent,
             accent_start: accent,
             accent_end: accent,
             accent_foreground: accent,
@@ -297,6 +304,151 @@ impl Palette {
 
             checker_base: Rgba8::rgb(0xFFFFFF),
             checker_alt: Rgba8::rgb(0xEBEBEB),
+        }
+    }
+}
+
+/// Fluent's `ToggleSwitch` brushes that ShareX's style leaves alone: those of an off switch, and of any disabled one
+/// (ShareX keeps an enabled on switch in the accent colours in every state). Each is Fluent's base colour
+/// ([`Palette::text_strong`], `SystemBaseHighColor`: white in the dark theme, black in the light one) at the alpha of
+/// its `SystemBase*Color`, so it shows what is under the switch through it. `ToggleSwitchFillOff` and
+/// `FillOffPointerOver` are transparent, and `ToggleSwitchContainerBackground` is transparent in every state.
+///
+/// Measured on the reference (#669) over the Borderless window's 36 (dark) and 253 (light) background, border / fill /
+/// knob: off 167 / 36 / 255 and 101 / 253 / 0, with the pointer over it 211 / 36 / 255 and 51 / 253 / 0, pressed
+/// 255 / 124 / 255 and 0 / 152 / 0; disabled off 152 / 253 / 152 and on (no border) 202 / 162 (light).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToggleSwitchBrushes {
+    /// `ToggleSwitchStrokeOff` (`SystemControlForegroundBaseMediumBrush`, the base colour at 0x99).
+    pub stroke_off: Rgba8,
+    /// `ToggleSwitchStrokeOffPointerOver` (`SystemControlHighlightBaseMediumHighBrush`, 0xCC).
+    pub stroke_off_pointer_over: Rgba8,
+    /// `ToggleSwitchStrokeOffPressed` (`SystemControlForegroundBaseHighBrush`).
+    pub stroke_off_pressed: Rgba8,
+    /// `ToggleSwitchFillOffPressed` (`SystemControlHighlightBaseMediumLowBrush`, 0x66).
+    pub fill_off_pressed: Rgba8,
+    /// `ToggleSwitchKnobFillOff`, `…PointerOver` and `…Pressed` (`SystemControlHighlightBaseHighBrush` and
+    /// `ForegroundBaseHighBrush`): the same base colour in all three.
+    pub knob_off: Rgba8,
+    /// `ToggleSwitchStrokeOffDisabled` and `KnobFillOffDisabled` (`SystemControlDisabledBaseMediumLowBrush`, 0x66);
+    /// `FillOffDisabled` is not set, so the track shows through.
+    pub off_disabled: Rgba8,
+    /// `ToggleSwitchFillOnDisabled` (`SystemControlDisabledBaseLowBrush`, 0x33); `StrokeOnDisabled` is drawn 0 thick
+    /// (`ToggleSwitchOnStrokeThickness`).
+    pub fill_on_disabled: Rgba8,
+    /// `ToggleSwitchKnobFillOnDisabled` (`SystemControlPageBackgroundBaseLowBrush`, 0x33), over the track's own 0x33.
+    pub knob_on_disabled: Rgba8,
+}
+
+impl Palette {
+    /// Fluent's `ToggleSwitch` brushes for this theme.
+    pub fn toggle_switch(&self) -> ToggleSwitchBrushes {
+        let base = |alpha: u8| Rgba8 { a: alpha, ..self.text_strong };
+        ToggleSwitchBrushes {
+            stroke_off: base(0x99),
+            stroke_off_pointer_over: base(0xCC),
+            stroke_off_pressed: base(0xFF),
+            fill_off_pressed: base(0x66),
+            knob_off: base(0xFF),
+            off_disabled: base(0x66),
+            fill_on_disabled: base(0x33),
+            knob_on_disabled: base(0x33),
+        }
+    }
+}
+
+/// The backgrounds of a list item in each pointer state, unselected and selected. The unselected ones are Fluent's base
+/// colour at an alpha, so they show what is under the item through them; the selected ones are the accent fills
+/// `ThemeManager.AddFluentAccentResources` puts in place of Fluent's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ListItemBrushes {
+    /// At rest and not selected: nothing is drawn.
+    pub rest: Rgba8,
+    pub pointer_over: Rgba8,
+    pub pressed: Rgba8,
+    pub selected: Rgba8,
+    pub selected_pointer_over: Rgba8,
+    pub selected_pressed: Rgba8,
+}
+
+/// A list item's state, as Avalonia's `:selected`, `:pointerover` and `:pressed` pseudo-classes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ListItemState {
+    pub selected: bool,
+    pub pointer_over: bool,
+    pub pressed: bool,
+}
+
+impl ListItemBrushes {
+    /// The background of an item in `state`. A press shows only while the pointer is over the item, as `TreeViewItem`'s
+    /// pressed setters are on `:pressed /template/ Border#PART_LayoutRoot:pointerover` (a press dragged off the item,
+    /// which holds the pointer, shows its rest look), and then wins, as they come after the `:pointerover` ones.
+    pub fn background(&self, state: ListItemState) -> Rgba8 {
+        let pressed = state.pressed && state.pointer_over;
+        match (state.selected, pressed, state.pointer_over) {
+            (false, false, false) => self.rest,
+            (false, false, true) => self.pointer_over,
+            (false, true, _) => self.pressed,
+            (true, false, false) => self.selected,
+            (true, false, true) => self.selected_pointer_over,
+            (true, true, _) => self.selected_pressed,
+        }
+    }
+}
+
+impl Palette {
+    /// The chevron of a menu item with a submenu at rest. Fluent fills the `MenuItem` template's `PART_ChevronPath`
+    /// with `MenuFlyoutSubItemChevron` (`SystemControlForegroundBaseMediumHighBrush`, the base colour at 0xCC), which
+    /// ShareX doesn't override. Light, that is black at 0xCC over the menu (measured on the C# Capture menu, #1112:
+    /// #3C3C3C at the darkest over #F2F2F2, where the header's `Text` gave #585858). Dark, it comes out within 3 grey
+    /// levels of `Text` over #2B2B2B (measured 203 against our 206), so the dark menus keep `Text`.
+    pub fn submenu_chevron(&self) -> Rgba8 {
+        match self.kind {
+            ThemeKind::Light => Rgba8 { a: 0xCC, ..self.text_strong },
+            ThemeKind::Dark => self.text,
+        }
+    }
+
+    /// A `TextBox`'s placeholder: Fluent's `PART_Watermark` draws `TextControlPlaceholderForeground` (the base colour at
+    /// 0x99) under its 0.5 opacity, so the base colour at 0x4C. Measured on the C# Hash checker (#1123): #ACACAD at the
+    /// darkest over the light #F5F5F7 and #6C6C6C over the dark #2E2E2E.
+    pub fn placeholder(&self) -> Rgba8 {
+        Rgba8 { a: 0x4C, ..self.text_strong }
+    }
+
+    /// Fluent's `RepeatButtonBackgroundDisabled` (`SystemControlBackgroundBaseLowBrush`, the base colour at 0x33) over
+    /// `under`, flattened: a spinner button at the end of its range. Measured on the C# QR code window's size box at
+    /// 0, #1112: #585858 over the dark #2E2E2E and #C4C4C6 over the light #F5F5F7.
+    pub fn repeat_button_disabled_over(&self, under: Rgba8) -> Rgba8 {
+        approach(under, self.text_strong, 0x33 as f32 / 255.0)
+    }
+}
+
+impl Palette {
+    /// `SystemListMediumColor`: the base colour at 0x33, which Fluent's list items take pressed
+    /// (`ListBoxItemBackgroundPressed`) and, on a `TreeViewItem`, with the pointer over them. Measured 80 over 36 dark.
+    pub fn list_medium(&self) -> Rgba8 {
+        Rgba8 { a: 0x33, ..self.text_strong }
+    }
+
+    /// Fluent's `TreeViewItem` backgrounds (`TreeViewItemBackground*`), as on Application and Task settings' page list.
+    /// The pointer over an item and a press on it both use `SystemControlHighlightListLowRevealBackgroundBrush` and
+    /// `…ListMediumRevealBackgroundBrush`, which are both `SystemListMediumColor` (the base colour at 0x33); ShareX
+    /// sets the selected ones to the accent fill, `SystemAccentColorLight1` and `SystemAccentColorDark1`.
+    ///
+    /// Measured on the reference with a real pointer (#697), over the sidebar's 34 (dark) and 253 (light): pointer
+    /// over 78 and 202, selected (9,170,255), selected with the pointer over it (34,178,255), pressed (8,153,230) in
+    /// both themes. A press on an unselected page selects it at once, so it shows the selected pressed fill; dragged
+    /// off the page while held, it shows the selected fill.
+    pub fn tree_view_item(&self) -> ListItemBrushes {
+        let list_medium = self.list_medium();
+        ListItemBrushes {
+            rest: Rgba8::TRANSPARENT,
+            pointer_over: list_medium,
+            pressed: list_medium,
+            selected: self.accent_start,
+            selected_pointer_over: self.accent_light1,
+            selected_pressed: self.accent_dark1,
         }
     }
 }
@@ -349,4 +501,57 @@ mod tests {
         assert_eq!(Rgba8::argb(0x80102030).to_hex_argb(), "#80102030");
     }
 
+    /// The grey of `c` drawn over the grey `bg`.
+    fn over(c: Rgba8, bg: u8) -> u8 {
+        (bg as f32 + (c.r as f32 - bg as f32) * c.a as f32 / 255.0).round() as u8
+    }
+
+    #[test]
+    fn toggle_switch_brushes_match_the_reference_over_the_window_background() {
+        // Measured on the reference's Borderless window (#669): its background is 36 dark and 253 light. Avalonia's
+        // anti-aliasing puts the 1px border within 2 of these.
+        let dark = Palette::dark().toggle_switch();
+        assert_eq!([dark.stroke_off, dark.stroke_off_pointer_over, dark.stroke_off_pressed].map(|c| over(c, 36)), [167, 211, 255]);
+        assert_eq!((over(dark.fill_off_pressed, 36), over(dark.knob_off, 36)), (124, 255));
+        let light = Palette::light().toggle_switch();
+        assert_eq!([light.stroke_off, light.stroke_off_pointer_over, light.stroke_off_pressed].map(|c| over(c, 253)), [101, 51, 0]);
+        assert_eq!((over(light.fill_off_pressed, 253), over(light.knob_off, 253)), (152, 0));
+        // Disabled (the Directory indexer's "Limit paths to root folder", light): off border and knob 152; on, the
+        // track 202 and the knob 162 over it.
+        assert_eq!(over(light.off_disabled, 253), 152);
+        let track = over(light.fill_on_disabled, 253);
+        assert_eq!((track, over(light.knob_on_disabled, track)), (202, 162));
+    }
+
+    #[test]
+    fn spinner_and_submenu_brushes_match_the_reference() {
+        // The QR code window's size box at 0 (#1112): its disabled down button over the box's control background.
+        let (dark, light) = (Palette::dark(), Palette::light());
+        assert_eq!(dark.repeat_button_disabled_over(dark.control_background), Rgba8::rgb(0x585858));
+        assert_eq!(light.repeat_button_disabled_over(light.control_background), Rgba8::rgb(0xC4C4C6));
+        // The Capture menu's submenu chevrons: black at 0xCC over the light menu, `Text` on the dark one.
+        assert_eq!(over(light.submenu_chevron(), 0xF2), 0x30);
+        assert_eq!(dark.submenu_chevron(), dark.text);
+        // The Hash checker's placeholders over each theme's control background.
+        assert_eq!(over(light.placeholder(), 0xF5), 0xAC);
+        assert_eq!(over(dark.placeholder(), 0x2E), 0x6C);
+    }
+
+    #[test]
+    fn tree_view_item_backgrounds_match_the_reference_settings_page_list() {
+        // Measured on Application settings' page list with a real pointer (#697), over the sidebar (34 dark, 253 light).
+        let state = |selected, pointer_over, pressed| ListItemState { selected, pointer_over, pressed };
+        for (p, sidebar, over_item) in [(Palette::dark(), 34, 78), (Palette::light(), 253, 202)] {
+            let b = p.tree_view_item();
+            assert_eq!(over(b.background(state(false, false, false)), sidebar), sidebar);
+            assert_eq!(over(b.background(state(false, true, false)), sidebar), over_item);
+            assert_eq!(over(b.background(state(false, true, true)), sidebar), over_item);
+            assert_eq!(b.background(state(true, false, false)), Rgba8::rgb(0x09AAFF));
+            assert_eq!(b.background(state(true, true, false)), Rgba8::rgb(0x22B2FF));
+            assert_eq!(b.background(state(true, true, true)), Rgba8::rgb(0x0899E6));
+            // A press dragged off the item (held) shows the item at rest.
+            assert_eq!(b.background(state(true, false, true)), b.selected);
+            assert_eq!(b.background(state(false, false, true)), b.rest);
+        }
+    }
 }

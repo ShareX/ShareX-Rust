@@ -9,7 +9,7 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use gpui::{App, Global};
 use sharex_core::settings::HotkeySettings;
 use sharex_core::HotkeyInfo;
-use sharex_session::{Backend, Feature, Overrides, SessionProfile};
+use sharex_session::{Backend, Compositor, Feature, Overrides, SessionProfile, SessionType};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -59,6 +59,8 @@ enum BackendState {
 struct Hotkeys {
     backend: BackendState,
     last_trigger: Option<(usize, Instant)>,
+    session_type: SessionType,
+    compositor: Compositor,
 }
 
 impl Global for Hotkeys {}
@@ -264,6 +266,8 @@ pub fn init(cx: &mut App) {
                     failed: Vec::new(),
                 },
                 last_trigger: None,
+                session_type: profile.session_type,
+                compositor: profile.compositor.clone(),
             });
             register_all(cx);
 
@@ -290,6 +294,8 @@ pub fn init(cx: &mut App) {
                         registered: Vec::new(),
                     },
                     last_trigger: None,
+                    session_type: profile.session_type,
+                    compositor: profile.compositor.clone(),
                 });
                 cx.on_app_quit(|cx| {
                     shutdown(cx);
@@ -306,19 +312,39 @@ pub fn init(cx: &mut App) {
                 .detach();
             } else {
                 log::info!("global hotkeys are using trigger-client / CLI fallback");
-                cx.set_global(Hotkeys { backend: BackendState::TriggerOnly, last_trigger: None });
+                cx.set_global(Hotkeys {
+                    backend: BackendState::TriggerOnly,
+                    last_trigger: None,
+                    session_type: profile.session_type,
+                    compositor: profile.compositor.clone(),
+                });
             }
         }
         SelectedBackend::TriggerOnly => {
             log::info!("global hotkeys are using trigger-client / CLI fallback (`sharex -<Job>`)");
-            cx.set_global(Hotkeys { backend: BackendState::TriggerOnly, last_trigger: None });
+            cx.set_global(Hotkeys {
+                backend: BackendState::TriggerOnly,
+                last_trigger: None,
+                session_type: profile.session_type,
+                compositor: profile.compositor,
+            });
         }
     }
 }
 
-/// Registers every valid hotkey (`HotkeyManager.RegisterAllHotkeys`).
+/// Whether a hotkey of `job` is registered while hotkeys are `disabled` (`HotkeyManager.RegisterHotkey`): all of them
+/// while they are enabled, only "Disable/enable hotkeys" while they are disabled, so the others' keys are free for other
+/// apps.
+fn registers(job: sharex_core::HotkeyType, disabled: bool) -> bool {
+    !disabled || job == sharex_core::HotkeyType::DisableHotkeys
+}
+
+/// Registers every valid hotkey (`HotkeyManager.RegisterAllHotkeys`); while hotkeys are disabled, only the one that
+/// enables them again ([`registers`]).
 pub fn register_all(cx: &mut App) {
-    let hotkeys = AppState::get(cx).hotkeys.hotkeys.clone();
+    let disabled = AppState::get(cx).config.disable_hotkeys;
+    let hotkeys: Vec<HotkeySettings> =
+        AppState::get(cx).hotkeys.hotkeys.iter().map(|hk| if registers(hk.task_settings.job, disabled) { hk.clone() } else { without_keys(hk) }).collect();
     if !cx.has_global::<Hotkeys>() {
         return;
     }
@@ -355,6 +381,21 @@ pub fn register_all(cx: &mut App) {
         }
         BackendState::TriggerOnly => {}
     }
+}
+
+/// `hk` without its keys, so it keeps its place (the triggers go by index) but isn't registered.
+fn without_keys(hk: &HotkeySettings) -> HotkeySettings {
+    let mut hk = hk.clone();
+    hk.hotkey_info = HotkeyInfo::default();
+    hk
+}
+
+/// `TaskHelpers.ToggleHotkeys` and `HotkeyManager.ToggleHotkeys`: sets "Disable hotkeys" and registers the hotkeys
+/// again, so disabling them frees every key but the toggle's and enabling them takes them back.
+pub fn set_disabled(disabled: bool, cx: &mut App) {
+    AppState::get_mut(cx).config.disable_hotkeys = disabled;
+    register_all(cx);
+    cx.refresh_windows();
 }
 
 /// Whether a hotkey is registered with the system (the check mark in the hotkey panel).
@@ -440,6 +481,7 @@ fn trigger_index(index: usize, cx: &mut App) {
         return;
     }
     state.last_trigger = Some((index, now));
+    sharex_capture::profile::start("hotkey received");
     let Some(hotkey) = AppState::get(cx).hotkeys.hotkeys.get(index).cloned() else { return };
     crate::jobs::execute_job(hotkey.task_settings.job, Some(hotkey.task_settings), cx);
 }
@@ -452,8 +494,10 @@ pub enum HotkeyStatus {
     NotConfigured,
 }
 
-pub fn status(info: &HotkeyInfo, cx: &App) -> HotkeyStatus {
-    if !info.is_valid() {
+/// The status of the hotkey `info` of `job`: one left unregistered because hotkeys are disabled is "Not configured", as
+/// C# leaves it (`UnregisterHotkey` sets it, and `RegisterHotkey` skips it).
+pub fn status(info: &HotkeyInfo, job: sharex_core::HotkeyType, cx: &App) -> HotkeyStatus {
+    if !info.is_valid() || !registers(job, AppState::get(cx).config.disable_hotkeys) && !is_registered(info, cx) {
         HotkeyStatus::NotConfigured
     } else if is_registered(info, cx) {
         HotkeyStatus::Registered
@@ -484,6 +528,19 @@ pub fn unregister_all(cx: &mut App) {
     }
 }
 
+/// Returns the runtime Wayland compositor snippet context for Hotkey settings, or `None` outside Wayland.
+pub fn wayland_snippet_context(cx: &App) -> Option<crate::hotkey_snippets::WaylandSnippetContext> {
+    if !cx.has_global::<Hotkeys>() {
+        return None;
+    }
+    let state = cx.global::<Hotkeys>();
+    crate::hotkey_snippets::snippet_context_for(
+        state.session_type,
+        state.compositor.clone(),
+        matches!(state.backend, BackendState::TriggerOnly),
+    )
+}
+
 /// Releases all global hotkeys and compositor bindings cleanly before exiting.
 pub fn shutdown(cx: &mut App) {
     if !cx.has_global::<Hotkeys>() {
@@ -508,6 +565,14 @@ pub fn shutdown(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_toggle_is_registered_while_hotkeys_are_disabled() {
+        use sharex_core::HotkeyType;
+        assert!(super::registers(HotkeyType::RectangleRegion, false));
+        assert!(!super::registers(HotkeyType::RectangleRegion, true));
+        assert!(super::registers(HotkeyType::DisableHotkeys, true));
+    }
+
     use super::*;
     use sharex_core::input_key::InputKey;
     use sharex_core::HotkeyType;

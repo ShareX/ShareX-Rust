@@ -1,6 +1,8 @@
 //! The Application settings window's Clipboard formats page (`clipboard-formats` in
 //! `ApplicationSettingsWindow.axaml`) and its editor (`ClipboardFormatEditorOverlay`).
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui::component::Sizable as _;
@@ -20,29 +22,22 @@ use sharex_ui::{hsla, icon, Theme};
 use std::rc::Rc;
 
 /// The upload variables (`ApplicationSettingsWindow.ClipboardResultTokens`), in the editor's hint and the
-/// "Upload result" submenu.
-pub const RESULT_TOKENS: [&str; 13] = [
-    "$result",
-    "$url",
-    "$shorturl",
-    "$thumbnailurl",
-    "$deletionurl",
-    "$filepath",
-    "$filename",
-    "$filenamenoext",
-    "$thumbnailfilename",
-    "$thumbnailfilenamenoext",
-    "$folderpath",
-    "$foldername",
-    "$uploadtime",
-];
+/// "Upload result" submenu: the same list as the Advanced upload format boxes' (`UploadInfoTokens`).
+pub const RESULT_TOKENS: [&str; 13] = sharex_ui::code_menu::UPLOAD_RESULT_TOKENS;
+
+/// A variable and its description.
+pub type Variable = (&'static str, Option<sharex_l10n::Key>);
+
+/// What a variable menu item does: inserts its variable.
+type Insert = Rc<dyn Fn(&'static str, &mut App)>;
 
 /// `CodeMenuEntryFilename`, grouped by category in declaration order (`GroupBy` keeps the first appearance);
-/// `%n` has no category and sits at the root of the menu. The same list as the name pattern boxes' menus.
-pub fn filename_token_groups() -> Vec<(Option<sharex_l10n::Key>, Vec<&'static str>)> {
+/// `%n` has no category and sits at the root of the menu. The same list as the name pattern boxes' menus. Each
+/// variable comes with its description, the menu item's tooltip (`CreateClipboardTokenItem(token, description)`).
+pub fn filename_token_groups() -> Vec<(Option<sharex_l10n::Key>, Vec<Variable>)> {
     sharex_ui::code_menu::groups(&sharex_ui::code_menu::FILENAME)
         .into_iter()
-        .map(|(category, entries)| (category, entries.iter().map(|e| e.pattern).collect()))
+        .map(|(category, entries)| (category, entries.iter().map(|e| (e.pattern, e.description)).collect()))
         .collect()
 }
 
@@ -113,7 +108,8 @@ pub fn page() -> Page {
             Card::bare(vec![Row::hint(tr(m::ApplicationSettingsWindow_TheseFormatsAppearUnderTheCopySubmenuInTheMainWindowContextMenu))]),
             Card::untitled(vec![Row::Custom(Rc::new(|window, cx| {
                 window.use_keyed_state("clipboard-formats-page", cx, |_, cx| ClipboardFormatsPage::new(cx)).into_any_element()
-            }))]),
+            }))
+            .search_text([m::ApplicationSettingsWindow_Add, m::ApplicationSettingsWindow_Edit, m::ApplicationSettingsWindow_Remove].map(tr))]),
         ],
     }
 }
@@ -220,21 +216,26 @@ impl ClipboardFormatsPage {
                 });
             });
         });
-        let item = |token: &'static str, insert: &Rc<dyn Fn(&'static str, &mut App)>| {
+        // An upload variable has no description, so no tooltip.
+        let item = |(token, description): Variable, insert: &Insert| {
             let insert = insert.clone();
-            FlyoutEntry::item(token, "", move |cx| insert(token, cx))
+            let entry = FlyoutEntry::item(token, "", move |cx| insert(token, cx));
+            match description.map(tr).filter(|d| !d.is_empty()) {
+                Some(d) => entry.tooltip(d),
+                None => entry,
+            }
         };
-        let insert: Rc<dyn Fn(&'static str, &mut App)> = insert;
+        let insert: Insert = insert;
         let mut entries = Vec::new();
         let ins = insert.clone();
-        entries.push(FlyoutEntry::parent(tr(m::ApplicationSettingsWindow_UploadResult), "", move |_| RESULT_TOKENS.iter().map(|t| item(t, &ins)).collect()));
+        entries.push(FlyoutEntry::parent(tr(m::ApplicationSettingsWindow_UploadResult), "", move |_| RESULT_TOKENS.iter().map(|t| item((t, None), &ins)).collect()));
         for (category, tokens) in filename_token_groups() {
             match category {
                 Some(key) => {
                     let ins = insert.clone();
-                    entries.push(FlyoutEntry::parent(tr(key), "", move |_| tokens.iter().map(|t| item(t, &ins)).collect()));
+                    entries.push(FlyoutEntry::parent(tr(key), "", move |_| tokens.iter().map(|&t| item(t, &ins)).collect()));
                 }
-                None => entries.extend(tokens.iter().map(|t| item(t, &insert))),
+                None => entries.extend(tokens.iter().map(|&t| item(t, &insert))),
             }
         }
         let view = cx.entity().downgrade();
@@ -339,7 +340,7 @@ impl ClipboardFormatsPage {
                     .on_key_down(cx.listener(Self::on_list_key))
                     .min_h(px(260.0))
                     .bg(hsla(p.background_main))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .rounded(px(4.0))
                     .child(rows),
@@ -379,11 +380,11 @@ impl ClipboardFormatsPage {
         let format_box = {
             let view = cx.entity().downgrade();
             let input = editor.format.downgrade();
-            Textarea::new(&editor.format).appearance(false).aria_label(tr(m::ApplicationSettingsWindow_Format)).with_size(gpui::component::Size::Size(px(16.0))).size_full().context_menu(move |menu, window, cx| {
+            sharex_ui::text_menu::inherit_text_color(Textarea::new(&editor.format).appearance(false).aria_label(tr(m::ApplicationSettingsWindow_Format)).with_size(gpui::component::Size::Size(px(16.0))).size_full().context_menu(move |menu, window, cx| {
                 let (position, handle, input) = (window.mouse_position(), window.window_handle(), input.clone());
                 let _ = view.update(cx, |this, cx| this.open_variable_menu(position, handle, input, cx));
                 menu
-            })
+            }))
         };
         let title = tr(if editor.editing.is_some() { m::ApplicationSettingsWindow_EditClipboardFormat } else { m::ApplicationSettingsWindow_AddClipboardFormat });
         let (save, cancel) = (cx.entity(), cx.entity());
@@ -394,7 +395,7 @@ impl ClipboardFormatsPage {
             .max_h(px(560.0))
             .p(px(16.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(8.0))
             .flex()
@@ -471,7 +472,7 @@ impl ClipboardFormatsPage {
             .w(viewport.width)
             .h(viewport.height)
             .occlude()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .text_color(hsla(p.text))
@@ -482,22 +483,12 @@ impl ClipboardFormatsPage {
             .justify_center()
             .child(dialog)
             .when_some(menu, |d, (position, menu)| {
-                // A press of either button outside the menu closes it, as an Avalonia popup does.
-                let close_right = close_menu.clone();
-                d.child(
-                    div()
-                        .id("clipboard-format-menu-dismiss")
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
-                            let _ = close_menu.update(cx, |this, cx| this.close_menu(cx));
-                        })
-                        .on_mouse_down(gpui::MouseButton::Right, move |_, _, cx| {
-                            let _ = close_right.update(cx, |this, cx| this.close_menu(cx));
-                        }),
-                )
-                .child(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu))
+                // The text box's `ContextMenu`: a press of any button outside it closes it and goes on to what is under
+                // it. Over the editor (priority 3), the layer under the menu.
+                d.child(sharex_ui::dismiss::window_layer("clipboard-format-menu-dismiss", sharex_ui::dismiss::Kind::ContextMenu, 4, viewport, move |_, cx| {
+                    let _ = close_menu.update(cx, |this, cx| this.close_menu(cx));
+                }))
+                .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(5))
             });
         gpui::deferred(gpui::anchored().position(point(px(0.0), px(0.0))).child(scrim)).with_priority(3).into_any_element()
     }
@@ -505,6 +496,7 @@ impl ClipboardFormatsPage {
 
 impl Render for ClipboardFormatsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         // The formats can change outside this view (Reset, Import); keep the selection on a format.
         if self.selected.is_some() && self.selection(cx).is_none() {
             let count = Self::formats(cx).len();
@@ -579,7 +571,9 @@ mod tests {
     fn the_variable_menu_has_every_filename_variable() {
         let groups = filename_token_groups();
         assert_eq!(groups.iter().map(|(_, t)| t.len()).sum::<usize>(), 37);
-        assert_eq!(groups.last().map(|(c, t)| (c.is_none(), t.as_slice())), Some((true, ["%n"].as_slice())));
+        assert_eq!(groups.last().map(|(c, t)| (c.is_none(), t.iter().map(|(p, _)| *p).collect::<Vec<_>>())), Some((true, vec!["%n"])));
+        // Every one has a description, its menu item's tooltip.
+        assert!(groups.iter().flat_map(|(_, t)| t).all(|(_, d)| d.is_some_and(|d| !tr(d).is_empty())), "a variable without a description");
     }
 
     #[test]

@@ -6,19 +6,20 @@
 //! which legacy's two windows also share. Its image list is its own: unlike the resizer, which selects the first image for its preview,
 //! the thumbnailer has no preview and leaves the selection alone when images are added, and clears it on Remove.
 
+use sharex_ui::fonts::TextFont as _;
 use crate::image_resizer_window::{
     image_count_text, is_nav_modifiers, is_select_all_key, parse_dimension, path_text, row_label, section_heading,
-    text_block, tool_panel,
+    tool_panel,
 };
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, ClickEvent, Context, Entity, ExternalPaths,
+    div, prelude::FluentBuilder, px, relative, size, App, AppContext, ClickEvent, Context, Entity, ExternalPaths,
     FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, ParentElement, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window, WindowBounds,
     WindowOptions,
 };
 use sharex_icons::app as i;
-use sharex_l10n::{tools as s, tr};
+use sharex_l10n::{main as m, tools as s, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_tools::image_resizer as resizer;
 use sharex_tools::image_thumbnailer as thumbnailer;
@@ -31,7 +32,7 @@ use std::path::PathBuf;
 /// `ToolsIntegration.ShowImageThumbnailerWindow`: opens a new, empty window.
 pub fn show(cx: &mut App) {
     // Width 900, Height 590, MinWidth 760, MinHeight 520, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(900.0), px(590.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(900.0), px(590.0)), cx);
     let title = SharedString::from(tr(s::ImageThumbnailerWindow_ShareX_Image_Thumbnailer));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -327,12 +328,7 @@ impl ImageThumbnailerWindow {
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(tr(s::ImageThumbnailerWindow_Add_images_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).multiple(true).title(tr(s::ImageThumbnailerWindow_Add_images_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 let _ = this.update(cx, |this, cx| this.add_files(paths, cx));
@@ -347,12 +343,7 @@ impl ImageThumbnailerWindow {
     }
 
     fn browse_output_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(tr(s::ImageThumbnailerWindow_Choose_output_folder_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().start_folder_opt(sharex_ui::open_dialog::existing_folder(&self.output_folder)).title(tr(s::ImageThumbnailerWindow_Choose_output_folder_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(folder) = paths.into_iter().next()
@@ -409,25 +400,13 @@ impl ImageThumbnailerWindow {
         let state = if is_width { &self.width_input } else { &self.height_input };
         // `TextAlignment="Center"`: the input is as wide as its text (and the caret), centred in the box.
         let text = SharedString::from(state.read(cx).value().to_string());
-        let font = gpui::font(sharex_ui::fonts::INTER);
+        let font = sharex_ui::fonts::font(sharex_ui::fonts::INTER);
         let run = gpui::TextRun { len: text.len(), font, color: hsla(p.text), background_color: None, underline: None, strikethrough: None };
         let text_width = f32::from(window.text_system().shape_line(text, px(13.0), &[run], None).width).ceil() + 2.0;
         let step = |delta: i64| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.step_dimension(is_width, delta, window, cx));
-        let hover = hsla(p.control_background_hover);
-        let spin = |suffix: &'static str, key: &'static str, last: bool| {
-            div()
-                .id(SharedString::from(format!("{id}-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .border_l_1()
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(move |s| s.bg(hover))
-                .child(icon(key, 24.0, p.text))
-        };
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let value = if is_width { self.width } else { self.height };
+        let (can_up, can_down) = (value < resizer::MAX_DIMENSION, value > 1);
         fields::text_box(p)
             .flex_1()
             .h(px(40.0))
@@ -439,8 +418,8 @@ impl ImageThumbnailerWindow {
             )
             .child(
                 sharex_ui::text_menu::keeps_press(div().h_full().flex())
-                    .child(spin("up", i::CHEVRON_UP, false).on_click(step(1)))
-                    .child(spin("down", i::CHEVRON_DOWN, true).on_click(step(-1))),
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-up")), true, can_up, p, step(1)))
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-down")), false, can_down, p, step(-1))),
             )
     }
 
@@ -539,18 +518,16 @@ impl ImageThumbnailerWindow {
                         .gap(px(8.0))
                         .child(
                             sharex_ui::a11y::name(dialog::button_for("thumbnail-add", sharex_ui::controls::ButtonContent::TextBlock, true, p), tr(s::ImageThumbnailerWindow_Add))
-                                .gap(px(8.0))
-                                .child(sharex_ui::controls::button_icon(i::PLUS, 12.0, false, true, p))
-                                .child(text_block(tr(s::ImageThumbnailerWindow_Add), cx))
+                                .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(i::PLUS, size, false, true, p), sharex_ui::fields::button_text_block(tr(s::ImageThumbnailerWindow_Add), cx)))
                                 .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
                         )
                         .child(
-                            sharex_ui::controls::button_frame("thumbnail-remove", p, false, !can_remove)
+                            sharex_ui::a11y::name(sharex_ui::controls::button_frame("thumbnail-remove", p, false, !can_remove), tr(m::AccessibleName_Remove))
                                 .min_h(px(40.0))
                                 .px(px(10.0))
                                 .flex()
                                 .items_center()
-                                .child(sharex_ui::controls::button_icon(i::TRASH, 12.0, false, can_remove, p))
+                                .child(sharex_ui::fields::icon_only(40.0, 13.0, |size| sharex_ui::controls::button_icon(i::TRASH, size, false, can_remove, p)))
                                 .when(can_remove, |d| d.on_click(cx.listener(|this, _, _, cx| this.remove(cx)))),
                         )
                         .child(div().flex_1().flex().justify_end().text_color(hsla(p.text_secondary)).child(image_count_text(self.list.images.len()))),
@@ -658,6 +635,7 @@ impl ImageThumbnailerWindow {
 
 impl Render for ImageThumbnailerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_generate = self.can_generate(cx);
@@ -670,7 +648,7 @@ impl Render for ImageThumbnailerWindow {
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -689,12 +667,9 @@ impl Render for ImageThumbnailerWindow {
                         .py(px(6.0))
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_generate, &p).rest))
-                        .child(sharex_ui::controls::button_icon(i::IMAGES, 12.0, false, can_generate, &p))
-                        // Normal weight here, unlike the Add button's TextBlock (measured on the reference).
-                        .child(text_block(tr(s::ImageThumbnailerWindow_Generate_thumbnails), cx).font_weight(FontWeight::NORMAL))
+                        .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(i::IMAGES, size, false, can_generate, &p), sharex_ui::fields::button_text_block(tr(s::ImageThumbnailerWindow_Generate_thumbnails), cx)))
                         .when(can_generate, |d| d.on_click(cx.listener(|this, _, window, cx| this.generate(window, cx)))),
                 ),
             )

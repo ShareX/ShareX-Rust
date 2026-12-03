@@ -1153,6 +1153,8 @@ pub fn upload_resolved_with_secrets(
                 // The pre-flight read the credentials a moment ago; if they cannot be read now, send nothing.
                 Err(e) => return UploadResult::error(format!("{e} Nothing was sent.")),
             };
+            // `try_apply_instance_to_config_with_secrets` refused a credential still encrypted by legacy ShareX, so
+            // nothing below (not even a token refresh) sends one.
             let mut instance_cfg = instance_cfg;
             let mut refresh_warning = None;
             if let Some(store) = secrets {
@@ -1550,11 +1552,12 @@ fn write_table_atomic(path: &Path, table: &FileTypeRouteTable) -> std::io::Resul
     }
     let json = serde_json::to_string_pretty(table).map_err(std::io::Error::other)?;
     let tmp = path.with_extension(format!("tmp.{}", crypto::random_alphanumeric(8)));
-    std::fs::write(&tmp, json.as_bytes())?;
+    sharex_core::sys::write_owner_only(&tmp, json.as_bytes())?;
     if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
+    sharex_core::sys::set_owner_only_permissions(path)?;
     Ok(())
 }
 
@@ -1590,4 +1593,23 @@ fn acquire_file_lock(target: &Path) -> std::io::Result<LockGuard> {
         }
     }
     Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("timed out acquiring lock {}", lock_path.display())))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn write_table_atomic_creates_owner_only_routes_file() {
+        let dir = std::env::temp_dir().join(format!("sharex-routes-mode-{}-{}", std::process::id(), fastrand::u64(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("FileTypeRoutes.json");
+
+        write_table_atomic(&path, &FileTypeRouteTable::default()).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "FileTypeRoutes.json must be owner-only");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

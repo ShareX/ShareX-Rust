@@ -10,6 +10,8 @@
 //! overwrite check). GPUI has no wait cursor either, so while converting the window shows "Creating icon..." with
 //! Browse and Convert disabled, without `StandardCursorType.Wait`.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, Context, Corners,
     ExternalPaths, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render, RenderImage,
@@ -32,7 +34,7 @@ const PREVIEW_MAX: u32 = 2048;
 /// `ToolsIntegration.ShowIconConverterWindow`: opens a new Icon converter.
 pub fn show(cx: &mut App) {
     // Width 860, Height 570, MinWidth 720, MinHeight 500, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(860.0), px(570.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(860.0), px(570.0)), cx);
     let title = SharedString::from(tr(s::IconConverterWindow_ShareX_Icon_Converter));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -189,13 +191,7 @@ impl IconConverterWindow {
         if self.busy {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            // GPUI shows `prompt` as the accept button's label, not as the title, so the platform's own label stays.
-            prompt: None,
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).title(tr(s::IconConverterViewModel_Select_image_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| match receiver.await {
             Ok(Ok(Some(paths))) => {
                 if let Some(path) = paths.into_iter().next() {
@@ -280,7 +276,8 @@ impl IconConverterWindow {
                     return finish(&this, status_with(s::IconConverterViewModel_Failed_create_icon, &format!("{e:#}")), cx);
                 }
             };
-            let Ok(receiver) = this.update(cx, |_, cx| cx.prompt_for_new_path(&folder, Some(&name))) else { return };
+            let types = [sharex_ui::save_dialog::FileType::new(tr(s::IconConverterWindow_Icon_file), &["ico"])];
+            let Ok(receiver) = this.update(cx, |_, cx| sharex_ui::save_dialog::prompt_for_new_path(&folder, Some(&name), &types, cx)) else { return };
             let path = match receiver.await {
                 Ok(Ok(Some(path))) => path,
                 Ok(Err(e)) => {
@@ -349,7 +346,7 @@ impl IconConverterWindow {
             // The content is a `TextBlock FontWeight="Normal"`, so the global `TextBlock` style draws it in the
             // TextBlock font and `Text.Secondary`, checked or not, not in Inter and the check box's state colour.
             let label = div()
-                .font_family(theme.font_family)
+                .text_font(theme.font_family)
                 .line_height(relative(theme.line_height))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(hsla(p.text_secondary))
@@ -452,7 +449,7 @@ impl IconConverterWindow {
 /// A `TextBlock` inside a button's `StackPanel`: the TextBlock font, not the Inter of a button's own text, at the
 /// button's Normal weight (measured on the reference: SemiBold makes Convert 2px wider).
 fn text_block(text: &'static str, theme: &Theme) -> gpui::Div {
-    div().font_family(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::NORMAL).child(text)
+    div().text_font(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::NORMAL).child(text)
 }
 
 /// One `TextBlock` line of `font_size` as Avalonia lays it out: the font's natural line at the top of a box that layout
@@ -464,7 +461,7 @@ fn rounded_line(font_size: f32, theme: &Theme) -> gpui::Div {
 
 /// `Border.converter-panel`: the panel background, a 1px border and radius 4.
 fn panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0))
 }
 
 /// `TextBlock.section-heading`: 15px in the text color (its 8px bottom margin is set where it differs).
@@ -490,6 +487,7 @@ fn radio_button(
 
 impl Render for IconConverterWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_convert = self.can_convert();
@@ -501,7 +499,7 @@ impl Render for IconConverterWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -526,10 +524,8 @@ impl Render for IconConverterWindow {
                             .py(px(6.0))
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
                             .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_convert, &p).rest))
-                            .child(sharex_ui::controls::button_icon(i::FILE_DOWNLOAD, 12.0, false, can_convert, &p))
-                            .child(text_block(tr(s::IconConverterWindow_Convert), &theme))
+                            .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(i::FILE_DOWNLOAD, size, false, can_convert, &p), sharex_ui::fields::button_text_block(tr(s::IconConverterWindow_Convert), cx)))
                             .when(can_convert, |d| d.on_click(cx.listener(|this, _, window, cx| this.convert(window, cx)))),
                     ),
             )

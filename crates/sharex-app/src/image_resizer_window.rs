@@ -4,6 +4,8 @@
 //!
 //! Not ported: clicking the preview opens it in the image viewer (`OnPreviewPointerPressed`), which is TL-28.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::image_thumbnailer_window::stepped_dimension;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -13,10 +15,14 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use sharex_icons::app as i;
-use sharex_l10n::{tools as s, tr};
+use sharex_l10n::{main as m, tools as s, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_tools::image_resizer::{self as resizer, ImageResizeMode, ImageResizeOutputFormat};
-use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+
+/// The background color's picker: Avalonia's `ColorPicker` with `IsAlphaEnabled="False" IsAlphaVisible="False"`
+/// (`ImageResizerWindow.axaml:152`).
+const BACKGROUND_PICKER: ColorPickerKind = ColorPickerKind::ColorPickerOpaque;
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form::combo_list, hsla, icon, slider::Slider, Theme};
@@ -28,7 +34,7 @@ use std::time::Duration;
 /// `ToolsIntegration.ShowImageResizerWindow`: opens a new window, with `files` already added (`AddFiles`).
 pub fn show(files: Vec<PathBuf>, cx: &mut App) {
     // Width 1180, Height 650, MinWidth 960, MinHeight 560, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1180.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1180.0), px(650.0)), cx);
     let title = SharedString::from(tr(s::ImageResizerWindow_Image_resizer));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -480,12 +486,7 @@ impl ImageResizerWindow {
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(tr(s::ImageThumbnailerWindow_Add_images_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).multiple(true).title(tr(s::ImageThumbnailerWindow_Add_images_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 let _ = this.update_in(cx, |this, window, cx| this.add_files(paths, window, cx));
@@ -500,12 +501,7 @@ impl ImageResizerWindow {
     }
 
     fn browse_output_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(tr(s::ImageThumbnailerWindow_Choose_output_folder_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().start_folder_opt(sharex_ui::open_dialog::existing_folder(&self.output_folder)).title(tr(s::ImageThumbnailerWindow_Choose_output_folder_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(folder) = paths.into_iter().next()
@@ -577,7 +573,7 @@ impl ImageResizerWindow {
             cx.notify();
             return;
         }
-        let picker = cx.new(|cx| ColorPicker::new(self.background, window, cx));
+        let picker = cx.new(|cx| ColorPicker::new(self.background, window, cx).kind(BACKGROUND_PICKER));
         let subscription = cx.subscribe_in(&picker, window, |this: &mut Self, _, e: &ColorPickerEvent, window, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 // `IsAlphaEnabled="False"`: the color is always opaque.
@@ -597,25 +593,13 @@ impl ImageResizerWindow {
         let state = if is_width { &self.width_input } else { &self.height_input };
         // `TextAlignment="Center"`: the input is as wide as its text (and the caret), centred in the box.
         let text = SharedString::from(state.read(cx).value().to_string());
-        let font = gpui::font(sharex_ui::fonts::INTER);
+        let font = sharex_ui::fonts::font(sharex_ui::fonts::INTER);
         let run = gpui::TextRun { len: text.len(), font, color: hsla(p.text), background_color: None, underline: None, strikethrough: None };
         let text_width = f32::from(window.text_system().shape_line(text, px(13.0), &[run], None).width).ceil() + 2.0;
         let step = |delta: i64| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.step_dimension(is_width, delta, window, cx));
-        let hover = hsla(p.control_background_hover);
-        let spin = |suffix: &'static str, key: &'static str, last: bool| {
-            div()
-                .id(SharedString::from(format!("{id}-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .border_l_1()
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(move |s| s.bg(hover))
-                .child(icon(key, 24.0, p.text))
-        };
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let value = if is_width { self.width } else { self.height };
+        let (can_up, can_down) = (value < resizer::MAX_DIMENSION, value > 1);
         fields::text_box(p)
             .flex_1()
             .h(px(40.0))
@@ -627,8 +611,8 @@ impl ImageResizerWindow {
             )
             .child(
                 sharex_ui::text_menu::keeps_press(div().h_full().flex())
-                    .child(spin("up", i::CHEVRON_UP, false).on_click(step(1)))
-                    .child(spin("down", i::CHEVRON_DOWN, true).on_click(step(-1))),
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-up")), true, can_up, p, step(1)))
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-down")), false, can_down, p, step(-1))),
             )
     }
 
@@ -665,7 +649,7 @@ impl ImageResizerWindow {
         let mut el = div().relative().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
         if open {
             let list = combo_list(list_id, items, selected, 180.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
-            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el
     }
@@ -769,18 +753,16 @@ impl ImageResizerWindow {
                         .gap(px(8.0))
                         .child(
                             sharex_ui::a11y::name(dialog::button_for("resize-add", sharex_ui::controls::ButtonContent::TextBlock, true, p), tr(s::ImageThumbnailerWindow_Add))
-                                .gap(px(8.0))
-                                .child(sharex_ui::controls::button_icon(i::PLUS, 12.0, false, true, p))
-                                .child(text_block(tr(s::ImageThumbnailerWindow_Add), cx))
+                                .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(i::PLUS, size, false, true, p), sharex_ui::fields::button_text_block(tr(s::ImageThumbnailerWindow_Add), cx)))
                                 .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
                         )
                         .child(
-                            sharex_ui::controls::button_frame("resize-remove", p, false, !can_remove)
+                            sharex_ui::a11y::name(sharex_ui::controls::button_frame("resize-remove", p, false, !can_remove), tr(m::AccessibleName_Remove))
                                 .min_h(px(40.0))
                                 .px(px(10.0))
                                 .flex()
                                 .items_center()
-                                .child(sharex_ui::controls::button_icon(i::TRASH, 12.0, false, can_remove, p))
+                                .child(sharex_ui::fields::icon_only(40.0, 13.0, |size| sharex_ui::controls::button_icon(i::TRASH, size, false, can_remove, p)))
                                 .when(can_remove, |d| d.on_click(cx.listener(|this, _, window, cx| this.remove(window, cx)))),
                         )
                         .child(div().flex_1().flex().justify_end().text_color(hsla(p.text_secondary)).child(image_count_text(self.list.images.len()))),
@@ -871,7 +853,7 @@ impl ImageResizerWindow {
                 .child(
                     div()
                         .bg(hsla(p.background_toolbar))
-                        .border_b_1()
+                        .scaled_border_b(1.0)
                         .border_color(hsla(p.border))
                         .px(px(12.0))
                         // Padding 12,10 around a TextBlock line that Avalonia's layout rounding takes up to 18px.
@@ -951,7 +933,7 @@ impl ImageResizerWindow {
                 color = color.child(
                     gpui::deferred(
                         div().absolute().top(px(36.0)).left_0().child(
-                            div().id("resize-background-popup").occlude().bg(hsla(p.control_background)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
+                            div().id("resize-background-popup").occlude().bg(hsla(p.control_background)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
                         ),
                     )
                     .with_priority(3),
@@ -998,15 +980,10 @@ pub(crate) fn is_nav_modifiers(modifiers: Modifiers) -> bool {
     !modifiers.control && !modifiers.alt && !modifiers.platform
 }
 
-/// A `TextBlock` inside a button's `StackPanel`: the TextBlock font in SemiBold, not the Inter of a button's own text.
-pub(crate) fn text_block(text: &'static str, cx: &App) -> gpui::Div {
-    let theme = Theme::get(cx);
-    div().font_family(theme.font_family).line_height(relative(theme.line_height)).font_weight(FontWeight::SEMIBOLD).child(text)
-}
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
 pub(crate) fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
 /// `TextBlock.section-heading`: 15px in the text color.
@@ -1047,6 +1024,7 @@ pub(crate) fn paint_checkerboard(bounds: Bounds<Pixels>, origin: gpui::Point<Pix
 
 impl Render for ImageResizerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_resize = self.can_resize(cx);
@@ -1059,7 +1037,7 @@ impl Render for ImageResizerWindow {
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -1087,17 +1065,15 @@ impl Render for ImageResizerWindow {
                         .py(px(6.0))
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_resize, &p).rest))
-                        .child(sharex_ui::controls::button_icon(i::RESIZE, 12.0, false, can_resize, &p))
-                        .child(text_block(tr(s::ImageResizerWindow_Resize_image), cx))
+                        .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(i::RESIZE, size, false, can_resize, &p), sharex_ui::fields::button_text_block(tr(s::ImageResizerWindow_Resize_image), cx)))
                         .when(can_resize, |d| d.on_click(cx.listener(|this, _, window, cx| this.resize(window, cx)))),
                 ),
             )
             .when(self.open_combo.is_some() || self.picker.is_some(), |d| {
                 let e = cx.entity().downgrade();
-                d.child(dismiss_layer(move |w, cx| {
+                d.child(dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |w, cx| {
                     let _ = e.update(cx, |v, cx| {
                         let key = match (v.open_combo, v.picker.is_some()) {
                             (Some(Combo::Mode), _) => "resize-mode",
@@ -1121,6 +1097,12 @@ impl Render for ImageResizerWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_picker_has_no_alpha_and_no_eyedropper() {
+        // #1069: the C# `ColorPicker` is `IsAlphaEnabled="False" IsAlphaVisible="False"`.
+        assert!(!BACKGROUND_PICKER.has_alpha() && !BACKGROUND_PICKER.has_eyedropper());
+    }
 
     fn temp_files(names: &[&str]) -> (PathBuf, Vec<PathBuf>) {
         let dir = std::env::temp_dir().join(format!("sharex-image-resizer-{}-{}", std::process::id(), names.join("-")));

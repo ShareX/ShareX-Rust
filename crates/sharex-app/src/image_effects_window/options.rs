@@ -1,6 +1,8 @@
 //! The selected effect's options (`ImageEffectOptionsPanel`): one row per browsable property, its editor picked by the
 //! property's kind (`CreateEditor`), and the gradient editor (`GradientOptionsPanel`).
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::tooltip::TooltipExt as _;
 use super::{ComboId, ImageEffectsWindow};
 use crate::image_resizer_window::row_label;
 use gpui::component::input::{InputEvent, InputState};
@@ -9,13 +11,16 @@ use gpui::{
     IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use sharex_core::image_effects::{self as fx, Font, Gradient, GradientMode, GradientStop, Margins, PresetEffect, PropDef, PropKind};
-use sharex_icons::app as i;
 use sharex_l10n::{image_effects as s, tr};
 use sharex_theme::{Palette, Rgba8};
-use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+
+/// The color buttons' picker: `ColorView IsAlphaVisible="True"` in a `Button.Flyout`
+/// (`ImageEffectOptionsPanel.axaml.cs:310`, `GradientOptionsPanel.axaml.cs:85`). `ColorView` has no eyedropper.
+const COLOR_PICKER: ColorPickerKind = ColorPickerKind::FlyoutView;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::scroll_bar::ScrollBarExt;
-use sharex_ui::{dialog, fields, form::combo_list, hsla, icon};
+use sharex_ui::{dialog, fields, form::combo_list_weighted, hsla};
 
 /// The `NumericUpDown` range of every number editor.
 const NUMBER_LIMIT: f64 = 1_000_000.0;
@@ -203,9 +208,12 @@ impl ImageEffectsWindow {
     pub(super) fn combo_box(&self, combo: ComboId, items: Vec<SharedString>, selected: usize, name: &str, width: f32, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let id = combo.id();
         let text = items.get(selected).cloned();
+        // The reference's preset and option combos draw their items in a `TextBlock` with `FontWeight="Normal"`; the
+        // gradient's Direction combo gets plain strings, which the base `TextBlock` style makes SemiBold.
+        let weight = sharex_ui::form::combo_item_weight((combo != ComboId::GradientMode).then_some(FontWeight::NORMAL));
         let button = sharex_ui::a11y::name(fields::combo(id.clone(), text, "", true, p), name.to_string())
             .w_full()
-            .font_weight(FontWeight::NORMAL)
+            .font_weight(weight)
             .on_click(cx.listener(move |this, e, _, cx| this.toggle_combo(combo, e, cx)));
         let select = std::rc::Rc::new(fields::by_value(cx, move |this: &mut Self, index: usize, window, cx| this.combo_selected(combo, index, window, cx)));
         let set_open = fields::by_value(cx, move |this: &mut Self, open: bool, _, cx| {
@@ -223,8 +231,8 @@ impl ImageEffectsWindow {
         let (button, list_keys) = combo::attach(id.clone(), button, keys, p, window, cx);
         let mut el = div().relative().flex_1().min_w_0().child(button);
         if self.open_combo == Some(combo) {
-            let list = combo_list(SharedString::from(format!("{id}-list")), items, selected, width, list_keys, p, move |i, w, cx| select(i, w, cx));
-            el = el.child(div().absolute().top(px(36.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(4)));
+            let list = combo_list_weighted(SharedString::from(format!("{id}-list")), items, selected, width, list_keys, weight, p,move |i, w, cx| select(i, w, cx));
+            el = sharex_ui::combo::with_drop_down(el, list, 4);
         }
         el
     }
@@ -277,8 +285,7 @@ impl ImageEffectsWindow {
             cx.notify();
             return;
         }
-        // `ColorView IsAlphaVisible="True"`.
-        let picker = cx.new(|cx| ColorPicker::new(self.picked_color(row, stop), window, cx));
+        let picker = cx.new(|cx| ColorPicker::new(self.picked_color(row, stop), window, cx).kind(COLOR_PICKER));
         let subscription = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &ColorPickerEvent, window, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 let Some(prop) = this.editors.get(row).map(|e| e.prop) else { return };
@@ -455,6 +462,7 @@ impl ImageEffectsWindow {
         let Some(edit) = &self.gradient else { return div().into_any_element() };
         let Some(prop) = self.editors.get(row).map(|e| e.prop) else { return div().into_any_element() };
         let gradient = self.model.effect().map(|e| e.gradient(prop.name)).unwrap_or_default();
+        let stops_scroll = sharex_ui::focus::keyed_scroll("effects-gradient-stops", window, cx);
         let stops = sorted_stops(&gradient);
         let modes: Vec<SharedString> = GradientMode::ALL
             .iter()
@@ -505,7 +513,7 @@ impl ImageEffectsWindow {
             .occlude()
             .min_w(px(380.0))
             .bg(hsla(p.control_background))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(5.0))
             .p(px(12.0))
@@ -527,7 +535,7 @@ impl ImageEffectsWindow {
                         .on_click(cx.listener(|this, _, window, cx| this.add_stop(window, cx))),
                 ),
             )
-            .child(div().id("effects-gradient-stops").max_h(px(300.0)).overflow_y_scroll().child(list))
+            .child(div().id("effects-gradient-stops").max_h(px(300.0)).overflow_y_scroll().track_scroll(&stops_scroll).child(list).vertical_scroll_bar(&stops_scroll, cx))
             .into_any_element()
     }
 
@@ -594,27 +602,19 @@ impl ImageEffectsWindow {
             }
             PropKind::Int { .. } | PropKind::Byte { .. } | PropKind::Float { .. } => {
                 // `NumericUpDown` with its spinner.
-                let hover = hsla(p.control_background_hover);
-                let spin = |suffix: &'static str, key: &'static str, up: bool, last: bool| {
-                    div()
-                        .id(SharedString::from(format!("effects-num-{row}-{suffix}")))
-                        .w(px(30.0))
-                        .h_full()
-                        .border_l_1()
-                        .border_color(hsla(p.border))
-                        .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .hover(move |s| s.bg(hover))
-                        .child(icon(key, 20.0, p.text))
-                        .on_click(cx.listener(move |this, _, window, cx| this.step(row, up, window, cx)))
+                // A button stops at its end of the range (`SetValidSpinDirection`, -1,000,000 to 1,000,000).
+                let value = if matches!(prop.kind, PropKind::Float { .. }) { f64::from(effect.float(prop.name)) } else { f64::from(effect.int(prop.name)) };
+                let spin = |suffix: &'static str, up: bool| {
+                    let on = if up { value < NUMBER_LIMIT } else { value > -NUMBER_LIMIT };
+                    sharex_ui::form::spin_button(SharedString::from(format!("effects-num-{row}-{suffix}")), up, on, p, cx.listener(move |this, _, window, cx| this.step(row, up, window, cx)))
                 };
+                // `MinHeight="40"`: a definite height, which the spinner's buttons fill.
                 fields::text_box(p)
                     .flex_1()
+                    .h(px(40.0))
                     .pr(px(0.0))
                     .child(div().flex_1().min_w_0().mr(px(6.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&editor.inputs[0]), name), &editor.inputs[0])))
-                    .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", i::CHEVRON_UP, true, false)).child(spin("down", i::CHEVRON_DOWN, false, true)))
+                    .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", true)).child(spin("down", false)))
                     .into_any_element()
             }
             PropKind::Point | PropKind::Size => {
@@ -688,9 +688,13 @@ impl ImageEffectsWindow {
         }
     }
 
-    /// The Browse... button of a file or folder property: the picked path goes into its box.
+    /// The Browse... button of a file or folder property: the picked path goes into its box. The picker's title is
+    /// `ImageEffectOptionsPanel_Select_property` with the property's name.
     fn browse(&mut self, row: usize, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: !folder, directories: folder, multiple: false, prompt: None });
+        let name = self.editors.get(row).map(|e| fx::prop_label(e.prop)).unwrap_or_default();
+        let title = tr(s::ImageEffectOptionsPanel_Select_property).replace("{0}", name);
+        let options = if folder { sharex_ui::open_dialog::OpenOptions::folder() } else { sharex_ui::open_dialog::OpenOptions::file() };
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(options.title(title), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(path) = paths.into_iter().next()
@@ -733,7 +737,7 @@ impl ImageEffectsWindow {
                         .child(fx::prop_label(prop));
                     if !description.is_empty() {
                         let tip = SharedString::from(description);
-                        label = label.tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.clone(), window, cx));
+                        label = label.tip(tip.clone());
                     }
                     rows = rows.child(div().min_h(px(36.0)).flex().items_center().gap(px(10.0)).child(label).child(div().flex_1().min_w_0().child(self.editor(row, p, window, cx))));
                 }
@@ -784,7 +788,7 @@ fn swatch(color: Rgba8, w: f32, h: f32) -> gpui::Div {
         .h(px(h))
         .flex_none()
         .rounded(px(3.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(Rgba8::rgb(0x707070)))
         .overflow_hidden()
         .child(sharex_ui::controls::checker(w, 4.0, Rgba8::WHITE, Rgba8::rgb(0xCCCCCC)).relative().child(div().absolute().inset_0().bg(hsla(color))))
@@ -802,7 +806,7 @@ fn popup(key: &str, content: AnyElement, p: &Palette) -> AnyElement {
                     .id(SharedString::from(format!("{key}-popup")))
                     .occlude()
                     .bg(hsla(p.control_background))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .rounded(px(4.0))
                     .p(px(8.0))
@@ -816,6 +820,12 @@ fn popup(key: &str, content: AnyElement, p: &Palette) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_picker_has_alpha_and_no_eyedropper() {
+        // #1069: `ColorView` has no eyedropper, and this window ignores `PickFromScreen`.
+        assert!(COLOR_PICKER.has_alpha() && !COLOR_PICKER.has_eyedropper() && COLOR_PICKER.in_button_flyout());
+    }
 
     #[test]
     fn floats_show_up_to_three_decimals() {

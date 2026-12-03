@@ -8,7 +8,116 @@ mod windows_thumbnail;
 mod windows_drag;
 #[cfg(windows)]
 mod windows_drop;
+#[cfg(windows)]
+mod windows_keypad;
+#[cfg(windows)]
+mod windows_close;
+#[cfg(windows)]
+mod windows_save;
+#[cfg(windows)]
+mod windows_open;
+#[cfg(windows)]
+mod windows_place;
+#[cfg(windows)]
+mod windows_scale;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod linux_portal;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod linux_save;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod linux_open;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod x11;
+#[cfg(target_os = "macos")]
+mod macos_dialogs;
+mod dialog_types;
 pub mod native;
+
+/// The numeric keypad's +, -, * or / (Avalonia's `Key.Add`, `Key.Subtract`, `Key.Multiply`, `Key.Divide`) as GPUI names
+/// them on X11 and Wayland ("add", "subtract", "multiply", "divide": the keysym's name without `KP_`), from a key event's
+/// `key` while the event is being dispatched, where GPUI names them otherwise; `None` for any other key.
+/// - X11 and Wayland: GPUI's names already tell them from the main keyboard's +, -, * and /, so this is `None`.
+/// - Windows: GPUI names them "+", "-", "*" and "/" like the main keyboard's, so the thread's key state tells them apart.
+/// - macOS: GPUI names them like the main keyboard's and keeps the `NSEvent`'s keypad flag to itself; reading it means
+///   asking AppKit for the current event, which isn't done yet, so the keypad keys are left alone there.
+pub(crate) fn keypad_operator(key: &str) -> Option<&'static str> {
+    #[cfg(windows)]
+    {
+        windows_keypad::keypad_operator(key)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = key;
+        None
+    }
+}
+
+/// A save dialog listing `types` ([`crate::save_dialog`]): the system's `IFileSaveDialog` on Windows, the XDG desktop
+/// portal's FileChooser with a filter for each type on Linux, and AppKit's `NSSavePanel` limited to the types on macOS
+/// (with a Format menu of them from macOS 15).
+pub(crate) fn prompt_for_new_path(
+    directory: &std::path::Path,
+    suggested_name: Option<&str>,
+    types: &[crate::save_dialog::FileType],
+    cx: &gpui::App,
+) -> crate::save_dialog::SaveReceiver {
+    #[cfg(windows)]
+    {
+        let _ = cx;
+        windows_save::prompt_for_new_path(directory, suggested_name, types)
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        linux_save::prompt_for_new_path(directory, suggested_name, types, cx)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_dialogs::prompt_for_new_path(directory, suggested_name, types, cx)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd", target_os = "macos")))]
+    {
+        let _ = types;
+        cx.prompt_for_new_path(directory, suggested_name)
+    }
+}
+
+/// The open-file or folder picker ([`crate::open_dialog`]) with the C# app's title, file types and start folder: the
+/// system's `IFileOpenDialog` on Windows, the XDG desktop portal's FileChooser on Linux and AppKit's `NSOpenPanel` on
+/// macOS (#829, #1046). Elsewhere GPUI's prompt, which shows the title as the OK button's text.
+pub(crate) fn prompt_for_paths(options: crate::open_dialog::OpenOptions, cx: &gpui::App) -> crate::open_dialog::OpenReceiver {
+    #[cfg(windows)]
+    {
+        let _ = cx;
+        windows_open::prompt_for_paths(options)
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        linux_open::prompt_for_paths(options, cx)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_dialogs::prompt_for_paths(options, cx)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd", target_os = "macos")))]
+    {
+        cx.prompt_for_paths(options.to_gpui())
+    }
+}
+
+/// The work area, scale and window frame of the display `display`, whose work area GPUI reports as `visible`, for placing a
+/// window where the reference does ([`crate::window_place`]). Windows only: elsewhere a window's frame isn't known
+/// before it opens (and Wayland doesn't let a window place itself), so GPUI's own centring stays.
+pub(crate) fn display_metrics(display: gpui::DisplayId, visible: gpui::Bounds<gpui::Pixels>) -> Option<crate::window_place::DisplayMetrics> {
+    #[cfg(windows)]
+    {
+        windows_place::display_metrics(display, visible)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (display, visible);
+        None
+    }
+}
 
 /// Whether ShareX can drag files out of a window here ([`crate::file_drag`]): Windows only so far (#422).
 pub(crate) const FILE_DRAG: bool = cfg!(windows);
@@ -26,23 +135,52 @@ pub(crate) fn drag_rectangle() -> (f32, f32) {
     }
 }
 
-/// Whether the pointer has left `window` without a `MouseExitEvent`. GPUI on Windows only clears its hovered flag on
-/// `WM_MOUSELEAVE`; X11, Wayland and macOS send the event (and on macOS `is_window_hovered` means active, so it can't
-/// be used there).
-pub(crate) fn pointer_left_window(window: &gpui::Window) -> bool {
-    cfg!(windows) && !window.is_window_hovered()
-}
-
-/// Starts dragging `files` out of `window` (copy only). Windows has ShareX's own drag; elsewhere this does nothing.
-pub(crate) fn start_file_drag(window: &gpui::Window, cx: &mut gpui::App, files: Vec<std::path::PathBuf>) {
+/// How many lines and characters GPUI scrolls per wheel notch ([`crate::wheel`]): the system's settings on Windows
+/// (`SPI_GETWHEELSCROLLLINES`, `SPI_GETWHEELSCROLLCHARS`), which GPUI multiplies a notch by; 3 on X11 and Wayland
+/// (GPUI's `SCROLL_LINES`, a `value120` of 120 included); on macOS GPUI passes AppKit's line delta through, taken as one
+/// line a notch (not checked on a Mac).
+pub(crate) fn wheel_amounts() -> (f32, f32) {
     #[cfg(windows)]
     {
-        windows_drag::start_file_drag(window, cx, files);
+        windows_drag::wheel_amounts()
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        (3.0, 3.0)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
+    {
+        (1.0, 1.0)
+    }
+}
+
+/// Whether the pointer has left `window`, by the window's own hover flag, which GPUI keeps from the system's enter and
+/// leave and redraws the window on. GPUI on Windows sends no `MouseExitEvent` (the flag clears on `WM_MOUSELEAVE`). X11
+/// and Wayland send one, but an element's hover is tested again at the next frame against the last pointer position,
+/// still inside, so a hover over the whole window came back: a pinned image kept its toolbar after the pointer left
+/// on X11. On macOS `is_window_hovered` means active, so it can't be used there.
+pub(crate) fn pointer_left_window(window: &gpui::Window) -> bool {
+    cfg!(any(windows, target_os = "linux", target_os = "freebsd")) && !window.is_window_hovered()
+}
+
+/// Starts dragging `files` out of `window` with `effects`, and calls `on_end` when it is over. Windows has ShareX's own
+/// drag; elsewhere this does nothing and returns false.
+pub(crate) fn start_file_drag(
+    window: &gpui::Window,
+    cx: &mut gpui::App,
+    files: Vec<std::path::PathBuf>,
+    effects: crate::file_drag::Effects,
+    on_end: Box<dyn FnOnce(&mut gpui::App)>,
+) -> bool {
+    #[cfg(windows)]
+    {
+        windows_drag::start_file_drag(window, cx, files, effects, on_end)
     }
     #[cfg(not(windows))]
     {
-        let _ = (window, cx);
+        let _ = (window, cx, effects, on_end);
         log::debug!("dragging {} file(s) out of a window is not supported on this system", files.len());
+        false
     }
 }
 
@@ -148,9 +286,13 @@ fn opaque_rgba(mut bgra: Vec<u8>, width: u32, height: u32) -> Option<image::Rgba
 /// ([`crate::cursor::CustomCursor`]) where views ask for `CursorStyle::Crosshair`, `OpenHand` or `ClosedHand`: GPUI
 /// draws the system cross there and the arrow for both hands. macOS, X11 and Wayland keep GPUI's themed cursors of
 /// those names; GPUI has no custom cursor images there.
+///
+/// In a debug build on Windows, `SHAREX_DEBUG_SCALE_FACTOR` first makes the process see its displays at another scale
+/// (`windows_scale`), for comparing windows with the C# app at 125% or 150%.
 pub fn application() -> gpui::Application {
     #[cfg(windows)]
     {
+        windows_scale::install_from_env();
         windows::application()
     }
     #[cfg(not(windows))]
@@ -165,6 +307,19 @@ pub fn system_crosshair() -> gpui::CursorStyle {
     #[cfg(windows)]
     {
         windows::SYSTEM_CROSSHAIR
+    }
+    #[cfg(not(windows))]
+    {
+        gpui::CursorStyle::Crosshair
+    }
+}
+
+/// No cursor (`StandardCursorType.None`), as the Photo editor's canvas shows while it draws the brush outline. GPUI
+/// cannot hide the cursor; outside Windows the crosshair stands in for it.
+pub fn hidden() -> gpui::CursorStyle {
+    #[cfg(windows)]
+    {
+        windows::HIDDEN
     }
     #[cfg(not(windows))]
     {

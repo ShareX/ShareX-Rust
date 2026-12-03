@@ -1,0 +1,3 @@
+# Raw pixel and mask goldens: bytes, never line endings.
+*.rgba binary
+*.bin binary

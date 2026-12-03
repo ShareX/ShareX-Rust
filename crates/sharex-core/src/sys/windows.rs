@@ -1,10 +1,14 @@
-//! Windows registry reads for the system options (`SystemOptions`, `RegistryHelpers.GetValueString`).
+//! Windows registry reads for the system options (`SystemOptions`, `RegistryHelpers.GetValueString`), and the
+//! user's regional formats (`GetLocaleInfoEx`, `GetDateFormatEx`, `GetTimeFormatEx`).
 
 use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_EXPAND_SZ, REG_VALUE_TYPE, RRF_NOEXPAND,
-    RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, REG_DWORD, REG_EXPAND_SZ, REG_QWORD, REG_SZ, REG_VALUE_TYPE,
+    RRF_NOEXPAND, RRF_RT_ANY, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_QWORD, RRF_RT_REG_SZ,
+    RegGetValueW,
 };
+
+use super::RegistryValue;
 
 /// `SystemOptions.GetSystemOptionString`: `HKEY_LOCAL_MACHINE\<key>`, then `HKEY_CURRENT_USER\<key>` when the
 /// first gave no string.
@@ -13,6 +17,69 @@ pub fn system_option_string(key: &str, name: &str) -> Option<String> {
         || registry_string(HKEY_LOCAL_MACHINE, key, name),
         || registry_string(HKEY_CURRENT_USER, key, name),
     )
+}
+
+/// `SystemOptions.GetSystemOptionBoolean`: `Convert.ToBoolean` of `HKEY_LOCAL_MACHINE\<key>`, then of
+/// `HKEY_CURRENT_USER\<key>` when the first gave no value it can read, else `false`.
+pub fn system_option_boolean(key: &str, name: &str) -> bool {
+    super::machine_then_user_boolean(
+        || registry_value(HKEY_LOCAL_MACHINE, key, name),
+        || registry_value(HKEY_CURRENT_USER, key, name),
+    )
+}
+
+/// `RegistryHelpers.GetValue`: the value by its stored type, as .NET's `RegistryKey.GetValue` returns it (strings
+/// expanded). `None` for a missing key or value, or a key that cannot be read.
+pub fn registry_value(hive: HKEY, key: &str, name: &str) -> Option<RegistryValue> {
+    let (wkey, wname) = (wide(key), wide(name));
+    let mut kind: REG_VALUE_TYPE = 0;
+    let mut bytes: u32 = 0;
+    // SAFETY: both strings are NUL-terminated and outlive the call; a null data pointer asks for the type and size.
+    let status = unsafe {
+        RegGetValueW(
+            hive,
+            wkey.as_ptr(),
+            wname.as_ptr(),
+            RRF_RT_ANY | RRF_NOEXPAND,
+            &mut kind,
+            std::ptr::null_mut(),
+            &mut bytes,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    match kind {
+        REG_SZ | REG_EXPAND_SZ => registry_string(hive, key, name).map(RegistryValue::String),
+        REG_DWORD => {
+            let mut value: u32 = 0;
+            read_fixed(hive, &wkey, &wname, RRF_RT_REG_DWORD, &mut value).then_some(RegistryValue::Dword(value))
+        }
+        REG_QWORD => {
+            let mut value: u64 = 0;
+            read_fixed(hive, &wkey, &wname, RRF_RT_REG_QWORD, &mut value).then_some(RegistryValue::Qword(value))
+        }
+        _ => Some(RegistryValue::Other),
+    }
+}
+
+/// Reads a fixed-size value (`REG_DWORD`, `REG_QWORD`) of exactly `T`'s size into `out`; `false` when it fails.
+fn read_fixed<T: Copy>(hive: HKEY, key: &[u16], name: &[u16], flags: u32, out: &mut T) -> bool {
+    let mut size = std::mem::size_of::<T>() as u32;
+    // SAFETY: `key` and `name` are NUL-terminated, `out` is valid for `size` bytes, and `flags` restricts the read
+    // to one type of that size.
+    let status = unsafe {
+        RegGetValueW(
+            hive,
+            key.as_ptr(),
+            name.as_ptr(),
+            flags,
+            std::ptr::null_mut(),
+            (out as *mut T).cast(),
+            &mut size,
+        )
+    };
+    status == ERROR_SUCCESS && size as usize == std::mem::size_of::<T>()
 }
 
 /// `RegistryHelpers.GetValueString`: `RegistryKey.GetValue(name) as string` in the default registry view.
@@ -236,11 +303,113 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+// --- Regional formats (`CultureInfo.CurrentCulture`), read with the user's default locale ---
+
+/// `GetLocaleInfoEx` with a null locale name, the user's default locale.
+pub(super) fn locale_info(item: super::LocaleItem) -> Option<String> {
+    use super::LocaleItem::*;
+    use windows_sys::Win32::Globalization::{
+        GetLocaleInfoEx, LOCALE_S1159, LOCALE_S2359, LOCALE_SABBREVDAYNAME1, LOCALE_SABBREVMONTHNAME1,
+        LOCALE_SDAYNAME1, LOCALE_SDECIMAL, LOCALE_SLONGDATE, LOCALE_SMONTHNAME1, LOCALE_SSHORTDATE, LOCALE_STHOUSAND,
+        LOCALE_STIMEFORMAT,
+    };
+    let lc_type = match item {
+        DecimalSeparator => LOCALE_SDECIMAL,
+        GroupSeparator => LOCALE_STHOUSAND,
+        ShortDatePattern => LOCALE_SSHORTDATE,
+        LongDatePattern => LOCALE_SLONGDATE,
+        LongTimePattern => LOCALE_STIMEFORMAT,
+        AmDesignator => LOCALE_S1159,
+        PmDesignator => LOCALE_S2359,
+        // The day constants start on Monday, as the index does.
+        DayName(i) => LOCALE_SDAYNAME1 + u32::from(i.min(6)),
+        AbbreviatedDayName(i) => LOCALE_SABBREVDAYNAME1 + u32::from(i.min(6)),
+        MonthName(i) => LOCALE_SMONTHNAME1 + u32::from(i.min(11)),
+        AbbreviatedMonthName(i) => LOCALE_SABBREVMONTHNAME1 + u32::from(i.min(11)),
+    };
+    let mut buf = [0u16; 128];
+    // SAFETY: the buffer is valid for its length; a null locale name is the user's default locale.
+    let n = unsafe { GetLocaleInfoEx(std::ptr::null(), lc_type, buf.as_mut_ptr(), buf.len() as i32) };
+    (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
+}
+
+/// `LOCALE_IFIRSTDAYOFWEEK`, where 0 is Monday.
+pub(super) fn first_day_of_week() -> Option<chrono::Weekday> {
+    use windows_sys::Win32::Globalization::LOCALE_IFIRSTDAYOFWEEK;
+    let n = locale_number(LOCALE_IFIRSTDAYOFWEEK)?;
+    (n < 7).then(|| chrono::Weekday::try_from(n as u8).ok()).flatten()
+}
+
+fn locale_number(lc_type: u32) -> Option<u32> {
+    use windows_sys::Win32::Globalization::GetLocaleInfoEx;
+    let mut buf = [0u16; 16];
+    // SAFETY: the buffer is valid for its length; a null locale name is the user's default locale.
+    let n = unsafe { GetLocaleInfoEx(std::ptr::null(), lc_type, buf.as_mut_ptr(), buf.len() as i32) };
+    (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]).trim().parse().ok()).flatten()
+}
+
+fn system_time(date: chrono::NaiveDate, time: chrono::NaiveTime) -> windows_sys::Win32::Foundation::SYSTEMTIME {
+    use chrono::{Datelike as _, Timelike as _};
+    windows_sys::Win32::Foundation::SYSTEMTIME {
+        wYear: date.year() as u16,
+        wMonth: date.month() as u16,
+        wDayOfWeek: date.weekday().num_days_from_sunday() as u16,
+        wDay: date.day() as u16,
+        wHour: time.hour() as u16,
+        wMinute: time.minute() as u16,
+        wSecond: time.second().min(59) as u16,
+        wMilliseconds: 0,
+    }
+}
+
+/// `GetDateFormatEx` with the user's default locale: the short date (`DATE_SHORTDATE`) without a picture, else the
+/// picture (`d`, `dd`, `ddd`, `dddd`, `M` .. `MMMM`, `y` .. `yyyy`, quoted text).
+pub(super) fn format_date(date: &chrono::NaiveDate, picture: Option<&str>) -> Option<String> {
+    use windows_sys::Win32::Globalization::{DATE_SHORTDATE, GetDateFormatEx};
+    let st = system_time(*date, chrono::NaiveTime::MIN);
+    let picture = picture.map(wide);
+    let mut buf = [0u16; 256];
+    // SAFETY: the buffer is valid for its length; the picture, when there is one, is NUL-terminated; a null locale
+    // name is the user's default locale.
+    let n = unsafe {
+        GetDateFormatEx(
+            std::ptr::null(),
+            if picture.is_some() { 0 } else { DATE_SHORTDATE },
+            &st,
+            picture.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
+            buf.as_mut_ptr(),
+            buf.len() as i32,
+            std::ptr::null(),
+        )
+    };
+    (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
+}
+
+/// `GetTimeFormatEx` with the user's default locale and time format, without the seconds (`TIME_NOSECONDS`) unless
+/// `seconds`.
+pub(super) fn format_time(time: &chrono::NaiveTime, seconds: bool) -> Option<String> {
+    use windows_sys::Win32::Globalization::{GetTimeFormatEx, TIME_NOSECONDS};
+    let st = system_time(chrono::NaiveDate::from_ymd_opt(2000, 1, 1).unwrap_or_default(), *time);
+    let mut buf = [0u16; 128];
+    // SAFETY: the buffer is valid for its length; a null locale name is the user's default locale.
+    let n = unsafe {
+        GetTimeFormatEx(
+            std::ptr::null(),
+            if seconds { 0 } else { TIME_NOSECONDS },
+            &st,
+            std::ptr::null(),
+            buf.as_mut_ptr(),
+            buf.len() as i32,
+        )
+    };
+    (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use windows_sys::Win32::System::Registry::{
-        REG_DWORD, REG_MULTI_SZ, REG_SZ, RegDeleteTreeW, RegSetKeyValueW,
+        REG_BINARY, REG_MULTI_SZ, RegDeleteTreeW, RegSetKeyValueW,
     };
 
     /// A throwaway key under `HKEY_CURRENT_USER\Software`, deleted with everything in it when dropped. Never
@@ -335,6 +504,34 @@ mod tests {
         let read = |name: &str| registry_string(HKEY_CURRENT_USER, &key.0, name);
         assert_eq!(read("Terminated").as_deref(), Some("abc"));
         assert_eq!(read("Unterminated").as_deref(), Some("ab"));
+    }
+
+    #[test]
+    fn registry_values_are_read_by_their_type() {
+        let key = TestKey::new("values");
+        key.set_string("Text", REG_SZ, "True");
+        key.set("Dword", REG_DWORD, &7u32.to_le_bytes());
+        key.set("Qword", REG_QWORD, &0u64.to_le_bytes());
+        key.set("Binary", REG_BINARY, &[1, 0, 0, 0]);
+        let read = |name: &str| registry_value(HKEY_CURRENT_USER, &key.0, name);
+        assert_eq!(read("Text"), Some(RegistryValue::String("True".into())));
+        assert_eq!(read("Dword"), Some(RegistryValue::Dword(7)));
+        assert_eq!(read("Qword"), Some(RegistryValue::Qword(0)));
+        assert_eq!(read("Binary"), Some(RegistryValue::Other));
+        assert_eq!(read("Missing"), None);
+    }
+
+    #[test]
+    fn a_user_boolean_policy_is_read_when_the_machine_has_none() {
+        // The machine key is `HKEY_LOCAL_MACHINE\Software\ShareX-Rust-Test-...`, which a test never creates.
+        let key = TestKey::new("boolean");
+        key.set("DisableUpdateCheck", REG_DWORD, &1u32.to_le_bytes());
+        key.set_string("Text", REG_SZ, "true");
+        key.set_string("NotBool", REG_SZ, "1");
+        assert!(system_option_boolean(&key.0, "DisableUpdateCheck"));
+        assert!(system_option_boolean(&key.0, "Text"));
+        assert!(!system_option_boolean(&key.0, "NotBool"));
+        assert!(!system_option_boolean(&key.0, "Missing"));
     }
 
     #[test]

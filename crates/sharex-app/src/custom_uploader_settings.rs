@@ -2,6 +2,9 @@
 //! (search, new, import, duplicate, export, remove, export all, clear all) and the editor of the selected uploader
 //! with its Overview, Request, Body, Response and Test sections. Changes apply immediately.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::component::Sizable as _;
 use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
@@ -20,7 +23,6 @@ use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
 use sharex_ui::form::{check_box, combo_list};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::text_area::{text_area_box, VerticalContent};
-use sharex_ui::tooltip::Tooltip;
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::custom::{syntax::Parser, CustomUploaderBody, CustomUploaderDestinationType as Dest, HttpMethod};
 use sharex_uploaders::http::ResponseInfo;
@@ -70,6 +72,11 @@ const OUTPUT_TOKENS: &[SyntaxToken] = &[
     SyntaxToken { token: "{outputbox:title|text}", description: m::CustomUploaderSettingsWindow_DisplayOutputText },
     SyntaxToken { token: "{base64:input}", description: m::CustomUploaderSettingsWindow_Base64Encoding },
 ];
+
+/// The `{}` button's tooltip and accessible name (a Rust-only string: C# has no such button, D116 in DIFFERENCES.md).
+fn syntax_button_label() -> &'static str {
+    tr(m::CustomUploaderSettingsWindow_InsertSyntaxToken)
+}
 
 fn syntax_tokens(set: SyntaxTokenSet) -> &'static [SyntaxToken] {
     match set {
@@ -300,7 +307,7 @@ pub fn open(cx: &mut App) {
             return;
         }
     }
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(1120.0), px(760.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, gpui::size(px(1120.0), px(760.0)), cx);
     let title = SharedString::from(tr(m::CustomUploaderSettingsWindow_Title));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -319,7 +326,7 @@ pub fn open(cx: &mut App) {
                     cx.notify();
                 }
             });
-            CustomUploaderSettings {
+            let mut view = CustomUploaderSettings {
                 selected: None,
                 section: 0,
                 search,
@@ -332,13 +339,23 @@ pub fn open(cx: &mut App) {
                 modal: None,
                 focus: sharex_ui::focus::initial_focus(window, cx),
                 _subs: vec![sub],
-            }
+            };
+            // `LoadUploaders`: the window opens on `Uploaders[CustomImageUploaderSelected]` (kept in range, as
+            // `NormalizeSelections` does).
+            let initial = initial_selection(uploaders(cx).len(), AppState::get(cx).uploaders.custom_image_uploader_selected);
+            view.select(initial, window, cx);
+            view
         })
     });
     match result {
         Ok(handle) => cx.global_mut::<OpenWindow>().0 = Some(handle),
         Err(e) => log::error!("{e:#}"),
     }
+}
+
+/// The uploader the window opens on: the image uploader's, within the list; none when the list is empty.
+pub(crate) fn initial_selection(count: usize, image_selected: i32) -> Option<usize> {
+    (count > 0).then(|| (image_selected.max(0) as usize).min(count - 1))
 }
 
 fn uploaders(cx: &App) -> &Vec<CustomUploaderItem> {
@@ -410,7 +427,8 @@ impl CustomUploaderSettings {
         let headers = rows(&item.headers, window, cx);
         let arguments = rows(&item.arguments, window, cx);
         let data_text = item.data.clone();
-        let data = cx.new(|cx| sharex_ui::scroll_bar::text_area(sharex_ui::text_area::centred(TextareaState::new(window, cx)).default_value(data_text)));
+        // `TextWrapping="NoWrap"`: a long line runs off to the right and the box scrolls sideways.
+        let data = cx.new(|cx| sharex_ui::text_area::centred(TextareaState::new(window, cx).soft_wrap(false), cx).default_value(data_text));
         subs.push(cx.subscribe(&data, |this: &mut Self, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 this.apply(cx);
@@ -578,7 +596,7 @@ impl CustomUploaderSettings {
     }
 
     fn import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(crate::picker_types::custom_uploader_types()).multiple(true).title(tr(m::CustomUploaderSettingsWindow_ImportDialogTitle)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 let _ = this.update_in(cx, |this, window, cx| this.import_paths(paths, window, cx));
@@ -609,7 +627,7 @@ impl CustomUploaderSettings {
             return;
         }
         let dir = dirs::desktop_dir().unwrap_or_default();
-        let receiver = cx.prompt_for_new_path(&dir, Some(&item.file_name()));
+        let receiver = sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&item.file_name()), &[sharex_ui::save_dialog::FileType::new(tr(m::CustomUploaderSettingsWindow_CustomUploaderFileType), &["sxcu"])], cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(path))) = receiver.await {
                 let result = std::fs::write(&path, item.to_json());
@@ -627,7 +645,7 @@ impl CustomUploaderSettings {
 
     fn export_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let items = uploaders(cx).clone();
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(tr(m::CustomUploaderSettingsWindow_ExportAllDialogTitle)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 if let Some(dir) = paths.into_iter().next() {
@@ -751,7 +769,7 @@ impl CustomUploaderSettings {
         let menu = cx.new(|_| {
             FlyoutMenu::new(
                 menu_id,
-                move |_| syntax_entries(&entity, &menu_target, window_handle),
+                move |_| syntax_entries(&entity, &menu_target, Descriptions::Beside, window_handle),
                 move |_, cx| {
                     let _ = close_entity.update(cx, |this, cx| {
                         this.open_syntax_menu = None;
@@ -764,11 +782,11 @@ impl CustomUploaderSettings {
         cx.notify();
     }
 
-    /// The variables menu C# sets as a syntax box's `ContextMenu` (`AttachSyntaxMenu`): the tokens the box's button
-    /// lists, on a right-click.
+    /// The variables menu C# sets as a syntax box's `ContextMenu` (`AttachSyntaxMenu`), on a right-click: the tokens
+    /// the box's button lists, each with its description as its tooltip.
     fn syntax_menu(&self, target: SyntaxTarget, cx: &Context<Self>) -> impl Fn(gpui::AnyWindowHandle, &App) -> Vec<FlyoutEntry> + 'static {
         let entity = cx.entity().downgrade();
-        move |window_handle, _| syntax_entries(&entity, &target, window_handle)
+        move |window_handle, _| syntax_entries(&entity, &target, Descriptions::Tooltip, window_handle)
     }
 
     fn insert_syntax_token(&mut self, target: &SyntaxTarget, token: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -829,7 +847,7 @@ impl CustomUploaderSettings {
 // --- Rendering ---
 
 fn card(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0)).p(px(12.0)).flex().flex_col()
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0)).p(px(12.0)).flex().flex_col()
 }
 
 fn card_title(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
@@ -841,9 +859,9 @@ fn field_label(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
 }
 
 /// The items of `target`'s syntax tokens menu: each inserts its token into the box.
-fn syntax_entries(entity: &gpui::WeakEntity<CustomUploaderSettings>, target: &SyntaxTarget, window_handle: gpui::AnyWindowHandle) -> Vec<FlyoutEntry> {
+fn syntax_entries(entity: &gpui::WeakEntity<CustomUploaderSettings>, target: &SyntaxTarget, descriptions: Descriptions, window_handle: gpui::AnyWindowHandle) -> Vec<FlyoutEntry> {
     let (entity, target) = (entity.clone(), target.clone());
-    token_entries(target.token_set(), move |token, cx| {
+    token_entries(target.token_set(), descriptions, move |token, cx| {
         let (entity, target) = (entity.clone(), target.clone());
         // Menu click runs while the window handles the event; defer updating the input until it finishes.
         cx.defer(move |cx| {
@@ -856,15 +874,38 @@ fn syntax_entries(entity: &gpui::WeakEntity<CustomUploaderSettings>, target: &Sy
     })
 }
 
-/// A syntax tokens menu: each token with its description beside it, inserted with `insert`.
-fn token_entries(set: SyntaxTokenSet, insert: impl Fn(&'static str, &mut App) + Clone + 'static) -> Vec<FlyoutEntry> {
+/// Where a syntax tokens menu shows each token's description.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Descriptions {
+    /// Beside the token, as the item's gesture text: the menu of the box's "Insert syntax token" button, which the C#
+    /// app doesn't have (#844).
+    Beside,
+    /// As the item's tooltip, the item showing only its token: the box's right-click menu, as C#'s `AttachSyntaxMenu`
+    /// builds it (`MenuItem { Header = token }` with `ToolTip.SetTip(item, description)`). SemiBold, as the tip of a
+    /// `MenuItem` in a `TextBox`'s `ContextMenu` is, with no `Button` around it: measured on the reference (#1104),
+    /// "Input text (only usable with text uploaders)" is a 273x32 tip whose text is 254 wide.
+    Tooltip,
+}
+
+/// A syntax tokens menu: each token, with its description as `descriptions` says, inserted with `insert`.
+fn token_entries(set: SyntaxTokenSet, descriptions: Descriptions, insert: impl Fn(&'static str, &mut App) + Clone + 'static) -> Vec<FlyoutEntry> {
     syntax_tokens(set)
         .iter()
         .map(|entry| {
             let (insert, token) = (insert.clone(), entry.token);
-            FlyoutEntry::item(token, "", move |cx| insert(token, cx)).gesture(tr(entry.description))
+            let item = FlyoutEntry::item(token, "", move |cx| insert(token, cx));
+            match descriptions {
+                Descriptions::Beside => item.gesture(tr(entry.description)),
+                Descriptions::Tooltip => item.tooltip(tr(entry.description)),
+            }
         })
         .collect()
+}
+
+/// Which of a key/value editor's rows have a name another row has too (`CustomUploaderKeyValueCollection.Synchronize`:
+/// names compared as they are, empty names never).
+fn duplicate_keys(keys: &[String]) -> Vec<bool> {
+    keys.iter().map(|k| !k.is_empty() && keys.iter().filter(|other| *other == k).count() > 1).collect()
 }
 
 /// `TextBox.dense`: min height 30, padding 7,4, with its watermark. `name` names it for screen readers: the label
@@ -876,8 +917,15 @@ fn dense(state: &Entity<InputState>, mark: Option<&'static str>, name: &'static 
         .min_h(px(30.0))
         .h(px(30.0))
         .px(px(7.0))
-        .when(is_syntax, |d| d.font_family("Cascadia Mono"))
+        .when(is_syntax, |d| d.text_font("Cascadia Mono"))
         .child(div().flex_1().relative().child(text_box).children(mark.and_then(|m| watermark(state, m, 0.0, cx))))
+}
+
+/// A `Button.compact`'s `StackPanel Orientation="Horizontal" Spacing="6"` holding an `IconPresenter FontSize="15"` and
+/// a `TextBlock` (New, Import, Test URL syntax): [`sharex_ui::fields::icon_label_sized`]. The `TextBlock` takes ShareX's
+/// text font, not the button content's.
+fn icon_label_15(icon: impl FnOnce(f32) -> sharex_ui::Icon, label: &'static str, font: &'static str) -> gpui::Div {
+    sharex_ui::fields::icon_label_sized(15.0, sharex_ui::form::text_block_line_scaled(sharex_ui::fields::BUTTON_FONT_SIZE), 6.0, icon, div().text_font(font).child(sharex_ui::rounded_text::rounded_text(label)))
 }
 
 /// `Button.compact` (height 30, padding 10,4) holding `content`, its text in the colour of each state.
@@ -895,6 +943,7 @@ fn compact(id: impl Into<gpui::ElementId>, content: ButtonContent, enabled: bool
 impl CustomUploaderSettings {
     fn library(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
+        let font = Theme::get(cx).font_family;
         let filtered = self.filtered(cx);
         let total = uploaders(cx).len();
         let count = if filtered.len() == total {
@@ -908,6 +957,7 @@ impl CustomUploaderSettings {
         let ring = sharex_ui::focus::keyboard_focused(&focus, window, cx);
         let active = sharex_ui::focus::keyboard_item(filtered.iter().position(|(i, _, _)| self.selected == Some(*i)), filtered.len());
         let rows: Vec<usize> = filtered.iter().map(|(i, _, _)| *i).collect();
+        let pointer = sharex_ui::list_item::pointer("uploader-list", |k| k.parse().is_ok_and(|i: usize| rows.contains(&i)), window, cx);
         let scroll = sharex_ui::focus::keyed_scroll("uploader-list", window, cx);
         let view = cx.entity().downgrade();
         let to = scroll.clone();
@@ -916,12 +966,11 @@ impl CustomUploaderSettings {
             let _ = view.update(cx, |this, cx| this.select(Some(rows[n]), window, cx));
         };
         let list = sharex_ui::a11y::list_box(div().id("uploader-list"), filtered.len()).track_scroll(&scroll);
-        let mut list = sharex_ui::focus::list_keys(list, &focus, filtered.len(), active, sharex_ui::focus::ListKind::Vertical, select).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.0));
+        let mut list = sharex_ui::focus::list_keys(list, &focus, filtered.len(), active, sharex_ui::focus::ListKind::Vertical, select).flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.0)).child(sharex_ui::list_item::exit_tracker(&pointer));
         for (n, (index, title, host)) in filtered.iter().enumerate() {
             let index = *index;
             let selected = self.selected == Some(index);
             let focus = focus.clone();
-            let hover = hsla(p.control_background_hover);
             let fg = if selected { p.accent_foreground } else { p.text };
             list = list.child(
                 sharex_ui::a11y::OptionA11y::new(title.clone(), n, selected, focus.is_focused(window) && active == Some(n))
@@ -934,7 +983,8 @@ impl CustomUploaderSettings {
                     .items_center()
                     .gap(px(8.0))
                     .when(selected, |d| d.bg(accent_gradient(&p)))
-                    .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                    // `Control.Background.Hover` under the pointer, which the press holds (#697).
+                    .map(|d| sharex_ui::list_item::hover_fill(d, index.to_string().into(), (!selected).then_some(p.control_background_hover), &pointer, window, cx))
                     .child(div().size(px(29.0)).flex_none().rounded(px(4.0)).bg(hsla(p.background_panel)).flex().items_center().justify_center().child(icon(i::BRACES, 15.0, if selected { p.accent_foreground } else { p.accent_icon })))
                     .child(
                         div()
@@ -964,7 +1014,7 @@ impl CustomUploaderSettings {
             .flex_none()
             .h_full()
             .bg(hsla(p.background_toolbar))
-            .border_r_1()
+            .scaled_border_r(1.0)
             .border_color(hsla(p.border))
             .p(px(10.0))
             .flex()
@@ -1005,8 +1055,8 @@ impl CustomUploaderSettings {
                 div()
                     .flex()
                     .gap(px(5.0))
-                    .child(sharex_ui::a11y::name(compact("new", ButtonContent::Primary, true, &p), tr(m::CustomUploaderSettingsWindow_New)).flex_1().h(px(40.0)).child(icon(i::PLUS, 15.0, p.accent_foreground)).child(tr(m::CustomUploaderSettingsWindow_New)).on_click(cx.listener(|this, _, w, cx| this.new_uploader(w, cx))))
-                    .child(sharex_ui::a11y::name(compact("import", ButtonContent::TextBlock, true, &p), tr(m::CustomUploaderSettingsWindow_Import)).flex_1().h(px(40.0)).child(button_icon(i::DOWNLOAD, 15.0, false, true, &p)).child(tr(m::CustomUploaderSettingsWindow_Import)).on_click(cx.listener(|this, _, w, cx| this.import(w, cx)))),
+                    .child(sharex_ui::a11y::name(compact("new", ButtonContent::Primary, true, &p), tr(m::CustomUploaderSettingsWindow_New)).flex_1().h(px(40.0)).child(icon_label_15(|size| icon(i::PLUS, size, p.accent_foreground), tr(m::CustomUploaderSettingsWindow_New), font)).on_click(cx.listener(|this, _, w, cx| this.new_uploader(w, cx))))
+                    .child(sharex_ui::a11y::name(compact("import", ButtonContent::TextBlock, true, &p), tr(m::CustomUploaderSettingsWindow_Import)).flex_1().h(px(40.0)).child(icon_label_15(|size| button_icon(i::DOWNLOAD, size, false, true, &p), tr(m::CustomUploaderSettingsWindow_Import), font)).on_click(cx.listener(|this, _, w, cx| this.import(w, cx)))),
             )
             .child(if filtered.is_empty() { div().flex_1().relative().child(empty_state(i::SEARCH, 24.0, p.text_secondary, empty_text, &p).px(px(16.0)).text_size(px(12.0)).text_center()).into_any_element() } else { list.vertical_scroll_bar(&scroll, cx).into_any_element() })
             .child(
@@ -1018,9 +1068,9 @@ impl CustomUploaderSettings {
                         div()
                             .flex()
                             .gap(px(4.0))
-                            .child(compact("duplicate", ButtonContent::TextBlock, has_selection, &p).flex_1().h(px(40.0)).child(button_icon(i::COPY, 15.0, false, has_selection, &p)).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.duplicate(w, cx)))))
-                            .child(compact("export", ButtonContent::TextBlock, has_selection, &p).flex_1().h(px(40.0)).child(button_icon(i::UPLOAD, 15.0, false, has_selection, &p)).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.export(w, cx)))))
-                            .child(compact("remove", ButtonContent::TextBlock, has_selection, &p).flex_1().h(px(40.0)).child(button_icon(i::TRASH, 15.0, false, has_selection, &p)).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.remove(w, cx))))),
+                            .child(sharex_ui::a11y::name(compact("duplicate", ButtonContent::TextBlock, has_selection, &p), tr(m::CustomUploaderSettingsWindow_Duplicate)).flex_1().h(px(40.0)).child(button_icon(i::COPY, 15.0, false, has_selection, &p)).button_tip_if_enabled(has_selection, tr(m::CustomUploaderSettingsWindow_Duplicate)).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.duplicate(w, cx)))))
+                            .child(sharex_ui::a11y::name(compact("export", ButtonContent::TextBlock, has_selection, &p), tr(m::CustomUploaderSettingsWindow_Export)).flex_1().h(px(40.0)).child(button_icon(i::UPLOAD, 15.0, false, has_selection, &p)).button_tip_if_enabled(has_selection, tr(m::CustomUploaderSettingsWindow_Export)).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.export(w, cx)))))
+                            .child(sharex_ui::a11y::name(compact("remove", ButtonContent::TextBlock, has_selection, &p), tr(m::CustomUploaderSettingsWindow_Remove)).flex_1().h(px(40.0)).child(button_icon(i::TRASH, 15.0, false, has_selection, &p)).button_tip_if_enabled(has_selection, tr(m::CustomUploaderSettingsWindow_Remove)).when(has_selection, |d| d.on_click(cx.listener(|this, _, w, cx| this.remove(w, cx))))),
                     )
                     .child(
                         div()
@@ -1042,6 +1092,8 @@ impl CustomUploaderSettings {
         };
         let scroll = sharex_ui::focus::keyed_scroll(&format!("kv-{title}"), window, cx);
         let mut list = div().id(SharedString::from(format!("kv-{title}"))).flex_1().min_h_0().overflow_y_scroll().track_scroll(&scroll).flex().flex_col().gap(px(3.0));
+        let keys: Vec<String> = rows.iter().map(|(k, _)| k.read(cx).value().to_string()).collect();
+        let duplicates = duplicate_keys(&keys);
         for (n, (k, v)) in rows.iter().enumerate() {
             let value_target = match map {
                 Map::Parameters => SyntaxTarget::ParameterValue(n),
@@ -1052,15 +1104,24 @@ impl CustomUploaderSettings {
                 div()
                     .flex()
                     .gap(px(4.0))
-                    .child(div().flex_basis(gpui::relative(0.38)).flex_grow(0.38).min_w_0().child(dense(k, Some(tr(m::CustomUploaderKeyValueEditor_Name)), tr(m::CustomUploaderKeyValueEditor_Name), None, &p, cx)))
+                    // `ToolTip.Tip="{Binding Error}"`: only on a name another row has too.
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("kv-name-{title}-{n}")))
+                            .flex_basis(gpui::relative(0.38))
+                            .flex_grow(0.38)
+                            .min_w_0()
+                            .when(duplicates[n], |d| d.tip(tr(m::CustomUploaderSettingsWindow_DuplicateNamesNotAllowed)))
+                            .child(dense(k, Some(tr(m::CustomUploaderKeyValueEditor_Name)), tr(m::CustomUploaderKeyValueEditor_Name), None, &p, cx)),
+                    )
                     .child(div().flex_basis(gpui::relative(0.62)).flex_grow(0.62).min_w_0().child(self.syntax_dense(v, Some(tr(m::CustomUploaderKeyValueEditor_Value)), tr(m::CustomUploaderKeyValueEditor_Value), value_target, &p, cx)))
-                    .child(compact(SharedString::from(format!("kv-remove-{title}-{n}")), ButtonContent::TextBlock, true, &p).w(px(30.0)).px_0().child(button_icon(i::TRASH, 14.0, false, true, &p)).on_click(cx.listener(move |this, _, _, cx| this.remove_row(map, n, cx)))),
+                    .child(sharex_ui::a11y::name(compact(SharedString::from(format!("kv-remove-{title}-{n}")), ButtonContent::TextBlock, true, &p), tr(m::CustomUploaderKeyValueEditor_Remove)).button_tip(tr(m::CustomUploaderKeyValueEditor_Remove)).w(px(30.0)).px_0().child(button_icon(i::TRASH, 14.0, false, true, &p)).on_click(cx.listener(move |this, _, _, cx| this.remove_row(map, n, cx)))),
             );
         }
         div()
             .h(px(height))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .p(px(12.0))
@@ -1072,7 +1133,7 @@ impl CustomUploaderSettings {
                     .flex()
                     .items_center()
                     .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(compact(SharedString::from(format!("kv-add-{title}")), ButtonContent::TextBlock, true, &p).w(px(30.0)).px_0().child(button_icon(i::PLUS, 15.0, false, true, &p)).on_click(cx.listener(move |this, _, w, cx| this.add_row(map, w, cx)))),
+                    .child(sharex_ui::a11y::name(compact(SharedString::from(format!("kv-add-{title}")), ButtonContent::TextBlock, true, &p), tr(m::CustomUploaderKeyValueEditor_Add)).button_tip(tr(m::CustomUploaderKeyValueEditor_Add)).w(px(30.0)).px_0().child(button_icon(i::PLUS, 15.0, false, true, &p)).on_click(cx.listener(move |this, _, w, cx| this.add_row(map, w, cx)))),
             )
             .child(list.vertical_scroll_bar(&scroll, cx))
             .into_any_element()
@@ -1131,17 +1192,18 @@ impl CustomUploaderSettings {
         let select = by_value(cx, move |this: &mut Self, i: usize, _, cx| this.pick_combo(which, i, cx));
         let keys = ComboKeys::new(open, items.clone(), Some(selected), set_open, select).enabled(enabled);
         let (trigger, list_keys) = combo::attach(id, trigger, keys, &p, window, cx);
-        div().relative().child(trigger).when(open, |d| d.child(self.combo_popup(which, items, selected, width, list_keys, cx)))
+        div().relative().child(trigger).when(open, |d| combo::with_drop_down(d, self.combo_popup(which, items, selected, width, list_keys, cx), 2))
     }
 
     fn combo_popup(&self, which: Combo, items: Vec<SharedString>, selected: usize, width: f32, keys: combo::ListKeys, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
-        let list = combo_list("combo-list", items, selected, width, keys, &p, by_value(cx, move |this: &mut Self, i: usize, _, cx| this.pick_combo(which, i, cx)));
-        gpui::deferred(gpui::anchored().child(div().pt(px(32.0)).child(list))).with_priority(2)
+        // The C# combos here list plain strings (GET, POST, ...), so their items are SemiBold `TextBlock`s.
+        combo_list("combo-list", items, selected, width, keys, &p, by_value(cx, move |this: &mut Self, i: usize, _, cx| this.pick_combo(which, i, cx)))
     }
 
     fn section(&mut self, item: &CustomUploaderItem, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Theme::get(cx).palette.clone();
+        let font = Theme::get(cx).font_family;
         let Some(f) = &self.fields else { return div().into_any_element() };
         let title = div().text_size(px(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.accent_text)).child(section_title(self.section));
         let body: AnyElement = match self.section {
@@ -1153,7 +1215,7 @@ impl CustomUploaderSettings {
                         .flex_1()
                         .flex()
                         .bg(hsla(p.background_main))
-                        .border_1()
+                        .scaled_border(1.0)
                         .border_color(hsla(p.border))
                         .rounded(px(4.0))
                         .px(px(9.0))
@@ -1294,7 +1356,7 @@ impl CustomUploaderSettings {
                             // `MinHeight` with them.
                             .child({
                                 let text_area = sharex_ui::text_menu::textarea(Textarea::new(&data_state).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_RequestData)).with_size(gpui::component::Size::XSmall).text_size(px(14.0)).line_height(px(14.0 * crate::response_window::CASCADIA_MONO_LINE_HEIGHT)), &data_state).variables(self.syntax_menu(SyntaxTarget::BodyData, cx));
-                                text_area_box(&data_state, VerticalContent::Center, gpui::component::Size::XSmall, true, &p, text_area, cx).min_h(px(300.0)).px(px(3.0)).py(px(4.0)).font_family("Cascadia Mono")
+                                text_area_box(&data_state, VerticalContent::Center, gpui::component::Size::XSmall, true, &p, text_area, cx).min_h(px(300.0)).px(px(3.0)).py(px(4.0)).text_font("Cascadia Mono")
                             }),
                     );
                 } else {
@@ -1308,7 +1370,7 @@ impl CustomUploaderSettings {
                     card(&p).gap(px(5.0)).child(card_title(label, &p)).child(self.syntax_dense(state, None, label, target, &p, cx))
                 };
                 let result_card = row(tr(m::CustomUploaderSettingsWindow_ResultURL), &f.url, SyntaxTarget::ResultUrl).child(
-                    div().flex().justify_end().child(sharex_ui::a11y::name(compact("syntax-test", ButtonContent::TextBlock, true, &p), tr(m::CustomUploaderSettingsWindow_TestURLSyntaxButton)).h(px(36.0)).child(button_icon(i::FLASK, 14.0, false, true, &p)).child(tr(m::CustomUploaderSettingsWindow_TestURLSyntaxButton)).on_click(syntax_test_click)),
+                    div().flex().justify_end().child(sharex_ui::a11y::name(compact("syntax-test", ButtonContent::TextBlock, true, &p), tr(m::CustomUploaderSettingsWindow_TestURLSyntaxButton)).h(px(36.0)).child(icon_label_15(|size| button_icon(i::FLASK, size, false, true, &p), tr(m::CustomUploaderSettingsWindow_TestURLSyntaxButton), font)).on_click(syntax_test_click)),
                 );
                 let thumb_card = row(tr(m::CustomUploaderSettingsWindow_ThumbnailURL), &f.thumbnail_url, SyntaxTarget::ThumbnailUrl);
                 let del_card = row(tr(m::CustomUploaderSettingsWindow_DeletionURL), &f.deletion_url, SyntaxTarget::DeletionUrl);
@@ -1406,11 +1468,12 @@ impl CustomUploaderSettings {
         let icon_fg = if is_open { p.accent_foreground } else { p.accent_icon };
         let chevron_fg = if is_open { p.accent_foreground } else { p.text_secondary };
         // Named after its tooltip.
-        let button = sharex_ui::a11y::name(compact(target.button_id(), if is_open { ButtonContent::Primary } else { ButtonContent::TextBlock }, true, p), "Insert syntax token")
+        let label = syntax_button_label();
+        let button = sharex_ui::a11y::name(compact(target.button_id(), if is_open { ButtonContent::Primary } else { ButtonContent::TextBlock }, true, p), label)
             .px(px(7.0))
             .gap(px(4.0))
             .cursor_pointer()
-            .tooltip(|window, cx| Tooltip::view("Insert syntax token".into(), window, cx))
+            .button_tip(label)
             .child(icon(i::BRACES, 14.0, icon_fg))
             .child(icon(i::CHEVRON_DOWN, 10.0, chevron_fg))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1440,7 +1503,7 @@ impl CustomUploaderSettings {
             .into_any_element()
     }
 
-    fn modal_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn modal_view(&mut self, syntax_scroll: &gpui::ScrollHandle, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = Theme::get(cx).palette.clone();
         let close = cx.listener(|this, _, _, cx| {
             this.modal = None;
@@ -1467,7 +1530,7 @@ impl CustomUploaderSettings {
         // `TextBox.dense syntax-input` (padding 7,4) holding a multi-line box: the extra-small textarea pads its text 4
         // left and right and 0 above and below, so 3 more makes the 7.
         let text_area = |state: &Entity<TextareaState>, height: f32, cx: &App| {
-            text_box_for(&gpui::Focusable::focus_handle(state, cx), true, &p).h(px(height)).items_start().px(px(3.0)).py(px(4.0)).font_family("Cascadia Mono")
+            text_box_for(&gpui::Focusable::focus_handle(state, cx), true, &p).h(px(height)).items_start().px(px(3.0)).py(px(4.0)).text_font("Cascadia Mono")
         };
         let mono = |t: Textarea| t.with_size(gpui::component::Size::XSmall).text_size(px(14.0)).line_height(px(14.0 * crate::response_window::CASCADIA_MONO_LINE_HEIGHT)).h_full();
         let content: AnyElement = match self.modal.as_ref()? {
@@ -1481,7 +1544,7 @@ impl CustomUploaderSettings {
                 .gap(px(SYNTAX_TEST_ROW_GAP))
                 .child(header(i::FLASK, tr(m::CustomUploaderSettingsWindow_TestURLSyntax)))
                 .child(
-                    div().id("syntax-test-scroll").flex_1().min_h_0().overflow_y_scroll().child(
+                    div().id("syntax-test-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(syntax_scroll).child(
                         div()
                             .flex()
                             .flex_col()
@@ -1490,7 +1553,7 @@ impl CustomUploaderSettings {
                             .child(group(
                                 tr(m::CustomUploaderSettingsWindow_ResponseText),
                                 text_area(response, 230.0, cx)
-                                    .child(sharex_ui::text_menu::textarea(mono(Textarea::new(response).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_ResponseText))), response).variables(self.syntax_menu(SyntaxTarget::SyntaxTestResponse, cx)))
+                                    .child(sharex_ui::text_area::clipped(gpui::component::Size::XSmall, sharex_ui::text_menu::textarea(mono(Textarea::new(response).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_ResponseText))), response).variables(self.syntax_menu(SyntaxTarget::SyntaxTestResponse, cx))))
                                     .into_any_element(),
                             ))
                             // A plain `TextBox` with the output variables on a right-click: no menu button.
@@ -1506,7 +1569,8 @@ impl CustomUploaderSettings {
                                     .child(sharex_ui::text_menu::textarea(mono(Textarea::new(result).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_Result)).readonly(true)), result).variables(self.syntax_menu(SyntaxTarget::SyntaxTestResult, cx)))
                                     .into_any_element(),
                             )),
-                    ),
+                    )
+                    .vertical_scroll_bar(syntax_scroll, cx),
                 )
                 // `Button.compact`, `MinWidth="84"`, right-aligned; ShareX's `Button` style makes it 40 high.
                 .child(
@@ -1528,6 +1592,7 @@ impl CustomUploaderSettings {
 
 impl Render for CustomUploaderSettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let item = self.selected.and_then(|i| uploaders(cx).get(i).cloned());
@@ -1549,12 +1614,12 @@ impl Render for CustomUploaderSettings {
                     });
                 };
                 let tabs = sharex_ui::a11y::list_box(div().id("uploader-sections"), SECTIONS.len());
-                let mut tabs = sharex_ui::focus::list_keys(tabs, &focus, SECTIONS.len(), active, sharex_ui::focus::ListKind::Horizontal, select).flex().gap(px(3.0));
+                let pointer = sharex_ui::list_item::pointer("uploader-sections", |k| k.parse().is_ok_and(|n: usize| n < SECTIONS.len()), window, cx);
+                let mut tabs = sharex_ui::focus::list_keys(tabs, &focus, SECTIONS.len(), active, sharex_ui::focus::ListKind::Horizontal, select).flex().gap(px(3.0)).child(sharex_ui::list_item::exit_tracker(&pointer));
                 for (n, (_, icon_key)) in SECTIONS.iter().enumerate() {
                     let selected = self.section == n;
                     let focus = focus.clone();
                     let fg = if selected { p.accent_foreground } else { p.text };
-                    let hover = hsla(p.control_background_hover);
                     tabs = tabs.child(
                         sharex_ui::a11y::OptionA11y::new(section_title(n), n, selected, focus.is_focused(window) && selected)
                             .apply(div().id(("tab", n))).map(sharex_ui::focus::list_item)
@@ -1564,12 +1629,18 @@ impl Render for CustomUploaderSettings {
                             .rounded(px(4.0))
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
                             .text_color(hsla(fg))
                             .when(selected, |d| d.bg(accent_gradient(&p)))
-                            .when(!selected, |d| d.hover(move |s| s.bg(hover)))
-                            .child(icon(icon_key, 15.0, sharex_ui::controls::list_item_icon_color(selected, &p)))
-                            .child(section_title(n))
+                            .map(|d| sharex_ui::list_item::hover_fill(d, n.to_string().into(), (!selected).then_some(p.control_background_hover), &pointer, window, cx))
+                            // `StackPanel Orientation="Horizontal" Spacing="6"`: an `IconPresenter FontSize="15"` and a
+                            // `TextBlock`, laid out as Avalonia rounds them (#1116).
+                            .child(sharex_ui::fields::icon_label_sized(
+                                15.0,
+                                sharex_ui::form::text_block_line_scaled(sharex_ui::fields::BUTTON_FONT_SIZE),
+                                6.0,
+                                |size| icon(icon_key, size, sharex_ui::controls::list_item_icon_color(selected, &p)),
+                                sharex_ui::rounded_text::rounded_text(section_title(n)),
+                            ))
                             .when(ring && selected, |d| d.child(sharex_ui::combo::focus_ring(&p)))
                             .map(|d| {
                                 let view = cx.entity().downgrade();
@@ -1613,7 +1684,7 @@ impl Render for CustomUploaderSettings {
         }
         editor = editor.child(
             div()
-                .border_t_1()
+                .scaled_border_t(1.0)
                 .border_color(hsla(p.border))
                 .pt(px(8.0))
                 .px(px(2.0))
@@ -1623,7 +1694,8 @@ impl Render for CustomUploaderSettings {
                 .child(icon(i::CIRCLE_CHECK, 14.0, p.accent_icon))
                 .child(field_label(self.status.clone(), &p).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text))),
         );
-        let modal = self.modal_view(cx);
+        let syntax_scroll = sharex_ui::focus::keyed_scroll("syntax-test-scroll", window, cx);
+        let modal = self.modal_view(&syntax_scroll, cx);
         div()
             .id("custom-uploader-settings")
             .track_focus(&self.focus)
@@ -1651,18 +1723,20 @@ impl Render for CustomUploaderSettings {
             }))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
             .flex()
-            .child(library)
-            .child(editor)
+            // Before the body: deferred layers of the same priority stack in the order they are laid out, so the open
+            // list or menu in the body stays above the layer that closes it.
             .when(self.open_combo.is_some() || self.open_syntax_menu.is_some(), |d| {
                 let e = cx.entity().downgrade();
-                d.child(dismiss_layer(move |_, cx| {
+                // A syntax menu is a `ContextMenu`, which lets the press through; a combo box's drop-down doesn't.
+                let kind = if self.open_syntax_menu.is_some() { sharex_ui::dismiss::Kind::ContextMenu } else { sharex_ui::dismiss::Kind::Popup };
+                d.child(dismiss_layer(kind, move |_, cx| {
                     let _ = e.update(cx, |v, cx| {
                         v.open_combo = None;
                         v.open_syntax_menu = None;
@@ -1670,6 +1744,8 @@ impl Render for CustomUploaderSettings {
                     });
                 }))
             })
+            .child(library)
+            .child(editor)
             .children(modal)
             // A message box over the window, where the system does not disable it: the window takes no clicks.
             .children(crate::message_box::owner_blocker(window.window_handle(), cx))
@@ -1683,6 +1759,29 @@ impl Render for CustomUploaderSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_names_are_marked_on_every_row_that_has_them() {
+        let keys: Vec<String> = ["a", "b", "a", "", "", "A", "b "].iter().map(|k| k.to_string()).collect();
+        // Case and spaces count, and empty names are never duplicates.
+        assert_eq!(duplicate_keys(&keys), [true, false, true, false, false, false, false]);
+        assert!(duplicate_keys(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_window_opens_on_the_image_uploader() {
+        assert_eq!(initial_selection(3, 0), Some(0));
+        assert_eq!(initial_selection(3, 2), Some(2));
+        assert_eq!(initial_selection(3, 7), Some(2), "kept in range");
+        assert_eq!(initial_selection(3, -1), Some(0));
+        assert_eq!(initial_selection(0, 0), None);
+    }
+
+    #[test]
+    fn the_syntax_button_takes_its_label_from_the_string_table() {
+        // English is the fallback of every language, so the key is never empty.
+        assert_eq!(syntax_button_label(), "Insert syntax token");
+    }
 
     #[test]
     fn the_syntax_test_starts_with_the_example_response_before_any_test() {
@@ -1715,21 +1814,33 @@ mod tests {
         assert_eq!(syntax_test_result(&syntax_test_response(None), ""), "");
     }
 
-    // A syntax box's right-click menu (C#'s `AttachSyntaxMenu`) is the menu its button lists: each token with its
-    // description beside it (D057).
+    /// Each item's label, gesture text and tooltip.
+    fn token_items(set: SyntaxTokenSet, descriptions: Descriptions) -> Vec<(String, Option<String>, Option<String>)> {
+        token_entries(set, descriptions, |_, _| {})
+            .iter()
+            .map(|e| match e {
+                FlyoutEntry::Item(i) => (i.label.to_string(), i.gesture.as_ref().map(|g| g.to_string()), i.tooltip.as_deref().map(|t| t.to_string())),
+                _ => panic!("only items"),
+            })
+            .collect()
+    }
+
+    // A syntax box's right-click menu is C#'s `AttachSyntaxMenu`: each item shows only its token, with its description
+    // as the item's tooltip (#1104).
     #[test]
-    fn a_right_click_lists_each_token_with_its_description() {
+    fn a_right_click_lists_each_token_with_its_description_as_its_tooltip() {
         for set in [SyntaxTokenSet::Input, SyntaxTokenSet::Output] {
-            let entries = token_entries(set, |_, _| {});
-            let items: Vec<(String, Option<String>)> = entries
-                .iter()
-                .map(|e| match e {
-                    FlyoutEntry::Item(i) => (i.label.to_string(), i.gesture.as_ref().map(|g| g.to_string())),
-                    _ => panic!("only items"),
-                })
-                .collect();
-            let expected: Vec<(String, Option<String>)> = syntax_tokens(set).iter().map(|t| (t.token.to_string(), Some(tr(t.description).to_string()))).collect();
-            assert_eq!(items, expected);
+            let expected: Vec<_> = syntax_tokens(set).iter().map(|t| (t.token.to_string(), None, Some(tr(t.description).to_string()))).collect();
+            assert_eq!(token_items(set, Descriptions::Tooltip), expected);
+        }
+    }
+
+    // The box's button (not in C#, #844) lists the same tokens with each description beside its token.
+    #[test]
+    fn the_syntax_button_lists_each_token_with_its_description_beside_it() {
+        for set in [SyntaxTokenSet::Input, SyntaxTokenSet::Output] {
+            let expected: Vec<_> = syntax_tokens(set).iter().map(|t| (t.token.to_string(), Some(tr(t.description).to_string()), None)).collect();
+            assert_eq!(token_items(set, Descriptions::Beside), expected);
         }
     }
 

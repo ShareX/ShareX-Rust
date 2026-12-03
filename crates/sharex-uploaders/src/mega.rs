@@ -21,17 +21,35 @@ const MAXIMUM_CHUNK_SIZE: usize = 1024 * 1024;
 const UPLOAD_TOKEN_LENGTH: usize = 36;
 
 /// Derived password key and user hash for MEGA v1 or v2 login (`MegaAuthenticationInfo`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct MegaAuthenticationInfo {
     pub password_key: [u8; 16],
     pub user_hash: String,
 }
 
+impl std::fmt::Debug for MegaAuthenticationInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MegaAuthenticationInfo")
+            .field("password_key", &"<redacted>")
+            .field("user_hash", &crate::oauth::redact_str(&self.user_hash))
+            .finish()
+    }
+}
+
 /// Authenticated MEGA session credentials returned by [`login`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct MegaSessionInfo {
     pub session_id: String,
     pub master_key: String,
+}
+
+impl std::fmt::Debug for MegaSessionInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MegaSessionInfo")
+            .field("session_id", &crate::oauth::redact_str(&self.session_id))
+            .field("master_key", &crate::oauth::redact_str(&self.master_key))
+            .finish()
+    }
 }
 
 /// Uploads `data` to MEGA using `config.mega_session_id`, `config.mega_master_key`, and optional folder.
@@ -94,7 +112,7 @@ pub fn upload_at(
     let mut upload_position: usize = 0;
     // One `ProgressManager(fileSize)` across the chunks, reporting only when it says so.
     let mut progress = http::ProgressManager::new(file_size, Instant::now());
-    let chunk_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None };
+    let chunk_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None };
 
     for chunk_size in chunk_sizes(data.len()) {
         if job.is_cancelled() {
@@ -735,7 +753,7 @@ impl MegaClient {
         }
 
         let payload = Value::Array(vec![request.clone()]).to_string().into_bytes();
-        let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None };
+        let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None };
         let mut hashcash: Option<String> = None;
 
         for attempt in 0..2 {
@@ -803,5 +821,31 @@ impl MegaClient {
         }
 
         Err("MEGA proof-of-work verification failed.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mega_auth_and_session_debug_redact_secrets() {
+        let auth = MegaAuthenticationInfo {
+            password_key: [0xAB; 16],
+            user_hash: "SECRET_USER_HASH".into(),
+        };
+        let auth_dbg = format!("{auth:?}");
+        assert!(!auth_dbg.contains("171"), "{auth_dbg}");
+        assert!(!auth_dbg.contains("SECRET_USER_HASH"), "{auth_dbg}");
+        assert!(auth_dbg.contains("<redacted>"), "{auth_dbg}");
+
+        let session = MegaSessionInfo {
+            session_id: "SECRET_SESSION_ID".into(),
+            master_key: "SECRET_MASTER_KEY".into(),
+        };
+        let session_dbg = format!("{session:?}");
+        assert!(!session_dbg.contains("SECRET_SESSION_ID"), "{session_dbg}");
+        assert!(!session_dbg.contains("SECRET_MASTER_KEY"), "{session_dbg}");
+        assert!(session_dbg.contains("<redacted>"), "{session_dbg}");
     }
 }

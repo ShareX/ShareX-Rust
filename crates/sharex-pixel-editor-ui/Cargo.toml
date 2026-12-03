@@ -1,0 +1,30 @@
+[package]
+name = "sharex-pixel-editor-ui"
+description = "The Pixel editor window (ShareX.PixelEditor/UI and Integration): the start screen, documents and the canvas with rulers, the toolbar and tool options, commands, menus and the command palette, panels, the timeline, dialogs, recovery and settings, on the sharex-pixel-editor core and its tools."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gpui.workspace = true
+sharex-core.workspace = true
+sharex-icons.workspace = true
+sharex-theme.workspace = true
+sharex-ui.workspace = true
+image.workspace = true
+chrono.workspace = true
+sharex-pixel-editor.workspace = true
+# The window applies the Photo editor's theme and title bar look, as the C# window does (ShareX.PhotoEditor).
+sharex-photo-editor-ui.workspace = true
+# The Text tool's dialog draws system fonts as the Photo editor's text layers do: its `font::Font` (SKFont's
+# metrics, advances and outlines) filled by tiny-skia.
+sharex-photo-editor.workspace = true
+tiny-skia.workspace = true
+sharex-l10n.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+# Reading the clipboard's image through the same backend ShareX writes it with (sharex_core::clipboard).
+arboard.workspace = true
+log.workspace = true
+

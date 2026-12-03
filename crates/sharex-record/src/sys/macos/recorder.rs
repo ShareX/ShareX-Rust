@@ -543,6 +543,16 @@ impl RecorderBackend for MacRecorder {
         self.control.1.notify_all();
     }
 
+    fn abort_handle(&self) -> Option<crate::AbortHandle> {
+        let (abort, stop) = (Arc::clone(&self.abort_requested), Arc::clone(&self.stop_requested));
+        let control = Arc::clone(&self.control);
+        Some(crate::AbortHandle::new(move || {
+            abort.store(true, Ordering::Release);
+            stop.store(true, Ordering::Release);
+            control.1.notify_all();
+        }))
+    }
+
     fn wait(&mut self) -> Result<RecordingResult> {
         if !self.started {
             if let Some(mut prep) = self.prepared.take() {

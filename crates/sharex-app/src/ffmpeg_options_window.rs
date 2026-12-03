@@ -3,10 +3,13 @@
 //! Like-for-like GPUI port with four tabs (Sources, Video, Audio, Advanced), per-codec settings panels,
 //! FFmpeg binary browse/test, device enumeration, reset confirmation, and live command preview.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui::{
-    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, ClickEvent,
+    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, ClickEvent,
     Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
@@ -28,7 +31,7 @@ use sharex_record::PixelRect;
 use sharex_theme::{Palette, Rgba8};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::{button_frame, disabled_foreground, ButtonContent};
-use sharex_ui::{accent_gradient, dialog, fields, form, hsla, icon, tooltip::Tooltip, Theme};
+use sharex_ui::{accent_gradient, dialog, fields, form, hsla, icon, Theme};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -625,16 +628,18 @@ type OnSave = Rc<dyn Fn(FFmpegOptions, &mut App)>;
 
 /// Opens the FFmpeg screen recording options window (`940 × 720`, min `760 × 620`).
 ///
-/// Invokes `on_save` whenever options change so edits stay in sync with the caller's settings.
+/// Invokes `on_save` whenever options change so edits stay in sync with the caller's settings. Centred on `owner`
+/// (`CenterOwner`; its rectangle and display, [`sharex_ui::window_place::owner_place`]).
 pub fn open(
     on_save: impl Fn(FFmpegOptions, &mut App) + 'static,
     initial: FFmpegOptions,
     fps: i32,
     duration: f32,
     draw_cursor: bool,
+    owner: sharex_ui::window_place::OwnerPlace,
     cx: &mut App,
 ) {
-    let bounds = Bounds::centered(None, size(px(940.0), px(720.0)), cx);
+    let bounds = sharex_ui::window_place::centered_on_owner(owner.0, owner.1, size(px(940.0), px(720.0)), cx);
     let title = SharedString::from(tr(sc::FFmpegOptionsWindow_Title));
     let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -645,6 +650,7 @@ pub fn open(
         }),
         window_min_size: Some(size(px(760.0), px(620.0))),
         is_resizable: true,
+        display_id: owner.1,
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
@@ -659,8 +665,8 @@ pub fn open(
 }
 
 /// Convenience helper for opening `FFmpegOptionsWindow` directly against default task settings
-/// (`hotkey_index = None`) or a specific hotkey's task settings (`Some(index)`).
-pub fn open_for_task_settings(hotkey_index: Option<usize>, cx: &mut App) {
+/// (`hotkey_index = None`) or a specific hotkey's task settings (`Some(index)`), over `owner` (Task settings).
+pub fn open_for_task_settings(hotkey_index: Option<usize>, owner: sharex_ui::window_place::OwnerPlace, cx: &mut App) {
     let capture = {
         let state = AppState::get(cx);
         match hotkey_index {
@@ -708,6 +714,7 @@ pub fn open_for_task_settings(hotkey_index: Option<usize>, cx: &mut App) {
         capture.screen_record_fps,
         duration,
         capture.screen_record_show_cursor,
+        owner,
         cx,
     );
 }
@@ -765,10 +772,9 @@ impl FfmpegOptionsWindow {
         );
         let mut subs = Vec::new();
 
+        // The placeholders of these two boxes are `fields::watermark`s (the kit's own would be in its `muted_foreground`).
         let cli_path_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(model.options.cli_path.clone())
-                .placeholder(tr(sc::FFmpegOptionsWindow_Path_to_ffmpeg))
+            InputState::new(window, cx).default_value(model.options.cli_path.clone())
         });
         subs.push(cx.subscribe_in(
             &cli_path_input,
@@ -782,9 +788,7 @@ impl FfmpegOptionsWindow {
         ));
 
         let user_args_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .default_value(model.options.user_args.clone())
-                .placeholder(tr(sc::FFmpegOptionsWindow_Arguments_example))
+            InputState::new(window, cx).default_value(model.options.user_args.clone())
         });
         subs.push(cx.subscribe_in(
             &user_args_input,
@@ -1002,12 +1006,15 @@ impl FfmpegOptionsWindow {
     }
 
     fn browse_ffmpeg(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr(sc::FFmpegOptionsWindow_Browse_for_ffmpeg).into()),
-        });
+        let ffmpeg_path = self.resolved_ffmpeg_path(cx);
+        let start = crate::picker_types::ffmpeg_start_folder(&ffmpeg_path, crate::picker_types::program_files_folder().as_deref());
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(
+            sharex_ui::open_dialog::OpenOptions::file()
+                .file_types(crate::picker_types::ffmpeg_types())
+                .start_folder_opt(start)
+                .title(tr(sc::FFmpegOptionsWindow_Browse_for_ffmpeg)),
+            cx,
+        );
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else {
                 return;
@@ -1088,6 +1095,8 @@ impl FfmpegOptionsWindow {
             label,
         )
         .w_full()
+        // The one combo box with a `ToolTip.Tip`.
+        .when(combo_id == OpenCombo::X264Preset, |d| d.tip(tr(sc::FFmpegOptionsWindow_Faster_presets_hint)))
         .when(enabled, |d| {
             d.on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                 if sharex_ui::dismiss::just_closed(dom_id, e) {
@@ -1116,34 +1125,18 @@ impl FfmpegOptionsWindow {
                 p,
                 move |i, w, cx| select(i, w, cx),
             );
-            wrapper = wrapper.child(
-                gpui::deferred(div().absolute().top(px(44.0)).left_0().right_0().child(list))
-                    .with_priority(3),
-            );
+            wrapper = sharex_ui::combo::with_drop_down(wrapper, list, 3);
         }
         wrapper.into_any_element()
     }
 
     fn render_numeric(&self, field: NumericField, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let state = self.numeric_input(field).clone();
-        let hover = hsla(p.control_background_hover);
-        let spin = |suffix: &'static str, icon_key: &'static str, dir: i32, last: bool| {
-            div()
-                .id(SharedString::from(format!("ffmpeg-{field:?}-{suffix}")))
-                .w(px(30.0))
-                .h_full()
-                .border_l_1()
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.step_numeric(field, dir, window, cx);
-                }))
-                .child(icon(icon_key, 18.0, p.text))
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let ((min, max), value) = (field.range(), field.get(&self.model.options));
+        let spin = |suffix: &'static str, up: bool, dir: i32| {
+            let on = if up { value < max } else { value > min };
+            form::spin_button(SharedString::from(format!("ffmpeg-{field:?}-{suffix}")), up, on, p, cx.listener(move |this, _, window, cx| this.step_numeric(field, dir, window, cx)))
         };
         form::text_box_frame(true, p)
             .w(px(160.0))
@@ -1165,8 +1158,8 @@ impl FfmpegOptionsWindow {
             )
             .child(
                 sharex_ui::text_menu::keeps_press(div().h_full().flex())
-                    .child(spin("up", i::CHEVRON_UP, 1, false))
-                    .child(spin("down", i::CHEVRON_DOWN, -1, true)),
+                    .child(spin("up", true, 1))
+                    .child(spin("down", false, -1)),
             )
             .into_any_element()
     }
@@ -1214,7 +1207,7 @@ impl FfmpegOptionsWindow {
             .gap(px(8.0))
             .child(icon(i::RESET, 15.0, p.text))
             .child(tr(sc::FFmpegOptionsWindow_Reset_options))
-            .tooltip(move |window, cx| Tooltip::view(tip.into(), window, cx))
+            .button_tip(tip)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.model.reset_confirm_open = true;
                 cx.notify();
@@ -1226,7 +1219,7 @@ impl FfmpegOptionsWindow {
             .px(px(20.0))
             .py(px(18.0))
             .bg(hsla(p.background_toolbar))
-            .border_b_1()
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .flex()
             .items_center()
@@ -1338,6 +1331,7 @@ impl FfmpegOptionsWindow {
                         div().relative().flex_1().min_w_0().child(
                             fields::text_box_for(&cli_focus, override_cli, p)
                                 .w_full()
+                                .relative()
                                 .child(
                                     div().flex_1().min_w_0().child(
                                         sharex_ui::text_menu::input(
@@ -1352,6 +1346,7 @@ impl FfmpegOptionsWindow {
                                         ),
                                     ),
                                 )
+                                .children(fields::watermark(&self.cli_path_input, tr(sc::FFmpegOptionsWindow_Path_to_ffmpeg), 8.0, cx))
                                 .when(!override_cli, |d| d.child(fields::disabled_input_cover())),
                         ),
                     )
@@ -1364,7 +1359,7 @@ impl FfmpegOptionsWindow {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .tooltip(move |window, cx| Tooltip::view(browse_tip.into(), window, cx))
+                        .button_tip_if_enabled(override_cli, browse_tip)
                         .child(icon(
                             i::FOLDER_OPEN,
                             16.0,
@@ -2178,6 +2173,7 @@ impl FfmpegOptionsWindow {
             .child(
                 fields::text_box_for(&user_args_focus, true, p)
                     .w_full()
+                    .relative()
                     .child(
                         div().flex_1().min_w_0().child(sharex_ui::text_menu::input(
                             sharex_ui::a11y::text_input(
@@ -2186,7 +2182,8 @@ impl FfmpegOptionsWindow {
                             ),
                             &self.user_args_input,
                         )),
-                    ),
+                    )
+                    .children(fields::watermark(&self.user_args_input, tr(sc::FFmpegOptionsWindow_Arguments_example), 8.0, cx)),
             );
 
         let command_card = section_card(p)
@@ -2222,14 +2219,14 @@ impl FfmpegOptionsWindow {
                     .h(px(260.0))
                     .p(px(8.0))
                     .rounded(px(4.0))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .bg(hsla(if use_custom {
                         p.control_background
                     } else {
                         p.background_toolbar
                     }))
-                    .font_family("monospace")
+                    .text_font("monospace")
                     .text_size(px(13.0))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(hsla(p.text))
@@ -2256,7 +2253,7 @@ impl FfmpegOptionsWindow {
 fn section_card(p: &Palette) -> gpui::Div {
     div()
         .bg(hsla(p.background_panel))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .rounded(px(8.0))
         .p(px(16.0))
@@ -2268,7 +2265,7 @@ fn section_card(p: &Palette) -> gpui::Div {
 fn info_card(p: &Palette, border_override: Option<Rgba8>) -> gpui::Div {
     div()
         .bg(hsla(p.background_toolbar))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(border_override.unwrap_or(p.border)))
         .rounded(px(6.0))
         .p(px(12.0))
@@ -2301,6 +2298,7 @@ fn hint_text(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
 
 impl Render for FfmpegOptionsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
 
@@ -2317,7 +2315,7 @@ impl Render for FfmpegOptionsWindow {
             .on_key_down(cx.listener(Self::on_key_down))
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .text_color(hsla(p.text))
@@ -2353,7 +2351,7 @@ impl Render for FfmpegOptionsWindow {
             )
             .when(self.open_combo.is_some(), |root| {
                 let entity = cx.entity().downgrade();
-                root.child(sharex_ui::flyout::dismiss_layer(move |_, cx| {
+                root.child(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |_, cx| {
                     let _ = entity.update(cx, |this, cx| {
                         this.open_combo = None;
                         cx.notify();

@@ -5,27 +5,29 @@ use crate::display_diagnostics::{OtherMonitor, OtherSnapshot, Rect, System};
 
 /// `StartupOptions.IsAdmin`: running as root.
 pub fn is_elevated() -> bool {
-    // The owner of `/proc/self` is the process's user on Linux; elsewhere `id -u` says it.
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt as _;
-        if let Ok(meta) = std::fs::metadata("/proc/self") {
-            return meta.uid() == 0;
+        unsafe extern "C" {
+            fn geteuid() -> u32;
         }
-        std::process::Command::new("id").arg("-u").output().ok().is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
+        // SAFETY: `geteuid` is a POSIX libc function with no arguments or preconditions.
+        unsafe { geteuid() == 0 }
     }
     #[cfg(not(unix))]
     false
 }
 
-fn command(program: &str, args: &[&str]) -> Option<String> {
-    std::process::Command::new(program)
-        .args(args)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|s| !s.is_empty())
+fn command_abs(programs: &[&str], args: &[&str]) -> Option<String> {
+    programs.iter().find_map(|program| {
+        debug_assert!(program.starts_with('/'), "command_abs requires an absolute path: {program}");
+        std::process::Command::new(program)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+    })
 }
 
 /// `RuntimeInformation.OSDescription`: `macOS <version>` on macOS; the name in `/etc/os-release` on Linux; otherwise
@@ -33,7 +35,7 @@ fn command(program: &str, args: &[&str]) -> Option<String> {
 fn os_description() -> String {
     if cfg!(target_os = "macos") {
         // `Environment.OSVersion.Version` has three parts: 15.1 is 15.1.0.
-        if let Some(version) = command("sw_vers", &["-productVersion"]) {
+        if let Some(version) = command_abs(&["/usr/bin/sw_vers"], &["-productVersion"]) {
             let parts = version.split('.').count();
             return format!("macOS {version}{}", ".0".repeat(3usize.saturating_sub(parts)));
         }
@@ -44,7 +46,12 @@ fn os_description() -> String {
             return name;
         }
     }
-    command("uname", &["-srv"]).unwrap_or_else(|| std::env::consts::OS.to_string())
+    command_abs(&["/usr/bin/uname", "/bin/uname"], &["-srv"]).unwrap_or_else(|| std::env::consts::OS.to_string())
+}
+
+/// `GetOperatingSystemProductName`: the same name Display diagnostics reports here.
+pub fn os_product_name() -> String {
+    os_description()
 }
 
 fn variable(name: &str) -> Option<String> {
@@ -82,4 +89,20 @@ pub fn collect(inputs: Inputs) -> System {
         desktop: variable("XDG_CURRENT_DESKTOP"),
         monitors,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn os_product_name_is_non_empty_and_uses_no_bare_commands() {
+        assert!(!os_product_name().trim().is_empty());
+        let _ = is_elevated();
+        let src = include_str!("display_other.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap();
+        for bare in ["\"id\"", "\"sw_vers\"", "\"uname\""] {
+            assert!(!prod.contains(bare), "bare PATH lookup {bare} in display_other.rs");
+        }
+    }
 }

@@ -1076,6 +1076,22 @@ pub fn migrate_from_legacy_with_secrets(
     let mut table = FileTypeRouteTable::default();
     let mut report = MigrationReport::default();
 
+    // A value legacy ShareX stored encrypted that cannot be read here goes into the instance as it is in the file: the
+    // instance then refuses to upload until it is entered again, instead of sending it empty.
+    let with_blobs;
+    let uploaders = if uploaders.legacy_secrets.counts().1 > 0 {
+        report.unmapped.extend(crate::legacy_secrets::unreadable_report(uploaders));
+        match crate::legacy_secrets::with_unreadable_blobs(uploaders) {
+            Ok(c) => {
+                with_blobs = c;
+                &with_blobs
+            }
+            Err(_) => uploaders,
+        }
+    } else {
+        uploaders
+    };
+
     // Helper: get or create a default instance for a built-in uploader.
     let ensure_builtin = |table: &mut FileTypeRouteTable, report: &mut MigrationReport, uploader_id: &str| -> String {
         if let Some(existing) = table

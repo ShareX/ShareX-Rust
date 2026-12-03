@@ -5,6 +5,7 @@ pub mod about_window;
 pub mod analyze_image_options;
 pub mod analyze_image_window;
 pub mod animated_gif_maker_window;
+pub mod animated_gif_trimmer_window;
 pub mod before_upload_window;
 pub mod borderless_window_window;
 pub mod after_capture_window;
@@ -16,9 +17,18 @@ pub mod custom_uploader_settings;
 pub mod debug_log_window;
 pub mod destination_form;
 pub mod destination_menu_model;
+mod destination_accounts;
+mod destination_fields;
+mod destination_pages;
 pub mod destination_settings;
+// The instances and routes screens (R008), built only with `routes-ui`.
+#[cfg(feature = "routes-ui")]
+pub mod destination_routes;
+#[cfg(feature = "routes-ui")]
 mod destination_ftp_view;
+#[cfg(feature = "routes-ui")]
 mod destination_s3_view;
+#[cfg(feature = "routes-ui")]
 mod destination_settings_form_view;
 pub mod display_diagnostics;
 pub mod display_diagnostics_window;
@@ -32,10 +42,12 @@ pub mod color_picker_window;
 pub mod hash_checker_window;
 pub mod history;
 pub mod hotkey_settings;
+pub mod hotkey_snippets;
 pub mod hotkeys;
 pub mod icon_converter_window;
 pub mod icon_pack_prompt;
 pub mod image_combiner_window;
+pub mod auto_capture_window;
 pub mod background_remover_window;
 pub mod comparison_slider;
 pub mod image_comparer_window;
@@ -59,9 +71,14 @@ pub mod mouse_highlighter;
 pub mod mouse_highlighter_settings;
 pub mod notification;
 pub mod network_monitor_window;
+pub mod oauth_listener_window;
 pub mod ocr_window;
 pub mod pin_to_screen;
+pub mod recent_tasks;
 pub mod pin_to_screen_options;
+pub mod photo_editor;
+pub mod picker_types;
+pub mod pixel_editor;
 pub(crate) mod platform;
 pub(crate) mod progress_ui;
 pub mod qr_code_window;
@@ -71,9 +88,11 @@ pub mod response_window;
 pub mod ruler;
 pub mod screen_color_picker;
 pub mod screen_recording;
+pub mod scrolling_capture_window;
 pub mod start_screen;
 pub mod settings_transfer;
 pub(crate) mod startup;
+mod startup_log;
 pub mod print;
 pub mod print_window;
 pub mod sound;
@@ -88,6 +107,11 @@ pub mod upload_dialogs;
 pub mod update_check;
 pub mod upload_info;
 pub mod upload_jobs;
+pub mod video_converter_window;
+pub mod video_player_window;
+pub mod video_thumbnailer_window;
+pub mod trimmer_timeline;
+pub mod video_trimmer_window;
 pub mod watch_folders;
 pub mod tray;
 pub(crate) mod tray_menu;
@@ -355,15 +379,81 @@ pub fn find_cli_workflow(name: &str, state: &AppState) -> Option<TaskSettings> {
         .map(|h| h.task_settings.clone())
 }
 
-/// `TaskHelpers.ImportCustomUploader`: reads a `.sxcu` file, appends it to `custom_uploaders_list`, updates the
-/// selected custom uploader index(es) and default task destinations, and saves settings.
+/// `TaskHelpers.ImportCustomUploader`'s confirmation: the destinations it would be active for (`images/texts/files/urls`),
+/// or `None` for an uploader with no destination type, which is only offered to be added.
+pub fn custom_uploader_destinations_text(dest: CustomUploaderDestinationType) -> Option<String> {
+    let mut list = Vec::new();
+    if dest.contains(CustomUploaderDestinationType::ImageUploader) {
+        list.push("images");
+    }
+    if dest.contains(CustomUploaderDestinationType::TextUploader) {
+        list.push("texts");
+    }
+    if dest.contains(CustomUploaderDestinationType::FileUploader) {
+        list.push("files");
+    }
+    if dest.contains(CustomUploaderDestinationType::URLShortener) || dest.contains(CustomUploaderDestinationType::URLSharingService) {
+        list.push("urls");
+    }
+    (!list.is_empty()).then(|| list.join("/"))
+}
+
+/// `TaskHelpers.ImportCustomUploader`: reads a `.sxcu` file and asks first, as ShareX does: "add it?" for an uploader
+/// with no destination type, else "set it as the active custom uploader for images/texts/...?" (Yes adds and
+/// activates it, No only adds it, Cancel does nothing). A file that can't be read shows the error.
+pub fn import_custom_uploader(path: &Path, cx: &mut App) {
+    use crate::message_box::{Buttons, DialogResult, Icon, MessageBox};
+    use sharex_l10n::{main as m, tr};
+    let item = match std::fs::read_to_string(path).map_err(anyhow::Error::from).and_then(|t| CustomUploaderItem::from_json(&t)) {
+        Ok(item) => item,
+        Err(e) => {
+            log::error!("importing custom uploader {} failed: {e:#}", path.display());
+            crate::message_box::show_error(format!("{e:#}"), "ShareX".into(), |_| {}, cx);
+            return;
+        }
+    };
+    let name = item.display_name();
+    let destinations = custom_uploader_destinations_text(item.destination_type);
+    let (text, buttons) = match &destinations {
+        None => (tr(m::TaskHelpers_AddCustomUploaderConfirmation).replace("{0}", &name), Buttons::YesNo),
+        Some(d) => (tr(m::TaskHelpers_SetActiveCustomUploaderConfirmation).replace("{0}", &name).replace("{1}", d), Buttons::YesNoCancel),
+    };
+    let mb = MessageBox::new(text, tr(m::TaskHelpers_CustomUploaderConfirmationTitle).to_owned(), buttons).icon(Icon::Question);
+    let path = path.to_path_buf();
+    crate::message_box::show_over_active(
+        mb,
+        move |result, _, cx| {
+            let activate = match (result, destinations.is_some()) {
+                (DialogResult::Yes, true) => true,
+                (DialogResult::No, true) | (DialogResult::Yes, false) => false,
+                _ => return,
+            };
+            let index = add_custom_uploader(item, activate, AppState::get_mut(cx));
+            log::info!("imported custom uploader #{index} from {}", path.display());
+            main_window::refresh(cx);
+        },
+        cx,
+    );
+}
+
+/// [`import_custom_uploader_into_state`] for a file, adding it as active (the tests' shortcut past the question).
 pub fn import_custom_uploader_into_state(path: &Path, state: &mut AppState) -> anyhow::Result<usize> {
     let text = std::fs::read_to_string(path)?;
     let item = CustomUploaderItem::from_json(&text)?;
+    Ok(add_custom_uploader(item, true, state))
+}
+
+/// Appends `item` to the custom uploaders and, with `activate`, makes it the selected custom uploader and the default
+/// task's destination for each of its types; then saves.
+pub fn add_custom_uploader(item: CustomUploaderItem, activate: bool, state: &mut AppState) -> usize {
     let dest = item.destination_type;
     state.uploaders.custom_uploaders_list.push(item);
     let index = state.uploaders.custom_uploaders_list.len() - 1;
     let idx = index as i32;
+    if !activate {
+        state.save();
+        return index;
+    }
 
     if dest.contains(CustomUploaderDestinationType::ImageUploader) {
         state.uploaders.custom_image_uploader_selected = idx;
@@ -387,7 +477,7 @@ pub fn import_custom_uploader_into_state(path: &Path, state: &mut AppState) -> a
     }
 
     state.save();
-    Ok(index)
+    index
 }
 
 fn check_custom_uploader(cmd: &CliCommand, cx: &mut App) -> bool {
@@ -396,13 +486,7 @@ fn check_custom_uploader(cmd: &CliCommand, cx: &mut App) -> bool {
     }
     if let Some(raw) = cmd.parameter.as_deref().filter(|s| has_extension_ignore_case(s, "sxcu")) {
         match resolve_cli_file_path(raw) {
-            Some(path) => match import_custom_uploader_into_state(&path, AppState::get_mut(cx)) {
-                Ok(idx) => {
-                    log::info!("imported custom uploader #{idx} from {}", path.display());
-                    main_window::refresh(cx);
-                }
-                Err(e) => log::error!("importing custom uploader {} failed: {e:#}", path.display()),
-            },
+            Some(path) => import_custom_uploader(&path, cx),
             None => log::warn!("custom uploader file not found: {raw}"),
         }
     }
@@ -428,18 +512,44 @@ fn check_cli_hotkey(cmd: &CliCommand, cx: &mut App) -> bool {
     if job == HotkeyType::None {
         return true;
     }
-    let file_path = match cmd.parameter.as_deref().filter(|s| !s.is_empty()) {
-        Some(raw) => match resolve_cli_file_path(raw) {
-            Some(path) => Some(path),
-            None => {
-                log::error!("file not found for -{}: {raw}", cmd.command);
-                return true;
-            }
-        },
-        None => None,
-    };
-    jobs::execute_job_with_file(job, None, file_path, cx);
+    // A forwarded `sharex -RectangleRegion` (a compositor key binding) starts here; the second process's own start
+    // is not counted.
+    sharex_capture::profile::start(&format!("command -{} received", cmd.command));
+    match cli_hotkey_file(cmd.parameter.as_deref(), resolve_cli_file_path) {
+        CliHotkeyFile::None => jobs::execute_job_with_file(job, None, None, cx),
+        CliHotkeyFile::Found(path) => jobs::execute_job_with_file(job, None, Some(path), cx),
+        CliHotkeyFile::Missing(text) => {
+            log::error!("file not found for -{}: {text}", cmd.command);
+            message_box::show_over_active(message_box::MessageBox::error(text), |_, _, _| {}, cx);
+        }
+    }
     true
+}
+
+/// The file a hotkey command such as `-StripMetadata <file>` runs with (`ShareXCLIManager.CheckParameterForFilePath`).
+#[derive(Debug, PartialEq, Eq)]
+enum CliHotkeyFile {
+    /// No parameter: the job runs as from its hotkey.
+    None,
+    /// The parameter names an existing file.
+    Found(PathBuf),
+    /// The parameter names no file: the job does not run and this error text is shown. C# throws
+    /// `FileNotFoundException` here and only logs it; the box is ours (D063).
+    Missing(String),
+}
+
+/// Decides [`CliHotkeyFile`] for the hotkey command's parameter, with `resolve` finding the file
+/// ([`resolve_cli_file_path`] outside tests). The check runs in the instance that runs the job, which is the running
+/// instance for a forwarded launch: the forwarding process starts no UI (`forwarded_launch_needs_window`), and it already
+/// made an existing relative file absolute before sending.
+fn cli_hotkey_file(parameter: Option<&str>, resolve: impl FnOnce(&str) -> Option<PathBuf>) -> CliHotkeyFile {
+    match parameter.filter(|s| !s.is_empty()) {
+        None => CliHotkeyFile::None,
+        Some(raw) => match resolve(raw) {
+            Some(path) => CliHotkeyFile::Found(path),
+            None => CliHotkeyFile::Missing(format!("Could not find file '{raw}'.")),
+        },
+    }
 }
 
 fn check_cli_workflow(cmd: &CliCommand, cx: &mut App) -> bool {
@@ -578,6 +688,8 @@ pub fn run(options: StartOptions, cx: &mut App) {
 /// [`run`] with the personal folder already detected (`PersonalPathManager.Initialize` runs once, before the single
 /// instance check), so its errors are shown here even when the caller detected it.
 pub fn run_detected(options: StartOptions, startup: sharex_core::paths::PersonalPathStartup, cx: &mut App) {
+    // The Image Editor's effects draw their text through the Photo editor's glyph pipeline, as SkiaSharp draws it.
+    sharex_photo_editor::effect_text::install();
     let paths = startup.paths;
     if let Some(file) = paths.log_file() {
         let result = sharex_core::debug_log::get().set_file(&file);
@@ -585,16 +697,14 @@ pub fn run_detected(options: StartOptions, startup: sharex_core::paths::Personal
             log::warn!("cannot write the log file {}: {e}", file.display());
         }
     }
-    log::info!("personal folder: {}{}", paths.personal_folder.display(), if paths.sandbox { " (sandbox)" } else { "" });
-    if let Some(method) = &startup.detection_method {
-        log::info!("Personal path detection method: {method}");
-    }
+    startup_log::write(&paths, startup.detection_method.as_ref().map(ToString::to_string));
     let state = AppState::load(paths);
     state.paths.create_folders(&state.screenshots_folder());
     integration::register_missing_file_types(state.paths.portable, state.paths.sandbox);
     let silent = options.silent || state.config.silent_run;
     let start_screen = start_screen::should_show(&state.config, state.paths.sandbox);
     cx.set_global(state);
+    state::watch_save_failures(cx);
     apply_theme(cx);
     theme::watch_system(cx);
     init_screen_color_picker(cx);
@@ -602,6 +712,8 @@ pub fn run_detected(options: StartOptions, startup: sharex_core::paths::Personal
     notification::init(cx);
     // ShareX keeps running in the tray when its windows close; `exit` quits.
     cx.set_quit_mode(gpui::QuitMode::Explicit);
+    // A window the system closes is removed the way GPUI closes one itself (#1039).
+    sharex_ui::native::close_windows_through_gpui(cx);
 
     // The personal folder errors come before any other window (`PersonalPathManager.Initialize`). Then the start
     // screen, and ShareX starts when it closes (`Program.cs`).
@@ -634,12 +746,17 @@ pub fn show_forwarded_startup_errors(startup: sharex_core::paths::PersonalPathSt
     theme::init_for_message_box(&config.theme_options, cx);
     sharex_l10n::set_language(&language_code(config.language));
     cx.set_quit_mode(gpui::QuitMode::Explicit);
+    // Closing a box with its caption's close button or Alt+F4 goes through GPUI, as in the app (#1039, #1067).
+    sharex_ui::native::close_windows_through_gpui(cx);
     message_box::show_startup_errors(startup.errors, |cx| cx.quit(), cx);
 }
 
 /// The rest of `run`, after the start screen: recent colors, hotkeys, tray, the main window and the command line.
 fn start(options: StartOptions, silent: bool, cx: &mut App) {
     bind_recent_colors(cx);
+    bind_browser_path(cx);
+    // `RecentManager.InitItems`, before the main window lists its tasks.
+    recent_tasks::init(cx);
     hotkeys::init(cx);
     tray::init(cx);
     // Without a tray icon a silent start would leave no way to reach ShareX.
@@ -660,10 +777,23 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
         actions_toolbar::show(cx);
     }
     // From here on a second launch's arguments run in this instance (`SingleInstanceCommandRouter.MarkReady`).
-    let receiver = FORWARDED_ARGS.1.clone();
+    start_forwarded_args_loop(FORWARDED_ARGS.1.clone(), cx);
+}
+
+/// Flushes `cx.defer` callbacks queued during [`start`] and then handles arguments forwarded by later launches
+/// (`SingleInstanceCommandRouter.MarkReady`).
+///
+/// GPUI runs the `Application::run` launch callback outside an `App::update`, so effects queued there wait for the
+/// next update to flush. With a main window that happens as soon as the window opens or receives an event; on a silent
+/// start with a tray icon no window opens, so deferred startup jobs such as `-silent -PhotoEditor` and
+/// `-silent -PixelEditor` would sit idle until something else updated the app. An empty `cx.update` at the start of
+/// this foreground task runs right after startup returns and drains those deferred effects before forwarded arguments
+/// are processed.
+fn start_forwarded_args_loop(receiver: async_channel::Receiver<Vec<String>>, cx: &mut App) {
     cx.spawn(async move |cx| {
+        cx.update(|_| {});
         while let Ok(args) = receiver.recv().await {
-            let _ = cx.update(|cx| handle_forwarded_args(args, cx));
+            cx.update(|cx| handle_forwarded_args(args, cx));
         }
     })
     .detach();
@@ -683,7 +813,7 @@ pub fn forward_args(args: Vec<String>) -> Result<(), String> {
 /// bring the main window to the front, otherwise the same code path as the start options runs them. Unlike the C# app
 /// it does not raise the main window for a job, so `-RectangleRegion` from a key binding does not pop it up first.
 fn handle_forwarded_args(args: Vec<String>, cx: &mut App) {
-    log::info!("arguments received: {args:?}");
+    log::info!("arguments received: {}", startup_log::command_line(args.iter().map(std::ffi::OsString::from)));
     if args.is_empty() {
         if let Err(e) = main_window::show(cx) {
             log::error!("opening the main window failed: {e:#}");
@@ -694,6 +824,25 @@ fn handle_forwarded_args(args: Vec<String>, cx: &mut App) {
 }
 
 /// Saves the settings and quits (`ApplicationLifecycle.ForceClose`).
+/// What [`restart`] asked for: 0 nothing, 1 a restart, 2 a restart as administrator.
+static RESTART: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// `ApplicationLifecycle.Restart(asAdmin)`: ShareX exits, and starts again once it has (`RestartIfRequested`), the
+/// launcher seeing to it after the app is gone ([`take_restart_request`]).
+pub fn restart(as_admin: bool, cx: &mut App) {
+    RESTART.store(if as_admin { 2 } else { 1 }, std::sync::atomic::Ordering::SeqCst);
+    exit(cx);
+}
+
+/// Whether [`restart`] ran, and whether as administrator.
+pub fn take_restart_request() -> Option<bool> {
+    match RESTART.swap(0, std::sync::atomic::Ordering::SeqCst) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
 pub fn exit(cx: &mut App) {
     hotkeys::shutdown(cx);
     mouse_highlighter::stop(cx);
@@ -782,6 +931,14 @@ fn bind_recent_colors(cx: &mut App) {
     .detach();
 }
 
+/// `HelpersOptions.BrowserPath = settings.BrowserPath` (`ApplicationSettingsRuntime.ApplyCore`): links open in the
+/// chosen browser, from now on and whenever the setting changes.
+fn bind_browser_path(cx: &mut App) {
+    sharex_core::shell::set_browser_path(AppState::get(cx).config.browser_path.as_deref().unwrap_or(""));
+    cx.observe_global::<AppState>(|cx| sharex_core::shell::set_browser_path(AppState::get(cx).config.browser_path.as_deref().unwrap_or("")))
+        .detach();
+}
+
 /// Shares `ApplicationConfig.RecentColors` with the color pickers, and lets their screen color picker button pick
 /// from the frozen screen.
 pub fn init_color_pickers(cx: &mut App) {
@@ -821,6 +978,24 @@ mod tests {
 
     fn sandbox_state(dir: &Path) -> AppState {
         AppState::load(AppPaths { personal_folder: dir.to_path_buf(), portable: false, sandbox: true })
+    }
+
+    #[test]
+    fn a_missing_hotkey_file_is_an_error_naming_it() {
+        let dir = temp_dir("hotkey-file");
+        let file = dir.join("shot.png");
+        std::fs::write(&file, b"png").unwrap();
+        let existing = file.to_string_lossy().into_owned();
+        let missing = dir.join("gone.png").to_string_lossy().into_owned();
+
+        assert_eq!(cli_hotkey_file(None, resolve_cli_file_path), CliHotkeyFile::None);
+        assert_eq!(cli_hotkey_file(Some(""), resolve_cli_file_path), CliHotkeyFile::None);
+        assert_eq!(cli_hotkey_file(Some(&existing), resolve_cli_file_path), CliHotkeyFile::Found(file.clone()));
+        assert_eq!(cli_hotkey_file(Some(&missing), resolve_cli_file_path), CliHotkeyFile::Missing(format!("Could not find file '{missing}'.")));
+        // A folder is not a file (`File.Exists`).
+        let folder = dir.to_string_lossy().into_owned();
+        assert_eq!(cli_hotkey_file(Some(&folder), resolve_cli_file_path), CliHotkeyFile::Missing(format!("Could not find file '{folder}'.")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1036,6 +1211,14 @@ mod tests {
     }
 
     #[test]
+    fn the_import_question_names_the_destinations() {
+        use CustomUploaderDestinationType as D;
+        assert_eq!(custom_uploader_destinations_text(D::ImageUploader), Some("images".into()));
+        assert_eq!(custom_uploader_destinations_text(D::ImageUploader | D::FileUploader | D::URLShortener | D::URLSharingService), Some("images/files/urls".into()));
+        assert_eq!(custom_uploader_destinations_text(D::None), None);
+    }
+
+    #[test]
     fn each_extension_message_starts_the_csharp_job() {
         use NativeMessagingJob as J;
         let job = |json: &str| native_messaging_job(NativeMessagingInput::from_json(json).unwrap());
@@ -1078,5 +1261,74 @@ mod tests {
         let shorten = NativeMessagingInput::from_json(r#"{"Action":"shortenurl","URL":"https://example.com"}"#).unwrap();
         assert_eq!(shorten.action, NativeMessagingAction::ShortenURL);
         assert_eq!(shorten.url, "https://example.com");
+    }
+
+    #[test]
+    fn startup_loop_flushes_deferred_effects_without_an_open_window() {
+        let (platform, _) = crate::sys::test_platform::SilentStartupPlatform::new();
+        let ran_without_flush = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = ran_without_flush.clone();
+        gpui::Application::with_platform(platform).run(move |cx| {
+            cx.defer(move |_| flag.set(true));
+        });
+        assert!(!ran_without_flush.get(), "GPUI does not flush launch-callback effects without an update");
+
+        let (platform, _) = crate::sys::test_platform::SilentStartupPlatform::new();
+        let ran_with_flush = std::rc::Rc::new(std::cell::Cell::new(false));
+        let flag = ran_with_flush.clone();
+        gpui::Application::with_platform(platform).run(move |cx| {
+            let (_tx, rx) = async_channel::bounded(1);
+            cx.defer(move |_| flag.set(true));
+            start_forwarded_args_loop(rx, cx);
+        });
+        assert!(ran_with_flush.get());
+    }
+
+    #[test]
+    fn silent_startup_opens_photo_and_pixel_editors_without_main_window() {
+        for (flag, expected_title) in [
+            ("-PhotoEditor", "ShareX - Photo editor"),
+            ("-PixelEditor", "ShareX - Pixel editor"),
+        ] {
+            let dir = temp_dir(&format!("silent-startup-{}", flag.trim_start_matches('-')));
+            let state = sandbox_state(&dir);
+            let (platform, opened_titles) = crate::sys::test_platform::SilentStartupPlatform::new();
+            let options = StartOptions::parse(vec!["-silent".into(), flag.into()]);
+            assert!(options.silent);
+
+            gpui::Application::with_platform(platform).run(move |cx| {
+                cx.set_global(state);
+                apply_language(cx);
+                let (_tx, rx) = async_channel::bounded(1);
+                use_command_line_args(&options, cx);
+                start_forwarded_args_loop(rx, cx);
+            });
+
+            assert_eq!(opened_titles.borrow().as_slice(), &[expected_title], "silent startup with {flag}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn forwarded_cli_args_open_photo_and_pixel_editors_without_main_window() {
+        let dir = temp_dir("silent-forwarded-editors");
+        let state = sandbox_state(&dir);
+        let (platform, opened_titles) = crate::sys::test_platform::SilentStartupPlatform::new();
+        let (tx, rx) = async_channel::bounded(4);
+        tx.try_send(vec!["-silent".into(), "-PhotoEditor".into()]).unwrap();
+        tx.try_send(vec!["-silent".into(), "-PixelEditor".into()]).unwrap();
+        drop(tx);
+
+        gpui::Application::with_platform(platform).run(move |cx| {
+            cx.set_global(state);
+            apply_language(cx);
+            start_forwarded_args_loop(rx, cx);
+        });
+
+        assert_eq!(
+            opened_titles.borrow().as_slice(),
+            &["ShareX - Photo editor", "ShareX - Pixel editor"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

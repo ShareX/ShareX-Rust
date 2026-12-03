@@ -1,21 +1,27 @@
 //! Pin to screen options (`ShareX.Tools/Tools/PinToScreen/PinToScreenOptionsWindow.axaml`): size and opacity,
 //! placement, appearance and the minimized preview of a pinned image, saved with Save and dropped with Cancel.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
+use sharex_ui::tooltip::TooltipExt as _;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, size, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, FontWeight,
+    div, prelude::FluentBuilder, px, size, App, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
     Window, WindowBounds,
 };
 use sharex_core::settings::task::PinToScreenOptions;
 use sharex_core::ContentAlignment;
-use sharex_icons::app as i;
 use sharex_l10n::{tools as t, tr};
 use sharex_theme::Palette;
-use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+
+/// The border and background colors' picker: a bare `ColorView` in a `Button.Flyout`
+/// (`PinToScreenOptionsWindow.axaml:82`, `:89`). `ColorView` has alpha and no eyedropper.
+const COLOR_PICKER: ColorPickerKind = ColorPickerKind::FlyoutView;
 use sharex_ui::controls::disabled_foreground;
 use sharex_ui::combo::{self, ComboKeys};
-use sharex_ui::{dialog, fields, form, hsla, icon, Theme};
+use sharex_ui::{dialog, fields, form, hsla, Theme};
 use std::rc::Rc;
 
 /// A `NumericUpDown` of the window, with its range and format (`FormatString`).
@@ -143,17 +149,37 @@ pub fn placement_name(p: ContentAlignment) -> &'static str {
 
 type OnSave = Rc<dyn Fn(PinToScreenOptions, &mut App)>;
 
-/// Opens the options window for `options`, above `owner` (the pinned image, which may be always on top); Save hands
-/// the changed options to `on_save`.
-pub fn show(options: PinToScreenOptions, owner: Option<crate::platform::Owner>, on_save: impl Fn(PinToScreenOptions, &mut App) + 'static, cx: &mut App) {
-    // 760x560, MinWidth 700, MinHeight 520.
-    let bounds = Bounds::centered(None, size(px(760.0), px(560.0)), cx);
+/// `CenterOwner`: where a window of `size` goes centred on `owner` (`PixelRect.CenterRect`), moved inside `area` (the
+/// work area of the owner's monitor) where it fits there. All in desktop pixels.
+pub fn centred_on(owner: (i32, i32, i32, i32), size: (i32, i32), area: Option<(i32, i32, i32, i32)>) -> (i32, i32) {
+    let (x, y) = sharex_ui::window_place::center_rect(owner, size);
+    let Some((ax, ay, aw, ah)) = area else { return (x, y) };
+    (x.min(ax + aw - size.0).max(ax), y.min(ay + ah - size.1).max(ay))
+}
+
+/// Opens the options window for `options`, above `owner` (the pinned image, which may be always on top) and centred on
+/// it (`CenterOwner`; `owner_rect` in desktop pixels, on the display `display`); Save hands the changed options to
+/// `on_save`. Returns the window, once open.
+pub fn show(
+    options: PinToScreenOptions,
+    owner: Option<crate::platform::Owner>,
+    owner_rect: Option<(i32, i32, i32, i32)>,
+    display: Option<gpui::DisplayId>,
+    on_save: impl Fn(PinToScreenOptions, &mut App) + 'static,
+    cx: &mut App,
+) -> Option<gpui::AnyWindowHandle> {
+    // 760x560, MinWidth 700, MinHeight 520, CenterOwner.
+    let bounds = sharex_ui::window_place::centered_on_owner(owner_rect, display, size(px(760.0), px(560.0)), cx);
     let title = SharedString::from(tr(t::PinToScreenOptionsWindow_ShareX_Pin_to_Screen_options));
     let window_options = gpui::WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
         window_min_size: Some(size(px(700.0), px(520.0))),
         is_resizable: true,
+        // `ShowDialog(this)`: modal, and transient for the pin before it is mapped on X11, where a tiling window
+        // manager would tile it otherwise (#1184). The pin has the keyboard: its gear was just clicked.
+        kind: sharex_ui::native::owned_dialog_kind(),
+        display_id: display,
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
@@ -163,11 +189,18 @@ pub fn show(options: PinToScreenOptions, owner: Option<crate::platform::Owner>, 
         if let Some(owner) = owner {
             crate::platform::set_owner(window, owner);
         }
+        // Where the window manager places new windows (X11), it is centred on the pin now, as `centered_on_owner` does
+        // elsewhere before it opens, kept on the work area of the pin's monitor (#1168).
+        if let Some(owner_rect) = owner_rect.filter(|_| sharex_ui::native::wm_places_windows(window))
+            && let Some((_, _, w, h)) = crate::platform::placed_window_rect(window)
+        {
+            let centre = (owner_rect.0 + owner_rect.2 / 2, owner_rect.1 + owner_rect.3 / 2);
+            let (x, y) = centred_on(owner_rect, (w, h), crate::platform::work_area_at(centre));
+            crate::platform::set_placed_window_rect(window, (x, y, w, h), cx);
+        }
         cx.new(|cx| OptionsWindow::new(options, on_save, window, cx))
     });
-    if let Err(e) = opened {
-        log::error!("opening the Pin to screen options failed: {e:#}");
-    }
+    opened.map(Into::into).map_err(|e| log::error!("opening the Pin to screen options failed: {e:#}")).ok()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -245,7 +278,7 @@ impl OptionsWindow {
             return;
         }
         let color = if target == ColorTarget::Border { self.options.border_color.0 } else { self.options.background_color.0 };
-        let picker = cx.new(|cx| ColorPicker::new(color, window, cx));
+        let picker = cx.new(|cx| ColorPicker::new(color, window, cx).kind(COLOR_PICKER));
         let subscription = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &ColorPickerEvent, _, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 match target {
@@ -274,21 +307,11 @@ impl OptionsWindow {
     /// A `NumericUpDown` (height 40): the number box, with the two spinner buttons side by side on the right.
     fn numeric(&self, field: Field, enabled: bool, p: &Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let state = self.input(field).clone();
-        let fg = if enabled { p.text } else { disabled_foreground(p) };
-        let hover = hsla(p.control_background_hover);
-        let spin = |suffix: &'static str, key: &'static str, delta: i32, last: bool| {
-            div()
-                .id(SharedString::from(format!("pin-{field:?}-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .border_l_1()
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(enabled, |d| d.hover(move |s| s.bg(hover)).on_click(cx.listener(move |this, _, window, cx| this.step(field, delta, window, cx))))
-                .child(icon(key, 24.0, fg))
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let ((min, max), value) = (field.range(), field.get(&self.options));
+        let spin = |suffix: &'static str, up: bool, delta: i32| {
+            let on = enabled && if up { value < max } else { value > min };
+            form::spin_button(SharedString::from(format!("pin-{field:?}-{suffix}")), up, on, p, cx.listener(move |this, _, window, cx| this.step(field, delta, window, cx)))
         };
         sharex_ui::focus::skip_input(&state, !enabled, cx);
         form::text_box_frame(enabled, p)
@@ -300,7 +323,8 @@ impl OptionsWindow {
             .items_center()
             .child(div().flex_1().min_w_0().when(field.spinner(), |d| d.mr(px(6.0))).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0(), field.label()).disabled(!enabled), &state)))
             .when(field.spinner(), |d| {
-                d.child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", i::CHEVRON_UP, 1, false)).child(spin("down", i::CHEVRON_DOWN, -1, true)))
+                // The spinner reaches the frame's right border.
+                d.pr(px(0.0)).child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", true, 1)).child(spin("down", false, -1)))
             })
             .when(!field.spinner(), |d| d.pr(px(8.0)))
             .into_any_element()
@@ -320,8 +344,8 @@ impl OptionsWindow {
             .flex()
             .items_center()
             .justify_center()
-            .child(div().size(px(20.0)).rounded(px(3.0)).border_1().border_color(hsla(p.border)).bg(hsla(color)))
-            .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.into(), window, cx))
+            .child(div().size(px(20.0)).rounded(px(3.0)).scaled_border(1.0).border_color(hsla(p.border)).bg(hsla(color)))
+            .button_tip_if_enabled(enabled, tip)
             .when(enabled, |d| d.on_click(cx.listener(move |this, e, window, cx| this.toggle_picker(target, e, window, cx))));
         let mut el = div().relative().flex_none().child(button);
         if let Some((open, picker, _)) = &self.picker
@@ -334,7 +358,7 @@ impl OptionsWindow {
                             .id(SharedString::from(format!("{id}-popup")))
                             .occlude()
                             .bg(hsla(p.control_background))
-                            .border_1()
+                            .scaled_border(1.0)
                             .border_color(hsla(p.border))
                             .rounded(px(4.0))
                             .p(px(8.0))
@@ -380,7 +404,7 @@ impl OptionsWindow {
         let mut el = div().relative().flex_1().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
         if self.placement_open {
             let list = form::combo_list("pin-placement-list", names, selected, 180.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
-            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().right_0().child(list)).with_priority(3));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el.into_any_element()
     }
@@ -390,7 +414,7 @@ impl OptionsWindow {
 fn tool_panel(heading: &'static str, p: &Palette) -> gpui::Div {
     div()
         .bg(hsla(p.background_panel))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .rounded(px(4.0))
         .p(px(12.0))
@@ -427,6 +451,7 @@ fn switch_row(id: &'static str, label: &'static str, on: bool, p: &Palette, on_t
 
 impl Render for OptionsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let o = self.options.clone();
@@ -478,7 +503,7 @@ impl Render for OptionsWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -523,6 +548,25 @@ impl Render for OptionsWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn options_open_centred_on_the_pin_inside_the_work_area() {
+        let area = Some((0, 0, 1920, 1040));
+        // A 400x300 pin in the middle: centred on it.
+        assert_eq!(centred_on((760, 370, 400, 300), (762, 583), area), (579, 229));
+        // A pin in the bottom right corner (Default position): moved in, as far as the work area's edges.
+        assert_eq!(centred_on((1490, 710, 420, 320), (762, 583), area), (1158, 457));
+        // Without a work area it stays centred, off the screen or not.
+        assert_eq!(centred_on((1490, 710, 420, 320), (762, 583), None), (1319, 579));
+        // A window bigger than the work area keeps its top left on it.
+        assert_eq!(centred_on((0, 0, 100, 100), (2000, 1200), area), (0, 0));
+    }
+
+    #[test]
+    fn color_picker_has_alpha_and_no_eyedropper() {
+        // #1069: `ColorView` has no eyedropper, and this window ignores `PickFromScreen`.
+        assert!(COLOR_PICKER.has_alpha() && !COLOR_PICKER.has_eyedropper() && COLOR_PICKER.in_button_flyout());
+    }
 
     #[test]
     fn each_number_box_is_named_after_its_label() {

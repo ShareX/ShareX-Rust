@@ -143,12 +143,12 @@ fn personal_folder_preview(cx: &App) -> std::path::PathBuf {
 
 /// `OnBrowsePersonalFolderClick`: picks a folder and puts it in the text box.
 fn browse_personal_folder(cx: &mut App) {
-    browse_folder(set_personal_path_text, cx);
+    browse_folder(tr(m::ApplicationSettingsWindow_ChooseShareXPersonalFolderPath), set_personal_path_text, cx);
 }
 
-/// `PickFolderAsync`: asks for a folder and hands its path to `set`.
-fn browse_folder(set: fn(String, &mut App), cx: &mut App) {
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+/// `PickFolderAsync`: asks for a folder with the picker's `title` and hands its path to `set`.
+fn browse_folder(title: impl Into<gpui::SharedString>, set: fn(String, &mut App), cx: &mut App) {
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(title), cx);
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await {
             if let Some(folder) = paths.into_iter().next() {
@@ -182,6 +182,7 @@ fn screenshots_folder_preview(paths: &sharex_core::paths::AppPaths, config: &sha
 /// The screenshots folder preview with the Open button at its right end (`Grid ColumnDefinitions="*,Auto"`).
 fn preview_with_open(preview: String) -> Row {
     let preview = SharedString::from(preview);
+    let texts = [preview.clone(), tr(m::ApplicationSettingsWindow_Open).into()];
     Row::Custom(std::rc::Rc::new(move |_window, cx| {
         use gpui::{div, px, IntoElement, ParentElement, Styled};
         let theme = sharex_ui::Theme::get(cx);
@@ -196,6 +197,7 @@ fn preview_with_open(preview: String) -> Row {
             }))
             .into_any_element()
     }))
+    .search_text(texts)
 }
 
 /// `OpenPersonalFolder` (`FileHelpers.OpenFolder`): opens the previewed folder, or says it does not exist.
@@ -270,6 +272,11 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         Row::combo(tr(m::ApplicationSettingsWindow_LanguageLabel), language_names(), |cx| AppState::get(cx).config.language.index(), |i, cx| {
                             AppState::get_mut(cx).config.language = SupportedLanguage::ALL[i];
                             crate::apply_language(cx);
+                        })
+                        // `LanguageOption`'s template: the translate icon for Automatic, else the language's flag.
+                        .leading(|i, window, cx| {
+                            let p = sharex_ui::Theme::get(cx).palette.clone();
+                            SupportedLanguage::ALL.get(i).map(|&language| crate::start_screen::language_mark(language, &p, window))
                         }),
                         check!(m::ApplicationSettingsWindow_ShowTrayIcon, show_tray),
                         check!(m::ApplicationSettingsWindow_MinimizeToTrayOnStart, silent_run).enabled_when(|cx| AppState::get(cx).config.show_tray),
@@ -289,6 +296,8 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         Row::button(tr(m::ApplicationSettingsWindow_EditQuickTaskMenu), |_, cx| crate::quick_task_menu_editor::open(cx)),
                     ],
                 )
+                // `StackPanel Spacing="6"`, where the other cards keep 4.
+                .spacing(6.0)
                 .label_width(220.0),
             ]
             .into_iter()
@@ -415,7 +424,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
                             |v, cx| AppState::get_mut(cx).config.custom_screenshots_path = v,
                             vec![(
                                 tr(m::ApplicationSettingsWindow_Browse).into(),
-                                std::rc::Rc::new(|_, cx| browse_folder(|v, cx| AppState::get_mut(cx).config.custom_screenshots_path = v, cx)),
+                                std::rc::Rc::new(|_, cx| browse_folder(tr(m::ApplicationSettingsWindow_ChooseScreenshotsFolderPath), |v, cx| AppState::get_mut(cx).config.custom_screenshots_path = v, cx)),
                             )],
                         ),
                         // `AttachFilenamePatternMenu`: each with the variables it can use.
@@ -539,6 +548,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
             title: tr(m::ApplicationSettingsWindow_Print).into(),
             cards: vec![Card::untitled(vec![
                 other_check(m::ApplicationSettingsWindow_DontShowImagePrintSettingsDialog, "DontShowPrintSettingsDialog", false),
+                Row::button(tr(m::ApplicationSettingsWindow_ImagePrintSettings), show_image_print_settings),
                 Row::check(
                     tr(m::ApplicationSettingsWindow_DontShowWindowsPrintDialog),
                     |cx| !AppState::get(cx).config.other_bool("PrintSettings.ShowPrintDialog", true),
@@ -685,11 +695,30 @@ pub fn pages(cx: &App) -> Vec<Page> {
     pages
 }
 
+/// `ApplicationSettingsViewModel.ShowImagePrintSettings`: captures the active monitor and opens the Print window in
+/// preview-only mode as a modal dialog of Application settings.
+fn show_image_print_settings(window: &mut gpui::Window, cx: &mut App) {
+    let task = AppState::get(cx).config.default_task_settings.clone();
+    let Some(image) = crate::jobs::capture_active_monitor(&task) else { return };
+    let settings = crate::print::PrintSettings::load(&AppState::get(cx).config);
+    crate::print_window::show(std::sync::Arc::new(image), settings, true, Some(window.window_handle()), cx);
+}
+
 /// The open Application settings window: opening it again brings it to the front (`ApplicationSettingsIntegration.Show`).
 #[derive(Default)]
 struct OpenWindow(Option<gpui::WindowHandle<sharex_ui::settings::SettingsView>>);
 
 impl gpui::Global for OpenWindow {}
+
+/// Selects the open window's first page (General), as `Reload` does after an import or reset. Deferred, so it can
+/// be called while the window is being updated.
+fn select_first_page(cx: &mut App) {
+    cx.defer(|cx| {
+        if let Some(handle) = cx.try_global::<OpenWindow>().and_then(|w| w.0) {
+            let _ = handle.update(cx, |view, _, cx| view.select("general", cx));
+        }
+    });
+}
 
 /// Opens the Application settings window; settings are saved when it closes.
 pub fn open(cx: &mut App) {
@@ -706,6 +735,10 @@ pub fn open(cx: &mut App) {
             // `Reload` and opening the Integration page read the startup state again (`RefreshStartWithWindows`).
             crate::startup::refresh(cx);
             let _ = handle.update(cx, |view, window, cx| {
+                // `StatusMessage`: the banner above the pages.
+                view.status = Some(std::rc::Rc::new(backup::status));
+                view.busy = Some(std::rc::Rc::new(backup::busy));
+                backup::window_opened(cx);
                 view.on_select = Some(std::rc::Rc::new(|id, cx| {
                     if id == "integration" {
                         crate::startup::refresh(cx);

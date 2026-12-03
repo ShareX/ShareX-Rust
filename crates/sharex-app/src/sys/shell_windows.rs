@@ -24,6 +24,9 @@ pub const AVAILABLE: bool = true;
 /// The file manager entries are for Linux.
 pub const FILE_MANAGER_AVAILABLE: bool = false;
 
+/// The native messaging host is registered in the registry, not with manifest files.
+pub const NATIVE_MESSAGING: Option<crate::integration::native_messaging::Layout> = None;
+
 fn wide(s: &str) -> Vec<u16> {
     std::ffi::OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
 }

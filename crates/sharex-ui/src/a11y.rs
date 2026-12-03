@@ -180,9 +180,52 @@ fn non_empty(name: SharedString) -> Option<SharedString> {
 }
 
 /// Names `element` (a combo box or a text box after its label, a button after its tooltip), unless `name` is empty.
+/// Inside [`with_help`], it also takes that help text.
 pub fn name<E: StatefulInteractiveElement>(element: E, name: impl Into<SharedString>) -> E {
+    let element = scoped_help(element);
     match non_empty(name.into()) {
         Some(name) => element.aria_label(name),
+        None => element,
+    }
+}
+
+/// Gives `element` `text` as its description, the nearest AccessKit has to the help text Avalonia makes of a control's
+/// `ToolTip.Tip` (`AutomationProperties.HelpText`): the accessibility help on macOS, where Avalonia puts `HelpText`
+/// too, AT-SPI's description on Linux (X11 and Wayland), and UI Automation's `FullDescription` on Windows. Windows
+/// screen readers find C#'s text under `HelpText`, which AccessKit 0.34 fills only from an empty text box's
+/// placeholder (DIFFERENCES.md). A no-op on an element that isn't a node (no id or no role).
+pub fn help_text<E: StatefulInteractiveElement>(element: E, text: impl Into<SharedString>) -> E {
+    match non_empty(text.into()) {
+        Some(text) => element.aria_description(text),
+        None => element,
+    }
+}
+
+thread_local! {
+    /// The help text [`with_help`] hands the controls built inside it.
+    static SCOPED_HELP: std::cell::RefCell<Option<SharedString>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Builds a settings row with a tooltip (`Row(label, editor, tooltip)`, `ToolTip.SetTip` on the editor): the control
+/// nodes `build` makes there and then with [`name`], [`check_box`] or [`RangeA11y::apply`] get `text` as their help
+/// text: a combo box, a number box, a check box. A control drawn later (a `RenderOnce` button) or one that sets its own
+/// description after naming itself doesn't.
+pub fn with_help<R>(text: SharedString, build: impl FnOnce() -> R) -> R {
+    /// Puts the outer help text back even if `build` panics.
+    struct Restore(Option<SharedString>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = self.0.take();
+            SCOPED_HELP.with(|h| *h.borrow_mut() = outer);
+        }
+    }
+    let _restore = Restore(SCOPED_HELP.with(|h| h.replace(Some(text))));
+    build()
+}
+
+fn scoped_help<E: StatefulInteractiveElement>(element: E) -> E {
+    match SCOPED_HELP.with(|h| h.borrow().clone()) {
+        Some(text) => help_text(element, text),
         None => element,
     }
 }
@@ -267,7 +310,7 @@ pub fn button<E: StatefulInteractiveElement>(element: E, name: impl Into<SharedS
 
 /// Makes `element` a `CheckBox` named `name`, checked or not.
 pub fn check_box<E: StatefulInteractiveElement>(element: E, name: impl Into<SharedString>, checked: bool) -> E {
-    ControlA11y::check_box(name, checked).apply(element)
+    ControlA11y::check_box(name, checked).apply(scoped_help(element))
 }
 
 /// Makes `element` a toggle switch named `name`, on or off.
@@ -338,7 +381,7 @@ impl RangeA11y {
     /// Puts `role` (`Slider`, or `SpinButton` for a number box), the name and the range on `element`, with
     /// `on_step` answering Increment (`true`) and Decrement (`false`).
     pub fn apply<E: StatefulInteractiveElement>(self, element: E, role: Role, on_step: std::rc::Rc<dyn Fn(bool, &mut Window, &mut App)>) -> E {
-        let mut element = element
+        let mut element = scoped_help(element)
             .role(role)
             .aria_numeric_value(self.value)
             .aria_min_numeric_value(self.min)
@@ -358,7 +401,8 @@ impl RangeA11y {
 
 /// Names a text box after its label. gpui-component's `Input` is already a `TextInput` node (a `PasswordInput` when
 /// masked) with its text as the value; without a name it would read its placeholder, and ShareX's text boxes draw
-/// their watermark themselves.
+/// their watermark themselves ([`crate::fields::watermark`]), which [`crate::text_menu::input`] hands to the node as
+/// its placeholder.
 pub fn text_input(input: gpui::component::input::Input, name: impl Into<SharedString>) -> gpui::component::input::Input {
     match non_empty(name.into()) {
         Some(name) => input.aria_label(name),
@@ -366,8 +410,41 @@ pub fn text_input(input: gpui::component::input::Input, name: impl Into<SharedSt
     }
 }
 
+thread_local! {
+    /// The watermark each text box drew in the frame being built, by its input state: [`note_watermark`].
+    static WATERMARKS: std::cell::RefCell<std::collections::HashMap<gpui::EntityId, SharedString>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Records that the text box of `state` draws `text` as its watermark in this frame. C#'s `TextBox` gives its
+/// `PlaceholderText` to UI Automation as the box's `HelpText` (measured on Avalonia 12, #1136); GPUI Kit's `Input` gives
+/// its placeholder to AccessKit, which makes it the `HelpText` while the box is empty. The watermark is drawn while the
+/// parent view renders, before the box is laid out, so [`crate::text_menu::input`] finds it when it draws the input of
+/// the same state in the same frame. A box that draws a watermark of its own instead of [`crate::fields::watermark`]
+/// calls this with it while it renders, and draws its input through [`crate::text_menu::input`].
+pub fn note_watermark(state: gpui::EntityId, text: SharedString) {
+    WATERMARKS.with(|w| w.borrow_mut().insert(state, text));
+}
+
+/// The watermark [`note_watermark`] recorded for `state` in this frame, once.
+pub(crate) fn take_watermark(state: gpui::EntityId) -> Option<SharedString> {
+    WATERMARKS.with(|w| w.borrow_mut().remove(&state))
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_rows_help_text_reaches_only_the_controls_built_inside_it() {
+        let read = || SCOPED_HELP.with(|h| h.borrow().clone());
+        assert_eq!(read(), None);
+        let inside = with_help("outer".into(), || {
+            let nested = with_help("inner".into(), read);
+            (read(), nested)
+        });
+        assert_eq!(inside, (Some("outer".into()), Some("inner".into())));
+        assert_eq!(read(), None);
+    }
+
     use super::*;
 
     #[test]

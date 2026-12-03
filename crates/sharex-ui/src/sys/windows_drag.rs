@@ -1,7 +1,9 @@
 //! Dragging files out of a window on Windows, as Avalonia's `DoDragDrop` does it for `DataTransferItem.CreateFile`:
-//! OLE's drag loop with a drop source that allows the copy effect only, and a data object with the files as
-//! `CF_HDROP` and nothing else. There is no drag image: the C# app sets none, so only the cursor shows the drag.
+//! OLE's drag loop with a drop source that allows the copy effect (copy or move for the toast), and a data object with the files as
+//! `CF_HDROP` and nothing else. There is no drag image: the C# app sets none, so only the cursor shows the drag. It also
+//! reads the system's pointer settings: the drag rectangle and what the wheel scrolls per notch.
 
+use crate::file_drag::Effects;
 use gpui::{App, Window, WindowId};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::Cell;
@@ -18,7 +20,7 @@ use windows::Win32::System::Com::{
     STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
-use windows::Win32::System::Ole::{DoDragDrop, IDropSource, IDropSource_Impl, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY};
+use windows::Win32::System::Ole::{DoDragDrop, IDropSource, IDropSource_Impl, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::SHCreateStdEnumFmtEtc;
 
@@ -40,20 +42,30 @@ pub fn file_drag_source() -> Option<WindowId> {
 
 /// Starts the drag loop for `files`. It runs from a task, not inside the pointer event that started it: the loop
 /// pumps messages until the drop, and GPUI must be free to handle them, as the drop may land on one of ShareX's own
-/// windows. One drag runs at a time.
-pub fn start_file_drag(window: &Window, cx: &mut App, files: Vec<PathBuf>) {
-    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+/// windows. One drag runs at a time: returns false when one is still running. `on_end` runs when the loop returns.
+pub fn start_file_drag(window: &Window, cx: &mut App, files: Vec<PathBuf>, effects: Effects, on_end: Box<dyn FnOnce(&mut App)>) -> bool {
+    let Ok(handle) = HasWindowHandle::window_handle(window) else { return false };
     if !matches!(handle.as_raw(), RawWindowHandle::Win32(_)) || SOURCE.get().is_some() {
-        return;
+        return false;
     }
     SOURCE.set(Some(window.window_handle().window_id()));
-    cx.spawn(async move |_| {
-        if let Err(e) = drag_files(&files) {
+    cx.spawn(async move |cx| {
+        if let Err(e) = drag_files(&files, allowed_effects(effects)) {
             log::warn!("cannot drag {} file(s) out: {e}", files.len());
         }
         SOURCE.set(None);
+        cx.update(on_end);
     })
     .detach();
+    true
+}
+
+/// The effects the drop target is offered (`DragDropEffects` as Avalonia passes them to `DoDragDrop`).
+fn allowed_effects(effects: Effects) -> DROPEFFECT {
+    match effects {
+        Effects::Copy => DROPEFFECT_COPY,
+        Effects::CopyOrMove => DROPEFFECT_COPY | DROPEFFECT_MOVE,
+    }
 }
 
 /// Avalonia's `OleDragSource`: the drag goes on while the left button is down, drops when it comes up, and Esc
@@ -178,11 +190,13 @@ impl IDataObject_Impl for FileData_Impl {
     }
 }
 
-fn drag_files(files: &[PathBuf]) -> windows::core::Result<()> {
+fn drag_files(files: &[PathBuf], allowed: DROPEFFECT) -> windows::core::Result<()> {
     let data: IDataObject = FileData { hdrop: hdrop_bytes(files) }.into();
     let source: IDropSource = DropSource.into();
     let mut effect = DROPEFFECT::default();
-    unsafe { DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect) }.ok()
+    let result = unsafe { DoDragDrop(&data, &source, allowed, &mut effect) };
+    log::debug!("dragged {} file(s) out, allowed {:#x}: {result:?}, effect {:#x}", files.len(), allowed.0, effect.0);
+    result.ok()
 }
 
 #[cfg(test)]
@@ -199,4 +213,23 @@ mod tests {
         assert_eq!(text, "C:\\a\\one.png\0D:\\b\\two.txt\0\0");
         assert_eq!(std::mem::size_of::<windows::Win32::UI::Shell::DROPFILES>(), 20);
     }
+
+    #[test]
+    fn effects_are_ole_drop_effects() {
+        assert_eq!(allowed_effects(Effects::Copy), DROPEFFECT(1));
+        assert_eq!(allowed_effects(Effects::CopyOrMove), DROPEFFECT(3), "copy and move, as the toast offers them");
+    }
+}
+
+/// The lines and characters GPUI scrolls per wheel notch (vertical, and Shift or horizontal), as it reads them; 3 when
+/// a setting can't be read.
+pub(crate) fn wheel_amounts() -> (f32, f32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWHEELSCROLLCHARS, SPI_GETWHEELSCROLLLINES};
+    let setting = |action: u32| {
+        let mut value: u32 = 0;
+        // SAFETY: both actions write one u32 into `value`.
+        let ok = unsafe { SystemParametersInfoW(action, 0, &mut value as *mut u32 as *mut _, 0) } != 0;
+        if ok { value as f32 } else { 3.0 }
+    };
+    (setting(SPI_GETWHEELSCROLLLINES), setting(SPI_GETWHEELSCROLLCHARS))
 }

@@ -53,7 +53,7 @@ pub fn navigation(cx: &App) -> Vec<NavSection> {
     if uploads {
         v.push(menu(tr(m::MainMenuBuilder_Upload), i::UPLOAD, upload_menu));
     }
-    v.push(menu(tr(m::MainMenuBuilder_Workflows), i::WORKFLOWS, workflows_menu));
+    v.push(menu(tr(m::MainMenuBuilder_Workflows), i::WORKFLOWS, |cx| workflows_menu(cx, false)));
     v.push(NavSection { label: tr(m::MainMenuBuilder_Tools), icon: i::WRENCH, action: NavAction::Grid(tools_source()) });
     v.push(menu(tr(m::MainMenuBuilder_AfterCaptureTasks), i::AFTER_CAPTURE_TASKS, after_capture_menu));
     if uploads {
@@ -97,12 +97,15 @@ fn capture_menu(cx: &App, hide: bool) -> Vec<FlyoutEntry> {
         FlyoutEntry::parent(tr(m::MainMenuBuilder_Window), i::WINDOW, move |cx| window_menu(cx, hide)),
         FlyoutEntry::parent(tr(m::MainMenuBuilder_Monitor), i::MONITOR, move |cx| monitor_menu(cx, hide)),
         FlyoutEntry::item(tr(m::MainMenuBuilder_Region), i::REGION, self::capture(CaptureKind::Region, hide)),
-        FlyoutEntry::item(tr(m::MainMenuBuilder_RegionTransparent), i::REGION_TRANSPARENT, not_ported("Region (Transparent)")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_RegionTransparent), i::REGION_TRANSPARENT, move |cx| {
+            let task = AppState::get(cx).default_task_settings();
+            jobs::transparent_region_from_menu(task, hide, cx);
+        }),
         FlyoutEntry::item(tr(m::MainMenuBuilder_LastRegion), i::LAST_REGION, self::capture(CaptureKind::LastRegion, hide)),
         FlyoutEntry::item(tr(m::MainMenuBuilder_ScreenRecording), i::SCREEN_RECORDING, job(HotkeyType::ScreenRecorder)),
         FlyoutEntry::item(tr(m::MainMenuBuilder_ScreenRecordingGif), i::FILM, job(HotkeyType::ScreenRecorderGIF)),
-        FlyoutEntry::item(tr(m::MainMenuBuilder_ScrollingCapture), i::SCROLLING_CAPTURE, not_ported("Scrolling capture")),
-        FlyoutEntry::item(tr(m::MainMenuBuilder_AutoCapture), i::AUTO_CAPTURE, not_ported("Auto capture")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_ScrollingCapture), i::SCROLLING_CAPTURE, |cx| crate::scrolling_capture_window::start_stop(AppState::get(cx).default_task_settings(), cx)),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_AutoCapture), i::AUTO_CAPTURE, |cx| crate::auto_capture_window::show(AppState::get(cx).default_task_settings(), cx)),
         FlyoutEntry::Separator,
         FlyoutEntry::item(tr(m::MainMenuBuilder_ShowCursor), i::POINTER, |cx| {
             let c = AppState::get_mut(cx).config.default_task_settings.capture_settings.get_or_insert_with(Default::default);
@@ -114,37 +117,34 @@ fn capture_menu(cx: &App, hide: bool) -> Vec<FlyoutEntry> {
 }
 
 fn format_delay(v: f64) -> String {
-    let s = format!("{v:.1}");
-    s.trim_end_matches(".0").to_string()
+    sharex_core::locale::decimal_up_to(v, 1)
 }
 
+/// `BuildWindowMenu`: the visible windows with their icons; one is restored, activated and captured
+/// (`new CaptureWindow(handle).Capture(!_trayMenu)`).
 fn window_menu(_: &App, hide: bool) -> Vec<FlyoutEntry> {
-    let windows: Vec<_> = sharex_capture::windows();
-    let mut seen = std::collections::HashSet::new();
-    let mut items: Vec<FlyoutEntry> = windows
+    let mut items: Vec<FlyoutEntry> = sharex_capture::visible_windows()
         .into_iter()
-        .filter(|w| !w.title.trim().is_empty() && seen.insert(w.title.clone()))
         .map(|w| {
+            // `Truncate(50, "...")`.
             let title: String = if w.title.chars().count() > 50 { w.title.chars().take(50).collect::<String>() + "..." } else { w.title.clone() };
-            let rect = w.bounds;
-            FlyoutEntry::item(title, "", move |cx| {
-                let mut task = AppState::get(cx).default_task_settings();
-                task.job = HotkeyType::CustomWindow;
-                window_capture(rect, task, hide, cx);
-            })
+            let handle = w.handle;
+            let entry = FlyoutEntry::item(title, "", move |cx| {
+                let task = AppState::get(cx).default_task_settings();
+                // `AllowAutoHideForm`: the main window is not hidden when it is the window captured.
+                let own = crate::main_window::native_handle(cx).is_some_and(|h| h as u64 == handle);
+                jobs::capture(CaptureKind::Window(handle), task, hide && !own, cx);
+            });
+            match sharex_tools::inspect_window::icon(handle as isize) {
+                Some(icon) => entry.image_icon(crate::main_window::thumbnails::to_render_image(icon)),
+                None => entry,
+            }
         })
         .collect();
     if items.is_empty() {
         items.push(FlyoutEntry::disabled(tr(m::MainMenuBuilder_NoWindowsFound), i::WINDOW));
     }
     items
-}
-
-fn window_capture(rect: sharex_capture::PixelRect, task: TaskSettings, hide: bool, cx: &mut App) {
-    let mut task = task;
-    let cs = task.capture_settings.get_or_insert_with(Default::default);
-    cs.capture_custom_region = sharex_core::drawing::DRect { x: rect.x, y: rect.y, width: rect.width as i32, height: rect.height as i32 };
-    jobs::capture(CaptureKind::CustomRegion, task, hide, cx);
 }
 
 fn monitor_menu(_: &App, hide: bool) -> Vec<FlyoutEntry> {
@@ -193,18 +193,24 @@ fn upload_menu(_: &App) -> Vec<FlyoutEntry> {
         }),
         FlyoutEntry::item(tr(m::MainMenuBuilder_UploadText), i::FILE_TEXT, job(HotkeyType::UploadText)),
         FlyoutEntry::item(tr(m::MainMenuBuilder_UploadUrl), i::LINK, job(HotkeyType::UploadURL)),
-        FlyoutEntry::item(tr(m::MainMenuBuilder_DragAndDropUpload), i::DRAG_DROP_UPLOAD, not_ported("Drag and drop upload")),
+        FlyoutEntry::item(tr(m::MainMenuBuilder_DragAndDropUpload), i::DRAG_DROP_UPLOAD, job(HotkeyType::DragDropUpload)),
         FlyoutEntry::item(tr(m::MainMenuBuilder_ShortenUrl), i::SHORT_LINK, job(HotkeyType::ShortenURL)),
     ]
 }
 
-/// `BuildWorkflowsMenu`: the hotkeys' jobs, with their hotkeys.
-fn workflows_menu(cx: &App) -> Vec<FlyoutEntry> {
+/// `MainMenuBuilder.BuildWorkflowsMenu`: the hotkeys' jobs, with their hotkeys.
+fn workflows_menu(cx: &App, tray: bool) -> Vec<FlyoutEntry> {
     let state = AppState::get(cx);
+    workflow_entries(&state.hotkeys.hotkeys, state.config.workflows_only_show_edited, tray)
+}
+
+/// The workflows of `hotkeys`, then, in the main window's menu only (`if (!_trayMenu)`), a separator and "Add workflows
+/// from Hotkey settings...": the tray's menu has the workflows alone.
+fn workflow_entries(hotkeys: &[sharex_core::settings::HotkeySettings], only_edited: bool, tray: bool) -> Vec<FlyoutEntry> {
     let mut items = Vec::new();
-    for (index, hotkey) in state.hotkeys.hotkeys.iter().enumerate() {
+    for (index, hotkey) in hotkeys.iter().enumerate() {
         let t = &hotkey.task_settings;
-        if t.job == HotkeyType::None || (state.config.workflows_only_show_edited && t.is_using_default_settings()) {
+        if t.job == HotkeyType::None || (only_edited && t.is_using_default_settings()) {
             continue;
         }
         let mut title = t.display_name();
@@ -218,6 +224,9 @@ fn workflows_menu(cx: &App) -> Vec<FlyoutEntry> {
             let Some(h) = AppState::get(cx).hotkeys.hotkeys.get(index).cloned() else { return };
             jobs::execute_job(h.task_settings.job, Some(h.task_settings), cx);
         }));
+    }
+    if tray {
+        return items;
     }
     if !items.is_empty() {
         items.push(FlyoutEntry::Separator);
@@ -342,6 +351,10 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
         e.badge = Some(tr(m::MainMenuBuilder_NewBadge).into());
         e
     };
+    let mut photo_editor = new_badge(t!(MainMenuBuilder_PhotoEditor, i::LAYERS));
+    photo_editor.action = Rc::new(job(HotkeyType::PhotoEditor));
+    let mut pixel_editor = new_badge(t!(MainMenuBuilder_PixelEditor, i::PIXEL_EDITOR));
+    pixel_editor.action = Rc::new(job(HotkeyType::PixelEditor));
     let mut image_editor = t!(MainMenuBuilder_ImageEditor, i::IMAGE_EDITOR);
     image_editor.action = Rc::new(job(HotkeyType::ImageEditor));
     let mut ruler = t!(MainMenuBuilder_Ruler, i::MEASURE);
@@ -387,7 +400,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
         ToolCategory::new(
             tr(m::MainMenuBuilder_ToolCategoryImages),
             vec![
-                t!(MainMenuBuilder_BackgroundRemover, i::BACKGROUND_REMOVER),
+                ToolEntry { action: Rc::new(job(HotkeyType::BackgroundRemover)), ..t!(MainMenuBuilder_BackgroundRemover, i::BACKGROUND_REMOVER) },
                 ToolEntry { action: Rc::new(job(HotkeyType::IconConverter)), ..t!(MainMenuBuilder_IconConverter, i::ICON_CONVERTER) },
                 ToolEntry { action: Rc::new(job(HotkeyType::ImageBeautifier)), ..t!(MainMenuBuilder_ImageBeautifier, i::IMAGE_BEAUTIFIER) },
                 ToolEntry { action: Rc::new(job(HotkeyType::ImageCombiner)), ..t!(MainMenuBuilder_ImageCombiner, i::COMBINE) },
@@ -398,8 +411,8 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 image_resizer,
                 image_splitter,
                 image_thumbnailer,
-                new_badge(t!(MainMenuBuilder_PhotoEditor, i::LAYERS)),
-                new_badge(t!(MainMenuBuilder_PixelEditor, i::PIXEL_EDITOR)),
+                photo_editor,
+                pixel_editor,
                 image_viewer,
                 image_watermark,
             ],
@@ -408,11 +421,11 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
             tr(m::MainMenuBuilder_ToolCategoryVideo),
             vec![
                 ToolEntry { action: Rc::new(crate::animated_gif_maker_window::show), ..t!(MainMenuBuilder_AnimatedGifMaker, i::ANIMATED_GIF_MAKER) },
-                t!(MainMenuBuilder_AnimatedGifTrimmer, i::SCISSORS_FRAME),
-                t!(MainMenuBuilder_VideoConverter, i::VIDEO_CONVERTER),
-                t!(MainMenuBuilder_VideoPlayer, i::CIRCLE_PLAY),
-                t!(MainMenuBuilder_VideoThumbnailer, i::CLAPPERBOARD),
-                t!(MainMenuBuilder_VideoTrimmer, i::SCISSORS),
+                ToolEntry { action: Rc::new(job(HotkeyType::AnimatedGifTrimmer)), ..t!(MainMenuBuilder_AnimatedGifTrimmer, i::SCISSORS_FRAME) },
+                ToolEntry { action: Rc::new(job(HotkeyType::VideoConverter)), ..t!(MainMenuBuilder_VideoConverter, i::VIDEO_CONVERTER) },
+                ToolEntry { action: Rc::new(|cx| crate::video_player_window::show(None, cx)), ..t!(MainMenuBuilder_VideoPlayer, i::CIRCLE_PLAY) },
+                ToolEntry { action: Rc::new(job(HotkeyType::VideoThumbnailer)), ..t!(MainMenuBuilder_VideoThumbnailer, i::CLAPPERBOARD) },
+                ToolEntry { action: Rc::new(job(HotkeyType::VideoTrimmer)), ..t!(MainMenuBuilder_VideoTrimmer, i::SCISSORS) },
             ],
         ),
         ToolCategory::new(
@@ -422,7 +435,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 hash_checker,
                 index_folder,
                 { let mut e = t!(MainMenuBuilder_Metadata, i::TAG); e.action = Rc::new(job(HotkeyType::Metadata)); e },
-                t!(MainMenuBuilder_OCR, i::TEXT_RECOGNITION),
+                ToolEntry { action: Rc::new(job(HotkeyType::OCR)), ..t!(MainMenuBuilder_OCR, i::TEXT_RECOGNITION) },
                 ToolEntry { action: Rc::new(job(HotkeyType::QRCode)), ..t!(MainMenuBuilder_QRCode, i::QR_CODE) },
                 t!(MainMenuBuilder_RemoteStorageBrowser, i::REMOTE_STORAGE_BROWSER),
             ],
@@ -738,13 +751,42 @@ fn debug_menu(cx: &App) -> Vec<FlyoutEntry> {
         FlyoutEntry::item(tr(m::MainMenuBuilder_DisplayDiagnostics), i::MONITOR, crate::display_diagnostics_window::show),
     ];
     if uploads {
-        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestImageUpload), i::IMAGE_UPLOAD, not_ported("Test image upload")));
-        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestTextUpload), i::FILE_UPLOAD, not_ported("Test text upload")));
-        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestFileUpload), i::UPLOAD, not_ported("Test file upload")));
-        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestUrlShortener), i::SHORT_LINK, not_ported("Test URL shortener")));
-        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestUrlSharing), i::SHARE, not_ported("Test URL sharing")));
+        // `MainFormCommand.Test*`: the ShareX logo, a line of text and the website, with the default task.
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestImageUpload), i::IMAGE_UPLOAD, |cx| test_image_upload(false, cx)));
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestTextUpload), i::FILE_UPLOAD, |cx| {
+            let task = AppState::get(cx).default_task_settings();
+            crate::upload_jobs::upload_text(tr(m::MainForm_tsmiTestTextUpload_Click_Text_upload_test).to_owned(), task, false, cx);
+        }));
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestFileUpload), i::UPLOAD, |cx| test_image_upload(true, cx)));
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestUrlShortener), i::SHORT_LINK, |cx| {
+            let task = AppState::get(cx).default_task_settings();
+            crate::upload_jobs::shorten_url(WEBSITE.to_owned(), task, cx);
+        }));
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_TestUrlSharing), i::SHARE, |cx| {
+            let task = AppState::get(cx).default_task_settings();
+            crate::upload_jobs::share_url(WEBSITE.to_owned(), task, cx);
+        }));
     }
     v
+}
+
+/// `Links.Website`.
+const WEBSITE: &str = "https://getsharex.com";
+
+/// `UploadManager.UploadImage(ShareXResources.Logo)`, or with `as_file` `UploadImage(Logo, ImageDestination.FileUploader,
+/// DefaultTaskSettings.FileDestination)`: the logo uploaded and nothing else (`AfterCaptureJob = UploadImageToHost`).
+fn test_image_upload(as_file: bool, cx: &mut App) {
+    static LOGO: &[u8] = include_bytes!("../../../legacy/ShareX.HelpersLib/Resources/ShareX_Logo.png");
+    let Ok(logo) = image::load_from_memory_with_format(LOGO, image::ImageFormat::Png) else { return };
+    let mut task = AppState::get(cx).default_task_settings();
+    task.use_default_after_capture_job = false;
+    task.after_capture_job = AfterCaptureTasks::UploadImageToHost;
+    if as_file {
+        task.use_default_destinations = false;
+        task.image_destination = "FileUploader".to_owned();
+        task.image_file_destination = task.file_destination.clone();
+    }
+    crate::tasks::run_capture_task(logo.into_rgba8(), Default::default(), task, cx);
 }
 
 /// `BuildTrayMenu`.
@@ -752,12 +794,11 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
     let state = AppState::get(cx);
     let uploads = !state.config.disable_upload;
     let hotkeys_disabled = state.config.disable_hotkeys;
-    let mut v = crate::screen_recording::recording_tray_entries(cx);
-    v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Capture), i::CAMERA, |cx| capture_menu(cx, false)));
+    let mut v = vec![FlyoutEntry::parent(tr(m::MainMenuBuilder_Capture), i::CAMERA, |cx| capture_menu(cx, false))];
     if uploads {
         v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Upload), i::UPLOAD, upload_menu));
     }
-    v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Workflows), i::WORKFLOWS, workflows_menu));
+    v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Workflows), i::WORKFLOWS, |cx| workflows_menu(cx, true)));
     v.push(FlyoutEntry::grid_parent(tr(m::MainMenuBuilder_Tools), i::WRENCH, tools_source()));
     v.push(FlyoutEntry::Separator);
     v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_AfterCaptureTasks), i::AFTER_CAPTURE_TASKS, after_capture_menu));
@@ -783,7 +824,8 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_History), i::HISTORY, job(HotkeyType::OpenHistory)));
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ImageHistory), i::IMAGE_HISTORY, job(HotkeyType::OpenImageHistory)));
     v.push(FlyoutEntry::Separator);
-    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_RestartAsAdministrator), i::RESTART_AS_ADMIN, not_ported("Restart as administrator")));
+    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_RestartAsAdministrator), i::RESTART_AS_ADMIN, |cx| crate::restart(true, cx)));
+    v.extend(crate::recent_tasks::tray_entry(cx));
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ActionsToolbar), i::TOOLBAR, job(HotkeyType::ToggleActionsToolbar)));
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ShowShareX), i::WINDOW, job(HotkeyType::OpenMainWindow)));
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_Exit), i::EXIT, job(HotkeyType::ExitShareX)));
@@ -793,6 +835,26 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tray_lists_the_workflows_alone_and_the_main_menu_adds_hotkey_settings() {
+        use sharex_core::settings::HotkeySettings;
+        let workflow = |job| HotkeySettings { task_settings: TaskSettings { job, ..Default::default() }, ..Default::default() };
+        let hotkeys = vec![workflow(HotkeyType::OpenHistory), workflow(HotkeyType::None), workflow(HotkeyType::OpenHistory)];
+        let labels = |entries: Vec<FlyoutEntry>| -> Vec<String> {
+            entries.into_iter().map(|e| match e { FlyoutEntry::Item(i) => i.label.to_string(), _ => "-".into() }).collect()
+        };
+        let tray = labels(workflow_entries(&hotkeys, false, true));
+        assert_eq!(tray.len(), 2);
+        assert!(!tray.contains(&"-".to_string()));
+        let main = labels(workflow_entries(&hotkeys, false, false));
+        assert_eq!(&main[..2], &tray[..]);
+        assert_eq!(main[2], "-");
+        assert_eq!(main[3], tr(m::MainMenuBuilder_AddWorkflowsFromHotkeySettings));
+        // Without workflows the tray's menu is empty, the main window's has the item alone.
+        assert!(workflow_entries(&[], false, true).is_empty());
+        assert_eq!(labels(workflow_entries(&[], false, false)), vec![tr(m::MainMenuBuilder_AddWorkflowsFromHotkeySettings).to_string()]);
+    }
 
     #[test]
     fn picks_write_to_the_task_settings_they_are_given() {

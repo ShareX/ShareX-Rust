@@ -8,6 +8,9 @@
 //!
 //! A left press on the preview shows its image in the image viewer (`ImageViewerWindowIntegration.ShowImage`).
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::tasks::TaskItem;
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, ClickEvent, Context, Corners, Entity,
@@ -23,7 +26,7 @@ use sharex_theme::{Palette, Rgba8};
 use sharex_ui::controls::IconButton;
 use sharex_ui::flyout::FlyoutMenu;
 use sharex_ui::scroll_bar::ScrollBarExt;
-use sharex_ui::{accent_gradient, hsla, icon, tooltip::Tooltip, Theme};
+use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::DataKind;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -254,7 +257,7 @@ pub fn show(task: TaskItem, upload_ms: Option<u128>, auto_close: bool, cx: &mut 
     let mut parser = crate::upload_info::new_parser();
     let formats = create_formats(&UploadInfo { task: &task, upload_ms }, &custom, &mut parser, &exists);
     let title = SharedString::from(title(&task, &exists));
-    let bounds = Bounds::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
@@ -499,8 +502,8 @@ impl AfterUploadWindow {
             )
     }
 
-    fn format_list(&self, p: &Palette, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let hover = hsla(p.control_background_hover);
+    /// `pointer` tracks the pointer over the formats, keyed by index as the item elements are.
+    fn format_list(&self, p: &Palette, pointer: &Entity<sharex_ui::list_item::ListPointer>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = sharex_ui::focus::keyboard_focused(&self.list_focus, window, cx);
         let mut rows = sharex_ui::a11y::list_box(div().id("after-upload-formats"), self.formats.len())
             .map(|d| sharex_ui::focus::list_area(d, &self.list_focus))
@@ -529,7 +532,9 @@ impl AfterUploadWindow {
                     .gap(px(10.0))
                     .text_color(fg)
                     .when(selected, |d| d.bg(accent_gradient(p)))
-                    .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                    // `ListBoxItem:pointerover` takes `Control.Background.Hover` and `:selected` the accent; the window's
+                    // styles win over Fluent's pressed fill, and a press selects at once.
+                    .map(|d| sharex_ui::list_item::hover_fill_clickable(d, SharedString::from(index.to_string()), (!selected).then_some(p.control_background_hover), pointer, window, cx))
                     .child(
                         div()
                             .w(px(130.0))
@@ -548,26 +553,30 @@ impl AfterUploadWindow {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .font_family("Cascadia Mono")
+                            .text_font("Cascadia Mono")
                             .text_size(px(12.0))
-                            .tooltip(move |window, cx| Tooltip::view(text.clone(), window, cx))
+                            .tip(text.clone())
                             .child(item.text.clone()),
                     )
                     .when(focused && selected, |d| d.child(sharex_ui::combo::focus_ring(p)))
-                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                        // Another item takes the focus from the pointer, without the focus rectangle.
-                        if this.selected != Some(index) {
-                            sharex_ui::focus::moved_without_adorner(window, cx);
-                        }
-                        window.focus(&this.list_focus, cx);
-                        this.select(index, cx);
-                        // `OnFormatDoubleTapped`.
-                        if e.click_count() == 2 {
+                    // The `ListBox` selects as the button goes down; another item takes the focus from the pointer,
+                    // without the focus rectangle.
+                    .map(|d| {
+                        let view = cx.entity().downgrade();
+                        sharex_ui::focus::select_on_press(d, &self.list_focus, index, self.selected, move |_, cx| {
+                            let _ = view.update(cx, |this, cx| this.select(index, cx));
+                        })
+                    })
+                    // `OnFormatDoubleTapped`, on the second press as Avalonia raises `DoubleTapped` (#763). The first press
+                    // already selected the row.
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &gpui::MouseDownEvent, _, _| {
+                        if e.click_count == 2 {
                             this.copy_selected();
                         }
                     })),
             );
         }
+        let rows = rows.child(sharex_ui::list_item::exit_tracker(pointer));
         panel_card(p)
             .flex_1()
             .min_w_0()
@@ -710,7 +719,7 @@ impl AfterUploadWindow {
 
 /// `Border.panel-card`: the panel background, a 1px border and radius 6.
 fn panel_card(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0))
 }
 
 /// `Stretch="Uniform"`: the largest rectangle with the image's aspect ratio inside `area`, centred.
@@ -726,6 +735,9 @@ pub fn uniform(area: Bounds<Pixels>, width: f32, height: f32) -> Bounds<Pixels> 
 
 impl Render for AfterUploadWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
+        let format_count = self.formats.len();
+        let formats_pointer = sharex_ui::list_item::pointer("after-upload-formats", |k| k.parse::<usize>().is_ok_and(|i| i < format_count), window, cx);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let menu = self.menu.clone();
@@ -747,15 +759,9 @@ impl Render for AfterUploadWindow {
                     }
                 }
             }))
-            .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                if this.menu.as_ref().is_some_and(|(_, menu)| !menu.read(cx).contains(e.position, cx)) {
-                    this.menu = None;
-                    cx.notify();
-                }
-            }))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             // The window's `TextBlock`s: SemiBold in the secondary text color.
@@ -775,11 +781,19 @@ impl Render for AfterUploadWindow {
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
-                    .child(div().flex_1().min_h_0().flex().gap(px(14.0)).child(self.format_list(&p, window, cx)).child(self.preview_panel(&p, cx)))
+                    .child(div().flex_1().min_h_0().flex().gap(px(14.0)).child(self.format_list(&p, &formats_pointer, window, cx)).child(self.preview_panel(&p, cx)))
                     .child(self.buttons(&p, cx)),
             )
+            // A `ContextMenu`: a press outside it closes it and goes on to what is under it.
             .when_some(menu, |d, (position, menu)| {
-                d.child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
+                let view = cx.entity().downgrade();
+                d.child(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::ContextMenu, move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.menu = None;
+                        cx.notify();
+                    });
+                }))
+                .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
             })
     }
 }

@@ -10,7 +10,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("sharex-ui/src/fields.rs", "Input::new(state).appearance(false).px_0()", "a constructor; its callers wrap it"),
     ("sharex-ui/src/form.rs", "Input::new(state).appearance(false).px_0().py_0()", "a constructor; its callers wrap it"),
     ("sharex-app/src/app_settings/clipboard_formats.rs", "Textarea::new(&editor.format)", "opens its own variables menu"),
-    ("sharex-editor/src/text_box.rs", "Textarea::new(state)", "the Image Editor's on-canvas text, not in a text box frame"),
+    ("sharex-editor/src/text_box.rs", "Textarea::new(&tb.state)", "the Image Editor's on-canvas text, not in a text box frame"),
 ];
 
 const CONSTRUCTORS: &[&str] = &["Input::new(", "Textarea::new(", "fields::input(", "widgets::input(", "frame_input(", "text_input(input("];

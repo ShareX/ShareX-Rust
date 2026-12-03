@@ -213,7 +213,7 @@ pub fn keyboard(frame: gpui::Stateful<gpui::Div>, state: &Entity<EditComboState>
 pub fn list(state: &Entity<EditComboState>, keys: Rc<EditComboKeys>, list: gpui::AnyElement, cx: &App) -> impl IntoElement {
     let focus = state.read(cx).list_focus.clone();
     let (on_key, on_next, on_prev) = ((state.clone(), keys.clone()), keys.clone(), keys);
-    crate::a11y::focus_container(div().id("edit-combo-list"))
+    combo::shrinkable(crate::a11y::focus_container(div().id("edit-combo-list")))
         .track_focus(&focus)
         .key_context(combo::CONTEXT)
         .child(list)
@@ -235,6 +235,10 @@ pub fn list(state: &Entity<EditComboState>, keys: Rc<EditComboKeys>, list: gpui:
                 }
                 Some(Action::Close) => (keys.set_open)(false, window, cx),
                 Some(Action::Tab { back }) => tab(back, true, keys, window, cx),
+                Some(Action::Page(down)) => state.update(cx, |s, cx| {
+                    combo::page(&s.scroll, down, window.scale_factor());
+                    cx.notify();
+                }),
                 Some(_) => {}
                 None => {
                     let Some(text) = typed_text(e) else { return };

@@ -1,28 +1,43 @@
-//! Linux CSPRNG (`/dev/urandom`), `0600` file permissions, and Secret Service via `secret-tool`.
+//! Linux CSPRNG (`getrandom`) and Secret Service via `secret-tool`.
 
 use super::OsSecretError;
-use std::io::{Read as _, Write as _};
-use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
+use std::ffi::c_void;
+use std::io::Write as _;
 use std::process::{Command, Stdio};
 
-pub fn os_random(buf: &mut [u8]) -> std::io::Result<()> {
-    let mut f = std::fs::File::open("/dev/urandom")?;
-    f.read_exact(buf)
+unsafe extern "C" {
+    fn getrandom(buf: *mut c_void, buflen: usize, flags: u32) -> isize;
 }
 
-pub fn set_owner_only_permissions(path: &Path) -> std::io::Result<()> {
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+pub fn os_random(mut buf: &mut [u8]) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        let n = unsafe { getrandom(buf.as_mut_ptr().cast(), buf.len(), 0) };
+        if n < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "getrandom returned 0",
+            ));
+        }
+        buf = &mut buf[n as usize..];
+    }
+    Ok(())
 }
 
 fn is_unavailable_stderr(stderr: &str) -> bool {
     let lower = stderr.to_ascii_lowercase();
-    lower.contains("cannot autolaunch d-bus")
-        || lower.contains("no such interface")
-        || lower.contains("org.freedesktop.secrets")
-        || lower.contains("dbus")
+    lower.contains("serviceunknown")
+        || lower.contains("namehasnoowner")
+        || lower.contains("spawn.servicenotfound")
+        || lower.contains("cannot autolaunch d-bus")
+        || lower.contains("failed to connect")
         || lower.contains("not provided by any .service files")
-        || lower.contains("failed to connect to bus")
 }
 
 pub fn secret_get(service: &str, account: &str) -> Result<Option<String>, OsSecretError> {
@@ -88,4 +103,30 @@ pub fn secret_delete(service: &str, account: &str) -> Result<(), OsSecretError> 
         return Err(OsSecretError::Unavailable(stderr));
     }
     Err(OsSecretError::Backend(format!("secret-tool clear failed: {stderr}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_unavailable_stderr;
+
+    #[test]
+    fn unavailable_stderr_matches_only_missing_daemon_or_bus_errors() {
+        for missing in [
+            "GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.secrets was not provided by any .service files",
+            "GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Could not activate remote peer.",
+            "GDBus.Error:org.freedesktop.DBus.Error.Spawn.ServiceNotFound: The name org.freedesktop.secrets was not provided by any .service files",
+            "Cannot autolaunch D-Bus without X11 $DISPLAY",
+            "Failed to connect to bus: No such file or directory",
+        ] {
+            assert!(is_unavailable_stderr(missing), "expected Unavailable for {missing}");
+        }
+
+        for backend in [
+            "GDBus.Error:org.freedesktop.DBus.Error.AccessDenied: An AppArmor policy prevents this sender from sending this message",
+            "GDBus.Error:org.freedesktop.Secret.Error.IsLocked: Cannot create an item in a locked collection",
+            "secret-tool: org.freedesktop.secrets keyring is locked",
+        ] {
+            assert!(!is_unavailable_stderr(backend), "expected Backend error for {backend}");
+        }
+    }
 }

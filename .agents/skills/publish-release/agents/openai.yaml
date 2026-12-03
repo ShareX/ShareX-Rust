@@ -1,0 +1,7 @@
+interface:
+  display_name: "ShareX Publish Release"
+  short_description: "Bump version, update changelog, tag, monitor CI, and publish a ShareX release"
+  default_prompt: "Use $publish-release to update the changelog, bump the version, tag, monitor the release workflow, verify all ShareX release assets, and publish the release."
+
+policy:
+  allow_implicit_invocation: false

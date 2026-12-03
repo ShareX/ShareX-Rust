@@ -4,10 +4,13 @@
 //! `sharex_background_remover`, off the UI thread; the options are the task's tools settings
 //! (`ToolsSettingsReference.BackgroundRemoverOptions`), saved as they change.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::comparison_slider::{ComparisonSlider, SliderImage};
 use crate::state::AppState;
 use gpui::{
-    div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, BoxShadow, Context, CursorStyle, Entity, ExternalPaths,
+    div, point, prelude::FluentBuilder, px, size, App, AppContext, BoxShadow, Context, CursorStyle, Entity, ExternalPaths,
     FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Window,
 };
@@ -32,7 +35,7 @@ const NOTIFICATION_DURATION: Duration = Duration::from_millis(2400);
 /// `TaskHelpers.OpenBackgroundRemover`: a new window with the task's options and the models folder.
 pub fn show(task: &TaskSettings, cx: &mut App) {
     // Width 1080, Height 720, MinWidth 760, MinHeight 520, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1080.0), px(720.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1080.0), px(720.0)), cx);
     let title = SharedString::from(tr(t::BackgroundRemoverWindow_ShareX_Background_Remover));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -115,6 +118,11 @@ pub(crate) fn pick_model(models: &[Model], remembered: &str) -> Option<usize> {
 /// `SaveImageAsync`: a PNG or WebP source is overwritten; anything else asks where to save.
 pub(crate) fn saves_over_source(source: Option<&Path>) -> bool {
     source.and_then(|p| p.extension()).and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png") || e.eq_ignore_ascii_case("webp"))
+}
+
+/// `SaveImageAsAsync`'s `FileTypeChoices`: PNG, then WebP.
+fn save_types() -> Vec<sharex_ui::save_dialog::FileType> {
+    vec![sharex_ui::save_dialog::FileType::new("PNG", &["png"]), sharex_ui::save_dialog::FileType::new("WebP", &["webp"])]
 }
 
 /// `SaveImageAsAsync`'s suggested name: "name-output.png", or "image-output.png" without a source.
@@ -237,7 +245,7 @@ impl BackgroundRemoverWindow {
         if self.processing {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(t::BackgroundRemoverViewModel_Select_image_dialog).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).title(tr(t::BackgroundRemoverViewModel_Select_image_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
             if let Some(path) = paths.into_iter().next() {
@@ -380,20 +388,21 @@ impl BackgroundRemoverWindow {
     /// `SaveImageAsAsync`.
     fn save_as_with(&mut self, icon: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let dir = self.image_path.as_deref().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_else(|| AppState::get(cx).screenshots_folder());
-        let receiver = cx.prompt_for_new_path(&dir, Some(&suggested_name(self.image_path.as_deref())));
+        let receiver = sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&suggested_name(self.image_path.as_deref())), &save_types(), cx);
         self.saving = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let mut chosen = receiver.await.ok().and_then(|r| r.ok()).flatten();
-            // A name typed without an extension gets `.png` (`DefaultExtension`). When that file exists, the dialog
-            // opens again on it, so the system asks before replacing it, as the C# picker does.
+            // A name typed without an extension gets `.png` (`DefaultExtension`). Where the dialog doesn't add it
+            // itself (GPUI's prompt, without types) and that file exists, the dialog opens again on it, so the system
+            // asks before replacing it, as the C# picker does.
             if let Some(path) = chosen.clone().filter(|p| p.extension().is_none())
                 && path.with_extension("png").exists()
             {
                 let png = path.with_extension("png");
                 let dir = png.parent().map(Path::to_path_buf).unwrap_or_default();
                 let name = png.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let again = this.update(cx, |_, cx| cx.prompt_for_new_path(&dir, Some(&name)));
+                let again = this.update(cx, |_, cx| sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&name), &save_types(), cx));
                 chosen = match again {
                     Ok(receiver) => receiver.await.ok().and_then(|r| r.ok()).flatten(),
                     Err(_) => None,
@@ -480,7 +489,7 @@ impl BackgroundRemoverWindow {
         let text = self.selected_model.and_then(|i| names.get(i).cloned());
         let trigger = sharex_ui::a11y::name(fields::combo("bg-model", text, "", enabled, p), tr(t::BackgroundRemoverWindow_Background_removal_model))
             .font_weight(FontWeight::SEMIBOLD)
-            .tooltip(|window, cx| sharex_ui::tooltip::Tooltip::view(tr(t::BackgroundRemoverWindow_Background_removal_model).into(), window, cx))
+            .tip_if_enabled(enabled, tr(t::BackgroundRemoverWindow_Background_removal_model))
             .when(enabled, |d| {
                 d.on_click(cx.listener(|this, e, _, cx| {
                     if sharex_ui::dismiss::just_closed("bg-model", e) {
@@ -493,7 +502,7 @@ impl BackgroundRemoverWindow {
         let mut el = div().relative().flex_1().min_w_0().flex().child(combo::keyboard(trigger, &nav, keys, p, window, cx).flex_1());
         if open && !names.is_empty() {
             let list = form::combo_list("bg-model-list", names, self.selected_model.unwrap_or(usize::MAX), 200.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
-            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().right_0().child(list)).with_priority(3));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el.into_any_element()
     }
@@ -525,7 +534,7 @@ impl BackgroundRemoverWindow {
         let trigger = sharex_ui::a11y::name(fields::combo("bg-device", selected.and_then(|i| names.get(i).cloned()), "", enabled, p), tr(t::BackgroundRemoverWindow_Processing_device))
             .font_weight(FontWeight::SEMIBOLD)
             .min_w(px(88.0))
-            .tooltip(|window, cx| sharex_ui::tooltip::Tooltip::view(tr(t::BackgroundRemoverWindow_Processing_device).into(), window, cx))
+            .tip_if_enabled(enabled, tr(t::BackgroundRemoverWindow_Processing_device))
             .when(enabled, |d| {
                 d.on_click(cx.listener(|this, e, _, cx| {
                     if sharex_ui::dismiss::just_closed("bg-device", e) {
@@ -538,7 +547,7 @@ impl BackgroundRemoverWindow {
         let mut el = div().relative().flex_none().flex().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
         if open {
             let list = form::combo_list("bg-device-list", names, selected.unwrap_or(0), 88.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
-            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el.into_any_element()
     }
@@ -559,7 +568,7 @@ fn square_button(id: &'static str, key: &'static str, tip: &'static str, enabled
         .items_center()
         .justify_center()
         .child(button_icon(key, 17.0, highlight.is_some(), enabled, p))
-        .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.into(), window, cx))
+        .button_tip_if_enabled(enabled, tip)
 }
 
 /// A button with a string, as `Button Content="..."`.
@@ -578,7 +587,7 @@ fn icon_text_button(id: &'static str, key: &'static str, label: &'static str, en
 }
 
 fn panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0))
 }
 
 /// The guide button's pulse: 1.2 s from 40% to full and back.
@@ -590,6 +599,7 @@ fn pulse(elapsed: f32) -> f32 {
 
 impl Render for BackgroundRemoverWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let idle = !self.processing;
@@ -649,7 +659,7 @@ impl Render for BackgroundRemoverWindow {
                     .max_w(px(640.0))
                     .cursor(CursorStyle::PointingHand)
                     .bg(hsla(p.background_popup))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .rounded(px(8.0))
                     .px(px(14.0))
@@ -677,7 +687,7 @@ impl Render for BackgroundRemoverWindow {
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

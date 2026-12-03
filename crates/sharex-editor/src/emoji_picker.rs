@@ -52,7 +52,7 @@ pub struct EmojiPicker {
     group_open: bool,
     /// Catalog indexes shown, best matches first.
     results: Vec<usize>,
-    /// How many emoji the group has, for the search box placeholder.
+    /// How many emoji the group has, for the search box's placeholder (`SearchWatermark`).
     group_count: usize,
     scroll: UniformListScrollHandle,
     /// Preview size in device pixels.
@@ -90,15 +90,13 @@ impl EmojiPicker {
     }
 
     /// Runs the search in the selected group and starts drawing the previews that are missing (`RefreshResultsAsync`).
-    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn refresh(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().to_string();
         let group = emoji::groups().get(self.group).map(String::as_str).unwrap_or("");
         let (results, count) = emoji::query(group, &query);
         self.results = results;
         self.group_count = count;
         self.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
-        let placeholder = tr(s::EmojiPickerDialogView_SearchEmojisCount).replace("{0}", &count.to_string());
-        self.search.update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
         self.load_previews(cx);
         cx.notify();
     }
@@ -191,6 +189,7 @@ fn tile(index: usize, size: u32, p: &sharex_theme::Palette, entity: &Entity<Emoj
 
 impl Render for EmojiPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let p = Theme::get(cx).palette.clone();
         let entity = cx.entity();
         let viewport = window.viewport_size();
@@ -232,7 +231,6 @@ impl Render for EmojiPicker {
         });
         let trigger = sharex_ui::form::combo_box("emoji-group", group_name, GROUP_WIDTH, true, self.group_open, &p)
             .w_full()
-            .font_weight(gpui::FontWeight::NORMAL)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.group_open = !this.group_open;
                 cx.notify();
@@ -244,7 +242,12 @@ impl Render for EmojiPicker {
                 group_combo.child(div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)));
         }
 
-        let search = sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&self.search, cx), true, &p).flex_1().child(sharex_ui::text_menu::input(Input::new(&self.search).appearance(false).px_0(), &self.search));
+        let placeholder = tr(s::EmojiPickerDialogView_SearchEmojisCount).replace("{0}", &self.group_count.to_string());
+        let search = sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&self.search, cx), true, &p)
+            .relative()
+            .flex_1()
+            .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&self.search).appearance(false).px_0(), placeholder.clone()), &self.search))
+            .children(sharex_ui::fields::watermark(&self.search, placeholder, 8.0, cx));
 
         let empty = self.results.is_empty();
         let ce = entity.clone();

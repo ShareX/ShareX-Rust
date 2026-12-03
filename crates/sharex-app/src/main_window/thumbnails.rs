@@ -6,6 +6,8 @@
 //! the pointer is over its thumbnail. A video file shows the system's thumbnail of it with a play icon over it, on
 //! Windows, where the shell makes one.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::tooltip::TooltipExt as _;
 use super::selection::NavKey;
 use super::MainWindow;
 use crate::state::AppState;
@@ -52,6 +54,38 @@ const PLAY_GLYPH_COLOR: u32 = 0xFFA9A9A9;
 /// The thumbnail size in layout pixels (`ThumbnailItemViewModel.Width` and `Height`).
 pub(super) fn thumbnail_size(size: DSize) -> (u32, u32) {
     (size.width.max(MIN_WIDTH) as u32, size.height.max(MIN_HEIGHT) as u32)
+}
+
+/// `NumericUpDown Maximum="500"` for `ThumbnailWidth` and `ThumbnailHeight` in `ApplicationSettingsWindow.axaml`.
+const MAX_THUMBNAIL_SIZE: u32 = 500;
+
+/// A layout thumbnail size in device pixels at `scale` (`StartThumbnailRefresh`).
+pub(crate) fn thumbnail_pixels(size: DSize, scale: f32) -> (u32, u32) {
+    let scale = scale.max(1.0);
+    let (w, h) = thumbnail_size(size);
+    ((w as f32 * scale).ceil() as u32, (h as f32 * scale).ceil() as u32)
+}
+
+/// The largest thumbnail box in device pixels at `scale`: at least the 500 x 500 maximum the Application settings
+/// allow, and larger if the config has a bigger size. A task with no image file keeps its image scaled down to this
+/// (`tasks::release_image`), so its thumbnail can still be rebuilt when its size is raised.
+pub(crate) fn largest_thumbnail_pixels(size: DSize, scale: f32) -> (u32, u32) {
+    let scale = scale.max(1.0);
+    let (w, h) = thumbnail_size(size);
+    ((w.max(MAX_THUMBNAIL_SIZE) as f32 * scale).ceil() as u32, (h.max(MAX_THUMBNAIL_SIZE) as f32 * scale).ceil() as u32)
+}
+
+/// The size to scale a `width` x `height` image down to so it fits `bound` (`CreatePreview`'s aspect ratio, never
+/// larger), or `None` when it fits already.
+pub(crate) fn shrunk_size(width: u32, height: u32, bound: (u32, u32)) -> Option<(u32, u32)> {
+    let size = preview_size(width, height, bound.0, bound.1);
+    (size != (width, height) && size.0 <= width && size.1 <= height).then_some(size)
+}
+
+/// A copy of `image` scaled down to fit `bound`, or `None` when it fits already.
+pub(crate) fn shrunk_for_thumbnail(image: &image::RgbaImage, bound: (u32, u32)) -> Option<image::RgbaImage> {
+    let (w, h) = shrunk_size(image.width(), image.height(), bound)?;
+    Some(resized(image, w, h))
 }
 
 /// How many cards fit in a row (`UpdateThumbnailColumns`): the card's width plus its margin, border and padding on
@@ -209,7 +243,7 @@ pub(super) fn title_command(task: &TaskItem) -> Option<ClickCommand> {
 
 /// The size `BitmapConversionHelpers.CreatePreview` makes of an image in memory: within `max_w` x `max_h` with the
 /// image's aspect ratio, never larger than the image, rounded half to even as .NET's `Math.Round`.
-pub(super) fn preview_size(width: u32, height: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+pub(crate) fn preview_size(width: u32, height: u32, max_w: u32, max_h: u32) -> (u32, u32) {
     if width == 0 || height == 0 {
         return (1, 1);
     }
@@ -261,11 +295,29 @@ pub(crate) fn to_render_image(mut rgba: image::RgbaImage) -> Arc<RenderImage> {
 
 /// What a thumbnail is made from: the task's image in memory, its image file, or the shell's thumbnail of its video
 /// file.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Source {
-    Image(usize),
+    Image,
     File(PathBuf),
     Shell(PathBuf),
+}
+
+/// Where a task's thumbnail comes from: its image file on disk (`Refresh`), the shell's thumbnail of its video file,
+/// or its image in memory (`RefreshFromOwnedImage`) when there is no file yet or the file has been deleted.
+fn task_source(task: &TaskItem) -> Option<Source> {
+    match (&task.file_path, &task.image) {
+        (Some(path), _) if is_image_file(path) && path.is_file() => Some(Source::File(path.clone())),
+        (Some(path), _) if is_video_file(path) && path.is_file() => Some(Source::Shell(path.clone())),
+        (_, Some(_)) => Some(Source::Image),
+        _ => None,
+    }
+}
+
+/// Whether an existing thumbnail entry still serves `source` at `pixels`. When a saved image file is deleted after its
+/// thumbnail was already decoded at `pixels`, that ready thumbnail stays (`Refresh` leaves `Thumbnail` alone when the
+/// file is missing); changing `pixels` rebuilds it from the task's scaled image copy (`Source::Image`).
+fn reuses_entry(entry_source: &Source, entry_size: (u32, u32), ready: bool, source: &Source, pixels: (u32, u32)) -> bool {
+    entry_size == pixels && (entry_source == source || (ready && matches!((entry_source, source), (Source::File(_), Source::Image))))
 }
 
 enum Thumb {
@@ -296,6 +348,8 @@ pub(super) struct ThumbnailView {
     /// The view's width, measured on the last frame.
     width: Option<f32>,
     columns: usize,
+    /// The card under the pointer and the card a left press is held on, by task id; set at each render (#745).
+    pointer: Option<gpui::Entity<sharex_ui::list_item::ListPointer>>,
 }
 
 impl Thumbnails {
@@ -405,22 +459,19 @@ pub(crate) fn play_animation(path: PathBuf, max_size: u32, tx: async_channel::Se
 impl MainWindow {
     /// The thumbnail of a task, at `pixels` device pixels, starting to decode it when there is none yet.
     fn task_thumbnail(&mut self, task: &TaskItem, pixels: (u32, u32), cx: &mut Context<Self>) -> Option<(Arc<RenderImage>, u32, u32)> {
-        let source = match (&task.file_path, &task.image) {
-            // `Refresh`: the image file on disk, once there is one, or the shell's thumbnail of a video file.
-            (Some(path), _) if is_image_file(path) && path.is_file() => Source::File(path.clone()),
-            (Some(path), _) if is_video_file(path) && path.is_file() => Source::Shell(path.clone()),
-            // `RefreshFromOwnedImage`: the image in memory until then.
-            (_, Some(image)) => Source::Image(Arc::as_ptr(image) as usize),
-            _ => {
-                if let Some(entry) = self.thumbnails.images.entries.remove(&task.id) {
-                    self.thumbnails.images.release(entry);
-                }
-                return None;
+        let Some(source) = task_source(task) else {
+            // A video file whose file is gone keeps the thumbnail it already decoded (`Refresh` leaves it when the
+            // file is missing).
+            if let Some(Entry { thumb: Thumb::Ready(image, w, h), .. }) = self.thumbnails.images.entries.get(&task.id) {
+                return Some((image.clone(), *w, *h));
             }
+            if let Some(entry) = self.thumbnails.images.entries.remove(&task.id) {
+                self.thumbnails.images.release(entry);
+            }
+            return None;
         };
         if let Some(entry) = self.thumbnails.images.entries.get(&task.id)
-            && entry.source == source
-            && entry.size == pixels
+            && reuses_entry(&entry.source, entry.size, matches!(entry.thumb, Thumb::Ready(..)), &source, pixels)
         {
             return match &entry.thumb {
                 Thumb::Ready(image, w, h) => Some((image.clone(), *w, *h)),
@@ -453,11 +504,11 @@ impl MainWindow {
                     let (w, h) = preview_size(thumbnail.width(), thumbnail.height(), max_w, max_h);
                     resized(&thumbnail, w, h)
                 }
-                (Source::Image(_), Some(image)) => {
+                (Source::Image, Some(image)) => {
                     let (w, h) = preview_size(image.width(), image.height(), max_w, max_h);
                     resized(&image, w, h)
                 }
-                (Source::Image(_), None) => anyhow::bail!("no image"),
+                (Source::Image, None) => anyhow::bail!("no image"),
             };
             let (w, h) = rgba.dimensions();
             anyhow::Ok((source, to_render_image(rgba), w, h))
@@ -571,6 +622,9 @@ impl MainWindow {
         self.thumbnails.columns = columns(width - 2.0 * LIST_MARGIN - sharex_ui::scroll_bar::reserved_width(&self.thumbnails.scroll, cx), tw, scale);
         let count = AppState::get(cx).tasks.len();
         let rows = count.div_ceil(self.thumbnails.columns);
+        let ids: std::collections::HashSet<u64> = AppState::get(cx).tasks.iter().map(|t| t.id).collect();
+        let pointer = sharex_ui::list_item::pointer("thumbnail-cards", |k| k.parse::<u64>().is_ok_and(|id| ids.contains(&id)), window, cx);
+        self.thumbnails.pointer = Some(pointer.clone());
         // The cards drawn this frame are recorded again as they are painted.
         self.combine.cards.borrow_mut().clear();
         let entity = cx.entity();
@@ -585,6 +639,7 @@ impl MainWindow {
             .relative()
             .child(list)
             .child(sharex_ui::scroll_bar::vertical(&self.thumbnails.scroll))
+            .child(sharex_ui::list_item::exit_tracker(&pointer))
             // Measures the view, for the number of cards in a row (`OnThumbnailListSizeChanged`).
             .child(
                 canvas(
@@ -630,7 +685,7 @@ impl MainWindow {
         let action = config.thumbnail_click_action;
         let id = task.id;
         let scale = window.scale_factor().max(1.0);
-        let pixels = ((tw as f32 * scale).ceil() as u32, (th as f32 * scale).ceil() as u32);
+        let pixels = thumbnail_pixels(config.thumbnail_size, scale);
         let still = self.task_thumbnail(&task, pixels, cx);
         let play_icon = show_play_icon(&task, still.is_some());
         let hover = self.thumbnails.hover.as_ref().filter(|h| h.id == id);
@@ -657,7 +712,8 @@ impl MainWindow {
                 .font_weight(gpui::FontWeight::NORMAL)
                 .text_color(hsla(p.text))
                 .child(title_text.clone())
-                .when(!details.is_empty(), |d| d.tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(details.clone().into(), window, cx)))
+                // Regular, though the title is a `Border`: the C# tip is a `TextBlock` of its own with `FontWeight="Normal"`.
+                .when(!details.is_empty(), |d| d.button_tip(details.clone()))
                 // `OnThumbnailTitlePointerPressed`: the press is the title's, so it neither selects nor drags the card.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |e, _, cx| {
@@ -765,6 +821,7 @@ impl MainWindow {
         }
 
         let hover_bg = hsla(p.control_background_hover);
+        let pointer_over = self.thumbnails.pointer.as_ref().is_some_and(|pointer| sharex_ui::list_item::is_pointer_over(&id.to_string(), pointer, window, cx));
         let focus_border = hsla(focus_brushes(&p).0);
         let hover_border = if keyboard_focused { focus_border } else { hsla(p.accent_border) };
         let task_for_click = task.clone();
@@ -773,12 +830,15 @@ impl MainWindow {
             .relative()
             .m(px(CARD_MARGIN))
             .p(px(CARD_PADDING))
-            .border_1()
+            .scaled_border(1.0)
             .rounded(px(6.0))
             // `Border.thumbnail-card.selected` and `:pointerover`.
             .bg(hsla(if selected { p.control_background_hover } else { p.control_background }))
             .border_color(hsla(if selected { p.accent_border } else { p.border }))
-            .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+            // `Border.thumbnail-card:pointerover`, which a key press doesn't drop and a press held on another card holds
+            // off.
+            .when(pointer_over, |d| d.bg(hover_bg).border_color(hover_border))
+            .children(self.thumbnails.pointer.as_ref().map(|pointer| sharex_ui::list_item::pointer_area(id.to_string().into(), pointer)))
             .when(keyboard_focused, |d| d.rounded(px(0.0)).border_color(focus_border))
             .flex()
             .flex_col()
@@ -788,7 +848,21 @@ impl MainWindow {
             .when(show_title && title_location == ThumbnailTitleLocation::Bottom, |d| d.child(title_row("title-bottom")))
             .when(keyboard_focused, |d| d.child(focus_adorner(&p)))
             .child(self.card_bounds_recorder(id))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, e.position, window, cx)))
+            .child(self.task_menu.task_recorder(id, 1.0))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                this.press_task(id, &e.modifiers, e.position, window, cx);
+                // `OnThumbnailDoubleTapped`: with the Select click action, the second press opens the file (Avalonia
+                // raises `DoubleTapped` on the press, #763); not with Ctrl or Shift held.
+                if e.click_count == 2
+                    && !this.selection.suppress_click
+                    && AppState::get(cx).config.thumbnail_click_action == ThumbnailViewClickAction::Select
+                {
+                    let task = AppState::get(cx).tasks.iter().find(|t| t.id == id).cloned();
+                    if let Some(command) = task.and_then(|t| click_command(ThumbnailViewClickAction::OpenFile, &t, Path::is_file)) {
+                        command.run(cx);
+                    }
+                }
+            }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.right_press_task(id, window, cx)))
             .on_mouse_up(MouseButton::Right, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| this.release_task_right(e.position, window, cx)))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
@@ -801,7 +875,7 @@ impl MainWindow {
                 let action = AppState::get(cx).config.thumbnail_click_action;
                 // The click action runs once per click, not again for the second click of a double-click.
                 let command = match (action, e.click_count()) {
-                    (ThumbnailViewClickAction::Select, 2) => click_command(ThumbnailViewClickAction::OpenFile, &task_for_click, Path::is_file),
+                    // Select opens the file on the second press instead (above).
                     (ThumbnailViewClickAction::Select, _) => None,
                     (action, 1) => click_command(action, &task_for_click, Path::is_file),
                     (action, _) if after_suppressed => click_command(action, &task_for_click, Path::is_file),
@@ -830,7 +904,7 @@ pub(super) fn focus_brushes(p: &sharex_theme::Palette) -> (Rgba8, Rgba8) {
 /// brush and square corners (GPUI paints a border over the children), and this ring, inside it, draws the rest.
 fn focus_adorner(p: &sharex_theme::Palette) -> impl IntoElement {
     let (primary, secondary) = focus_brushes(p);
-    div().absolute().inset_0().border_1().border_color(hsla(primary)).child(div().size_full().border_1().border_color(hsla(secondary)))
+    div().absolute().inset_0().scaled_border(1.0).border_color(hsla(primary)).child(div().size_full().scaled_border(1.0).border_color(hsla(secondary)))
 }
 
 /// Where a `size` image goes in a `space` box: centred, and placed on whole device pixels as Avalonia's layout
@@ -1077,5 +1151,72 @@ mod tests {
         assert!(can_be_animated(Path::new("a.webp")));
         assert!(!can_be_animated(Path::new("a.png")));
         assert!(!can_be_animated(Path::new("gif")));
+    }
+
+    #[test]
+    fn saved_capture_deleted_before_its_thumbnail_draws_falls_back_to_its_kept_copy() {
+        let dir = std::env::temp_dir().join(format!("sharex-thumbnails-deleted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let saved = dir.join("capture.png");
+        std::fs::write(&saved, b"png").unwrap();
+
+        let full = image::RgbaImage::new(5120, 1440);
+        let configured = thumbnail_pixels(DSize { width: 200, height: 150 }, 2.0);
+        assert_eq!(configured, (400, 300));
+        let kept = shrunk_for_thumbnail(&full, configured).unwrap();
+        assert_eq!(kept.dimensions(), (400, 112));
+
+        let mut t = task(1);
+        t.file_path = Some(saved.clone());
+        t.image = Some(Arc::new(kept));
+
+        // While the file is on disk, the thumbnail decodes from the file.
+        assert_eq!(task_source(&t), Some(Source::File(saved.clone())));
+
+        // File deleted externally before the thumbnail was ever drawn (hidden in tray, scrolled away, or reopened):
+        // falls back to the scaled copy instead of showing the placeholder.
+        std::fs::remove_file(&saved).unwrap();
+        assert_eq!(task_source(&t), Some(Source::Image));
+        let image = t.image.as_ref().unwrap();
+        let (w, h) = preview_size(image.width(), image.height(), configured.0, configured.1);
+        assert_eq!(resized(image, w, h).dimensions(), (400, 112));
+
+        // If the thumbnail was already drawn from the file at the same size, keep it; if it failed or the size
+        // changes, rebuild from the kept image copy.
+        let file_source = Source::File(saved);
+        assert!(reuses_entry(&file_source, (400, 300), true, &Source::Image, (400, 300)));
+        assert!(!reuses_entry(&file_source, (400, 300), false, &Source::Image, (400, 300)));
+        assert!(!reuses_entry(&file_source, (400, 300), true, &Source::Image, (200, 150)));
+        // Once a file appears on disk, switch from the in-memory image to the file.
+        assert!(!reuses_entry(&Source::Image, (400, 300), true, &file_source, (400, 300)));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn thumbnails_rebuild_from_the_scaled_copy_when_thumbnail_size_changes() {
+        let full = image::RgbaImage::new(5120, 1440);
+        let max_bound = largest_thumbnail_pixels(DSize { width: 200, height: 150 }, 2.0);
+        assert_eq!(max_bound, (1000, 1000));
+        // A config with a manually larger thumbnail size is respected too.
+        assert_eq!(largest_thumbnail_pixels(DSize { width: 600, height: 10 }, 2.0), (1200, 1000));
+
+        let kept = shrunk_for_thumbnail(&full, max_bound).unwrap();
+        assert_eq!(kept.dimensions(), (1000, 281));
+        assert!(shrunk_for_thumbnail(&kept, max_bound).is_none());
+
+        // Rebuilding at different thumbnail sizes works from the kept copy without the original file.
+        for (size, scale, expected) in [
+            (DSize { width: 96, height: 72 }, 1.0, (96, 27)),
+            (DSize { width: 200, height: 150 }, 1.0, (200, 56)),
+            (DSize { width: 200, height: 150 }, 2.0, (400, 112)),
+            (DSize { width: 500, height: 500 }, 2.0, (1000, 281)),
+        ] {
+            let pixels = thumbnail_pixels(size, scale);
+            assert!(!reuses_entry(&Source::Image, (0, 0), true, &Source::Image, pixels));
+            let (w, h) = preview_size(kept.width(), kept.height(), pixels.0, pixels.1);
+            assert_eq!(resized(&kept, w, h).dimensions(), expected);
+        }
     }
 }

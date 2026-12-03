@@ -1,6 +1,8 @@
 //! The Display diagnostics window (`ShareX/Presentation/DisplayDiagnostics/DisplayDiagnosticsWindow.axaml`): the
 //! monitors drawn where the system places them, and the plain text report to copy, save or refresh.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::display_diagnostics::{self as dd, GpuiDisplay, LayoutMonitor, LogicalRect, OtherMonitor, Rect, Report};
 use crate::state::AppState;
 use gpui::component::input::{Position, Textarea, TextareaState};
@@ -34,7 +36,7 @@ pub fn show(cx: &mut App) {
         return;
     }
     // 900x740, MinWidth 640, MinHeight 540, CenterScreen.
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(900.0), px(740.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, gpui::size(px(900.0), px(740.0)), cx);
     let title = SharedString::from(tr(m::DisplayDiagnosticsWindow_Title));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -118,7 +120,7 @@ impl DisplayDiagnosticsWindow {
         }
         let dir = dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default();
         let name = dd::suggested_file_name(&chrono::Local::now());
-        let receiver = cx.prompt_for_new_path(&dir, Some(&name));
+        let receiver = sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&name), &[sharex_ui::save_dialog::FileType::new(tr(m::DisplayDiagnosticsWindow_TextFile), &["txt"])], cx);
         let text = self.report.text.clone();
         cx.spawn_in(window, async move |this, cx| {
             let path: PathBuf = match receiver.await {
@@ -169,9 +171,9 @@ impl DisplayDiagnosticsWindow {
         div()
             .p(px(8.0))
             .bg(hsla(p.background_panel))
-            .border_l_1()
-            .border_r_1()
-            .border_b_1()
+            .scaled_border_l(1.0)
+            .scaled_border_r(1.0)
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .rounded_bl(px(4.0))
             .rounded_br(px(4.0))
@@ -199,7 +201,7 @@ impl DisplayDiagnosticsWindow {
             .px(px(16.0))
             .py(px(14.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .flex()
@@ -515,7 +517,7 @@ fn layout_view(monitors: &[LayoutMonitor], cursor: Option<(i32, i32)>, width: f3
                 let s = ViewRect { x: s.x - area.x, y: s.y - area.y, ..*s };
                 shape = shape.child(strip(*edge, &s, place.radius, reserved));
             }
-            shape.child(absolute(&local).rounded(px(place.radius)).border_1().border_color(border))
+            shape.child(absolute(&local).rounded(px(place.radius)).scaled_border(1.0).border_color(border))
         };
         view = view.child(shape.children(labels(monitor, &area, theme, window)));
     }
@@ -542,7 +544,7 @@ fn labels(monitor: &LayoutMonitor, area: &ViewRect, theme: &Theme, window: &mut 
     let number = monitor.number.to_string();
     let caption = format!("{} × {}  ·  {}%", monitor.bounds.width, monitor.bounds.height, monitor.scale_percent);
     let measure = |text: &str, size: f32, weight: FontWeight| {
-        let font = gpui::Font { weight, ..gpui::font(theme.font_family) };
+        let font = gpui::Font { weight, ..sharex_ui::fonts::font(theme.font_family) };
         let run = gpui::TextRun { len: text.len(), font, color: hsla(p.text), background_color: None, underline: None, strikethrough: None };
         let width = f32::from(window.text_system().shape_line(SharedString::from(text.to_string()), px(size), &[run], None).width);
         (width, size * theme.line_height)
@@ -605,7 +607,7 @@ fn legend(p: &Palette) -> impl IntoElement + use<> {
         .rounded(px(2.0))
         .bg(background)
         .child(div().absolute().left_0().bottom_0().w_full().h(px(3.0)).rounded_bl(px(2.0)).rounded_br(px(2.0)).bg(with_alpha(hsla(p.text), 0.3)))
-        .child(div().absolute().inset_0().rounded(px(2.0)).border_1().border_color(with_alpha(hsla(p.text), 0.28)))
+        .child(div().absolute().inset_0().rounded(px(2.0)).scaled_border(1.0).border_color(with_alpha(hsla(p.text), 0.28)))
         .into_any_element();
     let cursor = div().size(px(8.0)).rounded_full().bg(accent_gradient(p)).into_any_element();
     div()
@@ -621,6 +623,7 @@ fn legend(p: &Palette) -> impl IntoElement + use<> {
 
 impl Render for DisplayDiagnosticsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         // The layout view spans the window less its margins (12 each side), the panel's border and padding (1 and 16).
@@ -632,7 +635,7 @@ impl Render for DisplayDiagnosticsWindow {
             .capture_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -657,7 +660,7 @@ impl Render for DisplayDiagnosticsWindow {
                             .min_h_0()
                             .p(px(1.0))
                             .bg(hsla(p.background_panel))
-                            .border_1()
+                            .scaled_border(1.0)
                             .border_color(hsla(p.border))
                             .rounded(px(4.0))
                             .child(
@@ -668,20 +671,20 @@ impl Render for DisplayDiagnosticsWindow {
                                     .py(px(9.0))
                                     .bg(hsla(p.control_background))
                                     .rounded(px(3.0))
-                                    .font_family("Cascadia Mono")
+                                    .text_font("Cascadia Mono")
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::NORMAL)
                                     .text_color(hsla(p.text))
                                     .child(sharex_ui::text_menu::frame(true))
                                     .child(
                                         // Cascadia Mono 12 lines are 14 apart in ShareX.
-                                        sharex_ui::text_menu::textarea(Textarea::new(&self.text)
+                                        sharex_ui::text_area::clipped(gpui::component::Size::XSmall, sharex_ui::text_menu::textarea(Textarea::new(&self.text)
                                             .appearance(false)
                                             .readonly(true)
                                             .with_size(gpui::component::Size::XSmall)
                                             .text_size(px(12.0))
                                             .line_height(px(14.0))
-                                            .h_full(), &self.text),
+                                            .h_full(), &self.text)),
                                     ),
                             ),
                     )
@@ -690,10 +693,13 @@ impl Render for DisplayDiagnosticsWindow {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(7.0))
-                            .line_height(px(18.0))
+                            .line_height(px(sharex_ui::form::text_block_line_scaled(13.0)))
                             .when(!self.status_visible, |d| d.opacity(0.0))
-                            .child(icon(i::CIRCLE_CHECK, 13.0, p.status_success))
+                            // `ColumnDefinitions="Auto,*" ColumnSpacing="7"`: the icon's box and the spacing as a
+                            // `StackPanel` lays them out. The icon sits in a `Grid` under the `Window`, not in a
+                            // `Button`, so it takes the window's 14px font size (Fluent's `Window` style).
+                            .child(sharex_ui::fields::icon_slot(14.0, sharex_ui::form::text_block_line_scaled(13.0), |size| icon(i::CIRCLE_CHECK, size, p.status_success)))
+                            .child(div().flex_none().w(px(sharex_ui::fields::icon_spacing(14.0, 7.0))))
                             .child(
                                 div()
                                     .flex_1()

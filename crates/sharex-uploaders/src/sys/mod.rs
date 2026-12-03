@@ -1,4 +1,5 @@
-//! Platform-specific primitives for `sharex-uploaders` (CSPRNG, file permissions, and OS secret stores).
+//! Platform-specific primitives for `sharex-uploaders` (CSPRNG, file permissions, OS secret stores and reading
+//! values legacy ShareX saved with the Windows data protection API).
 //! All `cfg(target_os)` code in this crate lives under `src/sys/`.
 
 use std::path::Path;
@@ -9,6 +10,9 @@ mod linux;
 mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
+
+/// Whether this platform provides the Windows Data Protection API (`CryptProtectData` / `CryptUnprotectData`).
+pub const HAS_DPAPI: bool = cfg!(target_os = "windows");
 
 /// Error returned by the native OS secret store backend.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,19 +50,23 @@ pub fn os_random(buf: &mut [u8]) -> std::io::Result<()> {
     }
 }
 
+/// The proxy the operating system's settings give for the request URL `target`, as `http://host:port`, or none to go
+/// direct: on Windows the user's Internet Options (auto-detection, setup script, manual proxy and bypass list), read
+/// through WinHTTP as .NET reads them for the C# app. Elsewhere none: .NET reads the environment variables there,
+/// which the caller already did (on macOS .NET also reads the system configuration; not done yet, #136).
+pub fn system_proxy(target: &str) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    return windows::system_proxy(target);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = target;
+        None
+    }
+}
+
 /// Restricts `path` to owner-only read/write permissions (`0600`) on Unix platforms.
 pub fn set_owner_only_permissions(path: &Path) -> std::io::Result<()> {
-    #[cfg(target_os = "windows")]
-    return windows::set_owner_only_permissions(path);
-    #[cfg(target_os = "macos")]
-    return macos::set_owner_only_permissions(path);
-    #[cfg(target_os = "linux")]
-    return linux::set_owner_only_permissions(path);
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    {
-        let _ = path;
-        Ok(())
-    }
+    sharex_core::sys::set_owner_only_permissions(path)
 }
 
 /// Reads a secret from the native OS secret store.
@@ -103,5 +111,30 @@ pub fn os_secret_delete(service: &str, account: &str) -> Result<(), OsSecretErro
     {
         let _ = (service, account);
         Err(OsSecretError::Unavailable("unsupported operating system".into()))
+    }
+}
+
+/// Decrypts a Windows data protection API (DPAPI) blob for the current user, as legacy ShareX's `DPAPI.Decrypt` does
+/// (no entropy). `None` off Windows, where DPAPI does not exist, and when Windows refuses the blob (it was made by
+/// another user or on another computer).
+pub fn dpapi_unprotect(blob: &[u8]) -> Option<Vec<u8>> {
+    #[cfg(target_os = "windows")]
+    return windows::dpapi_unprotect(blob);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = blob;
+        None
+    }
+}
+
+/// Encrypts `data` with DPAPI for the current user, as legacy ShareX's `DPAPI.Encrypt` does. `None` off Windows,
+/// where DPAPI does not exist.
+pub fn dpapi_protect(data: &[u8]) -> Option<Vec<u8>> {
+    #[cfg(target_os = "windows")]
+    return windows::dpapi_protect(data);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = data;
+        None
     }
 }

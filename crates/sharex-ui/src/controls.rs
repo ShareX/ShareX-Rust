@@ -2,7 +2,8 @@
 //! height 40, 1px border, corner radius 4, `Control.Background`, `Control.Background.Hover` while hovered,
 //! the accent gradient when active, and 35% opacity when disabled.
 
-use crate::{accent_gradient, hsla, icon, tooltip::Tooltip, Theme};
+use crate::border::ScaledBorder;
+use crate::{accent_gradient, hsla, icon, tooltip::TooltipExt, Theme};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
     RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -119,7 +120,7 @@ impl RenderOnce for IconButton {
                     .group(BUTTON_GROUP)
                     .flex_none()
                     .rounded(px(radius))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(gpui::transparent_black())
                     .when(self.disabled, |d| d.opacity(0.35))
                     .when(!self.disabled, move |d| d.hover(move |s| s.bg(hover).border_color(border)));
@@ -128,15 +129,32 @@ impl RenderOnce for IconButton {
             None => button_frame(self.id, &p, self.active, self.disabled),
         };
         let frame = crate::a11y::name(frame, name);
+        // A `Width`/`Height` and the `IconPresenter`'s `FontSize` box are desired sizes, which Avalonia rounds up to
+        // device pixels: a 34px button is 43 at 125% (#1116), and the icon fills its box (13 is 17 at 125%, #1103).
+        let scale = crate::border::scale();
+        let round_up = |v: f32| crate::layout_round::round_up(v, scale);
+        let (w, h, slot) = (round_up(self.size), round_up(self.height.unwrap_or(self.size)), round_up(self.icon_size));
+        // Centred the Avalonia way ([`crate::layout_round::content_offset`], no padding inside the 1px border): at 150% a
+        // 24 device pixel icon in a 51 pixel button is 14 from its edge, where GPUI's flex centring puts it at 13.
+        let border = crate::border::width_at(1.0, scale);
+        let at = |outer: f32| crate::layout_round::content_offset(outer, slot, border, scale) - border;
         let mut el = frame
-            .w(px(self.size))
-            .h(px(self.height.unwrap_or(self.size)))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(button_icon(self.icon, self.icon_size, self.active, !self.disabled, &p));
+            .w(px(w))
+            .h(px(h))
+            .relative()
+            .child(
+                div()
+                    .absolute()
+                    .left(px(at(w)))
+                    .top(px(at(h)))
+                    .child(button_icon(self.icon, slot, self.active, !self.disabled, &p)),
+            )
+            // As in `DropdownButton`: toolbars of icon buttons open popups that note the press that closed them.
+            .child(crate::dismiss::release_watcher());
+        // A disabled control shows no tooltip (`ToolTip.ShowOnDisabled` is off) but keeps its help text. Its text is
+        // Regular, as on the C# app's `Button`.
         if let Some(text) = tooltip {
-            el = el.tooltip(move |window, cx| Tooltip::view(text.clone(), window, cx));
+            el = if self.disabled { crate::a11y::help_text(el, text) } else { el.button_tip(text) };
         }
         if !self.disabled {
             if let Some(f) = self.on_click {
@@ -281,11 +299,14 @@ pub fn button_frame_with(id: impl Into<ElementId>, p: &sharex_theme::Palette, ac
         .role(gpui::Role::Button)
         .flex_none()
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border));
     let base = if active { base.bg(accent_gradient(p)) } else { base.bg(hsla(p.control_background)) };
+    // Disabled, Fluent's `ButtonBorderBrushDisabled` (transparent) outranks ShareX's border, which its `Button` style
+    // sets without a trigger; a `.primary` button's accent border is class-triggered and stays (`text_button_frame`).
+    // Measured on the C# Hash checker's disabled Check button (#1112): no border in either theme.
     let base = base
-        .when(disabled, |d| d.opacity(0.35))
+        .when(disabled, |d| d.border_color(gpui::transparent_black()).opacity(0.35))
         .when(!active && !disabled && hoverable, move |d| d.hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed)));
     crate::focus::tab_stop(base, !disabled, p)
 }
@@ -322,11 +343,12 @@ pub struct DropdownButton {
     stretch: bool,
     /// The compact toolbar style: padding 4,0 and corner radius 2.
     compact: bool,
+    disabled: bool,
 }
 
 impl DropdownButton {
     pub fn new(id: impl Into<ElementId>, content: impl IntoElement) -> Self {
-        Self { id: id.into(), content: content.into_any_element(), min_width: 60.0, height: 40.0, open: false, tooltip: None, name: None, on_click: None, chevron_margin: (0.0, 0.0), stretch: false, compact: false }
+        Self { id: id.into(), content: content.into_any_element(), min_width: 60.0, height: 40.0, open: false, tooltip: None, name: None, on_click: None, chevron_margin: (0.0, 0.0), stretch: false, compact: false, disabled: false }
     }
 
     pub fn min_width(mut self, w: f32) -> Self {
@@ -362,6 +384,12 @@ impl DropdownButton {
         self
     }
 
+    /// A disabled button: the disabled look, no pointer-over and no press.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
         self.tooltip = Some(text.into());
         self
@@ -385,7 +413,7 @@ impl RenderOnce for DropdownButton {
         // The chevron turns up while the popup is open (`IconPresenter.dropdown-chevron.open`).
         let chevron = crate::icon(if self.open { sharex_icons::app::CHEVRON_UP } else { sharex_icons::app::CHEVRON_DOWN }, 10.0, p.text_secondary);
         // An open popup takes the pointer, so the button shows neither its hover state nor its tooltip.
-        let mut el = button_frame_with(self.id, &p, false, false, !self.open)
+        let mut el = button_frame_with(self.id, &p, false, self.disabled, !self.open && !self.disabled)
             .h(px(self.height))
             .min_w(px(self.min_width))
             .px(px(if self.compact { 4.0 } else { 10.0 }))
@@ -393,14 +421,17 @@ impl RenderOnce for DropdownButton {
             .flex()
             .items_center()
             .map(|d| if self.stretch { d.child(div().flex_1().flex().child(self.content)) } else { d.child(self.content).child(div().flex_1()) })
-            .child(div().ml(px(self.chevron_margin.0)).mr(px(self.chevron_margin.1)).child(chevron));
+            .child(div().ml(px(self.chevron_margin.0)).mr(px(self.chevron_margin.1)).child(chevron))
+            // The popups that close on a press outside them without a dismiss layer note the press for their button
+            // (`crate::dismiss::closed_by_press`); this forgets it once its release has been handled.
+            .child(crate::dismiss::release_watcher());
         if let Some(name) = self.name.clone().or_else(|| self.tooltip.clone()) {
             el = crate::a11y::name(el, name);
         }
-        if let Some(text) = self.tooltip.filter(|_| !self.open) {
-            el = el.tooltip(move |window, cx| Tooltip::view(text.clone(), window, cx));
+        if let Some(text) = self.tooltip {
+            el = if self.open || self.disabled { crate::a11y::help_text(el, text) } else { el.tip(text) };
         }
-        if let Some(f) = self.on_click {
+        if let Some(f) = self.on_click.filter(|_| !self.disabled) {
             el = el.on_click(move |e, w, cx| f(e, w, cx));
         }
         el

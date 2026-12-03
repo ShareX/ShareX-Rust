@@ -136,6 +136,7 @@ impl TransparentSelection {
 
 impl Render for TransparentSelection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let entity: Entity<Self> = cx.entity();
         let s = window.scale_factor();
         let monitor = self.slots.get(&window.window_handle().window_id()).map(|(m, _)| self.monitors[*m].bounds);

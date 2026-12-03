@@ -8,6 +8,8 @@
 //! Screen readers see a `Menu` of `MenuItem`s named after their headers, a submenu's item expanded while it is open
 //! ([`crate::a11y::MenuItemA11y`]).
 
+use crate::border::ScaledBorder;
+use crate::fonts::TextFont as _;
 use crate::{accent_gradient, hsla, icon, Theme};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
@@ -178,11 +180,11 @@ impl RenderOnce for Menu {
             // Presses on the menu stay on the menu.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(14.0))
             .line_height(px(18.0))
             .bg(hsla(p.background_menu))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(chrome.border))
             .rounded(px(chrome.radius))
             .map(|m| crate::flyout::thickness_padding(m, padding))
@@ -203,7 +205,13 @@ impl RenderOnce for Menu {
         };
         for (i, entry) in self.entries.into_iter().enumerate() {
             let child: AnyElement = match entry {
-                MenuEntry::Separator => div().mx(px(sep_mx)).my(px(sep_my)).h(px(1.0)).bg(hsla(p.separator)).into_any_element(),
+                // The 1px line and side margins rounded as Avalonia rounds a `Separator` (#1080): 2 device pixels at 125%.
+                MenuEntry::Separator => div()
+                    .mx(px(crate::layout_round::round(sep_mx, window.scale_factor())))
+                    .my(px(sep_my))
+                    .h(px(crate::layout_round::round_up(1.0, window.scale_factor())))
+                    .bg(hsla(p.separator))
+                    .into_any_element(),
                 MenuEntry::Item { icon: icon_key, label, gesture, enabled, action } => {
                     let hover_bg = accent_gradient(&p);
                     let fg_hover = hsla(p.accent_foreground);
@@ -290,32 +298,23 @@ impl RenderOnce for Menu {
             panel = panel.child(child);
         }
 
-        // The menu itself; the top level also brings the outside-press layer under it.
+        // The menu itself; the top level also brings the outside-press layer under it: a `ContextMenu` lets the press
+        // that closes it through, a `MenuFlyout` doesn't.
         let mut root = div().child(gpui::deferred(panel).with_priority(PANEL_PRIORITY + self.depth));
         if self.depth == 0 {
             if let Some(dismiss) = self.on_dismiss.clone() {
-                let size = window.viewport_size();
-                let right = dismiss.clone();
-                root = root.child(
-                    gpui::deferred(
-                        gpui::anchored().position(gpui::point(px(0.0), px(0.0))).child(
-                            div()
-                                .id(SharedString::from(format!("{:?}-dismiss", self.id)))
-                                .w(size.width)
-                                .h(size.height)
-                                .occlude()
-                                .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| {
-                                    cx.stop_propagation();
-                                    dismiss(w, cx)
-                                })
-                                .on_mouse_down(gpui::MouseButton::Right, move |_, w, cx| {
-                                    cx.stop_propagation();
-                                    right(w, cx)
-                                }),
-                        ),
-                    )
-                    .with_priority(DISMISS_PRIORITY),
+                let kind = match self.style {
+                    MenuStyle::Context => crate::dismiss::Kind::ContextMenu,
+                    MenuStyle::Flyout => crate::dismiss::Kind::Popup,
+                };
+                let layer = crate::dismiss::window_layer(
+                    SharedString::from(format!("{:?}-dismiss", self.id)),
+                    kind,
+                    DISMISS_PRIORITY,
+                    window.viewport_size(),
+                    move |w, cx| dismiss(w, cx),
                 );
+                root = root.child(layer);
             }
         }
         root

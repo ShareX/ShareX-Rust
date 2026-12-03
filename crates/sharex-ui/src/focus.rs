@@ -396,7 +396,9 @@ fn item_press(button: MouseButton) -> ItemPress {
 /// Makes `element`, item `index` of a list with `handle` ([`list_focus`]) whose keyboard item is `active`, select as a
 /// `ListBoxItem` or `TreeViewItem` does with a mouse: a left press gives the list the focus
 /// ([`list_clicked`]) and calls `select`, a right press calls `select` and leaves the focus where it is, and other
-/// buttons do nothing. The release does nothing, so a press that drags off the item has still selected it. A screen
+/// buttons do nothing. The release does nothing, so a press that drags off the item has still selected it. A left press
+/// that a focusable control in the item took (a button: GPUI focuses it and prevents the default, as its parents
+/// would otherwise take the focus) is the control's, as Avalonia's `Button` handles it, and selects nothing. A screen
 /// reader's click selects the item without moving the focus, as UI Automation's `Select` does.
 pub fn select_on_press<E: StatefulInteractiveElement>(
     element: E,
@@ -411,6 +413,9 @@ pub fn select_on_press<E: StatefulInteractiveElement>(
     element
         .on_any_mouse_down(move |e: &MouseDownEvent, window, cx| {
             let press = item_press(e.button);
+            if press.focus && window.default_prevented() {
+                return;
+            }
             if press.focus {
                 list_clicked(&handle, index, active, window, cx);
             } else {
@@ -465,6 +470,23 @@ pub fn tab_stop<E>(element: E, enabled: bool, p: &Palette) -> E
 where
     E: StatefulInteractiveElement + Styled + ParentElement,
 {
+    tab_stop_with(element, enabled, p, None)
+}
+
+/// [`tab_stop`] for a control whose adorner outlines one part of it, Fluent's `IsTemplateFocusTarget` (a
+/// `ToggleSwitch`'s `SwitchAreaGrid`, under its header): `ring` gives that part's bounds from the control's. The
+/// whole control still comes into view when it takes the focus, as Avalonia brings the focused control into view.
+pub(crate) fn tab_stop_ring_on<E>(element: E, enabled: bool, p: &Palette, ring: fn(Bounds<Pixels>) -> Bounds<Pixels>) -> E
+where
+    E: StatefulInteractiveElement + Styled + ParentElement,
+{
+    tab_stop_with(element, enabled, p, Some(ring))
+}
+
+fn tab_stop_with<E>(element: E, enabled: bool, p: &Palette, ring: Option<fn(Bounds<Pixels>) -> Bounds<Pixels>>) -> E
+where
+    E: StatefulInteractiveElement + Styled + ParentElement,
+{
     let mut element = element.tab_index(0);
     if !enabled {
         return element
@@ -488,7 +510,7 @@ where
     };
     let outset = Edges { top: width(border.top), right: width(border.right), bottom: width(border.bottom), left: width(border.left) };
     element
-        .child(FocusMark { target: None, colors: Some(focus_colors(p)), outset })
+        .child(FocusMark { target: None, colors: Some(focus_colors(p)), outset, ring })
         // Before GPUI's key-down listener, which runs in the bubble phase and skips a prevented key.
         .capture_key_down(|e: &KeyDownEvent, window, cx| {
             if is_activation_key(e) && !takes_part(window, cx) {
@@ -508,19 +530,19 @@ where
 /// The focus adorner for a control that tracks `handle` itself (a slider), while the keyboard focused it. Add it
 /// as a child of the control; it also brings the control into view when it takes the focus.
 pub fn adorner_for(handle: &FocusHandle, p: &Palette) -> impl IntoElement + use<> {
-    FocusMark { target: Some(handle.clone()), colors: Some(focus_colors(p)), outset: Edges::default() }
+    FocusMark { target: Some(handle.clone()), colors: Some(focus_colors(p)), outset: Edges::default(), ring: None }
 }
 
 /// The focus adorner for a focusable element without a border whose focus handle GPUI made (`tab_index`), such as
 /// a selectable text block. Add it as a child; it also brings the element into view when it takes the focus.
 pub fn adorner(p: &Palette) -> impl IntoElement + use<> {
-    FocusMark { target: None, colors: Some(focus_colors(p)), outset: Edges::default() }
+    FocusMark { target: None, colors: Some(focus_colors(p)), outset: Edges::default(), ring: None }
 }
 
 /// Brings the control into view in its [`scroll_viewer`] when `handle` takes the focus, for a focusable control
 /// without the adorner (a text box, a combo box). Add it as a child of the control.
 pub fn reveal(handle: &FocusHandle) -> impl IntoElement + use<> {
-    FocusMark { target: Some(handle.clone()), colors: None, outset: Edges::default() }
+    FocusMark { target: Some(handle.clone()), colors: None, outset: Edges::default(), ring: None }
 }
 
 /// A view's focus handle, focused: for a window's root, so that Tab has a window to start from (with nothing
@@ -594,14 +616,6 @@ enum ProbeKind {
 /// A zero-size first child that records where its parent is while the parent's children are prepainted.
 struct Probe(ProbeKind);
 
-impl IntoElement for Probe {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Probe {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -641,6 +655,8 @@ struct FocusMark {
     colors: Option<(Rgba8, Rgba8)>,
     /// The control's border, which the adorner covers too.
     outset: Edges<Pixels>,
+    /// The part of the control the adorner outlines, from the control's bounds (border included); all of it if `None`.
+    ring: Option<fn(Bounds<Pixels>) -> Bounds<Pixels>>,
 }
 
 /// The control last brought into view in each window, so that a control comes into view once each time it takes
@@ -666,14 +682,6 @@ fn arrived(key: &FocusHandle, focused: bool, window: &Window, cx: &mut App) -> b
         _ => {}
     }
     focused && !current
-}
-
-impl IntoElement for FocusMark {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for FocusMark {
@@ -720,6 +728,7 @@ impl Element for FocusMark {
         }
         let o = self.outset;
         let bounds = Bounds::new(bounds.origin - gpui::point(o.left, o.top), gpui::size(bounds.size.width + o.left + o.right, bounds.size.height + o.top + o.bottom));
+        let bounds = self.ring.map_or(bounds, |ring| ring(bounds));
         // A modal over the control hides its adorner, as the overlay covers Avalonia's adorner layer. The modal is
         // prepainted after the control (it is drawn over the window), and the adorner is painted after both.
         let in_modal = window.focused(cx).is_some_and(|f| window.is_action_available_in(&InModal, &f));
@@ -755,12 +764,16 @@ pub(crate) fn bring_into_view(bounds: Bounds<Pixels>, window: &mut Window) {
 }
 
 /// Fluent's adorner over `bounds`: 2px of the primary brush at the edge, 1px of the secondary one inside it, with
-/// square corners (the adorner has no corner radius and covers the control's rounded ones).
+/// square corners (the adorner has no corner radius and covers the control's rounded ones). Both are `Border`s, so
+/// their widths round as a `BorderThickness` does ([`crate::border::width_at`]): 3 and 2 device pixels at 150%
+/// (measured on the reference's Hash checker Browse button, #1080).
 fn paint_adorner(bounds: Bounds<Pixels>, primary: Rgba8, secondary: Rgba8, window: &mut Window) {
     let clear = gpui::transparent_black();
-    window.paint_quad(gpui::quad(bounds, Corners::default(), clear, Edges::all(px(2.0)), hsla(primary), BorderStyle::Solid));
-    let inner = Bounds::new(bounds.origin + gpui::point(px(2.0), px(2.0)), gpui::size((bounds.size.width - px(4.0)).max(px(0.0)), (bounds.size.height - px(4.0)).max(px(0.0))));
-    window.paint_quad(gpui::quad(inner, Corners::default(), clear, Edges::all(px(1.0)), hsla(secondary), BorderStyle::Solid));
+    let scale = window.scale_factor();
+    let (outer, inner_width) = (px(crate::border::width_at(2.0, scale)), px(crate::border::width_at(1.0, scale)));
+    window.paint_quad(gpui::quad(bounds, Corners::default(), clear, Edges::all(outer), hsla(primary), BorderStyle::Solid));
+    let inner = Bounds::new(bounds.origin + gpui::point(outer, outer), gpui::size((bounds.size.width - outer * 2.0).max(px(0.0)), (bounds.size.height - outer * 2.0).max(px(0.0))));
+    window.paint_quad(gpui::quad(inner, Corners::default(), clear, Edges::all(inner_width), hsla(secondary), BorderStyle::Solid));
 }
 
 /// Whether the focused control is in a window with [`tab_navigation`].
@@ -781,7 +794,7 @@ pub(crate) fn adorner_style(s: gpui::StyleRefinement, primary: Rgba8, secondary:
 }
 
 /// The focus adorner on an element whose keyboard focus GPUI doesn't track (a menu's highlighted item).
-pub(crate) fn adorn<E: Styled>(mut element: E, primary: Rgba8, secondary: Rgba8) -> E {
+pub fn adorn<E: Styled>(mut element: E, primary: Rgba8, secondary: Rgba8) -> E {
     let style = std::mem::take(element.style());
     *element.style() = adorner_style(style, primary, secondary);
     element

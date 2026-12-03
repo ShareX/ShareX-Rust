@@ -8,7 +8,7 @@
 use gpui::CursorStyle;
 use image::RgbaImage;
 
-pub use crate::sys::{size_all, system_crosshair};
+pub use crate::sys::{hidden, size_all, system_crosshair};
 
 /// `CustomCursorKind`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

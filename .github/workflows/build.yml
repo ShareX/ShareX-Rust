@@ -1,440 +1,604 @@
-name: Build ShareX (legacy C#)
+name: Release
 
-# The C# sources moved to legacy/ when the Rust rewrite started, and the paths below still point at the old
-# root. Run by hand only until they are updated. The Rust build and tests are in rust.yml.
+# Builds and packages ShareX-Rust across Windows (x64, arm64), macOS (arm64, x64), and Linux (x64, arm64).
+# Runs on tagged releases (`vX.Y.Z`) or manual workflow_dispatch (with `dry_run: true` by default so test runs
+# stage downloadable run artifacts and checksums without creating a GitHub Release).
 on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
   workflow_dispatch:
+    inputs:
+      profile:
+        description: Cargo build profile
+        type: choice
+        options:
+          - release-fast
+          - release
+          - dist
+        default: release-fast
+      platforms:
+        description: Target platforms to build and package
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
+          - linux
+        default: all
+      dry_run:
+        description: Dry run (build & stage artifacts + checksums without publishing a GitHub Release)
+        type: boolean
+        default: true
+      runner_mode:
+        description: Runner pool to use for Linux/prepare/release jobs
+        type: choice
+        options:
+          - self-hosted
+          - github-hosted
+        default: self-hosted
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
 
 jobs:
-  build:
-    name: Build
-    runs-on: windows-latest
-    environment: release
+  prepare:
+    name: Prepare release metadata
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner_mode == 'self-hosted' && fromJSON('["self-hosted","linux","x64","sharex-rust"]') || 'ubuntu-24.04' }}
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      profile: ${{ steps.meta.outputs.profile }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      is_tag: ${{ steps.meta.outputs.is_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
-    permissions:
-      contents: read
-      id-token: write
+      - id: meta
+        shell: bash
+        run: |
+          cargo_version="$(python3 - <<'PY'
+          import re
+          from pathlib import Path
+          in_section = False
+          for line in Path("Cargo.toml").read_text(encoding="utf-8").splitlines():
+              s = line.strip()
+              if s.startswith("["):
+                  in_section = (s == "[workspace.package]")
+                  continue
+              if in_section:
+                  m = re.match(r'^version\s*=\s*"([^"]+)"', s)
+                  if m:
+                      print(m.group(1))
+                      raise SystemExit(0)
+          raise SystemExit("Error: [workspace.package] version not found in Cargo.toml")
+          PY
+          )"
 
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            tag_ver="${GITHUB_REF_NAME#v}"
+            if [[ "$tag_ver" != "$cargo_version" && "${tag_ver%%-*}" != "$cargo_version" ]]; then
+              echo "Error: tag '${GITHUB_REF_NAME}' does not match Cargo.toml [workspace.package] version '$cargo_version'." >&2
+              exit 1
+            fi
+            version="$tag_ver"
+            if [[ "$tag_ver" == 0.* || "$tag_ver" == *-* ]]; then
+              profile="release-fast"
+            else
+              profile="release"
+            fi
+            prerelease=""
+            is_tag="true"
+          else
+            version="$cargo_version"
+            profile="${{ inputs.profile || 'release-fast' }}"
+            prerelease="dev${GITHUB_RUN_NUMBER}"
+            is_tag="false"
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "profile=$profile" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "is_tag=$is_tag" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version=$version profile=$profile is_tag=$is_tag prerelease=${prerelease:-<none>}"
+
+  windows:
+    name: Windows (${{ matrix.arch }})
+    needs: prepare
+    if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == 'windows'
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        configuration:
-          - Release
-          - Debug
-          - Steam
-          - MicrosoftStore
-          - MicrosoftStoreDebug
-        platform:
-          - x64
-          - ARM64
-        exclude:
-          # Steam configuration doesn't support ARM64
-          - configuration: Steam
-            platform: ARM64
-
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+            linker_env: CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER
+            runner: windows-latest
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+            linker_env: CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER
+            runner: windows-latest
     env:
-      SOLUTION_FILE_PATH: ShareX.sln
-      ASSEMBLY_INFO_PATH: Directory.build.props
-      FFMPEG_VERSION: "9.0"
-
-    outputs:
-      APP_VERSION: ${{ env.APP_VERSION }}
-
+      HAS_AZURE_SIGNING: ${{ secrets.AZURE_CLIENT_ID != '' && vars.SIGNING_ENDPOINT != '' }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@v4
         with:
-          dotnet-version: 11.0.x
+          fetch-depth: 1
 
-      - name: Set PLATFORM & RUNTIME_ID
+      - name: Exclude build directories from Windows Defender
+        shell: pwsh
         run: |
-          $platform = if ("${{ matrix.platform }}" -eq "ARM64") { "arm64" } else { "x64" }
-          echo "PLATFORM=$platform" >> $env:GITHUB_ENV
-          echo "RUNTIME_ID=win-$platform" >> $env:GITHUB_ENV
-
-      - name: Set APP_VERSION
-        run: |
-          $content = Get-Content "${{ env.ASSEMBLY_INFO_PATH }}" -Raw
-          $pattern = '<Version>([0-9]+(?:\.[0-9]+){1,3})</Version>'
-          $match = [regex]::Match($content, $pattern)
-          $version = $match.Groups[1].Value
-          if ($env:GITHUB_REF -eq "refs/heads/develop") {
-            $version = "$version.$env:GITHUB_RUN_NUMBER"
-            $content = [regex]::Replace($content, $pattern, "<Version>$version</Version>")
-            Set-Content -Path "${{ env.ASSEMBLY_INFO_PATH }}" -Value "$content" -NoNewline
-          }
-          echo $version
-          echo "APP_VERSION=$version" >> $env:GITHUB_ENV
-
-      - name: Disable Dev flag
-        if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
-        run: |
-          $path = "ShareX\Infrastructure\ApplicationInfo.cs"
-          $content = [System.IO.File]::ReadAllText($path)
-          $pattern = 'internal const bool Dev = (true|false);'
-          if (-not [regex]::IsMatch($content, $pattern)) {
-            throw "Dev flag was not found in $path."
-          }
-          $content = [regex]::Replace($content, $pattern, 'internal const bool Dev = false;')
-          [System.IO.File]::WriteAllText($path, $content, [System.Text.UTF8Encoding]::new($false))
-
-      - name: Create API keys file
-        env:
-          API_KEYS: ${{ secrets.API_KEYS }}
-        if: env.API_KEYS != ''
-        working-directory: ${{ env.GITHUB_WORKSPACE }}
-        run: |
-          $path = "ShareX.UploadersLib\APIKeys\APIKeysLocal.cs"
-          [System.IO.File]::WriteAllText($path, $env:API_KEYS, [System.Text.UTF8Encoding]::new($false))
-
-      - name: Restore NuGet packages
-        run: |
-          dotnet restore --runtime "${{ env.RUNTIME_ID }}" "${{ env.SOLUTION_FILE_PATH }}"
-          if ("${{ matrix.platform }}" -eq "ARM64") {
-            # ShareX.Setup always builds as x64, so restore win-x64 packages too
-            dotnet restore --runtime "win-x64" "ShareX.Setup\ShareX.Setup.csproj"
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:LOCALAPPDATA\ort.pyke.io") | Where-Object { $_ }
+          foreach ($p in $paths) {
+            try { Add-MpPreference -ExclusionPath $p -ErrorAction SilentlyContinue } catch {}
           }
 
-      - name: Build
-        run: dotnet build --no-restore --configuration "${{ matrix.configuration }}" -p:Platform="${{ matrix.platform }}" --self-contained true /m "${{ env.SOLUTION_FILE_PATH }}"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
 
-      - name: Publish
-        # Publishes into the build output so ReadyToRun precompiles the assemblies that get packaged and signed
-        if: matrix.configuration == 'Release' || matrix.configuration == 'Steam' || matrix.configuration == 'MicrosoftStore'
-        run: dotnet publish --no-build --configuration "${{ matrix.configuration }}" -p:Platform="${{ matrix.platform }}" --self-contained true -o "ShareX\bin\${{ matrix.configuration }}\${{ env.RUNTIME_ID }}" "ShareX\ShareX.csproj"
-
-      - name: Download FFmpeg
+      - name: Configure lld-link linker
+        shell: pwsh
         run: |
-          $archivePath = Join-Path $env:RUNNER_TEMP "ffmpeg.zip"
-          $extractPath = Join-Path $env:RUNNER_TEMP "ffmpeg"
-          $ffmpegPlatform = if ("${{ matrix.platform }}" -eq "ARM64") { "winarm64" } else { "win64" }
-          $downloadUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n${{ env.FFMPEG_VERSION }}-latest-$ffmpegPlatform-gpl-${{ env.FFMPEG_VERSION }}.zip"
-          Invoke-WebRequest -Uri $downloadUrl -OutFile $archivePath
-          Expand-Archive -Path $archivePath -DestinationPath $extractPath -Force
-          $ffmpegPath = Get-ChildItem -Path $extractPath -Filter "ffmpeg.exe" -Recurse -File | Select-Object -First 1
-          if ($null -eq $ffmpegPath) {
-            throw "ffmpeg.exe was not found in the downloaded archive."
+          $lld = Get-Command "lld-link.exe" -ErrorAction SilentlyContinue
+          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $lld = Get-Command "C:\Program Files\LLVM\bin\lld-link.exe"
           }
-          $destinationPath = "${{ github.workspace }}\ShareX\bin\${{ matrix.configuration }}\${{ env.RUNTIME_ID }}\ffmpeg.exe"
-          Copy-Item -LiteralPath $ffmpegPath.FullName -Destination $destinationPath -Force
+          if ($lld) {
+            "${{ matrix.linker_env }}=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Using linker: $($lld.Source)"
+          } else {
+            Write-Host "lld-link.exe not found; falling back to MSVC link.exe"
+          }
+
+      - name: Cache ONNX Runtime binaries
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/ort.pyke.io
+          key: ort-Windows-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ort-Windows-${{ matrix.arch }}-
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v2-release-${{ matrix.target }}-${{ needs.prepare.outputs.profile }}
+          save-if: ${{ github.event_name == 'push' }}
+
+      - name: Build Windows binaries
+        shell: pwsh
+        run: |
+          cargo build --profile "${{ needs.prepare.outputs.profile }}" --target "${{ matrix.target }}" -p sharex -p sharex-native-messaging-host --locked
+
+      - name: Smoke check x64 binary
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          & "target\${{ matrix.target }}\${{ needs.prepare.outputs.profile }}\sharex.exe" --version
+
+      - name: Ensure Inno Setup 6 is installed
+        shell: pwsh
+        run: |
+          $iscc = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
+          if (-not $iscc -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
 
       - name: Azure login
-        if: >-
-          (github.ref == 'refs/heads/develop' && matrix.configuration == 'Release') ||
-          (startsWith(github.ref, 'refs/tags/v') &&
-          (matrix.configuration == 'Release' || matrix.configuration == 'Steam' || matrix.configuration == 'MicrosoftStore'))
+        if: env.HAS_AZURE_SIGNING == 'true'
         uses: azure/login@v3
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Sign ShareX binaries
-        if: >-
-          (github.ref == 'refs/heads/develop' && matrix.configuration == 'Release') ||
-          (startsWith(github.ref, 'refs/tags/v') &&
-          (matrix.configuration == 'Release' || matrix.configuration == 'Steam' || matrix.configuration == 'MicrosoftStore'))
+      - name: Sign Windows binaries
+        if: env.HAS_AZURE_SIGNING == 'true'
         uses: azure/artifact-signing-action@v2
         with:
           endpoint: ${{ vars.SIGNING_ENDPOINT }}
           signing-account-name: ${{ vars.SIGNING_ACCOUNT_NAME }}
           certificate-profile-name: ${{ vars.CERTIFICATE_PROFILE_NAME }}
-          files-folder: ${{ github.workspace }}\ShareX\bin\${{ matrix.configuration }}\${{ env.RUNTIME_ID }}
-          files-folder-filter: ShareX*.exe,ShareX*.dll,ffmpeg.exe
+          files-folder: ${{ github.workspace }}\target\${{ matrix.target }}\${{ needs.prepare.outputs.profile }}
+          files-folder-filter: sharex*.exe,DirectML.dll
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
 
-      - name: Sign Avalonia binaries
-        if: >-
-          startsWith(github.ref, 'refs/tags/v') &&
-          (matrix.configuration == 'Release' || matrix.configuration == 'Steam' || matrix.configuration == 'MicrosoftStore')
-        uses: azure/artifact-signing-action@v2
-        with:
-          endpoint: ${{ vars.SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.SIGNING_ACCOUNT_NAME }}
-          certificate-profile-name: ${{ vars.CERTIFICATE_PROFILE_NAME }}
-          files-folder: ${{ github.workspace }}\ShareX\bin\${{ matrix.configuration }}\${{ env.RUNTIME_ID }}
-          files-folder-filter: Avalonia*.dll
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
-
-      - name: Sign Steam launcher
-        if: startsWith(github.ref, 'refs/tags/v') && matrix.configuration == 'Steam'
-        uses: azure/artifact-signing-action@v2
-        with:
-          endpoint: ${{ vars.SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.SIGNING_ACCOUNT_NAME }}
-          certificate-profile-name: ${{ vars.CERTIFICATE_PROFILE_NAME }}
-          files: ${{ github.workspace }}\ShareX.Steam\bin\Steam\ShareX_Launcher.exe
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
-
-      - name: Build Setup (x64)
-        if: matrix.platform == 'ARM64'
+      - name: Package portable zip and setup installer
+        shell: pwsh
         run: |
-          # Build ShareX.Setup and its dependencies for x64 since it can't run as ARM64 on CI
-          dotnet build --configuration "${{ matrix.configuration }}" -p:Platform="x64" --self-contained true "ShareX.Setup\ShareX.Setup.csproj"
+          .\packaging\windows\package-windows.ps1 `
+            -Arch "${{ matrix.arch }}" `
+            -Version "${{ needs.prepare.outputs.version }}" `
+            -PrebuiltDir "target\${{ matrix.target }}\${{ needs.prepare.outputs.profile }}" `
+            -OutputDir "${{ runner.temp }}\package"
 
-      - name: Setup
-        working-directory: ${{ env.GITHUB_WORKSPACE }}
-        run: |
-          & "ShareX.Setup\bin\${{ matrix.configuration }}\win-x64\ShareX.Setup.exe" -silent -job "${{ matrix.configuration }}" -platform "${{ matrix.platform }}"
-
-      - name: Sign setup
-        if: >-
-          (github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/v')) &&
-          matrix.configuration == 'Release'
+      - name: Sign setup installer
+        if: env.HAS_AZURE_SIGNING == 'true'
         uses: azure/artifact-signing-action@v2
         with:
           endpoint: ${{ vars.SIGNING_ENDPOINT }}
           signing-account-name: ${{ vars.SIGNING_ACCOUNT_NAME }}
           certificate-profile-name: ${{ vars.CERTIFICATE_PROFILE_NAME }}
-          files: ${{ github.workspace }}\Output\ShareX-${{ env.APP_VERSION }}-setup-${{ env.PLATFORM }}.exe
+          files: ${{ runner.temp }}\package\ShareX-${{ needs.prepare.outputs.version }}-setup-${{ matrix.arch }}.exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
 
-      - name: Upload artifact (Setup-x64)
-        if: matrix.configuration == 'Release' && matrix.platform == 'x64'
-        uses: actions/upload-artifact@v7
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
         with:
-          name: Setup-x64
-          path: Output\ShareX-${{ env.APP_VERSION }}-setup-${{ env.PLATFORM }}.exe
+          name: ShareX-${{ needs.prepare.outputs.version }}-windows-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}\package\ShareX-${{ needs.prepare.outputs.version }}-setup-${{ matrix.arch }}.exe
+            ${{ runner.temp }}\package\ShareX-${{ needs.prepare.outputs.version }}-portable-${{ matrix.arch }}.zip
+          if-no-files-found: error
 
-      - name: Upload artifact (Setup-ARM64)
-        if: matrix.configuration == 'Release' && matrix.platform == 'ARM64'
-        uses: actions/upload-artifact@v7
+  macos:
+    name: macOS (${{ matrix.arch }})
+    needs: prepare
+    if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == 'macos'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-apple-darwin
+            runner: macos-latest
+          # x86_64-apple-darwin omitted until ort-sys / dynamic ONNX Runtime publishes Intel macOS binaries.
+    env:
+      HAS_SIGNING_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE != '' }}
+      MACOS_NOTARY_TIMEOUT: 14400
+      MACOSX_DEPLOYMENT_TARGET: "13.4"
+    steps:
+      - uses: actions/checkout@v4
         with:
-          name: Setup-ARM64
-          path: Output\ShareX-${{ env.APP_VERSION }}-setup-${{ env.PLATFORM }}.exe
+          fetch-depth: 1
 
-      - name: Upload artifact (Portable-x64)
-        if: matrix.configuration == 'Release' && matrix.platform == 'x64'
-        uses: actions/upload-artifact@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          name: Portable-x64
-          path: Output\ShareX-${{ env.APP_VERSION }}-portable-${{ env.PLATFORM }}.zip
+          targets: ${{ matrix.target }}
 
-      - name: Upload artifact (Portable-ARM64)
-        if: matrix.configuration == 'Release' && matrix.platform == 'ARM64'
-        uses: actions/upload-artifact@v7
+      - name: Cache ONNX Runtime binaries
+        uses: actions/cache@v4
         with:
-          name: Portable-ARM64
-          path: Output\ShareX-${{ env.APP_VERSION }}-portable-${{ env.PLATFORM }}.zip
+          path: ~/Library/Caches/ort.pyke.io
+          key: ort-macOS-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ort-macOS-${{ matrix.arch }}-
 
-      - name: Upload artifact (Debug-x64)
-        if: matrix.configuration == 'Debug' && matrix.platform == 'x64'
-        uses: actions/upload-artifact@v7
+      - uses: Swatinem/rust-cache@v2
         with:
-          name: Debug-x64
-          path: Output\ShareX-${{ env.APP_VERSION }}-debug-${{ env.PLATFORM }}.zip
+          prefix-key: v2-release-${{ matrix.target }}-${{ needs.prepare.outputs.profile }}
+          save-if: ${{ github.event_name == 'push' }}
 
-      - name: Upload artifact (Debug-ARM64)
-        if: matrix.configuration == 'Debug' && matrix.platform == 'ARM64'
-        uses: actions/upload-artifact@v7
-        with:
-          name: Debug-ARM64
-          path: Output\ShareX-${{ env.APP_VERSION }}-debug-${{ env.PLATFORM }}.zip
+      - name: Build macOS binaries
+        shell: bash
+        run: |
+          cargo build --profile "${{ needs.prepare.outputs.profile }}" --target "${{ matrix.target }}" -p sharex -p sharex-native-messaging-host --locked
 
-      - name: Upload artifact (Steam-x64)
-        if: matrix.configuration == 'Steam' && matrix.platform == 'x64'
-        uses: actions/upload-artifact@v7
-        with:
-          name: Steam-x64
-          path: Output\ShareX-${{ env.APP_VERSION }}-Steam-${{ env.PLATFORM }}.zip
+      - name: Import signing certificate
+        if: env.HAS_SIGNING_CERTIFICATE == 'true'
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          MACOS_NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/certificate.p12"
+          echo "MACOS_SIGN_IDENTITY=$MACOS_SIGN_IDENTITY" >> "$GITHUB_ENV"
+          if [ -n "$MACOS_NOTARY_KEY" ]; then
+            echo "$MACOS_NOTARY_KEY" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+            { echo "MACOS_NOTARY_KEY=$RUNNER_TEMP/notary.p8"; echo "MACOS_NOTARY_KEY_ID=$MACOS_NOTARY_KEY_ID"; echo "MACOS_NOTARY_ISSUER=$MACOS_NOTARY_ISSUER"; } >> "$GITHUB_ENV"
+          fi
 
-      - name: Upload artifact (Steam-ARM64)
-        if: matrix.configuration == 'Steam' && matrix.platform == 'ARM64'
-        uses: actions/upload-artifact@v7
-        with:
-          name: Steam-ARM64
-          path: Output\ShareX-${{ env.APP_VERSION }}-Steam-${{ env.PLATFORM }}.zip
+      - name: Package ShareX.app (.dmg and .zip)
+        run: |
+          ./packaging/macos/package-macos.sh \
+            --prebuilt-dir "target/${{ matrix.target }}/${{ needs.prepare.outputs.profile }}" \
+            --version "${{ needs.prepare.outputs.version }}" \
+            "${{ matrix.arch }}" \
+            "$RUNNER_TEMP/package"
+          ditto -x -k "$RUNNER_TEMP/package/ShareX-${{ needs.prepare.outputs.version }}-macos-${{ matrix.arch }}.zip" "$RUNNER_TEMP/app"
+          plutil -lint "$RUNNER_TEMP/app/ShareX.app/Contents/Info.plist"
+          codesign --verify --strict --deep "$RUNNER_TEMP/app/ShareX.app"
+          hdiutil verify "$RUNNER_TEMP/package/ShareX-${{ needs.prepare.outputs.version }}-macos-${{ matrix.arch }}.dmg"
+          if xcrun stapler validate -q "$RUNNER_TEMP/app/ShareX.app" 2>/dev/null; then
+            spctl --assess --type execute --verbose "$RUNNER_TEMP/app/ShareX.app"
+          fi
+          "$RUNNER_TEMP/app/ShareX.app/Contents/MacOS/sharex" --version
 
-      - name: Upload artifact (MicrosoftStore-x64)
-        if: matrix.configuration == 'MicrosoftStore' && matrix.platform == 'x64'
-        uses: actions/upload-artifact@v7
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
         with:
-          name: MicrosoftStore-x64
-          path: Output\ShareX-${{ env.APP_VERSION }}-MicrosoftStore-${{ env.PLATFORM }}.appx
+          name: ShareX-${{ needs.prepare.outputs.version }}-macos-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/package/*.dmg
+            ${{ runner.temp }}/package/*.zip
+          if-no-files-found: error
 
-      - name: Upload artifact (MicrosoftStore-ARM64)
-        if: matrix.configuration == 'MicrosoftStore' && matrix.platform == 'ARM64'
-        uses: actions/upload-artifact@v7
-        with:
-          name: MicrosoftStore-ARM64
-          path: Output\ShareX-${{ env.APP_VERSION }}-MicrosoftStore-${{ env.PLATFORM }}.appx
+      - name: Remove signing keychain
+        if: always()
+        run: |
+          [ -f "$RUNNER_TEMP/signing.keychain-db" ] && security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/notary.p8"
 
-      - name: Upload artifact (MicrosoftStoreDebug-x64)
-        if: matrix.configuration == 'MicrosoftStoreDebug' && matrix.platform == 'x64'
-        uses: actions/upload-artifact@v7
+  linux:
+    name: Linux (${{ matrix.arch }})
+    needs: prepare
+    if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == 'linux'
+    runs-on: ${{ (github.event_name == 'workflow_dispatch' && inputs.runner_mode == 'self-hosted') && fromJSON('["self-hosted","linux","x64","sharex-rust"]') || (matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.runner_mode == 'self-hosted') && '["x64"]' || '["x64","arm64"]') }}
+    env:
+      HAS_LINUX_GPG_KEY: ${{ secrets.LINUX_GPG_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
         with:
-          name: MicrosoftStoreDebug-x64
-          path: Output\ShareX-${{ env.APP_VERSION }}-MicrosoftStore-debug-${{ env.PLATFORM }}.appx
+          fetch-depth: 1
 
-      - name: Upload artifact (MicrosoftStoreDebug-ARM64)
-        if: matrix.configuration == 'MicrosoftStoreDebug' && matrix.platform == 'ARM64'
-        uses: actions/upload-artifact@v7
+      - name: Set Linux target metadata
+        id: target
+        run: |
+          case "${{ matrix.arch }}" in
+            x64)
+              echo "target=x86_64-unknown-linux-gnu" >> "$GITHUB_OUTPUT"
+              echo "linker_env=CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER" >> "$GITHUB_OUTPUT"
+              echo "tools=x86_64" >> "$GITHUB_OUTPUT"
+              echo "nfpm=nfpm_2.48.0_Linux_x86_64.tar.gz" >> "$GITHUB_OUTPUT"
+              echo "nfpm_sha256=6d7f9a28b2f397934403950fcbba83f598b08d02edbe79a0815b3b4897341750" >> "$GITHUB_OUTPUT"
+              echo "appimagetool_sha256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0" >> "$GITHUB_OUTPUT"
+              echo "runtime_sha256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d" >> "$GITHUB_OUTPUT"
+              ;;
+            arm64)
+              echo "target=aarch64-unknown-linux-gnu" >> "$GITHUB_OUTPUT"
+              echo "linker_env=CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER" >> "$GITHUB_OUTPUT"
+              echo "tools=aarch64" >> "$GITHUB_OUTPUT"
+              echo "nfpm=nfpm_2.48.0_Linux_arm64.tar.gz" >> "$GITHUB_OUTPUT"
+              echo "nfpm_sha256=a9a75213763783b7669719e505474c748c5ad7dc66591a195619deb50f85c2f4" >> "$GITHUB_OUTPUT"
+              echo "appimagetool_sha256=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158" >> "$GITHUB_OUTPUT"
+              echo "runtime_sha256=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "Unsupported arch: ${{ matrix.arch }}" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Install Linux dependencies
+        run: |
+          if command -v apt-get >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends \
+              gcc g++ clang mold libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev \
+              libxcb1-dev libxrandr-dev libdbus-1-dev libpipewire-0.3-dev libgbm-dev libegl-dev \
+              libssl-dev libzstd-dev libasound2-dev libvulkan1 desktop-file-utils
+          else
+            echo "Non-Debian host: using preinstalled system dependencies"
+          fi
+          echo "${{ steps.target.outputs.linker_env }}=clang" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          name: MicrosoftStoreDebug-ARM64
-          path: Output\ShareX-${{ env.APP_VERSION }}-MicrosoftStore-debug-${{ env.PLATFORM }}.appx
+          targets: ${{ steps.target.outputs.target }}
+
+      - name: Cache ONNX Runtime binaries
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ort.pyke.io
+          key: ort-Linux-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ort-Linux-${{ matrix.arch }}-
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v2-release-${{ steps.target.outputs.target }}-${{ needs.prepare.outputs.profile }}
+          save-if: ${{ github.event_name == 'push' }}
+
+      - name: Build Linux binaries
+        run: |
+          cargo build --profile "${{ needs.prepare.outputs.profile }}" --target "${{ steps.target.outputs.target }}" -p sharex -p sharex-native-messaging-host --locked
+
+      - name: Install Linux packaging tools
+        run: |
+          tools="$RUNNER_TEMP/tools"
+          rm -rf "$tools"
+          mkdir -p "$tools"
+          curl -fsSL -o "$tools/nfpm.tar.gz" "https://github.com/goreleaser/nfpm/releases/download/v2.48.0/${{ steps.target.outputs.nfpm }}"
+          curl -fsSL -o "$tools/appimagetool" "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-${{ steps.target.outputs.tools }}.AppImage"
+          curl -fsSL -o "$tools/runtime" "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-${{ steps.target.outputs.tools }}"
+          sha256sum -c - <<SUMS
+          ${{ steps.target.outputs.nfpm_sha256 }}  $tools/nfpm.tar.gz
+          ${{ steps.target.outputs.appimagetool_sha256 }}  $tools/appimagetool
+          ${{ steps.target.outputs.runtime_sha256 }}  $tools/runtime
+          SUMS
+          tar -C "$tools" -xzf "$tools/nfpm.tar.gz" nfpm
+          chmod +x "$tools/appimagetool"
+
+      - name: Import Linux GPG signing key
+        if: env.HAS_LINUX_GPG_KEY == 'true'
+        env:
+          LINUX_GPG_KEY: ${{ secrets.LINUX_GPG_KEY }}
+        run: |
+          key_file="$RUNNER_TEMP/linux-signing.key"
+          if [[ "$LINUX_GPG_KEY" == *"-----BEGIN PGP"* ]]; then
+            printf '%s\n' "$LINUX_GPG_KEY" > "$key_file"
+          else
+            printf '%s' "$LINUX_GPG_KEY" | base64 --decode > "$key_file"
+          fi
+          chmod 600 "$key_file"
+          echo "LINUX_GPG_KEY_FILE=$key_file" >> "$GITHUB_ENV"
+
+      - name: Package Linux formats (.tar.gz, .deb, .rpm, .AppImage)
+        env:
+          NFPM: ${{ runner.temp }}/tools/nfpm
+          APPIMAGETOOL: ${{ runner.temp }}/tools/appimagetool
+          APPIMAGE_RUNTIME: ${{ runner.temp }}/tools/runtime
+          APPIMAGE_EXTRACT_AND_RUN: 1
+          SHAREX_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+          LINUX_GPG_KEY_ID: ${{ secrets.LINUX_GPG_KEY_ID }}
+        run: |
+          rm -rf "$RUNNER_TEMP/package"
+          mkdir -p "$RUNNER_TEMP/package"
+          ./packaging/linux/install-linux.sh \
+            --prebuilt-dir "target/${{ steps.target.outputs.target }}/${{ needs.prepare.outputs.profile }}" \
+            --version "${{ needs.prepare.outputs.version }}" \
+            --arch "${{ matrix.arch }}" \
+            --package "$RUNNER_TEMP/package"
+          ./packaging/linux/package-linux.sh \
+            "$RUNNER_TEMP/package/ShareX-${{ needs.prepare.outputs.version }}-linux-${{ matrix.arch }}.tar.gz" \
+            "$RUNNER_TEMP/package"
+
+      - name: Smoke check tarball, .deb, and AppImage
+        run: |
+          ver="${{ needs.prepare.outputs.version }}"
+          arch="${{ matrix.arch }}"
+
+          rm -rf "$RUNNER_TEMP/tar-extract" "$RUNNER_TEMP/local" "$RUNNER_TEMP/fakehome" "$RUNNER_TEMP/appimage-check"
+          mkdir -p "$RUNNER_TEMP/tar-extract" "$RUNNER_TEMP/fakehome/.config"
+          tar -C "$RUNNER_TEMP/tar-extract" -xzf "$RUNNER_TEMP/package/ShareX-${ver}-linux-${arch}.tar.gz"
+          HOME="$RUNNER_TEMP/fakehome" XDG_CONFIG_HOME="$RUNNER_TEMP/fakehome/.config" PREFIX="$RUNNER_TEMP/local" \
+            "$RUNNER_TEMP/tar-extract/ShareX-${ver}-linux-${arch}/install.sh"
+          "$RUNNER_TEMP/local/bin/sharex" --version
+
+          if command -v apt-get >/dev/null 2>&1; then
+            sudo apt-get install -yq "$RUNNER_TEMP/package/ShareX-${ver}-linux-${arch}.deb"
+            /usr/bin/sharex --version
+            sudo apt-get remove -yq sharex
+          else
+            ar t "$RUNNER_TEMP/package/ShareX-${ver}-linux-${arch}.deb" | grep -q '^data\.tar'
+          fi
+
+          mkdir -p "$RUNNER_TEMP/appimage-check"
+          (cd "$RUNNER_TEMP/appimage-check" && "$RUNNER_TEMP/package/ShareX-${ver}-linux-${arch}.AppImage" --appimage-extract >/dev/null)
+          "$RUNNER_TEMP/appimage-check/squashfs-root/AppRun" --version
+
+      - name: Verify .rpm installation on Fedora
+        run: |
+          ver="${{ needs.prepare.outputs.version }}"
+          arch="${{ matrix.arch }}"
+          if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+            if [ "${{ env.HAS_LINUX_GPG_KEY }}" = "true" ]; then
+              docker run --rm -v "$RUNNER_TEMP/package:/package:ro" fedora:latest bash -euo pipefail -c '
+                rpmkeys --import /package/RPM-GPG-KEY-ShareX.asc
+                rpmkeys -K "/package/ShareX-$0-linux-$1.rpm"
+                dnf install -yq "/package/ShareX-$0-linux-$1.rpm"
+                /usr/bin/sharex --version
+              ' "$ver" "$arch"
+            else
+              docker run --rm -v "$RUNNER_TEMP/package:/package:ro" fedora:latest bash -euo pipefail -c '
+                dnf install -yq "/package/ShareX-$0-linux-$1.rpm"
+                /usr/bin/sharex --version
+              ' "$ver" "$arch"
+            fi
+          else
+            file "$RUNNER_TEMP/package/ShareX-${ver}-linux-${arch}.rpm" | grep -qi 'RPM'
+          fi
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ShareX-${{ needs.prepare.outputs.version }}-linux-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/package/ShareX-${{ needs.prepare.outputs.version }}-linux-${{ matrix.arch }}.tar.gz
+            ${{ runner.temp }}/package/ShareX-${{ needs.prepare.outputs.version }}-linux-${{ matrix.arch }}.deb
+            ${{ runner.temp }}/package/ShareX-${{ needs.prepare.outputs.version }}-linux-${{ matrix.arch }}.rpm
+            ${{ runner.temp }}/package/ShareX-${{ needs.prepare.outputs.version }}-linux-${{ matrix.arch }}.AppImage
+          if-no-files-found: error
+
+      - name: Upload RPM GPG public key
+        if: env.HAS_LINUX_GPG_KEY == 'true' && matrix.arch == 'x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: RPM-GPG-KEY-ShareX.asc
+          path: ${{ runner.temp }}/package/RPM-GPG-KEY-ShareX.asc
+          if-no-files-found: error
+
+      - name: Remove Linux GPG signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/linux-signing.key"
 
   release:
     name: Release
-    needs: build
-    if: github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/v')
-    runs-on: windows-latest
-
+    needs: [prepare, windows, macos, linux]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.prepare.result == 'success' &&
+      (needs.windows.result == 'success' || needs.windows.result == 'skipped') &&
+      (needs.macos.result == 'success' || needs.macos.result == 'skipped') &&
+      (needs.linux.result == 'success' || needs.linux.result == 'skipped')
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner_mode == 'self-hosted' && fromJSON('["self-hosted","linux","x64","sharex-rust"]') || 'ubuntu-24.04' }}
     permissions:
       contents: write
-
-    env:
-      REPO_DEV_BUILDS: ${{ github.repository_owner }}/DevBuilds
-      RELEASE_BODY_PATH: RELEASE_BODY.md
-      APP_VERSION: ${{ needs.build.outputs.APP_VERSION }}
-
     steps:
-      - name: Download artifact (Setup-x64)
-        uses: actions/download-artifact@v8
+      - name: Clean output directory
+        run: rm -rf Output RELEASE_BODY.md
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
         with:
-          name: Setup-x64
           path: Output
+          merge-multiple: true
 
-      - name: Download artifact (Setup-ARM64)
-        if: github.ref == 'refs/heads/develop'
-        uses: actions/download-artifact@v8
-        with:
-          name: Setup-ARM64
-          path: Output
-
-      - name: Download artifact (Portable-x64)
-        uses: actions/download-artifact@v8
-        with:
-          name: Portable-x64
-          path: Output
-
-      - name: Download artifact (Portable-ARM64)
-        if: github.ref == 'refs/heads/develop'
-        uses: actions/download-artifact@v8
-        with:
-          name: Portable-ARM64
-          path: Output
-
-      - name: Download artifact (Debug-x64)
-        if: github.ref == 'refs/heads/develop'
-        uses: actions/download-artifact@v8
-        with:
-          name: Debug-x64
-          path: Output
-
-      - name: Download artifact (Debug-ARM64)
-        if: github.ref == 'refs/heads/develop'
-        uses: actions/download-artifact@v8
-        with:
-          name: Debug-ARM64
-          path: Output
-
-      - name: Download artifact (Steam-x64)
-        if: github.ref == 'refs/heads/develop'
-        uses: actions/download-artifact@v8
-        with:
-          name: Steam-x64
-          path: Output
-
-      # - name: Download artifact (Steam-ARM64)
-      #   if: github.ref == 'refs/heads/develop'
-      #   uses: actions/download-artifact@v8
-      #   with:
-      #     name: Steam-ARM64
-      #     path: Output
-
-      - name: Download artifact (MicrosoftStore-x64)
-        if: github.ref == 'refs/heads/develop'
-        uses: actions/download-artifact@v8
-        with:
-          name: MicrosoftStore-x64
-          path: Output
-
-      - name: Download artifact (MicrosoftStore-ARM64)
-        if: github.ref == 'refs/heads/develop'
-        uses: actions/download-artifact@v8
-        with:
-          name: MicrosoftStore-ARM64
-          path: Output
-
-      - name: Download artifact (MicrosoftStoreDebug-x64)
-        if: github.ref == 'refs/heads/develop'
-        uses: actions/download-artifact@v8
-        with:
-          name: MicrosoftStoreDebug-x64
-          path: Output
-
-      - name: Download artifact (MicrosoftStoreDebug-ARM64)
-        if: github.ref == 'refs/heads/develop'
-        uses: actions/download-artifact@v8
-        with:
-          name: MicrosoftStoreDebug-ARM64
-          path: Output
-
-      - name: Create release body file
+      - name: Create release body and SHA256 table
         run: |
-          $checksums = Get-ChildItem -Path "Output\" -Recurse -File
-            | Sort-Object -Property Name
-            | ForEach-Object { "| $($_.Name) | ``$((Get-FileHash $_.FullName -Algorithm SHA256).Hash)`` |" }
-            | Out-String
-          $output = "| File | SHA256 |`r`n| --- | --- |`r`n$($checksums.Trim())"
-          echo $output >> $env:GITHUB_STEP_SUMMARY
-          if ($env:GITHUB_REF.StartsWith("refs/tags/v")) {
-            $output = "**Changelog:** https://getsharex.com/changelog#$env:GITHUB_REF_NAME`r`n`r`n$output"
-          }
-          echo $output
-          Set-Content -Path "${{ env.RELEASE_BODY_PATH }}" -Value "$output" -NoNewline
+          mkdir -p Output
+          table="$(
+            find Output -maxdepth 1 -type f ! -name '*.sha256' -printf '%f\n' | sort | while IFS= read -r fname; do
+              hash="$(sha256sum "Output/$fname" | awk '{print toupper($1)}')"
+              printf '| %s | `%s` |\n' "$fname" "$hash"
+            done
+          )"
 
-      - name: Release (Dev)
-        env:
-          CUSTOM_GITHUB_TOKEN: ${{ secrets.CUSTOM_GITHUB_TOKEN }}
-        if: env.CUSTOM_GITHUB_TOKEN != '' && env.REPO_DEV_BUILDS != '' && github.ref == 'refs/heads/develop'
-        uses: softprops/action-gh-release@v3
-        with:
-          repository: ${{ env.REPO_DEV_BUILDS }}
-          token: ${{ env.CUSTOM_GITHUB_TOKEN }}
-          tag_name: v${{ env.APP_VERSION }}
-          name: ShareX ${{ env.APP_VERSION }} Dev
-          body_path: ${{ env.RELEASE_BODY_PATH }}
-          draft: false
-          prerelease: false
-          files: |
-            Output/ShareX-${{ env.APP_VERSION }}-setup-x64.exe
-            # Output/ShareX-${{ env.APP_VERSION }}-setup-arm64.exe
-            Output/ShareX-${{ env.APP_VERSION }}-portable-x64.zip
-            # Output/ShareX-${{ env.APP_VERSION }}-portable-arm64.zip
-            Output/ShareX-${{ env.APP_VERSION }}-debug-x64.zip
-            Output/ShareX-${{ env.APP_VERSION }}-debug-arm64.zip
-            Output/ShareX-${{ env.APP_VERSION }}-Steam-x64.zip
-            # Output/ShareX-${{ env.APP_VERSION }}-Steam-arm64.zip
-            Output/ShareX-${{ env.APP_VERSION }}-MicrosoftStore-x64.appx
-            Output/ShareX-${{ env.APP_VERSION }}-MicrosoftStore-arm64.appx
-            Output/ShareX-${{ env.APP_VERSION }}-MicrosoftStore-debug-x64.appx
-            Output/ShareX-${{ env.APP_VERSION }}-MicrosoftStore-debug-arm64.appx
+          {
+            if [[ "${{ needs.prepare.outputs.is_tag }}" == "true" ]]; then
+              printf '**Changelog:** https://getsharex.com/changelog#%s\n\n' "${{ github.ref_name }}"
+            fi
+            printf '| File | SHA256 |\n| --- | --- |\n%s\n' "$table"
+          } > RELEASE_BODY.md
 
-      - name: Release (Stable)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v3
+          cat RELEASE_BODY.md >> "$GITHUB_STEP_SUMMARY"
+          cat RELEASE_BODY.md
+
+      - name: Upload bundled release archive preview (dry run)
+        if: needs.prepare.outputs.is_tag != 'true' || inputs.dry_run == true
+        run: |
+          echo "Dry run complete; GitHub Release creation skipped. Artifacts remain attached to this workflow run." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish GitHub Release (draft pre-release)
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true
+        uses: softprops/action-gh-release@v2
         with:
           repository: ${{ github.repository }}
           token: ${{ github.token }}
           tag_name: ${{ github.ref_name }}
-          name: ShareX ${{ env.APP_VERSION }}
-          body_path: ${{ env.RELEASE_BODY_PATH }}
+          name: ShareX ${{ needs.prepare.outputs.version }}
+          body_path: RELEASE_BODY.md
           draft: true
           prerelease: true
-          files: |
-            Output/ShareX-${{ env.APP_VERSION }}-setup-x64.exe
-            # Output/ShareX-${{ env.APP_VERSION }}-setup-arm64.exe
-            Output/ShareX-${{ env.APP_VERSION }}-portable-x64.zip
-            # Output/ShareX-${{ env.APP_VERSION }}-portable-arm64.zip
+          files: Output/*

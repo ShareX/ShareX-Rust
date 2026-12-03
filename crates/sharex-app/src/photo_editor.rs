@@ -1,0 +1,68 @@
+//! How ShareX opens the Photo editor (`TaskHelpers.OpenPhotoEditor`, `OpenPhotoEditorTask` and
+//! `CreatePhotoEditorServices`): the Tools menu, the `PhotoEditor` hotkey (with a file from the Explorer context
+//! menu), the after capture task, the main window's and History's "Edit image in Photo editor".
+
+use crate::state::AppState;
+use gpui::App;
+use sharex_core::settings::task::TaskSettings;
+use sharex_core::task_helpers::TaskMetadata;
+use sharex_photo_editor_ui::PhotoEditorServices;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+/// `CreatePhotoEditorServices`: the settings file in the personal folder (none in the sandbox), the task's
+/// screenshots folder, and upload, copy, pin, print, the after capture tasks and the screenshots with `task`.
+fn services(task: &TaskSettings, cx: &mut App) -> PhotoEditorServices {
+    let state = AppState::get(cx);
+    let settings_file_path = (!state.paths.sandbox).then(|| state.paths.personal_folder.join("PhotoEditor.json"));
+    let default_folder = sharex_core::task_helpers::get_screenshots_folder(&state.paths, &state.config, task, &TaskMetadata::default());
+    let (upload_task, pin_task, run_task, region_task, fullscreen_task) = (task.clone(), task.clone(), task.clone(), task.clone(), task.clone());
+    PhotoEditorServices {
+        settings_file_path,
+        default_folder: Some(default_folder),
+        upload_image: Some(Rc::new(move |image, cx| crate::upload_jobs::process_image_upload(image, upload_task.clone(), cx))),
+        copy_image: Some(Rc::new(|image, _| {
+            if let Err(e) = sharex_core::clipboard::copy_image(&image) {
+                log::error!("copying the image failed: {e:#}");
+            }
+        })),
+        pin_image: Some(Rc::new(move |image, cx| crate::pin_to_screen::pin_image(image, &pin_task, cx))),
+        print_image: crate::sys::print::AVAILABLE.then(|| -> sharex_photo_editor_ui::ImageAction { Rc::new(|image, cx| crate::print::print_image(std::sync::Arc::new(image), cx)) }),
+        // `UploadManager.RunImageTask(copy, taskSettings)`.
+        run_image_task: Some(Rc::new(move |image, _path, cx| crate::tasks::run_capture_task(image, TaskMetadata::default(), run_task.clone(), cx))),
+        capture_region: Some(Rc::new(move |done, cx| crate::jobs::capture_region_image(&region_task, done, cx))),
+        capture_fullscreen: Some(Rc::new(move |done, cx| crate::jobs::capture_fullscreen_image(&fullscreen_task, done, cx))),
+        title_icon: Some(Rc::new(crate::main_window::app_icon)),
+        display: target_display(cx),
+    }
+}
+
+/// `PlaceOnMainWindowScreen`: the main window's display while it is shown, else the one under the pointer.
+pub(crate) fn target_display(cx: &mut App) -> Option<gpui::DisplayId> {
+    crate::main_window::visible_display(cx).or_else(|| {
+        let cursor = sharex_capture::cursor_position()?;
+        crate::actions_toolbar::placement(cursor, gpui::size(gpui::px(1.0), gpui::px(1.0)), cx).and_then(|(_, display)| display)
+    })
+}
+
+/// `TaskHelpers.OpenPhotoEditor(filePaths, image, taskSettings)`: the editor with the files (and the image, titled
+/// "Screenshot"), run with `task` or the default task settings.
+/// Deferred, as `Show` posts to the UI thread: the Tools menu and the task menu run inside the main window's update,
+/// where its display can't be read.
+pub fn open(files: Vec<PathBuf>, image: Option<image::RgbaImage>, task: Option<TaskSettings>, cx: &mut App) {
+    cx.defer(move |cx| {
+        let task = task.unwrap_or_else(|| AppState::get(cx).default_task_settings());
+        let services = services(&task, cx);
+        sharex_photo_editor_ui::show(services, files, image.map(|i| (i, Some("Screenshot".to_string()))), cx);
+    });
+}
+
+/// `TaskHelpers.OpenPhotoEditorTask`: the image in a window of its own; `done` gets the edited image when it closes,
+/// or `None`, and the task then goes on with the image it had.
+pub fn open_task(image: image::RgbaImage, task: &TaskSettings, done: impl FnOnce(Option<image::RgbaImage>, &mut App) + 'static, cx: &mut App) {
+    let task = task.clone();
+    cx.defer(move |cx| {
+        let services = services(&task, cx);
+        sharex_photo_editor_ui::show_task(services, image, Some("Screenshot".to_string()), Box::new(done), cx);
+    });
+}

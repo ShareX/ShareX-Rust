@@ -1,7 +1,80 @@
 //! Platform code for `sharex-core` (R003 §6 rule 4): each function here picks the platform's module.
 
+#[cfg(unix)]
+mod unix;
 #[cfg(windows)]
 mod windows;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod wayland_clipboard;
+
+use std::path::Path;
+
+/// Restricts `path` to owner-only read/write permissions (`0600`) on Unix, so another user of the computer cannot
+/// read a file that holds a password or a token. Nothing on Windows, where the permissions of a file come from the
+/// folder it is in.
+pub fn set_owner_only_permissions(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return unix::set_owner_only_permissions(path);
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+/// Writes `bytes` to `path`, which is created with owner-only permissions (`0600`) on Unix: the file holds a secret
+/// from the moment it is written.
+pub fn write_owner_only(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return unix::write_owner_only(path, bytes);
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, bytes)
+    }
+}
+
+/// Creates `dir` and any missing parent directories with owner-only permissions (`0700`) on Unix.
+pub fn create_dir_all_owner_only(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return unix::create_dir_all_owner_only(dir);
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
+}
+
+/// Creates a brand-new writable file at `path` (`create_new`), with owner-only permissions (`0600`) on Unix.
+pub fn create_owner_only_file(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    return unix::create_owner_only_file(path);
+    #[cfg(not(unix))]
+    {
+        std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+    }
+}
+
+/// Opens or creates `path` for appending, with owner-only permissions (`0600`) on Unix.
+pub fn open_append_owner_only(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    return unix::open_append_owner_only(path);
+    #[cfg(not(unix))]
+    {
+        std::fs::OpenOptions::new().create(true).append(true).open(path)
+    }
+}
+
+/// The bytes of the image on the Wayland clipboard in a format arboard does not read ([`crate::clipboard::pick_image_mime`]
+/// picks it); `None` elsewhere, or without the data-control protocol or such an image.
+pub fn read_clipboard_image_bytes() -> Option<Vec<u8>> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        wayland_clipboard::read_image_bytes()
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    {
+        None
+    }
+}
 
 /// The registry key ShareX's system options live under, in `HKEY_LOCAL_MACHINE` and `HKEY_CURRENT_USER`
 /// (`SystemOptions.RegistryPath`).
@@ -21,6 +94,63 @@ pub fn system_option_string(name: &str) -> Option<String> {
         let _ = name;
         None
     }
+}
+
+/// A registry value as .NET's `RegistryKey.GetValue` returns it, reduced to what `Convert.ToBoolean` can read:
+/// `REG_SZ` and (expanded) `REG_EXPAND_SZ` are a string, `REG_DWORD` an `int` and `REG_QWORD` a `long`. Every other
+/// type (`REG_BINARY`, `REG_MULTI_SZ`, ...) is `Other`, which `Convert.ToBoolean` throws on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub enum RegistryValue {
+    String(String),
+    Dword(u32),
+    Qword(u64),
+    Other,
+}
+
+/// `Convert.ToBoolean(object)` on a registry value: a number is on when it is not zero, and a string is
+/// `bool.Parse`d ("True" or "False" in any case, with white space and NULs around it allowed). `None` is
+/// where .NET throws (any other text, another value type), which `GetSystemOptionBoolean` catches and treats as
+/// no value.
+pub fn convert_to_boolean(value: &RegistryValue) -> Option<bool> {
+    match value {
+        RegistryValue::Dword(n) => Some(*n != 0),
+        RegistryValue::Qword(n) => Some(*n != 0),
+        RegistryValue::String(s) => {
+            let s = s.trim_matches(|c: char| c.is_whitespace() || c == '\0');
+            if s.eq_ignore_ascii_case("true") {
+                Some(true)
+            } else if s.eq_ignore_ascii_case("false") {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        RegistryValue::Other => None,
+    }
+}
+
+/// `SystemOptions.GetSystemOptionBoolean`: the value `name` under [`SYSTEM_OPTIONS_KEY`] in `HKEY_LOCAL_MACHINE`,
+/// then in `HKEY_CURRENT_USER` when the machine has no value `Convert.ToBoolean` can read, and `false` when neither
+/// has one. A machine value of "False" is a value, so the user's key is not read. Windows only: elsewhere there is
+/// no registry and the option is always `false`.
+pub fn system_option_boolean(name: &str) -> bool {
+    #[cfg(windows)]
+    {
+        windows::system_option_boolean(SYSTEM_OPTIONS_KEY, name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        false
+    }
+}
+
+/// The `DisableUpdateCheck` system option (`SystemOptions.DisableUpdateCheck`), read from the registry once per
+/// run, as `SystemOptions.UpdateSystemOptions` does at startup. Always `false` off Windows.
+pub fn disable_update_check_policy() -> bool {
+    static POLICY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *POLICY.get_or_init(|| system_option_boolean("DisableUpdateCheck"))
 }
 
 /// A time zone the system lists (`TimeZoneInfo` from `GetSystemTimeZones`).
@@ -119,14 +249,121 @@ pub fn is_file_not_found(error: &std::io::Error) -> bool {
     cfg!(windows) && error.raw_os_error() == Some(ERROR_FILE_NOT_FOUND)
 }
 
+/// A regional format the system knows for the user (`CultureInfo.CurrentCulture`, which .NET takes from the system
+/// on every platform). Patterns are in .NET/Win32 picture syntax (`dd/MM/yyyy`, `h:mm:ss tt`); day indexes start on
+/// Monday (0 to 6) and month indexes on January (0 to 11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LocaleItem {
+    /// `NumberDecimalSeparator`.
+    DecimalSeparator,
+    /// `NumberGroupSeparator`.
+    GroupSeparator,
+    /// `ShortDatePattern`.
+    ShortDatePattern,
+    /// `LongDatePattern`.
+    LongDatePattern,
+    /// `LongTimePattern`.
+    LongTimePattern,
+    /// `AMDesignator`.
+    AmDesignator,
+    /// `PMDesignator`.
+    PmDesignator,
+    /// `DayNames`, from Monday.
+    DayName(u8),
+    /// `AbbreviatedDayNames`, from Monday.
+    AbbreviatedDayName(u8),
+    /// `MonthNames`, from January.
+    MonthName(u8),
+    /// `AbbreviatedMonthNames`, from January.
+    AbbreviatedMonthName(u8),
+}
+
+/// The user's regional `item`: `GetLocaleInfoEx` on Windows, the POSIX locale of the environment (`LC_ALL`,
+/// `LC_NUMERIC`, `LC_TIME`, `LANG`) on Linux and macOS. `None` where the system has none, or the locale is POSIX's
+/// `C`, so the caller falls back to its invariant format.
+pub(crate) fn locale_info(item: LocaleItem) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::locale_info(item)
+    }
+    #[cfg(unix)]
+    {
+        unix::locale_info(item)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = item;
+        None
+    }
+}
+
+/// The first day of the week of the user's region (`DateTimeFormat.FirstDayOfWeek`), or `None` when the system
+/// does not say.
+pub(crate) fn first_day_of_week() -> Option<chrono::Weekday> {
+    #[cfg(windows)]
+    {
+        windows::first_day_of_week()
+    }
+    #[cfg(unix)]
+    {
+        unix::first_day_of_week()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        None
+    }
+}
+
+/// The system's own date formatter: on Windows `GetDateFormatEx` with the short date, or with `picture` when there
+/// is one. `None` elsewhere, where the caller formats the [`LocaleItem::ShortDatePattern`] itself.
+pub(crate) fn format_date(date: &chrono::NaiveDate, picture: Option<&str>) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::format_date(date, picture)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (date, picture);
+        None
+    }
+}
+
+/// The system's own time formatter: on Windows `GetTimeFormatEx`, with or without the seconds. `None` elsewhere,
+/// where the caller formats the [`LocaleItem::LongTimePattern`] itself.
+pub(crate) fn format_time(time: &chrono::NaiveTime, seconds: bool) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::format_time(time, seconds)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (time, seconds);
+        None
+    }
+}
+
 /// The order of `GetSystemOptionString`: the machine's value, and the user's only when the machine has none. An
 /// empty machine value counts as a value.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn machine_then_user(
-    machine: impl FnOnce() -> Option<String>,
-    user: impl FnOnce() -> Option<String>,
-) -> Option<String> {
+fn machine_then_user<T>(
+    machine: impl FnOnce() -> Option<T>,
+    user: impl FnOnce() -> Option<T>,
+) -> Option<T> {
     machine().or_else(user)
+}
+
+/// The order of `GetSystemOptionBoolean`: the machine's value when `Convert.ToBoolean` reads it, else the user's,
+/// else `false`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn machine_then_user_boolean(
+    machine: impl FnOnce() -> Option<RegistryValue>,
+    user: impl FnOnce() -> Option<RegistryValue>,
+) -> bool {
+    machine_then_user(
+        || machine().as_ref().and_then(convert_to_boolean),
+        || user().as_ref().and_then(convert_to_boolean),
+    )
+    .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -143,7 +380,51 @@ mod tests {
             machine_then_user(|| some(""), || panic!("the user key was read")),
             some("")
         );
-        assert_eq!(machine_then_user(|| None, || None), None);
+        assert_eq!(machine_then_user(|| None::<String>, || None), None);
+    }
+
+    #[test]
+    fn registry_values_convert_like_convert_to_boolean() {
+        use RegistryValue::*;
+        let text = |s: &str| convert_to_boolean(&String(s.to_string()));
+        assert_eq!(convert_to_boolean(&Dword(1)), Some(true));
+        assert_eq!(convert_to_boolean(&Dword(0xFFFF_FFFF)), Some(true));
+        assert_eq!(convert_to_boolean(&Dword(0)), Some(false));
+        assert_eq!(convert_to_boolean(&Qword(2)), Some(true));
+        assert_eq!(convert_to_boolean(&Qword(0)), Some(false));
+        assert_eq!(text("True"), Some(true));
+        assert_eq!(text("TRUE"), Some(true));
+        assert_eq!(text("  true \0"), Some(true));
+        assert_eq!(text("\0true"), Some(true));
+        assert_eq!(text("false"), Some(false));
+        // `bool.Parse` throws on these, so they are no value.
+        for s in ["1", "0", "yes", "", "tru e"] {
+            assert_eq!(text(s), None, "{s:?}");
+        }
+        assert_eq!(convert_to_boolean(&Other), None);
+    }
+
+    #[test]
+    fn the_machine_boolean_wins_unless_it_cannot_be_read() {
+        use RegistryValue::*;
+        let s = |v: &str| Some(String(v.to_string()));
+        assert!(machine_then_user_boolean(|| Some(Dword(1)), || panic!("the user key was read")));
+        // "False" on the machine is a value: an admin's off is not overridden by the user.
+        assert!(!machine_then_user_boolean(|| s("False"), || panic!("the user key was read")));
+        assert!(machine_then_user_boolean(|| None, || s("true")));
+        // A machine value `Convert.ToBoolean` throws on is skipped, as the C# `catch` does.
+        assert!(machine_then_user_boolean(|| s("yes"), || Some(Dword(1))));
+        assert!(machine_then_user_boolean(|| Some(Other), || Some(Qword(1))));
+        assert!(!machine_then_user_boolean(|| s("yes"), || Some(Other)));
+        assert!(!machine_then_user_boolean(|| None, || None));
+    }
+
+    #[test]
+    fn no_policy_off_windows() {
+        if !cfg!(windows) {
+            assert!(!system_option_boolean("DisableUpdateCheck"));
+            assert!(!disable_update_check_policy());
+        }
     }
 
     #[test]

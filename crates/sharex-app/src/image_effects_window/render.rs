@@ -1,8 +1,11 @@
 //! The window's layout (`ImageEffectsWindow.axaml`): the Presets and Effects panels (320 wide), the options panel
 //! (360), the preview, and the button row.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
+use sharex_ui::tooltip::TooltipExt as _;
 use super::{ComboId, EffectsModel, ImageEffectsWindow, Mode, IMAGE_EFFECTS_PAGE};
-use crate::image_resizer_window::{image_bounds, paint_checkerboard, section_heading, text_block, tool_panel};
+use crate::image_resizer_window::{image_bounds, paint_checkerboard, section_heading, tool_panel};
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, relative, size, Animation, AnimationExt, App, Bounds, ClickEvent, Context, Corners,
     ExternalPaths, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString,
@@ -26,15 +29,13 @@ fn picker_button(id: &'static str, icon_key: &'static str, tip: &'static str, en
         .items_center()
         .justify_center()
         .child(sharex_ui::controls::button_icon(icon_key, 16.0, false, enabled, p))
-        .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip_text.clone(), window, cx))
+        .button_tip_if_enabled(enabled, tip_text.clone())
 }
 
 /// A bottom button: an icon and its text.
 fn bar_button(id: &'static str, icon_key: &'static str, text: &'static str, p: &Palette, cx: &App) -> gpui::Stateful<gpui::Div> {
     sharex_ui::a11y::name(dialog::button_for(id, sharex_ui::controls::ButtonContent::TextBlock, true, p), text)
-        .gap(px(8.0))
-        .child(sharex_ui::controls::button_icon(icon_key, 12.0, false, true, p))
-        .child(text_block(text, cx))
+        .child(fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(icon_key, size, false, true, p), fields::button_text_block(text, cx)))
 }
 
 impl ImageEffectsWindow {
@@ -75,7 +76,12 @@ impl ImageEffectsWindow {
                     .child(picker_button("effects-preset-down", i::ARROW_DOWN, tr(s::ImageEffectsWindow_Move_down), true, p).on_click(moved(1))),
             )
             .child(self.combo_box(ComboId::Preset, items, selected, tr(s::ImageEffectsWindow_Presets), 290.0, p, window, cx))
-            .child(fields::text_box(p).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.preset_name), tr(s::ImageEffectsWindow_Preset_name)), &self.preset_name)))
+            .child(
+                fields::text_box(p)
+                    .relative()
+                    .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.preset_name), tr(s::ImageEffectsWindow_Preset_name)), &self.preset_name))
+                    .children(fields::watermark(&self.preset_name, tr(s::ImageEffectsWindow_Preset_name), 8.0, cx)),
+            )
     }
 
     fn on_list_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -205,7 +211,12 @@ impl ImageEffectsWindow {
                         .on_click(cx.listener(|this, _, window, cx| this.queue_preview(window, cx))),
                 ),
             )
-            .child(fields::text_box_with(has_effect, p).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.effect_name), tr(s::ImageEffectsWindow_Custom_effect_name)), &self.effect_name)))
+            .child(
+                fields::text_box_with(has_effect, p)
+                    .relative()
+                    .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.effect_name), tr(s::ImageEffectsWindow_Custom_effect_name)), &self.effect_name))
+                    .children(fields::watermark(&self.effect_name, tr(s::ImageEffectsWindow_Custom_effect_name), 8.0, cx)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -238,7 +249,7 @@ impl ImageEffectsWindow {
             .id("effects-preview")
             .size_full()
             .relative()
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .overflow_hidden()
@@ -308,7 +319,7 @@ impl ImageEffectsWindow {
                 );
         }
         bar = bar
-            .child(bar_button("effects-package", i::PACKAGE, tr(s::ImageEffectsWindow_Package_preset), p, cx).on_click(cx.listener(|this, _, _, cx| this.package(cx))))
+            .child(bar_button("effects-package", i::PACKAGE, tr(s::ImageEffectsWindow_Package_preset), p, cx).on_click(cx.listener(|this, _, window, cx| this.package(window, cx))))
             .child(bar_button("effects-help", i::EXTERNAL_LINK, tr(s::ImageEffectsWindow_Image_effects_page), p, cx).on_click(|_, _, _| sharex_core::shell::open_url(IMAGE_EFFECTS_PAGE)))
             .child(div().flex_1());
         if tool {
@@ -329,6 +340,7 @@ impl ImageEffectsWindow {
 
 impl Render for ImageEffectsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         if !self.focus.contains_focused(window, cx) && window.focused(cx).is_none() {
@@ -343,7 +355,7 @@ impl Render for ImageEffectsWindow {
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -375,9 +387,19 @@ impl Render for ImageEffectsWindow {
                     .child(self.preview_panel(&p, cx)),
             )
             .child(self.bottom_bar(&p, cx))
+            // The Add effect menu is a `ContextMenu` (`OnAddEffectClick`): the press that closes it goes on.
+            .when(self.add_menu.is_some(), |d| {
+                let e = cx.entity().downgrade();
+                d.child(dismiss_layer(sharex_ui::dismiss::Kind::ContextMenu, move |_, cx| {
+                    let _ = e.update(cx, |v, cx| {
+                        v.add_menu = None;
+                        cx.notify();
+                    });
+                }))
+            })
             .when(popups_open, |d| {
                 let e = cx.entity().downgrade();
-                d.child(dismiss_layer(move |w, cx| {
+                d.child(dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |w, cx| {
                     let _ = e.update(cx, |v, cx| {
                         let key = match (&v.open_combo, &v.picker, &v.gradient) {
                             (Some(combo), _, _) => combo.id().to_string(),

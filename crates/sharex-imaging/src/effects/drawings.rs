@@ -392,13 +392,26 @@ fn border(source: &RgbaImage, v: &Values) -> RgbaImage {
         _ => None,
     };
     let half = s / 2.0;
-    let rect = if outside {
-        tiny_skia::Rect::from_ltrb(half, half, nw as f32 - half, nh as f32 - half)
+    let (right, bottom) = if outside { (nw as f32 - half, nh as f32 - half) } else { (sw as f32 - half, sh as f32 - half) };
+    // A first dash as long as the whole rectangle leaves it closed, joined at its first corner as an undashed one is
+    // (measured against SkiaSharp; tiny-skia's dash would open it there).
+    let perimeter = 2.0 * ((right - half).abs() + (bottom - half).abs());
+    let intervals = intervals.filter(|i| i[0] < perimeter);
+    // An inside border wider than half the image inverts the rectangle. `DrawRect` sorts it, but a dashed one is
+    // stroked as the path of the rectangle as given (`SkPath::Rect`, from its left top corner clockwise), which puts
+    // the dash's open ends at the unsorted corner.
+    let path = if intervals.is_some() {
+        let mut pb = PathBuilder::new();
+        pb.move_to(half, half);
+        pb.line_to(right, half);
+        pb.line_to(right, bottom);
+        pb.line_to(half, bottom);
+        pb.close();
+        pb.finish()
     } else {
-        tiny_skia::Rect::from_ltrb(half, half, sw as f32 - half, sh as f32 - half)
+        tiny_skia::Rect::from_ltrb(half.min(right), half.min(bottom), half.max(right), half.max(bottom)).map(PathBuilder::from_rect)
     };
-    if let Some(rect) = rect {
-        let path = PathBuilder::from_rect(rect);
+    if let Some(path) = path {
         let stroke = tiny_skia::Stroke { width: s, dash: intervals.and_then(|i| tiny_skia::StrokeDash::new(i, 0.0)), ..Default::default() };
         canvas.stroke_path(&path, &paint(v.color("color")), &stroke, tiny_skia::Transform::identity(), None);
     }
@@ -687,42 +700,16 @@ fn gradient_overlay(source: &RgbaImage, v: &Values) -> RgbaImage {
     let (w, h) = (source.width() as f32, source.height() as f32);
     let (cx, cy) = (w / 2.0, h / 2.0);
     let rad = v.int("angle") as f32 * std::f32::consts::PI / 180.0;
-    let diagonal = (w * w + h * h).sqrt() / 2.0;
-    let start = tiny_skia::Point::from_xy(cx - rad.cos() * diagonal, cy - rad.sin() * diagonal);
-    let end = tiny_skia::Point::from_xy(cx + rad.cos() * diagonal, cy + rad.sin() * diagonal);
+    let diagonal = diagonal_of(source) / 2.0;
+    let start = (cx - rad.cos() * diagonal, cy - rad.sin() * diagonal);
+    let end = (cx + rad.cos() * diagonal, cy + rad.sin() * diagonal);
     let fade = |c: Px| with_alpha(c, (c[3] as f32 * alpha) as u8);
-    let stops = vec![tiny_skia::GradientStop::new(0.0, color(fade(v.color("color1")))), tiny_skia::GradientStop::new(1.0, color(fade(v.color("color2"))))];
-    let Some(shader) = tiny_skia::LinearGradient::new(start, end, stops, tiny_skia::SpreadMode::Pad, Transform::identity()) else {
-        return source.clone();
-    };
-    // tiny-skia's Overlay overflows its 16-bit pipeline (a panic in debug builds), so the gradient is drawn into a layer
-    // and blended here.
-    let p = tiny_skia::Paint { shader, anti_alias: false, ..Default::default() };
-    let mut layer = Pixmap::new(source.width(), source.height()).expect("non-empty size");
-    if let Some(rect) = Rect::from_xywh(0.0, 0.0, w, h) {
-        layer.fill_rect(rect, &p, Transform::identity(), None);
+    let colors = [fade(v.color("color1")), fade(v.color("color2"))];
+    let mut canvas = canvas_from_image(source);
+    if let Some(shader) = sharex_render::sk_shader::Shader::linear(start, end, &colors, Some(&[0.0, 1.0]), sharex_render::sk_shader::TileMode::Clamp) {
+        canvas.fill_rect_shader(0.0, 0.0, w, h, &shader, sharex_render::sk_canvas::BlendMode::Overlay, false);
     }
-    let mut out = canvas(source);
-    for (d, s) in out.pixels_mut().iter_mut().zip(layer.pixels()) {
-        *d = overlay_premul(*s, *d);
-    }
-    from_pixmap(&out)
-}
-
-/// Skia's `Overlay` blend of a premultiplied source pixel onto a premultiplied destination pixel.
-fn overlay_premul(s: tiny_skia::PremultipliedColorU8, d: tiny_skia::PremultipliedColorU8) -> tiny_skia::PremultipliedColorU8 {
-    let f = |c: u8| c as f32 / 255.0;
-    let (sa, da) = (f(s.alpha()), f(d.alpha()));
-    let channel = |sc: u8, dc: u8| {
-        let (sc, dc) = (f(sc), f(dc));
-        let base = sc * (1.0 - da) + dc * (1.0 - sa);
-        if 2.0 * dc <= da { base + 2.0 * sc * dc } else { base + sa * da - 2.0 * (da - dc) * (sa - sc) }
-    };
-    let a = sa + da - sa * da;
-    let to = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let a8 = to(a);
-    let (r, g, b) = (to(channel(s.red(), d.red())).min(a8), to(channel(s.green(), d.green())).min(a8), to(channel(s.blue(), d.blue())).min(a8));
-    tiny_skia::PremultipliedColorU8::from_rgba(r, g, b, a8).unwrap_or(d)
+    from_canvas(&canvas)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1222,27 +1209,47 @@ fn text_watermark(source: &RgbaImage, v: &Values) -> RgbaImage {
     if v.bool("auto_hide") && !RectI::new(0, 0, sw, sh).contains(&rect) {
         return source.clone();
     }
-    let mut canvas = to_pixmap(source);
+    // Premultiplied, as before, so the text can be blitted onto it (`canvas_pixmap`).
+    let pixmap = to_pixmap(source);
+    let mut canvas = sharex_render::sk_canvas::Canvas::from_pixels(pixmap.width(), pixmap.height(), pixmap.data().as_chunks::<4>().0.to_vec());
     let radius = (v.int("corner_radius").max(0) as f32).min(rect.width().min(rect.height()) as f32 / 2.0);
-    let box_path = Rect::from_ltrb(rect.left as f32, rect.top as f32, rect.right as f32, rect.bottom as f32).and_then(|r| round_rect_path(r, radius, radius));
-    if let Some(box_path) = &box_path {
-        let background = v.color("background_color");
-        if v.bool("draw_background") && background[3] > 0 {
-            canvas.fill_path(box_path, &solid(background, true), FillRule::Winding, Transform::identity(), None);
+    let (l, t, r, b) = (rect.left as f32, rect.top as f32, rect.right as f32, rect.bottom as f32);
+    // `canvas.DrawRoundRect(rect, radius, radius, paint)`: a rectangle when there is no radius (`SkCanvas::drawRRect`).
+    let mut box_path = sharex_render::sk_path::SkPath::new();
+    box_path.add_round_rect(l, t, r, b, radius, radius);
+    let background = v.color("background_color");
+    if v.bool("draw_background") && background[3] > 0 {
+        if radius > 0.0 {
+            canvas.fill_path(&box_path, FillRule::Winding, background, true);
+        } else {
+            canvas.fill_rect(l, t, r, b, background, true);
         }
-        let border = v.color("border_color");
-        if v.bool("draw_border") && border[3] > 0 {
-            let s = stroke(v.int("border_size").max(1) as f32, LineCap::Butt, LineJoin::Miter);
-            canvas.stroke_path(box_path, &solid(border, true), &s, Transform::identity(), None);
+    }
+    let border = v.color("border_color");
+    if v.bool("draw_border") && border[3] > 0 {
+        let width = v.int("border_size").max(1) as f32;
+        if radius > 0.0 {
+            canvas.stroke_path(&box_path, &stroke(width, LineCap::Butt, LineJoin::Miter), border, true);
+        } else {
+            canvas.frame_rect(l, t, r, b, width, border);
         }
     }
     let text_x = (rect.left + padding_left) as f32;
     let text_y = (rect.top + padding_top) as f32 + baseline_offset;
-    let draw_lines = |canvas: &mut Pixmap, x: f32, y: f32, color: Px| {
+    let spec = font.spec();
+    let draw_lines = |canvas: &mut sharex_render::sk_canvas::Canvas, x: f32, y: f32, color: Px| {
+        let mut target = canvas_pixmap(canvas);
+        if text_backend().is_some() {
+            // `canvas.DrawText(line, x, baselineY + i * lineHeight, font, paint)`, empty lines skipped.
+            for (i, line) in lines.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
+                draw_text(&mut target, &spec, line, x, y + i as f32 * line_height, color, Transform::identity(), None);
+            }
+            return;
+        }
         for (i, (path, _)) in laid_out.iter().enumerate() {
             if let Some(path) = path {
                 let ts = Transform::from_translate(x, y + i as f32 * line_height);
-                canvas.fill_path(path, &solid(color, true), FillRule::Winding, ts, None);
+                target.fill_path(path, &solid(color, true), FillRule::Winding, ts, None);
             }
         }
     };
@@ -1251,7 +1258,7 @@ fn text_watermark(source: &RgbaImage, v: &Values) -> RgbaImage {
         draw_lines(&mut canvas, text_x + v.int("text_shadow_offset_x") as f32, text_y + v.int("text_shadow_offset_y") as f32, shadow);
     }
     draw_lines(&mut canvas, text_x, text_y, v.color("text_color"));
-    from_pixmap(&canvas)
+    from_canvas(&canvas)
 }
 
 /// A date and time broken into its fields.
@@ -1719,10 +1726,18 @@ const ASCENT_PLUS_DESCENT: f32 = (1854.0 + 434.0) / 2048.0;
 const LEADING: f32 = 67.0 / 2048.0;
 
 impl Font<'_> {
+    fn spec(&self) -> FontSpec<'_> {
+        FontSpec::new(self.family, self.size, self.bold, self.italic)
+    }
+
     /// The font's metrics. The shared text engine gives only where it puts the first baseline, centred in a line of
     /// `LINE_HEIGHT` x size, which fixes ascent - descent; ascent + descent and the line gap are taken as Arial's
     /// (exact for the default font, close for most others).
     fn metrics(&self) -> Metrics {
+        if let Some(backend) = text_backend() {
+            let m = backend.metrics(&self.spec());
+            return Metrics { ascent: m.ascent, descent: m.descent, leading: m.leading };
+        }
         let baseline = text_path("H", self.family, self.size, self.bold, self.italic).baseline;
         let difference = 2.0 * baseline - self.size * sharex_render::text::LINE_HEIGHT;
         let sum = ASCENT_PLUS_DESCENT * self.size;
@@ -1733,6 +1748,10 @@ impl Font<'_> {
     /// y = 0, and the advance width. Glyphs are placed one by one at their advances, as Skia does (no kerning or
     /// shaping).
     fn line(&self, line: &str) -> (Option<Path>, f32) {
+        if let Some(backend) = text_backend() {
+            let spec = self.spec();
+            return (backend.path(&spec, line, 0.0, 0.0), backend.measure(&spec, line));
+        }
         let mut pb = PathBuilder::new();
         let mut x = 0.0;
         for (i, c) in line.char_indices() {

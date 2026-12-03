@@ -50,8 +50,31 @@ pub fn window_placement(_rect: super::DesktopRect, _cx: &gpui::App) -> Option<(g
     None
 }
 
+/// A frame-only, click-through window region is only set on Windows; elsewhere the border window is left as it is.
+pub fn make_frame_only(_native_handle: isize, _width: i32, _height: i32, _border: i32, _cx: &gpui::App) {}
+
+/// Whether a window is shown: outside Windows a window "hidden" to the tray is minimized (`set_window_visible`), which
+/// isn't read yet, so an open window counts as shown.
+pub fn is_visible(_native_handle: isize) -> bool {
+    true
+}
+
+/// Whether a window is minimized: not read outside Windows yet (GPUI does not report it), so a tool that hides in
+/// the tray when minimized does so only from its Start button there.
+pub fn is_minimized(_native_handle: isize) -> bool {
+    false
+}
+
+/// Only needed on Windows, where GPUI's activation presses Alt.
+pub fn set_foreground(_native_handle: isize) {}
+
 /// The lines GPUI scrolls for one wheel notch: 3 on Linux X11 and Wayland (GPUI's `SCROLL_LINES`); on macOS GPUI
 /// passes the system's line delta on, about 1 a notch.
 pub fn wheel_lines_per_notch() -> f32 {
     if cfg!(target_os = "macos") { 1.0 } else { 3.0 }
+}
+
+/// Whether the taskbar is light; the tray follows the system theme here, so `None`.
+pub fn light_taskbar() -> Option<bool> {
+    None
 }

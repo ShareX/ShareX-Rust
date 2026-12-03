@@ -31,9 +31,30 @@ fn taps(src: u32, dst: u32) -> Vec<(i64, [f32; 4])> {
         .collect()
 }
 
-/// `image` resized to `width` x `height` as `CreatePreview` resizes it. The image is opaque (the shell's thumbnail
-/// after `FromHBitmap`), so alpha is carried through like a colour channel.
-pub(crate) fn resize_mitchell(image: &image::RgbaImage, width: u32, height: u32) -> image::RgbaImage {
+/// `image` resized to `width` x `height` as `CreatePreview` resizes it. An opaque image (the shell's thumbnail after
+/// `FromHBitmap`, a screenshot) is resized as it is; one with transparent pixels is resized premultiplied, as Skia
+/// resizes into a `Premul` bitmap, so a transparent pixel's colour does not bleed into its neighbours.
+pub fn resize_mitchell(image: &image::RgbaImage, width: u32, height: u32) -> image::RgbaImage {
+    if image.pixels().all(|p| p.0[3] == 255) {
+        return resize_straight(image, width, height);
+    }
+    let premultiplied = image::RgbaImage::from_fn(image.width(), image.height(), |x, y| {
+        let [r, g, b, a] = image.get_pixel(x, y).0;
+        let m = |c: u8| ((c as u32 * a as u32 + 127) / 255) as u8;
+        image::Rgba([m(r), m(g), m(b), a])
+    });
+    let mut out = resize_straight(&premultiplied, width, height);
+    for p in out.pixels_mut() {
+        let [r, g, b, a] = p.0;
+        // A cubic can overshoot, so a colour is never more than its alpha before it is divided back.
+        let d = |c: u8| if a == 0 { 0 } else { ((c.min(a) as u32 * 255 + a as u32 / 2) / a as u32) as u8 };
+        p.0 = [d(r), d(g), d(b), a];
+    }
+    out
+}
+
+/// The resize itself, every channel alike.
+fn resize_straight(image: &image::RgbaImage, width: u32, height: u32) -> image::RgbaImage {
     let (sw, sh) = image.dimensions();
     if sw == 0 || sh == 0 || width == 0 || height == 0 {
         return image::RgbaImage::new(width, height);
@@ -106,6 +127,18 @@ mod tests {
         assert_eq!(row[3], 255);
         assert!(row[1] < 128 && row[2] > 128, "{row:?}");
         assert_eq!(row[1] as u16 + row[2] as u16, 255);
+    }
+
+    #[test]
+    fn transparent_pixels_do_not_bleed_their_colour() {
+        // Opaque red beside fully transparent green, halved: the transparent green never tints the red.
+        let image = image::RgbaImage::from_fn(8, 1, |x, _| if x < 4 { image::Rgba([255, 0, 0, 255]) } else { image::Rgba([0, 255, 0, 0]) });
+        let out = resize_mitchell(&image, 4, 1);
+        for p in out.pixels().filter(|p| p.0[3] > 0) {
+            assert_eq!((p.0[0], p.0[1], p.0[2]), (255, 0, 0), "{:?}", out);
+        }
+        assert_eq!(out.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(out.get_pixel(3, 0).0[3], 0);
     }
 
     #[test]

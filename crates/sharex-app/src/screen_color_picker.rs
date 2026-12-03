@@ -6,6 +6,8 @@
 //! Used by the Screen color picker job (`TaskHelpers.OpenScreenColorPicker`: copy the color's text and say so) and by
 //! the color pickers' screen button (`ColorPickerPanel.OnScreenColorPickerClick`).
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::ruler::{layer_bounds, pixels_per_point};
 use gpui::{
     canvas, div, point, px, size, AnyWindowHandle, App, AppContext, BorderStyle, Bounds, ClipboardItem, Context,
@@ -107,12 +109,14 @@ impl ScreenColorPicker {
         let handles: Vec<AnyWindowHandle> = self.slots.values().map(|(_, h)| *h).collect();
         let done = self.done.take();
         cx.defer(move |cx| {
-            for h in handles {
-                let _ = h.update(cx, |_, window, _| window.remove_window());
-            }
             cx.default_global::<PickerOpen>().0 = false;
+            // Deliver the result before closing the overlays: GPUI's Wayland `write_to_clipboard` needs one of the
+            // app's windows focused, and closing the overlays first drops that focus before `done` copies.
             if let Some(done) = done {
                 done(result, cx);
+            }
+            for h in handles {
+                let _ = h.update(cx, |_, window, _| window.remove_window());
             }
         });
     }
@@ -177,7 +181,7 @@ struct Preview {
 
 /// The size of `InfoText`: its widest line up to `MaxWidth`, and its lines (wrapped ones counted too).
 fn measure_info(text: &str, window: &Window, theme: &Theme) -> (f32, f32) {
-    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(theme.font_family) };
+    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..sharex_ui::fonts::font(theme.font_family) };
     let line_height = INFO_FONT_SIZE * theme.line_height;
     let mut width: f32 = 0.0;
     let mut lines = 0.0;
@@ -240,7 +244,7 @@ fn preview_element(preview: Preview, theme: &Theme) -> impl IntoElement {
         .flex_row()
         .items_center()
         .gap(px(PREVIEW_SPACING))
-        .child(div().flex_none().size(px(SWATCH)).rounded(px(4.0)).border_1().border_color(hsla(p.border)).bg(hsla(rgb(preview.color))))
+        .child(div().flex_none().size(px(SWATCH)).rounded(px(4.0)).scaled_border(1.0).border_color(hsla(p.border)).bg(hsla(rgb(preview.color))))
         .child(
             div()
                 .max_w(px(INFO_MAX_WIDTH))
@@ -260,7 +264,7 @@ fn preview_element(preview: Preview, theme: &Theme) -> impl IntoElement {
         .p(px(PREVIEW_PADDING))
         .rounded(px(8.0))
         .bg(hsla(p.background_main))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .shadow(vec![gpui::BoxShadow {
             color: hsla(Rgba8::argb(0x66000000)),
@@ -269,13 +273,14 @@ fn preview_element(preview: Preview, theme: &Theme) -> impl IntoElement {
             spread_radius: px(0.0),
             inset: false,
         }])
-        .font_family(theme.font_family)
+        .text_font(theme.font_family)
         .line_height(gpui::relative(theme.line_height))
         .child(content.child(row))
 }
 
 impl Render for ScreenColorPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let entity: Entity<Self> = cx.entity();
         let theme = Theme::get(cx).clone();
         let preview = self.slots.get(&window.window_handle().window_id()).and_then(|(monitor, _)| {
@@ -510,5 +515,51 @@ mod tests {
         let middle = (MAGNIFIER_PIXEL_COUNT / 2) as f32 * MAGNIFIER_CELL;
         assert_eq!(middle, CENTER_FRAME_AT + 1.0);
         assert_eq!(middle + MAGNIFIER_CELL, CENTER_FRAME_AT + CENTER_FRAME - 1.0);
+    }
+
+    #[test]
+    fn complete_delivers_result_once_and_clears_picker_open() {
+        for incoming in [
+            Some(PickResult { color: [1, 2, 3], position: (10, 20), control: true }),
+            None,
+        ] {
+            let (platform, _) = crate::sys::test_platform::SilentStartupPlatform::new();
+            let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let calls_run = calls.clone();
+
+            gpui::Application::with_platform(platform).run(move |cx| {
+                cx.spawn(async move |cx| {
+                    cx.update(|cx| {
+                        cx.default_global::<PickerOpen>().0 = true;
+                        let calls_done = calls_run.clone();
+                        let picker = cx.new(|cx| ScreenColorPicker {
+                            screen: FrozenScreen::new(image::RgbaImage::new(1, 1), (0, 0)),
+                            options: ScreenColorPickerOptions::default(),
+                            monitors: Vec::new(),
+                            slots: HashMap::new(),
+                            focus: cx.focus_handle(),
+                            pointer: None,
+                            color: None,
+                            magnifier: Vec::new(),
+                            action: PointerAction::None,
+                            done: Some(Box::new(move |result, cx| {
+                                let open = cx.default_global::<PickerOpen>().0;
+                                calls_done.borrow_mut().push((result, open));
+                            })),
+                            closing: false,
+                            close_watch: None,
+                            layer: false,
+                        });
+                        picker.update(cx, |this, cx| {
+                            this.complete(incoming, cx);
+                            this.complete(None, cx);
+                        });
+                    });
+                })
+                .detach();
+            });
+
+            assert_eq!(calls.borrow().as_slice(), &[(incoming, false)]);
+        }
     }
 }

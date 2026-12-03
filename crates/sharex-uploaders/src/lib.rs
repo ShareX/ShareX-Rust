@@ -24,6 +24,7 @@ pub mod instance_oauth;
 pub mod instance_secrets;
 pub mod instance_validate;
 pub mod instances;
+pub mod legacy_secrets;
 pub mod mega;
 pub mod oauth;
 pub mod onedrive;
@@ -35,12 +36,13 @@ pub mod services;
 pub mod sftp;
 pub mod shorteners;
 pub mod sys;
+pub mod system_proxy;
 pub mod text_hosts;
 pub mod url;
 pub mod youtube;
 
 pub use config::UploadersConfig;
-pub use custom::{CustomUploaderDestinationType, CustomUploaderItem, EmailPromptResult, InstancePickerOption, InstancePickerPrompt, Interaction, NoInteraction};
+pub use custom::{CustomUploaderDestinationType, CustomUploaderItem, EmailPromptResult, InstancePickerOption, InstancePickerPrompt, Interaction, NoInteraction, YouTubeVideoOptions};
 pub use http::{Job, Progress, ProxySettings};
 pub use instances::{CustomFileType, DestinationInstance, DestinationRoute, FileTypeRef, MigrationReport, MigrationResult, PremadeFileType, migrate_from_legacy};
 pub use instance_oauth::{oauth2_client_config_for, sign_in_instance};
@@ -184,6 +186,9 @@ pub fn upload_file_to(job: &Job, config: &UploadersConfig, destination: &str, da
 /// `FTPSelectedFile`).
 pub fn upload_file_to_kind(job: &Job, config: &UploadersConfig, destination: &str, kind: DataKind, data: Arc<[u8]>, file_name: &str, interaction: &Arc<dyn Interaction>) -> UploadResult {
     let config = &*remote::config_for_kind(config, kind);
+    if let Some(refused) = legacy_secrets::refuse(config, destination) {
+        return refused;
+    }
     match destination {
         "AmazonS3" => s3::upload(job, config, data, file_name),
         "Lambda" => s3::lambda_upload(job, config, data, file_name),
@@ -193,7 +198,7 @@ pub fn upload_file_to_kind(job: &Job, config: &UploadersConfig, destination: &st
         "OneDrive" => onedrive::upload(job, config, data, file_name),
         "GoogleDrive" => google_drive::upload(job, config, data, file_name),
         "Box" => box_storage::upload(job, config, data, file_name),
-        "YouTube" => youtube::upload(job, config, data, file_name),
+        "YouTube" => youtube::upload(job, config, data, file_name, interaction.as_ref()),
         "GoogleCloudStorage" => gcs::upload(job, config, data, file_name),
         "FTP" => remote::upload_selected(job, config, &data, file_name),
         "OwnCloud" => services::owncloud(job, config, data, file_name),
@@ -233,6 +238,9 @@ pub fn upload_text_to(
     file_name: &str,
     interaction: &Arc<dyn Interaction>,
 ) -> UploadResult {
+    if let Some(refused) = legacy_secrets::refuse(config, destination) {
+        return refused;
+    }
     match destination {
         "Hastebin" => services::hastebin(job, config, text, file_name),
         "Gist" => gist::upload(job, config, text, file_name),
@@ -260,6 +268,11 @@ pub fn upload_to_service(
     file_name: &str,
     interaction: &Arc<dyn Interaction>,
 ) -> UploadResult {
+    if let UploaderService::Image(name) = service
+        && let Some(refused) = legacy_secrets::refuse(config, name)
+    {
+        return refused;
+    }
     match service {
         UploaderService::Image("Imgur") => services::imgur(job, config, data, file_name),
         UploaderService::Image("ImageShack") => image_hosts::imageshack(job, config, data, file_name),
@@ -298,6 +311,9 @@ pub fn upload_with_filters(
 ) -> UploadResult {
     let (mut result, host) = if let Some(service) = match_filter(filters, file_name) {
         (upload_to_service(job, &remote::config_for_kind(config, kind), service, data, file_name, interaction), service.service_name().to_string())
+    } else if let Some(refused) = (kind == DataKind::Image).then(|| legacy_secrets::refuse(config, &destinations.image)).flatten() {
+        // Text and files are refused by `upload_text_to` and `upload_file_to_kind`.
+        (refused, host_name(destinations, kind))
     } else {
         let res = match kind {
             DataKind::Image => match destinations.image.as_str() {
@@ -334,12 +350,18 @@ pub fn upload_with_filters(
 
 /// Shortens a URL with the task's URL shortener (`WorkerTask.ShortenURL`).
 pub fn shorten_url(job: &Job, config: &UploadersConfig, destinations: &Destinations, url: &str, interaction: &Arc<dyn Interaction>) -> UploadResult {
+    if let Some(refused) = legacy_secrets::refuse(config, &destinations.url_shortener) {
+        return refused;
+    }
     services::shorten(job, config, &destinations.url_shortener, url, interaction)
 }
 
 /// Shares a URL with a `URLSharingServices` destination (`WorkerTask.ShareURL`).
 pub fn share_url(job: &Job, config: &UploadersConfig, service: &str, url: &str, interaction: &Arc<dyn Interaction>) -> UploadResult {
-    let mut result = services::share_url(job, config, service, url, interaction);
+    let mut result = match legacy_secrets::refuse(config, service) {
+        Some(refused) => refused,
+        None => services::share_url(job, config, service, url, interaction),
+    };
     if !result.errors.is_empty() {
         let title = sharex_l10n::tr(sharex_l10n::main::WorkerTask_ErrorTitle).replace("{0}", &sharing_service_name(service));
         result.error_title = title;

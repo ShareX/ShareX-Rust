@@ -107,9 +107,14 @@ pub fn layer_device_area(editor: &Editor, annotations: &[&Annotation], view: Vie
 /// Draws `annotations` (in order) for a `width` x `height` device pixel target, where `view` maps image pixels to
 /// target pixels, and returns the part with something drawn as an image, with its rectangle in target pixels. Only
 /// the part of the target the annotations can paint (`layer_area`) is drawn, and only what was drawn is uploaded. A
-/// text annotation being edited is the text box, so it is left out; a speech balloon keeps its body under the box.
+/// text being typed is drawn as it will be, with its caret over it ([`crate::text_box`]).
 pub fn render_annotations(renderer: &mut Renderer, editor: &Editor, annotations: &[&Annotation], width: u32, height: u32, view: View) -> Option<(Arc<gpui::RenderImage>, PixelRect)> {
-    let [x0, y0, x1, y1] = layer_device_area(editor, annotations, view)?;
+    render_annotations_in(renderer, editor, annotations, width, height, view, layer_device_area(editor, annotations, view)?)
+}
+
+/// [`render_annotations`] for only the whole-pixel target rectangle `[left, top, right, bottom]` of `area`.
+pub fn render_annotations_in(renderer: &mut Renderer, editor: &Editor, annotations: &[&Annotation], width: u32, height: u32, view: View, area: [f32; 4]) -> Option<(Arc<gpui::RenderImage>, PixelRect)> {
+    let [x0, y0, x1, y1] = area;
     let (x0, y0, x1, y1) = (x0.max(0.0), y0.max(0.0), x1.min(width as f32), y1.min(height as f32));
     if x1 <= x0 || y1 <= y0 {
         return None;
@@ -117,19 +122,7 @@ pub fn render_annotations(renderer: &mut Renderer, editor: &Editor, annotations:
     let t = view.transform;
     let mut pixmap = tiny_skia::Pixmap::new((x1 - x0) as u32, (y1 - y0) as u32)?;
     let view = View { transform: t.post_translate(-x0, -y0), scale: view.scale };
-    let editing = editor.editing_text();
-    let blank_balloon = editing.and_then(|id| editor.document.find(id)).and_then(|a| match &a.kind {
-        Kind::SpeechBalloon { .. } => {
-            let mut a = a.clone();
-            if let Kind::SpeechBalloon { text, .. } = &mut a.kind {
-                text.clear();
-            }
-            Some(a)
-        }
-        _ => None,
-    });
-    let annotations = annotations.iter().filter_map(|a| if Some(a.id) == editing { blank_balloon.as_ref() } else { Some(*a) });
-    renderer.draw(&mut pixmap, &editor.document, annotations, view, &|a| editor.step_radius(a));
+    renderer.draw(&mut pixmap, &editor.document, annotations.iter().copied(), view, &|a| editor.step_radius(a));
     let r = surface::content_rect(&pixmap)?;
     Some((surface::pixmap_region_image(&pixmap, r), PixelRect { x: r.x + x0 as u32, y: r.y + y0 as u32, ..r }))
 }

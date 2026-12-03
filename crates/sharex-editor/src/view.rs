@@ -106,12 +106,19 @@ pub(crate) struct PanelTransitions {
     pub(crate) background: crate::transition::Transition,
     pub(crate) effect_panel: crate::transition::Transition,
     pub(crate) browser: crate::transition::Transition,
+    /// The top and bottom toolbars hidden and shown by Ctrl+H.
+    pub(crate) toolbars: crate::transition::Transition,
 }
 
 impl Default for PanelTransitions {
     fn default() -> Self {
-        use crate::transition::{Transition, FLOATING_PANEL, SIDEBAR_MOVE};
-        Self { background: Transition::new(SIDEBAR_MOVE), effect_panel: Transition::new(SIDEBAR_MOVE), browser: Transition::new(FLOATING_PANEL) }
+        use crate::transition::{Transition, FLOATING_PANEL, SIDEBAR_MOVE, TOOLBARS};
+        Self {
+            background: Transition::new(SIDEBAR_MOVE),
+            effect_panel: Transition::new(SIDEBAR_MOVE),
+            browser: Transition::new(FLOATING_PANEL),
+            toolbars: Transition::opened(TOOLBARS),
+        }
     }
 }
 
@@ -237,6 +244,8 @@ impl EditorView {
         let mut editor = Editor::new(image, options);
         editor.set_text_measure(Box::new(EngineMeasure));
         editor.set_cursor_images(Box::new(crate::cursors::cursor_image));
+        // Where the wallpaper lookup is slow (Linux), start it now so it is ready when picked (`MainViewModel`).
+        sharex_capture::prewarm_desktop_wallpaper();
         Self {
             toolbar_layout,
             editor,
@@ -402,8 +411,8 @@ impl EditorView {
 
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        if let Some(p) = self.popup {
-            sharex_ui::dismiss::closed_by_press(format!("{p:?}"), e.position);
+        // A popup that lets the press through (a context menu's) is already closed; the others' layers take it.
+        if self.popup.is_some() {
             self.popup = None;
             cx.notify();
         }
@@ -430,9 +439,9 @@ impl EditorView {
                     self.editor.pending_crop = None;
                     Changes::CONTENT
                 } else if self.editor.options.right_click_deletes_shape {
-                    // Shapes of other tools are ignored, like empty space.
+                    // Shapes of other tools are ignored, like empty space; the Select tool deletes any shape.
                     let p = self.placement.to_image(e.position);
-                    match self.editor.hit_test(p, Some(self.editor.tool)) {
+                    match self.editor.hit_test_active_tool(p) {
                         Some(id) => {
                             self.editor.select(Some(id));
                             self.editor.delete_selected()
@@ -1145,7 +1154,13 @@ impl EditorView {
             None => {
                 let dir = self.file_path.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(|| std::env::temp_dir());
                 let name = self.file_path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "image.png".into());
-                let receiver = cx.prompt_for_new_path(&dir, Some(&name));
+                // `FileTypeChoices`: PNG, JPEG and WebP.
+                let types = [
+                    sharex_ui::save_dialog::FileType::new("PNG", &["png"]),
+                    sharex_ui::save_dialog::FileType::new("JPEG", &["jpg", "jpeg"]),
+                    sharex_ui::save_dialog::FileType::new("WebP", &["webp"]),
+                ];
+                let receiver = sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&name), &types, cx);
                 cx.spawn_in(window, async move |this, cx| {
                     if let Ok(Ok(Some(path))) = receiver.await {
                         let _ = this.update_in(cx, |v, window, cx| {
@@ -1483,7 +1498,7 @@ impl CanvasFrame {
 
 impl EditorView {
 
-    fn bottom_toolbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn bottom_toolbar(&mut self, viewport: gpui::Size<Pixels>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         let zoom_text = format!("{} %", (self.zoom * 100.0).round() as i32);
         let zoom_open = self.popup == Some(Popup::Zoom);
@@ -1511,11 +1526,7 @@ impl EditorView {
             .min_width(80.0)
             .open(zoom_open)
             .tooltip(tr(s::EditorView_ZoomCtrlWheel))
-            .on_click(cx.listener(|v, e, _, cx| {
-                // The press that closed the open popup does not open it again.
-                if v.popup.is_none() && sharex_ui::dismiss::just_closed("Zoom", e) {
-                    return;
-                }
+            .on_click(cx.listener(|v, _, _, cx| {
                 v.popup = if v.popup == Some(Popup::Zoom) { None } else { Some(Popup::Zoom) };
                 cx.notify();
             })),
@@ -1554,6 +1565,14 @@ impl EditorView {
                 v.popup = None;
                 v.zoom_to_fit(window, cx);
             })));
+            // `IsLightDismissEnabled`: a press outside only closes the picker; the layer under it takes the press.
+            let close = entity.downgrade();
+            zoom = zoom.child(sharex_ui::dismiss::window_layer("zoom-dismiss", sharex_ui::dismiss::Kind::Popup, 0, viewport, move |_, cx| {
+                let _ = close.update(cx, |v, cx| {
+                    v.popup = None;
+                    cx.notify();
+                });
+            }));
             zoom = zoom.child(gpui::deferred(
                 div()
                     .absolute()
@@ -1572,11 +1591,6 @@ impl EditorView {
                         .rounded(px(4.0))
                         .p(px(8.0))
                         .shadow(toolbar::popup_shadow())
-                        .on_mouse_down_out(move |e, _, cx| entity.update(cx, |v, cx| {
-                            sharex_ui::dismiss::closed_by_press("Zoom", e.position);
-                            v.popup = None;
-                            cx.notify();
-                        }))
                         .child(list),
                     )
                     // `popup-surface zoom-upward`: fades in while it rises 8px over 0.18 s.
@@ -1806,6 +1820,7 @@ impl Focusable for EditorView {
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         crate::text_box::sync_text_box(self, window, cx);
@@ -1813,7 +1828,8 @@ impl Render for EditorView {
         self.anim.background.sync(self.background.open);
         self.anim.effect_panel.sync(self.effect_panel_open());
         self.anim.browser.sync(self.effects.browser_open);
-        if self.anim.background.animating() || self.anim.effect_panel.animating() || self.anim.browser.animating() {
+        self.anim.toolbars.sync(!self.toolbars_hidden);
+        if self.anim.background.animating() || self.anim.effect_panel.animating() || self.anim.browser.animating() || self.anim.toolbars.animating() {
             window.request_animation_frame();
         }
         let pl = self.layout(window);
@@ -1863,8 +1879,11 @@ impl Render for EditorView {
         .absolute()
         .inset_0();
 
-        let show_toolbars = !self.toolbars_hidden;
-        let options = toolbar::options_toolbar(self, cx);
+        // Hidden, the toolbars fade out and slide off their edge (`.top.hidden` and `.bottom.hidden`).
+        let show_toolbars = self.anim.toolbars.visible();
+        let toolbars_shown = self.anim.toolbars.value(crate::transition::TOOLBARS);
+        let toolbar_slide = crate::transition::TOOLBAR_SLIDE * (1.0 - toolbars_shown);
+        let options = toolbar::options_toolbar(self, window.viewport_size(), cx);
         let handle = crate::top_toolbar::drag_handle(&p, |this: &mut Self, e, _, cx| {
             if this.top_toolbar.mouse_down(e) {
                 this.save_top_toolbar_offset();
@@ -1874,7 +1893,8 @@ impl Render for EditorView {
         let main = toolbar::main_toolbar(self, Some(handle), self.config.show_file_menu, window, cx);
         let drawn = self.top_toolbar.clamped(window.viewport_size());
         let measured = self.top_toolbar.bounds.clone();
-        let bottom = self.config.show_bottom_toolbar.then(|| self.bottom_toolbar(cx));
+        let viewport = window.viewport_size();
+        let bottom = self.config.show_bottom_toolbar.then(|| self.bottom_toolbar(viewport, cx));
 
         div()
             .id("editor-view")
@@ -1905,20 +1925,25 @@ impl Render for EditorView {
                     // Moved by the drag handle's offset; the toolbars' bounds are measured without it to keep them in view.
                     div()
                         .absolute()
-                        .top(px(drawn.y))
+                        .top(px(drawn.y - toolbar_slide))
                         .left(px(drawn.x))
                         .right(px(-1.0 - drawn.x))
                         .flex()
                         .flex_col()
                         .items_center()
+                        .opacity(toolbars_shown)
                         .on_children_prepainted(move |children, _, _| {
                             let union = children.iter().copied().reduce(|a, b| a.union(&b));
-                            measured.set(union.map(|b| Bounds::new(gpui::point(b.origin.x - px(drawn.x), b.origin.y - px(drawn.y)), b.size)));
+                            measured.set(union.map(|b| {
+                                Bounds::new(gpui::point(b.origin.x - px(drawn.x), b.origin.y - px(drawn.y - toolbar_slide)), b.size)
+                            }));
                         })
                         .child(main)
                         .children(options),
                 )
-                .children(bottom.map(|b| div().absolute().bottom_0().left_0().right(px(-1.0)).flex().justify_center().child(b)))
+                .children(bottom.map(|b| {
+                    div().absolute().bottom(px(-toolbar_slide)).left_0().right(px(-1.0)).flex().justify_center().opacity(toolbars_shown).child(b)
+                }))
             })
             .children(self.effect_browser(&p, window, cx))
             .children(self.notification_element(&p, cx))
@@ -2268,12 +2293,13 @@ impl crate::text_box::TextBoxHost for EditorView {
 }
 
 impl EditorView {
-    /// While a new text is typed, the canvas grows right and down so the text stays on it (`OnLiveTextEditorBoundsChanged`).
+    /// While a text is typed, the canvas grows right and down so the text stays on it (`OnLiveTextEditorBoundsChanged`).
+    /// ShareX grows it for a new text; an edited text grows with its text here too, so it grows the canvas as well.
     pub(crate) fn live_text_expand(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.editor.options.auto_expand_canvas {
             return;
         }
-        let Some(id) = self.editor.creating_text() else { return };
+        let Some(id) = self.editor.editing_text() else { return };
         let Some(a) = self.editor.document.find(id) else { return };
         let sharex_annotate::Kind::Text { text, style } = &a.kind else { return };
         let (w, h) = sharex_render::text_natural_size(text, style, a.stroke_width);

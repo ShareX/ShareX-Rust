@@ -16,6 +16,8 @@
 //!
 //! Recordings open the window in file-only mode (`show_file`), with the already-saved file path and no in-memory image.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::component::input::InputState;
 use gpui::{
@@ -364,7 +366,7 @@ pub fn show(
     cx: &mut App,
 ) {
     let window_size = size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1));
-    let (bounds, display_id) = cursor_screen_placement(window_size, cx).unwrap_or_else(|| (Bounds::centered(None, window_size, cx), None));
+    let (bounds, display_id) = cursor_screen_placement(window_size, cx).unwrap_or_else(|| (sharex_ui::window_place::centered(None, window_size, cx), None));
     let title = SharedString::from(tr(m::AfterCaptureWindow_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -409,7 +411,7 @@ pub fn show_file(
     cx: &mut App,
 ) {
     let window_size = size(px(WINDOW_SIZE.0), px(WINDOW_SIZE.1));
-    let (bounds, display_id) = cursor_screen_placement(window_size, cx).unwrap_or_else(|| (Bounds::centered(None, window_size, cx), None));
+    let (bounds, display_id) = cursor_screen_placement(window_size, cx).unwrap_or_else(|| (sharex_ui::window_place::centered(None, window_size, cx), None));
     let title = SharedString::from(tr(m::AfterCaptureWindow_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -455,7 +457,9 @@ fn cursor_screen_placement(window_size: gpui::Size<Pixels>, cx: &App) -> Option<
     let (w, h) = ((f32::from(window_size.width) * screen.scale).round() as i32, (f32::from(window_size.height) * screen.scale).round() as i32);
     let work = screen.work;
     let origin = (work.x + (work.width - w).max(0) / 2, work.y + (work.height - h).max(0) / 2);
-    crate::actions_toolbar::placement(origin, window_size, cx)
+    // The display there, then the window centred on it where the reference centres it (its frame, the half pixel dropped).
+    let (bounds, display_id) = crate::actions_toolbar::placement(origin, window_size, cx)?;
+    Some((display_id.map_or(bounds, |id| sharex_ui::window_place::centered(Some(id), window_size, cx)), display_id))
 }
 
 type Completed = Box<dyn FnOnce(Option<(TaskSettings, String)>, &mut App)>;
@@ -741,7 +745,7 @@ impl AfterCaptureWindow {
             // The list is drawn inside the window, so it moves up to fit where Avalonia's popup would leave the window.
             let width = LEFT_WIDTH - 2.0 - 8.0 - 16.0;
             let list = sharex_ui::form::combo_list("after-capture-destination-list", names, self.destination.unwrap_or(usize::MAX), width, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
-            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list))).with_priority(3));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el.into_any_element()
     }
@@ -943,11 +947,12 @@ impl AfterCaptureWindow {
 
 /// `Border.panel-card`: the panel background, a 1px border and radius 6.
 fn panel_card(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0))
 }
 
 impl Render for AfterCaptureWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let menu = self.menu.clone();
@@ -981,15 +986,9 @@ impl Render for AfterCaptureWindow {
                     _ => {}
                 }
             }))
-            .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                if this.menu.as_ref().is_some_and(|(_, menu)| !menu.read(cx).contains(e.position, cx)) {
-                    this.menu = None;
-                    cx.notify();
-                }
-            }))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             // The window's `TextBlock`s: SemiBold in the secondary text color.
@@ -1022,8 +1021,16 @@ impl Render for AfterCaptureWindow {
                     )
                     .child(self.preview_panel(&p, cx)),
             )
+            // A `ContextMenu`: a press outside it closes it and goes on to what is under it.
             .when_some(menu, |d, (position, menu)| {
-                d.child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
+                let view = cx.entity().downgrade();
+                d.child(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::ContextMenu, move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.menu = None;
+                        cx.notify();
+                    });
+                }))
+                .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
             })
     }
 }

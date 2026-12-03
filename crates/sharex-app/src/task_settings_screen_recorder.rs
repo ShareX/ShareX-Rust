@@ -5,7 +5,7 @@ use super::{
 };
 use crate::state::AppState;
 use gpui::{
-    deferred, div, prelude::FluentBuilder, px, App, Entity, FontWeight, InteractiveElement,
+    div, prelude::FluentBuilder, px, App, Entity, FontWeight, InteractiveElement,
     IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_core::enums::{CameraCaptureResolution, CameraOverlayPosition, CameraOverlayShape};
@@ -13,9 +13,9 @@ use sharex_core::settings::{TaskSettings, TaskSettingsCapture};
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr, Key};
 use sharex_ui::combo::{self, ComboKeys};
-use sharex_ui::controls::disabled_foreground;
 use sharex_ui::form::{combo_box, combo_list, compact_button};
 use sharex_ui::settings::{Card, Page, Row};
+use sharex_ui::tooltip::TooltipExt as _;
 use sharex_ui::{hsla, Theme};
 use std::rc::Rc;
 
@@ -316,8 +316,7 @@ pub(super) fn update_capture(
 }
 
 pub(super) fn clamp_float_seconds(value: f64, min: f64, max: f64) -> f32 {
-    let clamped = value.clamp(min, max);
-    ((clamped * 100.0).round() / 100.0) as f32
+    value.clamp(min, max) as f32
 }
 
 fn target_hotkey_index(t: Target) -> Option<usize> {
@@ -328,8 +327,9 @@ fn target_hotkey_index(t: Target) -> Option<usize> {
 }
 
 /// Opens FFmpeg screen recording options for `t` (`ShowScreenRecordingOptions`).
-fn open_screen_recording_options(t: Target, _window: &mut Window, cx: &mut App) {
-    crate::ffmpeg_options_window::open_for_task_settings(target_hotkey_index(t), cx);
+fn open_screen_recording_options(t: Target, window: &mut Window, cx: &mut App) {
+    let owner = sharex_ui::window_place::owner_place(window, cx);
+    crate::ffmpeg_options_window::open_for_task_settings(target_hotkey_index(t), owner, cx);
 }
 
 fn enablement(t: Target, cx: &App) -> ScreenRecorderEnablement {
@@ -375,7 +375,8 @@ fn capture_number_row(
     Row::Custom(Rc::new(move |window, cx| {
         let is_enabled = enabled(enablement(t, cx));
         let p = Theme::get(cx).palette.clone();
-        let fg = if is_enabled { p.text } else { disabled_foreground(&p) };
+        // The label keeps its colour while the row is disabled: an Avalonia `TextBlock` has no disabled look.
+        let fg = p.text;
         let spec = spec_fn(cx).enabled(is_enabled);
         let get_c = get.clone();
         let set_c = set.clone();
@@ -416,7 +417,8 @@ fn device_combo_row(
         let p = theme.palette.clone();
         let d = theme.density.clone();
         let label = tr(kind.label_key());
-        let label_fg = if is_enabled { p.text } else { disabled_foreground(&p) };
+        // The label keeps its colour while the row is disabled: an Avalonia `TextBlock` has no disabled look.
+        let label_fg = p.text;
         let saved_id = kind.saved_id(&t.shown(cx).capture()).to_string();
 
         let (choices, is_open) = ui.update(cx, |u, _| {
@@ -531,7 +533,7 @@ fn device_combo_row(
                 &p,
                 move |idx, w, cx| select(idx, w, cx),
             );
-            let popup = div()
+            let popup = sharex_ui::combo::shrinkable(div())
                 .id(SharedString::from(format!("{}-popup", kind.key())))
                 .on_mouse_down_out(move |e, _, cx| {
                     sharex_ui::dismiss::closed_by_press(dismiss_key.clone(), e.position);
@@ -544,20 +546,7 @@ fn device_combo_row(
                     cx.refresh_windows();
                 })
                 .child(list);
-            wrapper = wrapper.child(
-                div()
-                    .absolute()
-                    .top(px(d.settings_control_min_height + 2.0))
-                    .left_0()
-                    .child(
-                        deferred(
-                            gpui::anchored()
-                                .snap_to_window_with_margin(px(4.0))
-                                .child(popup),
-                        )
-                        .with_priority(2),
-                    ),
-            );
+            wrapper = sharex_ui::combo::with_drop_down(wrapper, popup, 2);
         }
 
         div()
@@ -577,19 +566,24 @@ fn device_combo_row(
     }))
 }
 
+/// `tip`: the button's tooltip while it returns one; it shows on the disabled button too (`BindDisabledTip`).
 fn action_button_row(
     id: &'static str,
     label: Key,
     enabled: impl Fn(&App) -> bool + 'static,
+    tip: impl Fn(&App) -> Option<SharedString> + 'static,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Row {
     let on_click = Rc::new(on_click);
     Row::Custom(Rc::new(move |_, cx| {
         let is_enabled = enabled(cx);
+        let tip = tip(cx);
         let theme = Theme::get(cx).clone();
         let on_click = on_click.clone();
         let pad = theme.density.settings_button_padding;
+        // `Button.compact`'s margin (0,4).
         div()
+            .my(px(4.0))
             .flex()
             .child(
                 compact_button(id, tr(label), is_enabled, &theme.palette, move |w, cx| {
@@ -599,10 +593,17 @@ fn action_button_row(
                 .pl(px(pad.left))
                 .pt(px(pad.top))
                 .pr(px(pad.right))
-                .pb(px(pad.bottom)),
+                .pb(px(pad.bottom))
+                .when_some(tip, |d, tip| d.button_tip(tip)),
             )
             .into_any_element()
     }))
+}
+
+/// `BindDisabledTip(control, native, FFmpegRecorderOnly)`: why the FFmpeg recorder's controls are off while the
+/// built-in recorder is on.
+fn ffmpeg_only_tip(t: Target, cx: &App) -> Option<SharedString> {
+    t.shown(cx).capture().screen_record_use_native.then(|| tr(m::TaskSettingsWindow_FFmpegRecorderOnly).into())
 }
 
 impl Pages {
@@ -655,7 +656,7 @@ impl Pages {
                     "sr-video-bitrate",
                     |_| NumberSpec::int_step(100.0, 200000.0, 100.0).width(160.0),
                     |c| c.screen_record_video_bitrate as f64,
-                    |c, v| c.screen_record_video_bitrate = v.round().clamp(100.0, 200000.0) as i32,
+                    |c, v| c.screen_record_video_bitrate = v.trunc().clamp(100.0, 200000.0) as i32,
                     |e| e.native_controls,
                 ),
                 capture_check(
@@ -726,7 +727,7 @@ impl Pages {
                     "sr-camera-fps",
                     |_| NumberSpec::int(1.0, 60.0),
                     |c| c.screen_record_camera_fps as f64,
-                    |c, v| c.screen_record_camera_fps = v.round().clamp(1.0, 60.0) as i32,
+                    |c, v| c.screen_record_camera_fps = v.trunc().clamp(1.0, 60.0) as i32,
                     |e| e.camera_controls,
                 ),
                 Row::combo(
@@ -775,7 +776,7 @@ impl Pages {
                     "sr-camera-width",
                     |_| NumberSpec::int(5.0, 50.0),
                     |c| c.screen_record_camera_width_percent as f64,
-                    |c, v| c.screen_record_camera_width_percent = v.round().clamp(5.0, 50.0) as i32,
+                    |c, v| c.screen_record_camera_width_percent = v.trunc().clamp(5.0, 50.0) as i32,
                     |e| e.camera_controls,
                 ),
                 capture_number_row(
@@ -785,7 +786,7 @@ impl Pages {
                     "sr-camera-margin",
                     |_| NumberSpec::int(0.0, 1000.0),
                     |c| c.screen_record_camera_margin as f64,
-                    |c, v| c.screen_record_camera_margin = v.round().clamp(0.0, 1000.0) as i32,
+                    |c, v| c.screen_record_camera_margin = v.trunc().clamp(0.0, 1000.0) as i32,
                     |e| e.camera_controls,
                 ),
             ],
@@ -803,6 +804,7 @@ impl Pages {
             "sr-mouse-highlighter-options",
             m::TaskSettingsWindow_MouseHighlighterOptions,
             move |cx| enablement(t, cx).recording_controls,
+            |_| None,
             move |_, cx| {
                 if let Some(view) = ui_nav.read(cx).settings_view.clone() {
                     let _ = view.update(cx, |v, cx| v.select("tools-mouse-highlighter", cx));
@@ -827,7 +829,7 @@ impl Pages {
                     "sr-fps",
                     |_| NumberSpec::int(1.0, 120.0),
                     |c| c.screen_record_fps as f64,
-                    |c, v| c.screen_record_fps = v.round().clamp(1.0, 120.0) as i32,
+                    |c, v| c.screen_record_fps = v.trunc().clamp(1.0, 120.0) as i32,
                     |e| e.recording_controls,
                 ),
                 capture_number_row(
@@ -837,7 +839,7 @@ impl Pages {
                     "sr-gif-fps",
                     |cx| NumberSpec::int(1.0, gif_fps_max(AppState::get(cx).config.dev_mode) as f64),
                     |c| c.gif_fps as f64,
-                    |c, v| c.gif_fps = v.round().clamp(1.0, 60.0) as i32,
+                    |c, v| c.gif_fps = v.trunc().clamp(1.0, 60.0) as i32,
                     |e| e.recording_controls,
                 ),
                 capture_check(
@@ -881,7 +883,7 @@ impl Pages {
                     ui,
                     m::TaskSettingsWindow_StartDelaySeconds,
                     "sr-start-delay",
-                    |_| NumberSpec::float(0.0, 3600.0, 0.1),
+                    |_| NumberSpec::float(0.0, 3600.0, 0.1).single(),
                     |c| c.screen_record_start_delay as f64,
                     |c, v| c.screen_record_start_delay = clamp_float_seconds(v, 0.0, 3600.0),
                     |e| e.start_delay_seconds,
@@ -898,7 +900,7 @@ impl Pages {
                     ui,
                     m::TaskSettingsWindow_DurationSeconds,
                     "sr-duration",
-                    |_| NumberSpec::float(0.0, 86400.0, 0.1),
+                    |_| NumberSpec::float(0.0, 86400.0, 0.1).single(),
                     |c| c.screen_record_duration as f64,
                     |c, v| c.screen_record_duration = clamp_float_seconds(v, 0.0, 86400.0),
                     |e| e.duration_seconds,
@@ -918,6 +920,7 @@ impl Pages {
             "sr-ffmpeg-options",
             m::TaskSettingsWindow_ScreenRecordingOptionsWithEllipsis,
             move |cx| enablement(t, cx).ffmpeg_options,
+            move |cx| ffmpeg_only_tip(t, cx),
             move |window, cx| open_screen_recording_options(t, window, cx),
         );
 
@@ -930,7 +933,8 @@ impl Pages {
                     |c| c.screen_record_two_pass_encoding,
                     |c, v| c.screen_record_two_pass_encoding = v,
                     |e| e.two_pass_encoding,
-                ),
+                )
+                .tooltip_when(tr(m::TaskSettingsWindow_FFmpegRecorderOnly), move |cx| ffmpeg_only_tip(t, cx).is_some()),
                 capture_check(
                     t,
                     m::TaskSettingsWindow_AskForConfirmationWhenAborting,
@@ -1241,6 +1245,8 @@ mod tests {
 
         assert_eq!(clamp_float_seconds(-5.0, 0.0, 3600.0), 0.0);
         assert_eq!(clamp_float_seconds(0.1 + 0.2, 0.0, 3600.0), 0.3);
+        // A typed value keeps its digits (`(float)value`): 0.125 isn't stored as 0.13.
+        assert_eq!(clamp_float_seconds(0.125, 0.0, 3600.0), 0.125);
         assert_eq!(clamp_float_seconds(99999.0, 0.0, 86400.0), 86400.0);
 
         assert_eq!(target_hotkey_index(Target::Default), None);

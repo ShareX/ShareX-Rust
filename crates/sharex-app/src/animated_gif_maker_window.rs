@@ -8,7 +8,9 @@
 //! the selected image. The preview is rebuilt off the UI thread a moment after the images change, and plays with the
 //! frame delay, as many times as the loop options say.
 
-use crate::image_resizer_window::{image_count_text, path_text, row_label, section_heading, text_block, tool_panel};
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
+use crate::image_resizer_window::{image_count_text, path_text, row_label, section_heading, tool_panel};
 use crate::image_thumbnailer_window::ThumbnailList;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -21,7 +23,7 @@ use sharex_icons::app as i;
 use sharex_l10n::{tools as s, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_tools::animated_gif_maker as maker;
-use sharex_ui::controls::{button_frame, button_icon, button_text, disabled_foreground, ButtonContent};
+use sharex_ui::controls::{button_frame, button_icon, button_text, ButtonContent};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{dialog, fields, hsla, icon, Theme};
 use std::path::{Path, PathBuf};
@@ -36,7 +38,7 @@ const DELAY_STEP: u32 = 100;
 /// `ToolsIntegration.ShowAnimatedGifMakerWindow`: a new, empty window.
 pub fn show(cx: &mut App) {
     // Width 1120, Height 650, MinWidth 900, MinHeight 560, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1120.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1120.0), px(650.0)), cx);
     let title = SharedString::from(tr(s::AnimatedGifMakerWindow_Animated_GIF_maker));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -207,7 +209,7 @@ impl AnimatedGifMakerWindow {
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(tr(s::AnimatedGifMakerWindow_Add_images_dialog).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).multiple(true).title(tr(s::AnimatedGifMakerWindow_Add_images_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 let _ = this.update_in(cx, |this, window, cx| this.add_files(paths, window, cx));
@@ -315,7 +317,8 @@ impl AnimatedGifMakerWindow {
         }
         let first = self.list.images[0].clone();
         let dir = first.parent().map(Path::to_path_buf).unwrap_or_default();
-        let receiver = cx.prompt_for_new_path(&dir, Some(&suggested_name(&first)));
+        // `FileTypeChoices`: GIF images.
+        let receiver = sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&suggested_name(&first)), &[sharex_ui::save_dialog::FileType::new(tr(s::AnimatedGifMakerWindow_GIF_images), &["gif"])], cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = receiver.await else { return };
             let output = path.with_extension("gif");
@@ -351,22 +354,10 @@ impl AnimatedGifMakerWindow {
     fn numeric(&self, is_delay: bool, enabled: bool, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let input = if is_delay { &self.delay_input } else { &self.repeat_input };
         let id = if is_delay { "gif-delay" } else { "gif-repeat" };
-        let hover = hsla(p.control_background_hover);
         let step = |up: bool| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.step_count(is_delay, up, window, cx));
-        let spin = |suffix: &'static str, key: &'static str, last: bool| {
-            div()
-                .id(SharedString::from(format!("{id}-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .border_l_1()
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(enabled, |d| d.hover(move |s| s.bg(hover)))
-                .child(icon(key, 24.0, if enabled { p.text } else { disabled_foreground(p) }))
-        };
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let ((min, max), value) = (Self::limits(is_delay), if is_delay { self.delay } else { self.repeat_count });
+        let (can_up, can_down) = (enabled && value < max, enabled && value > min);
         let label = tr(if is_delay { s::AnimatedGifMakerWindow_Frame_delay } else { s::AnimatedGifMakerWindow_Repeat_count });
         fields::text_box(p)
             .flex_1()
@@ -377,8 +368,8 @@ impl AnimatedGifMakerWindow {
             .child(div().flex_1().min_w_0().mr(px(8.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(input).appearance(false).px_0().disabled(!enabled), label).text_center(), input)))
             .child(
                 sharex_ui::text_menu::keeps_press(div().h_full().flex())
-                    .child(spin("up", i::CHEVRON_UP, false).when(enabled, |d| d.on_click(step(true))))
-                    .child(spin("down", i::CHEVRON_DOWN, true).when(enabled, |d| d.on_click(step(false)))),
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-up")), true, can_up, p, step(true)))
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-down")), false, can_down, p, step(false))),
             )
     }
 
@@ -424,7 +415,7 @@ impl AnimatedGifMakerWindow {
         let can_up = active.is_some_and(|i| i > 0);
         let can_down = active.is_some_and(|i| i + 1 < self.list.images.len());
         let icon_button = |id: &'static str, glyph: &'static str, enabled: bool| {
-            button_frame(id, p, false, !enabled).min_h(px(40.0)).px(px(10.0)).flex().items_center().child(button_icon(glyph, 12.0, false, enabled, p))
+            button_frame(id, p, false, !enabled).min_h(px(40.0)).px(px(10.0)).flex().items_center().child(sharex_ui::fields::icon_only(40.0, 13.0, |size| button_icon(glyph, size, false, enabled, p)))
         };
         tool_panel(p)
             .w(px(360.0))
@@ -439,9 +430,7 @@ impl AnimatedGifMakerWindow {
                     .gap(px(8.0))
                     .child(
                         sharex_ui::a11y::name(dialog::button_for("gif-add", ButtonContent::TextBlock, true, p), tr(s::ImageThumbnailerWindow_Add))
-                            .gap(px(8.0))
-                            .child(button_icon(i::PLUS, 12.0, false, true, p))
-                            .child(text_block(tr(s::ImageThumbnailerWindow_Add), cx))
+                            .child(sharex_ui::fields::icon_label(8.0, |size| button_icon(i::PLUS, size, false, true, p), sharex_ui::fields::button_text_block(tr(s::ImageThumbnailerWindow_Add), cx)))
                             .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
                     )
                     .child(icon_button("gif-remove", i::TRASH, can_remove).when(can_remove, |d| d.on_click(cx.listener(|this, _, window, cx| this.remove(window, cx)))))
@@ -526,7 +515,7 @@ impl AnimatedGifMakerWindow {
     fn preview_panel(&self, p: &Palette) -> impl IntoElement {
         let header = div()
             .bg(hsla(p.background_toolbar))
-            .border_b_1()
+            .scaled_border_b(1.0)
             .border_color(hsla(p.border))
             .px(px(12.0))
             .py(px(10.0))
@@ -591,6 +580,7 @@ fn row_label_owned(text: String, p: &Palette) -> gpui::Div {
 
 impl Render for AnimatedGifMakerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_create = self.can_create();
@@ -602,7 +592,7 @@ impl Render for AnimatedGifMakerWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -621,10 +611,8 @@ impl Render for AnimatedGifMakerWindow {
                         .py(px(6.0))
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
                         .text_color(hsla(button_text(ButtonContent::TextBlock, can_create, &p).rest))
-                        .child(button_icon(i::FILM, 12.0, false, can_create, &p))
-                        .child(text_block(tr(s::AnimatedGifMakerWindow_Create_GIF), cx))
+                        .child(sharex_ui::fields::icon_label(8.0, |size| button_icon(i::FILM, size, false, can_create, &p), sharex_ui::fields::button_text_block(tr(s::AnimatedGifMakerWindow_Create_GIF), cx)))
                         .when(can_create, |d| d.on_click(cx.listener(|this, _, window, cx| this.create(window, cx)))),
                 ),
             )

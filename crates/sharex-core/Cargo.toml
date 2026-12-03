@@ -20,6 +20,16 @@ fastrand = "2"
 uuid.workspace = true
 arboard.workspace = true
 image.workspace = true
+async-channel = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_Registry"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# The Wayland clipboard's image in a format arboard does not read (`clipboard::read_image_by_mime`, #883); the same
+# crate arboard's `wayland-data-control` already uses.
+wl-clipboard-rs = "0.9"
+
+[target.'cfg(unix)'.dependencies]
+# Regional number, date, and time formats (`locale`, #310, #371): thread-safe POSIX `newlocale` / `nl_langinfo_l`.
+libc = "0.2"

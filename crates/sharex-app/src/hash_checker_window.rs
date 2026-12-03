@@ -3,9 +3,11 @@
 //! (`ToolsIntegration.ShowHashCheckerWindow`); a file passed in is checked as soon as it opens. The hashing is
 //! `sharex_tools::hash_checker`, run off the UI thread.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, Entity, ExternalPaths, FocusHandle, FontWeight,
+    div, prelude::FluentBuilder, px, size, App, AppContext, Context, Entity, ExternalPaths, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
     Task, Window,
 };
@@ -29,7 +31,7 @@ const DIFFER_COLOR: Rgba8 = Rgba8::rgb(0xE05252);
 pub fn show(file: Option<PathBuf>, task: &sharex_core::settings::TaskSettings, cx: &mut App) {
     let general = task.general();
     // Width 700 (also the minimum), the height of its content, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(700.0), px(420.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(700.0), px(420.0)), cx);
     let title = SharedString::from(tr(t::HashCheckerWindow_ShareX_Hash_Checker));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -90,6 +92,8 @@ pub struct HashCheckerWindow {
     general: sharex_core::settings::task::TaskSettingsGeneral,
     _run: Option<Task<()>>,
     focus: FocusHandle,
+    /// The Results card's rows, for the gaps Avalonia's `Grid RowSpacing="10"` leaves between them at 125% and 150%.
+    result_rows: sharex_ui::layout_round::Measured,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -125,6 +129,7 @@ impl HashCheckerWindow {
             general,
             _run: None,
             focus: sharex_ui::focus::initial_focus(window, cx),
+            result_rows: Default::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -231,7 +236,10 @@ impl HashCheckerWindow {
         if self.working {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(
+            sharex_ui::open_dialog::OpenOptions::file().file_types(crate::picker_types::every_file_types()).start_folder_opt(sharex_ui::open_dialog::folder_of(Self::text(if second { &self.second } else { &self.first }, cx))).title(tr(if second { t::HashCheckerViewModel_Select_second_file_dialog } else { t::HashCheckerViewModel_Select_file_dialog })),
+            cx,
+        );
         cx.spawn_in(window, async move |this, cx| {
             let path = receiver.await.ok().and_then(|r| r.ok()).flatten().and_then(|paths| paths.into_iter().next());
             if let Some(path) = path {
@@ -315,7 +323,7 @@ impl HashCheckerWindow {
         let mut el = div().relative().w(px(180.0)).flex_none().flex().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
         if self.combo_open {
             let list = form::combo_list("hash-type-list", names, selected, 180.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
-            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el.into_any_element()
     }
@@ -338,7 +346,7 @@ fn text_box(state: &Entity<InputState>, name: &'static str, placeholder: &'stati
     sharex_ui::focus::skip_input(state, !enabled, cx);
     let input = div().flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), name).disabled(!enabled).readonly(readonly), state));
     frame
-        .child(if hash { input.font_family("Consolas").relative().top(px(-2.0)) } else { input })
+        .child(if hash { input.text_font("Consolas").relative().top(px(-2.0)) } else { input })
         .children(fields::watermark(state, placeholder, 8.0, cx))
 }
 
@@ -349,11 +357,12 @@ fn heading(text: &'static str, p: &Palette) -> gpui::Div {
 
 /// `Border.tool-panel`.
 fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
 impl Render for HashCheckerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let idle = !self.working;
@@ -391,7 +400,7 @@ impl Render for HashCheckerWindow {
                 )
                 // Its label is a `TextBlock` (normal weight) and the box has no margin here, so the row is 32 high.
                 .my(px(0.0))
-                .font_family(theme.font_family)
+                .text_font(theme.font_family)
                 .line_height(gpui::relative(theme.line_height))),
             )
             .child(self.file_row(false, &p, cx).mt(px(10.0)))
@@ -457,32 +466,38 @@ impl Render for HashCheckerWindow {
             )
             .child(check_or_stop);
 
-        let results = tool_panel(&p)
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(heading(tr(t::HashCheckerWindow_Results), &p))
-            .child(
-                div().flex().items_center().gap(px(10.0)).child(row_label(result_label, &p)).child(
-                    text_box(&self.result, result_label, tr(t::HashCheckerWindow_Calculated_hash_will_appear_here), true, true, true, &p, cx),
-                ),
-            )
-            .child(
-                div().flex().items_center().gap(px(10.0)).child(row_label(target_label, &p)).child(
+        // `Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="10"`: at 125% the heading's 25 device pixels and the 12.5
+        // pixel spacing put the first row on a half pixel, which Avalonia rounds to even, a pixel lower than GPUI's
+        // flex gap puts it (#1123: the window was 467 high where the reference is 468).
+        let rows = vec![
+            heading(tr(t::HashCheckerWindow_Results), &p).into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(row_label(result_label, &p))
+                .child(text_box(&self.result, result_label, tr(t::HashCheckerWindow_Calculated_hash_will_appear_here), true, true, true, &p, cx))
+                .into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(row_label(target_label, &p))
+                .child(
                     text_box(&self.target, target_label, tr(t::HashCheckerWindow_Paste_a_hash_to_compare), true, self.compare, true, &p, cx)
                         // The match line: 2px at the bottom, 1px in from the sides and the border.
-                        .when_some(line, |d, color| {
-                            d.child(div().absolute().left(px(1.0)).right(px(1.0)).bottom(px(1.0)).h(px(2.0)).bg(hsla(color)))
-                        }),
-                ),
-            );
+                        .when_some(line, |d, color| d.child(div().absolute().left(px(1.0)).right(px(1.0)).bottom(px(1.0)).h(px(2.0)).bg(hsla(color)))),
+                )
+                .into_any_element(),
+        ];
+        let results = tool_panel(&p).flex().flex_col().children(self.result_rows.column(rows, 10.0, false, window.scale_factor()));
 
         div()
             .id("hash-checker")
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

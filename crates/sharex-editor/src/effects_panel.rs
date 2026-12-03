@@ -221,9 +221,7 @@ impl EditorView {
         self.popup = None;
         self.effects.browser_open = true;
         // The search box starts empty and focused (`FocusSearchBox`).
-        let total = effects::catalog().len();
-        let placeholder = tr(s::EffectBrowserPanel_SearchCount).replace("{0}", &total.to_string());
-        let state = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let state = cx.new(|cx| InputState::new(window, cx));
         let sub = cx.subscribe_in(&state, window, |_: &mut EditorView, _, e: &InputEvent, _, cx| {
             if matches!(e, InputEvent::Change) {
                 cx.notify();
@@ -626,7 +624,16 @@ impl EditorView {
         list = list.child(div().h(px(8.0)));
 
         let search_box = search.map(|state| {
-            sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&state, cx), true, p).h(px(40.0)).flex_none().mx(px(16.0)).mt(px(16.0)).child(sharex_ui::text_menu::input(Input::new(&state).appearance(false).px_0(), &state))
+            // Its placeholder is the box's watermark (`PlaceholderText`, set to the effect count when the panel fills).
+            let placeholder = tr(s::EffectBrowserPanel_SearchCount).replace("{0}", &effects::catalog().len().to_string());
+            sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&state, cx), true, p)
+                .relative()
+                .h(px(40.0))
+                .flex_none()
+                .mx(px(16.0))
+                .mt(px(16.0))
+                .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0(), placeholder.clone()), &state))
+                .children(sharex_ui::fields::watermark(&state, placeholder, 8.0, cx))
         });
 
         let panel = div()
@@ -725,9 +732,11 @@ impl EditorView {
                     .flex()
                     .items_center()
                     .gap(px(12.0))
+                    // The row is the `ToggleButton`: its pointer-over and pressed show on the switch.
+                    .group(sharex_ui::form::SWITCH_GROUP)
                     .cursor_pointer()
                     .child(div().flex_1().child(label))
-                    .child(sharex_ui::form::switch_pill(on, p))
+                    .child(sharex_ui::form::switch_pill(on, true, p))
                     .on_click(cx.listener(move |this, _, window, cx| this.set_effect_value(i, Value::Bool(!on), false, window, cx)))
                     .into_any_element(),
                 (ParamKind::Choice { options, .. }, Value::Choice(selected)) => {
@@ -781,15 +790,14 @@ impl EditorView {
                         sharex_ui::controls::DropdownButton::new(("effect-color", i), div().mr(px(6.0)).child(sharex_ui::controls::color_swatch(c, 24.0, 4.0, false, p)))
                             .min_width(62.0)
                             .open(open)
-                            .on_click(cx.listener(move |this, e, window, cx| {
-                                // The press that closed the popup does not open it again.
-                                if !sharex_ui::dismiss::just_closed("EffectColor", e) {
-                                    this.effect_picker(i, window, cx);
-                                }
-                            })),
+                            .on_click(cx.listener(move |this, _, window, cx| this.effect_picker(i, window, cx))),
                     );
                     if let Some((_, picker, _)) = session.picker.as_ref().filter(|(pi, ..)| *pi == i) {
-                        let entity = entity.clone();
+                        // `ColorPickerDropdown`'s light dismiss: a press outside only closes it; the layer under it takes it.
+                        let close = entity.downgrade();
+                        swatch = swatch.child(sharex_ui::dismiss::window_layer("effect-color-dismiss", sharex_ui::dismiss::Kind::Popup, 2, window.viewport_size(), move |_, cx| {
+                            let _ = close.update(cx, |this, cx| this.close_effect_picker(cx));
+                        }));
                         swatch = swatch.child(
                             gpui::deferred(
                                 div().absolute().top(px(44.0)).left_0().child(
@@ -802,11 +810,6 @@ impl EditorView {
                                         .rounded(px(8.0))
                                         .p(px(4.0))
                                         .shadow(crate::toolbar::popup_shadow())
-                                        // A press outside closes it (light dismiss of `ColorPickerDropdown`).
-                                        .on_mouse_down_out(move |e, _, cx| {
-                                            sharex_ui::dismiss::closed_by_press("EffectColor", e.position);
-                                            entity.update(cx, |this, cx| this.close_effect_picker(cx));
-                                        })
                                         .child(picker.clone()),
                                 ),
                             )

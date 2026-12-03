@@ -12,6 +12,8 @@ mod widgets;
 
 pub use history_window::{open_history_window, open_image_history_window, HistoryView, WindowSettings};
 pub use stats_window::{open_stats_window, ShareImage, StatsView};
+/// `BitmapConversionHelpers.CreatePreview`'s resize, which the toast notification's preview uses too.
+pub use preview::resize_mitchell as resize_preview;
 
 use gpui::App;
 use std::path::{Path, PathBuf};
@@ -75,19 +77,20 @@ pub(crate) fn file_exists(path: &str) -> bool {
 /// Fills `{0}` or `{0:N0}` in a .NET format string with a count.
 pub(crate) fn format_count(format: &str, n: usize) -> String {
     let digits = n.to_string();
-    let mut grouped = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i) % 3 == 0 {
-            grouped.push(',');
-        }
-        grouped.push(c);
-    }
+    let grouped = sharex_core::locale::number(n as i64);
     format.replace("{0:N0}", &grouped).replace("{0}", &digits)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_image_url;
+    use super::{format_count, is_image_url};
+
+    #[test]
+    fn format_count_uses_regional_grouping() {
+        let sep = sharex_core::locale::group_separator();
+        assert_eq!(format_count("{0:N0} items", 12345), format!("12{sep}345 items"));
+        assert_eq!(format_count("{0} items", 12345), "12345 items");
+    }
 
     #[test]
     fn is_image_url_accepts_http_and_https_image_urls() {

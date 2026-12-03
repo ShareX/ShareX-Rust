@@ -199,6 +199,9 @@ pub enum RegionResult {
         regions: Vec<PixelRect>,
         /// The window that was selected or is under the selection.
         window: Option<WindowInfo>,
+        /// The native handle of the window or control picked whole: one rectangular region exactly its bounds,
+        /// selected by clicking it (`AvaloniaRegionCaptureResult.WindowHandle`), for its transparent capture.
+        window_handle: Option<u64>,
     },
     /// The color under the pointer, from [`pick_color`].
     Color(Rgba8),
@@ -237,10 +240,14 @@ struct Slot {
     /// The dim over ellipse and freehand regions: its key, image and bounds in image pixels.
     dim: Option<(u64, Arc<RenderImage>, RectD)>,
     stale: Vec<Arc<RenderImage>>,
+    /// The magnifier drawn in this window; the images it replaces go to `stale`.
+    magnifier: magnifier::Magnifier,
     /// Where the main toolbar was laid out in this window, while it is shown.
     toolbar_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Counts this window's frames while `ShowFPS` is on.
     fps: fps::FpsCounter,
+    /// Whether this window's first frame was logged (`SHAREX_PROFILE_STARTUP`).
+    profiled: bool,
 }
 
 /// The state shared by all Region Capture windows.
@@ -273,8 +280,9 @@ pub struct RegionCapture {
     freehand_straight: bool,
     moving_during_creation: bool,
     control_held_during_creation: bool,
-    suppress_right_release: bool,
-    annotation_right_pressed: bool,
+    /// The right button was pressed on the capture surface, so its release runs the right click action. A press on
+    /// the toolbar never reaches the surface, so releasing it there does nothing.
+    right_pressed: bool,
     magnifier_hidden_by_wheel: bool,
     /// Keys are ignored for `RegionCaptureOptions.InputDelay` after opening, so the hotkey that started the capture
     /// does not act on it.
@@ -298,7 +306,6 @@ pub struct RegionCapture {
     completion: Option<Completion>,
     /// Cancels the capture when a compositor closes one overlay by itself.
     close_watch: Option<gpui::Subscription>,
-    magnifier: magnifier::Magnifier,
     toolbar_layout: ToolbarLayout,
     color_picker: Option<toolbar::OpenColorPicker>,
     font_picker: Option<toolbar::OpenFontPicker>,
@@ -524,8 +531,13 @@ impl RegionCapture {
 
         let screen = bounds.offset(self.origin.0, self.origin.1);
         let window = if include_window_info { self.find_window_info(screen) } else { None };
+        let window_handle = (include_window_info && shapes.len() == 1 && shapes[0].is_rectangle())
+            .then_some(self.selected_window.as_ref())
+            .flatten()
+            .filter(|w| w.bounds == screen && w.handle != 0)
+            .map(|w| w.handle);
         let regions = rects.iter().map(|r| r.offset(self.origin.0, self.origin.1)).collect();
-        self.finish(RegionResult::Captured { image, rect: screen, regions, window }, cx);
+        self.finish(RegionResult::Captured { image, rect: screen, regions, window, window_handle }, cx);
     }
 
     /// `FindTopLevelWindowInfo`: the selected window, else the window under the pointer (the clicked one), else the
@@ -635,7 +647,8 @@ impl RegionCapture {
     }
 
     fn delete_annotation_at(&mut self, p: PointD, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(id) = self.editor.hit_test(sharex_annotate::Point::new(p.0 as f32, p.1 as f32), None) else { return false };
+        // Only a shape of the active tool (any shape with Select), like `DeleteWorkspaceAnnotationAt`.
+        let Some(id) = self.editor.hit_test_active_tool(sharex_annotate::Point::new(p.0 as f32, p.1 as f32)) else { return false };
         self.editor.select(Some(id));
         let c = self.editor.delete_selected();
         self.apply(c, window, cx);
@@ -683,6 +696,9 @@ impl RegionCapture {
         }
         let Some(p) = self.to_image(window, e.position) else { return };
         self.last_pointer = p;
+        if e.button == MouseButton::Right {
+            self.right_pressed = false;
+        }
 
         if let Some(pick) = self.color_pick {
             match e.button {
@@ -702,7 +718,6 @@ impl RegionCapture {
 
         // `TryCancelRegionCreation`: a right press while drawing cancels the region, and its release does nothing.
         if e.button == MouseButton::Right && matches!(self.interaction, Interaction::Creating | Interaction::PendingHover) {
-            self.suppress_right_release = true;
             self.clear_selection();
             cx.notify();
             return;
@@ -713,7 +728,10 @@ impl RegionCapture {
             MouseButton::Middle => return self.run_action(self.options.action_middle_click, window, cx),
             MouseButton::Navigate(NavigationDirection::Back) => return self.run_action(self.options.action_x1_click, window, cx),
             MouseButton::Navigate(NavigationDirection::Forward) => return self.run_action(self.options.action_x2_click, window, cx),
-            MouseButton::Right => return,
+            MouseButton::Right => {
+                self.right_pressed = true;
+                return;
+            }
         }
 
         if e.click_count >= 2 && !self.ruler && self.is_point_in_any_region(p) {
@@ -774,6 +792,9 @@ impl RegionCapture {
                             let changes = self.editor.begin_text_edit(id);
                             self.apply(changes, window, cx);
                             sharex_editor::text_box::sync_text_box(self, window, cx);
+                            // The window's click-to-focus runs after this press and would take the focus back from
+                            // the text box just opened, leaving no caret and no typing.
+                            window.prevent_default();
                             return;
                         }
                         Some(DoubleClick::PickEmoji(id)) => {
@@ -807,7 +828,7 @@ impl RegionCapture {
                     let c = self.editor.cancel_interaction();
                     self.apply(c, window, cx);
                 } else {
-                    self.annotation_right_pressed = true;
+                    self.right_pressed = true;
                 }
             }
             MouseButton::Middle => self.run_annotation_action(self.options.action_middle_click, p, window, cx),
@@ -988,8 +1009,8 @@ impl RegionCapture {
                     // A new text or speech balloon opens its text box in this window.
                     sharex_editor::text_box::sync_text_box(self, window, cx);
                 }
-                MouseButton::Right if self.annotation_right_pressed => {
-                    self.annotation_right_pressed = false;
+                MouseButton::Right if self.right_pressed => {
+                    self.right_pressed = false;
                     self.run_annotation_action(self.options.action_right_click, p, window, cx);
                 }
                 _ => {}
@@ -997,11 +1018,10 @@ impl RegionCapture {
             return;
         }
 
-        // `TryHandleRightButtonRelease`.
+        // `TryHandleRightButtonRelease`: only a right press on the surface runs the action; one that cancelled the
+        // region being drawn, or one on the toolbar, does nothing.
         if e.button == MouseButton::Right {
-            if self.suppress_right_release {
-                self.suppress_right_release = false;
-            } else {
+            if std::mem::take(&mut self.right_pressed) {
                 self.run_action(self.options.action_right_click, window, cx);
             }
             return;
@@ -1310,6 +1330,7 @@ impl RegionCapture {
         let dim_all = self.options.dim_all_except_selection;
 
         let mut dim_rects = Vec::new();
+        let mut dim_path = None;
         let mut dim_image = None;
         if dim_alpha > 0 {
             let undimmed = if dim_all && (pending || !valid_selection) { RectD::default() } else { active };
@@ -1326,7 +1347,21 @@ impl RegionCapture {
                 let mut covered: Vec<RectD> = clear.iter().filter(|r| r.is_rectangle()).map(|r| r.bounds).collect();
                 covered.push(area);
                 dim_rects = selection::uncovered_rects(surface, &covered).iter().map(|r| map.rect(r)).collect();
-                if area.is_valid() {
+                // While the regions don't overlap, the GPU fills the dim around them as one even-odd path, so
+                // drawing an ellipse costs no image each frame.
+                let holes = if area.is_valid() { selection::dim_holes(&clear, area) } else { None };
+                if let Some(holes) = holes {
+                    let hole = |r: &CaptureRegion| match r.shape {
+                        RegionShape::Rectangle => paint::Hole::Rect(map.rect(&r.bounds)),
+                        RegionShape::Ellipse => paint::Hole::Ellipse(map.rect(&r.bounds)),
+                        RegionShape::Freehand => paint::Hole::Polygon(r.points.iter().map(|&p| map.point(p)).collect()),
+                    };
+                    dim_path = Some(paint::DimPath { area: map.rect(&area), holes: holes.iter().map(hole).collect() });
+                    let slot = self.slots.get_mut(&id).unwrap();
+                    if let Some((_, old, _)) = slot.dim.take() {
+                        slot.stale.push(old);
+                    }
+                } else if area.is_valid() {
                     let key = {
                         use std::hash::{Hash, Hasher};
                         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1369,7 +1404,7 @@ impl RegionCapture {
         let nodes = if self.resize_nodes_visible() { ResizeNode::ALL.iter().map(|n| map.point(n.position(&self.selection.bounds))).collect() } else { Vec::new() };
         let ticks = if self.ruler && valid_selection { selection::ruler_ticks(self.selection.bounds).iter().map(|r| map.rect(r)).collect() } else { Vec::new() };
         let _ = accent;
-        Overlay { dim_color, dim_rects, dim_image, outlines, ticks, center_crosshair, screen_crosshair, nodes }
+        Overlay { dim_color, dim_rects, dim_path, dim_image, outlines, ticks, center_crosshair, screen_crosshair, nodes }
     }
 
     fn frame(&mut self, window: &mut Window, palette: &sharex_theme::Palette) -> Option<Frame> {
@@ -1539,6 +1574,7 @@ impl ToolbarHost for RegionCapture {
 
 impl Render for RegionCapture {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         toolbar::sync_color_picker(self, cx);
@@ -1612,7 +1648,10 @@ impl Render for RegionCapture {
             }
             let x = f32::from(below.x).clamp(0.0, (f32::from(monitor_size.width) - w_est).max(0.0));
             let y = y.clamp(0.0, (f32::from(monitor_size.height) - h).max(0.0));
-            hud = hud.child(div().absolute().left(px(x)).top(px(y)).child(info_panel(text, &p)));
+            hud = hud.child(div().absolute().left(px(x)).top(px(y)).child(info_panel(text, false, &p)));
+        }
+        if sharex_capture::profile::enabled() {
+            self.profile_first_frame(window);
         }
         if self.options.show_fps {
             // Redraws every frame, so the count is how fast Region Capture can draw, up to the display's rate.
@@ -1622,7 +1661,7 @@ impl Render for RegionCapture {
                 slot.fps.fps()
             });
             if let Some(fps) = fps {
-                hud = hud.child(div().absolute().top(px(10.0)).right(px(10.0)).child(info_panel(format!("FPS: {fps}"), &p)));
+                hud = hud.child(div().absolute().top(px(10.0)).right(px(10.0)).child(info_panel(format!("FPS: {fps}"), true, &p)));
             }
         }
 
@@ -1630,7 +1669,7 @@ impl Render for RegionCapture {
         let toolbar = show_toolbar.then(|| {
             let leading = self.toolbar_leading(&p, cx);
             let main = toolbar::main_toolbar(self, Some(leading), false, window, cx);
-            let options = if self.region_tool { None } else { toolbar::options_toolbar(self, cx) };
+            let options = if self.region_tool { None } else { toolbar::options_toolbar(self, window.viewport_size(), cx) };
             // Anchored by its top centre, so it stays put when the options row changes its width.
             let m = &self.monitors[monitor_index].bounds;
             let (ax, ay) = self.clamped_toolbar_anchor();
@@ -1693,7 +1732,9 @@ fn frame_cursor(this: &RegionCapture, window: &Window) -> Option<Point<Pixels>> 
 }
 
 /// `Border` of the pointer and selection labels: Background.Main, 1px border, radius 5, padding 7,4, 12px SemiBold.
-fn info_panel(text: String, p: &sharex_theme::Palette) -> impl IntoElement {
+/// The pointer label's lines are centred (`TextAlignment="Center"`); the selection label's start at the left.
+fn info_panel(text: String, centered: bool, p: &sharex_theme::Palette) -> impl IntoElement {
+    use gpui::prelude::FluentBuilder as _;
     div()
         .bg(hsla(p.background_main))
         .border_1()
@@ -1704,11 +1745,11 @@ fn info_panel(text: String, p: &sharex_theme::Palette) -> impl IntoElement {
         .text_size(px(12.0))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(hsla(p.text))
-        .text_center()
+        .when(centered, |d| d.text_center())
         .whitespace_nowrap()
         .flex()
         .flex_col()
-        .items_center()
+        .when(centered, |d| d.items_center())
         .children(text.lines().map(|l| div().child(l.to_string())).collect::<Vec<_>>())
 }
 
@@ -1754,7 +1795,11 @@ impl RegionCapture {
         let show_magnifier = self.magnifier_shown() || self.color_pick.is_some();
         if show_magnifier {
             if let Some(c) = cursor.map(|c| self.pixel(c)) {
-                if let Some((image, sz)) = self.magnifier.render(&self.editor.document.image, c, &self.options, p.accent_start, s) {
+                let id = window.window_handle().window_id();
+                let rendered = self.slots.get_mut(&id).and_then(|slot| {
+                    slot.magnifier.render(&self.editor.document.image, c, &self.options, p.accent_start, s, &mut slot.stale)
+                });
+                if let Some((image, sz)) = rendered {
                     w = f32::from(sz.width);
                     h += f32::from(sz.height);
                     col = col.child(
@@ -1774,7 +1819,7 @@ impl RegionCapture {
                 let longest = text.lines().map(str::len).max().unwrap_or(0) as f32;
                 w = w.max(7.0 * longest + 16.0);
                 h += if show_magnifier { 10.0 } else { 0.0 } + 8.0 + 18.0 * lines;
-                col = col.child(info_panel(text, p));
+                col = col.child(info_panel(text, true, p));
             }
         }
         (col.into_any_element(), (w, h))
@@ -1926,6 +1971,21 @@ impl RegionCapture {
     }
 }
 
+impl RegionCapture {
+    /// `SHAREX_PROFILE_STARTUP`: logs when this window first renders and when its next frame starts, which is after
+    /// the first one was drawn.
+    fn profile_first_frame(&mut self, window: &mut Window) {
+        let Some(slot) = self.slots.get_mut(&window.window_handle().window_id()) else { return };
+        if slot.profiled {
+            return;
+        }
+        slot.profiled = true;
+        let index = slot.monitor;
+        sharex_capture::profile::mark(&format!("region: overlay {index} first render"));
+        window.on_next_frame(move |_, _| sharex_capture::profile::frame_drawn(|| format!("region: overlay {index} first frame drawn")));
+    }
+}
+
 /// `ToolbarButtonSizeWheelStep` and the button size limits.
 const TOOLBAR_BUTTON_SIZE_STEP: i32 = 4;
 const TOOLBAR_BUTTON_SIZE_MIN: u32 = 16;
@@ -1978,8 +2038,11 @@ fn start_with(
     cx: &mut App,
     done: impl FnOnce(RegionResult, &RegionOptions, &mut App) + 'static,
 ) -> anyhow::Result<()> {
-    let Screenshot { image, origin, monitors, windows } = screenshot;
+    // The pointer as the capture read it (Hyprland), else as the platform tells it now; read once.
+    let pointer = screenshot.pointer();
+    let Screenshot { image, origin, monitors, windows, .. } = screenshot;
     let tiles = surface::tiles(&image);
+    sharex_capture::profile::mark("region: tiles");
     let mut editor = Editor::new(image, editor_options);
     editor.set_text_measure(Box::new(EngineMeasure));
     editor.set_cursor_images(Box::new(sharex_editor::cursors::cursor_image));
@@ -1997,8 +2060,8 @@ fn start_with(
     }
 
     let toolbar_layout = region_toolbar_layout(&options.toolbar_items, options.enable_annotations);
-    let cursor_monitor = cursor_monitor_index(&monitors).unwrap_or(0);
-    let cursor = sharex_capture::cursor_position().map(|(x, y)| ((x - origin.0) as f64, (y - origin.1) as f64));
+    let cursor_monitor = pointer.and_then(|(x, y)| monitors.iter().position(|m| m.bounds.contains(x, y))).unwrap_or(0);
+    let cursor = pointer.map(|(x, y)| ((x - origin.0) as f64, (y - origin.1) as f64));
     let state = cx.new(|cx| {
         let mut state = RegionCapture {
             origin,
@@ -2025,8 +2088,7 @@ fn start_with(
             freehand_straight: false,
             moving_during_creation: false,
             control_held_during_creation: false,
-            suppress_right_release: false,
-            annotation_right_pressed: false,
+            right_pressed: false,
             magnifier_hidden_by_wheel: false,
             keyboard_enabled: false,
             toolbar_hidden: false,
@@ -2041,7 +2103,6 @@ fn start_with(
             popup: None,
             completion: Some(Box::new(done)),
             close_watch: None,
-            magnifier: magnifier::Magnifier::default(),
             toolbar_layout,
             color_picker: None,
             font_picker: None,
@@ -2051,7 +2112,7 @@ fn start_with(
         if let Some(c) = cursor {
             state.update_hover(c);
         }
-        let pointer = sharex_capture::cursor_position().unwrap_or_else(|| {
+        let pointer = pointer.unwrap_or_else(|| {
             let b = state.monitors.get(cursor_monitor).map(|m| m.bounds).unwrap_or_default();
             (b.x, b.y)
         });
@@ -2093,12 +2154,14 @@ fn start_with(
         let open = |style: OverlayStyle, cx: &mut App| -> anyhow::Result<WindowHandle<RegionCapture>> {
             let options = overlay_window_options(style, if style == OverlayStyle::LayerShell { layer_bounds } else { bounds }, display_id, focus, single_monitor);
             let state_for_window = state.clone();
-            cx.open_window(options, move |window, cx| {
-                if focus {
-                    let focus = state_for_window.read(cx).focus.clone();
-                    window.focus(&focus, cx);
-                }
-                state_for_window.clone()
+            sharex_capture::without_open_animation(|| {
+                cx.open_window(options, move |window, cx| {
+                    if focus {
+                        let focus = state_for_window.read(cx).focus.clone();
+                        window.focus(&focus, cx);
+                    }
+                    state_for_window.clone()
+                })
             })
         };
         let opened = match open(style, cx) {
@@ -2126,9 +2189,11 @@ fn start_with(
         };
         let any: AnyWindowHandle = handle.into();
         state.update(cx, |s, _| {
-            s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layers: AnnotationLayers::default(), layer_dirty: true, dim: None, stale: Vec::new(), toolbar_bounds: Default::default(), fps: Default::default() });
+            s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layers: AnnotationLayers::default(), layer_dirty: true, dim: None, stale: Vec::new(), magnifier: Default::default(), toolbar_bounds: Default::default(), fps: Default::default(), profiled: false });
         });
+        sharex_capture::profile::mark_with(|| format!("region: overlay {index} opened"));
     }
+    sharex_capture::profile::expect_frames(monitors.len());
     // A compositor can close one overlay by itself (layer surface `closed`: monitor unplugged, session locked).
     // That would strand the other overlays and never call `done`, so it cancels the whole capture. Registered after
     // the windows are open so that the cleanup above does not trigger it; `finish` takes `completion` first, so
@@ -2143,12 +2208,6 @@ fn start_with(
     });
     state.update(cx, |s, _| s.close_watch = Some(subscription));
     Ok(())
-}
-
-/// The monitor under the mouse pointer.
-fn cursor_monitor_index(monitors: &[MonitorInfo]) -> Option<usize> {
-    let (x, y) = sharex_capture::cursor_position()?;
-    monitors.iter().position(|m| m.bounds.contains(x, y))
 }
 
 /// `RegionCaptureTasks.ApplyRegionMask` for an image of `bounds` (desktop pixels): keeps only the pixels inside

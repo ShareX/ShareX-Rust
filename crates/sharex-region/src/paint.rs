@@ -68,11 +68,27 @@ pub struct Frame {
     pub cursor: CursorStyle,
 }
 
+/// A shape cut out of the dim, in window pixels.
+pub enum Hole {
+    Rect(Bounds<Pixels>),
+    Ellipse(Bounds<Pixels>),
+    Polygon(Vec<Point<Pixels>>),
+}
+
+/// The dim over `area` with `holes` cut out, filled by the GPU as one even-odd path: each hole flips the dim off, so
+/// the holes must not overlap one another.
+pub struct DimPath {
+    pub area: Bounds<Pixels>,
+    pub holes: Vec<Hole>,
+}
+
 /// The region chrome over the screenshot.
 pub struct Overlay {
     pub dim_color: Rgba8,
-    /// Dimmed rectangles, and a dim image for the part of the screen with ellipse or freehand regions.
+    /// Dimmed rectangles, and for the part of the screen with ellipse or freehand regions a GPU path, or a dim image
+    /// when those regions overlap.
     pub dim_rects: Vec<Bounds<Pixels>>,
+    pub dim_path: Option<DimPath>,
     pub dim_image: Option<(Bounds<Pixels>, Arc<RenderImage>)>,
     pub outlines: Vec<Outline>,
     /// The classic ruler's ticks along the selection's edges.
@@ -95,6 +111,9 @@ impl Frame {
             let dim = hsla(o.dim_color);
             for b in &o.dim_rects {
                 window.paint_quad(fill(*b, dim));
+            }
+            if let Some(path) = o.dim_path.as_ref().and_then(dim_path) {
+                window.paint_path(path, dim);
             }
             if let Some((b, image)) = &o.dim_image {
                 let _ = window.paint_image(*b, *b, Corners::default(), image.clone(), 0, false);
@@ -165,7 +184,7 @@ impl Frame {
     }
 
     /// A 1px accent outline with 5/5 dashes of the halo color over it.
-    fn stroke_ant(&self, build: impl Fn(PathBuilder) -> Option<gpui::Path<Pixels>>, window: &mut Window) {
+    fn stroke_ant(&self, build: impl Fn(PathBuilder) -> Option<gpui::Path>, window: &mut Window) {
         let one = self.one();
         if let Some(path) = build(PathBuilder::stroke(one)) {
             window.paint_path(path, hsla(self.accent));
@@ -265,6 +284,28 @@ pub fn halo_color(accent: Rgba8) -> Rgba8 {
     } else {
         Rgba8::WHITE
     }
+}
+
+/// The even-odd path of `dim`: its area, and each hole as a contour inside it.
+fn dim_path(dim: &DimPath) -> Option<gpui::Path> {
+    let corners = |b: &Bounds<Pixels>| [b.origin, b.top_right(), b.bottom_right(), b.bottom_left()];
+    let mut pb = PathBuilder::fill();
+    pb.add_polygon(&corners(&dim.area), true);
+    for hole in &dim.holes {
+        match hole {
+            Hole::Rect(b) => pb.add_polygon(&corners(b), true),
+            Hole::Ellipse(b) => {
+                let (rx, ry) = (b.size.width / 2.0, b.size.height / 2.0);
+                let cy = b.origin.y + ry;
+                pb.move_to(point(b.origin.x, cy));
+                pb.arc_to(point(rx, ry), px(0.0), false, true, point(b.origin.x + b.size.width, cy));
+                pb.arc_to(point(rx, ry), px(0.0), false, true, point(b.origin.x, cy));
+                pb.close();
+            }
+            Hole::Polygon(points) => pb.add_polygon(points, true),
+        }
+    }
+    pb.build().ok()
 }
 
 /// Renders the dim over `area` (image pixels) with every region in `clear` cut out, antialiased like Avalonia's

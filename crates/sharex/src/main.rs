@@ -12,8 +12,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod cli_routes;
-mod single_instance;
-mod sys;
+
+use sharex_ipc::{self as single_instance, sys};
 
 use sharex_annotate::EditorOptions;
 use sharex_editor::EditorConfig;
@@ -23,11 +23,11 @@ use std::path::PathBuf;
 enum Command {
     /// The standalone Image Editor (`ShareX.ImageEditor.App`).
     ImageEditor(Option<PathBuf>),
-    App(sharex_app::StartOptions),
+    App(Box<sharex_app::StartOptions>),
 }
 
 fn parse_args() -> Command {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (args, _) = take_restart_after(std::env::args().skip(1).collect());
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         let name = arg.trim_start_matches(['-', '/']);
@@ -37,7 +37,7 @@ fn parse_args() -> Command {
         }
     }
     let args = args.into_iter().map(|a| if a == "--region" { "-RectangleRegion".to_string() } else { a }).collect();
-    Command::App(sharex_app::StartOptions::parse(args))
+    Command::App(Box::new(sharex_app::StartOptions::parse(args)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,10 +65,8 @@ fn is_version_request(arg: &str) -> bool {
 }
 
 fn early_exit(args: &[String]) -> Option<EarlyExit> {
-    let rest = match args.iter().position(|a| !is_leading_start_option(a)) {
-        Some(idx) => &args[idx..],
-        None => return None,
-    };
+    let idx = args.iter().position(|a| !is_leading_start_option(a))?;
+    let rest = &args[idx..];
     let first = rest[0].as_str();
     if is_help_request(first) {
         return Some(EarlyExit::Help);
@@ -111,8 +109,55 @@ fn usage_text() -> String {
     format!("{HELP_HEAD}{}", cli_routes::usage_text())
 }
 
+/// `-restart-after <pid>`: a restarted ShareX waits for the one that started it to exit, so that it gets the single
+/// instance channel instead of handing its arguments to the instance that is closing.
+const RESTART_AFTER: &str = "restart-after";
+
+fn is_restart_after(arg: &str) -> bool {
+    arg.trim_start_matches(['-', '/']).eq_ignore_ascii_case(RESTART_AFTER) && (arg.starts_with('-') || arg.starts_with('/'))
+}
+
+/// The arguments without `-restart-after <pid>`, and the pid.
+fn take_restart_after(args: Vec<String>) -> (Vec<String>, Option<u32>) {
+    let mut out = Vec::with_capacity(args.len());
+    let mut pid = None;
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        if is_restart_after(&arg) {
+            pid = iter.next().and_then(|p| p.parse().ok());
+        } else {
+            out.push(arg);
+        }
+    }
+    (out, pid)
+}
+
+/// `RestartIfRequested`: starts ShareX again with the options that set this process up (data folder, sandbox, hotkeys,
+/// single instance), as administrator with `-silent` when asked, after this process exits.
+fn restart(as_admin: bool, args: &[String]) {
+    let Ok(exe) = std::env::current_exe() else { return log::error!("restart: the executable path is unknown") };
+    let mut next: Vec<String> = args
+        .iter()
+        .filter(|a| (a.starts_with('-') || a.starts_with('/')) && sharex_app::is_process_setup_flag(a.trim_start_matches(['-', '/'])))
+        .cloned()
+        .collect();
+    if as_admin {
+        next.push("-silent".into());
+    }
+    next.push(format!("-{RESTART_AFTER}"));
+    next.push(std::process::id().to_string());
+    log::info!("ShareX restarting{}.", if as_admin { " as administrator" } else { "" });
+    if let Err(e) = sys::start_process(&exe, &next, as_admin) {
+        log::error!("restarting ShareX failed: {e}");
+    }
+}
+
 fn main() {
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    sharex_capture::profile::process_started();
+    let (raw_args, restart_after) = take_restart_after(std::env::args().skip(1).collect());
+    if let Some(pid) = restart_after {
+        sys::wait_for_exit(pid, std::time::Duration::from_secs(10));
+    }
     if let Some(exit) = early_exit(&raw_args) {
         attach_parent_console();
         match exit {
@@ -134,6 +179,7 @@ fn main() {
     // `PersonalPathManager.Initialize` runs once, before the single instance check; the app shows its errors.
     let mut startup = None;
     let mut forwarded_errors = None;
+    let mut _error_box_lock = None;
     let listener = match &command {
         Command::App(options) => {
             let detected = sharex_core::AppPaths::detect_startup(&raw_args);
@@ -145,17 +191,23 @@ fn main() {
                 }
                 // Forwarded: the running instance has the arguments. Only start the UI when there are errors to show;
                 // this is the hotkey path, so a launch without them exits as before.
-                None if sharex_app::forwarded_launch_needs_window(&detected) => {
-                    forwarded_errors = Some(detected);
-                    None
-                }
-                None => return,
+                // One box at a time across launches: a launch that finds another launch's box open exits (D050).
+                None => match forwarded_box(sharex_app::forwarded_launch_needs_window(&detected), || claim_error_box(&detected.paths)) {
+                    Some(lock) => {
+                        // Held while the boxes are open: dropped when the app returns, after the last one closed.
+                        _error_box_lock = lock;
+                        forwarded_errors = Some(detected);
+                        None
+                    }
+                    None => return,
+                },
             }
         }
         Command::ImageEditor(_) => None,
     };
     let _socket_cleanup = listener.as_ref().map(sys::Listener::cleanup);
 
+    let restart_args = raw_args.clone();
     sharex_ui::application().run(move |cx| {
         gpui::init(cx);
         if let Some(detected) = forwarded_errors {
@@ -191,12 +243,18 @@ fn main() {
                     }));
                 }
                 match startup {
-                    Some(startup) => sharex_app::run_detected(options, startup, cx),
-                    None => sharex_app::run(options, cx),
+                    Some(startup) => sharex_app::run_detected(*options, startup, cx),
+                    None => sharex_app::run(*options, cx),
                 }
             }
         }
     });
+    log::info!("ShareX closed.");
+    if let Some(as_admin) = sharex_app::take_restart_request() {
+        // The channel goes with this process; the new one waits for that (`-restart-after`).
+        drop(_socket_cleanup);
+        restart(as_admin, &restart_args);
+    }
 }
 
 /// What a running instance refuses to take from a later launch: options that decide how that instance started, and the
@@ -233,15 +291,13 @@ fn claim_single_instance(paths: &sharex_core::AppPaths, options: &sharex_app::St
     if options.commands.iter().any(|c| c.is_command && (c.check_command("multi") || c.check_command("m"))) {
         return Some(None);
     }
-    let user = sys::user_id();
-    let dir = match sys::default_dir() {
-        Ok(dir) => dir,
+    let location = match instance_location(paths) {
+        Ok(location) => location,
         Err(e) => {
             log::warn!("single instance is off: {e}");
             return Some(None);
         }
     };
-    let location = single_instance::Location { dir, key: single_instance::instance_key(&user, &paths.personal_folder, paths.sandbox) };
     // The arguments as typed (`--region` is the one alias `parse_args` maps), with the files relative to this folder made
     // absolute: the running instance works in another folder.
     // The data folder flags only chose the channel; the running instance already has its folder (and refuses them).
@@ -267,12 +323,66 @@ fn claim_single_instance(paths: &sharex_core::AppPaths, options: &sharex_app::St
     }
 }
 
+/// Where the single instance channel of this data folder lives.
+fn instance_location(paths: &sharex_core::AppPaths) -> std::io::Result<single_instance::Location> {
+    single_instance::location_for(&paths.personal_folder, paths.sandbox)
+}
+
+/// Takes the lock of the forwarded launches' error box for this data folder ([`single_instance::try_claim_box`]).
+fn claim_error_box(paths: &sharex_core::AppPaths) -> std::io::Result<Option<std::fs::File>> {
+    single_instance::try_claim_box(&single_instance::box_lock_path(&instance_location(paths)?))
+}
+
+/// What a launch that forwarded its arguments does next (D050). `None`: exit, either because there is no personal folder
+/// error to show or because another launch's error box is open (`claim` found its lock taken), so repeated key presses
+/// do not stack boxes. `Some(lock)`: show the boxes, holding `lock` until they close; a lock that cannot be made at all
+/// (`claim` failed) shows them without one, as before the lock.
+fn forwarded_box(needs_window: bool, claim: impl FnOnce() -> std::io::Result<Option<std::fs::File>>) -> Option<Option<std::fs::File>> {
+    if !needs_window {
+        return None;
+    }
+    match claim() {
+        Ok(Some(lock)) => Some(Some(lock)),
+        Ok(None) => {
+            log::info!("another launch is showing the startup errors");
+            None
+        }
+        Err(e) => {
+            log::warn!("the startup error box lock is unavailable: {e}");
+            Some(None)
+        }
+    }
+}
+
 /// What may be logged of a record: `None` drops it, `Some` is the text to log. The FTP library logs every control line at
 /// trace, `PASS <password>` included, and a specific `RUST_LOG` directive can reach it past the module filter, so its
 /// records below info are dropped here and a `PASS` or `ACCT` line is redacted wherever it comes from.
+///
+/// `libwayshot-xcap` (the Wayland screen grabber behind `xcap`) logs "Ignoring a wl_output with version < 4." at error
+/// level for every registry global that is not a `wl_output`, so each Wayland capture added dozens of false errors
+/// (thousands during one recording). That line is dropped. So is "No suitable frame format found", which it logs at
+/// error level for every capture of a 10-bit output that `sharex-capture` then captures another way.
 fn guard_record(target: &str, level: log::Level, message: &str) -> Option<String> {
     if target.starts_with("suppaftp") && level > log::Level::Info {
         return None;
+    }
+    let is_libwayshot = target == "libwayshot_xcap"
+        || target.starts_with("libwayshot_xcap::")
+        || target == "libwayshot"
+        || target.starts_with("libwayshot::");
+    if is_libwayshot
+        && matches!(level, log::Level::Error | log::Level::Warn)
+        && matches!(
+            message,
+            "Ignoring a wl_output with version < 4." | "Ignoring a wl_output with version < 4" | "No suitable frame format found"
+        )
+    {
+        return None;
+    }
+    // A debug build names the ShareX code that sent GPUI a window message while the app was busy (#1039).
+    if cfg!(debug_assertions) && level == log::Level::Error && is_busy_app_error(message) {
+        let frames = sharex_frames(&std::backtrace::Backtrace::force_capture().to_string());
+        return Some(format!("{message}\n  ShareX code on the stack (debug build):\n{frames}"));
     }
     let (prefix, line) = match message.find("OUT: ") {
         Some(i) if message[..i].trim_start_matches(|c: char| c.is_ascii_uppercase() || c == ' ').is_empty() => message.split_at(i + 5),
@@ -284,6 +394,32 @@ fn guard_record(target: &str, level: log::Level, message: &str) -> Option<String
         }
     }
     Some(message.to_string())
+}
+
+/// GPUI's error for a window event it dropped because the app was already being updated: on Windows, a native call
+/// made inside an update (`ShowWindow`, `SetWindowPos`, `SetForegroundWindow`) whose window messages GPUI handles at
+/// once (#416, #1039). The window procedure is still on the stack when GPUI logs it.
+fn is_busy_app_error(message: &str) -> bool {
+    message.contains("RefCell already borrowed") && message.contains("mutable App borrow")
+}
+
+/// The ShareX frames of a backtrace (`Backtrace`'s text), each function with its file and line, at most twelve.
+fn sharex_frames(backtrace: &str) -> String {
+    let mut out = Vec::new();
+    let mut lines = backtrace.lines().peekable();
+    while let Some(line) = lines.next() {
+        // A trait method's frame is `<sharex_app::Type as Trait>::method`.
+        let function = line.trim_start().split_once(": ").map_or("", |(_, f)| f).trim_start_matches('<');
+        if !function.starts_with("sharex") || function.starts_with("sharex::guard_record") || function.starts_with("sharex::init_logger") {
+            continue;
+        }
+        let at = lines.peek().map(|l| l.trim_start()).filter(|l| l.starts_with("at ")).unwrap_or("");
+        out.push(format!("    {function} {at}").trim_end().to_string());
+        if out.len() == 12 {
+            break;
+        }
+    }
+    if out.is_empty() { "    (none)".to_string() } else { out.join("\n") }
 }
 
 /// Logs to the console (`RUST_LOG`, information and up by default) and to the debug log (`DebugHelper`), which the
@@ -379,8 +515,53 @@ fn attach_parent_console() {}
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn restart_after_is_taken_out_of_the_arguments() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (rest, pid) = take_restart_after(args(&["-portable", "-silent", "-restart-after", "1234", "-RectangleRegion"]));
+        assert_eq!(rest, args(&["-portable", "-silent", "-RectangleRegion"]));
+        assert_eq!(pid, Some(1234));
+        let (rest, pid) = take_restart_after(args(&["--Restart-After", "x", "file.png"]));
+        assert_eq!((rest, pid), (args(&["file.png"]), None));
+        // A file named like the option is not the option.
+        assert_eq!(take_restart_after(args(&["restart-after", "5"])).1, None);
+    }
+
     use super::guard_record;
     use log::Level;
+
+    const BUSY: &str = "dispatching input for window WindowId(1v1): RefCell already borrowed: attempted mutable App borrow at \
+        gpui-pre-0.3.15\\src\\window.rs:2298:22; existing mutable borrow group began at gpui-pre-0.3.15\\src\\app\\async_context.rs:178:28";
+
+    #[test]
+    fn a_busy_app_error_names_the_sharex_code_on_the_stack_in_a_debug_build() {
+        assert!(super::is_busy_app_error(BUSY));
+        assert!(!super::is_busy_app_error("Invalid window handle. (0x80070578)"));
+        let logged = guard_record("gpui::window", Level::Error, BUSY).unwrap();
+        assert!(logged.starts_with(BUSY));
+        assert_eq!(logged.contains("ShareX code on the stack"), cfg!(debug_assertions));
+        // Below error level the message is left as it is.
+        assert_eq!(guard_record("gpui::window", Level::Warn, BUSY).as_deref(), Some(BUSY));
+    }
+
+    #[test]
+    fn sharex_frames_keeps_sharex_functions_with_their_place() {
+        let backtrace = "   0: std::backtrace::Backtrace::force_capture\n             at /rustc/library/std/src/backtrace.rs:312\n   \
+            1: sharex::guard_record\n             at .\\crates\\sharex\\src\\main.rs:383\n   \
+            2: <sharex::init_logger::Logger as log::Log>::log\n             at .\\crates\\sharex\\src\\main.rs:420\n   \
+            3: gpui_pre_windows::events::WindowsWindowInner::handle_msg\n             at C:\\registry\\events.rs:109\n   \
+            4: sharex_app::platform::show_window\n             at .\\crates\\sharex-app\\src\\platform.rs:50\n   \
+            5: sharex_app::main_window::show::closure$0\n   \
+            6: <sharex_ui::flyout::FlyoutMenu as gpui::Render>::render\n   \
+            7: gpui::app::App::update\n";
+        assert_eq!(
+            super::sharex_frames(backtrace),
+            "    sharex_app::platform::show_window at .\\crates\\sharex-app\\src\\platform.rs:50\n    sharex_app::main_window::show::closure$0\n    \
+             sharex_ui::flyout::FlyoutMenu as gpui::Render>::render"
+        );
+        assert_eq!(super::sharex_frames("   0: std::rt::lang_start\n"), "    (none)");
+    }
 
     #[test]
     fn ftp_library_records_below_info_are_dropped_and_password_lines_are_redacted() {
@@ -393,6 +574,21 @@ mod tests {
         assert_eq!(guard_record("other", Level::Info, "acct hunter2").as_deref(), Some("ACCT ***"));
         assert_eq!(guard_record("other", Level::Info, "Passing the test").as_deref(), Some("Passing the test"));
         assert_eq!(guard_record("other", Level::Info, "USER bob").as_deref(), Some("USER bob"));
+        assert_eq!(guard_record("libwayshot_xcap::dispatch", Level::Error, "Ignoring a wl_output with version < 4."), None);
+        assert_eq!(guard_record("libwayshot_xcap::dispatch", Level::Warn, "Ignoring a wl_output with version < 4."), None);
+        assert_eq!(guard_record("libwayshot::dispatch", Level::Error, "Ignoring a wl_output with version < 4."), None);
+        assert_eq!(guard_record("libwayshot_xcap", Level::Error, "No suitable frame format found"), None);
+        assert_eq!(guard_record("sharex_capture", Level::Error, "No suitable frame format found").as_deref(), Some("No suitable frame format found"));
+        assert_eq!(guard_record("libwayshot_xcap::dispatch", Level::Error, "real failure").as_deref(), Some("real failure"));
+        assert_eq!(guard_record("libwayshot_xcap::dispatch", Level::Warn, "real warning").as_deref(), Some("real warning"));
+        assert_eq!(
+            guard_record("libwayshot_xcap::dispatch", Level::Error, "Ignoring a wl_output with version < 4: unexpected detail").as_deref(),
+            Some("Ignoring a wl_output with version < 4: unexpected detail")
+        );
+        assert_eq!(
+            guard_record("sharex_app::screen_recording", Level::Error, "Ignoring a wl_output with version < 4.").as_deref(),
+            Some("Ignoring a wl_output with version < 4.")
+        );
     }
 
     use super::*;
@@ -433,10 +629,49 @@ mod tests {
     #[test]
     fn a_forwarded_launch_opens_the_ui_only_for_personal_folder_errors() {
         let paths = sharex_core::AppPaths { personal_folder: std::env::temp_dir().join("sharex-fwd-test"), portable: false, sandbox: true };
-        let mut startup = sharex_core::paths::PersonalPathStartup { paths, detection_method: None, errors: Vec::new() };
-        assert!(!sharex_app::forwarded_launch_needs_window(&startup));
-        startup.errors.push(sharex_core::paths::StartupError::Migration { error: "boom".into() });
-        assert!(sharex_app::forwarded_launch_needs_window(&startup));
+        let startup = |errors| sharex_core::paths::PersonalPathStartup { paths: paths.clone(), detection_method: None, errors };
+        assert!(!sharex_app::forwarded_launch_needs_window(&startup(Vec::new())));
+        // Each box `PersonalPathManager.Initialize` can show in C#: the folder that cannot be created (from portable
+        // mode, the policy or `PersonalPath.cfg`) and the old config's migration (its folder, then the move).
+        use sharex_core::paths::StartupError;
+        let folder = StartupError::PersonalFolder {
+            folder: PathBuf::from("blocked"),
+            detection_method: Some("Registry".into()),
+            access_blocked: false,
+            error: "gone".into(),
+        };
+        for error in [folder, StartupError::CreateDirectory { error: "e".into() }, StartupError::Migration { error: "boom".into() }] {
+            assert!(sharex_app::forwarded_launch_needs_window(&startup(vec![error])));
+        }
+    }
+
+    struct TempTestDir(PathBuf);
+    impl Drop for TempTestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_forwarded_launch_shows_the_error_box_only_when_no_other_launch_shows_it() {
+        let path_dir = std::env::temp_dir().join(format!("sharex-fwdbox-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path_dir);
+        let dir = TempTestDir(path_dir);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("k.box.lock");
+        // No errors: exit without even looking at the lock.
+        assert!(forwarded_box(false, || panic!("no lock is taken without errors")).is_none());
+        // The first launch with errors takes the lock and keeps it while its box is open.
+        let first = forwarded_box(true, || single_instance::try_claim_box(&path)).expect("shows the box");
+        assert!(first.is_some(), "holds the lock");
+        // The next launch finds it open and exits after forwarding.
+        assert!(forwarded_box(true, || single_instance::try_claim_box(&path)).is_none());
+        // Once the box closed (the lock dropped, as when its process ends), the next launch shows it again.
+        drop(first);
+        assert!(forwarded_box(true, || single_instance::try_claim_box(&path)).is_some_and(|lock| lock.is_some()));
+        // A lock that cannot be made does not hide the errors.
+        let failed = forwarded_box(true, || Err(std::io::Error::other("no folder"))).expect("shows the box");
+        assert!(failed.is_none());
     }
 
     #[test]

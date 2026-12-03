@@ -5,10 +5,12 @@
 //!
 //! Not ported: clicking the preview opens it in the image viewer (`OnPreviewPointerPressed`), which is TL-28.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::image_converter_window::{preview_size_text, slider_value};
 use crate::image_resizer_window::{
     image_bounds, image_count_text, is_nav_modifiers, is_select_all_key, paint_checkerboard, path_text, row_label,
-    section_heading, text_block, tool_panel, ImageList,
+    section_heading, tool_panel, ImageList,
 };
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -24,7 +26,11 @@ use sharex_tools::image_watermark::{
     self as watermark, ImageWatermarkOptions, ImageWatermarkOutputFormat as Format, ImageWatermarkPosition as Position,
     ImageWatermarkType as WatermarkType,
 };
-use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+
+/// The text and background colors' picker: `ColorPicker` with `IsAlphaEnabled="False" IsAlphaVisible="False"`
+/// (`ImageWatermarkWindow.axaml:102`, `:170`).
+const COLOR_PICKER: ColorPickerKind = ColorPickerKind::ColorPickerOpaque;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form::combo_list, hsla, icon, slider::Slider, Theme};
@@ -35,7 +41,7 @@ use std::time::Duration;
 /// `ToolsIntegration.ShowImageWatermarkWindow`: opens a new, empty window.
 pub fn show(cx: &mut App) {
     // Width 1220, Height 700, MinWidth 1000, MinHeight 600, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1220.0), px(700.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1220.0), px(700.0)), cx);
     let title = SharedString::from(tr(s::ImageWatermarkWindow_Image_watermark));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -427,12 +433,7 @@ impl ImageWatermarkWindow {
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(tr(s::ImageThumbnailerWindow_Add_images_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).multiple(true).title(tr(s::ImageThumbnailerWindow_Add_images_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 let _ = this.update_in(cx, |this, window, cx| this.add_files(paths, window, cx));
@@ -448,12 +449,7 @@ impl ImageWatermarkWindow {
 
     /// `BrowseWatermarkImageAsync`: one image file, as the watermark.
     fn browse_watermark_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr(s::IconConverterViewModel_Select_image_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).title(tr(s::IconConverterViewModel_Select_image_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(file) = paths.into_iter().next()
@@ -468,12 +464,7 @@ impl ImageWatermarkWindow {
     }
 
     fn browse_output_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(tr(s::ImageThumbnailerWindow_Choose_output_folder_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().start_folder_opt(sharex_ui::open_dialog::existing_folder(&self.output_folder)).title(tr(s::ImageThumbnailerWindow_Choose_output_folder_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(folder) = paths.into_iter().next()
@@ -573,7 +564,7 @@ impl ImageWatermarkWindow {
             cx.notify();
             return;
         }
-        let picker = cx.new(|cx| ColorPicker::new(self.picker_color(which), window, cx).rgb_only());
+        let picker = cx.new(|cx| ColorPicker::new(self.picker_color(which), window, cx).kind(COLOR_PICKER));
         let subscription = cx.subscribe_in(&picker, window, move |this: &mut Self, _, e: &ColorPickerEvent, window, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 // `IsAlphaEnabled="False"`: the colour is always opaque.
@@ -621,7 +612,7 @@ impl ImageWatermarkWindow {
         if self.open_combo == Some(combo) {
             let list = combo_list(SharedString::from(format!("{id}-list")), items, selected, 120.0, list_keys, p, move |i, w, cx| select(i, w, cx));
             // Kept inside the window, as Avalonia's popup moves to stay on screen.
-            el = el.child(div().absolute().top(px(44.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el
     }
@@ -631,27 +622,19 @@ impl ImageWatermarkWindow {
         let id = number.id();
         let state = self.number_input(number);
         let step = |delta: i32| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.step_number(number, delta, window, cx));
-        let hover = hsla(p.control_background_hover);
-        let spin = |suffix: &'static str, key: &'static str, last: bool| {
-            div()
-                .id(SharedString::from(format!("{id}-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .border_l_1()
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(move |s| s.bg(hover))
-                .child(icon(key, 24.0, p.text))
-        };
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let ((min, max), value) = (number.range(), self.number(number));
+        let (can_up, can_down) = (value < max, value > min);
         fields::text_box(p)
             .flex_1()
             .h(px(40.0))
             .pr(px(0.0))
             .child(div().flex_1().min_w_0().mr(px(6.0)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().text_center(), number.label()), &state)))
-            .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", i::CHEVRON_UP, false).on_click(step(1))).child(spin("down", i::CHEVRON_DOWN, true).on_click(step(-1))))
+            .child(
+                sharex_ui::text_menu::keeps_press(div().h_full().flex())
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-up")), true, can_up, p, step(1)))
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-down")), false, can_down, p, step(-1))),
+            )
     }
 
     /// A `Grid ColumnDefinitions="110,*,Auto"` row: the label, a slider in the `*` column and its value.
@@ -708,7 +691,7 @@ impl ImageWatermarkWindow {
                             .id(SharedString::from(format!("{}-popup", which.key())))
                             .occlude()
                             .bg(hsla(p.control_background))
-                            .border_1()
+                            .scaled_border(1.0)
                             .border_color(hsla(p.border))
                             .rounded(px(4.0))
                             .p(px(8.0))
@@ -958,9 +941,7 @@ impl ImageWatermarkWindow {
                         .gap(px(8.0))
                         .child(
                             sharex_ui::a11y::name(dialog::button_for("watermark-add", sharex_ui::controls::ButtonContent::TextBlock, true, p), tr(s::ImageThumbnailerWindow_Add))
-                                .gap(px(8.0))
-                                .child(sharex_ui::controls::button_icon(i::PLUS, 12.0, false, true, p))
-                                .child(text_block(tr(s::ImageThumbnailerWindow_Add), cx))
+                                .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(i::PLUS, size, false, true, p), sharex_ui::fields::button_text_block(tr(s::ImageThumbnailerWindow_Add), cx)))
                                 .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
                         )
                         .child(
@@ -969,7 +950,7 @@ impl ImageWatermarkWindow {
                                 .px(px(10.0))
                                 .flex()
                                 .items_center()
-                                .child(sharex_ui::controls::button_icon(i::TRASH, 12.0, false, can_remove, p))
+                                .child(sharex_ui::fields::icon_only(40.0, 13.0, |size| sharex_ui::controls::button_icon(i::TRASH, size, false, can_remove, p)))
                                 .when(can_remove, |d| d.on_click(cx.listener(|this, _, window, cx| this.remove(window, cx)))),
                         )
                         .child(div().flex_1().flex().justify_end().text_color(hsla(p.text_secondary)).child(image_count_text(self.list.images.len()))),
@@ -1062,7 +1043,7 @@ impl ImageWatermarkWindow {
                 .child(
                     div()
                         .bg(hsla(p.background_toolbar))
-                        .border_b_1()
+                        .scaled_border_b(1.0)
                         .border_color(hsla(p.border))
                         .px(px(12.0))
                         // Padding 12,10 around a TextBlock line that Avalonia's layout rounding takes up to 18px.
@@ -1080,6 +1061,7 @@ impl ImageWatermarkWindow {
 
 impl Render for ImageWatermarkWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_apply = self.can_apply(cx);
@@ -1092,7 +1074,7 @@ impl Render for ImageWatermarkWindow {
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -1120,17 +1102,15 @@ impl Render for ImageWatermarkWindow {
                         .py(px(6.0))
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_apply, &p).rest))
-                        .child(sharex_ui::controls::button_icon(i::STAMP, 12.0, false, can_apply, &p))
-                        .child(text_block(tr(s::ImageWatermarkWindow_Apply_watermark), cx))
+                        .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(i::STAMP, size, false, can_apply, &p), sharex_ui::fields::button_text_block(tr(s::ImageWatermarkWindow_Apply_watermark), cx)))
                         .when(can_apply, |d| d.on_click(cx.listener(|this, _, window, cx| this.apply(window, cx)))),
                 ),
             )
             .when(self.open_combo.is_some() || self.picker.is_some(), |d| {
                 let e = cx.entity().downgrade();
-                d.child(dismiss_layer(move |w, cx| {
+                d.child(dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |w, cx| {
                     let _ = e.update(cx, |v, cx| {
                         let key = match (v.open_combo, &v.picker) {
                             (Some(combo), _) => combo.id(),
@@ -1154,6 +1134,11 @@ impl Render for ImageWatermarkWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_pickers_have_no_alpha_and_no_eyedropper() {
+        assert!(!COLOR_PICKER.has_alpha() && !COLOR_PICKER.has_eyedropper());
+    }
 
     #[test]
     fn combos_list_the_view_model_options() {

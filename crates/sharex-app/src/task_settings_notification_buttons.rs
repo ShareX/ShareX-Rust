@@ -5,6 +5,8 @@
 //! arrows move it. Save stores the list (`GeneralSettings.ToastWindowButtons`); Cancel, Escape or a click beside the
 //! editor drop the changes.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::tooltip::TooltipExt as _;
 use super::{Pages, Target};
 use gpui::{
     div, point, prelude::FluentBuilder, px, AnyElement, App, AppContext, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
@@ -154,14 +156,15 @@ fn open_add_menu(state: &Entity<NotificationButtonsState>, at: Point<Pixels>, cx
 
 impl Pages {
     /// "Notification buttons:" and its "Configure..." button (`Row(NotificationButtonsLabel, Button(ConfigureWithEllipsis))`),
-    /// with the editor over the window while it is open.
-    pub(super) fn notification_buttons_row(&self, state: &Entity<NotificationButtonsState>, section: Option<&'static str>) -> Row {
+    /// with the editor over the window while it is open. The button is enabled while `enabled` is true; the label keeps
+    /// its colour either way, as an Avalonia `TextBlock` has no disabled look.
+    pub(super) fn notification_buttons_row(&self, state: &Entity<NotificationButtonsState>, enabled: impl Fn(&App) -> bool + 'static) -> Row {
         let t = self.t;
         let state = state.clone();
         Row::Custom(Rc::new(move |window, cx| {
-            let enabled = section.is_none_or(|flag| t.overrides(flag, cx));
+            let enabled = enabled(cx);
             let p = Theme::get(cx).palette.clone();
-            let fg = if enabled { p.text } else { sharex_ui::controls::disabled_foreground(&p) };
+            let fg = p.text;
             let open_state = state.clone();
             let overlay = state.read(cx).editor.is_some().then(|| editor_overlay(t, &state, window, cx));
             div()
@@ -178,7 +181,7 @@ impl Pages {
     }
 }
 
-/// A `Button.compact` with an icon 7px before its text (Add..., Remove).
+/// A `Button.compact` with an icon 7px before its text (Add..., Remove): [`sharex_ui::fields::icon_label`].
 fn icon_text_button(id: &'static str, glyph: &'static str, label: &'static str, enabled: bool, p: &sharex_theme::Palette) -> gpui::Stateful<gpui::Div> {
     let fg = sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest;
     sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
@@ -186,9 +189,7 @@ fn icon_text_button(id: &'static str, glyph: &'static str, label: &'static str, 
         .px(px(10.0))
         .flex()
         .items_center()
-        .gap(px(7.0))
-        .child(button_icon(glyph, 14.0, false, enabled, p))
-        .child(div().text_color(hsla(fg)).child(label))
+        .child(sharex_ui::fields::icon_label(7.0, |size| button_icon(glyph, size, false, enabled, p), div().text_color(hsla(fg)).child(sharex_ui::rounded_text::rounded_text(label))))
 }
 
 /// A 32 x 32 arrow button with its tooltip (Move up, Move down).
@@ -199,7 +200,7 @@ fn arrow_button(id: &'static str, glyph: &'static str, tip: &'static str, enable
         .items_center()
         .justify_center()
         .child(button_icon(glyph, 16.0, false, enabled, p))
-        .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.into(), window, cx))
+        .button_tip_if_enabled(enabled, tip)
 }
 
 fn editor_overlay(t: Target, state: &Entity<NotificationButtonsState>, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -287,7 +288,7 @@ fn editor_overlay(t: Target, state: &Entity<NotificationButtonsState>, window: &
         .overflow_y_scroll()
         .track_scroll(&scroll)
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .bg(hsla(p.background_main))
         .flex()
@@ -354,7 +355,7 @@ fn editor_overlay(t: Target, state: &Entity<NotificationButtonsState>, window: &
         // The buttons end 22 above the bottom edge (measured).
         .pb(px(20.0))
         .bg(hsla(p.background_panel))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .rounded(px(8.0))
         .flex()
@@ -371,12 +372,6 @@ fn editor_overlay(t: Target, state: &Entity<NotificationButtonsState>, window: &
                 cx.stop_propagation();
             }
         })
-        .capture_any_mouse_down(move |e, _, cx| {
-            let outside = menu_state.read(cx).editor.as_ref().and_then(|ed| ed.add_menu.as_ref()).is_some_and(|(_, menu)| !menu.read(cx).contains(e.position, cx));
-            if outside {
-                update_editor(&menu_state, cx, |e| e.add_menu = None);
-            }
-        })
         .child(header)
         .child(toolbar)
         .child(list_area)
@@ -390,8 +385,17 @@ fn editor_overlay(t: Target, state: &Entity<NotificationButtonsState>, window: &
                 .h(size.height)
                 .relative()
                 .child(dialog::modal(panel, &p, move |_, cx| close_editor(&dismiss_state, cx)))
+                // A `ContextMenu`: a press outside it closes it and goes on to what is under it.
                 .when_some(add_menu, |d, (at, menu)| {
-                    d.child(gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(6))
+                    let close_state = menu_state.clone();
+                    d.child(sharex_ui::dismiss::window_layer(
+                        "notification-buttons-add-dismiss",
+                        sharex_ui::dismiss::Kind::ContextMenu,
+                        6,
+                        size,
+                        move |_, cx| update_editor(&close_state, cx, |e| e.add_menu = None),
+                    ))
+                    .child(gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(6))
                 }),
         ),
     )

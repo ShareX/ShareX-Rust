@@ -12,6 +12,8 @@ pub(crate) mod model;
 
 pub use model::{status_text, Playlist, Zoom};
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::main_window::thumbnails::{can_be_animated, play_animation, to_render_image};
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Corners,
@@ -109,7 +111,7 @@ fn resample(image: &RgbaImage, target: (u32, u32)) -> Arc<RenderImage> {
     if target == image.dimensions() {
         to_render_image(image.clone())
     } else {
-        to_render_image(sharex_imaging::effects::resize_image(image, target.0, target.1))
+        to_render_image(sharex_imaging::effects::resize_smooth(image, target.0, target.1))
     }
 }
 
@@ -274,12 +276,7 @@ impl ImageViewer {
     /// `SelectImageAsync`: asks for an image file; when one is chosen and loads, shows it with the other images of its
     /// folder and activates the window again, otherwise closes the window.
     fn pick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr(h::ImageViewerWindow_Open_image).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).title(tr(h::ImageViewerWindow_Open_image)), cx);
         let viewport = window.viewport_size();
         self.screen = (f32::from(viewport.width), f32::from(viewport.height), window.scale_factor());
         let (w, h, scale) = self.screen;
@@ -565,7 +562,7 @@ impl ImageViewer {
                     .items_center()
                     .justify_center()
                     .rounded(px(4.0))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .bg(hsla(p.control_background))
                     .hover(move |s| s.bg(hover))
@@ -581,6 +578,7 @@ impl ImageViewer {
 
 impl Render for ImageViewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         self.update_texture(window, cx);
         sharex_editor::surface::drop_images(window, self.stale.drain(..));
         let theme = Theme::get(cx);
@@ -613,12 +611,12 @@ impl Render for ImageViewer {
                     .px(px(10.0))
                     .py(px(7.0))
                     .bg(hsla(p.background_panel))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .rounded(px(4.0))
                     // The `TextBlock` style: 13px `ShareX.FontFamily.Default` in `Text.Secondary`, on a line Avalonia
                     // rounds up to whole pixels; this one sets `FontWeight="Normal"`.
-                    .font_family(font_family)
+                    .text_font(font_family)
                     .text_size(px(13.0))
                     .line_height(px((13.0 * line_height).ceil()))
                     .text_color(hsla(p.text_secondary))

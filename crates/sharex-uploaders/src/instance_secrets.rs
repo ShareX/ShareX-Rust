@@ -591,6 +591,22 @@ pub fn try_apply_instance_to_config_with_secrets(
             }
         }
     }
+    // The settings merge rebuilds the config through JSON, which drops what legacy ShareX stored encrypted and could
+    // not be read. Carry it from `base` for the values the instance takes from the legacy account; a sealed instance
+    // takes none, and an instance's own settings replace the legacy values they cover.
+    cfg.legacy_secrets = if sealed { Default::default() } else { base.legacy_secrets.clone() };
+    let own_keys: Vec<String> = inst.settings.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+    let whole = !uses_flat_merge(&inst.uploader);
+    cfg.legacy_secrets.retain(|pointer| {
+        let ours = crate::legacy_secrets::destination_of_pointer(pointer).is_some_and(|d| d.eq_ignore_ascii_case(&inst.uploader));
+        let key = pointer.split('/').nth(1).unwrap_or_default();
+        !(ours && (whole || own_keys.iter().any(|k| k == key)))
+    });
+    // A credential still encrypted (migrated from a file that could not be read here) or not entered again is
+    // never sent, by any caller.
+    if let Some(reason) = crate::legacy_secrets::refusal(&cfg, &inst.uploader) {
+        return Err(format!("'{}': {reason}", instance.name));
+    }
     Ok((cfg, idx))
 }
 

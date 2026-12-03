@@ -192,6 +192,17 @@ pub fn s3_preview_url(settings: &AmazonS3Settings) -> String {
     s3_preview_url_at(settings, chrono::Local::now())
 }
 
+/// Alias for [`s3_preview_url`] matching the destination settings page helper name.
+pub fn preview_url(settings: &AmazonS3Settings) -> String {
+    s3_preview_url(settings)
+}
+
+/// Whether the Amazon S3 configuration has the credentials and target needed by
+/// `AmazonS3NewFileUploaderService.CheckConfig` and the remote storage browser.
+pub fn is_valid_s3_remote_storage(settings: &AmazonS3Settings) -> bool {
+    check_s3_config(settings).is_ok()
+}
+
 /// Computes AWS Signature Version 4 headers at `utc_secs` (`AmazonS3.CreateSignedRequestHeaders`).
 /// Returns headers ready for `http::request` (`Host` and `Content-Type` are signed, then omitted
 /// because `http::send` sets them from the URL and `Body`).
@@ -314,6 +325,7 @@ pub fn upload_with_part_size(
     let content_type = http::mime_type(file_name);
     let upload_path = get_upload_path(settings, file_name);
     let result_url = generate_url(settings, &upload_path);
+    job.early_url_known(&result_url);
     let req_data = create_request_data(settings, &upload_path);
     let region = resolve_region(settings);
 
@@ -385,7 +397,7 @@ fn upload_multipart(
 ) -> bool {
     let min_for_count = data.len().div_ceil(MAXIMUM_PART_COUNT);
     let part_size = default_part_size.max(min_for_count).max(1);
-    let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None };
+    let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None };
 
     // 1. Initiate multipart upload (`POST ?uploads=`).
     let empty_hash = payload_hash(settings, b"");
@@ -828,5 +840,23 @@ mod tests {
         s.remove_extension_text = true;
         s.remove_extension_video = true;
         assert_eq!(s3_preview_url(&s), "https://s3.amazonaws.com/mybucket/example.png");
+    }
+
+    #[test]
+    fn preview_url_helper_and_remote_storage_validation() {
+        let mut s = AmazonS3Settings::default();
+        assert!(!is_valid_s3_remote_storage(&s));
+
+        s.access_key_id = Some("AKIAEXAMPLE".into());
+        s.secret_access_key = Some("secret".into());
+        s.endpoint = Some("s3.amazonaws.com".into());
+        assert!(!is_valid_s3_remote_storage(&s));
+
+        s.bucket = Some("mybucket".into());
+        assert!(is_valid_s3_remote_storage(&s));
+        assert_eq!(preview_url(&s), s3_preview_url(&s));
+
+        s.endpoint = Some(String::new());
+        assert!(!is_valid_s3_remote_storage(&s));
     }
 }

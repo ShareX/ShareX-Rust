@@ -5,6 +5,8 @@
 //! Rows are 22px high and only the rows on screen are built, as the reference's `VirtualizingStackPanel` does. The
 //! six fixed columns can be resized from the header; the URL column fills the rest of the row.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::tooltip::TooltipExt as _;
 use super::selection::NavKey;
 use super::thumbnails::{focus_brushes, result_url, title};
 use super::MainWindow;
@@ -12,7 +14,7 @@ use crate::state::AppState;
 use crate::tasks::TaskItem;
 use gpui::{
     div, prelude::FluentBuilder, px, uniform_list, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Window,
+    MouseDownEvent, MouseMoveEvent, ParentElement, ScrollStrategy, SharedString, Styled, Window,
 };
 use sharex_core::locale::decimal;
 use sharex_core::TaskStatus;
@@ -199,7 +201,7 @@ pub(super) fn refresh_cells(cells: &mut RowCells, task: &TaskItem, binary_units:
 /// `NumberExtensions.ToSizeString` with two decimals: bytes below 1000 (1024 with binary units), else the size in
 /// the largest unit that keeps it at least 1, rounded half away from zero as .NET's `"0.00"` format, with the
 /// region's decimal separator.
-pub(super) fn size_string(bytes: u64, binary: bool) -> String {
+pub(crate) fn size_string(bytes: u64, binary: bool) -> String {
     const DECIMAL: [&str; 7] = ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
     const BINARY: [&str; 7] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
     let step: u64 = if binary { 1024 } else { 1000 };
@@ -263,6 +265,8 @@ pub(super) struct TaskListView {
     cells: HashMap<u64, RowCells>,
     drag: Option<ColumnDrag>,
     scroll: gpui::UniformListScrollHandle,
+    /// The row under the pointer and the row a left press is held on, by task id; set at each render (#745).
+    pointer: Option<gpui::Entity<sharex_ui::list_item::ListPointer>>,
 }
 
 impl TaskListView {
@@ -322,10 +326,13 @@ impl MainWindow {
     }
 
     /// The list view: the column header (`ShowColumns`) over the rows.
-    pub(super) fn task_list_view(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn task_list_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         self.refresh_rows(cx);
         let show_columns = AppState::get(cx).config.show_columns;
         let count = AppState::get(cx).tasks.len();
+        let ids: std::collections::HashSet<u64> = AppState::get(cx).tasks.iter().map(|t| t.id).collect();
+        let pointer = sharex_ui::list_item::pointer("task-rows", |k| k.parse::<u64>().is_ok_and(|id| ids.contains(&id)), window, cx);
+        self.task_list.pointer = Some(pointer.clone());
         let list = uniform_list("task-rows", count, cx.processor(|this, range, window, cx| this.task_rows(range, window, cx)))
             .track_scroll(&self.task_list.scroll)
             .size_full();
@@ -337,7 +344,13 @@ impl MainWindow {
             .when(show_columns, |d| d.child(self.list_header(cx)))
             // The rows are announced as the items of a list.
             .child(
-                sharex_ui::a11y::list(div().id("task-list")).flex_1().min_h_0().relative().child(list).child(sharex_ui::scroll_bar::vertical(&self.task_list.scroll)),
+                sharex_ui::a11y::list(div().id("task-list"))
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(list)
+                    .child(sharex_ui::scroll_bar::vertical(&self.task_list.scroll))
+                    .child(sharex_ui::list_item::exit_tracker(&pointer)),
             )
     }
 
@@ -394,7 +407,7 @@ impl MainWindow {
             .h(px(HEADER_HEIGHT))
             .overflow_hidden()
             .bg(hsla(p.background_toolbar))
-            .border_b_1()
+            .scaled_border_b(1.0)
             .border_color(hsla(p.separator))
             .text_size(px(CELL_FONT_SIZE))
             .font_weight(FontWeight::SEMIBOLD)
@@ -438,6 +451,7 @@ impl MainWindow {
         let a11y_name = title_tip.clone();
         let url_tip = (!cells.url.is_empty()).then(|| SharedString::from(cells.url.clone()));
         let hover_bg = hsla(p.control_background_hover);
+        let pointer_over = self.task_list.pointer.as_ref().is_some_and(|pointer| sharex_ui::list_item::is_pointer_over(&id.to_string(), pointer, window, cx));
         let line = div()
             .h_full()
             .flex()
@@ -446,7 +460,7 @@ impl MainWindow {
             .child(
                 cell(title_text, Some(columns.width(0)))
                     .id(("task-row-title", id as usize))
-                    .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(title_tip.clone(), window, cx)),
+                    .tip(title_tip.clone()),
             )
             .child(cell(cells.status, Some(columns.width(1))))
             .child(cell(cells.progress, Some(columns.width(2))))
@@ -456,7 +470,7 @@ impl MainWindow {
             .child(
                 cell(cells.url, None)
                     .id(("task-row-url", id as usize))
-                    .when_some(url_tip, |d, tip| d.tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.clone(), window, cx))),
+                    .when_some(url_tip, |d, tip| d.tip(tip.clone())),
             );
         // `TaskTile`: a list item named after its file, focused when the arrow keys move to it (`FocusTaskItem`).
         sharex_ui::a11y::list_item(div().id(("task-row", id as usize)), a11y_name, keyboard_focused, Self::focus_task_listener(id, cx))
@@ -467,23 +481,25 @@ impl MainWindow {
             .font_weight(FontWeight::NORMAL)
             .text_color(hsla(text))
             .when(selected, |d| d.bg(hsla(p.accent_start)))
-            .when(!selected, |d| d.hover(move |s| s.bg(hover_bg)))
+            // `Border.task-row:pointerover`, which a key press doesn't drop and a press held on another row holds off.
+            .when(!selected && pointer_over, |d| d.bg(hover_bg))
+            .children(self.task_list.pointer.as_ref().map(|pointer| sharex_ui::list_item::pointer_area(id.to_string().into(), pointer)))
             .child(line)
+            .child(self.task_menu.task_recorder(id, 0.0))
             .when(keyboard_focused, |d| d.child(row_focus_adorner(&p)))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.press_task(id, &e.modifiers, e.position, window, cx)))
-            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.right_press_task(id, window, cx)))
-            .on_mouse_up(MouseButton::Right, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| this.release_task_right(e.position, window, cx)))
-            // List rows select on click and open on double-click, like the ShareX 21 task list (`OnTaskRowDoubleTapped`).
-            .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
-                // A press that became a drag opens nothing.
-                if e.click_count() != 2 || this.selection.suppress_click || this.selection.file_drag.passed() {
-                    return;
-                }
-                let command = AppState::get(cx).tasks.iter().find(|t| t.id == id).and_then(try_open_command);
-                if let Some(command) = command {
-                    command.run();
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                this.press_task(id, &e.modifiers, e.position, window, cx);
+                // `OnTaskRowDoubleTapped`: Avalonia raises `DoubleTapped` on the second press, so the row opens then,
+                // not on its release (#763); not with Ctrl or Shift held.
+                if e.click_count == 2 && !this.selection.suppress_click {
+                    let command = AppState::get(cx).tasks.iter().find(|t| t.id == id).and_then(try_open_command);
+                    if let Some(command) = command {
+                        command.run();
+                    }
                 }
             }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.right_press_task(id, window, cx)))
+            .on_mouse_up(MouseButton::Right, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| this.release_task_right(e.position, window, cx)))
             .into_any_element()
     }
 }
@@ -492,7 +508,7 @@ impl MainWindow {
 /// secondary border inside it.
 fn row_focus_adorner(p: &sharex_theme::Palette) -> impl IntoElement {
     let (primary, secondary) = focus_brushes(p);
-    div().absolute().inset_0().border_2().border_color(hsla(primary)).child(div().size_full().border_1().border_color(hsla(secondary)))
+    div().absolute().inset_0().scaled_border(2.0).border_color(hsla(primary)).child(div().size_full().scaled_border(1.0).border_color(hsla(secondary)))
 }
 
 #[cfg(test)]

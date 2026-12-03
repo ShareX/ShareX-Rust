@@ -372,25 +372,8 @@ pub fn is_typing_color<H: ToolbarHost>(host: &H, window: &Window, cx: &App) -> b
     host.color_picker().is_some_and(|o| o.picker.read(cx).is_typing(window, cx)) || host.font_picker().is_some_and(|o| o.picker.is_typing(window, cx))
 }
 
-/// Whether a click on the button of `popup` would open it again right after the same press closed it: the button
-/// then leaves it closed.
-fn reopens<H: ToolbarHost>(host: &H, popup: Popup, e: &gpui::ClickEvent) -> bool {
-    host.popup().is_none() && sharex_ui::dismiss::just_closed(&format!("{popup:?}"), e)
-}
-
-/// Closes the open popup after a mouse-down outside it, noting the press for [`reopens`].
-fn close_popup_on_press<H: ToolbarHost>(host: &mut H, e: &gpui::MouseDownEvent, cx: &mut Context<H>) {
-    if let Some(p) = host.popup() {
-        sharex_ui::dismiss::closed_by_press(format!("{p:?}"), e.position);
-    }
-    host.set_popup(None, cx);
-}
-
 fn toggle_popup<H: ToolbarHost>(popup: Popup) -> impl Fn(&mut H, &gpui::ClickEvent, &mut Window, &mut Context<H>) {
-    move |host, e, _, cx| {
-        if reopens(host, popup, e) {
-            return;
-        }
+    move |host, _, _, cx| {
         let next = if host.popup() == Some(popup) { None } else { Some(popup) };
         host.set_popup(next, cx);
     }
@@ -517,7 +500,7 @@ fn tooltip(text: String) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
 }
 
 /// The tool options row, or `None` when the tool has no options.
-pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<impl IntoElement + use<H>> {
+pub fn options_toolbar<H: ToolbarHost>(host: &H, viewport: gpui::Size<gpui::Pixels>, cx: &mut Context<H>) -> Option<impl IntoElement + use<H>> {
     let theme = Theme::get(cx).clone();
     let p = theme.palette.clone();
     let editor = host.editor();
@@ -555,23 +538,23 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
 
     if vis.border_color {
         let color = selected.map(|a| a.stroke_color).unwrap_or_else(|| o.border_color_for(tool));
-        row = row.child(color_dropdown(Popup::BorderColor, "border-color", color, true, false, popup, picker_for(host, Popup::BorderColor), tr(s::AnnotationToolbar_Bordercolor), &p, cx));
+        row = row.child(color_dropdown(Popup::BorderColor, "border-color", color, true, false, popup, picker_for(host, Popup::BorderColor), tr(s::AnnotationToolbar_Bordercolor), viewport, &p, cx));
     }
     if vis.fill_color {
         let color = selected.map(|a| a.fill_color).unwrap_or_else(|| o.fill_color_for(tool));
-        row = row.child(color_dropdown(Popup::FillColor, "fill-color", color, false, false, popup, picker_for(host, Popup::FillColor), tr(s::AnnotationToolbar_Fillcolor), &p, cx));
+        row = row.child(color_dropdown(Popup::FillColor, "fill-color", color, false, false, popup, picker_for(host, Popup::FillColor), tr(s::AnnotationToolbar_Fillcolor), viewport, &p, cx));
     }
     if vis.text_color {
         let color = o.text_color_for(tool);
-        row = row.child(color_dropdown(Popup::TextColor, "text-color", color, false, true, popup, picker_for(host, Popup::TextColor), tr(s::AnnotationToolbar_Textcolor), &p, cx));
+        row = row.child(color_dropdown(Popup::TextColor, "text-color", color, false, true, popup, picker_for(host, Popup::TextColor), tr(s::AnnotationToolbar_Textcolor), viewport, &p, cx));
     }
     if vis.thickness {
         let width = selected.map(|a| a.stroke_width as i32).unwrap_or_else(|| o.thickness_for(tool));
-        row = row.child(width_dropdown(width, popup == Some(Popup::Width), &p, cx));
+        row = row.child(width_dropdown(width, popup == Some(Popup::Width), viewport, &p, cx));
     }
     if vis.border_style {
         let style = selected.and_then(border_style_of).unwrap_or(o.border_style);
-        row = row.child(border_style_dropdown(style, popup == Some(Popup::BorderStyle), &p, cx));
+        row = row.child(border_style_dropdown(style, popup == Some(Popup::BorderStyle), viewport, &p, cx));
     }
     if vis.corner_radius {
         let radius = selected
@@ -580,7 +563,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                 _ => None,
             })
             .unwrap_or(o.corner_radius);
-        row = row.child(corner_radius_dropdown(radius, popup == Some(Popup::CornerRadius), &p, cx));
+        row = row.child(corner_radius_dropdown(radius, popup == Some(Popup::CornerRadius), viewport, &p, cx));
     }
     if vis.font_family {
         // `FontFamilyPickerDropdown`: the family name in its own font, 12px; MinWidth 180, MaxWidth 240.
@@ -602,10 +585,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
             .height(metrics().button()).min_width(metrics().min_width(180.0)).compact(metrics().compact)
             .open(open)
             .tooltip(tr(s::AnnotationToolbar_Fontfamily))
-            .on_click(cx.listener(move |host: &mut H, e, window, cx| {
-                if reopens(host, Popup::FontFamily, e) {
-                    return;
-                }
+            .on_click(cx.listener(move |host: &mut H, _, window, cx| {
                 if host.popup() == Some(Popup::FontFamily) {
                     host.set_popup(None, cx);
                 } else {
@@ -614,7 +594,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
             })),
         );
         if let (true, Some(picker)) = (open, host.font_picker().map(|o| o.picker.element())) {
-            wrapper = wrapper.child(popup_panel(picker, &p, cx));
+            wrapper = wrapper.child(popup_panel(picker, viewport, &p, cx));
         }
         row = row.child(wrapper);
     }
@@ -650,7 +630,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                         })),
                 );
             }
-            wrapper = wrapper.child(popup_panel(list, &p, cx));
+            wrapper = wrapper.child(popup_panel(list, viewport, &p, cx));
         }
         row = row.child(wrapper);
     }
@@ -661,7 +641,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                 _ => None,
             })
             .unwrap_or(o.arrow_style);
-        row = row.child(arrow_style_dropdown(style, popup == Some(Popup::ArrowStyle), &p, cx));
+        row = row.child(arrow_style_dropdown(style, popup == Some(Popup::ArrowStyle), viewport, &p, cx));
     }
     if vis.cursor_type {
         // `CursorTypePickerDropdown`: the name (12px, secondary) and a 24px preview; options are 32px tall rows with the
@@ -720,7 +700,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                         })),
                 );
             }
-            wrapper = wrapper.child(popup_panel(list, &p, cx));
+            wrapper = wrapper.child(popup_panel(list, viewport, &p, cx));
         }
         row = row.child(wrapper);
     }
@@ -732,10 +712,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                 .height(metrics().button()).min_width(metrics().min_width(70.0)).compact(metrics().compact)
                 .open(open)
                 .tooltip(tr(s::AnnotationToolbar_Fontsize))
-                .on_click(cx.listener(move |host: &mut H, e, window, cx| {
-                    if reopens(host, Popup::FontSize, e) {
-                        return;
-                    }
+                .on_click(cx.listener(move |host: &mut H, _, window, cx| {
                     if host.popup() == Some(Popup::FontSize) {
                         host.set_popup(None, cx);
                     } else {
@@ -744,7 +721,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                 })),
         );
         if let (true, Some(picker)) = (open, host.font_picker().map(|o| o.picker.element())) {
-            wrapper = wrapper.child(popup_panel(picker, &p, cx));
+            wrapper = wrapper.child(popup_panel(picker, viewport, &p, cx));
         }
         row = row.child(wrapper);
     }
@@ -816,7 +793,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                         })),
                 );
             }
-            wrapper = wrapper.child(popup_panel(list, &p, cx));
+            wrapper = wrapper.child(popup_panel(list, viewport, &p, cx));
         }
         row = row.child(wrapper);
     }
@@ -854,7 +831,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                         })),
                 );
             }
-            wrapper = wrapper.child(popup_panel(list, &p, cx));
+            wrapper = wrapper.child(popup_panel(list, viewport, &p, cx));
         }
         row = row.child(wrapper);
     }
@@ -966,34 +943,6 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                 })),
         );
     }
-    if vis.speech_balloon_auto_size {
-        let on = selected
-            .and_then(|a| match a.kind {
-                Kind::SpeechBalloon { auto_size, .. } => Some(auto_size),
-                _ => None,
-            })
-            .unwrap_or(o.speech_balloon_auto_size);
-        row = row.child(
-            metrics().icon_button(IconButton::new("auto-size", sharex_icons::app::SHRINK))
-                .active(on)
-                .tooltip(tr(s::AnnotationToolbar_Autosizetotext))
-                .on_click(cx.listener(move |host: &mut H, _, window, cx| {
-                    let e = host.editor_mut();
-                    e.options.speech_balloon_auto_size = !on;
-                    let mut changes = e.modify_selected(|a| {
-                        if let Kind::SpeechBalloon { auto_size, .. } = &mut a.kind {
-                            *auto_size = !on;
-                        }
-                    });
-                    // Turning it on fits the balloon to its text right away.
-                    if !on {
-                        changes |= e.fit_selected_balloon();
-                    }
-                    changes |= Changes::SELECTION;
-                    host.apply(changes, window, cx);
-                })),
-        );
-    }
     if vis.shadow {
         let on = selected.map(|a| a.shadow.is_some()).unwrap_or(o.shadow);
         let entity = cx.entity();
@@ -1009,20 +958,16 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, cx: &mut Context<H>) -> Option<
                     changes |= Changes::SELECTION;
                     host.apply(changes, window, cx);
                 }))
-                .on_right_click(move |window, cx| {
-                    // A right click on the button closes the open options (the press closed them already).
-                    let at = window.mouse_position();
+                .on_right_click(move |_, cx| {
+                    // While the options are open, the dismiss layer under them takes the press instead.
                     entity.update(cx, |host, cx| {
-                        if host.popup().is_none() && (sharex_ui::dismiss::just_closed_at("Shadow", at) || sharex_ui::dismiss::just_closed_at("ShadowColor", at)) {
-                            return;
-                        }
                         let next = if matches!(host.popup(), Some(Popup::Shadow | Popup::ShadowColor)) { None } else { Some(Popup::Shadow) };
                         host.set_popup(next, cx);
                     })
                 }),
         );
         if matches!(popup, Some(Popup::Shadow | Popup::ShadowColor)) {
-            wrapper = wrapper.child(shadow_options(host, &p, cx));
+            wrapper = wrapper.child(shadow_options(host, viewport, &p, cx));
         }
         row = row.child(wrapper);
     }
@@ -1081,8 +1026,32 @@ fn border_style_of(a: &sharex_annotate::Annotation) -> Option<BorderStyle> {
 /// A popup panel below a dropdown, centered on it (`Placement="Bottom"`, `VerticalOffset="4"`), in the
 /// `Border.popup-border popup-surface` style: Control.Background, 1px border, radius 4, padding 8, shadow
 /// `0 14 28 -14 #66000000`, fading in while it slides down 8px over 0.18 s.
-fn popup_panel<H: ToolbarHost>(content: impl IntoElement, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
-    let entity = cx.entity();
+///
+/// A press outside only closes it (`IsLightDismissEnabled`, no pass-through): the dismiss layer under it takes the press.
+fn popup_panel<H: ToolbarHost>(content: impl IntoElement, viewport: Viewport, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
+    popup_anchor().child(close_layer("popup-dismiss", viewport, cx)).child(popup_surface(content, p))
+}
+
+/// The box a dropdown's popup and dismiss layer hang from: laid over the top of the dropdown's wrapper, so the popup's
+/// `top` counts from the button's top edge. A plain `div` there is a block below the button and pushed the popup down
+/// by the button's height.
+fn popup_anchor() -> gpui::Div {
+    div().absolute().top_0().left_0().right_0()
+}
+
+/// The window's size, for the dismiss layer under a popup.
+type Viewport = gpui::Size<gpui::Pixels>;
+
+/// The dismiss layer under an open toolbar popup ([`sharex_ui::dismiss::window_layer`]): a press anywhere else only
+/// closes the popup, as the C# drop-downs' light dismiss does.
+fn close_layer<H: ToolbarHost>(id: &'static str, viewport: Viewport, cx: &mut Context<H>) -> gpui::AnyElement {
+    let entity = cx.entity().downgrade();
+    sharex_ui::dismiss::window_layer(id, sharex_ui::dismiss::Kind::Popup, 1, viewport, move |_, cx| {
+        let _ = entity.update(cx, |h, cx| h.set_popup(None, cx));
+    })
+}
+
+fn popup_surface(content: impl IntoElement, p: &sharex_theme::Palette) -> impl IntoElement {
     deferred(
         div()
             .absolute()
@@ -1101,7 +1070,6 @@ fn popup_panel<H: ToolbarHost>(content: impl IntoElement, p: &sharex_theme::Pale
                     .rounded(px(4.0))
                     .p(px(8.0))
                     .shadow(popup_shadow())
-                    .on_mouse_down_out(move |e, _, cx| entity.update(cx, |h, cx| close_popup_on_press(h, e, cx)))
                     .child(content),
             )
             .with_animation("popup-open", gpui::Animation::new(std::time::Duration::from_millis(180)).with_easing(gpui::ease_out_quint()), |d, t| {
@@ -1132,6 +1100,7 @@ fn color_dropdown<H: ToolbarHost>(
     popup: Option<Popup>,
     picker: Option<Entity<ColorPicker>>,
     tip: &'static str,
+    viewport: Viewport,
     p: &sharex_theme::Palette,
     cx: &mut Context<H>,
 ) -> impl IntoElement {
@@ -1151,10 +1120,7 @@ fn color_dropdown<H: ToolbarHost>(
             .height(metrics().button()).min_width(metrics().min_width(60.0)).compact(metrics().compact)
             .open(open)
             .tooltip(tip)
-            .on_click(cx.listener(move |host: &mut H, e, window, cx| {
-                if reopens(host, which, e) {
-                    return;
-                }
+            .on_click(cx.listener(move |host: &mut H, _, window, cx| {
                 if host.popup() == Some(which) {
                     host.set_popup(None, cx);
                 } else {
@@ -1163,12 +1129,12 @@ fn color_dropdown<H: ToolbarHost>(
             })),
     );
     if let (true, Some(picker)) = (open, picker) {
-        wrapper = wrapper.child(popup_panel(picker, p, cx));
+        wrapper = wrapper.child(popup_panel(picker, viewport, p, cx));
     }
     wrapper
 }
 
-fn width_dropdown<H: ToolbarHost>(width: i32, open: bool, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
+fn width_dropdown<H: ToolbarHost>(width: i32, open: bool, viewport: Viewport, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
     let dot = |w: i32, color: Rgba8| {
         div()
             .size(px(24.0))
@@ -1205,7 +1171,7 @@ fn width_dropdown<H: ToolbarHost>(width: i32, open: bool, p: &sharex_theme::Pale
                     })),
             );
         }
-        wrapper = wrapper.child(popup_panel(grid, p, cx));
+        wrapper = wrapper.child(popup_panel(grid, viewport, p, cx));
     }
     wrapper
 }
@@ -1268,7 +1234,7 @@ fn border_style_name(style: BorderStyle) -> &'static str {
     })
 }
 
-fn border_style_dropdown<H: ToolbarHost>(style: BorderStyle, open: bool, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
+fn border_style_dropdown<H: ToolbarHost>(style: BorderStyle, open: bool, viewport: Viewport, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
     let content = div()
         .flex()
         .items_center()
@@ -1306,7 +1272,7 @@ fn border_style_dropdown<H: ToolbarHost>(style: BorderStyle, open: bool, p: &sha
                     })),
             );
         }
-        wrapper = wrapper.child(popup_panel(list, p, cx));
+        wrapper = wrapper.child(popup_panel(list, viewport, p, cx));
     }
     wrapper
 }
@@ -1326,7 +1292,7 @@ fn corner_svg(radius: i32, color: Rgba8) -> String {
     )
 }
 
-fn corner_radius_dropdown<H: ToolbarHost>(radius: i32, open: bool, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
+fn corner_radius_dropdown<H: ToolbarHost>(radius: i32, open: bool, viewport: Viewport, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
     let mut wrapper = div().relative().child(
         DropdownButton::new("corner-radius", div().mr(px(6.0)).child(vector(corner_svg(radius, p.text_secondary), 24.0, 24.0)))
             .height(metrics().button()).min_width(metrics().min_width(60.0)).compact(metrics().compact)
@@ -1358,7 +1324,7 @@ fn corner_radius_dropdown<H: ToolbarHost>(radius: i32, open: bool, p: &sharex_th
                     })),
             );
         }
-        wrapper = wrapper.child(popup_panel(grid, p, cx));
+        wrapper = wrapper.child(popup_panel(grid, viewport, p, cx));
     }
     wrapper
 }
@@ -1374,7 +1340,7 @@ fn arrow_style_name(style: ArrowStyle) -> &'static str {
     })
 }
 
-fn arrow_style_dropdown<H: ToolbarHost>(style: ArrowStyle, open: bool, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
+fn arrow_style_dropdown<H: ToolbarHost>(style: ArrowStyle, open: bool, viewport: Viewport, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
     let mut wrapper = div().relative().child(
         DropdownButton::new(
             "arrow-style",
@@ -1415,7 +1381,7 @@ fn arrow_style_dropdown<H: ToolbarHost>(style: ArrowStyle, open: bool, p: &share
                     })),
             );
         }
-        wrapper = wrapper.child(popup_panel(list, p, cx));
+        wrapper = wrapper.child(popup_panel(list, viewport, p, cx));
     }
     wrapper
 }
@@ -1517,9 +1483,8 @@ fn picker_for<H: ToolbarHost>(host: &H, which: Popup) -> Option<Entity<ColorPick
 
 /// `ShadowOptionsPopup`: color, blur, opacity and offsets of the shadow, in a 240px panel (`Background.Panel`,
 /// radius 8, padding 10).
-fn shadow_options<H: ToolbarHost>(host: &H, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
+fn shadow_options<H: ToolbarHost>(host: &H, viewport: Viewport, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
     let o = &host.editor().options;
-    let entity = cx.entity();
     let color_open = host.popup() == Some(Popup::ShadowColor);
     let shadow_color = o.shadow_color;
     let capsule = |text: String| {
@@ -1541,10 +1506,7 @@ fn shadow_options<H: ToolbarHost>(host: &H, p: &sharex_theme::Palette, cx: &mut 
     let color_button = DropdownButton::new("shadow-color", div().mr(px(6.0)).child(swatch))
         .open(color_open)
         .tooltip(tr(s::AnnotationToolbar_Shadowcolor))
-        .on_click(cx.listener(move |host: &mut H, e, window, cx| {
-            if reopens(host, Popup::ShadowColor, e) {
-                return;
-            }
+        .on_click(cx.listener(move |host: &mut H, _, window, cx| {
             if host.popup() == Some(Popup::ShadowColor) {
                 host.set_popup(Some(Popup::Shadow), cx);
             } else {
@@ -1568,7 +1530,6 @@ fn shadow_options<H: ToolbarHost>(host: &H, p: &sharex_theme::Palette, cx: &mut 
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(hsla(p.text))
         .shadow(popup_shadow())
-        .on_mouse_down_out(move |e, _, cx| entity.update(cx, |h, cx| close_popup_on_press(h, e, cx)))
         .child(div().text_size(px(16.0)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(p.accent_text)).child(tr(s::AnnotationToolbar_Shadow)))
         .child(div().flex().items_center().gap(px(8.0)).mb(px(8.0)).child(div().w(px(90.0)).child(tr(s::AnnotationToolbar_Color))).child(div().flex_1()).child(color_button));
     if let Some(picker) = picker_for(host, Popup::ShadowColor) {
@@ -1581,12 +1542,14 @@ fn shadow_options<H: ToolbarHost>(host: &H, p: &sharex_theme::Palette, cx: &mut 
         .child(slider_row("shadow-offset-y", tr(s::AnnotationToolbar_OffsetY), o.shadow_offset_y, -200.0, 200.0, 1.0, format!("{:.0} px", o.shadow_offset_y), |o, v| o.shadow_offset_y = v, cx));
     // `Placement="Bottom"`: centred under the button, 4px below it.
     let top = metrics().button() + 4.0;
-    deferred(
-        div().absolute().top(px(top)).left_0().right_0().flex().justify_center().child(panel).with_animation(
-            "shadow-options-open",
-            gpui::Animation::new(std::time::Duration::from_millis(180)).with_easing(gpui::ease_out_quint()),
-            move |d, t| d.top(px(top - 8.0 + 8.0 * t)).opacity(t),
-        ),
+    popup_anchor().child(close_layer("shadow-dismiss", viewport, cx)).child(
+        deferred(
+            div().absolute().top(px(top)).left_0().right_0().flex().justify_center().child(panel).with_animation(
+                "shadow-options-open",
+                gpui::Animation::new(std::time::Duration::from_millis(180)).with_easing(gpui::ease_out_quint()),
+                move |d, t| d.top(px(top - 8.0 + 8.0 * t)).opacity(t),
+            ),
+        )
+        .with_priority(1),
     )
-    .with_priority(1)
 }

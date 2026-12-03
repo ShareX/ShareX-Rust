@@ -1,0 +1,956 @@
+//! `DialogBuilder`'s form kit (`UI/Dialogs/DialogBuilder.cs`: `Form`, `AddRow`, `AddFull`, `Number`, `SliderNumber`,
+//! `Combo`), shared by both editors' dialogs as the C# Pixel editor's `Form` wraps it: a view of labelled rows, made in
+//! the dialog's window (the body [`crate::dialogs::show`] asks for), whose values the caller reads from the cells it
+//! passed in once the dialog closes.
+//!
+//! A row's control is a number box (`NumericUpDown`, with Fluent's spinner or without), a slider with its number box,
+//! a check box, a combo box, a text box, a note, or any element. Changes run the row's listeners and the form's
+//! (`ValueChanged`, `Form.Changed`), which may set other rows ([`FormView::set_number`]).
+
+use sharex_ui::border::ScaledBorder;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    AnyElement, App, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+};
+use sharex_theme::Rgba8;
+use sharex_theme::photo_editor::colors as c;
+use sharex_ui::{hsla, icon};
+
+use crate::controls;
+
+/// The grid's column and row spacing (`ColumnSpacing = 10`, `RowSpacing = 8`).
+const COLUMN_GAP: f32 = 10.0;
+const ROW_GAP: f32 = 8.0;
+/// A spinner button's width, each with a 1px line before it (measured on the reference at 100%: the box 124 wide
+/// with 55 for the text).
+const SPIN_BUTTON: f32 = 33.0;
+/// A disabled spinner button's fill (`RepeatButtonBackgroundDisabled` over the field).
+const SPIN_DISABLED: Rgba8 = Rgba8::rgb(0x454545);
+
+/// Runs on a change of a row or of the form, with the form to read and set.
+pub type Listener = Rc<dyn Fn(&mut FormView, &mut Window, &mut Context<FormView>)>;
+/// Draws a row's own element.
+pub type Build = Rc<dyn Fn(&mut FormView, &mut Window, &mut Context<FormView>) -> AnyElement>;
+
+/// Where a number box keeps its value: a whole number (`Form.Number`'s `int`) or the box's decimal
+/// (`DialogBuilder.Number`'s `NumericUpDown.Value`), shown with a .NET format string.
+#[derive(Clone)]
+enum NumberValue {
+    Whole(Rc<Cell<i32>>),
+    Decimal(Rc<Cell<f64>>, &'static str),
+}
+
+impl NumberValue {
+    fn get(&self) -> f64 {
+        match self {
+            NumberValue::Whole(v) => v.get() as f64,
+            NumberValue::Decimal(v, _) => v.get(),
+        }
+    }
+
+    fn set(&self, value: f64) {
+        match self {
+            NumberValue::Whole(v) => v.set(value as i32),
+            NumberValue::Decimal(v, _) => v.set(value),
+        }
+    }
+
+    /// The value as the box shows it (`FormatString`).
+    fn text(&self) -> String {
+        match self {
+            NumberValue::Whole(v) => v.get().to_string(),
+            NumberValue::Decimal(v, format) => crate::options_bar::format_number(v.get(), format),
+        }
+    }
+}
+
+/// A number box: its text, value cell and range.
+struct Number {
+    input: Entity<InputState>,
+    value: NumberValue,
+    min: f64,
+    max: f64,
+    increment: f64,
+    width: f32,
+    spinner: bool,
+    /// A whole-number box rounds typed fractions (`Math.Round`) rather than cutting them off (`(int)`).
+    rounds: bool,
+    _subscription: Subscription,
+}
+
+/// A combo box's items and chosen one, and its drawn width (for its list).
+struct Combo {
+    items: Vec<SharedString>,
+    selected: Rc<Cell<usize>>,
+    min_width: f32,
+    width: Rc<Cell<f32>>,
+}
+
+enum Control {
+    Number(Number),
+    Slider { number: Number, slider: controls::SliderState, focus: gpui::FocusHandle },
+    /// A check box, with its focus handle once drawn (a tab stop).
+    Check { label: SharedString, value: Rc<Cell<bool>>, focus: Option<gpui::FocusHandle> },
+    Combo(Combo),
+    /// A text box `height` high.
+    Text { input: Entity<InputState>, height: f32, _subscription: Subscription },
+    /// `Form.Text(multiline: true)`: lines that wrap, at least 80 high.
+    TextArea { state: Entity<TextareaState>, _subscription: Subscription },
+    Note(SharedString),
+    /// A colour (ARGB) and the picker's title.
+    Color { value: Rc<Cell<u32>>, title: SharedString },
+    Element(Build),
+}
+
+struct Row {
+    label: Option<SharedString>,
+    control: Control,
+    listeners: Vec<Listener>,
+    /// `IsVisible = false`: the row takes no room, and its label doesn't widen the column.
+    hidden: bool,
+    /// The label's measured width, once measured.
+    label_width: Option<f32>,
+    /// `IsEnabled = false`: a check row's label dims and takes no click, a combo row's box takes no click or key.
+    disabled: bool,
+    /// The label column the row's label is in: 0 is the form's, another a nested `Form()`'s (`AddFull(form, inner)`),
+    /// as wide as its own widest label.
+    section: usize,
+    /// Other room above the row than the form's spacing (a control stacked with the form, `StackPanel { Spacing }`).
+    gap_before: Option<f32>,
+}
+
+/// An image a form row shows that is made again from time to time: a replaced one leaves the window's sprite atlas at
+/// the row's next draw ([`FormImage::release`]), and the form's owner drops the last one with the form
+/// ([`FormView::release_images`]).
+#[derive(Default)]
+pub struct FormImage {
+    current: Option<Arc<gpui::RenderImage>>,
+    retired: Vec<Arc<gpui::RenderImage>>,
+}
+
+impl FormImage {
+    pub fn current(&self) -> Option<Arc<gpui::RenderImage>> {
+        self.current.clone()
+    }
+
+    /// Shows `image` (or nothing) in place of the one shown.
+    pub fn set(&mut self, image: Option<Arc<gpui::RenderImage>>) {
+        if let Some(old) = std::mem::replace(&mut self.current, image) {
+            self.retired.push(old);
+        }
+    }
+
+    /// Drops the replaced images from the window's atlas.
+    pub fn release(&mut self, window: &mut Window) {
+        for image in self.retired.drain(..) {
+            let _ = window.drop_image(image);
+        }
+    }
+}
+
+/// The form (`DialogBuilder.Form()`): an `Auto,*` grid, the labels in the first column.
+pub struct FormView {
+    rows: Vec<Row>,
+    changed: Vec<Listener>,
+    /// The row whose combo list is open.
+    open_combo: Option<usize>,
+    /// The first text box takes the keyboard with its text selected when the form first shows.
+    focus_first: Option<Entity<InputState>>,
+    /// A box that takes the keyboard when the form first shows, its text left as it is (`box.Focus()`).
+    focus_on_open: Option<Entity<InputState>>,
+    /// The same for a multi-line first box.
+    focus_first_area: Option<Entity<TextareaState>>,
+    /// Each label column's width, by section.
+    label_widths: Vec<f32>,
+    /// The section new rows go in, and the extra room above the next row.
+    section: usize,
+    next_gap: Option<f32>,
+    /// The images its rows show, dropped with the form.
+    images: Vec<Rc<RefCell<FormImage>>>,
+    /// The window's shortcuts, which a closed combo's keys go to first (a form in the editor's window).
+    shortcuts: Option<Shortcuts>,
+}
+
+/// Runs a key as the window's shortcut, true when it was one.
+pub type Shortcuts = Rc<dyn Fn(&gpui::KeyDownEvent, &mut Window, &mut App) -> bool>;
+
+impl FormView {
+    /// A form filled by `build`, in the dialog's window.
+    pub fn build(window: &mut Window, cx: &mut App, build: impl FnOnce(&mut FormView, &mut Window, &mut Context<FormView>)) -> Entity<FormView> {
+        cx.new(|cx| {
+            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_widths: Vec::new(), section: 0, next_gap: None, images: Vec::new(), shortcuts: None };
+            build(&mut form, window, cx);
+            form
+        })
+    }
+
+    fn number_state(&mut self, value: &NumberValue, min: f64, max: f64, window: &mut Window, cx: &mut Context<FormView>) -> (Entity<InputState>, Subscription) {
+        value.set(value.get().clamp(min, max));
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(value.text()));
+        let index = self.rows.len();
+        let subscription = cx.subscribe_in(&input, window, move |form: &mut FormView, input, e: &InputEvent, window, cx| match e {
+            // Text that is a number takes the value, kept in the range (`NumericUpDown` coerces it).
+            InputEvent::Change => {
+                // Text that is a number in the range is the value; other text (C#'s decimal parse takes no NaN or
+                // infinity, `NumericUpDown` no value out of its range) leaves it.
+                if let Some(n) = form.parse_number(index, input.read(cx).value().trim()) {
+                    form.take_number(index, n, false, window, cx);
+                }
+            }
+            // `OnLostFocus` shows the value again over text that wasn't one, or was out of the range.
+            InputEvent::Blur => {
+                if let Some(number) = form.number_at(index) {
+                    let shown = number.value.text();
+                    if input.read(cx).value().trim() != shown {
+                        input.update(cx, |s, cx| s.set_value(shown, window, cx));
+                    }
+                }
+                cx.notify();
+            }
+            _ => {}
+        });
+        (input, subscription)
+    }
+
+    /// `AddRow(label, Number(min, max, value, increment))`: a number box `width` wide, with Fluent's spinner on its
+    /// right or without it (`ShowButtonSpinner`). Returns the row.
+    #[allow(clippy::too_many_arguments)]
+    pub fn number(&mut self, label: impl Into<SharedString>, min: i32, max: i32, value: Rc<Cell<i32>>, increment: i32, width: f32, spinner: bool, window: &mut Window, cx: &mut Context<FormView>) -> usize {
+        let value = NumberValue::Whole(value);
+        let (min, max, increment) = (min as f64, max as f64, increment as f64);
+        let (input, subscription) = self.number_state(&value, min, max, window, cx);
+        self.push(Some(label.into()), Control::Number(Number { input, value, min, max, increment, width, spinner, rounds: false, _subscription: subscription }))
+    }
+
+    /// `AddRow(label, DialogBuilder.Number(min, max, value, increment, format))`: the editor's number box, 90 wide
+    /// without a spinner (the editor's theme hides it), holding a decimal shown with the .NET `format` (`"0"`,
+    /// `"0.##"`, `"0.00"`). Returns the row.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decimal(&mut self, label: impl Into<SharedString>, min: f64, max: f64, value: Rc<Cell<f64>>, increment: f64, format: &'static str, window: &mut Window, cx: &mut Context<FormView>) -> usize {
+        let value = NumberValue::Decimal(value, format);
+        let (input, subscription) = self.number_state(&value, min, max, window, cx);
+        self.push(Some(label.into()), Control::Number(Number { input, value, min, max, increment, width: 90.0, spinner: false, rounds: false, _subscription: subscription }))
+    }
+
+    /// `AddRow(label, SliderNumber(min, max, value))`: a slider (at least 100, 6 in) and a 58 wide number box without
+    /// a spinner, 8 apart, kept in step; the slider rounds to whole numbers, and so does typed text (`Form.Slider`'s
+    /// `Math.Round`).
+    pub fn slider(&mut self, label: impl Into<SharedString>, min: i32, max: i32, value: Rc<Cell<i32>>, window: &mut Window, cx: &mut Context<FormView>) -> usize {
+        self.slider_row(label, min, max, value, true, window, cx)
+    }
+
+    /// [`slider`](Self::slider) whose value is taken with `(int)v`, as the `DialogBuilder.SliderNumber` callers that
+    /// cut it off do (Export As's qualities, New Guide Layout's columns and rows): typed fractions are cut off.
+    pub fn slider_truncating(&mut self, label: impl Into<SharedString>, min: i32, max: i32, value: Rc<Cell<i32>>, window: &mut Window, cx: &mut Context<FormView>) -> usize {
+        self.slider_row(label, min, max, value, false, window, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn slider_row(&mut self, label: impl Into<SharedString>, min: i32, max: i32, value: Rc<Cell<i32>>, rounds: bool, window: &mut Window, cx: &mut Context<FormView>) -> usize {
+        let value = NumberValue::Whole(value);
+        let (min, max) = (min as f64, max as f64);
+        let (input, subscription) = self.number_state(&value, min, max, window, cx);
+        let number = Number { input, value, min, max, increment: 1.0, width: 58.0, spinner: false, rounds, _subscription: subscription };
+        let focus = cx.focus_handle().tab_stop(true);
+        self.push(Some(label.into()), Control::Slider { number, slider: Default::default(), focus })
+    }
+
+    /// `AddRow(label, DialogBuilder.SliderNumber(min, max, value, changed, step, format))` whose value is the box's
+    /// decimal, as the callers that keep `v` (or `(float)v`) take it: the slider moves in `step`s (`Math.Round(v)`,
+    /// or to the nearest `step` below 1), the box shows the .NET `format` and takes typed fractions as they are.
+    #[allow(clippy::too_many_arguments)]
+    pub fn slider_decimal(&mut self, label: impl Into<SharedString>, min: f64, max: f64, value: Rc<Cell<f64>>, step: f64, format: &'static str, window: &mut Window, cx: &mut Context<FormView>) -> usize {
+        let value = NumberValue::Decimal(value, format);
+        let (input, subscription) = self.number_state(&value, min, max, window, cx);
+        let number = Number { input, value, min, max, increment: step, width: 58.0, spinner: false, rounds: false, _subscription: subscription };
+        let focus = cx.focus_handle().tab_stop(true);
+        self.push(Some(label.into()), Control::Slider { number, slider: Default::default(), focus })
+    }
+
+    /// Number row `row`'s box takes the keyboard when the form first shows (`AttachedToVisualTree += box.Focus()`).
+    pub fn focus_on_open(&mut self, row: usize) {
+        if let Some(number) = self.number_at(row) {
+            self.focus_on_open = Some(number.input.clone());
+        }
+    }
+
+    /// `AddFull(CheckBox)`.
+    pub fn check(&mut self, label: impl Into<SharedString>, value: Rc<Cell<bool>>) -> usize {
+        self.push(None, Control::Check { label: label.into(), value, focus: None })
+    }
+
+    /// `AddRow(label, Combo(items, selected))`: at least 160 wide, stretched over the column.
+    pub fn combo(&mut self, label: impl Into<SharedString>, items: Vec<SharedString>, selected: Rc<Cell<usize>>) -> usize {
+        selected.set(selected.get().min(items.len().saturating_sub(1)));
+        self.push(Some(label.into()), Control::Combo(Combo { items, selected, min_width: 160.0, width: Rc::new(Cell::new(0.0)) }))
+    }
+
+    /// `AddRow(label, TextBox)` on one line: the first text box of a form takes the keyboard with its text selected.
+    pub fn text(&mut self, label: impl Into<SharedString>, value: Rc<RefCell<String>>, window: &mut Window, cx: &mut Context<FormView>) -> usize {
+        if self.rows.is_empty() {
+            let row = self.text_box(label, value, 20.0, window, cx);
+            if let Some(Control::Text { input, .. }) = self.rows.get(row).map(|r| &r.control) {
+                self.focus_first = Some(input.clone());
+            }
+            return row;
+        }
+        self.text_box(label, value, 20.0, window, cx)
+    }
+
+    /// `AddRow(label, new TextBox())` in the Photo editor's dialogs: the theme's box, 22 high (`MinHeight`), which
+    /// doesn't take the keyboard when the dialog opens.
+    pub fn text_field(&mut self, label: impl Into<SharedString>, value: Rc<RefCell<String>>, window: &mut Window, cx: &mut Context<FormView>) -> usize {
+        self.text_box(label, value, 22.0, window, cx)
+    }
+
+    fn text_box(&mut self, label: impl Into<SharedString>, value: Rc<RefCell<String>>, height: f32, window: &mut Window, cx: &mut Context<FormView>) -> usize {
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(value.borrow().clone()));
+        let index = self.rows.len();
+        let subscription = cx.subscribe_in(&input, window, move |form: &mut FormView, input, e: &InputEvent, window, cx| {
+            if let InputEvent::Change = e {
+                *value.borrow_mut() = input.read(cx).value().to_string();
+                form.changed_row(index, window, cx);
+            }
+        });
+        self.push(Some(label.into()), Control::Text { input, height, _subscription: subscription })
+    }
+
+    /// `AddRow(label, TextBox)` with `AcceptsReturn` (`Form.Text(..., multiline: true)`): lines that wrap, Enter a new
+    /// line, at least 80 high; as the first box of a form it takes the keyboard with its text selected.
+    pub fn text_area(&mut self, label: impl Into<SharedString>, value: Rc<RefCell<String>>, window: &mut Window, cx: &mut Context<FormView>) -> usize {
+        // As tall as its lines, so the box can centre them (`VerticalContentAlignment = Center`, ShareX's `TextBox`
+        // default) and grow with them past its minimum height.
+        let state = cx.new(|cx| sharex_ui::text_area::centred(TextareaState::new(window, cx).soft_wrap(true), cx).default_value(value.borrow().clone()));
+        let index = self.rows.len();
+        let subscription = cx.subscribe_in(&state, window, move |form: &mut FormView, state, e: &InputEvent, window, cx| {
+            if let InputEvent::Change = e {
+                *value.borrow_mut() = state.read(cx).value().to_string();
+                form.changed_row(index, window, cx);
+            }
+        });
+        if self.rows.is_empty() {
+            self.focus_first_area = Some(state.clone());
+        }
+        self.push(Some(label.into()), Control::TextArea { state, _subscription: subscription })
+    }
+
+    /// `Form.Color`: a 48 by 22 swatch of the colour (ARGB) over a checker, which opens the colour picker titled with
+    /// the label.
+    pub fn color(&mut self, label: impl Into<SharedString>, value: Rc<Cell<u32>>) -> usize {
+        let label = label.into();
+        self.push(Some(label.clone()), Control::Color { value, title: label })
+    }
+
+    /// A note across the form (`TextBlock.dim`, wrapped, at most 380 wide).
+    pub fn note(&mut self, text: impl Into<SharedString>) -> usize {
+        self.push(None, Control::Note(text.into()))
+    }
+
+    /// `AddRow(label, control)` with an element of the caller's.
+    pub fn row(&mut self, label: impl Into<SharedString>, build: impl Fn(&mut FormView, &mut Window, &mut Context<FormView>) -> AnyElement + 'static) -> usize {
+        self.push(Some(label.into()), Control::Element(Rc::new(build)))
+    }
+
+    /// `AddFull(control)` with an element of the caller's.
+    pub fn full(&mut self, build: impl Fn(&mut FormView, &mut Window, &mut Context<FormView>) -> AnyElement + 'static) -> usize {
+        self.push(None, Control::Element(Rc::new(build)))
+    }
+
+    fn push(&mut self, label: Option<SharedString>, control: Control) -> usize {
+        let gap_before = std::mem::take(&mut self.next_gap);
+        self.rows.push(Row { label, control, listeners: Vec::new(), hidden: false, disabled: false, label_width: None, section: self.section, gap_before });
+        self.rows.len() - 1
+    }
+
+    /// The rows made so far; the next row's index.
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// The label column the next rows' labels go in: 0 is the form's own, another a nested `Form()` added to it whole
+    /// (`AddFull(form, inner)`), its column as wide as its own widest label.
+    pub fn section(&mut self, section: usize) {
+        self.section = section;
+    }
+
+    /// `gap` above the next row instead of the form's row spacing (a control in a `StackPanel` with the form).
+    pub fn gap_before_next(&mut self, gap: f32) {
+        self.next_gap = Some(gap);
+    }
+
+    /// `gap` above row `row` instead of the form's row spacing.
+    pub fn set_gap_before(&mut self, row: usize, gap: f32) {
+        if let Some(r) = self.rows.get_mut(row) {
+            r.gap_before = Some(gap);
+        }
+    }
+
+    /// Sets text row `row`'s box (`box.Text = text`) without a change event; the caller keeps its own copy.
+    pub fn set_text(&mut self, row: usize, text: String, window: &mut Window, cx: &mut Context<FormView>) {
+        if let Some(Control::Text { input, .. }) = self.rows.get(row).map(|r| &r.control) {
+            input.update(cx, |s, cx| s.set_value(text, window, cx));
+            cx.notify();
+        }
+    }
+
+    /// Shows or hides row `row` (`IsVisible`); a hidden row takes no room.
+    pub fn set_visible(&mut self, row: usize, visible: bool, cx: &mut Context<FormView>) {
+        if let Some(r) = self.rows.get_mut(row)
+            && r.hidden == visible
+        {
+            r.hidden = !visible;
+            cx.notify();
+        }
+    }
+
+    /// Enables or disables row `row` (`IsEnabled`); a disabled combo's list closes.
+    pub fn set_enabled(&mut self, row: usize, enabled: bool, cx: &mut Context<FormView>) {
+        if let Some(r) = self.rows.get_mut(row)
+            && r.disabled == enabled
+        {
+            r.disabled = !enabled;
+            if !enabled && self.open_combo == Some(row) {
+                self.open_combo = None;
+            }
+            cx.notify();
+        }
+    }
+
+    /// Combo row `row`'s items made again, the first chosen (a new `Combo(items, null)` in the row's place); no change
+    /// runs.
+    pub fn set_items(&mut self, row: usize, items: Vec<SharedString>, cx: &mut Context<FormView>) {
+        if let Some(Control::Combo(combo)) = self.rows.get_mut(row).map(|r| &mut r.control) {
+            combo.items = items;
+            combo.selected.set(0);
+            if self.open_combo == Some(row) {
+                self.open_combo = None;
+            }
+            cx.notify();
+        }
+    }
+
+    /// In the editor's window: a closed combo's keys are the window's shortcuts first, as the editor's own combos'
+    /// (`OnKeyDownTunnel`), so a letter runs its command rather than finding an item.
+    pub fn shortcuts_first(&mut self, shortcuts: Shortcuts) {
+        self.shortcuts = Some(shortcuts);
+    }
+
+    /// Closes an open combo list (the form is no longer shown).
+    pub fn close_lists(&mut self, cx: &mut Context<FormView>) {
+        if self.open_combo.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// `IsTextInput` in the form: one of its number or text boxes has the keyboard, or a combo's list is open.
+    pub fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.open_combo.is_some()
+            || self.rows.iter().any(|r| match &r.control {
+                Control::Number(n) | Control::Slider { number: n, .. } => n.input.read(cx).focus_handle(cx).is_focused(window),
+                Control::Text { input, .. } => input.read(cx).focus_handle(cx).is_focused(window),
+                Control::TextArea { state, .. } => state.read(cx).focus_handle(cx).is_focused(window),
+                _ => false,
+            })
+    }
+
+    /// Keeps `image` to be dropped with the form ([`FormView::release_images`]).
+    pub fn keep_image(&mut self, image: Rc<RefCell<FormImage>>) {
+        self.images.push(image);
+    }
+
+    /// The form's images out of the window's atlas, for an owner that drops the form while its window stays (the
+    /// Properties panel); a dialog's go with its window.
+    pub fn release_images(&self, window: &mut Window) {
+        for image in &self.images {
+            let mut image = image.borrow_mut();
+            image.set(None);
+            image.release(window);
+        }
+    }
+
+    /// Runs `f` when row `row` changes (`ValueChanged`, `IsCheckedChanged`, `SelectionChanged`).
+    pub fn on_change(&mut self, row: usize, f: impl Fn(&mut FormView, &mut Window, &mut Context<FormView>) + 'static) {
+        if let Some(r) = self.rows.get_mut(row) {
+            r.listeners.push(Rc::new(f));
+        }
+    }
+
+    /// Runs `f` when any row changes (`Form.Changed`).
+    pub fn on_any_change(&mut self, f: impl Fn(&mut FormView, &mut Window, &mut Context<FormView>) + 'static) {
+        self.changed.push(Rc::new(f));
+    }
+
+    fn number_at(&self, row: usize) -> Option<&Number> {
+        match &self.rows.get(row)?.control {
+            Control::Number(n) | Control::Slider { number: n, .. } => Some(n),
+            _ => None,
+        }
+    }
+
+    /// Text as number row `row`'s value: a finite number within its range; a whole-number row's rounded.
+    fn parse_number(&self, row: usize, text: &str) -> Option<f64> {
+        let number = self.number_at(row)?;
+        let n = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
+        if n < number.min || n > number.max {
+            return None;
+        }
+        if matches!(number.value, NumberValue::Decimal(..)) {
+            return Some(n);
+        }
+        // `Form.Number`'s `(int)(box.Value ?? value)` truncates a fraction; `Form.Slider` rounds it (`Math.Round`).
+        Some(if number.rounds { n.round_ties_even() } else { n.trunc() })
+    }
+
+    /// A number row's value; a decimal one's whole part, as `(int)box.Value` takes it.
+    pub fn number_value(&self, row: usize) -> i32 {
+        self.number_at(row).map_or(0, |n| n.value.get() as i32)
+    }
+
+    /// A number row's value as the box holds it.
+    pub fn decimal_value(&self, row: usize) -> f64 {
+        self.number_at(row).map_or(0.0, |n| n.value.get())
+    }
+
+    /// Sets a decimal number row (`box.Value = v`), kept in its range; a change runs its listeners.
+    pub fn set_decimal(&mut self, row: usize, value: f64, window: &mut Window, cx: &mut Context<FormView>) {
+        self.take_number(row, value, true, window, cx);
+    }
+
+    /// `Minimum` and `Maximum` of number row `row`: its value is kept in the new range, which is a change when it
+    /// moves it.
+    pub fn set_range(&mut self, row: usize, min: f64, max: f64, window: &mut Window, cx: &mut Context<FormView>) {
+        let Some(Control::Number(number) | Control::Slider { number, .. }) = self.rows.get_mut(row).map(|r| &mut r.control) else { return };
+        number.min = min;
+        number.max = max;
+        let value = number.value.get();
+        if value < min || value > max {
+            self.take_number(row, value, true, window, cx);
+        }
+    }
+
+    /// A check row's value.
+    pub fn checked(&self, row: usize) -> bool {
+        match self.rows.get(row).map(|r| &r.control) {
+            Some(Control::Check { value, .. }) => value.get(),
+            _ => false,
+        }
+    }
+
+    /// Sets a number row (`box.Value = v`), kept in its range; a change runs its listeners.
+    pub fn set_number(&mut self, row: usize, value: i32, window: &mut Window, cx: &mut Context<FormView>) {
+        self.take_number(row, value as f64, true, window, cx);
+    }
+
+    /// A number row takes `value` (clamped): its cell, its text when `show` (or when it was set from elsewhere), and
+    /// its listeners when it changed.
+    fn take_number(&mut self, row: usize, value: f64, show: bool, window: &mut Window, cx: &mut Context<FormView>) {
+        let Some(number) = self.number_at(row) else { return };
+        let value = value.clamp(number.min, number.max);
+        let changed = number.value.get() != value;
+        number.value.set(value);
+        if show {
+            let (input, text) = (number.input.clone(), number.value.text());
+            input.update(cx, |s, cx| s.set_value(text, window, cx));
+        }
+        if changed {
+            self.changed_row(row, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Row `row` changed: its listeners, then the form's.
+    fn changed_row(&mut self, row: usize, window: &mut Window, cx: &mut Context<FormView>) {
+        let listeners: Vec<Listener> = self.rows.get(row).map(|r| r.listeners.clone()).unwrap_or_default();
+        for f in listeners {
+            f(self, window, cx);
+        }
+        for f in self.changed.clone() {
+            f(self, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// A number box's spin by its increment (Up, Down, the wheel while it has the keyboard, or its buttons).
+    fn spin(&mut self, row: usize, up: bool, window: &mut Window, cx: &mut Context<FormView>) {
+        let Some(number) = self.number_at(row) else { return };
+        let delta = if up { number.increment } else { -number.increment };
+        // `decimal` adds exactly: 0.1 steps don't drift.
+        let next = ((number.value.get() + delta) * 1e9).round() / 1e9;
+        self.take_number(row, next, true, window, cx);
+    }
+
+    /// Picks item `i` of combo row `row` (a change when it's another item) and closes its list.
+    fn pick(&mut self, row: usize, i: usize, window: &mut Window, cx: &mut Context<FormView>) {
+        self.open_combo = None;
+        if let Some(Control::Combo(combo)) = self.rows.get(row).map(|r| &r.control)
+            && combo.selected.get() != i
+        {
+            combo.selected.set(i);
+            self.changed_row(row, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The width of the labels' column: the widest label.
+    fn measure_labels(&mut self, window: &mut Window) {
+        let size = window.text_style().font_size.to_pixels(window.rem_size());
+        let font = window.text_style().font();
+        let sections = self.rows.iter().map(|r| r.section + 1).max().unwrap_or(1);
+        let mut widest = vec![0.0f32; sections];
+        for row in self.rows.iter_mut().filter(|r| !r.hidden) {
+            let Some(label) = row.label.clone() else { continue };
+            let width = *row.label_width.get_or_insert_with(|| label_width(label, &font, size, window));
+            widest[row.section] = widest[row.section].max(width);
+        }
+        // Each column is as wide as its widest label, rounded up to whole pixels (layout rounding).
+        self.label_widths = widest.into_iter().map(f32::ceil).collect();
+    }
+
+    fn control(&mut self, index: usize, window: &mut Window, cx: &mut Context<FormView>) -> AnyElement {
+        let id = |kind: &str| SharedString::from(format!("form-{kind}-{index}"));
+        let enabled = !self.rows[index].disabled;
+        if let Control::Check { focus: focus @ None, .. } = &mut self.rows[index].control {
+            *focus = Some(cx.focus_handle().tab_stop(true));
+        }
+        match &self.rows[index].control {
+            Control::Number(number) => number_box(index, number, window, cx).into_any_element(),
+            Control::Slider { number, slider, focus } => {
+                let value = number.value.get() as f32;
+                let (min, max, step) = (number.min as f32, number.max as f32, number.increment);
+                let view = cx.entity().downgrade();
+                let slider = controls::slider(id("slider"), focus, slider, value, min, max, move |v, window, cx| {
+                    let _ = view.update(cx, |form, cx| form.take_number(index, slider_step(v as f64, step), true, window, cx));
+                }, cx);
+                // `SliderNumber`'s `*,Auto` grid stretches over the column.
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().flex_1().min_w(px(100.0)).ml(px(6.0)).child(slider))
+                    .child(number_box(index, number, window, cx))
+                    .into_any_element()
+            }
+            Control::Check { label, value, focus } => {
+                let (label, checked, value) = (label.clone(), value.get(), value.clone());
+                let view = cx.entity().downgrade();
+                let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+                // A tab stop with Fluent's focus adorner, toggled by Space or Enter (a click on their release); a
+                // disabled one takes no focus.
+                let check = if enabled {
+                    controls::check_box(id("check"), label, checked, move |now, window, cx| {
+                        value.set(now);
+                        let _ = view.update(cx, |form, cx| form.changed_row(index, window, cx));
+                    })
+                } else {
+                    controls::check_box_disabled(id("check"), label, checked)
+                };
+                // Disabled, it tracks no focus: its handle is a tab stop.
+                let check = match focus {
+                    Some(focus) if enabled => sharex_ui::focus::tab_stop(check.track_focus(focus), true, &palette),
+                    _ => check,
+                };
+                // Fluent's `CheckBox` is at least 32 high in a form.
+                div().min_h(px(32.0)).flex().items_center().child(check).into_any_element()
+            }
+            Control::Combo(combo) => {
+                // `DialogBuilder.Combo`: the editor's `ComboBox` with its list under it (`combo_list`), at least 160
+                // wide, stretched over the column.
+                let selected = combo.selected.get();
+                let spec = crate::combo_list::Combo {
+                    key: id("combo"),
+                    items: combo.items.clone(),
+                    selected: Some(selected),
+                    text: combo.items.get(selected).cloned().unwrap_or_default(),
+                    open: self.open_combo == Some(index),
+                    enabled,
+                    min_width: combo.min_width,
+                    fluent_glyph: true,
+                };
+                let width = combo.width.clone();
+                let view = cx.entity().downgrade();
+                let set_open: crate::combo_list::SetOpen = Rc::new({
+                    let view = view.clone();
+                    move |open, _, cx| {
+                        let _ = view.update(cx, |form, cx| {
+                            form.open_combo = open.then_some(index);
+                            cx.notify();
+                        });
+                    }
+                });
+                let select: crate::combo_list::Select = Rc::new(move |i, window, cx| {
+                    let _ = view.update(cx, |form, cx| form.pick(index, i, window, cx));
+                });
+                let open = self.open_combo == Some(index);
+                let shortcuts = self.shortcuts.clone();
+                crate::combo_list::combo(spec, width, set_open, select, window, cx)
+                    .flex_1()
+                    .when_some(shortcuts.filter(|_| !open), |d, shortcuts| {
+                        d.capture_key_down(move |e: &gpui::KeyDownEvent, window, cx| {
+                            if shortcuts(e, window, cx) {
+                                cx.stop_propagation();
+                            }
+                        })
+                    })
+                    .into_any_element()
+            }
+            Control::Text { input, height, .. } => {
+                // Fluent's `TextBox`: 20 high as the prompt draws it (or the theme's 22), a 1px outline, a 2px accent
+                // one with the keyboard.
+                let focused = input.read(cx).focus_handle(cx).is_focused(window);
+                let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
+                div()
+                    .w_full()
+                    .h(px(*height))
+                    .rounded(px(2.0))
+                    .bg(hsla(c::FIELD))
+                    .text_color(hsla(c::TEXT))
+                    .flex()
+                    .items_center()
+                    .map(|d| if focused { d.scaled_border(2.0).border_color(hsla(accent)).px(px(4.0)) } else { d.scaled_border(1.0).border_color(hsla(c::FIELD_BORDER)).px(px(5.0)) })
+                    .child(sharex_ui::text_menu::input(
+                        gpui::component::Sizable::with_size(sharex_ui::fields::input(input), gpui::component::Size::XSmall).h(px(16.0)),
+                        input,
+                    ))
+                    .into_any_element()
+            }
+            Control::TextArea { state, .. } => {
+                // The one-line box's frame, at least 80 high, the lines in its middle.
+                let focused = state.read(cx).focus_handle(cx).is_focused(window);
+                let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
+                div()
+                    .w_full()
+                    .min_h(px(80.0))
+                    .rounded(px(2.0))
+                    .bg(hsla(c::FIELD))
+                    .text_color(hsla(c::TEXT))
+                    .flex()
+                    .items_center()
+                    .map(|d| if focused { d.scaled_border(2.0).border_color(hsla(accent)).px(px(4.0)).py(px(1.0)) } else { d.scaled_border(1.0).border_color(hsla(c::FIELD_BORDER)).px(px(5.0)).py(px(2.0)) })
+                    .child(div().w_full().child(sharex_ui::text_menu::textarea(
+                        gpui::component::Sizable::with_size(Textarea::new(state).appearance(false), gpui::component::Size::XSmall).w_full(),
+                        state,
+                    )))
+                    .into_any_element()
+            }
+            // The grid cell holds it to the form's width, where it wraps (`MaxWidth = 380` within the cell).
+            Control::Note(text) => div().min_w_0().max_w(px(380.0)).text_color(hsla(c::TEXT_DIM)).child(text.clone()).into_any_element(),
+            Control::Color { value, title } => {
+                let argb = value.get();
+                let fill = Rgba8 { r: (argb >> 16) as u8, g: (argb >> 8) as u8, b: argb as u8, a: (argb >> 24) as u8 };
+                let (value, title) = (value.clone(), title.clone());
+                let checker = gpui::canvas(
+                    |_, _, _| (),
+                    |b, _, window, _| {
+                        let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+                        for y in 0..(h / 4.0).ceil() as i32 {
+                            for x in 0..(w / 4.0).ceil() as i32 {
+                                let color = if (x + y) % 2 == 0 { Rgba8::rgb(0xFFFFFF) } else { Rgba8::rgb(0xC8C8C8) };
+                                let cell = gpui::Bounds::new(gpui::point(b.origin.x + px(x as f32 * 4.0), b.origin.y + px(y as f32 * 4.0)), gpui::size(px(4.0), px(4.0)));
+                                window.paint_quad(gpui::fill(cell.intersect(&b), hsla(color)));
+                            }
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0();
+                div()
+                    .id(id("color"))
+                    .relative()
+                    .flex_none()
+                    .w(px(48.0))
+                    .h(px(22.0))
+                    .scaled_border(1.0)
+                    .border_color(hsla(c::DIVIDER))
+                    .cursor_pointer()
+                    .child(div().relative().size_full().child(checker).child(div().absolute().inset_0().bg(hsla(fill))))
+                    // `PointerPressed`: any button opens the picker over the dialog.
+                    .on_any_mouse_down(cx.listener(move |_, _, window, cx| {
+                        let owner = window.window_handle();
+                        let view = cx.entity().downgrade();
+                        let (value, argb) = (value.clone(), value.get());
+                        let initial = crate::color_picker::Color::rgba((argb >> 16) as u8, (argb >> 8) as u8, argb as u8, (argb >> 24) as u8);
+                        crate::color_picker::pick_color(owner, initial, &title, move |picked, cx| {
+                            let Some(c) = picked else { return };
+                            value.set((c.a as u32) << 24 | (c.r as u32) << 16 | (c.g as u32) << 8 | c.b as u32);
+                            let _ = owner.update(cx, |_, window, cx| {
+                                let _ = view.update(cx, |form, cx| form.changed_row(index, window, cx));
+                            });
+                        }, cx);
+                    }))
+                    .into_any_element()
+            }
+            Control::Element(build) => {
+                let build = build.clone();
+                build(self, window, cx)
+            }
+        }
+    }
+}
+
+/// `SliderNumber`'s slider value: `Math.Round(v)` (half to even) for steps of 1 or more, else the nearest `step`.
+pub(crate) fn slider_step(v: f64, step: f64) -> f64 {
+    if step >= 1.0 { v.round_ties_even() } else { (v / step).round_ties_even() * step }
+}
+
+/// A label's width as Avalonia measures it: the sum of HarfBuzz's unhinted advances, which cosmic-text's shaping gives
+/// too. DirectWrite's (GPUI's) are a fraction wider, enough to round a column up a pixel more than the reference's.
+/// Where cosmic-text doesn't have the font it falls back to another and is far off; GPUI's width stays then.
+fn label_width(label: SharedString, font: &gpui::Font, size: Pixels, window: &mut Window) -> f32 {
+    let run = gpui::TextRun { len: label.len(), font: font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+    let gpui_width = f32::from(window.text_system().shape_line(label.clone(), size, &[run], None).width);
+    let bold = font.weight >= gpui::FontWeight::SEMIBOLD;
+    let spec = sharex_render::text::TextSpec { text: &label, family: &font.family, size: f32::from(size), bold, italic: false };
+    let shaped = sharex_render::text::engine().lock().ok().map(|mut e| e.measure(&spec).0);
+    match shaped {
+        Some(w) if (w - gpui_width).abs() <= 1.5 => w,
+        _ => gpui_width,
+    }
+}
+
+/// `NumericUpDown` in the editor's theme: the field, 22 high, `width` wide, the text 5 in, and with a spinner its two
+/// 33px buttons on the right, each after a 1px line, with Fluent's chevrons; a button at its end of the range is
+/// disabled.
+fn number_box(index: usize, number: &Number, window: &mut Window, cx: &mut Context<FormView>) -> gpui::Stateful<gpui::Div> {
+    let focus = number.input.read(cx).focus_handle(cx);
+    let value = number.value.get();
+    let (can_up, can_down) = (value < number.max, value > number.min);
+    let mut frame = controls::field(&focus, window, cx)
+        .id(SharedString::from(format!("form-number-{index}")))
+        .flex_none()
+        .w(px(number.width))
+        .h(px(22.0))
+        .overflow_hidden()
+        // Up and Down spin before the input's own keys; Enter over text that isn't a value puts the value back and goes
+        // no further, as `NumericUpDown` handles it when its commit fails, so the dialog's OK doesn't take it.
+        .capture_key_down(cx.listener(move |form, e: &gpui::KeyDownEvent, window, cx| {
+            let up = match e.keystroke.key.as_str() {
+                "up" => true,
+                "down" => false,
+                "enter" => {
+                    let Some(number) = form.number_at(index) else { return };
+                    let input = number.input.clone();
+                    let shown = number.value.text();
+                    if form.parse_number(index, input.read(cx).value().trim()).is_none() {
+                        cx.stop_propagation();
+                        input.update(cx, |s, cx| s.set_value(shown, window, cx));
+                    }
+                    return;
+                }
+                _ => return,
+            };
+            cx.stop_propagation();
+            form.spin(index, up, window, cx);
+        }))
+        .on_scroll(cx.listener(move |form, e: &gpui::ScrollEvent, window, cx| {
+            let focused = form.number_at(index).is_some_and(|n| n.input.read(cx).focus_handle(cx).is_focused(window));
+            let (_, dy) = sharex_ui::wheel::notches(e.delta, e.modifiers.shift);
+            if focused && dy != 0.0 {
+                cx.stop_propagation();
+                form.spin(index, dy > 0.0, window, cx);
+            }
+        }))
+        .child(
+            div().flex_1().min_w_0().child(sharex_ui::text_menu::input(
+                gpui::component::Sizable::with_size(sharex_ui::fields::input(&number.input), gpui::component::Size::XSmall),
+                &number.input,
+            )),
+        );
+    if number.spinner {
+        let button = |suffix: &str, glyph: &'static str, enabled: bool, up: bool, cx: &mut Context<FormView>| {
+            div()
+                .id(SharedString::from(format!("form-number-{index}-{suffix}")))
+                .flex_none()
+                .w(px(SPIN_BUTTON + 1.0))
+                .h_full()
+                .scaled_border_l(1.0)
+                .border_color(hsla(c::FIELD_BORDER))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(!enabled, |d| d.bg(hsla(SPIN_DISABLED)))
+                .when(enabled, |d| {
+                    d.hover(|s| s.bg(hsla(c::HOVER))).on_click(cx.listener(move |form, _, window, cx| form.spin(index, up, window, cx)))
+                })
+                .child(icon(glyph, 16.0, if enabled { c::TEXT } else { c::TEXT_DIM }))
+        };
+        // The box's own padding stops at the spinner.
+        frame = frame.pr_0().child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(button("up", sharex_icons::app::SPINNER_UP, can_up, true, cx)).child(button(
+            "down",
+            sharex_icons::app::SPINNER_DOWN,
+            can_down,
+            false,
+            cx,
+        )));
+    }
+    frame
+}
+
+impl Render for FormView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
+        if let Some(state) = self.focus_first_area.take() {
+            state.update(cx, |s, cx| {
+                s.focus(window, cx);
+                s.select_all(window, cx);
+            });
+        }
+        if let Some(input) = self.focus_first.take() {
+            input.update(cx, |s, cx| {
+                s.focus(window, cx);
+                s.select_all(window, cx);
+            });
+        }
+        if let Some(input) = self.focus_on_open.take() {
+            input.update(cx, |s, cx| s.focus(window, cx));
+        }
+        self.measure_labels(window);
+        let label_widths = self.label_widths.clone();
+        let shown: Vec<usize> = (0..self.rows.len()).filter(|i| !self.rows[*i].hidden).collect();
+        let rows: Vec<AnyElement> = shown
+            .into_iter()
+            .map(|i| {
+                let control = self.control(i, window, cx);
+                let gap_before = self.rows[i].gap_before;
+                let row = match self.rows[i].label.clone() {
+                    Some(label) => div()
+                        .flex()
+                        .items_center()
+                        .gap(px(COLUMN_GAP))
+                        .child(div().flex_none().w(px(label_widths.get(self.rows[i].section).copied().unwrap_or(0.0))).whitespace_nowrap().child(label))
+                        .child(div().flex_1().min_w_0().flex().child(control))
+                        .into_any_element(),
+                    None => div().flex().child(control).into_any_element(),
+                };
+                match gap_before {
+                    Some(gap) if gap != ROW_GAP => div().mt(px(gap - ROW_GAP)).child(row).into_any_element(),
+                    _ => row,
+                }
+            })
+            .collect();
+        div().flex().flex_col().gap(px(ROW_GAP)).children(rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_replaced_form_image_waits_to_leave_the_atlas() {
+        let image = || Arc::new(gpui::RenderImage::new([image::Frame::new(image::RgbaImage::new(1, 1))]));
+        let mut shown = FormImage::default();
+        shown.set(Some(image()));
+        assert!(shown.retired.is_empty());
+        shown.set(Some(image()));
+        shown.set(None);
+        assert!(shown.current().is_none());
+        assert_eq!(shown.retired.len(), 2);
+    }
+}

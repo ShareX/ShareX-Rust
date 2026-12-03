@@ -6,6 +6,8 @@
 //! Reading other applications' windows is Windows only (see `sharex_tools::inspect_window`); elsewhere the window
 //! opens with an empty list and picking finds nothing.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::platform;
 use gpui::component::input::{Textarea, TextareaState};
 use gpui::component::Sizable as _;
@@ -75,7 +77,7 @@ pub fn selected_subtitle(d: &WindowDetails) -> String {
 /// Opens an Inspect window.
 pub fn show(cx: &mut App) {
     // 940x650, MinWidth 800, MinHeight 540, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(940.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(940.0), px(650.0)), cx);
     let title = SharedString::from(tr(t::InspectWindowWindow_ShareX_Inspect_Window));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -95,6 +97,7 @@ pub fn show(cx: &mut App) {
                 windows: Vec::new(),
                 list_load: None,
                 list_open: false,
+                shown: None,
                 target: None,
                 focus,
             };
@@ -143,6 +146,10 @@ pub struct InspectWindow {
     /// Reads the list in the background; dropped (cancelled) when a new read starts.
     list_load: Option<Task<()>>,
     list_open: bool,
+    /// The row of the list the shown window was picked from: the list shows it while closed. C#'s `SelectWindow` clears
+    /// `SelectedListItem` inside its own change, which the `ComboBox` ignores, so it keeps showing the row until the
+    /// list reloads (it opens again) or a pick selects another window.
+    shown: Option<usize>,
     target: Option<Target>,
     focus: FocusHandle,
 }
@@ -175,6 +182,7 @@ impl InspectWindow {
     }
 
     fn clear_window_list(&mut self, window: &mut Window) {
+        self.shown = None;
         for item in self.windows.drain(..) {
             if let Some(icon) = item.icon {
                 let _ = window.drop_image(icon);
@@ -190,12 +198,21 @@ impl InspectWindow {
         cx.notify();
     }
 
-    /// `SelectWindow`.
-    fn select_window(&mut self, handle: Handle, is_top_level: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// `SelectWindow`: whether it selected the window.
+    fn select_window(&mut self, handle: Handle, is_top_level: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if handle == 0 || handle == self.own_handle {
-            return;
+            return false;
         }
         self.update_window_info(handle, is_top_level, window, cx);
+        true
+    }
+
+    /// The list's row `index` was picked: its window is selected and the closed list shows the row.
+    fn select_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(handle) = self.windows.get(index).map(|w| w.window.handle) else { return };
+        if self.select_window(handle, true, window, cx) {
+            self.shown = Some(index);
+        }
     }
 
     /// `UpdateWindowInfo`: reads the window again and shows it.
@@ -266,16 +283,20 @@ impl InspectWindow {
         self.list_open = false;
         let this = cx.entity().downgrade();
         let own = window.window_handle();
-        platform::set_window_visible(window, false);
+        platform::set_window_visible(window, false, cx);
         let instruction = tr(if top_level { t::InspectWindowPickerOverlay_Click_window } else { t::InspectWindowPickerOverlay_Click_control });
         // `CompletePicking` and `CancelPicking`: the pickers are hidden by then, so the point finds the window below.
         let done = move |point: Option<(i32, i32)>, cx: &mut App| {
             let handle = point.map_or(0, |(x, y)| iw::window_at_point(x, y, top_level));
             let _ = own.update(cx, |_, window, cx| {
-                platform::set_window_visible(window, true);
+                platform::set_window_visible(window, true, cx);
                 window.activate_window();
                 if let Some(this) = this.upgrade() {
-                    this.update(cx, |this, cx| this.select_window(handle, top_level, window, cx));
+                    this.update(cx, |this, cx| {
+                        if this.select_window(handle, top_level, window, cx) {
+                            this.shown = None;
+                        }
+                    });
                 }
             });
         };
@@ -294,7 +315,6 @@ impl InspectWindow {
     fn toolbar(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         // `SelectWindow` clears `SelectedListItem`, so the list never has a selection.
         let names: Vec<SharedString> = self.windows.iter().map(|w| SharedString::from(w.window.display_name())).collect();
-        let handles: Vec<Handle> = self.windows.iter().map(|w| w.window.handle).collect();
         let set_open = by_value(cx, |this: &mut Self, open: bool, window, cx| {
             if open != this.list_open {
                 this.toggle_list(window, cx);
@@ -302,14 +322,14 @@ impl InspectWindow {
         });
         // Selecting leaves the list as it is: Enter closes it through `set_open`, and typing keeps it open with its
         // rows.
-        let select = by_value(cx, move |this: &mut Self, index: usize, window, cx| {
-            if let Some(&handle) = handles.get(index) {
-                this.select_window(handle, true, window, cx);
-            }
-        });
+        let select = by_value(cx, move |this: &mut Self, index: usize, window, cx| this.select_row(index, window, cx));
         let keys = ComboKeys::new(self.list_open, names, None, set_open, select);
         // Named after its watermark, as it has no label (D034).
-        let trigger = sharex_ui::a11y::name(combo("inspect-window-list", None, tr(t::InspectWindowWindow_Select_window), true, p), tr(t::InspectWindowWindow_Select_window)).on_click(cx.listener(|this, e, window, cx| {
+        let trigger = match self.shown.and_then(|i| self.windows.get(i)) {
+            Some(item) => shown_combo(item, p),
+            None => combo("inspect-window-list", None, tr(t::InspectWindowWindow_Select_window), true, p),
+        };
+        let trigger = sharex_ui::a11y::name(trigger, tr(t::InspectWindowWindow_Select_window)).on_click(cx.listener(|this, e, window, cx| {
             // The press that closed the list (outside it) must not open it again.
             if !this.list_open && sharex_ui::dismiss::just_closed(LIST_POPUP, e) {
                 return;
@@ -317,7 +337,9 @@ impl InspectWindow {
             this.toggle_list(window, cx)
         }));
         let (trigger, list_keys) = combo::attach("inspect-window-list", trigger, keys, p, window, cx);
-        let mut list = div().relative().flex_1().min_w_0().child(trigger);
+        // A `ComboBox` keeps its default `HorizontalAlignment.Left`, so it is as wide as its watermark; its drop-down is
+        // as wide as its widest row, at least the box's width, centred under it (`PlacementMode.Bottom`).
+        let mut list = div().relative().flex_none().child(trigger);
         if self.list_open {
             list = list.child(
                 div()
@@ -325,6 +347,8 @@ impl InspectWindow {
                     .top(px(42.0))
                     .left_0()
                     .right_0()
+                    .flex()
+                    .justify_center()
                     .child(gpui::deferred(self.window_list(p, list_keys, cx)).with_priority(3)),
             );
         }
@@ -350,7 +374,6 @@ impl InspectWindow {
         // The rows are the scrolling element's own children, so the keyboard highlight can scroll to them.
         let mut rows = div().id("inspect-window-list-popup").track_scroll(&keys.scroll).flex().flex_col();
         for (index, item) in self.windows.iter().enumerate() {
-            let handle = item.window.handle;
             let glyph = match &item.icon {
                 Some(image) => img(ImageSource::Render(image.clone())).size(px(20.0)).into_any_element(),
                 None => icon(i::WINDOW, 14.0, p.text_secondary).into_any_element(),
@@ -360,8 +383,11 @@ impl InspectWindow {
                     .id(("inspect-window-item", index))
                     .relative()
                     .flex_none()
-                    .mx(px(4.0))
-                    .my(px(1.0))
+                    // `ComboBoxItem`: padding 10,8 and no space between the rows (36px apart, measured), 16px in
+                    // from the drop-down's edge.
+                    .mx(px(5.0))
+                    // The list's 4px top padding (see below).
+                    .when(index == 0, |d| d.mt(px(4.0)))
                     .px(px(10.0))
                     .py(px(8.0))
                     .rounded(px(4.0))
@@ -376,11 +402,20 @@ impl InspectWindow {
                     .when(keys.ring && keys.highlight == Some(index), |d| d.child(combo::focus_ring(p)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.list_open = false;
-                        this.select_window(handle, true, window, cx);
+                        this.select_row(index, window, cx);
                     })),
             );
         }
-        rows.vertical_scroll_bar_inside_border(&keys.scroll, 1.0, cx)
+        // The border is the frame's, and the 4px above the rows is the first row's margin: GPUI counts a scrolling
+        // element's border and top padding into what it can scroll once more, which let four rows scroll by a few
+        // pixels and showed a bar.
+        let rows = rows
+            .vertical_scroll_bar(&keys.scroll, cx)
+            // `MaxDropDownHeight`, less the border.
+            .max_h(px(198.0))
+            .overflow_y_scroll()
+            .pb(px(4.0));
+        div()
             .occlude()
             .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, _, cx| {
                 // Only a left press can reach the combo's click, which must then leave the list closed.
@@ -390,15 +425,12 @@ impl InspectWindow {
                 this.list_open = false;
                 cx.notify();
             }))
-            .w_full()
-            // `MaxDropDownHeight`.
-            .max_h(px(200.0))
-            .overflow_y_scroll()
-            .py(px(4.0))
+            .flex_none()
+            .min_w_full()
             .bg(hsla(p.background_menu))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
-            .rounded(px(6.0))
+            .rounded(px(4.0))
             .shadow(vec![gpui::BoxShadow {
                 color: hsla(Rgba8::argb(0x40000000)),
                 offset: point(px(0.0), px(8.0)),
@@ -406,6 +438,7 @@ impl InspectWindow {
                 spread_radius: px(0.0),
                 inset: false,
             }])
+            .child(rows)
     }
 
     /// The selected target's card: icon, title, subtitle and the Window or Control badge.
@@ -421,11 +454,13 @@ impl InspectWindow {
         let badge = self.target.as_ref().map(|t| {
             div()
                 .bg(hsla(p.control_background))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(p.border))
                 .rounded(px(4.0))
                 .px(px(7.0))
                 .py(px(3.0))
+                // Avalonia rounds the line up: the badge is 26px high (measured).
+                .line_height(px(18.0))
                 .font_weight(FontWeight::NORMAL)
                 .child(tr(if t.is_top_level { t::InspectWindowViewModel_Window } else { t::InspectWindowViewModel_Control }))
         });
@@ -470,7 +505,8 @@ impl InspectWindow {
                     sharex_ui::form::switch_with_content(
                         "always-on-top",
                         tr(t::InspectWindowWindow_Always_on_top),
-                        div().font_weight(FontWeight::NORMAL).child(tr(t::InspectWindowWindow_Always_on_top)),
+                        // SemiBold, as the C# switch draws its content (measured), whatever its `FontWeight`.
+                        div().font_weight(FontWeight::SEMIBOLD).child(tr(t::InspectWindowWindow_Always_on_top)),
                         top_most,
                         true,
                         p,
@@ -483,12 +519,25 @@ impl InspectWindow {
                         .flex_col()
                         .child(
                             div()
+                                // The row is 18px high in the C# window (measured).
+                                .h(px(18.0))
                                 .flex()
+                                .items_center()
                                 .font_weight(FontWeight::NORMAL)
                                 .child(div().flex_1().text_color(hsla(p.text_secondary)).child(tr(t::InspectWindowWindow_Opacity)))
                                 .child(format!("{opacity:.0}%")),
                         )
-                        .child(sharex_ui::slider::Slider::new("opacity", opacity, 10.0, 100.0).name(tr(t::InspectWindowWindow_Opacity)).step(10.0).width(266.0).on_change(on_opacity)),
+                        // Fluent's horizontal slider: 50px high with its own 2px track, as on the Image watermark window.
+                        .child(
+                            sharex_ui::slider::Slider::new("opacity", opacity, 10.0, 100.0)
+                                .name(tr(t::InspectWindowWindow_Opacity))
+                                .step(10.0)
+                                .width(266.0)
+                                .height(50.0)
+                                .track(sharex_ui::slider::fluent_track(p))
+                                .track_height(2.0)
+                                .on_change(on_opacity),
+                        ),
                 ),
         )
     }
@@ -553,7 +602,7 @@ impl InspectWindow {
 
 /// `Border.tool-panel` without its padding: `Background.Panel`, a 1px border and radius 4.
 fn panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0))
 }
 
 /// `TextBlock.section-heading`: 15px.
@@ -563,6 +612,34 @@ fn section_heading(text: String) -> gpui::Div {
 
 /// Consolas 13 lines in the value boxes.
 const VALUE_LINE_HEIGHT: f32 = 15.0;
+
+/// The closed Select window list showing the row it was picked from: the row's 20px icon (or the window glyph) and
+/// name as in the list (`ItemTemplate`, `ColumnSpacing` 8), in the box `fields::combo` draws.
+fn shown_combo(item: &ListItem, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    let hover = hsla(p.control_background_hover);
+    let glyph = match &item.icon {
+        Some(image) => img(ImageSource::Render(image.clone())).size(px(20.0)).into_any_element(),
+        None => icon(i::WINDOW, 14.0, p.text_secondary).into_any_element(),
+    };
+    div()
+        .id("inspect-window-list")
+        .h(px(40.0))
+        .pl(px(8.0))
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .rounded(px(4.0))
+        .scaled_border(1.0)
+        .border_color(hsla(p.border))
+        .bg(hsla(p.control_background))
+        .hover(move |s| s.bg(hover))
+        .cursor_pointer()
+        .font_weight(FontWeight::NORMAL)
+        .text_color(hsla(p.text))
+        .child(div().size(px(20.0)).flex_none().flex().items_center().justify_center().child(glyph))
+        .child(div().whitespace_nowrap().child(item.window.display_name()))
+        .child(div().w(px(38.0)).flex_none().flex().justify_center().child(icon(i::CHEVRON_DOWN, 14.0, p.text)))
+}
 
 /// One property: its `row-label` name above a read-only `TextBox.detail-value` (Consolas, padding 10,8, min height
 /// 40), 5 apart, 10 below.
@@ -575,7 +652,8 @@ fn detail(view: &PropertyView, theme: &Theme, cx: &App) -> impl IntoElement {
         .flex()
         .flex_col()
         .gap(px(5.0))
-        .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(view.property.name))
+        // The label's row is 18px high in the C# window (the rows are 73px apart, measured).
+        .child(div().h(px(18.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(view.property.name))
         .child(
             // The extra-small textarea pads its text 4 left and right, so 6 more makes ShareX's 10.
             div()
@@ -585,10 +663,10 @@ fn detail(view: &PropertyView, theme: &Theme, cx: &App) -> impl IntoElement {
                 .flex()
                 .when(!view.property.multiline, |d| d.items_center())
                 .bg(hsla(p.control_background))
-                .border_1()
+                .scaled_border(1.0)
                 .border_color(hsla(p.border))
                 .rounded(px(4.0))
-                .font_family("Consolas")
+                .text_font("Consolas")
                 .text_size(px(13.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(hsla(p.text))
@@ -596,7 +674,7 @@ fn detail(view: &PropertyView, theme: &Theme, cx: &App) -> impl IntoElement {
                 .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(&view.text, cx), true, p))
                 .child(
                     div().w_full().h(px(text_height)).child(
-                        sharex_ui::text_menu::textarea(Textarea::new(&view.text)
+                        sharex_ui::text_area::clipped(gpui::component::Size::XSmall, sharex_ui::text_menu::textarea(Textarea::new(&view.text)
                             .appearance(false)
                             // Named after the property above it (D034).
                             .aria_label(view.property.name)
@@ -604,7 +682,7 @@ fn detail(view: &PropertyView, theme: &Theme, cx: &App) -> impl IntoElement {
                             .with_size(gpui::component::Size::XSmall)
                             .text_size(px(13.0))
                             .line_height(px(VALUE_LINE_HEIGHT))
-                            .h_full(), &view.text),
+                            .h_full(), &view.text)),
                     ),
                 ),
         )
@@ -612,6 +690,7 @@ fn detail(view: &PropertyView, theme: &Theme, cx: &App) -> impl IntoElement {
 
 impl Render for InspectWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let settings = self.settings(&p, cx);
@@ -621,7 +700,7 @@ impl Render for InspectWindow {
             .map(sharex_ui::focus::tab_navigation)
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -681,7 +760,8 @@ impl Picker {
         cx.defer(move |cx| {
             for h in handles {
                 let _ = h.update(cx, |_, window, _| {
-                    platform::set_window_visible(window, false);
+                    // At once: `done` reads the window under the point right after.
+                    platform::hide_window_now(window);
                     window.remove_window();
                 });
             }
@@ -708,7 +788,8 @@ impl Picker {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let entity = cx.entity();
@@ -734,7 +815,7 @@ impl Render for Picker {
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::NORMAL)
@@ -748,7 +829,9 @@ impl Render for Picker {
                         .flex()
                         .items_center()
                         .gap(px(10.0))
-                        .child(icon(i::CROSSHAIR, 20.0, p.text))
+                        // The icon sets no `Foreground`, so it takes the window's: Fluent's white on dark, black on
+                        // light (measured 255 beside the 216 text).
+                        .child(icon(i::CROSSHAIR, 20.0, if p.is_dark() { Rgba8::rgb(0xFFFFFF) } else { Rgba8::rgb(0x000000) }))
                         .child(self.instruction),
                 ),
             )

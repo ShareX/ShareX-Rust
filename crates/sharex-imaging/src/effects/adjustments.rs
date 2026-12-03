@@ -566,8 +566,17 @@ fn pixel_op(src: &RgbaImage, op: impl Fn(Px) -> Px + Sync) -> RgbaImage {
     map_pixels(src, |c| from_raw(op(to_raw(c))))
 }
 
+/// Whether raw pixels are straight on this thread (`helpers::straight_store`, which `map_pixels` carries to its
+/// threads): then [`to_raw`] and [`from_raw`] keep the pixel as it is.
+fn straight() -> bool {
+    super::helpers::straight_store()
+}
+
 /// The raw (premultiplied) pixel Skia stores for a straight one (`SkPremultiplyARGBInline`, `SkMulDiv255Round`).
 fn to_raw(c: Px) -> Px {
+    if straight() {
+        return c;
+    }
     match c[3] {
         255 => c,
         0 => TRANSPARENT,
@@ -583,6 +592,9 @@ fn to_raw(c: Px) -> Px {
 
 /// A raw pixel read back straight, as encoding the bitmap does; a color above its alpha saturates.
 fn from_raw(p: Px) -> Px {
+    if straight() {
+        return p;
+    }
     match p[3] {
         255 => p,
         0 => TRANSPARENT,
@@ -695,14 +707,26 @@ fn dn_max(a: f32, b: f32) -> f32 {
     if a.is_nan() || b.is_nan() { f32::NAN } else { a.max(b) }
 }
 
-/// A raw (premultiplied) pixel as Skia's float pipeline loads it.
+/// A raw pixel as Skia's float pipeline loads it, premultiplied: a premultiplied bitmap's bytes as they are, an
+/// unpremultiplied one's ([`straight`]) multiplied by alpha in float (the pipeline's `premul` stage).
 fn raw_f(c: Px) -> [f32; 4] {
+    if straight() {
+        let a = c[3] as f32 / 255.0;
+        return [c[0] as f32 / 255.0 * a, c[1] as f32 / 255.0 * a, c[2] as f32 / 255.0 * a, a];
+    }
     let p = to_raw(c);
     p.map(|v| v as f32 / 255.0)
 }
 
-/// Skia's store of a float premultiplied pixel, read back straight.
+/// Skia's store of a float premultiplied pixel, read back straight. Into an unpremultiplied bitmap the pipeline
+/// divides by alpha first (`unpremul`) and stores the straight colour.
 fn store_f(o: [f32; 4]) -> Px {
+    if straight() {
+        let a = o[3].clamp(0.0, 1.0);
+        let scale = if a > 0.0 { 1.0 / a } else { 0.0 };
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        return [q(o[0] * scale), q(o[1] * scale), q(o[2] * scale), q(a)];
+    }
     from_raw(o.map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8))
 }
 
@@ -949,24 +973,17 @@ fn lomo(s: &RgbaImage, v: &Values) -> RgbaImage {
     const LOMO: [f32; 20] = [1.3, 0.05, -0.05, 0.0, 0.02, -0.02, 1.1, -0.02, 0.0, 0.01, -0.05, 0.0, 0.9, 0.0, -0.02, 0.0, 0.0, 0.0, 1.0, 0.0];
     let colored = color_matrix(s, &mix_with_identity(&LOMO, k));
     // The vignette: a radial gradient from `SKColors.Transparent` (white at zero alpha) at half the radius to black at
-    // `180 * strength` alpha at the corners, interpolated unpremultiplied (so it is grayish midway), drawn source-over.
+    // `180 * strength` alpha at the corners, interpolated unpremultiplied (so it is grayish midway), drawn source-over
+    // with a paint that isn't antialiased.
     let (w, h) = (s.width() as f32, s.height() as f32);
-    let (cx, cy) = (w / 2.0, h / 2.0);
-    let radius = (w * w + h * h).sqrt() * 0.5;
-    let edge_alpha = (180.0 * k) as u8 as f32 / 255.0;
-    let src = Src::new(&colored);
-    par_rows(src.w, src.h, |y, row| {
-        let dy = (y as f32 + 0.5 - cy) / radius;
-        for (x, out) in row.iter_mut().enumerate() {
-            let dx = (x as f32 + 0.5 - cx) / radius;
-            let t = (dx * dx + dy * dy).sqrt();
-            let f = ((t - 0.5) / 0.5).clamp(0.0, 1.0);
-            let ga = edge_alpha * f;
-            let gc = (1.0 - f) * ga;
-            let d = raw_f(src.at(x, y));
-            *out = store_f([gc + d[0] * (1.0 - ga), gc + d[1] * (1.0 - ga), gc + d[2] * (1.0 - ga), ga + d[3] * (1.0 - ga)]);
-        }
-    })
+    let radius = diagonal_of(s) * 0.5;
+    let colors = [[255, 255, 255, 0], [0, 0, 0, (180.0 * k) as u8]];
+    let mut canvas = canvas_from_image(&colored);
+    let shader = sharex_render::sk_shader::Shader::radial((w / 2.0, h / 2.0), radius, &colors, Some(&[0.5, 1.0]), sharex_render::sk_shader::TileMode::Clamp);
+    if let Some(shader) = shader {
+        canvas.fill_rect_shader(0.0, 0.0, w, h, &shader, sharex_render::sk_canvas::BlendMode::SrcOver, false);
+    }
+    from_canvas(&canvas)
 }
 
 #[cfg(test)]
@@ -1054,8 +1071,10 @@ mod tests {
         for id in changes {
             assert_ne!(run(id, &src, &[]), src, "{id} should change the image");
         }
+        // As C#'s `source.Copy()` of a premultiplied bitmap hands it back.
+        let held = premultiplied_round_trip(&src).unwrap_or_else(|| src.clone());
         for id in keeps {
-            assert_eq!(run(id, &src, &[]), src, "{id} should keep the image at its defaults");
+            assert_eq!(run(id, &src, &[]), held, "{id} should keep the image at its defaults");
         }
     }
 
@@ -1068,8 +1087,9 @@ mod tests {
         assert_eq!(run("posterize", &one([60, 200, 128, 255]), &[("levels", Value::Number(2.0))]).get_pixel(0, 0).0, [0, 255, 255, 255]);
         assert_eq!(run("exposure", &one([100, 50, 200, 255]), &[("amount", Value::Number(1.0))]).get_pixel(0, 0).0, [200, 100, 255, 255]);
         assert_eq!(run("channel_swap", &one([1, 2, 3, 255]), &[("mode", Value::Choice(3))]).get_pixel(0, 0).0, [3, 1, 2, 255]);
-        // Gamma 2: (128 / 255)^(1/2) * 255 = 180.66, truncated.
-        assert_eq!(run("gamma", &one([128, 0, 255, 77]), &[("amount", Value::Number(2.0))]).get_pixel(0, 0).0, [180, 0, 255, 77]);
+        // Gamma 2 on 128 at alpha 77, which reads back as 129 (premultiplied 39): (129 / 255)^(1/2) * 255 = 181.37,
+        // truncated.
+        assert_eq!(run("gamma", &one([128, 0, 255, 77]), &[("amount", Value::Number(2.0))]).get_pixel(0, 0).0, [181, 0, 255, 77]);
         let levels = run("levels", &one([100, 150, 200, 255]), &[("input_black", Value::Number(100.0)), ("input_white", Value::Number(200.0))]);
         assert_eq!(levels.get_pixel(0, 0).0, [0, 128, 255, 255]);
         let stretched = run("auto_contrast", &from_pixels(2, 1, vec![[50, 50, 50, 255], [150, 150, 150, 255]]), &[("clip_percent", Value::Number(0.0))]);

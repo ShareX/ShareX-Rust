@@ -2,6 +2,8 @@
 //! `AnalyzeImageOptionsViewModel`): the provider, its API key and model, and the window's behaviour, edited on a copy
 //! that Save hands back. A modal dialog of the Analyze image window, centred on it.
 
+use sharex_ui::tooltip::TooltipExt as _;
+use sharex_ui::fonts::TextFont as _;
 use crate::analyze_image_window::{auto_combo, heading, provider, request_settings, send, tool_panel};
 use crate::state::AppState;
 use gpui::component::input::{InputEvent, InputState};
@@ -15,6 +17,7 @@ use sharex_l10n::{tools as t, tr};
 use sharex_theme::Palette;
 use sharex_tools::analyze_image as ai;
 use sharex_ui::combo::{self, ComboKeys};
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 use sharex_ui::controls::{button_frame, button_icon, button_text, ButtonContent};
 use sharex_ui::fields::by_value;
 use sharex_ui::{dialog, edit_combo, fields, form, hsla, icon, Theme};
@@ -27,18 +30,26 @@ type OnClosed = Rc<dyn Fn(Option<AIOptions>, &mut App)>;
 pub fn show(options: AIOptions, owner: &mut Window, on_closed: impl Fn(Option<AIOptions>, &mut App) + 'static, cx: &mut App) -> bool {
     // Width 650, Height 590, MinWidth 580, MinHeight 540, CenterOwner.
     let dialog_size = size(px(650.0), px(590.0));
+    let display = owner.display(cx).map(|d| d.id());
     let owner_bounds = owner.bounds();
-    let origin = point(
-        owner_bounds.origin.x + (owner_bounds.size.width - dialog_size.width) / 2.0,
-        owner_bounds.origin.y + (owner_bounds.size.height - dialog_size.height) / 2.0,
-    );
+    // Centred on the owner's frame where window rectangles are known (Windows), else on its client area.
+    let bounds = match crate::platform::window_rect(owner) {
+        Some(rect) => sharex_ui::window_place::centered_on_owner(Some(rect), display, dialog_size, cx),
+        None => Bounds::new(
+            point(
+                owner_bounds.origin.x + (owner_bounds.size.width - dialog_size.width) / 2.0,
+                owner_bounds.origin.y + (owner_bounds.size.height - dialog_size.height) / 2.0,
+            ),
+            dialog_size,
+        ),
+    };
     let title = SharedString::from(tr(t::AnalyzeImageOptionsWindow_ShareX_Analyze_image_options));
     let window_options = gpui::WindowOptions {
-        window_bounds: Some(gpui::WindowBounds::Windowed(Bounds::new(origin, dialog_size))),
+        window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
         window_min_size: Some(size(px(580.0), px(540.0))),
         is_resizable: true,
-        display_id: owner.display(cx).map(|d| d.id()),
+        display_id: display,
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
@@ -310,7 +321,7 @@ impl OptionsDialog {
         let mut el = div().relative().flex().child(trigger);
         if open {
             let list = form::combo_list(SharedString::from(format!("{id}-list")), names, selected.unwrap_or(usize::MAX), 100.0, list_keys, p, move |i, w, cx| select(i, w, cx));
-            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el
     }
@@ -383,7 +394,7 @@ impl OptionsDialog {
                 cx.notify();
             }));
             let list = edit_combo::list(&nav, keys, list, cx);
-            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el
     }
@@ -515,6 +526,7 @@ fn missing_key(missing: ai::MissingKey) -> &'static str {
 
 impl Render for OptionsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let idle = !self.busy;
@@ -539,7 +551,7 @@ impl Render for OptionsDialog {
                 self.icon_button("analyze-api-key-page", i::KEY, tr(t::AnalyzeImageOptionsWindow_API_key_page), true, &p, |this, _, _| {
                     sharex_core::shell::open_url(ai::api_key_page(provider(this.options.provider)))
                 }, cx)
-                .tooltip(|window, cx| sharex_ui::tooltip::Tooltip::view(tr(t::AnalyzeImageOptionsWindow_Get_API_key).into(), window, cx)),
+                .button_tip(tr(t::AnalyzeImageOptionsWindow_Get_API_key)),
             );
         let o = &self.options;
         let behavior = tool_panel(&p)
@@ -550,16 +562,19 @@ impl Render for OptionsDialog {
             .child(self.switch_row("analyze-auto-region", tr(t::AnalyzeImageOptionsWindow_Capture_a_region_when_opened_without_an_image), o.auto_start_region, |o, v| o.auto_start_region = v, &p, cx))
             .child(self.switch_row("analyze-auto-analyze", tr(t::AnalyzeImageOptionsWindow_Analyze_automatically_when_opened), o.auto_start_analyze, |o, v| o.auto_start_analyze = v, &p, cx))
             .child(self.switch_row("analyze-auto-copy", tr(t::AnalyzeImageOptionsWindow_Copy_result_automatically), o.auto_copy_result, |o, v| o.auto_copy_result = v, &p, cx));
+        let options_scroll = sharex_ui::focus::keyed_scroll("analyze-options-scroll", window, cx);
         let body = div()
             .id("analyze-options-scroll")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&options_scroll)
             .flex()
             .flex_col()
             .gap(px(12.0))
             .child(self.provider_panel(&p, window, cx))
-            .child(behavior);
+            .child(behavior)
+            .vertical_scroll_bar(&options_scroll, cx);
         let text_button = |id: &'static str, label: &'static str, f: fn(&mut Self, &mut Window, &mut Context<Self>), cx: &mut Context<Self>| {
             sharex_ui::a11y::name(dialog::button_for(id, ButtonContent::Text, idle, &p), label)
                 .flex_none()
@@ -586,7 +601,7 @@ impl Render for OptionsDialog {
                 }
             }))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)

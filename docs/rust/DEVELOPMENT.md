@@ -13,15 +13,16 @@ cargo run -p sharex -- --image-editor path/to/image.png    # the standalone Imag
 cargo test --workspace
 ```
 
-A build makes two executables, which ship together in one folder (the C# app's `ShareX.exe` and
-`ShareX_NativeMessagingHost.exe`):
+A build makes three executables, which ship together in one folder (matching C# `ShareX.exe` and
+`ShareX_NativeMessagingHost.exe`, plus the lightweight Linux/cross-platform hotkey trigger client):
 
 - `sharex`: ShareX. `cargo build` builds only this one (`default-members`).
+- `sharex-trigger`: lightweight hotkey trigger client (`cargo build -p sharex-trigger`) that forwards capture jobs, tasks, or files to a running `sharex` instance over `sharex-ipc` without starting GPUI.
 - `sharex-native-messaging-host`: the browser extension's native messaging host (`cargo build -p
   sharex-native-messaging-host`). On Windows its build also puts `host-manifest-chrome.json` and
   `host-manifest-firefox.json` next to the executables; the Integration page registers those files with Chrome and
-  Firefox, and they name the host by its file name. A release builds both (`cargo build --release -p sharex -p
-  sharex-native-messaging-host`) and ships the two executables, the two manifests, `ShareX_File_Icon.ico`, the OCR models in `Models/` (copied there by `sharex-ocr`'s build) and ONNX Runtime, which `sharex-onnx`'s build downloads once from NuGet and copies there: `onnxruntime.dll`, `onnxruntime_providers_shared.dll` and `DirectML.dll` (for the Background remover's GPU device) on Windows, `libonnxruntime.so` and `libonnxruntime_providers_shared.so` on Linux, `libonnxruntime.dylib` on macOS. Without them ShareX still starts and only OCR and the Background remover report ONNX Runtime missing. Offline, set `SHAREX_ONNXRUNTIME_SKIP_DOWNLOAD=1` or `CARGO_NET_OFFLINE=true` (`cargo --offline` alone doesn't tell the build script) and point `ORT_DYLIB_PATH` at a library.
+  Firefox, and they name the host by its file name. A release builds all binaries (`cargo build --release -p sharex -p
+  sharex-trigger -p sharex-native-messaging-host`) and ships the executables, the two manifests, `ShareX_File_Icon.ico`, the OCR models in `Models/` (copied there by `sharex-ocr`'s build) and ONNX Runtime, which `sharex-onnx`'s build downloads once from NuGet and copies there: `onnxruntime.dll`, `onnxruntime_providers_shared.dll` and `DirectML.dll` (for the Background remover's GPU device) on Windows, `libonnxruntime.so` and `libonnxruntime_providers_shared.so` on Linux, `libonnxruntime.dylib` on macOS (Apple silicon only: Microsoft ships none for Intel macOS). The packaging scripts in `packaging/` copy them and stop when one is missing. Without them ShareX still starts and only OCR and the Background remover report ONNX Runtime missing. Offline, set `SHAREX_ONNXRUNTIME_SKIP_DOWNLOAD=1` or `CARGO_NET_OFFLINE=true` (`cargo --offline` alone doesn't tell the build script) and point `ORT_DYLIB_PATH` at a library.
 
 Without `-portable` (or `-sandbox`, which saves nothing) ShareX uses the real personal folder (`Documents/ShareX` or the
 path in `PersonalPath.cfg`) and writes its settings there on exit, like the C# ShareX: use `-portable` while developing.
@@ -32,6 +33,59 @@ Dependencies are optimized in debug builds (`[profile.dev.package."*"]`) because
 workspace crates stay fast to compile.
 
 Linux needs the packages listed in `.github/workflows/rust.yml`.
+
+## GPUI Kit source
+
+Read the source when you debug a window, input, layout or control problem. ShareX has two layers under it:
+
+| Layer | Crates | Source |
+|---|---|---|
+| GPUI Kit: controls, theme, assets | `gpui-kit`, `gpui-component`, `gpui-component-macros`, `gpui-base`, `gpui-kit-assets` | [ShareX/gpui-kit](https://github.com/ShareX/gpui-kit) (private), branch `sharex`: the upstream tag that `Cargo.toml` pins, plus the patches in its `PATCHES.md`. Clone it next to this checkout, as `../gpui-kit` |
+| GPUI itself: windows, input, text, rendering and the platform code | `gpui-pre` and `gpui-pre-*` | Not in that repo. They are snapshots of Zed's GPUI published to crates.io; each crate's `description` names the Zed commit. Cargo unpacks the source that gets built under `~/.cargo/registry/src/*/`. `cargo metadata --format-version 1` gives each crate's folder as `manifest_path` |
+
+```sh
+git clone -b sharex https://github.com/ShareX/gpui-kit.git ../gpui-kit
+```
+
+If you can't open the private repo, upstream [longbridge/gpui-kit](https://github.com/longbridge/gpui-kit) at the same
+tag is the same code while `PATCHES.md` lists no patches.
+
+ShareX builds the published crates, so a normal build needs no clone. To add logging or try a fix in GPUI Kit, build
+against the clone:
+
+```sh
+cargo build -p sharex --config scripts/gpui-kit-local.toml
+```
+
+The clone must be at the version `Cargo.toml` pins: Cargo ignores a patch of any other version and warns that it was not
+used. This build rewrites `Cargo.lock`, so restore it afterwards (`git restore Cargo.lock`, which also drops any other
+change to it that you haven't committed) and never commit it from such a build. A fix worth keeping goes on the `sharex`
+branch as its own commit with a row in `PATCHES.md`; ShareX only picks it up once its dependency points at it, which
+needs a PR of its own.
+
+`gpui-pre-linux` is the exception to the table above: ShareX builds it, patched, from the public
+[ShareX/gpui-pre-linux](https://github.com/ShareX/gpui-pre-linux) (see [DEPENDENCIES.md](DEPENDENCIES.md)). Cargo fetches
+it itself, with no clone or sign-in, and its source is under `~/.cargo/git/checkouts/`. To change it, commit on its
+`sharex` branch, add or update the row in its `PATCHES.md`, then move `rev` in the root `Cargo.toml` and update
+`Cargo.lock` in a PR of its own.
+
+When you move to a new GPUI Kit version, update `sharex` as `PATCHES.md` describes. With default features off,
+`Cargo.toml` must keep `gpui-pre` (the engine) and `x11` (Linux X11). `crates/sharex-ui/src/sys/windows.rs` wraps GPUI's
+`Platform` trait: compare the trait with the old version, because a new method that has a default builds without being
+passed through.
+
+A build and its tests don't show what the app looks like, so compare screenshots of the old and the new version after
+an upgrade. With 0.12.0 everything built and passed while the text in every text box was near black on the dark theme:
+GPUI Kit now paints it in its own theme's colour. `sharex_ui::text_menu::inherit_text_color` gives it back the colour of
+the box around it, and `crates/sharex-ui/tests/text_box_colour.rs` checks that in a headless window.
+
+## Measuring Region Capture startup
+
+`SHAREX_PROFILE_STARTUP=1` logs `startup: <ms> ms <step>` lines from the hotkey or `-RectangleRegion` command to each
+overlay's first frame (`sharex-capture/src/profile.rs`); a launch that starts the capture also logs when its process
+started. On Windows, `pwsh scripts/measure-region-startup.ps1 -Runs 15` measures a running ShareX and `-Cold` a new
+launch each run, in a `-sandbox` ShareX, and prints each step's median, min and max. Build release first. `-Compare`
+measures the debug and the release build and prints their medians side by side.
 
 ## A string that exists only in the Rust app
 
@@ -96,6 +150,27 @@ screenshots by file name and writes composites, zoomed crops and `report.md`; `-
 vertical shift from marking the rest of the window as changed. `publish` posts that report to a pull request from your
 own machine (no CI minutes). A feature is checked when the remaining differences are only antialiasing of identical
 shapes.
+
+### At 125% and 150% on a 100% display (Windows)
+
+Neither app has a scale setting of its own on Windows: GPUI and Avalonia both take the scale from `GetDpiForWindow` and
+`GetDpiForMonitor` (`AVALONIA_GLOBAL_SCALE_FACTOR` is read on X11 only). `SHAREX_DEBUG_SCALE_FACTOR` makes one process
+see every display at another scale without changing the system's settings: a debug build of the Rust app reads it
+(`crates/sharex-ui/src/sys/windows_scale.rs`), and the C# app reads it through a .NET startup hook:
+
+```sh
+dotnet build scripts/scale-override -c Release -o %TEMP%\scale-override
+set SHAREX_DEBUG_SCALE_FACTOR=1.25
+target\debug\sharex.exe -portable -multi ...
+set DOTNET_STARTUP_HOOKS=%TEMP%\scale-override\ScaleOverride.dll
+ShareX.exe -portable -multi ...
+```
+
+Both write the same three answers over the start of `GetDpiForWindow`, `GetDpiForMonitor` and
+`AdjustWindowRectExForDpi`, in that process only (x86-64). The client area is then laid out, rounded and drawn as on a
+real display at that scale; compare client areas (`PrintWindow` with `PW_CLIENTONLY`). The frame Windows draws round a
+window stays at the real scale (16 x 39 at 100% where 125% would be 18 x 47 and 150% 22 x 56), and so do the system's
+own windows (file dialogs, the tray menu) and the cursor. Screen capture sees the wrong scale: don't capture with it.
 
 ## Porting rules
 

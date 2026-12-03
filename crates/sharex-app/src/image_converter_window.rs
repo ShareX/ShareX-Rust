@@ -7,9 +7,12 @@
 //! WebP and JPEG chroma subsampling are what the logic crate does today (spec gap #157): lossy WebP shows no preview
 //! and Convert reports the encoder's error; the subsampling choice is kept but the output is 4:4:4.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
+use sharex_ui::tooltip::TooltipExt as _;
 use crate::image_resizer_window::{
     image_bounds, image_count_text, is_nav_modifiers, is_select_all_key, paint_checkerboard, path_text, row_label,
-    section_heading, text_block, tool_panel, ImageList,
+    section_heading, tool_panel, ImageList,
 };
 use gpui::component::input::{InputEvent, InputState};
 use gpui::{
@@ -20,16 +23,25 @@ use gpui::{
 };
 use sharex_core::text::enum_description;
 use sharex_icons::app as i;
-use sharex_l10n::{tools as s, tr};
+use sharex_l10n::{main as m, tools as s, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_tools::image_converter::{
     self as converter, BmpBitDepth, ConvertOptions, GifQuality, ImageConverterOutputFormat as Format, JpegSubsampling,
     PngBitDepth, PngFilter,
 };
-use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+
+/// A one-line 13px `TextBlock`'s height: Avalonia rounds its line up to whole device pixels (18 at 100%, 26 device
+/// pixels at 150%, where 18px would be 27).
+fn text_line() -> f32 {
+    sharex_ui::form::text_block_line_scaled(13.0)
+}
+
+/// The background color's picker: `ColorPicker` with `IsAlphaEnabled="False" IsAlphaVisible="False"`
+/// (`ImageConverterWindow.axaml:145`).
+const BACKGROUND_PICKER: ColorPickerKind = ColorPickerKind::ColorPickerOpaque;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::scroll_bar::ScrollBarExt;
-use sharex_ui::tooltip::Tooltip;
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form, form::combo_list, hsla, icon, slider::Slider, Theme};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,7 +50,7 @@ use std::time::Duration;
 /// `ToolsIntegration.ShowImageConverterWindow`: opens a new window, with `files` already added (`AddFiles`).
 pub fn show(files: Vec<PathBuf>, cx: &mut App) {
     // Width 1180, Height 650, MinWidth 960, MinHeight 560, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1180.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1180.0), px(650.0)), cx);
     let title = SharedString::from(tr(s::ImageConverterWindow_Image_converter));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -208,6 +220,8 @@ pub struct ImageConverterWindow {
     file_name_input: Entity<InputState>,
     open_combo: Option<Combo>,
     picker: Option<(Entity<ColorPicker>, Subscription)>,
+    /// The Output panel's rows, for the Grid's `RowSpacing="10"` (#1087).
+    output_rows: sharex_ui::layout_round::Measured,
     preview: Option<Preview>,
     preview_size: String,
     preview_loading: bool,
@@ -240,6 +254,7 @@ impl ImageConverterWindow {
             file_name_input,
             open_combo: None,
             picker: None,
+            output_rows: Default::default(),
             preview: None,
             preview_size: String::new(),
             preview_loading: false,
@@ -348,12 +363,7 @@ impl ImageConverterWindow {
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some(tr(s::ImageThumbnailerWindow_Add_images_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).multiple(true).title(tr(s::ImageThumbnailerWindow_Add_images_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
                 let _ = this.update_in(cx, |this, window, cx| this.add_files(paths, window, cx));
@@ -368,12 +378,7 @@ impl ImageConverterWindow {
     }
 
     fn browse_output_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(tr(s::ImageThumbnailerWindow_Choose_output_folder_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().start_folder_opt(sharex_ui::open_dialog::existing_folder(&self.output_folder)).title(tr(s::ImageThumbnailerWindow_Choose_output_folder_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(folder) = paths.into_iter().next()
@@ -441,7 +446,7 @@ impl ImageConverterWindow {
             return;
         }
         let [r, g, b, _] = self.options.background_color.0;
-        let picker = cx.new(|cx| ColorPicker::new(Rgba8 { r, g, b, a: 255 }, window, cx).rgb_only());
+        let picker = cx.new(|cx| ColorPicker::new(Rgba8 { r, g, b, a: 255 }, window, cx).kind(BACKGROUND_PICKER));
         let subscription = cx.subscribe_in(&picker, window, |this: &mut Self, _, e: &ColorPickerEvent, window, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
                 // `IsAlphaEnabled="False"`: the color is always opaque.
@@ -468,7 +473,7 @@ impl ImageConverterWindow {
             _ => None,
         };
         if let Some(hint) = hint {
-            button = button.aria_description(hint).tooltip(move |w, cx| Tooltip::view(hint.into(), w, cx));
+            button = button.aria_description(hint).tip(hint);
         }
         let select = std::rc::Rc::new(fields::by_value(cx, move |this: &mut Self, index: usize, window, cx| {
             this.open_combo = None;
@@ -493,14 +498,14 @@ impl ImageConverterWindow {
         if self.open_combo == Some(combo) {
             let list = combo_list(SharedString::from(format!("{id}-list")), items, selected, 180.0, list_keys, p, move |i, w, cx| select(i, w, cx));
             // Kept inside the window, as Avalonia's popup moves to stay on screen.
-            el = el.child(div().absolute().top(px(44.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el
     }
 
     /// A row label with a tooltip (`ToolTip.Tip`), wrapping in its column like the `TextWrapping="Wrap"` labels.
     fn hint_label(id: &'static str, text: &'static str, hint: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
-        row_label(text, p).id(id).tooltip(move |w, cx| Tooltip::view(hint.into(), w, cx))
+        row_label(text, p).id(id).tip(hint)
     }
 
     /// A `Grid ColumnDefinitions="110,*,Auto"` row: the label, a slider in the `*` column and its value.
@@ -524,7 +529,7 @@ impl ImageConverterWindow {
                 div()
                     .id(SharedString::from(format!("{id}-slider")))
                     .flex_1()
-                    .when_some(hint, |d, hint| d.tooltip(move |w, cx| Tooltip::view(hint.into(), w, cx)))
+                    .when_some(hint, |d, hint| d.tip(hint))
                     .child(slider),
             )
             .child(div().min_w(px(40.0)).child(text))
@@ -533,7 +538,7 @@ impl ImageConverterWindow {
     /// A label above its combo box (the `StackPanel Spacing="8"` of the PNG, BMP, GIF and JPEG options).
     fn stacked(label: AnyElement, combo: impl IntoElement) -> gpui::Div {
         // A one-line TextBlock takes 18px after Avalonia's layout rounding (measured on the reference).
-        div().flex().flex_col().items_start().gap(px(8.0)).child(div().min_h(px(18.0)).child(label)).child(combo)
+        div().flex().flex_col().items_start().gap(px(8.0)).child(div().min_h(px(text_line())).child(label)).child(combo)
     }
 
     /// `Grid.Row="2"`: the options of the chosen format.
@@ -622,7 +627,7 @@ impl ImageConverterWindow {
             color = color.child(
                 div().absolute().top(px(36.0)).left_0().child(
                     gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(
-                        div().id("convert-background-popup").occlude().bg(hsla(p.control_background)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
+                        div().id("convert-background-popup").occlude().bg(hsla(p.control_background)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
                     ))
                     .with_priority(3),
                 ),
@@ -650,18 +655,20 @@ impl ImageConverterWindow {
         } else {
             div()
         };
-        let output = tool_panel(p)
-            .p(px(16.0))
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(section_heading(tr(s::ImageThumbnailerWindow_Output), p))
-            .child(row(tr(s::ImageConverterWindow_OutputFormat), self.combo(Combo::Format, p, window, cx).into_any_element()))
-            .child(self.format_options(p, window, cx))
-            .child(jpeg_subsampling)
-            .child(background)
-            .child(row_label(tr(s::ImageConverterWindow_FileNameTemplate), p).min_h(px(18.0)))
-            .child(fields::text_box_for(&gpui::Focusable::focus_handle(&self.file_name_input, cx), true, p).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.file_name_input), tr(s::ImageConverterWindow_FileNameTemplate)), &self.file_name_input)));
+        // Avalonia places the Grid's rows at the running sum of their heights and the 10px spacings, rounded, so at 125%
+        // (12.5 device pixels) the gaps alternate 13 and 12.
+        let rows = vec![
+            section_heading(tr(s::ImageThumbnailerWindow_Output), p).into_any_element(),
+            row(tr(s::ImageConverterWindow_OutputFormat), self.combo(Combo::Format, p, window, cx).into_any_element()).into_any_element(),
+            self.format_options(p, window, cx).into_any_element(),
+            jpeg_subsampling.into_any_element(),
+            background.into_any_element(),
+            row_label(tr(s::ImageConverterWindow_FileNameTemplate), p).min_h(px(text_line())).into_any_element(),
+            fields::text_box_for(&gpui::Focusable::focus_handle(&self.file_name_input, cx), true, p)
+                .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.file_name_input), tr(s::ImageConverterWindow_FileNameTemplate)), &self.file_name_input))
+                .into_any_element(),
+        ];
+        let output = tool_panel(p).p(px(16.0)).flex().flex_col().children(self.output_rows.column(rows, 10.0, false, window.scale_factor()));
         let folder = tool_panel(p).p(px(16.0)).flex().items_center().gap(px(8.0)).child(path_text(self.output_folder.clone(), p).flex_1()).child(
             sharex_ui::a11y::name(dialog::button("convert-browse", p), tr(s::ImageThumbnailerWindow_Browse))
                 .child(tr(s::ImageThumbnailerWindow_Browse))
@@ -786,18 +793,16 @@ impl ImageConverterWindow {
                         .gap(px(8.0))
                         .child(
                             sharex_ui::a11y::name(dialog::button_for("convert-add", sharex_ui::controls::ButtonContent::TextBlock, true, p), tr(s::ImageThumbnailerWindow_Add))
-                                .gap(px(8.0))
-                                .child(sharex_ui::controls::button_icon(i::PLUS, 12.0, false, true, p))
-                                .child(text_block(tr(s::ImageThumbnailerWindow_Add), cx))
+                                .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(i::PLUS, size, false, true, p), sharex_ui::fields::button_text_block(tr(s::ImageThumbnailerWindow_Add), cx)))
                                 .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
                         )
                         .child(
-                            sharex_ui::controls::button_frame("convert-remove", p, false, !can_remove)
+                            sharex_ui::a11y::name(sharex_ui::controls::button_frame("convert-remove", p, false, !can_remove), tr(m::AccessibleName_Remove))
                                 .min_h(px(40.0))
                                 .px(px(10.0))
                                 .flex()
                                 .items_center()
-                                .child(sharex_ui::controls::button_icon(i::TRASH, 12.0, false, can_remove, p))
+                                .child(sharex_ui::fields::icon_only(40.0, 13.0, |size| sharex_ui::controls::button_icon(i::TRASH, size, false, can_remove, p)))
                                 .when(can_remove, |d| d.on_click(cx.listener(|this, _, window, cx| this.remove(window, cx)))),
                         )
                         .child(div().flex_1().flex().justify_end().text_color(hsla(p.text_secondary)).child(image_count_text(self.list.images.len()))),
@@ -890,7 +895,7 @@ impl ImageConverterWindow {
                 .child(
                     div()
                         .bg(hsla(p.background_toolbar))
-                        .border_b_1()
+                        .scaled_border_b(1.0)
                         .border_color(hsla(p.border))
                         .px(px(12.0))
                         // Padding 12,10 around a TextBlock line that Avalonia's layout rounding takes up to 18px.
@@ -908,6 +913,7 @@ impl ImageConverterWindow {
 
 impl Render for ImageConverterWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_convert = self.can_convert(cx);
@@ -920,7 +926,7 @@ impl Render for ImageConverterWindow {
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -948,17 +954,15 @@ impl Render for ImageConverterWindow {
                         .py(px(6.0))
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
                         .font_weight(FontWeight::NORMAL)
                         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, can_convert, &p).rest))
-                        .child(sharex_ui::controls::button_icon(i::REFRESH, 12.0, false, can_convert, &p))
-                        .child(text_block(tr(s::ImageConverterWindow_Convert_images), cx))
+                        .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(i::REFRESH, size, false, can_convert, &p), sharex_ui::fields::button_text_block(tr(s::ImageConverterWindow_Convert_images), cx)))
                         .when(can_convert, |d| d.on_click(cx.listener(|this, _, window, cx| this.convert(window, cx)))),
                 ),
             )
             .when(self.open_combo.is_some() || self.picker.is_some(), |d| {
                 let e = cx.entity().downgrade();
-                d.child(dismiss_layer(move |w, cx| {
+                d.child(dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |w, cx| {
                     let _ = e.update(cx, |v, cx| {
                         let key = v.open_combo.map_or(BACKGROUND_KEY, Combo::id);
                         sharex_ui::dismiss::closed_by_press(key, w.mouse_position());
@@ -978,6 +982,11 @@ impl Render for ImageConverterWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_picker_has_no_alpha_and_no_eyedropper() {
+        assert!(!BACKGROUND_PICKER.has_alpha() && !BACKGROUND_PICKER.has_eyedropper());
+    }
 
     #[test]
     fn each_combo_is_named_after_its_label() {

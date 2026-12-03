@@ -14,11 +14,13 @@
 //! - Changing the format while indexing runs indexes again when it finishes. Legacy skips the re-index then (it is
 //!   busy), so the output shown no longer matches the format selected.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui::component::Sizable as _;
 use gpui::{
-    div, prelude::FluentBuilder, px, relative, size, Animation, AnimationExt, App, AppContext, Bounds, ClickEvent,
+    div, prelude::FluentBuilder, px, relative, size, Animation, AnimationExt, App, AppContext, ClickEvent,
     Context, Entity, ExternalPaths, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions, Window, WindowBounds,
     WindowOptions,
@@ -46,7 +48,7 @@ pub const MAX_DEPTH: i32 = 1000;
 pub fn show(cx: &mut App) {
     let task = AppState::get(cx).default_task_settings();
     // Width 980, Height 680, MinWidth 820, MinHeight 580, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(980.0), px(680.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(980.0), px(680.0)), cx);
     let title = SharedString::from(tr(s::DirectoryIndexerWindow_ShareX_Directory_Indexer));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -75,7 +77,7 @@ pub fn show(cx: &mut App) {
 /// (`TaskHelpers.ExecuteJob` passes none for this job).
 pub fn index_folder_dialog(cx: &mut App) {
     let task = AppState::get(cx).default_task_settings();
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder(), cx);
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await
             && let Some(folder) = paths.into_iter().next()
@@ -468,12 +470,7 @@ impl DirectoryIndexerWindow {
         if self.busy {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(tr(s::DirectoryIndexerWindow_Select_folder_to_index_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(tr(s::DirectoryIndexerWindow_Select_folder_to_index_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(folder) = paths.into_iter().next()
@@ -496,12 +493,7 @@ impl DirectoryIndexerWindow {
         if self.busy {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(tr(s::DirectoryIndexerWindow_Select_CSS_file_dialog).into()),
-        });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(crate::picker_types::css_types()).title(tr(s::DirectoryIndexerWindow_Select_CSS_file_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(file) = paths.into_iter().next()
@@ -587,9 +579,11 @@ impl DirectoryIndexerWindow {
         cx.notify();
         let name = save_file_name(&self.folder, self.source_output);
         let dir = PathBuf::from(&self.folder);
-        let receiver = cx.prompt_for_new_path(&dir, Some(&name));
-        let bytes = saved_bytes(&self.source);
         let ext = extension(self.source_output);
+        // `FileTypeChoices`: "<EXT> file", then All.
+        let types = [sharex_ui::save_dialog::FileType::new(tr(s::DirectoryIndexerWindow_File_type).replace("{0}", &ext.to_uppercase()), &[ext]), sharex_ui::save_dialog::FileType::all("All")];
+        let receiver = sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&name), &types, cx);
+        let bytes = saved_bytes(&self.source);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = receiver.await else {
                 let _ = this.update(cx, |this, cx| {
@@ -652,25 +646,15 @@ impl DirectoryIndexerWindow {
 
     /// A `NumericUpDown` (height 40) with its placeholder: the number box, with the two spinner buttons side by side.
     fn depth_box(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let hover = hsla(p.control_background_hover);
-        let spin = |suffix: &'static str, key: &'static str, delta: i32, last: bool| {
-            div()
-                .id(SharedString::from(format!("indexer-depth-{suffix}")))
-                .w(px(34.0))
-                .h_full()
-                .border_l_1()
-                .border_color(hsla(p.border))
-                .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(move |s| s.bg(hover))
-                .on_click(cx.listener(move |this, _, window, cx| this.step_depth(delta, window, cx)))
-                .child(icon(key, 24.0, p.text))
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let value = self.settings.max_depth_level;
+        let spin = |suffix: &'static str, up: bool, delta: i32| {
+            let on = if up { value < MAX_DEPTH } else { value > 0 };
+            sharex_ui::form::spin_button(SharedString::from(format!("indexer-depth-{suffix}")), up, on, p, cx.listener(move |this, _, window, cx| this.step_depth(delta, window, cx)))
         };
         // `TextAlignment="Center"`: the input is as wide as its text (and the caret), centred in the box.
         let text = SharedString::from(self.depth_input.read(cx).value().to_string());
-        let run = gpui::TextRun { len: text.len(), font: gpui::font(sharex_ui::fonts::INTER), color: hsla(p.text), background_color: None, underline: None, strikethrough: None };
+        let run = gpui::TextRun { len: text.len(), font: sharex_ui::fonts::font(sharex_ui::fonts::INTER), color: hsla(p.text), background_color: None, underline: None, strikethrough: None };
         let text_width = f32::from(window.text_system().shape_line(text, px(13.0), &[run], None).width).ceil() + 2.0;
         fields::text_box(p)
             .flex_1()
@@ -683,7 +667,7 @@ impl DirectoryIndexerWindow {
                     .child(div().w(px(text_width)).child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&self.depth_input).appearance(false).px_0(), tr(s::DirectoryIndexerWindow_Maximum_depth)), &self.depth_input))),
             )
             .children(fields::watermark(&self.depth_input, tr(s::DirectoryIndexerWindow_0_is_unlimited), 8.0, cx))
-            .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", i::CHEVRON_UP, 1, false)).child(spin("down", i::CHEVRON_DOWN, -1, true)))
+            .child(sharex_ui::text_menu::keeps_press(div().h_full().flex()).child(spin("up", true, 1)).child(spin("down", false, -1)))
     }
 
     fn output_combo(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -693,7 +677,7 @@ impl DirectoryIndexerWindow {
             .map(|c| SharedString::from(if c.value == IndexerOutput::Txt { tr(s::DirectoryIndexerViewModel_Text) } else { c.name }))
             .collect();
         let selected = choices.iter().position(|c| c.value == self.settings.output).unwrap_or(0);
-        let trigger = sharex_ui::a11y::name(fields::combo("indexer-output", names.get(selected).cloned(), "", true, p), tr(s::DirectoryIndexerWindow_Output_format)).on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+        let trigger = sharex_ui::a11y::name(fields::combo("indexer-output", names.get(selected).cloned(), "", true, p).font_weight(gpui::FontWeight::NORMAL), tr(s::DirectoryIndexerWindow_Output_format)).on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
             if sharex_ui::dismiss::just_closed("indexer-output", e) {
                 return;
             }
@@ -716,9 +700,10 @@ impl DirectoryIndexerWindow {
         let (trigger, list_keys) = combo::attach("indexer-output", trigger, keys, p, window, cx);
         let mut el = div().relative().child(trigger);
         if self.output_open {
-            // The popup is as wide as the box (82px on the reference).
-            let list = form::combo_list("indexer-output-list", names, selected, 80.0, list_keys, p, move |i, w, cx| select(i, w, cx));
-            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
+            // The popup is as wide as the box (82px on the reference). The reference's `ItemTemplate` sets
+            // `FontWeight="Normal"`.
+            let list =form::combo_list_weighted("indexer-output-list", names, selected, 80.0, list_keys, gpui::FontWeight::NORMAL, p, move |i, w, cx| select(i, w, cx));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el
     }
@@ -814,17 +799,17 @@ impl DirectoryIndexerWindow {
                     .px(px(5.0))
                     .py(px(6.0))
                     .rounded(px(4.0))
-                    .border_1()
+                    .scaled_border(1.0)
                     .border_color(hsla(p.border))
                     .bg(hsla(p.control_background))
-                    .font_family("Consolas")
+                    .text_font("Consolas")
                     .text_size(px(13.0))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(hsla(p.text))
                     .child(sharex_ui::text_menu::frame(true))
                     .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(&self.output_view, cx), true, p))
                     .child(
-                        sharex_ui::text_menu::textarea(Textarea::new(&self.output_view)
+                        sharex_ui::text_area::clipped(gpui::component::Size::XSmall, sharex_ui::text_menu::textarea(Textarea::new(&self.output_view)
                             .appearance(false)
                             // Named after the panel's heading (D034).
                             .aria_label(tr(s::DirectoryIndexerWindow_Generated_output))
@@ -833,7 +818,7 @@ impl DirectoryIndexerWindow {
                             .text_size(px(13.0))
                             // Consolas 13 lines are 16.33 apart in the reference's TextBox (10 lines measured).
                             .line_height(px(16.33))
-                            .h_full(), &self.output_view),
+                            .h_full(), &self.output_view)),
                     ),
             );
         } else if has_source {
@@ -893,19 +878,16 @@ fn plain_button(id: &'static str, label: &'static str, enabled: bool, p: &Palett
 }
 
 /// A `Button` holding an icon and a `TextBlock` in a `StackPanel Spacing="8"`, drawn disabled when `enabled` is false.
-/// The text is the button's Inter in normal weight, as measured on the reference.
-fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette, cx: &App) -> gpui::Stateful<gpui::Div> {
     sharex_ui::content_text(sharex_ui::a11y::name(sharex_ui::controls::button_frame(id, p, false, !enabled), label))
         .min_h(px(40.0))
         .px(px(10.0))
         .py(px(6.0))
         .flex()
         .items_center()
-        .gap(px(8.0))
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
-        .child(sharex_ui::controls::button_icon(icon_key, 12.0, false, enabled, p))
-        .child(label)
+        .child(fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(icon_key, size, false, enabled, p), fields::button_text_block(label, cx)))
 }
 
 /// The empty and HTML states of the output: a 44px icon above wrapped, centred text, at most 390 wide.
@@ -924,7 +906,7 @@ fn notice(icon_key: &'static str, text: &'static str, p: &Palette) -> gpui::Div 
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
 fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
 /// `TextBlock.section-heading`: 15px in the text color.
@@ -939,6 +921,7 @@ fn path_text(text: String, p: &Palette) -> gpui::Div {
 
 impl Render for DirectoryIndexerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let can_index = self.can_index();
@@ -957,7 +940,7 @@ impl Render for DirectoryIndexerWindow {
                     .when(!self.busy, |d| d.on_click(cx.listener(|this, _, window, cx| this.browse_folder(window, cx)))),
             )
             .child(
-                icon_button("indexer-generate", i::FOLDER_SEARCH, tr(s::DirectoryIndexerWindow_Generate_output), can_index, &p)
+                icon_button("indexer-generate", i::FOLDER_SEARCH, tr(s::DirectoryIndexerWindow_Generate_output), can_index, &p, cx)
                     .when(can_index, |d| d.on_click(cx.listener(|this, _, window, cx| this.index(window, cx)))),
             );
         let actions = div()
@@ -970,11 +953,11 @@ impl Render for DirectoryIndexerWindow {
                 }),
             )
             .child(
-                icon_button("indexer-save", i::SAVE, tr(s::DirectoryIndexerWindow_Save_as), has_source && !self.saving, &p)
+                icon_button("indexer-save", i::SAVE, tr(s::DirectoryIndexerWindow_Save_as), has_source && !self.saving, &p, cx)
                     .when(has_source && !self.saving, |d| d.on_click(cx.listener(|this, _, window, cx| this.save_as(window, cx)))),
             )
             .child(
-                icon_button("indexer-upload", i::UPLOAD, tr(s::DirectoryIndexerWindow_Upload), has_source, &p)
+                icon_button("indexer-upload", i::UPLOAD, tr(s::DirectoryIndexerWindow_Upload), has_source, &p, cx)
                     .when(has_source, |d| d.on_click(cx.listener(|this, _, window, cx| this.upload(window, cx)))),
             );
         div()
@@ -983,7 +966,7 @@ impl Render for DirectoryIndexerWindow {
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .relative()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -998,7 +981,7 @@ impl Render for DirectoryIndexerWindow {
             .child(actions)
             .when(self.output_open, |d| {
                 let e = cx.entity().downgrade();
-                d.child(dismiss_layer(move |w, cx| {
+                d.child(dismiss_layer(sharex_ui::dismiss::Kind::Popup, move |w, cx| {
                     let _ = e.update(cx, |v, cx| {
                         sharex_ui::dismiss::closed_by_press("indexer-output", w.mouse_position());
                         v.output_open = false;

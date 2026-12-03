@@ -346,7 +346,6 @@ pub enum Kind {
         tail: Option<Point>,
         tail_placed: bool,
         tail_enabled: bool,
-        auto_size: bool,
     },
     /// A bitmap stretched over the annotation's rectangle: the Image, Clone, Emoji and Cursor tools
     /// (`ImageAnnotation` and its subclasses); `path` is the source file, if any.

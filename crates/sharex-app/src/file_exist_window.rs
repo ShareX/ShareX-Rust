@@ -16,6 +16,9 @@
 //! save (Cancel), where the reference overwrites the file; and Use unique name takes the next free name when the one
 //! the button shows was taken meanwhile (another task's window).
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
+use sharex_ui::tooltip::TooltipExt as _;
 use gpui::component::input::InputState;
 use gpui::{
     div, prelude::FluentBuilder, px, App, AppContext, AsyncApp, Context, Entity, FocusHandle, Focusable, FontWeight,
@@ -28,7 +31,6 @@ use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
 use sharex_theme::Palette;
 use sharex_ui::size_to_content::{fit_window, measure, Fit, Placement};
-use sharex_ui::tooltip::Tooltip;
 use sharex_ui::{content_text, hsla, icon, Theme};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -141,7 +143,7 @@ pub async fn handle_exists_file(path: PathBuf, action: FileExistAction, cx: &Asy
 pub fn ask(path: PathBuf, cx: &mut App) -> async_channel::Receiver<Option<PathBuf>> {
     let (reply, answer) = async_channel::bounded(1);
     // `Width="580"`, `SizeToContent="Height"`, `CanResize="False"`, `CenterScreen`; the height follows the content.
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(580.0), px(420.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, gpui::size(px(580.0), px(420.0)), cx);
     let title = SharedString::from(tr(m::FileExistWindow_Title));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -282,7 +284,7 @@ impl FileExistWindow {
             .flex()
             .items_center()
             .rounded(px(4.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .bg(hsla(p.control_background))
             .hover(move |s| s.bg(hover))
@@ -315,7 +317,8 @@ impl FileExistWindow {
                     .text_ellipsis()
                     .font_weight(FontWeight::NORMAL)
                     .text_color(hsla(p.text_secondary))
-                    .when(!tip.is_empty(), |d| d.tooltip(move |window, cx| Tooltip::view(tip.clone().into(), window, cx)))
+                    // None while its `Button` is disabled.
+                    .when(!tip.is_empty(), |d| d.button_tip_if_enabled(enabled, tip.clone()))
                     .child(file)
             }));
         sharex_ui::a11y::name(sharex_ui::controls::button_frame(id, p, false, !enabled), name)
@@ -348,7 +351,8 @@ fn file_name(path: &Path) -> String {
 }
 
 impl Render for FileExistWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let lh = theme.line_height;
@@ -363,7 +367,7 @@ impl Render for FileExistWindow {
             .px(px(10.0))
             .py(px(8.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(6.0))
             .flex()
@@ -380,9 +384,9 @@ impl Render for FileExistWindow {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .font_family("Cascadia Mono")
+                    .text_font("Cascadia Mono")
                     .font_weight(FontWeight::NORMAL)
-                    .tooltip(move |window, cx| Tooltip::view(path_tip.clone().into(), window, cx))
+                    .tip(path_tip.clone())
                     .child(path.clone()),
             );
 
@@ -416,7 +420,7 @@ impl Render for FileExistWindow {
             .map(sharex_ui::focus::tab_navigation)
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(lh))
             .font_weight(FontWeight::SEMIBOLD)

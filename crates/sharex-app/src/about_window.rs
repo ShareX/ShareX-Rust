@@ -6,8 +6,10 @@
 //! is checked when the window opens: "Checking for updates...", then "ShareX is up to date.", "Update check failed." or
 //! a button that opens the update window (`update_check`).
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::{
-    div, img, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, FocusHandle, FontWeight, Global,
+    div, img, prelude::FluentBuilder, px, size, App, AppContext, Context, FocusHandle, FontWeight, Global,
     ImageSource, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, RenderImage, SharedString,
     StatefulInteractiveElement, Styled, TextAlign, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowOptions,
 };
@@ -15,6 +17,7 @@ use sharex_l10n::{main as m, tr};
 use crate::update_check::UpdateStatus;
 use sharex_ui::{hsla, Theme};
 use std::sync::Arc;
+use std::time::Instant;
 
 /// `HelpersLib/Links.cs`.
 mod links {
@@ -87,7 +90,7 @@ pub fn show(cx: &mut App) {
     }
     cx.global_mut::<OpenAboutWindow>().0 = None;
 
-    let bounds = Bounds::centered(None, size(px(920.0), px(540.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(920.0), px(540.0)), cx);
     let title = SharedString::from(tr(m::AboutWindow_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -107,7 +110,7 @@ pub fn show(cx: &mut App) {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let update_disabled = crate::state::AppState::get(cx).config.disable_update_check();
-        let entity = cx.new(|_| AboutWindow { product_name, logo: None, focus, update: UpdateStatus::Checking, update_disabled });
+        let entity = cx.new(|_| AboutWindow { product_name, logo: None, focus, update: UpdateStatus::Checking, update_disabled, opened: Instant::now() });
         let weak = entity.downgrade();
         crate::update_check::check_in_background(cx, move |status, cx| {
             let _ = weak.update(cx, |this, cx| {
@@ -146,6 +149,8 @@ pub struct AboutWindow {
     update: UpdateStatus,
     /// `SystemOptions.DisableUpdateCheck`: the update panel is hidden and no check runs.
     update_disabled: bool,
+    /// When the window was made: `UpdateProgress`'s animation runs from then.
+    opened: Instant,
 }
 
 impl AboutWindow {
@@ -163,35 +168,55 @@ impl AboutWindow {
         self.logo.as_ref().map(|(_, image)| image.clone())
     }
 
-    /// `UpdatePanel`: the status text, or the "newer version" button that opens the update window.
-    fn update_status(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let text = |t: &'static str| div().w_full().text_align(TextAlign::Center).text_size(px(12.0)).font_weight(FontWeight::NORMAL).child(t);
+    /// `UpdatePanel` (`StackPanel Spacing="6"`): while checking, `UpdateProgress` (an indeterminate bar declared 180x3,
+    /// so Fluent's minimum 200x4) over the status text; then the text, or the "newer version" link that opens the update
+    /// window. The text inherits the window's 13, Normal; the link is an `about-link` like the section links.
+    fn update_status(&self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let text = |t: &'static str| div().w_full().text_align(TextAlign::Center).text_size(px(13.0)).font_weight(FontWeight::NORMAL).child(t);
+        let p = &theme.palette;
         match &self.update {
-            UpdateStatus::Checking => text(tr(m::AboutWindow_CheckingForUpdates)).into_any_element(),
+            UpdateStatus::Checking => div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(6.0))
+                .child(sharex_ui::progress::indeterminate_bar(self.opened.elapsed(), 4.0, p, window))
+                .child(text(tr(m::AboutWindow_CheckingForUpdates)))
+                .into_any_element(),
             UpdateStatus::UpToDate => text(tr(m::AboutWindow_UpToDate)).into_any_element(),
             UpdateStatus::Failed => text(tr(m::AboutWindow_UpdateCheckFailed)).into_any_element(),
             UpdateStatus::Available(release) => {
                 let release = release.clone();
-                let p = &theme.palette;
+                // The line rounded as the section links' is ([`Self::sections_view`]), and the 1px transparent border scaled.
+                let scale = window.scale_factor();
                 div()
-                    .id("about-update-available")
                     .w_full()
-                    .text_align(TextAlign::Center)
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(hsla(p.link))
-                    .underline()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |_, _, _, cx| crate::update_check::show(release.clone(), cx)))
-                    .map(|d| sharex_ui::focus::tab_stop(d, true, &theme.palette))
-                    .child(tr(m::AboutWindow_NewVersionAvailable))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("about-update-available")
+                            .text_font(theme.content_font_family)
+                            .line_height(px(sharex_ui::layout_round::round_up(LINK_FONT_SIZE * theme.content_line_height, scale)))
+                            .text_size(px(LINK_FONT_SIZE))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(hsla(p.link))
+                            .scaled_border(1.0)
+                            .border_color(gpui::transparent_black())
+                            .underline()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |_, _, _, cx| crate::update_check::show(release.clone(), cx)))
+                            .map(|d| sharex_ui::focus::tab_stop(d, true, &theme.palette))
+                            .child(tr(m::AboutWindow_NewVersionAvailable)),
+                    )
                     .into_any_element()
             }
         }
     }
 
     /// The left column (`AboutPanel`): 300px wide, 24px padding.
-    fn side_panel(&self, theme: &Theme, logo: Option<Arc<RenderImage>>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn side_panel(&self, theme: &Theme, logo: Option<Arc<RenderImage>>, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = &theme.palette;
         div()
             .w(px(300.0))
@@ -240,7 +265,7 @@ impl AboutWindow {
                     .child(self.product_name.clone()),
             )
             // `AboutDetailsPanel`: the update status.
-            .children((!self.update_disabled).then(|| self.update_status(theme, cx)))
+            .children((!self.update_disabled).then(|| self.update_status(theme, window, cx)))
             .child(div().flex_1())
             .child(
                 div()
@@ -252,8 +277,11 @@ impl AboutWindow {
             )
     }
 
-    /// `SectionsViewer`: the sections centred in the rest of the window, scrolling when they do not fit.
-    fn sections_view(&self, theme: &Theme, scroll: gpui::ScrollHandle) -> impl IntoElement + use<> {
+    /// `SectionsViewer`: the sections centred in the rest of the window, scrolling when they do not fit. The rows'
+    /// margins, link border and line are rounded to device pixels at `scale` as Avalonia rounds each of them, so the
+    /// rows are as far apart as the reference's at 125% and 150% (28 and 36 device pixels, #1080).
+    fn sections_view(&self, theme: &Theme, scroll: gpui::ScrollHandle, scale: f32) -> impl IntoElement + use<> {
+        use sharex_ui::layout_round::{round, round_up};
         let p = &theme.palette;
         // `HyperlinkButton` foreground: `ShareX.Brush.Link`.
         let link_color = hsla(p.link);
@@ -263,14 +291,21 @@ impl AboutWindow {
                 .flex()
                 .flex_col()
                 .mr(px(8.0))
-                .mb(px(14.0))
-                .child(div().mt(px(8.0)).mb(px(4.0)).text_size(px(17.0)).child(section.title))
+                .mb(px(round(14.0, scale)))
+                .child(
+                    div()
+                        .mt(px(8.0))
+                        .mb(px(4.0))
+                        .text_size(px(17.0))
+                        .line_height(px(round_up(17.0 * theme.line_height, scale)))
+                        .child(section.title),
+                )
                 .children(section.items.into_iter().enumerate().map(|(ii, item)| {
                     let url = item.url;
                     div()
                         .flex()
                         .items_center()
-                        .my(px(2.0))
+                        .my(px(round(2.0, scale)))
                         .child(div().w(px(180.0)).flex_none().font_weight(FontWeight::NORMAL).child(item.label))
                         .child(
                             div()
@@ -279,13 +314,13 @@ impl AboutWindow {
                                 .min_w_0()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
-                                .font_family(theme.content_font_family)
-                                .line_height(gpui::relative(theme.content_line_height))
+                                .text_font(theme.content_font_family)
+                                .line_height(px(round_up(LINK_FONT_SIZE * theme.content_line_height, scale)))
                                 .text_size(px(LINK_FONT_SIZE))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(link_color)
                                 // The Fluent `HyperlinkButton` keeps its 1px transparent border and underlines its text.
-                                .border_1()
+                                .scaled_border(1.0)
                                 .border_color(gpui::transparent_black())
                                 .underline()
                                 .cursor_pointer()
@@ -323,6 +358,7 @@ const LINK_FONT_SIZE: f32 = 14.0;
 
 impl Render for AboutWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let logo = self.logo(window);
         let theme = Theme::get(cx).clone();
         let p = &theme.palette;
@@ -332,7 +368,7 @@ impl Render for AboutWindow {
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             .flex()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -345,8 +381,8 @@ impl Render for AboutWindow {
                     window.remove_window();
                 }
             }))
-            .child(self.side_panel(&theme, logo, cx))
-            .child(self.sections_view(&theme, sharex_ui::focus::keyed_scroll("about-sections", window, cx)))
+            .child(self.side_panel(&theme, logo, window, cx))
+            .child(self.sections_view(&theme, sharex_ui::focus::keyed_scroll("about-sections", window, cx), window.scale_factor()))
     }
 }
 

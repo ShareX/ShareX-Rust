@@ -6,7 +6,8 @@
 # Builds the C# runner (needs the .NET SDK) and the Rust example on first use, writes target/effect-ref/in.png (the
 # test image) and target/effect-ref/out/<id>[-values].{cs,rs,diff}.png, and prints the difference, compared
 # premultiplied: "max" is the largest channel difference, ">2" and ">16" the share of pixels further apart than that.
-# Values: numbers, true/false, list option indexes, #AARRGGBB colors, text.
+# Values: numbers, true/false, list option indexes, #AARRGGBB colors, text. STRAIGHT=1 runs both as the Photo editor's
+# smart filters do, on an unpremultiplied bitmap (INPUT=<png> picks another input, one with translucent pixels).
 set -e
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 R="$ROOT/target/effect-ref"
@@ -16,11 +17,11 @@ if [ ! -f "$EXE" ] || [ "$ROOT/scripts/effect-parity/Program.cs" -nt "$EXE" ]; t
     dotnet build "$ROOT/scripts/effect-parity/EffectRef.csproj" -c Release -o "$R/bin" -v q >/dev/null
     EXE="$R/bin/EffectRef"; [ -f "$EXE.exe" ] && EXE="$EXE.exe"
 fi
-E="$ROOT/target/debug/examples/effect_parity"; [ -f "$E.exe" ] && E="$E.exe"
-[ "${SKIP_CARGO:-}" = 1 ] || cargo build -q -p sharex-imaging --example effect_parity --manifest-path "$ROOT/Cargo.toml"
+E="$ROOT/target/debug/examples/effect_parity_glyphs"; [ -f "$E.exe" ] && E="$E.exe"
+[ "${SKIP_CARGO:-}" = 1 ] || cargo build -q -p sharex-photo-editor --example effect_parity_glyphs --manifest-path "$ROOT/Cargo.toml"
 [ -f "$R/in.png" ] || "$E" gen "$R/in.png"
 id="$1"; shift
-tag="$id"; if [ $# -gt 0 ]; then tag="$id-$(echo "$*" | tr ' =#/' '_-__' | cut -c1-60)"; fi
+tag="$id"; [ "${STRAIGHT:-}" = 1 ] && tag="$id-straight"; if [ $# -gt 0 ]; then tag="$tag-$(echo "$*" | tr ' =#/' '_-__' | cut -c1-60)"; fi
 IN="${INPUT:-$R/in.png}"
 "$EXE" "$id" "$IN" "$R/out/$tag.cs.png" "$@"
 "$E" run "$id" "$IN" "$R/out/$tag.rs.png" "$@"

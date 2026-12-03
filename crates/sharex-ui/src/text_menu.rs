@@ -57,7 +57,7 @@ use gpui::{
     point, px, size, AnyElement, App, AppContext as _, AvailableSpace, Bounds, DispatchPhase, Element, ElementId, Entity,
     FocusHandle, Focusable as _, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement,
     IntoElement, KeyUpEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Pixels, PlatformInput, Point, SharedString, Size, Style, Styled as _, Window, prelude::FluentBuilder as _,
+    Pixels, PlatformInput, Point, RenderOnce, SharedString, Size, Style, Styled, Window,
 };
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -440,14 +440,6 @@ pub struct FrameTarget {
     drop_down: f32,
 }
 
-impl IntoElement for FrameTarget {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for FrameTarget {
     type RequestLayoutState = ();
     type PrepaintState = (Hitbox, Rc<RefCell<Option<Link>>>);
@@ -590,6 +582,28 @@ fn frame_press(slot: gpui::WeakEntity<Slot>, target: Target, input: Bounds<Pixel
     })
 }
 
+/// An `Input` or a `Textarea` that paints its text in the colour of the box around it: [`inherit_text_color`].
+#[derive(IntoElement)]
+pub struct InheritedText<E: Styled + IntoElement + 'static>(E);
+
+impl<E: Styled + IntoElement + 'static> RenderOnce for InheritedText<E> {
+    fn render(mut self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        if self.0.style().text.color.is_none() {
+            let inherited = window.text_style().color;
+            self.0 = self.0.text_color(inherited);
+        }
+        self.0
+    }
+}
+
+/// Since 0.11, GPUI Kit paints an `Input`'s and a `Textarea`'s text in its own theme's foreground
+/// (longbridge/gpui-kit#4051). ShareX colours the box around each text box and leaves the kit's theme light, so that
+/// text is near black on the dark theme. This gives the element the inherited colour, unless it sets one itself.
+/// [`input`] and [`textarea`] do it; a text box built without them needs it.
+pub fn inherit_text_color<E: Styled + IntoElement + 'static>(element: E) -> InheritedText<E> {
+    InheritedText(element)
+}
+
 /// A text box with ShareX's context flyout: [`input`] or [`textarea`].
 pub struct TextBoxMenu {
     child: Option<Box<dyn FnOnce(Rc<dyn Fn(&mut Window, &mut App)>) -> AnyElement>>,
@@ -598,28 +612,64 @@ pub struct TextBoxMenu {
     kind: Kind,
 }
 
-/// An `Input` with the text box flyout.
+/// An `Input` with the text box flyout. Its [`crate::fields::watermark`], if it has one, reaches assistive technology
+/// as its placeholder ([`WatermarkedInput`]).
 pub fn input(input: Input, state: &Entity<InputState>) -> TextBoxMenu {
-    TextBoxMenu::new(Target::new(state), move |open| {
-        input
-            .context_menu(move |menu, window, cx| {
-                open(window, cx);
-                // The empty native menu isn't shown.
-                menu
-            })
-            .into_any_element()
+    let state = state.clone();
+    TextBoxMenu::new(Target::new(&state), move |open| {
+        let input = input.context_menu(move |menu, window, cx| {
+            open(window, cx);
+            // The empty native menu isn't shown.
+            menu
+        });
+        WatermarkedInput { input, state }.into_any_element()
     })
+}
+
+/// An `Input` that paints its text in the colour of the box around it ([`inherit_text_color`]) and gives its
+/// watermark to assistive technology.
+///
+/// GPUI Kit's `Input` hands its state's placeholder to its accessibility node in its own render, and the state draws
+/// that placeholder when it renders after it, in the kit's `muted_foreground`. ShareX draws the watermark itself
+/// ([`crate::fields::watermark`]), so the state has no placeholder; this sets the watermark as the placeholder for the
+/// `Input`'s render only, and takes it away before the state draws. AccessKit then gives it to UI Automation as the
+/// box's `HelpText` while the box is empty, NSAccessibility as its placeholder value and AT-SPI as its
+/// `placeholder-text` attribute. Setting a placeholder notifies the state; while the window draws that only marks it
+/// dirty for this frame (GPUI's `WindowInvalidator::invalidate_view`), so no other frame follows.
+#[derive(IntoElement)]
+struct WatermarkedInput {
+    input: Input,
+    state: Entity<InputState>,
+}
+
+impl RenderOnce for WatermarkedInput {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let mut input = self.input;
+        if input.style().text.color.is_none() {
+            input = input.text_color(window.text_style().color);
+        }
+        let watermark = crate::a11y::take_watermark(self.state.entity_id()).filter(|w| !w.is_empty() && self.state.read(cx).value().is_empty());
+        // The `Input` is rendered here whether or not there is a watermark: as a component of its own it would add its
+        // own id scope, and the editor's node would change identity when the box empties or fills.
+        if let Some(watermark) = &watermark {
+            self.state.update(cx, |s, cx| s.set_placeholder(watermark.clone(), window, cx));
+        }
+        let element = RenderOnce::render(input, window, cx).into_any_element();
+        if watermark.is_some() {
+            self.state.update(cx, |s, cx| s.set_placeholder(SharedString::default(), window, cx));
+        }
+        element
+    }
 }
 
 /// A `Textarea` with the text box flyout.
 pub fn textarea(textarea: Textarea, state: &Entity<TextareaState>) -> TextBoxMenu {
     TextBoxMenu::new(Target::new(state), move |open| {
-        textarea
-            .context_menu(move |menu, window, cx| {
-                open(window, cx);
-                menu
-            })
-            .into_any_element()
+        inherit_text_color(textarea.context_menu(move |menu, window, cx| {
+            open(window, cx);
+            menu
+        }))
+        .into_any_element()
     })
 }
 
@@ -643,14 +693,6 @@ impl TextBoxMenu {
     /// closes it. An entry inserts its pattern where the selection starts and gives the box the focus (`InsertText`).
     pub fn code_menu(mut self, entries: Vec<CodeEntry>) -> Self {
         self.kind = Kind::Code(Rc::new(entries));
-        self
-    }
-}
-
-impl IntoElement for TextBoxMenu {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
         self
     }
 }
@@ -722,6 +764,10 @@ fn open(slot: &Entity<Slot>, target: &Target, kind: &Kind, origin: Origin, view:
                 let (target, weak) = (target.clone(), weak.clone());
                 cx.defer(move |cx| {
                     let _ = handle.update(cx, |_, window, cx| {
+                        // GPUI Kit's insert doesn't check that the box is enabled.
+                        if (target.snapshot)(cx).is_none_or(|now| now.disabled) {
+                            return;
+                        }
                         (target.insert)(pattern, window, cx);
                         let _ = weak.update(cx, |s, _| s.focused = true);
                         if let Some(focus) = (target.focus)(cx) {
@@ -828,33 +874,15 @@ fn menu_position(place: Place, slot: &Slot, text_area: Option<Bounds<Pixels>>, m
     right_edge_aligned_top(target, menu, viewport, px(4.0))
 }
 
-/// The open flyout. A flyout or a menu that takes the focus lies over a window-wide layer that closes it on a press of
-/// either button outside it (a popup's light dismiss), as the scroll bar menu draws its own. A code menu has none: a
-/// press outside it closes it and goes on to what is under it ([`TextBoxMenu`]'s paint), as C#'s `ContextMenu` lets
-/// it through (`OverlayDismissEventPassThrough`), so a click on its box closes and opens it again.
-fn menu_layer(position: Point<Pixels>, open: &OpenMenu, slot: gpui::WeakEntity<Slot>, view: gpui::EntityId, window: &Window) -> AnyElement {
-    let viewport = window.viewport_size();
-    let close_on_press = move |_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
-        cx.stop_propagation();
-        close(&slot, view, cx);
-    };
+/// The open flyout, over a window-wide layer ([`crate::dismiss::window_layer`]) that closes it on a press of any button
+/// outside it, as the scroll bar menu draws its own. The Cut, Copy and Paste flyout is a `MenuFlyout`, whose layer takes
+/// the press. A variables or code menu is a ShareX `ContextMenu`, which lets it through
+/// (`OverlayDismissEventPassThrough`): a click on another box focuses it, a right-click on one opens its menu, and a
+/// click on a code menu's own box closes the menu and opens it again.
+fn menu_layer(position: Point<Pixels>, open: &OpenMenu, slot: gpui::WeakEntity<Slot>, view: gpui::EntityId, context_menu: bool, window: &Window) -> AnyElement {
+    let kind = if context_menu { crate::dismiss::Kind::ContextMenu } else { crate::dismiss::Kind::Popup };
     gpui::div()
-        .when(open.code.is_none(), |d| {
-            d.child(
-                gpui::deferred(
-                    gpui::anchored().position(point(px(0.0), px(0.0))).child(
-                        gpui::div()
-                            .id("text-box-menu-dismiss")
-                            .w(viewport.width)
-                            .h(viewport.height)
-                            .occlude()
-                            .on_mouse_down(MouseButton::Left, close_on_press.clone())
-                            .on_mouse_down(MouseButton::Right, close_on_press),
-                    ),
-                )
-                .with_priority(MENU_PRIORITY - 1),
-            )
-        })
+        .child(crate::dismiss::window_layer("text-box-menu-dismiss", kind, MENU_PRIORITY - 1, window.viewport_size(), move |_, cx| close(&slot, view, cx)))
         // Flipped or pushed in where it doesn't fit, as a popup is.
         .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(open.menu.clone())).with_priority(MENU_PRIORITY))
         .into_any_element()
@@ -934,6 +962,12 @@ impl Element for TextBoxMenu {
             s.ever_focused |= focused;
             gained
         });
+        let disabled = (self.target.snapshot)(cx).is_none_or(|s| s.disabled);
+        // A box disabled with its menu open (its check box turned off from the keyboard) closes it: a disabled
+        // control has no menu, and its commands would still write to it.
+        if disabled && slot.read(cx).menu.is_some() {
+            slot.update(cx, |s, _| s.menu = None);
+        }
         if let Kind::Code(_) = &self.kind {
             // A change of the text closes the code menu, and the box getting the focus opens it (`GotFocus`), however
             // it gets it. The menu never takes the focus, so it can't take it from the box and open again.
@@ -941,7 +975,6 @@ impl Element for TextBoxMenu {
             if slot.read(cx).menu.as_ref().is_some_and(|m| m.code.is_some() && m.code != now) {
                 slot.update(cx, |s, _| s.menu = None);
             }
-            let disabled = (self.target.snapshot)(cx).is_none_or(|s| s.disabled);
             if code_menu_opens_on_focus(gained, slot.read(cx).menu.is_some(), disabled) {
                 open(slot, &self.target, &self.kind, Origin::Focus, view, window, cx);
             }
@@ -949,7 +982,8 @@ impl Element for TextBoxMenu {
         let layer = slot.read(cx).menu.clone().map(|open| {
             let menu_size = open.menu.read(cx).size(cx);
             let position = menu_position(open.place, slot.read(cx), (self.target.text_area)(cx), menu_size, window.viewport_size());
-            let mut layer = menu_layer(position, &open, slot.downgrade(), view, window);
+            let context_menu = !matches!(self.kind, Kind::Flyout);
+            let mut layer = menu_layer(position, &open, slot.downgrade(), view, context_menu, window);
             layer.prepaint_as_root(point(px(0.0), px(0.0)), size(AvailableSpace::MinContent, AvailableSpace::MinContent), window, cx);
             layer
         });
@@ -960,15 +994,6 @@ impl Element for TextBoxMenu {
         // The listeners go first, on this element's dispatch node: painting a child moves the active node into it,
         // where the text box's focus path doesn't pass.
         let view = window.current_view();
-        // A press outside an open code menu closes it and goes on (`OverlayDismissEventPassThrough`).
-        if let Some(open) = p.slot.read(cx).menu.as_ref().filter(|m| m.code.is_some()) {
-            let (slot, menu) = (p.slot.downgrade(), open.menu.downgrade());
-            window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && FORWARDING.get().is_none() && menu.upgrade().is_some_and(|m| !m.read(cx).contains(e.position, cx)) {
-                    close(&slot, view, cx);
-                }
-            });
-        }
         // Before the text box handles a right-press (it moves the caret there, or collapses a selection the press is
         // outside of), keep the caret and selection to put back when the flyout opens, and what has the focus: GPUI
         // Kit focuses the box on any press, Avalonia's `FocusManager` on a left one only.

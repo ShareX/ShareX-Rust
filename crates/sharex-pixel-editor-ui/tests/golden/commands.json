@@ -1,0 +1,1725 @@
+{
+  "commands": [
+    {
+      "id": "file.new",
+      "text": "New...",
+      "gesture": "Ctrl\u002BN",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": false,
+      "isChecked": false
+    },
+    {
+      "id": "file.open",
+      "text": "Open...",
+      "gesture": "Ctrl\u002BO",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": false,
+      "isChecked": false
+    },
+    {
+      "id": "file.newFromClipboard",
+      "text": "New from Clipboard",
+      "gesture": "Ctrl\u002BShift\u002BN",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": false,
+      "isChecked": false
+    },
+    {
+      "id": "file.close",
+      "text": "Close",
+      "gesture": "Ctrl\u002BW",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "file.closeAll",
+      "text": "Close All",
+      "gesture": "Ctrl\u002BShift\u002BW",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "file.save",
+      "text": "Save",
+      "gesture": "Ctrl\u002BS",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "file.saveAs",
+      "text": "Save As...",
+      "gesture": "Ctrl\u002BShift\u002BS",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "file.export",
+      "text": "Export...",
+      "gesture": "Ctrl\u002BShift\u002BE",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "file.exportSheet",
+      "text": "Export Sprite Sheet...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "file.importSheet",
+      "text": "Import Sprite Sheet...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": false,
+      "isChecked": false
+    },
+    {
+      "id": "file.importFrames",
+      "text": "Import Images as Frames...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": false,
+      "isChecked": false
+    },
+    {
+      "id": "file.duplicate",
+      "text": "Duplicate Sprite",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "file.upload",
+      "text": "Upload Image",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "file.copyImage",
+      "text": "Copy Image to Clipboard",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "file.exit",
+      "text": "Exit",
+      "gesture": "Ctrl\u002BQ",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": false,
+      "isChecked": false
+    },
+    {
+      "id": "edit.undo",
+      "text": "Undo",
+      "gesture": "Ctrl\u002BZ",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.redo",
+      "text": "Redo",
+      "gesture": "Ctrl\u002BY,Ctrl\u002BShift\u002BZ",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.cut",
+      "text": "Cut",
+      "gesture": "Ctrl\u002BX",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.copy",
+      "text": "Copy",
+      "gesture": "Ctrl\u002BC",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.copyMerged",
+      "text": "Copy Merged",
+      "gesture": "Ctrl\u002BShift\u002BC",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.paste",
+      "text": "Paste",
+      "gesture": "Ctrl\u002BV",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": false,
+      "isChecked": false
+    },
+    {
+      "id": "edit.pasteNewLayer",
+      "text": "Paste as New Layer",
+      "gesture": "Ctrl\u002BShift\u002BV",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.pasteNewSprite",
+      "text": "Paste as New Sprite",
+      "gesture": "Ctrl\u002BAlt\u002BV",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": false,
+      "isChecked": false
+    },
+    {
+      "id": "edit.clear",
+      "text": "Clear",
+      "gesture": "Delete,Back",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.fill",
+      "text": "Fill with Foreground Color",
+      "gesture": "Alt\u002BBack",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.stroke",
+      "text": "Stroke Selection",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.defineBrush",
+      "text": "Define Brush from Selection",
+      "gesture": "Ctrl\u002BB",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.transform",
+      "text": "Free Transform",
+      "gesture": "Ctrl\u002BT",
+      "keepsFloating": true,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.flipHorizontal",
+      "text": "Flip Horizontal",
+      "gesture": "Shift\u002BH",
+      "keepsFloating": true,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.flipVertical",
+      "text": "Flip Vertical",
+      "gesture": "Shift\u002BV",
+      "keepsFloating": true,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.rotateCW",
+      "text": "Rotate 90\u00B0 Clockwise",
+      "gesture": null,
+      "keepsFloating": true,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.rotateCCW",
+      "text": "Rotate 90\u00B0 Counterclockwise",
+      "gesture": null,
+      "keepsFloating": true,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.rotate180",
+      "text": "Rotate 180\u00B0",
+      "gesture": null,
+      "keepsFloating": true,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.shiftLeft",
+      "text": "Shift Left",
+      "gesture": "Ctrl\u002BShift\u002BLeft",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.shiftRight",
+      "text": "Shift Right",
+      "gesture": "Ctrl\u002BShift\u002BRight",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.shiftUp",
+      "text": "Shift Up",
+      "gesture": "Ctrl\u002BShift\u002BUp",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.shiftDown",
+      "text": "Shift Down",
+      "gesture": "Ctrl\u002BShift\u002BDown",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "edit.preferences",
+      "text": "Preferences...",
+      "gesture": "Ctrl\u002BK",
+      "keepsFloating": false,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": false
+    },
+    {
+      "id": "help.commandPalette",
+      "text": "Command Palette...",
+      "gesture": "Ctrl\u002BShift\u002BP",
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": false
+    },
+    {
+      "id": "edit.shortcuts",
+      "text": "Keyboard Shortcuts...",
+      "gesture": "F1",
+      "keepsFloating": false,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": false
+    },
+    {
+      "id": "color.swap",
+      "text": "Switch Foreground and Background Colors",
+      "gesture": "X",
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": false
+    },
+    {
+      "id": "color.default",
+      "text": "Default Colors",
+      "gesture": "D",
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": false
+    },
+    {
+      "id": "tool.brushSmaller",
+      "text": "Decrease Brush Size",
+      "gesture": "OemOpenBrackets",
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": false
+    },
+    {
+      "id": "tool.brushLarger",
+      "text": "Increase Brush Size",
+      "gesture": "OemCloseBrackets",
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": false
+    },
+    {
+      "id": "sprite.size",
+      "text": "Sprite Size...",
+      "gesture": "Ctrl\u002BAlt\u002BI",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "sprite.canvas",
+      "text": "Canvas Size...",
+      "gesture": "Ctrl\u002BAlt\u002BC",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "sprite.crop",
+      "text": "Crop to Selection",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "sprite.trim",
+      "text": "Trim Empty Borders",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "sprite.rotateCW",
+      "text": "Rotate 90\u00B0 Clockwise",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "sprite.rotateCCW",
+      "text": "Rotate 90\u00B0 Counterclockwise",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "sprite.rotate180",
+      "text": "Rotate 180\u00B0",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "sprite.flipHorizontal",
+      "text": "Flip Horizontal",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "sprite.flipVertical",
+      "text": "Flip Vertical",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "sprite.reduceColors",
+      "text": "Reduce Colors...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "layer.new",
+      "text": "New Layer",
+      "gesture": "Shift\u002BN",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "layer.newGroup",
+      "text": "New Group",
+      "gesture": "Ctrl\u002BG",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "layer.duplicate",
+      "text": "Duplicate Layer",
+      "gesture": "Ctrl\u002BJ",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "layer.newTilemap",
+      "text": "New Tilemap Layer...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "layer.convertToTilemap",
+      "text": "Convert to Tilemap Layer...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "layer.convertToPixels",
+      "text": "Convert to Pixel Layer",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "tiles.removeUnused",
+      "text": "Remove Unused Tiles",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "file.exportTilemap",
+      "text": "Export Tilemap...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "layer.viaCopy",
+      "text": "New Layer via Copy",
+      "gesture": "Ctrl\u002BAlt\u002BJ",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "layer.viaCut",
+      "text": "New Layer via Cut",
+      "gesture": "Ctrl\u002BShift\u002BJ",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "layer.importImage",
+      "text": "Import Image as Layer...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "layer.delete",
+      "text": "Delete Layer",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "layer.properties",
+      "text": "Layer Properties...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "layer.visible",
+      "text": "Visible",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": true
+    },
+    {
+      "id": "layer.lock",
+      "text": "Locked",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": true
+    },
+    {
+      "id": "layer.reference",
+      "text": "Reference Layer",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": true
+    },
+    {
+      "id": "layer.mergeDown",
+      "text": "Merge Down",
+      "gesture": "Ctrl\u002BE",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "layer.flatten",
+      "text": "Flatten Layers",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "layer.moveUp",
+      "text": "Move Layer Up",
+      "gesture": "Ctrl\u002BOemCloseBrackets",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "layer.moveDown",
+      "text": "Move Layer Down",
+      "gesture": "Ctrl\u002BOemOpenBrackets",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "layer.moveToTop",
+      "text": "Move Layer to Top",
+      "gesture": "Ctrl\u002BShift\u002BOemCloseBrackets",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "layer.moveToBottom",
+      "text": "Move Layer to Bottom",
+      "gesture": "Ctrl\u002BShift\u002BOemOpenBrackets",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "layer.above",
+      "text": "Select Layer Above",
+      "gesture": "Up",
+      "keepsFloating": false,
+      "stopsPlayback": false,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "layer.below",
+      "text": "Select Layer Below",
+      "gesture": "Down",
+      "keepsFloating": false,
+      "stopsPlayback": false,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "frame.new",
+      "text": "New Frame",
+      "gesture": "Alt\u002BN",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "frame.newEmpty",
+      "text": "New Empty Frame",
+      "gesture": "Alt\u002BB",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "frame.newLinked",
+      "text": "New Linked Frame",
+      "gesture": "Alt\u002BM",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "frame.delete",
+      "text": "Delete Frame",
+      "gesture": "Alt\u002BC",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "frame.copy",
+      "text": "Copy Frames",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "frame.paste",
+      "text": "Paste Frames",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "frame.properties",
+      "text": "Frame Properties...",
+      "gesture": "Alt\u002BP",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "frame.reverse",
+      "text": "Reverse Frames",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "frame.moveLeft",
+      "text": "Move Frames Left",
+      "gesture": "Alt\u002BLeft",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "frame.moveRight",
+      "text": "Move Frames Right",
+      "gesture": "Alt\u002BRight",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "frame.first",
+      "text": "First Frame",
+      "gesture": "Home",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "frame.previous",
+      "text": "Previous Frame",
+      "gesture": "Left,OemComma",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "frame.next",
+      "text": "Next Frame",
+      "gesture": "Right,OemPeriod",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "frame.last",
+      "text": "Last Frame",
+      "gesture": "End",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "frame.play",
+      "text": "Play/Stop Animation",
+      "gesture": "Enter",
+      "keepsFloating": false,
+      "stopsPlayback": false,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "frame.loop",
+      "text": "Loop Playback",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "frame.playTagOnly",
+      "text": "Play Current Tag Only",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "frame.onionSkin",
+      "text": "Onion Skin",
+      "gesture": "F3",
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "frame.onionSettings",
+      "text": "Onion Skin Settings...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": false
+    },
+    {
+      "id": "frame.newTag",
+      "text": "New Tag...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "frame.tagProperties",
+      "text": "Tag Properties...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "frame.removeTag",
+      "text": "Remove Tag",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "cel.clear",
+      "text": "Clear Cel",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "cel.link",
+      "text": "Link Cels",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "cel.unlink",
+      "text": "Unlink Cels",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "cel.properties",
+      "text": "Cel Properties...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "select.all",
+      "text": "Select All",
+      "gesture": "Ctrl\u002BA",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "select.none",
+      "text": "Deselect",
+      "gesture": "Ctrl\u002BD",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "select.inverse",
+      "text": "Invert Selection",
+      "gesture": "Ctrl\u002BShift\u002BI",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "select.byColor",
+      "text": "Select Foreground Color",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "select.celContent",
+      "text": "Select Cel Content",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "select.grow",
+      "text": "Grow...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "select.shrink",
+      "text": "Shrink...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "select.border",
+      "text": "Border...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "fx.invert",
+      "text": "Invert Colors",
+      "gesture": "Ctrl\u002BI",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "fx.grayscale",
+      "text": "Desaturate",
+      "gesture": "Ctrl\u002BShift\u002BU",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "fx.hueSaturation",
+      "text": "Hue/Saturation...",
+      "gesture": "Ctrl\u002BU",
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "fx.brightnessContrast",
+      "text": "Brightness/Contrast...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "fx.posterize",
+      "text": "Posterize...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "fx.replaceColor",
+      "text": "Replace Color...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "fx.outline",
+      "text": "Outline...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "fx.dropShadow",
+      "text": "Drop Shadow...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "fx.gradientMap",
+      "text": "Gradient Map...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "fx.alphaThreshold",
+      "text": "Remove Soft Edges...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "view.zoomIn",
+      "text": "Zoom In",
+      "gesture": "Ctrl\u002BOemPlus,Ctrl\u002BAdd",
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "view.zoomOut",
+      "text": "Zoom Out",
+      "gesture": "Ctrl\u002BOemMinus,Ctrl\u002BSubtract",
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "view.fit",
+      "text": "Fit on Screen",
+      "gesture": "Ctrl\u002BD0",
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "view.zoomSelection",
+      "text": "Zoom to Selection",
+      "gesture": "Ctrl\u002BAlt\u002BD0",
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "view.actualSize",
+      "text": "Actual Size (100%)",
+      "gesture": "Ctrl\u002BD1",
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "view.pixelGrid",
+      "text": "Show Pixel Grid",
+      "gesture": "Ctrl\u002BShift\u002BOemQuotes",
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "view.grid",
+      "text": "Show Grid",
+      "gesture": "Ctrl\u002BOemQuotes",
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "view.snapToGrid",
+      "text": "Snap to Grid",
+      "gesture": "Ctrl\u002BShift\u002BOemSemicolon",
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "view.rulers",
+      "text": "Rulers",
+      "gesture": "Ctrl\u002BR",
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "view.clearGuides",
+      "text": "Clear Guides",
+      "gesture": null,
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "view.slices",
+      "text": "Show Slices",
+      "gesture": null,
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "view.brushPreview",
+      "text": "Show Brush Preview",
+      "gesture": null,
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "view.gridSettings",
+      "text": "Grid Settings...",
+      "gesture": null,
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": false
+    },
+    {
+      "id": "view.symmetryHorizontal",
+      "text": "Horizontal Symmetry",
+      "gesture": null,
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "view.symmetryVertical",
+      "text": "Vertical Symmetry",
+      "gesture": null,
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "view.symmetryReset",
+      "text": "Center Axes",
+      "gesture": null,
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "view.symmetryAxis",
+      "text": "Set Axis Position...",
+      "gesture": null,
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "view.tiled",
+      "text": "Tiled Mode",
+      "gesture": null,
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "view.tiledX",
+      "text": "Tile Horizontally",
+      "gesture": null,
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "view.tiledY",
+      "text": "Tile Vertically",
+      "gesture": null,
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "view.timeline",
+      "text": "Timeline",
+      "gesture": "Ctrl\u002BShift\u002BT",
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "view.toolbar",
+      "text": "Toolbar",
+      "gesture": null,
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "view.options",
+      "text": "Options Bar",
+      "gesture": null,
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "view.timelineThumbnails",
+      "text": "Cel Thumbnails",
+      "gesture": null,
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "view.toolbarColumns",
+      "text": "Two-Column Toolbar",
+      "gesture": null,
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "view.resetPanels",
+      "text": "Reset Workspace",
+      "gesture": null,
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": false
+    },
+    {
+      "id": "view.fullScreen",
+      "text": "Full Screen",
+      "gesture": "F11",
+      "keepsFloating": true,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": false
+    },
+    {
+      "id": "palette.addForeground",
+      "text": "Add Foreground Color to Palette",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "palette.removeForeground",
+      "text": "Remove Color from Palette",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "palette.load",
+      "text": "Load Palette...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "palette.save",
+      "text": "Save Palette...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "palette.fromSprite",
+      "text": "Create Palette from Sprite",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "palette.remapSprite",
+      "text": "Remap Sprite to Palette...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "palette.sortHue",
+      "text": "Sort by Hue",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "palette.sortBrightness",
+      "text": "Sort by Brightness",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "palette.sortSaturation",
+      "text": "Sort by Saturation",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "palette.reverse",
+      "text": "Reverse Order",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "palette.ramp",
+      "text": "Add Color Ramp...",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    },
+    {
+      "id": "palette.lock",
+      "text": "Lock Colors to Palette",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": false,
+      "canExecute": false,
+      "isChecked": true
+    },
+    {
+      "id": "palette.removeUnused",
+      "text": "Remove Unused Colors",
+      "gesture": null,
+      "keepsFloating": false,
+      "stopsPlayback": true,
+      "canExecute": true,
+      "isChecked": false
+    }
+  ],
+  "menu": [
+    {
+      "header": "_File",
+      "children": [
+        "file.new",
+        "file.open",
+        {
+          "header": "Open Recent",
+          "dynamic": true
+        },
+        "file.newFromClipboard",
+        "-",
+        "file.close",
+        "file.closeAll",
+        "-",
+        "file.save",
+        "file.saveAs",
+        "-",
+        "file.export",
+        "file.exportSheet",
+        "-",
+        "file.importSheet",
+        "file.importFrames",
+        "file.duplicate",
+        "-",
+        "file.upload",
+        "file.copyImage",
+        "-",
+        "file.exit"
+      ]
+    },
+    {
+      "header": "_Edit",
+      "children": [
+        "edit.undo",
+        "edit.redo",
+        "-",
+        "edit.cut",
+        "edit.copy",
+        "edit.copyMerged",
+        "edit.paste",
+        "edit.pasteNewLayer",
+        "edit.pasteNewSprite",
+        "-",
+        "edit.clear",
+        "edit.fill",
+        "edit.stroke",
+        "edit.defineBrush",
+        "-",
+        "edit.transform",
+        "edit.flipHorizontal",
+        "edit.flipVertical",
+        "edit.rotateCW",
+        "edit.rotateCCW",
+        "edit.rotate180",
+        {
+          "header": "Shift Pixels (Wrap Around)",
+          "children": [
+            "edit.shiftLeft",
+            "edit.shiftRight",
+            "edit.shiftUp",
+            "edit.shiftDown"
+          ]
+        },
+        "-",
+        "edit.shortcuts",
+        "edit.preferences"
+      ]
+    },
+    {
+      "header": "S_prite",
+      "children": [
+        "sprite.size",
+        "sprite.canvas",
+        "-",
+        "sprite.crop",
+        "sprite.trim",
+        "-",
+        "sprite.rotateCW",
+        "sprite.rotateCCW",
+        "sprite.rotate180",
+        "sprite.flipHorizontal",
+        "sprite.flipVertical",
+        "-",
+        "sprite.reduceColors"
+      ]
+    },
+    {
+      "header": "_Layer",
+      "children": [
+        "layer.new",
+        "layer.newGroup",
+        "layer.duplicate",
+        "layer.viaCopy",
+        "layer.viaCut",
+        "layer.importImage",
+        "layer.delete",
+        "-",
+        {
+          "header": "Tilemap",
+          "children": [
+            "layer.newTilemap",
+            "layer.convertToTilemap",
+            "layer.convertToPixels",
+            "-",
+            "tiles.removeUnused",
+            "file.exportTilemap"
+          ]
+        },
+        "-",
+        "layer.properties",
+        "layer.visible",
+        "layer.lock",
+        "layer.reference",
+        "-",
+        "layer.mergeDown",
+        "layer.flatten",
+        "-",
+        "layer.moveUp",
+        "layer.moveDown",
+        "layer.moveToTop",
+        "layer.moveToBottom",
+        "-",
+        "layer.above",
+        "layer.below"
+      ]
+    },
+    {
+      "header": "F_rame",
+      "children": [
+        "frame.new",
+        "frame.newEmpty",
+        "frame.newLinked",
+        "frame.delete",
+        "-",
+        "frame.copy",
+        "frame.paste",
+        "-",
+        "frame.properties",
+        "frame.reverse",
+        "frame.moveLeft",
+        "frame.moveRight",
+        "-",
+        {
+          "header": "Cel",
+          "children": [
+            "cel.clear",
+            "cel.link",
+            "cel.unlink",
+            "cel.properties"
+          ]
+        },
+        {
+          "header": "Tags",
+          "children": [
+            "frame.newTag",
+            "frame.tagProperties",
+            "frame.removeTag"
+          ]
+        },
+        "-",
+        "frame.play",
+        "frame.loop",
+        "frame.playTagOnly",
+        "-",
+        "frame.first",
+        "frame.previous",
+        "frame.next",
+        "frame.last",
+        "-",
+        "frame.onionSkin",
+        "frame.onionSettings"
+      ]
+    },
+    {
+      "header": "_Select",
+      "children": [
+        "select.all",
+        "select.none",
+        "select.inverse",
+        "-",
+        "select.byColor",
+        "select.celContent",
+        "-",
+        "select.grow",
+        "select.shrink",
+        "select.border"
+      ]
+    },
+    {
+      "header": "Effe_cts",
+      "children": [
+        "fx.hueSaturation",
+        "fx.brightnessContrast",
+        "fx.invert",
+        "fx.grayscale",
+        "fx.posterize",
+        "-",
+        "fx.replaceColor",
+        "fx.gradientMap",
+        "fx.outline",
+        "fx.dropShadow",
+        "fx.alphaThreshold"
+      ]
+    },
+    {
+      "header": "_View",
+      "children": [
+        "view.zoomIn",
+        "view.zoomOut",
+        "view.fit",
+        "view.zoomSelection",
+        "view.actualSize",
+        "-",
+        "view.pixelGrid",
+        "view.grid",
+        "view.snapToGrid",
+        "view.gridSettings",
+        "view.rulers",
+        "view.clearGuides",
+        "view.slices",
+        "view.brushPreview",
+        "-",
+        {
+          "header": "Symmetry",
+          "children": [
+            "view.symmetryHorizontal",
+            "view.symmetryVertical",
+            "view.symmetryReset",
+            "view.symmetryAxis"
+          ]
+        },
+        {
+          "header": "Tiled Mode",
+          "children": [
+            "view.tiled",
+            "view.tiledX",
+            "view.tiledY"
+          ]
+        },
+        "-",
+        {
+          "header": "Panels",
+          "dynamic": true
+        },
+        "view.timeline",
+        "view.timelineThumbnails",
+        "view.toolbar",
+        "view.options",
+        "view.toolbarColumns",
+        "view.resetPanels",
+        "-",
+        "view.fullScreen"
+      ]
+    },
+    {
+      "header": "_Help",
+      "children": [
+        "help.commandPalette",
+        "edit.shortcuts"
+      ]
+    }
+  ]
+}

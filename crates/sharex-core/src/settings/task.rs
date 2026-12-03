@@ -29,6 +29,45 @@ named_enum! {
     pub enum RegionCaptureMagnifierScrollAction { Resize, Zoom }
 }
 
+named_enum! {
+    /// How Scrolling capture scrolls the window (`ScrollMethod`).
+    pub enum ScrollMethod { MouseWheel, DownArrow, PageDown, ScrollMessage }
+}
+
+/// Scrolling capture's options (`ScrollingCaptureOptions`), in the capture settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct ScrollingCaptureOptions {
+    /// Milliseconds between activating the window and the first capture.
+    pub start_delay: i32,
+    pub auto_scroll_top: bool,
+    /// Milliseconds between scrolling and the next capture.
+    pub scroll_delay: i32,
+    pub scroll_method: ScrollMethod,
+    pub scroll_amount: i32,
+    pub auto_ignore_bottom_edge: bool,
+    pub auto_upload: bool,
+    pub show_region: bool,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for ScrollingCaptureOptions {
+    fn default() -> Self {
+        Self {
+            start_delay: 300,
+            auto_scroll_top: false,
+            scroll_delay: 300,
+            scroll_method: ScrollMethod::MouseWheel,
+            scroll_amount: 2,
+            auto_ignore_bottom_edge: true,
+            auto_upload: false,
+            show_region: true,
+            other: Other::new(),
+        }
+    }
+}
+
 /// A per-task or per-hotkey destination route override (ShareX#8868, R008 §3.4).
 /// `instance_id: None` inherits the default route for `file_type` ("Use default").
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -733,6 +772,8 @@ pub struct TaskSettingsCapture {
     pub screen_record_duration: f32,
     pub screen_record_two_pass_encoding: bool,
     pub screen_record_ask_confirmation_on_abort: bool,
+    #[serde(deserialize_with = "null_as_default")]
+    pub scrolling_capture_options: ScrollingCaptureOptions,
     #[serde(rename = "OCROptions", deserialize_with = "null_as_default")]
     pub ocr_options: OcrOptions,
     #[serde(flatten)]
@@ -754,6 +795,7 @@ impl Default for TaskSettingsCapture {
             capture_custom_region: DRect::default(),
             capture_custom_window: String::new(),
             region_capture_options: RegionCaptureOptions::default(),
+            scrolling_capture_options: ScrollingCaptureOptions::default(),
             ffmpeg_options: FFmpegOptions::default(),
             screen_record_use_native: true,
             screen_record_show_bar: true,
@@ -1289,7 +1331,7 @@ named_enum! {
 
 /// Options for Analyze image (`ShareX.Tools.AIOptions`). The API keys are kept as typed: ShareX encrypts
 /// `JsonEncrypt` fields in `UploadersConfig.json` only, and these are in the task settings.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AIOptions {
     #[serde(rename = "Provider")]
@@ -1322,6 +1364,29 @@ pub struct AIOptions {
     pub auto_copy_result: bool,
     #[serde(flatten)]
     pub other: Other,
+}
+
+impl std::fmt::Debug for AIOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redact = |s: &str| if s.is_empty() { "" } else { "<redacted>" };
+        f.debug_struct("AIOptions")
+            .field("provider", &self.provider)
+            .field("openai_api_key", &redact(&self.openai_api_key))
+            .field("openai_model", &self.openai_model)
+            .field("openai_custom_url", &self.openai_custom_url)
+            .field("openai_reasoning_effort", &self.openai_reasoning_effort)
+            .field("openai_verbosity", &self.openai_verbosity)
+            .field("gemini_api_key", &redact(&self.gemini_api_key))
+            .field("gemini_model", &self.gemini_model)
+            .field("openrouter_api_key", &redact(&self.openrouter_api_key))
+            .field("openrouter_model", &self.openrouter_model)
+            .field("input", &self.input)
+            .field("auto_start_region", &self.auto_start_region)
+            .field("auto_start_analyze", &self.auto_start_analyze)
+            .field("auto_copy_result", &self.auto_copy_result)
+            .field("other_len", &self.other.len())
+            .finish()
+    }
 }
 
 impl Default for AIOptions {
@@ -1369,8 +1434,125 @@ pub struct TaskSettingsTools {
     pub ai_options: AIOptions,
     #[serde(deserialize_with = "null_as_default")]
     pub background_remover_options: BackgroundRemoverOptions,
+    #[serde(deserialize_with = "null_as_default")]
+    pub video_thumbnail_options: VideoThumbnailOptions,
+    #[serde(deserialize_with = "null_as_default")]
+    pub video_converter_options: VideoConverterOptions,
     #[serde(flatten)]
     pub other: Other,
+}
+
+named_enum! {
+    /// The Video converter's encoders (`ConverterVideoCodecs`), named as ShareX saves them.
+    #[allow(non_camel_case_types)]
+    pub enum ConverterVideoCodecs { x264, x265, h264_nvenc, hevc_nvenc, h264_amf, hevc_amf, h264_qsv, hevc_qsv, vp8, vp9, av1, xvid, gif, webp, apng }
+}
+
+/// The Video converter's options (`ShareX.Tools.VideoConverterOptions`), in the tools settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct VideoConverterOptions {
+    #[serde(deserialize_with = "null_as_default")]
+    pub input_file_path: String,
+    #[serde(deserialize_with = "null_as_default")]
+    pub output_folder_path: String,
+    #[serde(deserialize_with = "null_as_default")]
+    pub output_file_name: String,
+    pub video_codec: ConverterVideoCodecs,
+    pub video_quality: i32,
+    pub video_quality_use_bitrate: bool,
+    pub video_quality_bitrate: i32,
+    pub use_custom_arguments: bool,
+    #[serde(deserialize_with = "null_as_default")]
+    pub custom_arguments: String,
+    pub auto_open_folder: bool,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for VideoConverterOptions {
+    fn default() -> Self {
+        Self {
+            input_file_path: String::new(),
+            output_folder_path: String::new(),
+            output_file_name: String::new(),
+            video_codec: ConverterVideoCodecs::x264,
+            video_quality: 23,
+            video_quality_use_bitrate: false,
+            video_quality_bitrate: 3000,
+            use_custom_arguments: false,
+            custom_arguments: String::new(),
+            auto_open_folder: true,
+            other: Other::new(),
+        }
+    }
+}
+
+named_enum! {
+    /// Where the Video thumbnailer saves (`ThumbnailLocationType`).
+    pub enum ThumbnailLocationType { DefaultFolder, ParentFolder, CustomFolder }
+}
+
+/// The Video thumbnailer's options (`ShareX.Tools.VideoThumbnailOptions`), in the tools settings.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct VideoThumbnailOptions {
+    pub output_location: ThumbnailLocationType,
+    #[serde(deserialize_with = "null_as_default")]
+    pub custom_output_directory: String,
+    pub image_format: crate::enums::ImageFormat,
+    pub thumbnail_count: i32,
+    #[serde(deserialize_with = "null_as_default")]
+    pub filename_suffix: String,
+    pub random_frame: bool,
+    pub upload_thumbnails: bool,
+    pub keep_screenshots: bool,
+    pub open_directory: bool,
+    /// 0 keeps the original size.
+    pub max_thumbnail_width: i32,
+    pub combine_screenshots: bool,
+    pub padding: i32,
+    pub spacing: i32,
+    pub column_count: i32,
+    pub add_video_info: bool,
+    pub add_timestamp: bool,
+    pub draw_shadow: bool,
+    pub draw_border: bool,
+    /// Set from the task's screenshots folder each time the tool opens (`OpenVideoThumbnailer`).
+    #[serde(deserialize_with = "null_as_default")]
+    pub default_output_directory: String,
+    #[serde(deserialize_with = "null_as_default")]
+    pub last_video_path: String,
+    #[serde(flatten)]
+    pub other: Other,
+}
+
+impl Default for VideoThumbnailOptions {
+    fn default() -> Self {
+        Self {
+            output_location: ThumbnailLocationType::DefaultFolder,
+            custom_output_directory: String::new(),
+            image_format: crate::enums::ImageFormat::PNG,
+            thumbnail_count: 9,
+            filename_suffix: "_Thumbnail".to_owned(),
+            random_frame: false,
+            upload_thumbnails: true,
+            keep_screenshots: false,
+            open_directory: false,
+            max_thumbnail_width: 512,
+            combine_screenshots: true,
+            padding: 10,
+            spacing: 10,
+            column_count: 3,
+            add_video_info: true,
+            add_timestamp: true,
+            draw_shadow: true,
+            draw_border: true,
+            default_output_directory: String::new(),
+            last_video_path: String::new(),
+            other: Other::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1812,6 +1994,26 @@ mod image_capture_tools_tests {
     }
 
     #[test]
+    fn scrolling_capture_options_read_and_write_sharex_json() {
+        let d = ScrollingCaptureOptions::default();
+        assert_eq!((d.start_delay, d.scroll_delay, d.scroll_amount), (300, 300, 2));
+        assert_eq!(d.scroll_method, ScrollMethod::MouseWheel);
+        assert!(d.auto_ignore_bottom_edge && d.show_region && !d.auto_upload && !d.auto_scroll_top);
+        let cap: TaskSettingsCapture = serde_json::from_value(serde_json::json!({
+            "ScrollingCaptureOptions": { "StartDelay": 800, "AutoScrollTop": true, "ScrollMethod": "PageDown", "ScrollAmount": 4, "ShowRegion": false, "Extra": 1 }
+        }))
+        .unwrap();
+        let o = &cap.scrolling_capture_options;
+        assert_eq!((o.start_delay, o.scroll_amount, o.scroll_method), (800, 4, ScrollMethod::PageDown));
+        assert!(o.auto_scroll_top && !o.show_region);
+        let back = serde_json::to_value(&cap).unwrap();
+        assert_eq!(back["ScrollingCaptureOptions"]["ScrollMethod"], "PageDown");
+        assert_eq!(back["ScrollingCaptureOptions"]["Extra"], 1);
+        let null: TaskSettingsCapture = serde_json::from_value(serde_json::json!({ "ScrollingCaptureOptions": null })).unwrap();
+        assert_eq!(null.scrolling_capture_options, ScrollingCaptureOptions::default());
+    }
+
+    #[test]
     fn screen_record_settings_and_ffmpeg_options_round_trip() {
         let cap = TaskSettingsCapture::default();
         assert!(cap.screen_record_use_native);
@@ -1935,5 +2137,20 @@ mod image_capture_tools_tests {
         assert_eq!(renamed.service_links, defaults.service_links);
         let null_links: TaskSettingsCapture = serde_json::from_str(r#"{"OCROptions":null}"#).unwrap();
         assert_eq!(null_links.ocr_options, OcrOptions::default());
+    }
+
+    #[test]
+    fn ai_options_debug_redacts_api_keys() {
+        let opts = AIOptions {
+            openai_api_key: "sk-openai-secret".into(),
+            gemini_api_key: "AIza-gemini-secret".into(),
+            openrouter_api_key: "sk-or-secret".into(),
+            ..AIOptions::default()
+        };
+        let dbg = format!("{opts:?}");
+        assert!(dbg.contains("gpt-5-mini"));
+        for secret in ["sk-openai-secret", "AIza-gemini-secret", "sk-or-secret"] {
+            assert!(!dbg.contains(secret), "leaked {secret} in {dbg}");
+        }
     }
 }

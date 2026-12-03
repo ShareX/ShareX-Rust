@@ -14,14 +14,21 @@
 //!
 //! A right click anywhere on the bar, collapsed or expanded, opens its `ContextFlyout` at the pointer when the button
 //! is released ([`MENU`]).
+//!
+//! A wheel notch over the viewer scrolls it 50px (`WHEEL_STEP`), as `ScrollContentPresenter` does, where GPUI scrolls
+//! three of its lines (about 78px); touchpad scrolling stays GPUI's (`wheel_offset`). The innermost viewer the notch
+//! moves takes it, and one that can't passes it on to the viewers around it (`chain`). A viewer whose C# bar is hidden
+//! (a menu flyout, a tool bar) gets the same step without the bar ([`ScrollBar::wheel_only`], [`ScrollBarExt::wheel_step`]);
+//! every scroll viewer has one or the other, or [`ScrollBar::own_wheel`] (`tests/wheel_step_everywhere.rs`).
 
 use crate::flyout::{FlyoutEntry, FlyoutMenu};
 use crate::Theme;
 use gpui::component::scroll::ScrollbarHandle;
 use gpui::{
     fill, point, px, size, AnyElement, App, AppContext as _, AvailableSpace, Bounds, Context, CursorStyle, DefiniteLength, Element, ElementId,
-    Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Style, Styled, Task, WeakEntity, Window,
+    Entity, Global, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton,
+    Modifiers, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollDelta, ScrollEvent, Style, Styled, Task,
+    WeakEntity, Window,
 };
 use sharex_l10n::{avalonia as a, tr};
 use std::rc::Rc;
@@ -42,6 +49,82 @@ pub const TRANSITION: Duration = Duration::from_millis(100);
 /// `RepeatButton.Delay` and `Interval`.
 pub const REPEAT_DELAY: Duration = Duration::from_millis(300);
 pub const REPEAT_INTERVAL: Duration = Duration::from_millis(100);
+/// `ScrollContentPresenter.OnPointerWheelChanged`: a wheel notch scrolls content that isn't `ILogicalScrollable` 50px.
+pub(crate) const WHEEL_STEP: f32 = 50.0;
+
+/// A wheel step in notches as Avalonia's `Delta` counts them (positive up and left), from GPUI's `delta` with Shift held
+/// or not, and `amounts` lines and characters GPUI scrolls per notch ([`crate::wheel::notches_with`]). `None` for a
+/// touchpad's pixels, which stay GPUI's, and when the system scrolls neither lines nor characters per notch (Windows'
+/// settings 0, where GPUI scrolls nothing either). An axis whose amount is 0 gets no step from GPUI, so it stays 0.
+pub(crate) fn wheel_notches(delta: ScrollDelta, shift: bool, amounts: (f32, f32)) -> Option<(f64, f64)> {
+    match delta {
+        ScrollDelta::Lines(_) if amounts.0 > 0.0 || amounts.1 > 0.0 => Some(crate::wheel::notches_with(delta, shift, amounts)),
+        _ => None,
+    }
+}
+
+/// Where a scroll viewer goes after a wheel step of `notches` ([`wheel_notches`]), from `offset` (GPUI's, 0 or less
+/// on each axis) when it scrolls at most `max` px each way (0 on an axis it doesn't scroll): [`WHEEL_STEP`] a notch,
+/// clamped to the content, as `ScrollContentPresenter` does. With Shift alone and no sideways step, the step goes
+/// sideways. `None` when the offset doesn't change: Avalonia leaves the event unhandled then, so the viewer around it
+/// scrolls instead (scroll chaining).
+pub(crate) fn wheel_offset(offset: (f32, f32), notches: (f64, f64), shift_only: bool, max: (f32, f32)) -> Option<(f32, f32)> {
+    let (dx, dy) = if shift_only && notches.0 == 0.0 { (notches.1, notches.0) } else { notches };
+    let axis = |offset: f32, d: f64, max: f32| {
+        if max > 0.0 { (offset + d as f32 * WHEEL_STEP).clamp(-max, 0.0) } else { offset }
+    };
+    let next = (axis(offset.0, dx, max.0), axis(offset.1, dy, max.1));
+    (next != offset).then_some(next)
+}
+
+/// Whether a viewer moved from `before` to `after` the way GPUI's own wheel step `delta` moves it (GPUI adds the step to
+/// the offset, on the axis it scrolls), rather than by a handler of its own. Each axis follows its own step; a viewer
+/// that scrolls one way only takes the other axis' step when its own is 0.
+fn moved_by_gpui(before: Point<Pixels>, after: Point<Pixels>, delta: Point<f32>) -> bool {
+    let follows = |b: Pixels, a: Pixels, own: f32, other: f32| {
+        let moved = f32::from(a - b);
+        let toward = if own != 0.0 { own } else { other };
+        moved == 0.0 || (toward != 0.0 && moved.signum() == toward.signum())
+    };
+    before != after && follows(before.x, after.x, delta.x, delta.y) && follows(before.y, after.y, delta.y, delta.x)
+}
+
+/// A viewer a wheel step may move, as [`settle_wheel`] finds it once GPUI has handed the step out.
+#[derive(Clone, Copy, Debug)]
+struct Offer {
+    /// GPUI moved it by its own step ([`moved_by_gpui`]).
+    moved: bool,
+    /// The pointer is over it, and no layer drawn after it (a dialog, a popup's dismiss layer) covers it.
+    under_pointer: bool,
+    /// Its offset before GPUI's step.
+    before: (f32, f32),
+    /// How far it scrolls each way (0 on an axis it doesn't scroll).
+    max: (f32, f32),
+}
+
+/// Where each of `offers` (innermost first) goes for a wheel step of `notches`: the offset to set, or `None` to leave it.
+/// The innermost viewer Avalonia's step moves takes it ([`wheel_offset`]) and the ones GPUI moved around it go back
+/// (scroll chaining). A viewer GPUI moved that Avalonia's step doesn't move leaves the event unhandled in Avalonia, so
+/// it passes the step on: from there, the viewers under the pointer are offered it too, also where a control inside
+/// kept GPUI's step from them (a text area that scrolled sideways for Ctrl+Shift, which Avalonia keeps vertical).
+/// `passed_on` starts the event passed on, when a text box under the pointer may have kept GPUI's step without moving
+/// ([`pass_on_wheel`]).
+fn chain(offers: &[Offer], notches: (f64, f64), shift_only: bool, passed_on: bool) -> Vec<Option<(f32, f32)>> {
+    let (mut taken, mut passed_on) = (false, passed_on);
+    offers
+        .iter()
+        .map(|o| {
+            if !o.moved && !(passed_on && o.under_pointer) {
+                // Not under the pointer, kept by a control inside, or moved by a wheel handler of the viewer's own.
+                return None;
+            }
+            let next = if taken { None } else { wheel_offset(o.before, notches, shift_only, o.max) };
+            passed_on |= o.moved && !taken && next.is_none();
+            taken |= next.is_some();
+            next.or(o.moved.then_some(o.before))
+        })
+        .collect()
+}
 
 /// The parts of the bar along its length, as the template arranges them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +151,9 @@ pub struct Geometry {
     /// The thumb's start from the bar's start and its length, or none when it doesn't fit the track (`Track` hides
     /// it then).
     pub thumb: Option<(f32, f32)>,
+    /// A line's and a page's step (`SmallChange`, `LargeChange`) when the viewer sets them ([`ScrollBar::steps`]);
+    /// otherwise [`SMALL_CHANGE`] and the viewport.
+    pub steps: Option<(f32, f32)>,
 }
 
 impl Geometry {
@@ -83,7 +169,13 @@ impl Geometry {
         let track = (len - 2.0 * SIZE).max(0.0);
         let thumb_len = (track * viewport / extent).max(SIZE);
         let thumb = (thumb_len <= track).then(|| (SIZE + (track - thumb_len) * offset / range, thumb_len));
-        Some(Geometry { len, viewport, extent, offset, thumb })
+        Some(Geometry { len, viewport, extent, offset, thumb, steps: None })
+    }
+
+    /// The bar with its viewer's own line and page steps, when it has them.
+    pub fn with_steps(mut self, steps: Option<(f32, f32)>) -> Geometry {
+        self.steps = steps;
+        self
     }
 
     fn range(&self) -> f32 {
@@ -124,13 +216,15 @@ impl Geometry {
         (offset + moved * self.range() / travel).clamp(0.0, self.range())
     }
 
-    /// The offset after one click of `part` at `offset`: a line is [`SMALL_CHANGE`], a page the viewport.
+    /// The offset after one click of `part` at `offset`: a line is [`SMALL_CHANGE`], a page the viewport, unless the
+    /// viewer set its own steps.
     pub fn step(&self, part: Part, offset: f32) -> f32 {
+        let (line, page) = self.steps.unwrap_or((SMALL_CHANGE, self.viewport));
         let delta = match part {
-            Part::LineBack => -SMALL_CHANGE,
-            Part::LineForward => SMALL_CHANGE,
-            Part::PageBack => -self.viewport,
-            Part::PageForward => self.viewport,
+            Part::LineBack => -line,
+            Part::LineForward => line,
+            Part::PageBack => -page,
+            Part::PageForward => page,
             Part::Thumb => 0.0,
         };
         (offset + delta).clamp(0.0, self.range())
@@ -492,12 +586,14 @@ struct BarState {
     reserved: bool,
     /// The open context menu and where it opened.
     menu: Option<(Point<Pixels>, Entity<FlyoutMenu>)>,
+    /// The viewer's line and page steps, as its last frame set them ([`ScrollBar::steps`]).
+    steps: Option<(f32, f32)>,
 }
 
 impl BarState {
     fn new() -> Self {
         let now = Instant::now();
-        Self { axes: [AxisState::new(now), AxisState::new(now)], presses: 0, reserved: false, menu: None }
+        Self { axes: [AxisState::new(now), AxisState::new(now)], presses: 0, reserved: false, menu: None, steps: None }
     }
 }
 
@@ -519,6 +615,13 @@ pub fn both<H: ScrollbarHandle + Clone>(handle: &H) -> ScrollBar {
     ScrollBar::new(handle, true, true)
 }
 
+/// The horizontal bar alone, for a viewer that never scrolls up and down (a centred text box, which grows instead, or
+/// a tab strip).
+#[track_caller]
+pub fn horizontal<H: ScrollbarHandle + Clone>(handle: &H) -> ScrollBar {
+    ScrollBar::new(handle, false, true)
+}
+
 /// See [`vertical`].
 pub struct ScrollBar {
     id: ElementId,
@@ -527,17 +630,62 @@ pub struct ScrollBar {
     horizontal: bool,
     /// The viewer's border, which GPUI clips its children inside of.
     border: f32,
+    /// The viewer's top padding, when the bar's layout anchor makes up for the border ([`ScrollBar::viewer_padding`]).
+    padding_top: Option<f32>,
+    /// Whether the viewer was laid out with space for an always-expanded bar ([`ScrollBar::reserved_in_layout`]).
+    reserved_in_layout: Option<bool>,
+    /// The line and page steps, in the handle's offset units ([`ScrollBar::steps`]).
+    steps: Option<(f32, f32)>,
+    /// The viewer handles the wheel itself ([`ScrollBar::own_wheel`]).
+    own_wheel: bool,
+    /// Only the wheel step, no bar ([`ScrollBar::wheel_only`]).
+    wheel_only: bool,
 }
 
 impl ScrollBar {
     #[track_caller]
     fn new<H: ScrollbarHandle + Clone>(handle: &H, vertical: bool, horizontal: bool) -> Self {
-        Self { id: ElementId::CodeLocation(*std::panic::Location::caller()), handle: Rc::new(handle.clone()), vertical, horizontal, border: 0.0 }
+        Self { id: ElementId::CodeLocation(*std::panic::Location::caller()), handle: Rc::new(handle.clone()), vertical, horizontal, border: 0.0, padding_top: None, reserved_in_layout: None, steps: None, own_wheel: false, wheel_only: false }
     }
 
-    /// Puts the bar inside a viewer's border `width` wide, as the template puts the `ScrollViewer` inside the `Border`.
+    /// Leaves the wheel to a viewer that handles it itself (the C# control overrides `OnPointerWheelChanged`), instead of
+    /// stepping 50px a notch.
+    pub fn own_wheel(mut self) -> Self {
+        self.own_wheel = true;
+        self
+    }
+
+    /// Draws no bar and keeps no space for one, and only makes a wheel notch over the viewer [`WHEEL_STEP`], with the
+    /// same scroll chaining: for a C# `ScrollViewer` that shows no bar but scrolls with the wheel
+    /// (`ScrollBarVisibility.Hidden`, or a menu flyout's `FluentMenuScrollViewer`, which has arrow buttons instead).
+    pub fn wheel_only(mut self) -> Self {
+        self.wheel_only = true;
+        self
+    }
+
+    /// Places the bar's zero-size layout anchor so that GPUI measures the content of a bordered viewer with `top`
+    /// px of vertical padding (the same at the bottom) and rows that touch it as tall as it really is. GPUI measures
+    /// a viewer's content as the span of its children's border boxes plus its padding, leaving out the border, so a
+    /// padded viewer whose content fits still scrolled a little (a combo box's three-item drop-down showed a collapsed
+    /// thumb), and one that overflows stopped short of its end. The anchor sits twice the border above the first row,
+    /// worked out in device pixels as GPUI rounds the padding, the border and the anchor's inset
+    /// ([`anchor_inset`]), so it holds at fractional scales too.
+    pub fn viewer_padding(mut self, top: f32) -> Self {
+        self.padding_top = Some(top);
+        self
+    }
+
+    /// Puts the bar inside a viewer's border `width` wide (its `scaled_border(width)`), as the template puts the
+    /// `ScrollViewer` inside the `Border`.
     pub fn inside_border(mut self, width: f32) -> Self {
         self.border = width;
+        self
+    }
+
+    /// A line's and a page's step, in the handle's offset units, for a viewer with its own `SmallChange` and
+    /// `LargeChange` (a standalone `ScrollBar`); the arrows, the track and the menu step by them.
+    pub fn steps(mut self, line: f32, page: f32) -> Self {
+        self.steps = Some((line, page));
         self
     }
 
@@ -546,6 +694,21 @@ impl ScrollBar {
         self.id = id.into();
         self
     }
+
+    /// Tells the bar whether its viewer was laid out with space for it ([`reserve`]), so the bar lays the viewer out
+    /// again when the overflow it finds doesn't match that space. Without it, the bar compares with its last frame,
+    /// which misses a change when its state is new (a viewer that shows with another scroll handle).
+    pub fn reserved_in_layout(mut self, reserved: bool) -> Self {
+        self.reserved_in_layout = Some(reserved);
+        self
+    }
+}
+
+/// Whether a viewer must be laid out again because an always-expanded bar's space changed: `now` is whether the bar
+/// needs space after this layout, `in_layout` whether the layout kept it ([`ScrollBar::reserved_in_layout`]) when the
+/// bar was told, and `last_frame` whether it needed space in the last frame.
+fn lay_out_again(in_layout: Option<bool>, last_frame: bool, now: bool) -> bool {
+    in_layout.unwrap_or(last_frame) != now
 }
 
 /// Space for an always-expanded vertical bar ([`reserved_space`]) on the scroll viewer `handle` tracks.
@@ -586,14 +749,21 @@ pub trait ScrollBarExt: ParentElement + Styled + Sized {
     /// after the children and the padding.
     #[track_caller]
     fn vertical_scroll_bar<H: ScrollbarHandle + Clone>(self, handle: &H, cx: &App) -> Self {
-        let bar = vertical(handle);
+        let bar = vertical(handle).reserved_in_layout(reserved_width(handle, cx) > 0.0);
         reserve(self, handle, cx).child(bar)
+    }
+
+    /// Adds [`vertical`] with [`ScrollBar::wheel_only`] as the last child: a notch scrolls the viewer 50px, and no bar
+    /// shows. For a C# `ScrollViewer` whose vertical bar is hidden.
+    #[track_caller]
+    fn wheel_step<H: ScrollbarHandle + Clone>(self, handle: &H) -> Self {
+        self.child(vertical(handle).wheel_only())
     }
 
     /// [`Self::vertical_scroll_bar`] for a viewer with a border `width` wide ([`ScrollBar::inside_border`]).
     #[track_caller]
     fn vertical_scroll_bar_inside_border<H: ScrollbarHandle + Clone>(self, handle: &H, width: f32, cx: &App) -> Self {
-        let bar = vertical(handle).inside_border(width);
+        let bar = vertical(handle).inside_border(width).reserved_in_layout(reserved_width(handle, cx) > 0.0);
         reserve(self, handle, cx).child(bar)
     }
 }
@@ -603,19 +773,76 @@ impl<E: ParentElement + Styled> ScrollBarExt for E {}
 /// Draws a text area's bars (GPUI Kit's `Textarea`, as Fluent's `TextBox` template has a `ScrollViewer`): both bars
 /// when it doesn't wrap (`TextBox` makes it `Auto` with `AcceptsReturn` and `NoWrap`), the vertical one when it does
 /// (`Disabled`). Wrap the state in it where it is made.
+///
+/// The bars of a box that doesn't wrap scroll as far as the text area does ([`TextAreaBars`]), and inside a
+/// [`crate::text_area::clipped`] frame they lie along the clip's edges, inside the editor padding. A box that wraps
+/// outside such a frame keeps GPUI Kit's geometry as it is.
 pub fn text_area(mut state: gpui::component::input::TextareaState) -> gpui::component::input::TextareaState {
     state.set_scrollbar_renderer(Some(Rc::new(|bars: gpui::base::input::EditorScrollbarContext, _: &mut Window, _: &mut App| {
         let horizontal = bars.axis().has_horizontal();
-        ScrollBar::new(&bars, true, horizontal).into_any_element()
+        let clip = crate::text_area::current_clip();
+        if !adjusts(horizontal, clip.is_some()) {
+            return ScrollBar::new(&bars, true, horizontal).into_any_element();
+        }
+        let (viewport, content) = text_area_geometry(bars.viewport_bounds(), bars.content_size(), horizontal, clip);
+        ScrollBar::new(&TextAreaBars { bars, viewport, content }, true, horizontal).into_any_element()
     })));
     state
 }
 
-impl IntoElement for ScrollBar {
-    type Element = Self;
+/// Whether a text area's bars need [`TextAreaBars`]: it doesn't wrap (GPUI Kit's sideways range is too long), or it
+/// is [`crate::text_area::clipped`].
+fn adjusts(horizontal: bool, clipped: bool) -> bool {
+    horizontal || clipped
+}
 
-    fn into_element(self) -> Self {
-        self
+/// The viewport and content size a text area's bars map onto, from the ones GPUI Kit hands them. GPUI Kit's viewport
+/// starts at the text's left edge (inside the left editor padding) and runs to the text area's right and bottom
+/// edges, so inside a clip of editor padding `clip` (left and right, above and below) it loses the right padding and
+/// the padding above and below: the text's own room. Each axis keeps the range the text area scrolls: the height's
+/// as GPUI Kit gives it, the width's less the margin GPUI Kit adds ([`crate::text_area::editor_range`]) when the
+/// text scrolls sideways.
+fn text_area_geometry(viewport: Bounds<Pixels>, content: gpui::Size<Pixels>, horizontal: bool, clip: Option<(Pixels, Pixels)>) -> (Bounds<Pixels>, gpui::Size<Pixels>) {
+    let range_x = if horizontal {
+        crate::text_area::editor_range(f32::from(content.width), f32::from(viewport.size.width))
+    } else {
+        f32::from(content.width - viewport.size.width).max(0.0)
+    };
+    let range_y = f32::from(content.height - viewport.size.height).max(0.0);
+    let viewport = match clip {
+        Some((x, y)) => Bounds::new(
+            point(viewport.origin.x, viewport.origin.y + y),
+            size((viewport.size.width - x).max(px(0.0)), (viewport.size.height - y * 2.0).max(px(0.0))),
+        ),
+        None => viewport,
+    };
+    (viewport, size(viewport.size.width + px(range_x), viewport.size.height + px(range_y)))
+}
+
+/// A text area's scroll ([`text_area`]) with the viewport and range of [`text_area_geometry`]; the offset is GPUI
+/// Kit's own.
+#[derive(Clone)]
+struct TextAreaBars {
+    bars: gpui::base::input::EditorScrollbarContext,
+    viewport: Bounds<Pixels>,
+    content: gpui::Size<Pixels>,
+}
+
+impl ScrollbarHandle for TextAreaBars {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.viewport
+    }
+
+    fn content_size(&self) -> gpui::Size<Pixels> {
+        self.content
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        self.bars.offset()
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        self.bars.set_offset(offset);
     }
 }
 
@@ -633,6 +860,8 @@ pub struct Prepaint {
     bars: Vec<BarFrame>,
     corner: Option<(Bounds<Pixels>, f32)>,
     menu: Option<AnyElement>,
+    /// Over the viewer's viewport, for the wheel ([`listen_wheel`]); none when the viewer handles the wheel itself.
+    viewer: Option<Hitbox>,
 }
 
 impl Element for ScrollBar {
@@ -651,21 +880,32 @@ impl Element for ScrollBar {
         // A zero-size absolute child at the top left: it takes no room in the viewer's content and adds nothing to its
         // extent (left at its static place, it would sit below the last child's bottom margin).
         let mut style = Style { position: gpui::Position::Absolute, ..Style::default() };
-        style.inset.top = px(0.0).into();
+        let top = self.padding_top.map_or(0.0, |padding| anchor_inset(padding, self.border, window.scale_factor()));
+        style.inset.top = px(top).into();
         style.inset.left = px(0.0).into();
         (window.request_layout(style, [], cx), ())
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Prepaint {
         let state = window.use_state(cx, |_, _| BarState::new());
+        let (steps, wheel_only) = (self.steps, self.wheel_only);
+        state.update(cx, |s, _| {
+            s.steps = steps;
+            if wheel_only {
+                // No bar to keep a menu open for.
+                s.menu = None;
+            }
+        });
         // The viewer's own prepaint, which runs before its children's and before a later sibling's, has just set
         // these for this frame.
-        let b = px(self.border);
+        let b = px(crate::border::width_at(self.border, window.scale_factor()));
         let viewport = self.handle.viewport_bounds();
         let viewport = Bounds::new(viewport.origin + point(b, b), size((viewport.size.width - b * 2.0).max(px(0.0)), (viewport.size.height - b * 2.0).max(px(0.0))));
         let content = self.handle.content_size();
         let content = size(content.width - b * 2.0, content.height - b * 2.0);
-        let [v_bounds, h_bounds, corner] = layout(viewport, content, self.vertical, self.horizontal);
+        let [v_bounds, h_bounds, corner] = if self.wheel_only { [None; 3] } else { layout(viewport, content, self.vertical, self.horizontal) };
+        // Blocks nothing; clipped to what shows of the viewer, under whatever is drawn above it.
+        let viewer = (!self.own_wheel).then(|| window.insert_hitbox(viewport, HitboxBehavior::Normal));
         let always = Theme::get(cx).always_expand_scroll_bars;
         let now = Instant::now();
         let view = window.current_view();
@@ -680,7 +920,7 @@ impl Element for ScrollBar {
                     Orientation::Vertical => (b.size.height, viewport.size.height, content.height),
                     Orientation::Horizontal => (b.size.width, viewport.size.width, content.width),
                 };
-                Geometry::new(f32::from(len), f32::from(viewport), f32::from(extent), orientation.offset(&*self.handle))
+                Geometry::new(f32::from(len), f32::from(viewport), f32::from(extent), orientation.offset(&*self.handle)).map(|g| g.with_steps(steps))
             });
             let expansion = state.update(cx, |s, _| {
                 let a = &mut s.axes[i];
@@ -722,7 +962,8 @@ impl Element for ScrollBar {
             schedule_wake(&state, i, at, view, window, cx);
         }
         let reserved = self.vertical && reserved_space(always, v_bounds.is_some()) > 0.0;
-        let reserve_changed = state.update(cx, |s, _| std::mem::replace(&mut s.reserved, reserved) != reserved);
+        let last_frame = state.update(cx, |s, _| std::mem::replace(&mut s.reserved, reserved));
+        let reserve_changed = lay_out_again(self.reserved_in_layout, last_frame, reserved);
         if reserve_changed {
             // The viewer was laid out with the space of the last frame's overflow; lay it out again.
             window.on_next_frame(move |_, cx| cx.notify(view));
@@ -734,7 +975,7 @@ impl Element for ScrollBar {
             layer.prepaint_as_root(point(px(0.0), px(0.0)), size(AvailableSpace::MinContent, AvailableSpace::MinContent), window, cx);
             layer
         });
-        Prepaint { state, bars, corner, menu }
+        Prepaint { state, bars, corner, menu, viewer }
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), p: &mut Prepaint, window: &mut Window, cx: &mut App) {
@@ -753,35 +994,26 @@ impl Element for ScrollBar {
             paint_bar(bar, &p.state, &colors, always, window, cx);
             listen(bar, &p.state, self.handle.clone(), always, view, window);
         }
+        if let Some(viewer) = &p.viewer {
+            listen_wheel(self.handle.clone(), (self.horizontal, self.vertical), viewer.id, view, window);
+        }
         if let Some(menu) = &mut p.menu {
             menu.paint(window, cx);
         }
     }
 }
 
-/// The open menu at `position`, over a window-wide layer that closes it on a press of either button outside it (a
-/// popup's light dismiss).
+/// The open menu at `position`, over a window-wide layer that closes it on a press of any button outside it, which
+/// goes no further (the light dismiss of a `MenuFlyout`).
 fn menu_layer(position: Point<Pixels>, menu: Entity<FlyoutMenu>, state: WeakEntity<BarState>, view: gpui::EntityId, window: &Window) -> AnyElement {
-    let viewport = window.viewport_size();
-    let close = move |_: &MouseDownEvent, _: &mut Window, cx: &mut App| {
-        cx.stop_propagation();
-        close_menu(&state, view, cx);
-    };
     gpui::div()
-        .child(
-            gpui::deferred(
-                gpui::anchored().position(point(px(0.0), px(0.0))).child(
-                    gpui::div()
-                        .id("scroll-bar-menu-dismiss")
-                        .w(viewport.width)
-                        .h(viewport.height)
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, close.clone())
-                        .on_mouse_down(MouseButton::Right, close),
-                ),
-            )
-            .with_priority(MENU_PRIORITY - 1),
-        )
+        .child(crate::dismiss::window_layer(
+            "scroll-bar-menu-dismiss",
+            crate::dismiss::Kind::Popup,
+            MENU_PRIORITY - 1,
+            window.viewport_size(),
+            move |_, cx| close_menu(&state, view, cx),
+        ))
         // `PlacementMode.Pointer`: the top left at the pointer, flipped to the other side where it doesn't fit.
         .child(gpui::deferred(gpui::anchored().position(position).child(menu)).with_priority(MENU_PRIORITY))
         .into_any_element()
@@ -820,14 +1052,14 @@ fn open_menu(state: &Entity<BarState>, i: usize, o: Orientation, handle: Rc<dyn 
 /// Runs a menu entry on bar `i` as it is now.
 #[allow(clippy::too_many_arguments)]
 fn run_command(state: &WeakEntity<BarState>, i: usize, o: Orientation, handle: &dyn ScrollbarHandle, command: Command, along: f32, view: gpui::EntityId, cx: &mut App) {
-    let Some(bounds) = state.upgrade().and_then(|s| s.read(cx).axes[i].frame) else { return };
+    let Some((bounds, steps)) = state.upgrade().and_then(|s| s.read(cx).axes[i].frame.map(|f| (f, s.read(cx).steps))) else { return };
     let viewport = handle.viewport_bounds().size;
     let content = handle.content_size();
     let (len, viewport, extent) = match o {
         Orientation::Vertical => (bounds.size.height, viewport.height, content.height),
         Orientation::Horizontal => (bounds.size.width, viewport.width, content.width),
     };
-    let Some(g) = Geometry::new(f32::from(len), f32::from(viewport), f32::from(extent), o.offset(handle)) else { return };
+    let Some(g) = Geometry::new(f32::from(len), f32::from(viewport), f32::from(extent), o.offset(handle)).map(|g| g.with_steps(steps)) else { return };
     if let Some(offset) = g.command(command, along) {
         o.set_offset(handle, offset);
         cx.notify(view);
@@ -882,6 +1114,105 @@ fn paint_bar(bar: &BarFrame, state: &Entity<BarState>, colors: &Colors, always: 
         let (c0, c1) = (snap(near), snap(far));
         let hovered = hover_part == Some(Part::Thumb) && !dragging;
         window.paint_quad(fill(o.rect(origin, a0, a1 - a0, c0, c1 - c0), colors.thumb(expanded, hovered, dragging)));
+    }
+}
+
+/// A wheel notch waiting for GPUI to finish handing it out ([`listen_wheel`]).
+struct WheelStep {
+    handle: Rc<dyn ScrollbarHandle>,
+    /// Which axes the viewer scrolls: x, y.
+    axes: (bool, bool),
+    view: gpui::EntityId,
+    before: Point<Pixels>,
+    /// The pointer is over the viewer ([`Offer::under_pointer`]).
+    under_pointer: bool,
+}
+
+/// The wheel event being dispatched and the viewers it may move, outermost first.
+#[derive(Default)]
+struct WheelSteps {
+    event: Option<WheelEvent>,
+    steps: Vec<WheelStep>,
+    /// Offered to the viewers under the pointer from the start ([`pass_on_wheel`]).
+    passed_on: bool,
+}
+
+/// GPUI's wheel step and its modifiers.
+struct WheelEvent {
+    delta: ScrollDelta,
+    shift: bool,
+    shift_only: bool,
+}
+
+impl Global for WheelSteps {}
+
+/// Steps the viewer [`WHEEL_STEP`] a wheel notch. GPUI's wheel listener for a scroll viewer runs after the ones its
+/// content registers, so a control inside that takes the wheel (a closed combo box) keeps it; the bar, its last child,
+/// paints after both, so its listener runs first. It notes the offset then, and once the event has gone round, a viewer
+/// GPUI scrolled gets Avalonia's step in place of GPUI's: the innermost viewer that can move takes the notch and the ones
+/// around it go back to where they were (scroll chaining, [`chain`]). `viewer` is a hitbox over the viewer's viewport
+/// that blocks nothing, to tell whether the pointer is over it.
+fn listen_wheel(handle: Rc<dyn ScrollbarHandle>, axes: (bool, bool), viewer: gpui::HitboxId, view: gpui::EntityId, window: &mut Window) {
+    window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
+        if !phase.bubble() {
+            return;
+        }
+        if !matches!(e.delta, ScrollDelta::Lines(_)) {
+            return;
+        }
+        let under_pointer = viewer.should_handle_scroll(window);
+        note_wheel(e, cx);
+        cx.default_global::<WheelSteps>().steps.push(WheelStep { handle: handle.clone(), axes, view, before: handle.offset(), under_pointer });
+    });
+}
+
+/// Notes the wheel event being dispatched, once, and settles it once it has gone round ([`settle_wheel`]).
+fn note_wheel(e: &ScrollEvent, cx: &mut App) {
+    let pending = cx.default_global::<WheelSteps>();
+    if pending.event.is_some() {
+        return;
+    }
+    pending.event = Some(WheelEvent { delta: e.delta, shift: e.modifiers.shift, shift_only: e.modifiers == Modifiers::shift() });
+    cx.defer(|cx| {
+        let pending = std::mem::take(cx.default_global::<WheelSteps>());
+        if let Some(event) = pending.event {
+            settle_wheel(&event, pending.steps, pending.passed_on, cx);
+        }
+    });
+}
+
+/// Offers the wheel event being dispatched (a line step, in its capture phase) to the viewers under the pointer, even
+/// those GPUI doesn't move: a text box under the pointer takes a Ctrl+Shift notch sideways, as GPUI moved it onto x,
+/// and keeps it from the viewers around it, also where its text can't move that way (scrolled to that end). Avalonia
+/// keeps that notch vertical, and the box or else the viewers around it take it ([`chain`]).
+pub(crate) fn pass_on_wheel(e: &ScrollEvent, cx: &mut App) {
+    note_wheel(e, cx);
+    cx.default_global::<WheelSteps>().passed_on = true;
+}
+
+/// Replaces GPUI's wheel step with Avalonia's on the viewers GPUI scrolled, innermost first ([`listen_wheel`]).
+fn settle_wheel(event: &WheelEvent, steps: Vec<WheelStep>, passed_on: bool, cx: &mut App) {
+    let ScrollDelta::Lines(delta) = event.delta else { return };
+    // The system's settings, read once for the event rather than once for each viewer.
+    let Some(notches) = wheel_notches(event.delta, event.shift, crate::sys::wheel_amounts()) else { return };
+    let steps: Vec<&WheelStep> = steps.iter().rev().collect();
+    let offers: Vec<Offer> = steps
+        .iter()
+        .map(|s| {
+            let range = s.handle.content_size() - s.handle.viewport_bounds().size;
+            Offer {
+                moved: moved_by_gpui(s.before, s.handle.offset(), delta),
+                under_pointer: s.under_pointer,
+                before: (f32::from(s.before.x), f32::from(s.before.y)),
+                max: (if s.axes.0 { f32::from(range.width).max(0.0) } else { 0.0 }, if s.axes.1 { f32::from(range.height).max(0.0) } else { 0.0 }),
+            }
+        })
+        .collect();
+    for (s, next) in steps.iter().zip(chain(&offers, notches, event.shift_only, passed_on)) {
+        if let Some((x, y)) = next {
+            s.handle.set_offset(point(px(x), px(y)));
+            cx.notify(s.view);
+        }
     }
 }
 
@@ -1059,6 +1390,7 @@ fn start_repeat(state: &Entity<BarState>, o: Orientation, handle: Rc<dyn Scrollb
                     return false;
                 }
                 let Some(bounds) = a.frame else { return false };
+                let steps = state.read(cx).steps;
                 // The thumb has moved since the press: read where it is now.
                 let offset = o.offset(&*handle);
                 let viewport = handle.viewport_bounds().size;
@@ -1067,7 +1399,7 @@ fn start_repeat(state: &Entity<BarState>, o: Orientation, handle: Rc<dyn Scrollb
                     Orientation::Vertical => (bounds.size.height, viewport.height, content.height),
                     Orientation::Horizontal => (bounds.size.width, viewport.width, content.width),
                 };
-                let Some(g) = Geometry::new(f32::from(len), f32::from(viewport), f32::from(extent), offset) else { return false };
+                let Some(g) = Geometry::new(f32::from(len), f32::from(viewport), f32::from(extent), offset).map(|g| g.with_steps(steps)) else { return false };
                 let (along, across) = o.along_across(bounds.origin, window.mouse_position());
                 if g.part_at(along, across, 1.0) == Some(part) {
                     o.set_offset(&*handle, g.step(part, offset));
@@ -1132,8 +1464,43 @@ fn paint_arrow(button: Bounds<Pixels>, arrow: Arrow, color: Hsla, window: &mut W
     }
 }
 
+/// GPUI's rounding of a length to device pixels (`round_to_device_pixel`: half toward zero).
+fn device_px(logical: f32, scale: f32) -> f32 {
+    let v = logical * scale;
+    (v.abs() - 0.5).ceil().copysign(v)
+}
+
+/// A viewer's `scaled_border(logical)` in device pixels ([`crate::border::width_at`]).
+fn device_stroke(logical: f32, scale: f32) -> f32 {
+    if logical == 0.0 { 0.0 } else { (crate::border::width_at(logical.max(0.0), scale) * scale).round() }
+}
+
+/// The inset from the viewer's padding edge, in logical px, that puts the anchor twice the border above the first row
+/// once GPUI has rounded everything to device pixels: `padding - 2 * border`, in whole device pixels.
+fn anchor_inset(padding: f32, border: f32, scale: f32) -> f32 {
+    (device_px(padding, scale) - 2.0 * device_stroke(border, scale)) / scale
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_anchor_makes_a_padded_bordered_viewer_measure_its_real_height_at_any_scale() {
+        // In device pixels, as GPUI lays it out: border, padding, `rows` rows of `row` px, padding, border. GPUI's
+        // content is the last row's bottom minus the topmost child's top (the anchor or the first row) plus the
+        // padding; the viewer is its whole height. They must be equal (no scroll bar when it fits, the last pixel
+        // reachable when it doesn't).
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0] {
+            for (padding, row) in [(6.0, 34.0), (2.0, 39.0)] {
+                let (b, p) = (super::device_stroke(1.0, scale), super::device_px(padding, scale));
+                let rows = 3.0 * super::device_px(row, scale);
+                let anchor = b + super::device_px(super::anchor_inset(padding, 1.0, scale), scale);
+                let first = b + p;
+                let measured = (first + rows) - anchor.min(first) + 2.0 * p;
+                assert_eq!(measured, 2.0 * b + 2.0 * p + rows, "scale {scale}, padding {padding}");
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -1218,6 +1585,10 @@ mod tests {
         assert_eq!(g.step(Part::PageForward, 0.0), 300.0);
         assert_eq!(g.step(Part::PageForward, 600.0), 700.0);
         assert_eq!(g.step(Part::PageBack, 200.0), 0.0);
+        // A viewer's own steps.
+        let g = g.with_steps(Some((24.0, 276.0)));
+        assert_eq!(g.step(Part::LineForward, 0.0), 24.0);
+        assert_eq!(g.step(Part::PageForward, 0.0), 276.0);
     }
 
     #[test]
@@ -1301,6 +1672,19 @@ mod tests {
         assert_eq!(over(c.thumb_pressed), 0xA6);
         assert_eq!(over(c.collapsed_thumb), 0x85);
         assert_eq!(over(Colors::new(false).collapsed_thumb), 0x7A);
+    }
+
+    #[test]
+    fn a_viewer_is_laid_out_again_when_the_space_it_kept_for_the_bar_is_wrong() {
+        // Told what the layout kept: the last frame doesn't count. A page shown for the first time (no space kept, a
+        // new bar state) that overflows, and one shown again that now fits but kept the space of its last showing.
+        assert!(lay_out_again(Some(false), true, true));
+        assert!(lay_out_again(Some(true), false, false));
+        assert!(!lay_out_again(Some(true), false, true));
+        assert!(!lay_out_again(Some(false), true, false));
+        // Not told: the last frame stands in for the layout.
+        assert!(lay_out_again(None, false, true));
+        assert!(!lay_out_again(None, true, true));
     }
 
     #[test]
@@ -1410,5 +1794,236 @@ mod tests {
         let origin = point(px(10.0), px(204.0));
         assert_eq!(Orientation::Horizontal.along_across(origin, point(px(50.0), px(217.0))), (40.0, 13.0));
         assert_eq!(Orientation::Vertical.along_across(origin, point(px(50.0), px(217.0))), (13.0, 40.0));
+    }
+
+    /// A no-wrap text area as GPUI Kit hands it to the bar: the text `input` wide and high at (100, 50), editor padding
+    /// `px` and `py`, and its longest line `line` px wide in a `lines` px tall text (`EditorScrollbarLayout::new`,
+    /// `layout_lines`'s scroll size).
+    fn kit(input: (f32, f32), px_: f32, py: f32, line: f32, lines: f32) -> (Bounds<Pixels>, gpui::Size<Pixels>) {
+        let scroll_w = if line + 10.0 > input.0 { line + 10.0 } else { line };
+        let viewport = Bounds::new(point(px(100.0), px(50.0 - py)), size(px(input.0 + px_), px(input.1 + 2.0 * py)));
+        let content = size(px(scroll_w + px_ + 10.0), px(lines.max(input.1) + 2.0 * py));
+        (viewport, content)
+    }
+
+    #[test]
+    fn a_no_wrap_text_areas_thumb_reaches_the_end_of_its_scroll() {
+        // History statistics: the text 583 wide and 400 high, editor padding 8 and 2, a 1000px line. GPUI Kit scrolls
+        // it 1010 - 583 = 427px, and hands the bar 10px more.
+        let (viewport, content) = kit((583.0, 400.0), 8.0, 2.0, 1000.0, 300.0);
+        assert_eq!(f32::from(content.width - viewport.size.width), 437.0);
+        let (v, c) = text_area_geometry(viewport, content, true, None);
+        assert_eq!(v, viewport);
+        assert_eq!(f32::from(c.width - v.size.width), 427.0);
+        let along = |offset: f32| Geometry::new(f32::from(v.size.width), f32::from(v.size.width), f32::from(c.width), offset).unwrap().thumb.unwrap();
+        // At the start the thumb is at the start of the track, in the middle in the middle, and at GPUI Kit's limit
+        // it touches the end of the track (the bar less its arrow buttons).
+        assert_eq!(along(0.0).0, SIZE);
+        let (start, len) = along(213.5);
+        assert!((start + len / 2.0 - f32::from(v.size.width) / 2.0).abs() < 0.01);
+        let (start, len) = along(427.0);
+        assert!((start + len - (f32::from(v.size.width) - SIZE)).abs() < 0.01);
+        // GPUI Kit's own range left the thumb short of it at the same offset.
+        let (start, len) = Geometry::new(f32::from(viewport.size.width), f32::from(viewport.size.width), f32::from(content.width), 427.0).unwrap().thumb.unwrap();
+        assert!(start + len < f32::from(viewport.size.width) - SIZE - 1.0);
+    }
+
+    #[test]
+    fn a_no_wrap_text_area_that_fits_shows_no_sideways_bar() {
+        // A line 5px short of the edge: GPUI Kit keeps it within the margin and scrolls 5px; one far short scrolls none.
+        let (viewport, content) = kit((583.0, 400.0), 8.0, 2.0, 578.0, 300.0);
+        let (v, c) = text_area_geometry(viewport, content, true, None);
+        assert_eq!(f32::from(c.width - v.size.width), 5.0);
+        let (viewport, content) = kit((583.0, 400.0), 8.0, 2.0, 400.0, 300.0);
+        let (v, c) = text_area_geometry(viewport, content, true, None);
+        assert_eq!(c.width, v.size.width);
+        assert_eq!(layout(v, c, true, true), [None, None, None]);
+    }
+
+    #[test]
+    fn a_clipped_text_areas_bars_lie_inside_its_editor_padding() {
+        let (viewport, content) = kit((583.0, 400.0), 8.0, 2.0, 1000.0, 700.0);
+        let (v, c) = text_area_geometry(viewport, content, true, Some((px(8.0), px(2.0))));
+        // The text's own room, as C#'s scroll viewer inside the padding.
+        assert_eq!(v, Bounds::new(point(px(100.0), px(50.0)), size(px(583.0), px(400.0))));
+        // The same ranges as unclipped: 427 sideways, 300 down.
+        assert_eq!((f32::from(c.width - v.size.width), f32::from(c.height - v.size.height)), (427.0, 300.0));
+        let [vertical, horizontal, corner] = layout(v, c, true, true);
+        assert_eq!(vertical, Some(Bounds::new(point(px(667.0), px(50.0)), size(px(16.0), px(384.0)))));
+        assert_eq!(horizontal, Some(Bounds::new(point(px(100.0), px(434.0)), size(px(567.0), px(16.0)))));
+        assert!(corner.is_some());
+    }
+
+    #[test]
+    fn a_wrapping_text_areas_bar_is_unchanged() {
+        // Outside a clip a wrapping box keeps GPUI Kit's geometry as it is (the renderer doesn't touch it).
+        assert!(!adjusts(false, false));
+        assert!(adjusts(true, false) && adjusts(false, true) && adjusts(true, true));
+        // The vertical range GPUI Kit hands the bar is already its own limit, so it's kept as it is.
+        let (viewport, content) = kit((583.0, 400.0), 8.0, 2.0, 500.0, 700.0);
+        let (v, c) = text_area_geometry(viewport, content, false, None);
+        assert_eq!((v, f32::from(c.height - v.size.height)), (viewport, 300.0));
+    }
+
+    mod wheel {
+        use super::super::*;
+
+        /// Linux's 3 lines a notch, as GPUI reports it.
+        const LINUX: (f32, f32) = (3.0, 3.0);
+
+        fn lines(x: f32, y: f32) -> ScrollDelta {
+            ScrollDelta::Lines(point(x, y))
+        }
+
+        /// One step down from `offset` by `lines` of GPUI's lines on a vertical viewer that scrolls `max`.
+        fn down(offset: f32, lines_y: f32, max: f32) -> Option<(f32, f32)> {
+            let notches = wheel_notches(lines(0.0, lines_y), false, LINUX).unwrap();
+            wheel_offset((0.0, offset), notches, false, (0.0, max))
+        }
+
+        #[test]
+        fn a_notch_scrolls_50px() {
+            // GPUI's wheel down is a negative y; its offsets are 0 or less.
+            assert_eq!(down(0.0, -3.0, 1000.0), Some((0.0, -50.0)));
+            assert_eq!(down(-200.0, 3.0, 1000.0), Some((0.0, -150.0)));
+        }
+
+        #[test]
+        fn three_notches_scroll_150px() {
+            assert_eq!(down(0.0, -9.0, 1000.0), Some((0.0, -150.0)));
+        }
+
+        #[test]
+        fn windows_lines_per_notch_count_as_one_notch() {
+            // Five lines a notch in the Mouse settings: GPUI's 5 lines are still one 50px notch, as Avalonia ignores it.
+            let notches = wheel_notches(lines(0.0, -5.0), false, (5.0, 3.0)).unwrap();
+            assert_eq!(wheel_offset((0.0, 0.0), notches, false, (0.0, 1000.0)), Some((0.0, -50.0)));
+            // "One screen at a time" (`WHEEL_PAGESCROLL`) is still a notch.
+            let page = u32::MAX as f32;
+            let notches = wheel_notches(lines(0.0, -page), false, (page, 3.0)).unwrap();
+            assert_eq!(wheel_offset((0.0, 0.0), notches, false, (0.0, 1000.0)), Some((0.0, -50.0)));
+        }
+
+        #[test]
+        fn the_step_stops_at_both_ends() {
+            assert_eq!(down(-980.0, -3.0, 1000.0), Some((0.0, -1000.0)));
+            assert_eq!(down(-20.0, 3.0, 1000.0), Some((0.0, 0.0)));
+        }
+
+        #[test]
+        fn no_step_at_an_end_goes_on_to_the_viewer_around() {
+            assert_eq!(down(-1000.0, -3.0, 1000.0), None);
+            assert_eq!(down(0.0, 3.0, 1000.0), None);
+            // Content that fits doesn't scroll.
+            assert_eq!(down(0.0, -3.0, 0.0), None);
+        }
+
+        #[test]
+        fn shift_alone_scrolls_sideways() {
+            // X11 and Wayland move a Shift step onto x, three lines a notch.
+            let notches = wheel_notches(lines(-3.0, 0.0), true, LINUX).unwrap();
+            assert_eq!(wheel_offset((0.0, 0.0), notches, true, (500.0, 1000.0)), Some((-50.0, 0.0)));
+            // Windows moves it onto x too, scaled by the characters a notch.
+            let notches = wheel_notches(lines(-4.0, 0.0), true, (3.0, 4.0)).unwrap();
+            assert_eq!(wheel_offset((0.0, 0.0), notches, true, (500.0, 1000.0)), Some((-50.0, 0.0)));
+            // A viewer that only scrolls up and down doesn't move, so the one around it can.
+            assert_eq!(wheel_offset((0.0, 0.0), notches, true, (0.0, 1000.0)), None);
+            // Shift with another modifier stays vertical, as `KeyModifiers == Shift` doesn't hold.
+            assert_eq!(wheel_offset((0.0, 0.0), notches, false, (500.0, 1000.0)), Some((0.0, -50.0)));
+        }
+
+        #[test]
+        fn a_horizontal_wheel_scrolls_sideways() {
+            let notches = wheel_notches(lines(-3.0, 0.0), false, LINUX).unwrap();
+            assert_eq!(wheel_offset((0.0, 0.0), notches, false, (500.0, 1000.0)), Some((-50.0, 0.0)));
+        }
+
+        #[test]
+        fn touchpad_pixels_stay_gpuis() {
+            assert_eq!(wheel_notches(ScrollDelta::Pixels(point(px(0.0), px(-12.0))), false, LINUX), None);
+        }
+
+        #[test]
+        fn no_lines_per_notch_is_left_alone() {
+            assert_eq!(wheel_notches(lines(0.0, 0.0), false, (0.0, 0.0)), None);
+            // No characters a notch (sideways off) still leaves the vertical step.
+            let notches = wheel_notches(lines(0.0, -3.0), false, (3.0, 0.0)).unwrap();
+            assert_eq!(wheel_offset((0.0, 0.0), notches, false, (0.0, 1000.0)), Some((0.0, -50.0)));
+        }
+
+        /// A viewer for [`chain`], scrolling 1000px down from `y`.
+        fn offer(moved: bool, under_pointer: bool, y: f32) -> Offer {
+            Offer { moved, under_pointer, before: (0.0, y), max: (0.0, 1000.0) }
+        }
+
+        /// A notch down, as Windows hands it out.
+        const DOWN: (f64, f64) = (0.0, -1.0);
+
+        #[test]
+        fn the_innermost_viewer_that_moves_takes_the_notch() {
+            // Nested viewers GPUI both moved: the inner one takes the notch, the outer one goes back.
+            let offers = [offer(true, true, -100.0), offer(true, true, -300.0)];
+            assert_eq!(chain(&offers, DOWN, false, false), [Some((0.0, -150.0)), Some((0.0, -300.0))]);
+            // The inner one at its end: GPUI didn't move it, so the outer one takes the notch.
+            let offers = [offer(false, true, -1000.0), offer(true, true, -300.0)];
+            assert_eq!(chain(&offers, DOWN, false, false), [None, Some((0.0, -350.0))]);
+            // A viewer elsewhere in the window is left alone.
+            let offers = [offer(true, true, -100.0), offer(false, false, -300.0)];
+            assert_eq!(chain(&offers, DOWN, false, false), [Some((0.0, -150.0)), None]);
+        }
+
+        #[test]
+        fn a_control_that_takes_the_wheel_keeps_it() {
+            // A closed combo box took the notch: GPUI moved no viewer, so none moves, under the pointer or not.
+            let offers = [offer(false, true, -100.0), offer(false, true, -300.0)];
+            assert_eq!(chain(&offers, DOWN, false, false), [None, None]);
+        }
+
+        #[test]
+        fn a_viewer_avalonia_doesnt_move_passes_the_notch_on() {
+            // Ctrl+Shift over a text box that scrolls only sideways: GPUI Kit's text area took GPUI's step sideways and
+            // kept it from the page, but Avalonia's notch is vertical. The box goes back and the page under the pointer
+            // takes the notch (#918).
+            let notches = wheel_notches(lines(-4.0, 0.0), true, (3.0, 4.0)).unwrap();
+            let text = Offer { moved: true, under_pointer: true, before: (-100.0, 0.0), max: (819.0, 0.0) };
+            let offers = [text, offer(false, true, -300.0), offer(false, false, -20.0)];
+            assert_eq!(chain(&offers, notches, false, false), [Some((-100.0, 0.0)), Some((0.0, -350.0)), None]);
+            // With Shift alone the box takes it sideways, 50px.
+            assert_eq!(chain(&offers, notches, true, false), [Some((-150.0, 0.0)), None, None]);
+            // A page at its end passes it on again, to the one around it under the pointer.
+            let offers = [text, offer(false, true, -1000.0), offer(false, true, -20.0)];
+            assert_eq!(chain(&offers, notches, false, false), [Some((-100.0, 0.0)), None, Some((0.0, -70.0))]);
+        }
+
+        #[test]
+        fn a_text_box_that_kept_a_ctrl_shift_notch_passes_it_on() {
+            // Ctrl+Shift, a notch up, over a text box at the left end of its long lines: GPUI Kit's text area couldn't
+            // move it sideways and kept GPUI's step from the page all the same. The box marked the event passed on.
+            let notches = wheel_notches(lines(4.0, 0.0), true, (3.0, 4.0)).unwrap();
+            let centred = Offer { moved: false, under_pointer: true, before: (0.0, 0.0), max: (819.0, 0.0) };
+            let offers = [centred, offer(false, true, -300.0), offer(false, false, -20.0)];
+            // The box can't move up and down, so the page under the pointer takes it.
+            assert_eq!(chain(&offers, notches, false, true), [None, Some((0.0, -250.0)), None]);
+            // A top-aligned box that scrolls up and down takes it itself, as Avalonia's notch stays vertical in it.
+            let top = Offer { moved: false, under_pointer: true, before: (0.0, -100.0), max: (819.0, 400.0) };
+            let offers = [top, offer(false, true, -300.0)];
+            assert_eq!(chain(&offers, notches, false, true), [Some((0.0, -50.0)), None]);
+            // Without the mark nothing moves, as a control that took the wheel keeps it.
+            assert_eq!(chain(&offers, notches, false, false), [None, None]);
+        }
+
+        #[test]
+        fn only_gpuis_own_step_is_replaced() {
+            let at = |y: f32| point(px(0.0), px(y));
+            // Wheel down (negative y) moved the content up: GPUI's step.
+            assert!(moved_by_gpui(at(-100.0), at(-178.0), point(0.0, -3.0)));
+            // A horizontal viewer takes a vertical step sideways.
+            assert!(moved_by_gpui(point(px(0.0), px(0.0)), point(px(-78.0), px(0.0)), point(0.0, -3.0)));
+            // Not moved, or moved the other way by a handler of the viewer's own.
+            assert!(!moved_by_gpui(at(-100.0), at(-100.0), point(0.0, -3.0)));
+            assert!(!moved_by_gpui(at(-100.0), at(-40.0), point(0.0, -3.0)));
+            // One Wayland frame with steps of opposite signs on both axes moves each axis its own way.
+            assert!(moved_by_gpui(point(px(-100.0), px(-100.0)), point(px(-22.0), px(-178.0)), point(3.0, -3.0)));
+        }
     }
 }

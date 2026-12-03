@@ -1,6 +1,7 @@
 //! The History window's in-window dialogs (`ModalOverlay`): statistics, import folder, settings, edit item and
 //! the prompts (edit tag, rename file, delete).
 
+use sharex_ui::border::ScaledBorder;
 use crate::history_window::{HistoryView, WindowSettings};
 use sharex_core::settings::history::ImageHistoryThumbnailHeaderPosition as HeaderPosition;
 use crate::widgets::{by_value, text_box, text_button};
@@ -19,6 +20,7 @@ const DIALOG_TEXT_FRAME_PX: f32 = 0.0;
 const DIALOG_TEXT_FRAME_PY: f32 = 4.0;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::scroll_bar::ScrollBarExt;
+use sharex_ui::text_area::{text_area_box, VerticalContent};
 use sharex_ui::{hsla, Theme};
 use std::rc::Rc;
 use std::collections::{BTreeMap, HashSet};
@@ -67,7 +69,8 @@ impl HistoryView {
     }
 
     pub(crate) fn show_stats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let state = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).default_value(tr(s::HistoryWindow_CalculatingStatistics))));
+        // `TextWrapping="NoWrap"`, as the tags box: long lines scroll sideways.
+        let state = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false).default_value(tr(s::HistoryWindow_CalculatingStatistics))));
         let items = self.items.clone();
         let task = cx.background_executor().spawn(async move { sharex_history::stats::output_stats(&items) });
         let handle = self.window_handle;
@@ -160,7 +163,7 @@ impl HistoryView {
         });
         let fields: Vec<_> = fields.collect();
         let tags_text = item.tags.iter().map(|(k, v)| format!("{k}={}", v.as_deref().unwrap_or_default())).collect::<Vec<_>>().join("\n");
-        let tags = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).default_value(tags_text)));
+        let tags = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false).default_value(tags_text)));
         let date = item.date_time.map(|d| sharex_core::locale::date_time(&d.with_timezone(&Local).naive_local())).unwrap_or_default();
         self.show_modal(Modal::Edit { id: item.id, date, fields, tags }, cx);
     }
@@ -255,7 +258,10 @@ impl HistoryView {
     }
 
     fn browse_import_folder(&mut self, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(tr(s::HistoryWindow_SelectFolderToImport).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(
+            sharex_ui::open_dialog::OpenOptions::folder().title(tr(if self.grid.is_some() { s::ImageHistoryWindow_SelectFolderToImport } else { s::HistoryWindow_SelectFolderToImport })),
+            cx,
+        );
         let handle = self.window_handle;
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await {
@@ -292,7 +298,7 @@ impl HistoryView {
                     .flex_col()
                     .gap(px(12.0))
                     .child(heading(tr(s::HistoryWindows_History_statistics)))
-                    .child(sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(state, cx), true, &p).flex_1().min_h_0().items_start().px(px(DIALOG_TEXT_FRAME_PX)).py(px(DIALOG_TEXT_FRAME_PY)).child(sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).readonly(true).with_size(gpui::component::Size::Size(px(16.0))).h_full(), state)))
+                    .child(text_area_box(state, VerticalContent::Top, gpui::component::Size::Size(px(16.0)), true, &p, sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).readonly(true).with_size(gpui::component::Size::Size(px(16.0))).h_full(), state), cx).flex_1().min_h_0().px(px(DIALOG_TEXT_FRAME_PX)).py(px(DIALOG_TEXT_FRAME_PY)))
                     .child(buttons().child(text_button("stats-close", tr(s::HistoryWindows_Close), true, &p).on_click(cx.listener(|this, _, w, cx| this.close_modal(w, cx)))))
                     .into_any_element(),
             ),
@@ -404,14 +410,12 @@ impl HistoryView {
                         .gap(px(10.0))
                         .child(div().w(px(120.0)).flex_none().pt(px(8.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(s::HistoryWindows_Tags)))
                         .child(
-                            sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(tags, cx), true, &p)
+                            text_area_box(tags, VerticalContent::Top, gpui::component::Size::Size(px(16.0)), true, &p, sharex_ui::text_menu::textarea(Textarea::new(tags).appearance(false).aria_label(tr(s::HistoryWindows_Tags)).with_size(gpui::component::Size::Size(px(16.0))).h_full(), tags), cx)
                                 .relative()
                                 .flex_1()
                                 .h(px(110.0))
-                                .items_start()
                                 .px(px(DIALOG_TEXT_FRAME_PX))
                                 .py(px(DIALOG_TEXT_FRAME_PY))
-                                .child(sharex_ui::text_menu::textarea(Textarea::new(tags).appearance(false).aria_label(tr(s::HistoryWindows_Tags)).with_size(gpui::component::Size::Size(px(16.0))).h_full(), tags))
                                 // The `TextBox` padding 8,6 comes before the text and the watermark.
                                 .children(crate::widgets::textarea_watermark(tags, tr(s::HistoryWindows_One_key_value_pair_per_line), 8.0, 6.0, cx)),
                         ),
@@ -454,7 +458,7 @@ impl HistoryView {
             .w(px(width))
             .p(px(18.0))
             .bg(hsla(p.background_panel))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .child(body);
@@ -602,9 +606,11 @@ impl HistoryView {
         }));
         let trigger = combo::keyboard(trigger, &nav, keys, &p, window, cx);
         let list_keys = nav.read(cx).list();
-        let header_combo = div().relative().child(trigger).when(header_open, |d| {
-            let list = sharex_ui::form::combo_list("header-list", header_labels, header_index, 120.0, list_keys, &p, move |i, w, cx| select(i, w, cx));
-            d.child(gpui::deferred(gpui::anchored().child(div().pt(px(42.0)).child(list))).with_priority(5))
+        // `ThumbnailHeaderPositionCombo` keeps the `ComboBox`'s left alignment: as wide as its text, not the column
+        // (measured: 70px for "Top"), and its list as wide as its longest item (79).
+        let header_combo = div().relative().flex().child(trigger).when(header_open, |d| {
+            let list = sharex_ui::form::combo_list("header-list", header_labels, header_index, 0.0, list_keys, &p, move |i, w, cx| select(i, w, cx));
+            sharex_ui::combo::with_drop_down(d, list, 5)
         });
         let mut grid = div()
             .flex()
@@ -612,7 +618,7 @@ impl HistoryView {
             .gap(px(10.0))
             .child(row(tr(s::HistoryWindows_Thumbnail_width), number_box("thumb-width", tr(s::HistoryWindows_Thumbnail_width), &width, 32, 800, 10, &p, cx)))
             .child(row(tr(s::HistoryWindows_Thumbnail_height), number_box("thumb-height", tr(s::HistoryWindows_Thumbnail_height), &height, 32, 800, 10, &p, cx)))
-            .child(row(tr(s::HistoryWindows_Thumbnail_header), header_combo.into_any_element()))
+            .child(row(tr(s::HistoryWindows_Thumbnail_header), div().flex().child(header_combo).into_any_element()))
             .child(row(tr(s::HistoryWindows_Items_per_batch), number_box("batch", tr(s::HistoryWindows_Items_per_batch), &batch, 0, 100000, 50, &p, cx)));
         for (id, text, on, index) in toggles {
             grid = grid.child(toggle_switch(
@@ -683,19 +689,11 @@ fn number_box(id: &'static str, name: &'static str, state: &Entity<InputState>, 
             this.set_input(&state, &v, window, cx);
         }
     };
-    let hover = hsla(p.control_background_hover);
-    let button = |suffix: &str, icon_key: &'static str| {
-        div()
-            .id(SharedString::from(format!("{id}-{suffix}")))
-            .w(px(34.0))
-            .h_full()
-            .border_l_1()
-            .border_color(hsla(p.border))
-            .flex()
-            .items_center()
-            .justify_center()
-            .hover(move |s| s.bg(hover))
-            .child(sharex_ui::icon(icon_key, 16.0, p.text))
+    // A button stops at its end of the range (`SetValidSpinDirection`); with no number in the box both step.
+    let value = state.read(cx).value().trim().parse::<i32>().ok();
+    let button = |suffix: &str, up: bool, click| {
+        let on = value.is_none_or(|v| if up { v < max } else { v > min });
+        sharex_ui::form::spin_button(SharedString::from(format!("{id}-{suffix}")), up, on, p, click)
     };
     text_box(p)
         .h(px(40.0))
@@ -703,8 +701,8 @@ fn number_box(id: &'static str, name: &'static str, state: &Entity<InputState>, 
         .child(div().flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(crate::widgets::input(state), name), state)))
         .child(
             sharex_ui::text_menu::keeps_press(div().h_full().flex())
-                .child(button("up", sharex_icons::app::CHEVRON_UP).on_click(cx.listener(spin(step))))
-                .child(button("down", sharex_icons::app::CHEVRON_DOWN).on_click(cx.listener(spin(-step)))),
+                .child(button("up", true, cx.listener(spin(step))))
+                .child(button("down", false, cx.listener(spin(-step)))),
         )
         .into_any_element()
 }

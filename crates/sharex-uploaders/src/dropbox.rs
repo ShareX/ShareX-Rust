@@ -2,7 +2,7 @@
 
 use crate::config::UploadersConfig;
 use crate::http::{self, Body, Job, Method, Multipart};
-use crate::oauth::{OAuth2Info, OAuth2Token};
+use crate::oauth::OAuth2Info;
 use crate::result::UploadResult;
 use crate::url;
 use serde::Deserialize;
@@ -96,12 +96,9 @@ pub fn exchange_code_at(job: &Job, errors: &mut Vec<String>, info: &mut OAuth2In
     if !resp.is_success() {
         return false;
     }
-    let Ok(mut token) = serde_json::from_str::<OAuth2Token>(&resp.text) else {
+    let Some(mut token) = crate::oauth::oauth2::parse_token_response(&resp.text) else {
         return false;
     };
-    if token.access_token.is_empty() {
-        return false;
-    }
     if token.expires_in > 0 {
         token.update_expire_date();
     }
@@ -299,7 +296,7 @@ pub fn upload_at(
     result.is_success = true;
 
     if config.dropbox_auto_create_shareable_link {
-        let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None };
+        let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None };
         let share_path = if metadata.path_display.is_empty() { full_path.as_str() } else { metadata.path_display.as_str() };
         if let Some(link) = create_shareable_link_at(&meta_job, &mut result.errors, auth, share_path, config.dropbox_use_direct_link, api_base) {
             result.url = link;

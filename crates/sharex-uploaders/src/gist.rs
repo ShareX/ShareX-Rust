@@ -2,7 +2,7 @@
 
 use crate::config::UploadersConfig;
 use crate::http::{self, Body, Job, Method, Multipart};
-use crate::oauth::{OAuth2Info, OAuth2Token};
+use crate::oauth::OAuth2Info;
 use crate::result::UploadResult;
 use crate::url;
 use serde::{Deserialize, Serialize};
@@ -71,12 +71,9 @@ pub fn exchange_code_at(job: &Job, errors: &mut Vec<String>, info: &mut OAuth2In
     if !resp.is_success() {
         return false;
     }
-    let Ok(token) = serde_json::from_str::<OAuth2Token>(&resp.text) else {
+    let Some(token) = crate::oauth::oauth2::parse_token_response(&resp.text) else {
         return false;
     };
-    if token.access_token.is_empty() {
-        return false;
-    }
     info.token = Some(token);
     true
 }

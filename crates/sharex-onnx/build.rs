@@ -9,10 +9,16 @@
 //! download is not possible (offline, `CARGO_NET_OFFLINE`, `SHAREX_ONNXRUNTIME_SKIP_DOWNLOAD`), the build still
 //! succeeds with a warning; OCR and the Background remover then report that ONNX Runtime is missing, and
 //! `ORT_DYLIB_PATH` can point at a library instead.
+//!
+//! On macOS it also links Apple Clang's `clang_rt.osx` static runtime, which the statically linked `ort-sys` CoreML
+//! objects needed for `___isPlatformVersionAtLeast`. Nothing links ONNX Runtime statically any more, so nothing should
+//! reference it now and the linker takes nothing from the archive; it stays until a macOS release build has run
+//! without it.
 
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
@@ -46,6 +52,9 @@ fn main() {
     }
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    if os == "macos" {
+        link_clang_rt_osx();
+    }
     // (package, file in the package) for each file that goes next to the executables.
     let files: Vec<(&Package, String)> = match (os.as_str(), arch.as_str()) {
         ("windows", "x86_64" | "aarch64") => {
@@ -220,4 +229,51 @@ fn copy_if_changed(from: &Path, to: &Path) -> Result<(), String> {
         return Ok(());
     }
     replace_atomically(to, |temp| fs::copy(from, temp).map(|_| ()))
+}
+
+fn link_clang_rt_osx() {
+    println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
+    if let Some(dir) = find_clang_rt_osx_dir() {
+        println!("cargo:rustc-link-search=native={}", dir.display());
+        println!("cargo:rustc-link-lib=static=clang_rt.osx");
+    } else {
+        println!("cargo:warning=could not locate libclang_rt.osx.a via xcrun/clang");
+    }
+}
+
+fn find_clang_rt_osx_dir() -> Option<PathBuf> {
+    let candidates: [(&str, &[&str]); 4] = [
+        ("xcrun", &["clang", "--print-resource-dir"]),
+        ("clang", &["--print-resource-dir"]),
+        ("xcrun", &["clang", "--print-file-name=libclang_rt.osx.a"]),
+        ("clang", &["--print-file-name=libclang_rt.osx.a"]),
+    ];
+
+    for (index, (program, args)) in candidates.iter().enumerate() {
+        let Ok(output) = Command::new(program).args(*args).output() else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if stdout.is_empty() {
+            continue;
+        }
+        if index < 2 {
+            let dir = Path::new(&stdout).join("lib").join("darwin");
+            if dir.join("libclang_rt.osx.a").is_file() {
+                return Some(dir);
+            }
+        } else {
+            let path = Path::new(&stdout);
+            if path.is_file()
+                && let Some(parent) = path.parent()
+            {
+                return Some(parent.to_path_buf());
+            }
+        }
+    }
+
+    None
 }

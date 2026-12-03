@@ -14,7 +14,15 @@ use tiny_skia::{Pixmap, PremultipliedColorU8};
 
 /// `SKImageFilter.CreateBlur(sigma_x, sigma_y)` drawn onto a canvas of the source's size: pixels outside the image
 /// count as transparent (Skia's default `Decal` tile mode), and the result keeps the source size.
+///
+/// On an unpremultiplied bitmap ([`straight_store`]) Skia's raster blur still treats the bytes as premultiplied and
+/// writes its result back as they come (measured), so the straight colours are blurred as they are.
 pub fn blur(src: &RgbaImage, sigma_x: f32, sigma_y: f32) -> RgbaImage {
+    if straight_store() {
+        let mut px = Src::new(src).px.to_vec();
+        gauss(&mut px, src.width() as usize, src.height() as usize, sigma_x, sigma_y, false);
+        return from_pixels(src.width(), src.height(), px);
+    }
     let mut pixmap = to_pixmap(src);
     blur_pixmap(&mut pixmap, sigma_x, sigma_y);
     from_pixmap(&pixmap)
@@ -75,14 +83,18 @@ pub fn blurred_clamp(src: &RgbaImage, radius: f32) -> RgbaImage {
     blur_clamped_padded(src, (radius / 3.0).max(0.001), padding)
 }
 
-/// The source with `padding` pixels added on every side, filled with the nearest edge pixel.
+/// The source with `padding` pixels added on every side, filled with the nearest edge pixel: a rectangle filled with
+/// the source as a clamped bitmap shader. On an unpremultiplied bitmap ([`straight_store`]) Skia draws it through
+/// the raster pipeline, which premultiplies and unpremultiplies each pixel, so a transparent pixel loses its colour.
 pub fn pad_clamp(src: &RgbaImage, padding: u32) -> RgbaImage {
     let (w, h) = (src.width() as i64, src.height() as i64);
     let p = padding as i64;
+    let straight = straight_store();
     RgbaImage::from_fn(src.width() + padding * 2, src.height() + padding * 2, |x, y| {
         let sx = (x as i64 - p).clamp(0, w - 1) as u32;
         let sy = (y as i64 - p).clamp(0, h - 1) as u32;
-        *src.get_pixel(sx, sy)
+        let c = *src.get_pixel(sx, sy);
+        if straight && c.0[3] == 0 { image::Rgba(TRANSPARENT) } else { c }
     })
 }
 
@@ -98,17 +110,23 @@ pub fn crop_rect(src: &RgbaImage, x: u32, y: u32, w: u32, h: u32) -> RgbaImage {
 /// describes; a window of one (sigma below about 0.8) leaves the image as it is. Measured against SkiaSharp: the
 /// impulse responses match exactly. Pixels outside are transparent.
 pub fn blur_premultiplied(px: &mut [[u8; 4]], w: usize, h: usize, sigma_x: f32, sigma_y: f32) {
+    gauss(px, w, h, sigma_x, sigma_y, true);
+}
+
+/// [`blur_premultiplied`], with each colour kept at or below its alpha when `premultiplied`; Skia does not clamp,
+/// which shows only where the bytes are straight colours ([`blur`] on an unpremultiplied bitmap).
+fn gauss(px: &mut [[u8; 4]], w: usize, h: usize, sigma_x: f32, sigma_y: f32, premultiplied: bool) {
     if w == 0 || h == 0 {
         return;
     }
     let mut tmp = vec![[0u8; 4]; w * h];
     if box_window(sigma_x) > 1 {
-        horizontal(px, &mut tmp, w, h, sigma_x);
+        horizontal(px, &mut tmp, w, h, sigma_x, premultiplied);
     }
     if box_window(sigma_y) > 1 {
         let mut t = transpose(px, w, h);
         let mut t2 = vec![[0u8; 4]; w * h];
-        horizontal(&mut t, &mut t2, h, w, sigma_y);
+        horizontal(&mut t, &mut t2, h, w, sigma_y, premultiplied);
         px.copy_from_slice(&transpose(&t, h, w));
     }
 }
@@ -121,7 +139,7 @@ fn box_window(sigma: f32) -> usize {
     ((sigma as f64 * 3.0 * (2.0 * std::f64::consts::PI).sqrt() / 4.0 + 0.5).floor() as usize).max(1)
 }
 
-fn horizontal(px: &mut [[u8; 4]], tmp: &mut [[u8; 4]], w: usize, h: usize, sigma: f32) {
+fn horizontal(px: &mut [[u8; 4]], tmp: &mut [[u8; 4]], w: usize, h: usize, sigma: f32, premultiplied: bool) {
     let d = box_window(sigma);
     let r = d / 2;
     let passes: [(usize, usize); 3] = if d % 2 == 1 {
@@ -130,12 +148,12 @@ fn horizontal(px: &mut [[u8; 4]], tmp: &mut [[u8; 4]], w: usize, h: usize, sigma
         // Two boxes of d, one shifted left and one right, then one of d + 1 centered.
         [(r, r - 1), (r - 1, r), (r, r)]
     };
-    par_bands(px, tmp, w, h, |src, dst| gauss_row(src, dst, &passes));
+    par_bands(px, tmp, w, h, |src, dst| gauss_row(src, dst, &passes, premultiplied));
     px.copy_from_slice(tmp);
 }
 
 /// The three box passes over one row as one exact convolution, divided and rounded once, as `GaussPass` does.
-fn gauss_row(src: &[[u8; 4]], dst: &mut [[u8; 4]], passes: &[(usize, usize); 3]) {
+fn gauss_row(src: &[[u8; 4]], dst: &mut [[u8; 4]], passes: &[(usize, usize); 3], premultiplied: bool) {
     let w = src.len();
     let left: usize = passes.iter().map(|p| p.0).sum();
     let right: usize = passes.iter().map(|p| p.1).sum();
@@ -169,11 +187,16 @@ fn gauss_row(src: &[[u8; 4]], dst: &mut [[u8; 4]], passes: &[(usize, usize); 3])
         }
         std::mem::swap(&mut a, &mut b);
     }
-    let half = divisor / 2;
+    // `skvx::ScaledDividerU32`: the sum starts at `(divisor + 1) >> 1` and is multiplied by the rounded 32-bit
+    // reciprocal, keeping the high half.
+    let half = (divisor + 1) >> 1;
+    let factor = ((1.0 / divisor as f64) * (1u64 << 32) as f64).round() as u64;
+    let divide = |v: u64| (((v + half) & 0xFFFF_FFFF) * factor) >> 32;
     for (x, d) in dst.iter_mut().enumerate() {
         let v = a[left + x];
-        let alpha = ((v[3] + half) / divisor).min(255) as u8;
-        let ch = |c: usize| (((v[c] + half) / divisor).min(255) as u8).min(alpha);
+        let alpha = divide(v[3]).min(255) as u8;
+        let limit = if premultiplied { alpha } else { 255 };
+        let ch = |c: usize| (divide(v[c]).min(255) as u8).min(limit);
         *d = [ch(0), ch(1), ch(2), alpha];
     }
 }
@@ -590,11 +613,104 @@ pub fn measure_text(text: &str, family: &str, size: f32, bold: bool, italic: boo
     engine.measure(&spec).0
 }
 
-/// `SKCanvas.DrawText(text, x, y, font, paint)`: fills the text with its first baseline at `y` and its left at `x`.
-pub fn draw_text(target: &mut Pixmap, text: &str, family: &str, size: f32, bold: bool, italic: bool, x: f32, y: f32, paint: &tiny_skia::Paint) {
-    let t = text_path(text, family, size, bold, italic);
-    if let Some(path) = &t.path {
-        target.fill_path(path, paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::from_translate(x, y - t.baseline), None);
+/// A typeface at a size as the effects make one: `new SKFont(SKTypeface.FromFamilyName(family, weight, slant), size)`
+/// with SkiaSharp's defaults (anti-aliased, no subpixel positioning, normal hinting). An empty or unknown family is the
+/// default typeface, as `?? SKTypeface.Default` gives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontSpec<'a> {
+    pub family: &'a str,
+    pub size: f32,
+    /// `SKFontStyleWeight`: 400 normal, 500 medium, 700 bold.
+    pub weight: u16,
+    pub italic: bool,
+}
+
+impl<'a> FontSpec<'a> {
+    /// `SKFontStyleWeight.Bold` or `Normal`.
+    pub fn new(family: &'a str, size: f32, bold: bool, italic: bool) -> Self {
+        Self { family, size, weight: if bold { 700 } else { 400 }, italic }
+    }
+
+    pub fn bold(&self) -> bool {
+        self.weight >= 600
+    }
+}
+
+/// `SKFont.Metrics`: `ascent` above the baseline (negative), `descent` below it, `leading` between lines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FontMetrics {
+    pub ascent: f32,
+    pub descent: f32,
+    pub leading: f32,
+}
+
+/// Draws and measures text as Skia does on this system: glyph masks from the system's scaler context (DirectWrite on
+/// Windows), pre-blended and blitted as Skia's raster backend blits them. The Photo editor implements it
+/// (`sharex_photo_editor::effect_text`), which depends on this crate, so the app installs it with
+/// [`set_text_backend`]. Without one, the effects fill the shared text engine's outlines.
+pub trait TextBackend: Send + Sync {
+    /// `SKFont.Metrics`.
+    fn metrics(&self, font: &FontSpec) -> FontMetrics;
+    /// `SKFont.MeasureText(text)`: the sum of the advances, no kerning or shaping.
+    fn measure(&self, font: &FontSpec, text: &str) -> f32;
+    /// `SKFont.GetTextPath(text, (x, y))`: the glyph outlines with the first glyph's origin at (`x`, `y`) on the
+    /// baseline; `None` for blank text.
+    fn path(&self, font: &FontSpec, text: &str, x: f32, y: f32) -> Option<tiny_skia::Path>;
+    /// `SKCanvas.DrawText(text, x, y, font, paint)` with an anti-aliased solid paint of `color` (straight alpha), the
+    /// canvas's matrix `transform`: the first glyph's origin at (`x`, `y`) on the baseline.
+    #[allow(clippy::too_many_arguments)]
+    fn draw(&self, target: &mut tiny_skia::PixmapMut<'_>, font: &FontSpec, text: &str, x: f32, y: f32, color: Px, transform: tiny_skia::Transform);
+}
+
+static TEXT_BACKEND: std::sync::OnceLock<&'static dyn TextBackend> = std::sync::OnceLock::new();
+
+/// Installs the text backend for every effect; the first one installed stays.
+pub fn set_text_backend(backend: &'static dyn TextBackend) {
+    let _ = TEXT_BACKEND.set(backend);
+}
+
+/// The installed text backend, if any.
+pub fn text_backend() -> Option<&'static dyn TextBackend> {
+    TEXT_BACKEND.get().copied()
+}
+
+/// `SKCanvas.DrawText(text, x, y, font, paint)` with a solid anti-aliased paint under `transform`, cut by `clip`'s
+/// coverage: through the [`TextBackend`] when one is installed, otherwise by filling the shared text engine's outlines.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_text(
+    target: &mut tiny_skia::PixmapMut<'_>,
+    font: &FontSpec,
+    text: &str,
+    x: f32,
+    y: f32,
+    color: Px,
+    transform: tiny_skia::Transform,
+    clip: Option<&tiny_skia::Mask>,
+) {
+    let Some(backend) = text_backend() else {
+        let t = text_path(text, font.family, font.size, font.bold(), font.italic);
+        if let Some(path) = &t.path {
+            target.fill_path(path, &paint(color), tiny_skia::FillRule::Winding, transform.pre_translate(x, y - t.baseline), clip);
+        }
+        return;
+    };
+    let Some(clip) = clip else {
+        backend.draw(target, font, text, x, y, color, transform);
+        return;
+    };
+    // Skia's anti-aliased clip scales each blitted pixel's coverage by the clip's; drawn on a copy and mixed back by the
+    // clip's coverage, the pixels the clip covers fully are the same, and the edges within a level.
+    let before = target.data_mut().to_vec();
+    backend.draw(target, font, text, x, y, color, transform);
+    let coverage = clip.data();
+    for (i, (px, old)) in target.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(before.as_chunks::<4>().0).enumerate() {
+        let c = coverage.get(i).copied().unwrap_or(0) as u32;
+        if c == 255 || px == old {
+            continue;
+        }
+        for (p, &o) in px.iter_mut().zip(old) {
+            *p = ((o as u32 * (255 - c) + *p as u32 * c + 127) / 255) as u8;
+        }
     }
 }
 
@@ -862,8 +978,46 @@ pub fn stroke_path_color(pixmap: &mut tiny_skia::Pixmap, path: &tiny_skia::Path,
 
 /// `SKCanvas.DrawBitmap(source, x, y)`: the source drawn source-over at a whole-pixel offset.
 pub fn draw_bitmap(pixmap: &mut tiny_skia::Pixmap, source: &RgbaImage, x: i32, y: i32) {
+    draw_bitmap_mut(&mut pixmap.as_mut(), source, x, y);
+}
+
+/// [`draw_bitmap`] onto a pixmap view (a canvas's pixels, [`canvas_pixmap`]).
+pub fn draw_bitmap_mut(pixmap: &mut tiny_skia::PixmapMut, source: &RgbaImage, x: i32, y: i32) {
     let src = to_pixmap(source);
     pixmap.draw_pixmap(x, y, src.as_ref(), &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+}
+
+/// `SKCanvas.ClipPath(path, Intersect, antialias: true)` then `DrawBitmap(source, 0, 0)` on a cleared canvas: the
+/// clip's coverage from the port of Skia's scan converters (`SkAAClip`), each premultiplied channel scaled by it as the shader
+/// blitter does (`SkAlpha255To256`, then `SkAlphaMul`). On an unpremultiplied bitmap ([`straight_store`]) Skia
+/// draws in floats: the colour stays and the alpha is `a * coverage / 255`, rounded half up.
+pub fn clip_bitmap(source: &RgbaImage, path: &sharex_render::sk_path::SkPath) -> RgbaImage {
+    let (w, h) = (source.width(), source.height());
+    let mask = sharex_render::scan::clip_sk_path_mask(path, tiny_skia::FillRule::Winding, false, w, h);
+    let straight = straight_store();
+    let mut out = source.clone();
+    for (p, &m) in out.pixels_mut().zip(&mask) {
+        if m == 255 {
+            continue;
+        }
+        if straight {
+            let a = (p.0[3] as f32 * (1.0 / 255.0)) * (m as f32 * (1.0 / 255.0));
+            let a = (a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+            p.0 = if a == 0 { TRANSPARENT } else { [p.0[0], p.0[1], p.0[2], a] };
+            continue;
+        }
+        let pm = tiny_skia::ColorU8::from_rgba(p.0[0], p.0[1], p.0[2], p.0[3]).premultiply();
+        let scale = m as u32 + 1;
+        let ch = |v: u8| ((v as u32 * scale) >> 8) as u8;
+        p.0 = match tiny_skia::PremultipliedColorU8::from_rgba(ch(pm.red()), ch(pm.green()), ch(pm.blue()), ch(pm.alpha())) {
+            Some(c) => {
+                let d = c.demultiply();
+                [d.red(), d.green(), d.blue(), d.alpha()]
+            }
+            None => TRANSPARENT,
+        };
+    }
+    out
 }
 
 /// A stroke of `path` with `width` and Skia's defaults (miter join, butt cap).

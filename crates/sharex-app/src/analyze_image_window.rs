@@ -3,6 +3,8 @@
 //! set up in the options (`analyze_image_options.rs`). The requests and answers are `sharex_tools::analyze_image`,
 //! sent off the UI thread through `sharex-uploaders`' HTTP client.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::{
@@ -33,7 +35,7 @@ pub fn open(task: &TaskSettings, cx: &mut App) {
 /// `TaskHelpers.AnalyzeImage(filePath, taskSettings)`: the window with `file`, or without an image.
 pub fn show(file: Option<PathBuf>, task: &TaskSettings, cx: &mut App) {
     // Width 1000, Height 650, MinWidth 820, MinHeight 560, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(1000.0), px(650.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(1000.0), px(650.0)), cx);
     let title = SharedString::from(tr(t::AnalyzeImageWindow_ShareX_Analyze_image));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -123,17 +125,9 @@ pub(crate) fn send(request: &ai::Request, proxy: Option<sharex_uploaders::http::
     }
 }
 
-/// `{0:N0}`: whole numbers with a thousands separator.
+/// `{0:N0}`: whole numbers with the region's thousands separator.
 fn thousands(n: u128) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+    sharex_core::locale::number(n.min(i64::MAX as u128) as i64)
 }
 
 /// `AnalyzeImageViewModel.PresetPrompts`.
@@ -284,7 +278,7 @@ impl AnalyzeImageWindow {
             cx.update(|cx| {
                 let done = move |image: Option<RgbaImage>, cx: &mut App| {
                     let _ = handle.update(cx, |_, window, cx| {
-                        crate::platform::show_window(window);
+                        crate::platform::show_window(window, cx);
                         window.activate_window();
                         let _ = this.update(cx, |this, cx| {
                             if let Some(image) = image {
@@ -307,7 +301,7 @@ impl AnalyzeImageWindow {
         if !self.idle() {
             return;
         }
-        let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(tr(t::AnalyzeImageWindow_Select_image_dialog).into()) });
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_all_types()).title(tr(t::AnalyzeImageWindow_Select_image_dialog)), cx);
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(path) = paths.into_iter().next()
@@ -499,7 +493,7 @@ impl AnalyzeImageWindow {
         let mut el = div().relative().flex().child(trigger);
         if self.preset_open {
             let list = form::combo_list("analyze-image-preset-list", names, self.preset.unwrap_or(usize::MAX), 120.0, list_keys, p, move |i, w, cx| select(i, w, cx));
-            el = el.child(gpui::deferred(div().absolute().top(px(44.0)).left_0().child(list)).with_priority(3));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
         }
         el
     }
@@ -546,7 +540,7 @@ impl AnalyzeImageWindow {
             .mx(px(12.0))
             .mb(px(12.0))
             .bg(hsla(p.control_background))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .overflow_hidden()
@@ -576,7 +570,7 @@ pub(crate) fn auto_combo(id: &'static str, text: Option<SharedString>, placehold
         .flex()
         .items_center()
         .rounded(px(4.0))
-        .border_1()
+        .scaled_border(1.0)
         .border_color(hsla(p.border))
         .bg(hsla(p.control_background))
         .hover(move |s| s.bg(hover))
@@ -590,14 +584,14 @@ fn text_width(text: &str, weight: FontWeight, window: &Window, cx: &App) -> f32 
     if text.is_empty() {
         return 0.0;
     }
-    let font = gpui::Font { weight, ..gpui::font(Theme::get(cx).font_family) };
+    let font = gpui::Font { weight, ..sharex_ui::fonts::font(Theme::get(cx).font_family) };
     let run = gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
     f32::from(window.text_system().layout_line(text, px(13.0), &[run], None).width).ceil()
 }
 
 /// `Border.tool-panel`.
 pub(crate) fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
 /// `TextBlock.section-heading`.
@@ -618,6 +612,7 @@ fn busy_bar(p: &Palette) -> impl IntoElement {
 
 impl Render for AnalyzeImageWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         // Options saved in another window count here too.
@@ -727,7 +722,7 @@ impl Render for AnalyzeImageWindow {
             // `DragDrop.AllowDrop`: a dropped file is loaded (not analyzed).
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.drop_files(paths, cx)))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -747,10 +742,11 @@ mod tests {
 
     #[test]
     fn milliseconds_get_a_thousands_separator() {
+        let sep = sharex_core::locale::group_separator();
         assert_eq!(thousands(0), "0");
         assert_eq!(thousands(999), "999");
-        assert_eq!(thousands(1234), "1,234");
-        assert_eq!(thousands(1234567), "1,234,567");
+        assert_eq!(thousands(1234), format!("1{sep}234"));
+        assert_eq!(thousands(1234567), format!("1{sep}234{sep}567"));
     }
 
     #[test]

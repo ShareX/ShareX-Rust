@@ -119,6 +119,14 @@ pub struct ApplicationConfig {
     /// Last recorded region (`ApplicationConfig.ScreenRecordRegion`), used by `ScreenRecordStartMethod::LastRegion`.
     pub screen_record_region: DRect,
 
+    // Auto capture (`AutoCapture Form`)
+    /// The region Auto capture captures, in desktop pixels; empty until one is picked.
+    pub auto_capture_region: DRect,
+    /// Seconds between captures (a `decimal` in ShareX).
+    pub auto_capture_repeat_time: f64,
+    pub auto_capture_minimize_to_tray: bool,
+    pub auto_capture_wait_upload: bool,
+
     /// `SettingsBase.ApplicationVersion`: empty on the first run.
     pub application_version: String,
 
@@ -220,6 +228,10 @@ impl Default for ApplicationConfig {
             actions_toolbar_stay_top_most: true,
             quick_task_presets: QuickTaskInfo::default_presets(),
             screen_record_region: DRect::default(),
+            auto_capture_region: DRect::default(),
+            auto_capture_repeat_time: 60.0,
+            auto_capture_minimize_to_tray: true,
+            auto_capture_wait_upload: true,
             application_version: String::new(),
             other: Map::new(),
         }
@@ -349,6 +361,12 @@ impl ThemeOptions {
     }
 }
 
+/// Whether the update check is switched off: by the `DisableUpdateCheck` key of `ApplicationConfig.json`, or else by
+/// the system policy (read only when the key is off). Either one switches it off; neither can force it on.
+pub fn update_check_disabled(json_key: bool, policy: impl FnOnce() -> bool) -> bool {
+    json_key || policy()
+}
+
 impl ApplicationConfig {
     /// A setting this port does not model as a field, by its JSON path (`"ProxySettings.Host"`).
     pub fn other_value(&self, path: &str) -> Option<&Value> {
@@ -361,10 +379,16 @@ impl ApplicationConfig {
     }
 
     /// `SystemOptions.DisableUpdateCheck`: when set, the update check never contacts GitHub, the About window has no
-    /// update panel and the Updates settings are hidden. The C# app reads it from the Windows registry; here it is
-    /// the `DisableUpdateCheck` key of `ApplicationConfig.json`, kept through the `other` map so a file with it
-    /// loads and saves unchanged (D042).
+    /// update panel and the Updates settings are hidden. On when either the C# app's Windows registry policy
+    /// (`SOFTWARE\ShareX` `DisableUpdateCheck`, `HKEY_LOCAL_MACHINE` then `HKEY_CURRENT_USER`, read once per run) or
+    /// the `DisableUpdateCheck` key of `ApplicationConfig.json` is on. The JSON key is kept through the `other` map so
+    /// a file with it loads and saves unchanged, and is the switch off Windows (D042).
     pub fn disable_update_check(&self) -> bool {
+        update_check_disabled(self.disable_update_check_key(), crate::sys::disable_update_check_policy)
+    }
+
+    /// The `DisableUpdateCheck` key of `ApplicationConfig.json` alone, without the registry policy.
+    pub fn disable_update_check_key(&self) -> bool {
         // `Convert.ToBoolean` on the stored value: `true`, a non-zero number or the text "true" (any case) is on;
         // missing, null, `false`, 0 and any other text are off.
         match self.other_value("DisableUpdateCheck") {

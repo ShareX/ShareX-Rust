@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+# Turns the self-contained Linux tarball created by install-linux.sh --package into .deb, .rpm, and .AppImage.
+#
+#   packaging/linux/package-linux.sh [--stage-only STAGE_DIR] OUTDIR/ShareX-<version>-linux-<arch>.tar.gz OUTDIR
+#
+# Needs nfpm for .deb and .rpm, and appimagetool with a type 2 runtime for .AppImage:
+#   NFPM=nfpm  APPIMAGETOOL=appimagetool  APPIMAGE_RUNTIME=path/to/runtime-<cpu>
+# SHAREX_PRERELEASE (e.g. dev42) marks preview builds as older than the final release of the same version.
+# Optional RPM OpenPGP signing:
+#   LINUX_GPG_KEY_FILE=path/to/private.key  LINUX_GPG_PASSPHRASE=...  LINUX_GPG_KEY_ID=hexid
+set -euo pipefail
+
+stage_only_dir=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --stage-only)
+      [ $# -ge 2 ] || { echo "--stage-only requires a directory path" >&2; exit 2; }
+      stage_only_dir="$2"
+      shift 2
+      ;;
+    -h|--help)
+      echo "Usage: package-linux.sh [--stage-only DIR] ShareX-<version>-linux-<arch>.tar.gz OUTDIR"
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+tarball="${1:?usage: package-linux.sh [--stage-only DIR] ShareX-<version>-linux-<arch>.tar.gz OUTDIR}"
+out="${2:?usage: package-linux.sh [--stage-only DIR] ShareX-<version>-linux-<arch>.tar.gz OUTDIR}"
+nfpm="${NFPM:-nfpm}"
+appimagetool="${APPIMAGETOOL:-appimagetool}"
+
+name="$(basename "$tarball" .tar.gz)"
+[[ "$name" =~ ^ShareX-([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)-linux-(x64|arm64)$ ]] || {
+  echo "Unexpected package name: $name" >&2
+  exit 2
+}
+version="${BASH_REMATCH[1]}"
+arch_label="${BASH_REMATCH[3]}"
+case "$arch_label" in
+  x64) nfpm_arch=amd64; appimage_arch=x86_64 ;;
+  arm64) nfpm_arch=arm64; appimage_arch=aarch64 ;;
+esac
+
+staging="$(mktemp -d)"
+trap 'rm -rf "$staging"' EXIT
+mkdir -p "$out"
+tar -C "$staging" -xzf "$tarball"
+
+DESTDIR="$staging/root" PREFIX=/usr "$staging/$name/install.sh" >/dev/null
+
+license_entry=""
+if [ -f "$staging/root/usr/share/licenses/sharex/LICENSE.txt" ]; then
+  license_entry=$(cat <<EOF
+  - src: $staging/root/usr/share/licenses/sharex/LICENSE.txt
+    dst: /usr/share/licenses/sharex/LICENSE.txt
+EOF
+)
+fi
+
+cat >"$staging/nfpm.yaml" <<NFPM
+name: sharex
+arch: $nfpm_arch
+platform: linux
+version: $version
+prerelease: ${SHAREX_PRERELEASE:-}
+section: graphics
+priority: optional
+maintainer: ShareX Team
+vendor: ShareX Team
+homepage: https://getsharex.com
+license: GPL-3.0-or-later
+description: |-
+  Screenshot, screen recording and file sharing tool
+  Captures regions, windows and the full screen, annotates them and uploads them to many destinations.
+contents:
+  - src: $staging/root/usr/lib/sharex
+    dst: /usr/lib/sharex
+    type: tree
+  - src: /usr/lib/sharex/app/sharex
+    dst: /usr/bin/sharex
+    type: symlink
+  - src: $staging/root/usr/share/applications/sharex.desktop
+    dst: /usr/share/applications/sharex.desktop
+  - src: $staging/root/usr/share/icons/hicolor/256x256/apps/sharex.png
+    dst: /usr/share/icons/hicolor/256x256/apps/sharex.png
+$license_entry
+  - src: $staging/root/etc/opt/chrome/native-messaging-hosts/com.getsharex.sharex.json
+    dst: /etc/opt/chrome/native-messaging-hosts/com.getsharex.sharex.json
+  - src: $staging/root/etc/chromium/native-messaging-hosts/com.getsharex.sharex.json
+    dst: /etc/chromium/native-messaging-hosts/com.getsharex.sharex.json
+  - src: $staging/root/etc/opt/edge/native-messaging-hosts/com.getsharex.sharex.json
+    dst: /etc/opt/edge/native-messaging-hosts/com.getsharex.sharex.json
+  - src: $staging/root/usr/lib/mozilla/native-messaging-hosts/ShareX.json
+    dst: /usr/lib/mozilla/native-messaging-hosts/ShareX.json
+overrides:
+  deb:
+    depends:
+      - libfontconfig1
+      - libfreetype6
+      - libgbm1
+      - libdrm2
+      - "libpipewire-0.3-0t64 | libpipewire-0.3-0"
+      - libxcb1
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libwayland-client0
+      - libvulkan1
+      - "libasound2t64 | libasound2"
+    recommends: [wl-clipboard, xclip, ffmpeg, xdg-utils, libnotify-bin]
+    suggests: [gstreamer1.0-pipewire]
+  rpm:
+    depends:
+      - fontconfig
+      - freetype
+      - mesa-libgbm
+      - libdrm
+      - pipewire-libs
+      - libxcb
+      - libxkbcommon
+      - libxkbcommon-x11
+      - libwayland-client
+      - vulkan-loader
+      - alsa-lib
+    recommends: [wl-clipboard, xclip, ffmpeg-free, xdg-utils, libnotify]
+    suggests: [pipewire-gstreamer]
+rpm:
+  summary: Screenshot, screen recording and file sharing tool
+NFPM
+
+if [ -n "${LINUX_GPG_KEY_FILE:-}" ]; then
+  [ -f "$LINUX_GPG_KEY_FILE" ] || { echo "LINUX_GPG_KEY_FILE not found: $LINUX_GPG_KEY_FILE" >&2; exit 2; }
+  {
+    echo "  signature:"
+    printf '    key_file: "%s"\n' "$LINUX_GPG_KEY_FILE"
+    if [ -n "${LINUX_GPG_KEY_ID:-}" ]; then
+      printf '    key_id: "%s"\n' "$LINUX_GPG_KEY_ID"
+    fi
+  } >>"$staging/nfpm.yaml"
+fi
+
+appdir="$staging/ShareX.AppDir"
+mkdir -p "$appdir"
+cp -a "$staging/root/usr" "$appdir/usr"
+rm -f "$appdir/usr/bin/sharex"
+rm -rf "$appdir/usr/lib/mozilla"
+ln -s ../lib/sharex/app/sharex "$appdir/usr/bin/sharex"
+sed 's|/usr/bin/sharex|sharex|' "$staging/root/usr/share/applications/sharex.desktop" >"$appdir/sharex.desktop"
+cp -a "$staging/root/usr/share/icons/hicolor/256x256/apps/sharex.png" "$appdir/sharex.png"
+ln -s sharex.png "$appdir/.DirIcon"
+cat >"$appdir/AppRun" <<'APPRUN'
+#!/bin/sh
+here="$(dirname "$(readlink -f "$0")")"
+if [ "${1:-}" = "--browser-host" ]; then
+  shift
+  exec "$here/usr/lib/sharex/app/sharex-native-messaging-host" "$@"
+fi
+exec "$here/usr/lib/sharex/app/sharex" "$@"
+APPRUN
+chmod +x "$appdir/AppRun"
+
+if [ -n "$stage_only_dir" ]; then
+  mkdir -p "$stage_only_dir"
+  cp -a "$staging/nfpm.yaml" "$stage_only_dir/nfpm.yaml"
+  cp -a "$staging/root" "$stage_only_dir/root"
+  cp -a "$appdir" "$stage_only_dir/ShareX.AppDir"
+  echo "Staged Linux packaging tree in: $stage_only_dir"
+  exit 0
+fi
+
+nfpm_env=()
+if [ -n "${LINUX_GPG_KEY_FILE:-}" ]; then
+  rpm_pass="${NFPM_RPM_PASSPHRASE:-${LINUX_GPG_PASSPHRASE:-}}"
+  [ -n "$rpm_pass" ] && nfpm_env+=(NFPM_RPM_PASSPHRASE="$rpm_pass")
+fi
+
+"$nfpm" package --config "$staging/nfpm.yaml" --packager deb --target "$out/$name.deb"
+env "${nfpm_env[@]}" "$nfpm" package --config "$staging/nfpm.yaml" --packager rpm --target "$out/$name.rpm"
+
+if [ -n "${LINUX_GPG_KEY_FILE:-}" ] && command -v gpg >/dev/null 2>&1; then
+  mkdir -p "$staging/gnupg"
+  chmod 700 "$staging/gnupg"
+  gpg_log="$(GNUPGHOME="$staging/gnupg" gpg --batch --import "$LINUX_GPG_KEY_FILE" 2>&1 || true)"
+  if [ -n "${LINUX_GPG_KEY_ID:-}" ]; then
+    GNUPGHOME="$staging/gnupg" gpg --batch --yes --armor --export "$LINUX_GPG_KEY_ID" >"$out/RPM-GPG-KEY-ShareX.asc"
+  else
+    GNUPGHOME="$staging/gnupg" gpg --batch --yes --armor --export >"$out/RPM-GPG-KEY-ShareX.asc"
+  fi
+  if [ ! -s "$out/RPM-GPG-KEY-ShareX.asc" ]; then
+    echo "Failed to export public RPM GPG key: $gpg_log" >&2
+    rm -f "$out/RPM-GPG-KEY-ShareX.asc"
+    exit 2
+  fi
+fi
+
+runtime=()
+[ -n "${APPIMAGE_RUNTIME:-}" ] && runtime=(--runtime-file "$APPIMAGE_RUNTIME")
+ARCH="$appimage_arch" "$appimagetool" --no-appstream "${runtime[@]}" "$appdir" "$out/$name.AppImage" >/dev/null
+chmod +x "$out/$name.AppImage"
+
+ls -l "$out/$name".{deb,rpm,AppImage}

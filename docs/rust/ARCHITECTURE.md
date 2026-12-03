@@ -8,6 +8,8 @@ for behavior and appearance until the port replaces them.
 | Crate | Role | Depends on UI? |
 | --- | --- | --- |
 | `sharex` | The application binary: startup, command line, wiring of the features. | yes |
+| `sharex-ipc` | Single-instance transport (Unix socket on Linux/macOS, named pipe on Windows) and trigger IPC protocol shared by `sharex` and `sharex-trigger`. | no |
+| `sharex-trigger` | Minimal trigger binary (`sharex-trigger`) for compositor hotkey bindings (`HK-04`): forwards capture jobs, tasks, or files to a running `sharex` instance via `sharex-ipc` without loading GPUI or UI crates. | no |
 | `sharex-native-messaging-host` | The second binary, `sharex-native-messaging-host` (`ShareX.NativeMessagingHost`): the browser starts it for each message from the ShareX extension; it echoes the message back, saves it to a temp file and starts `sharex -NativeMessagingInput <file>`. Ships beside `sharex` with the browser manifests its build copies there. | no |
 | `sharex-theme` | Theme tokens: the ShareX Dark/Light palettes, fonts, density (`ShareXTheme.axaml`, `ControlStyles.axaml`). | no |
 | `sharex-icons` | The Modern and Legacy SVG icon packs embedded at build time, key constants generated from `AppIcons.cs`, rasterization with resvg. | no |
@@ -20,8 +22,10 @@ for behavior and appearance until the port replaces them.
 | `sharex-ui` | GPUI building blocks styled like the Avalonia controls: theme global, icons, buttons, dropdowns, menus, tooltips. | yes |
 | `sharex-editor` | The Image Editor view and window, and the annotation toolbar shared with Region Capture. | yes |
 | `sharex-region` | Region Capture. | yes |
-| `sharex-photo-editor` | The Photo editor's core (`ShareX.PhotoEditor/Core`, PE-01): the document, layers, blend modes, the compositor, history, the project file, image import and export, vector paths and the text and shape layers. Plain data and functions, no window. | no |
-| `sharex-pixel-editor` | The Pixel editor's core (`ShareX.PixelEditor/Core`, PE-04): the sprite document with layers, cels, frames, tags and slices, the palette, history, drawing, and the project, palette, image, sprite sheet and animation files. Plain data and functions, no window. | no |
+| `sharex-photo-editor` | The Photo editor's core (`ShareX.PhotoEditor/Core`, PE-01): the document, every layer kind with layer styles, vector paths, blend modes, the compositor, history and the Layer menu's document commands; the Image menu's transforms, the project file and image import and export to come. Plain data and functions, no window; `scripts/photo-editor-parity` checks it against the C# core. | no |
+| `sharex-photo-editor-ui` | The Photo editor window (`ShareX.PhotoEditor/UI` and `Integration`, PE-02): the title bar and menus, documents and the canvas, the dock and panels, the toolbar and options bar, and dialogs, on `sharex-photo-editor`. `sharex-app` opens it and supplies the ShareX services. | yes |
+| `sharex-pixel-editor` | The Pixel editor's core (`ShareX.PixelEditor/Core`, PE-04): the sprite document with layers, cels, frames, tags and slices, the palette, history, drawing, and the project, palette, image, sprite sheet and animation files; and the tools and the editing state they act on (`Tools/`, PE-05). Plain data and functions, no window; `scripts/pixel-editor-parity` checks it against the C# core and tools. | no |
+| `sharex-pixel-editor-ui` | The Pixel editor window (`ShareX.PixelEditor/UI` and `Integration`, PE-05): the start screen, documents and the canvas, the toolbar and tool options, commands, menus and the command palette, panels, the timeline, dialogs, recovery and settings, on `sharex-pixel-editor` and its tools. `sharex-app` opens it and supplies the ShareX services (settings file, upload, default folder). | yes |
 | `parity` (`benchmarking/parity`) | Visual parity checks: compares two screenshots and reports where they differ, and finds layout shifts (not shipped). | no |
 
 Everything below the UI crates is plain Rust with unit tests and no GPU or windowing dependency.

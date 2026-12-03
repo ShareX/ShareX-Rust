@@ -171,7 +171,7 @@ fn folder_path(folder_id: &str) -> String {
 }
 
 fn without_progress(job: &Job) -> Job {
-    Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None }
+    Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None }
 }
 
 /// Lists child folders inside `folder_id` (or root when empty) (`OneDrive.GetPathInfoAsync`).

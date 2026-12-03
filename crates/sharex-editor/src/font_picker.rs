@@ -37,7 +37,7 @@ pub fn matches_search(family: &str, query: &str) -> bool {
 
 impl FontFamilyPicker {
     pub fn new(selected: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr(s::FontFamilyPickerDropdown_SearchfontsEllipsis)));
+        let search = cx.new(|cx| InputState::new(window, cx));
         let sub = cx.subscribe(&search, |this: &mut Self, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 this.filter(cx);
@@ -85,7 +85,8 @@ impl FontFamilyPicker {
 }
 
 impl Render for FontFamilyPicker {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let p = Theme::get(cx).palette.clone();
         let entity = cx.entity();
         let matches = self.matches.clone();
@@ -132,7 +133,16 @@ impl Render for FontFamilyPicker {
             .flex_col()
             .on_key_down(cx.listener(Self::on_key_down))
             .child(
-                sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&self.search, cx), true, &p).mb(px(4.0)).h(px(40.0)).px(px(8.0)).rounded(px(4.0)).flex().items_center().child(sharex_ui::text_menu::input(Input::new(&self.search).appearance(false).px_0(), &self.search)),
+                sharex_ui::form::text_box_frame_for(&gpui::Focusable::focus_handle(&self.search, cx), true, &p)
+                    .relative()
+                    .mb(px(4.0))
+                    .h(px(40.0))
+                    .px(px(8.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&self.search).appearance(false).px_0(), tr(s::FontFamilyPickerDropdown_SearchfontsEllipsis)), &self.search))
+                    .children(sharex_ui::fields::watermark(&self.search, tr(s::FontFamilyPickerDropdown_SearchfontsEllipsis), 8.0, cx)),
             )
             .when(self.matches.is_empty(), |d| {
                 d.child(div().mx(px(8.0)).my(px(6.0)).text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(tr(s::FontFamilyPickerDropdown_Nomatchingfonts)))
@@ -209,6 +219,7 @@ impl FontSizePicker {
 
 impl Render for FontSizePicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let p = Theme::get(cx).palette.clone();
         let hover = hsla(p.control_background_disabled);
         // The box centers its text (`HorizontalContentAlignment="Center"`), so the input starts where centered text would.

@@ -1,0 +1,517 @@
+//! Video thumbnailer (`legacy/ShareX.Tools/Tools/VideoThumbnailer`): frames taken from a video at even (or random)
+//! times with FFmpeg, saved as images, and optionally combined into one contact sheet with the video's details, the
+//! frames' timestamps, shadows and borders. Port of `VideoThumbnailer` and `FFmpegCLIManager.GetVideoInfo`.
+
+use anyhow::{Context, Result};
+use image::RgbaImage;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// `VideoInfo`: what `ffmpeg -i` reports about a file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VideoInfo {
+    pub file_path: PathBuf,
+    pub duration: Duration,
+    /// kb/s.
+    pub bitrate: i64,
+    pub video_codec: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub audio_codec: String,
+}
+
+/// `hh:mm:ss.ff` as a duration.
+fn parse_timestamp(s: &str) -> Option<Duration> {
+    let mut parts = s.split(':');
+    let h: u64 = parts.next()?.parse().ok()?;
+    let m: u64 = parts.next()?.parse().ok()?;
+    // `\d{2}\.\d{2}`: digits and a point only, so no sign, `inf` or `nan` reaches the conversion.
+    let sec_text = parts.next()?;
+    if !sec_text.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    let sec: f64 = sec_text.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(Duration::from_secs(h * 3600 + m * 60) + Duration::try_from_secs_f64(sec).ok()?)
+}
+
+/// The digits at the start of `s`.
+fn leading_digits(s: &str) -> &str {
+    let end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    &s[..end]
+}
+
+/// `Duration: hh:mm:ss.ff, start: s.s, bitrate: N kb/s` on one line.
+fn parse_input_line(line: &str) -> Option<(Duration, i64)> {
+    let rest = &line[line.find("Duration: ")? + "Duration: ".len()..];
+    let duration = parse_timestamp(rest.get(..11)?)?;
+    let rest = &rest[rest.find("start: ")?..];
+    let rest = &rest[rest.find("bitrate: ")? + "bitrate: ".len()..];
+    let digits = leading_digits(rest);
+    if digits.is_empty() || !rest[digits.len()..].starts_with(" kb/s") {
+        return None;
+    }
+    Some((duration, digits.parse().ok()?))
+}
+
+/// The part of a `Stream #0:0...: Kind: ...` line after `Kind: `. The stream id may carry `[0x1]` and `(lang)`: newer
+/// FFmpeg prints the hex id, which ShareX's pattern does not allow for, so its video details would be missing.
+fn stream_details<'a>(line: &'a str, kind: &str) -> Option<&'a str> {
+    let start = line.find("Stream #")?;
+    let rest = &line[start..];
+    let marker = format!(": {kind}: ");
+    Some(&rest[rest.find(&marker)? + marker.len()..])
+}
+
+/// `Video: codec (...,..., WxH..., N fps`.
+fn parse_video_stream(details: &str) -> Option<(String, u32, u32, f64)> {
+    let codec_end = details.find(" (")?;
+    let codec = details[..codec_end].to_owned();
+    let rest = &details[codec_end..];
+    // The first `, WxH` after the codec.
+    let mut size = None;
+    let mut search = rest;
+    while let Some(i) = search.find(", ") {
+        let after = &search[i + 2..];
+        let w = leading_digits(after);
+        if !w.is_empty() && after[w.len()..].starts_with('x') {
+            let h = leading_digits(&after[w.len() + 1..]);
+            if !h.is_empty() {
+                size = Some((w.parse().ok()?, h.parse().ok()?, &after[w.len() + 1 + h.len()..]));
+                break;
+            }
+        }
+        search = after;
+    }
+    let (w, h, rest) = size?;
+    // `, N fps` after the size.
+    let fps_end = rest.find(" fps")?;
+    let before = &rest[..fps_end];
+    let fps = before.rsplit(", ").next()?.parse().ok()?;
+    Some((codec, w, h, fps))
+}
+
+/// `Audio: codec (` or `Audio: codec,`.
+fn parse_audio_stream(details: &str) -> Option<String> {
+    let end = [details.find(" ("), details.find(',')].into_iter().flatten().min()?;
+    Some(details[..end].to_owned())
+}
+
+/// `FFmpegCLIManager.GetVideoInfo` from `ffmpeg -i`'s output: `None` without the input line (duration and bitrate).
+pub fn parse_video_info(path: &Path, output: &str) -> Option<VideoInfo> {
+    let (duration, bitrate) = output.lines().find_map(parse_input_line)?;
+    let mut info = VideoInfo { file_path: path.to_path_buf(), duration, bitrate, ..Default::default() };
+    if let Some((codec, w, h, fps)) = output.lines().find_map(|l| stream_details(l, "Video").and_then(parse_video_stream)) {
+        info.video_codec = codec;
+        info.width = w;
+        info.height = h;
+        info.fps = fps;
+    }
+    if let Some(codec) = output.lines().find_map(|l| stream_details(l, "Audio").and_then(parse_audio_stream)) {
+        info.audio_codec = codec;
+    }
+    Some(info)
+}
+
+/// Runs `ffmpeg -i <video>` and reads its report.
+pub fn video_info(ffmpeg: &Path, video: &Path) -> Option<VideoInfo> {
+    let output = crate::sys::background_command(ffmpeg).arg("-i").arg(video).output().ok()?;
+    let text = String::from_utf8_lossy(&output.stderr);
+    parse_video_info(video, &text)
+}
+
+/// `"0.##"`.
+fn format_fps(fps: f64) -> String {
+    let s = format!("{fps:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// `TimeSpan.ToString(@"hh\:mm\:s")`: the seconds without padding, as ShareX writes them.
+pub fn format_duration_summary(d: Duration) -> String {
+    let total = d.as_secs();
+    format!("{:02}:{:02}:{}", (total / 3600) % 24, (total / 60) % 60, total % 60)
+}
+
+/// `TimeSpan.ToString()` of whole seconds: `hh:mm:ss`, with `d.` in front from a day on.
+pub fn format_timestamp(d: Duration) -> String {
+    let total = d.as_secs();
+    let (days, h, m, s) = (total / 86400, (total / 3600) % 24, (total / 60) % 60, total % 60);
+    if days > 0 { format!("{days}.{h:02}:{m:02}:{s:02}") } else { format!("{h:02}:{m:02}:{s:02}") }
+}
+
+impl VideoInfo {
+    /// `VideoInfo.ToString` with the localized formats (`VideoInfo_Summary`, `VideoInfo_Video_details`,
+    /// `VideoInfo_Audio_details`).
+    pub fn summary(&self, summary: &str, video: &str, audio: &str) -> String {
+        let name = self.file_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut text = summary.replace("{0}", &name).replace("{1}", &format_duration_summary(self.duration)).replace("{2}", &self.bitrate.to_string());
+        if !self.video_codec.is_empty() {
+            text += &video
+                .replace("{0}", &self.video_codec)
+                .replace("{1}", &self.width.to_string())
+                .replace("{2}", &self.height.to_string())
+                .replace("{3}", &format_fps(self.fps));
+        }
+        if !self.audio_codec.is_empty() {
+            text += &audio.replace("{0}", &self.audio_codec);
+        }
+        text
+    }
+}
+
+/// Where the thumbnails go (`ThumbnailLocationType`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Location {
+    #[default]
+    DefaultFolder,
+    ParentFolder,
+    CustomFolder,
+}
+
+/// The `VideoThumbnailOptions` the thumbnailer reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Options {
+    pub location: Location,
+    pub default_folder: PathBuf,
+    /// Already expanded (`FileHelpers.ExpandFolderVariables`).
+    pub custom_folder: PathBuf,
+    /// The image file extension: `png`, `jpg`, `webp`, `gif` or `bmp`.
+    pub extension: String,
+    pub count: u32,
+    pub filename_suffix: String,
+    pub random_frame: bool,
+    pub keep_screenshots: bool,
+    pub max_thumbnail_width: u32,
+    pub combine: bool,
+    pub padding: u32,
+    pub spacing: u32,
+    pub columns: u32,
+    pub add_video_info: bool,
+    pub add_timestamp: bool,
+    pub draw_shadow: bool,
+    pub draw_border: bool,
+}
+
+/// `VideoThumbnailInfo`: a saved image and the time its frame was taken at (none for the contact sheet).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thumbnail {
+    pub path: PathBuf,
+    pub timestamp: Option<Duration>,
+}
+
+/// `GetTimeSlice`: whole seconds.
+fn time_slice(duration: Duration, count: u32) -> u64 {
+    (duration.as_secs_f64() / count.max(1) as f64) as u64
+}
+
+/// The second each frame is taken at: `slice * (i + 1)`, or with `random` a random time between the `(i + 1)`-th and
+/// `(i + 2)`-th of `count + 2` slices (`GetRandomTimeSlice`), `random()` giving a number in `[0, 1)`.
+pub fn frame_times(duration: Duration, count: u32, random: bool, mut rng: impl FnMut() -> f64) -> Vec<u64> {
+    (0..count as u64)
+        .map(|i| {
+            if random {
+                let slice = time_slice(duration, count + 2);
+                let (a, b) = (slice * (i + 1), slice * (i + 2));
+                (rng() * (b - a) as f64) as u64 + a
+            } else {
+                time_slice(duration, count) * (i + 1)
+            }
+        })
+        .collect()
+}
+
+fn output_folder(options: &Options, video: &Path) -> Result<PathBuf> {
+    let folder = match options.location {
+        Location::DefaultFolder => options.default_folder.clone(),
+        Location::ParentFolder => video.parent().map(Path::to_path_buf).unwrap_or_default(),
+        Location::CustomFolder => options.custom_folder.clone(),
+    };
+    std::fs::create_dir_all(&folder).with_context(|| format!("creating {}", folder.display()))?;
+    Ok(folder)
+}
+
+/// A xorshift seeded from the clock, for the random frames (`RandomFast`).
+fn clock_rng() -> impl FnMut() -> f64 {
+    let mut state = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0x9E37_79B9) | 1;
+    move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// `TakeThumbnails`: the frames as files, then the contact sheet when combining. `info_text` is the video's summary
+/// line for the sheet. `progress(done, total)` is called after each frame. `None` when FFmpeg reports no duration.
+pub fn take_thumbnails(
+    ffmpeg: &Path,
+    video: &Path,
+    options: &Options,
+    info_text: impl Fn(&VideoInfo) -> String,
+    mut progress: impl FnMut(u32, u32),
+) -> Result<Option<Vec<Thumbnail>>> {
+    let Some(info) = video_info(ffmpeg, video).filter(|i| !i.duration.is_zero()) else { return Ok(None) };
+    let folder = output_folder(options, video)?;
+    let stem = video.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut frames = Vec::new();
+    for (i, t) in frame_times(info.duration, options.count, options.random_frame, clock_rng()).into_iter().enumerate() {
+        let path = folder.join(format!("{stem}-{t}.{}", options.extension));
+        let mut child = crate::sys::background_command(ffmpeg)
+            .args(["-ss", &t.to_string(), "-i"])
+            .arg(video)
+            .args(["-f", "image2", "-vframes", "1", "-y"])
+            .arg(&path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .context("starting FFmpeg")?;
+        // `WaitForExit(30 s)`.
+        let end = std::time::Instant::now() + Duration::from_secs(30);
+        while child.try_wait()?.is_none() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // A frame FFmpeg has not finished in 30 s is not waited for (C# leaves the process running); it is stopped so
+        // a half-written image is not taken.
+        if child.try_wait()?.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(&path);
+        }
+        if path.is_file() {
+            frames.push(Thumbnail { path, timestamp: Some(Duration::from_secs(t)) });
+        }
+        progress(i as u32 + 1, options.count);
+    }
+    if frames.is_empty() || !options.combine {
+        return Ok(Some(frames));
+    }
+    let info = options.add_video_info.then(|| info_text(&info));
+    let sheet = contact_sheet(&frames, info.as_deref(), options)?;
+    let path = folder.join(format!("{stem}{}.{}", options.filename_suffix, options.extension));
+    sharex_imaging::save_image(&sheet, &path)?;
+    if !options.keep_screenshots {
+        for f in &frames {
+            let _ = std::fs::remove_file(&f.path);
+        }
+    }
+    Ok(Some(vec![Thumbnail { path, timestamp: None }]))
+}
+
+/// Arial 12 pt and 10 pt bold, in pixels (`ImageFont` sizes are points).
+const INFO_FONT_PX: f32 = 12.0 * 96.0 / 72.0;
+const TIMESTAMP_FONT_PX: f32 = 10.0 * 96.0 / 72.0;
+
+fn fill(color: [u8; 4]) -> tiny_skia::Paint<'static> {
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
+    paint.anti_alias = true;
+    paint
+}
+
+/// `DrawText` with its top at `y`.
+fn draw_text(pixmap: &mut tiny_skia::Pixmap, text: &str, size: f32, bold: bool, x: f32, y: f32, color: [u8; 4]) {
+    let t = sharex_imaging::effects::skia::text_path(text, "Arial", size, bold, false);
+    if let Some(path) = &t.path {
+        pixmap.fill_path(path, &fill(color), tiny_skia::FillRule::Winding, tiny_skia::Transform::from_translate(x, y), None);
+    }
+}
+
+/// `CombineScreenshots`: the frames (scaled down to the maximum width) in rows of `columns`, on WhiteSmoke, with the
+/// video's details above them.
+pub fn contact_sheet(frames: &[Thumbnail], info: Option<&str>, options: &Options) -> Result<RgbaImage> {
+    let mut images = Vec::new();
+    for f in frames {
+        let mut image = sharex_imaging::load_image(&f.path)?;
+        let max = options.max_thumbnail_width;
+        if max > 0 && image.width() > max {
+            let h = (max as f32 / image.width() as f32 * image.height() as f32) as u32;
+            image = sharex_imaging::effects::resize_smooth(&image, max, h.max(1));
+        }
+        images.push(image);
+    }
+    let first = images.first().context("no frames")?;
+    let (tw, th) = (first.width(), first.height());
+    let columns = options.columns.max(1);
+    let rows = (images.len() as u32).div_ceil(columns);
+    let (padding, spacing) = (options.padding, options.spacing);
+    // `MeasureText(info).Height`: one line of the font's line spacing.
+    let info_height = info.map_or(0, |t| sharex_imaging::effects::skia::text_path(t, "Arial", INFO_FONT_PX, false, false).height.ceil() as u32);
+    let width = padding * 2 + tw * columns + (columns - 1) * spacing;
+    let height = padding * 3 + info_height + th * rows + (rows - 1) * spacing;
+    let mut pixmap = tiny_skia::Pixmap::new(width, height).context("contact sheet too large")?;
+    pixmap.fill(tiny_skia::Color::from_rgba8(245, 245, 245, 255));
+    if let Some(text) = info {
+        draw_text(&mut pixmap, text, INFO_FONT_PX, false, padding as f32, padding as f32, [0, 0, 0, 255]);
+    }
+    let mut y = padding * 2 + info_height;
+    let mut index = 0;
+    'rows: for _ in 0..rows {
+        let mut x = padding;
+        for _ in 0..columns {
+            if options.draw_shadow {
+                const SHADOW: u32 = 3;
+                if let Some(r) = tiny_skia::Rect::from_xywh((x + SHADOW) as f32, (y + SHADOW) as f32, tw as f32, th as f32) {
+                    pixmap.fill_rect(r, &fill([0, 0, 0, 75]), tiny_skia::Transform::identity(), None);
+                }
+            }
+            let frame = &images[index];
+            let frame = if frame.dimensions() != (tw, th) { sharex_imaging::effects::resize_smooth(frame, tw, th) } else { frame.clone() };
+            blit(&mut pixmap, &frame, x, y);
+            if options.draw_border {
+                // `DrawRectangleProper`: a 1px line on the frame's outermost pixels.
+                let black = fill([0, 0, 0, 255]);
+                for r in [
+                    tiny_skia::Rect::from_xywh(x as f32, y as f32, tw as f32, 1.0),
+                    tiny_skia::Rect::from_xywh(x as f32, (y + th - 1) as f32, tw as f32, 1.0),
+                    tiny_skia::Rect::from_xywh(x as f32, y as f32, 1.0, th as f32),
+                    tiny_skia::Rect::from_xywh((x + tw - 1) as f32, y as f32, 1.0, th as f32),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    pixmap.fill_rect(r, &black, tiny_skia::Transform::identity(), None);
+                }
+            }
+            if options.add_timestamp && let Some(t) = frames[index].timestamp {
+                const OFFSET: f32 = 10.0;
+                let text = format_timestamp(t);
+                draw_text(&mut pixmap, &text, TIMESTAMP_FONT_PX, true, x as f32 + OFFSET + 1.0, y as f32 + OFFSET + 1.0, [0, 0, 0, 255]);
+                draw_text(&mut pixmap, &text, TIMESTAMP_FONT_PX, true, x as f32 + OFFSET, y as f32 + OFFSET, [255, 255, 255, 255]);
+            }
+            index += 1;
+            if index >= images.len() {
+                break 'rows;
+            }
+            x += tw + spacing;
+        }
+        y += th + spacing;
+    }
+    Ok(pixmap_to_rgba(&pixmap))
+}
+
+/// Draws `image` over the pixmap at (x, y), source-over.
+fn blit(pixmap: &mut tiny_skia::Pixmap, image: &RgbaImage, x: u32, y: u32) {
+    let mut premul = image.clone();
+    for p in premul.pixels_mut() {
+        let a = p[3] as u32;
+        for c in 0..3 {
+            p[c] = ((p[c] as u32 * a + 127) / 255) as u8;
+        }
+    }
+    if let Some(src) = tiny_skia::PixmapRef::from_bytes(premul.as_raw(), image.width(), image.height()) {
+        pixmap.draw_pixmap(x as i32, y as i32, src, &tiny_skia::PixmapPaint::default(), tiny_skia::Transform::identity(), None);
+    }
+}
+
+fn pixmap_to_rgba(pixmap: &tiny_skia::Pixmap) -> RgbaImage {
+    let mut out = RgbaImage::new(pixmap.width(), pixmap.height());
+    for (o, p) in out.pixels_mut().zip(pixmap.pixels()) {
+        let c = p.demultiply();
+        *o = image::Rgba([c.red(), c.green(), c.blue(), c.alpha()]);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REPORT: &str = "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'clip.mp4':
+  Metadata:
+    major_brand     : isom
+  Duration: 00:01:23.45, start: 0.000000, bitrate: 2533 kb/s
+  Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(progressive), 1920x1080 [SAR 1:1 DAR 16:9], 2400 kb/s, 29.97 fps, 29.97 tbr, 30k tbn (default)
+  Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D), 48000 Hz, stereo, fltp, 128 kb/s (default)
+At least one output file must be specified";
+
+    #[test]
+    fn reads_ffmpeg_reports() {
+        let info = parse_video_info(Path::new("C:/v/clip.mp4"), REPORT).unwrap();
+        assert_eq!(info.duration, Duration::from_millis(83_450));
+        assert_eq!(info.bitrate, 2533);
+        assert_eq!((info.video_codec.as_str(), info.width, info.height), ("h264", 1920, 1080));
+        assert!((info.fps - 29.97).abs() < 1e-9);
+        assert_eq!(info.audio_codec, "aac");
+        // The older stream ids without `[0x1]`, and a stream without a language.
+        let old = REPORT.replace("#0:0[0x1](und)", "#0:0(eng)").replace("#0:1[0x2](und)", "#0:1");
+        let info = parse_video_info(Path::new("clip.mp4"), &old).unwrap();
+        assert_eq!((info.video_codec.as_str(), info.audio_codec.as_str()), ("h264", "aac"));
+        // No bitrate (`N/A`): ShareX gives up on the file.
+        assert!(parse_video_info(Path::new("x"), &REPORT.replace("2533 kb/s", "N/A")).is_none());
+        assert!(parse_video_info(Path::new("x"), "x: No such file or directory").is_none());
+    }
+
+    #[test]
+    fn summary_matches_video_info_to_string() {
+        let info = parse_video_info(Path::new("C:/v/clip.mp4"), REPORT).unwrap();
+        let text = info.summary("Filename: {0}, Duration: {1}, Bitrate: {2} kb/s", ", Video codec: {0}, Resolution: {1}x{2}, FPS: {3}", ", Audio codec: {0}");
+        assert_eq!(text, "Filename: clip.mp4, Duration: 00:01:23, Bitrate: 2533 kb/s, Video codec: h264, Resolution: 1920x1080, FPS: 29.97, Audio codec: aac");
+        assert_eq!(format_duration_summary(Duration::from_secs(65)), "00:01:5");
+        assert_eq!(format_timestamp(Duration::from_secs(3725)), "01:02:05");
+        assert_eq!(format_timestamp(Duration::from_secs(90_061)), "1.01:01:01");
+        assert_eq!(format_fps(30.0), "30");
+        assert_eq!(format_fps(23.976), "23.98");
+    }
+
+    #[test]
+    fn frames_are_spread_over_the_video() {
+        assert_eq!(frame_times(Duration::from_secs(90), 9, false, || 0.0), vec![10, 20, 30, 40, 50, 60, 70, 80, 90]);
+        // Random: within the (i+1)-th of count + 2 slices.
+        let times = frame_times(Duration::from_secs(110), 9, true, || 0.5);
+        assert_eq!(times, vec![15, 25, 35, 45, 55, 65, 75, 85, 95]);
+        assert_eq!(frame_times(Duration::from_millis(500), 3, false, || 0.0), vec![0, 0, 0]);
+    }
+
+    fn options() -> Options {
+        Options {
+            location: Location::DefaultFolder,
+            default_folder: PathBuf::new(),
+            custom_folder: PathBuf::new(),
+            extension: "png".into(),
+            count: 4,
+            filename_suffix: "_Thumbnail".into(),
+            random_frame: false,
+            keep_screenshots: false,
+            max_thumbnail_width: 100,
+            combine: true,
+            padding: 10,
+            spacing: 10,
+            columns: 3,
+            add_video_info: false,
+            add_timestamp: false,
+            draw_shadow: true,
+            draw_border: true,
+        }
+    }
+
+    #[test]
+    fn contact_sheet_lays_frames_out_in_rows() {
+        let dir = std::env::temp_dir().join(format!("sharex-video-thumbs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let frames: Vec<Thumbnail> = (0..4)
+            .map(|i| {
+                let path = dir.join(format!("f{i}.png"));
+                RgbaImage::from_pixel(200, 100, image::Rgba([200, 0, 0, 255])).save(&path).unwrap();
+                Thumbnail { path, timestamp: Some(Duration::from_secs(i)) }
+            })
+            .collect();
+        let sheet = contact_sheet(&frames, None, &options()).unwrap();
+        // 3 columns of 100x50 (scaled to the maximum width), 2 rows.
+        assert_eq!(sheet.dimensions(), (10 * 2 + 100 * 3 + 2 * 10, 10 * 3 + 50 * 2 + 10));
+        // Background, border, frame and shadow.
+        assert_eq!(sheet.get_pixel(2, 2).0, [245, 245, 245, 255]);
+        // The first frame's top-left corner is at (padding, padding * 2).
+        assert_eq!(sheet.get_pixel(10, 20).0, [0, 0, 0, 255]);
+        assert_eq!(sheet.get_pixel(50, 20).0, [0, 0, 0, 255]);
+        assert_eq!(sheet.get_pixel(60, 60).0, [200, 0, 0, 255]);
+        let shadow = sheet.get_pixel(111, 72).0;
+        assert!(shadow[0] < 245 && shadow[0] > 150, "{shadow:?}");
+        // The fourth frame starts the second row; the rest of that row is empty.
+        assert_eq!(sheet.get_pixel(60, 30 + 50 + 10 + 25).0, [200, 0, 0, 255]);
+        assert_eq!(sheet.get_pixel(180, 30 + 50 + 10 + 25).0, [245, 245, 245, 255]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

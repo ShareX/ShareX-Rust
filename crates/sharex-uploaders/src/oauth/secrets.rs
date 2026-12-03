@@ -189,7 +189,7 @@ impl FileSecretStore {
         if let Some(parent) = self.path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent).map_err(|e| SecretError::Io(e.to_string()))?;
+            sharex_core::sys::create_dir_all_owner_only(parent).map_err(|e| SecretError::Io(e.to_string()))?;
         }
         let plaintext = serde_json::to_vec(map).map_err(|e| SecretError::Backend(e.to_string()))?;
         let salt = crypto::random_bytes(16);
@@ -215,15 +215,14 @@ impl FileSecretStore {
         };
         let json = serde_json::to_string_pretty(&env).map_err(|e| SecretError::Backend(e.to_string()))?;
 
-        // Atomic write via sibling temp file.
+        // Atomic write via owner-only (`0600`) sibling temp file.
         let tmp = self.path.with_extension(format!("tmp.{}", crypto::random_alphanumeric(8)));
-        std::fs::write(&tmp, json.as_bytes()).map_err(|e| SecretError::Io(e.to_string()))?;
-        let _ = sys::set_owner_only_permissions(&tmp);
+        sharex_core::sys::write_owner_only(&tmp, json.as_bytes()).map_err(|e| SecretError::Io(e.to_string()))?;
         std::fs::rename(&tmp, &self.path).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             SecretError::Io(e.to_string())
         })?;
-        let _ = sys::set_owner_only_permissions(&self.path);
+        sharex_core::sys::set_owner_only_permissions(&self.path).map_err(|e| SecretError::Io(e.to_string()))?;
         Ok(())
     }
 
@@ -278,6 +277,19 @@ impl PlatformSecretStore {
     pub fn for_personal_folder(personal_folder: &Path) -> Self {
         Self::new(DEFAULT_SERVICE_NAME, personal_folder.join("Secrets.dat"))
     }
+
+    fn set_with_os(
+        &self,
+        key: &str,
+        value: &str,
+        os_set: impl FnOnce(&str, &str, &str) -> Result<(), OsSecretError>,
+    ) -> Result<(), SecretError> {
+        match os_set(&self.service, key, value) {
+            Ok(()) => self.fallback.delete(key),
+            Err(OsSecretError::Unavailable(_)) => self.fallback.set(key, value),
+            Err(e) => Err(e.into()),
+        }
+    }
 }
 
 impl SecretStore for PlatformSecretStore {
@@ -291,11 +303,7 @@ impl SecretStore for PlatformSecretStore {
     }
 
     fn set(&self, key: &str, value: &str) -> Result<(), SecretError> {
-        match sys::os_secret_set(&self.service, key, value) {
-            Ok(()) => Ok(()),
-            Err(OsSecretError::Unavailable(_)) => self.fallback.set(key, value),
-            Err(e) => Err(e.into()),
-        }
+        self.set_with_os(key, value, sys::os_secret_set)
     }
 
     fn delete(&self, key: &str) -> Result<(), SecretError> {
@@ -376,4 +384,47 @@ fn derive_local_key(path: &Path) -> [u8; 32] {
     }
     material.extend_from_slice(path.to_string_lossy().as_bytes());
     crypto::sha256(&material)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_secret_store_set_deletes_stale_fallback_when_os_store_succeeds() {
+        let dir = std::env::temp_dir().join(format!("sharex-secrets-fb-{}-{}", std::process::id(), fastrand::u64(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = PlatformSecretStore::new("ShareX-Test", dir.join("Secrets.dat"));
+
+        // Seed a stale fallback entry via Unavailable.
+        store
+            .set_with_os("k1", "stale-secret", |_, _, _| Err(OsSecretError::Unavailable("no daemon".into())))
+            .unwrap();
+        assert_eq!(store.fallback.get("k1").unwrap().as_deref(), Some("stale-secret"));
+
+        // Backend error must propagate without mutating fallback.
+        let err = store
+            .set_with_os("k1", "new-secret", |_, _, _| Err(OsSecretError::Backend("locked".into())))
+            .unwrap_err();
+        assert!(matches!(err, SecretError::Backend(_)));
+        assert_eq!(store.fallback.get("k1").unwrap().as_deref(), Some("stale-secret"));
+
+        // Once OS secret store succeeds, the stale fallback entry is deleted.
+        store.set_with_os("k1", "new-secret", |_, _, _| Ok(())).unwrap();
+        assert_eq!(store.fallback.get("k1").unwrap(), None);
+
+        // First-time OS write when no fallback file exists also succeeds.
+        let missing_dir = dir.join("missing");
+        let fresh_store = PlatformSecretStore::new("ShareX-Test", missing_dir.join("Secrets.dat"));
+        fresh_store.set_with_os("k1", "new-secret", |_, _, _| Ok(())).unwrap();
+
+        // Failing fallback deletion propagates instead of silently succeeding.
+        let corrupt_path = dir.join("CorruptSecrets.dat");
+        std::fs::write(&corrupt_path, "not valid json").unwrap();
+        let corrupt_store = PlatformSecretStore::new("ShareX-Test", &corrupt_path);
+        let del_err = corrupt_store.set_with_os("k1", "new-secret", |_, _, _| Ok(())).unwrap_err();
+        assert!(matches!(del_err, SecretError::Corrupted(_)), "unexpected error: {del_err:?}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

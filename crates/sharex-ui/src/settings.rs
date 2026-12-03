@@ -4,26 +4,34 @@
 //! `TaskSettingsPageBuilder`. Margins, paddings, control heights and title sizes are the
 //! `ShareX.Density.Settings.*` values of `Theme::density`, so they follow the Settings windows spacing slider.
 
+use crate::border::ScaledBorder;
+use crate::fonts::TextFont as _;
 use crate::color_picker::{ColorPicker, ColorPickerEvent};
 use crate::combo::{self, ComboKeys};
 use crate::escape::Escape;
 use crate::scroll_bar::ScrollBarExt;
 use crate::code_menu::CodeEntry;
-use crate::form::{check_box, combo_box, combo_list, compact_button, frame_input, hint, section_title, settings_text_box, settings_text_box_for, text_box_frame_for};
+use crate::numeric::NumberBox;
+use crate::settings_nav::{self, TreeKey};
+use crate::form::{check_box, compact_button, frame_input, hint, section_title, settings_text_box_for, text_box_frame_for};
 use crate::{hsla, icon, Theme};
-use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui::component::Sizable as _;
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
     Window,
 };
 use sharex_theme::Rgba8;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 type Get<T> = Rc<dyn Fn(&App) -> T>;
 type Set<T> = Rc<dyn Fn(T, &mut App)>;
 type Action = Rc<dyn Fn(&mut Window, &mut App)>;
+/// What a combo box draws before option `i` ([`Row::leading`]).
+pub type Leading = Rc<dyn Fn(usize, &mut Window, &mut App) -> Option<AnyElement>>;
 type OnSelect = Rc<dyn Fn(&'static str, &mut App)>;
 /// A row's content, built on render.
 type Build = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -32,22 +40,37 @@ type Build = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 pub enum Row {
     Check { label: SharedString, get: Get<bool>, set: Set<bool>, enabled: Option<Get<bool>> },
     /// `min_width` is `ComboBox.form-control`'s 250 unless the combo box sets its own `MinWidth`.
-    Combo { label: Option<SharedString>, options: Vec<SharedString>, get: Get<usize>, set: Set<usize>, enabled: Option<Get<bool>>, min_width: f32 },
-    /// `code_menu`: the box's variables menu ([`Row::code_menu`]).
-    Text { label: Option<SharedString>, get: Get<String>, set: Set<String>, password: bool, code_menu: Option<Vec<CodeEntry>> },
-    Number { label: SharedString, min: f64, max: f64, get: Get<f64>, set: Set<f64>, suffix: Option<SharedString> },
-    Buttons(Vec<(SharedString, Action)>),
+    /// `leading`: what an `ItemTemplate` draws before each option's text, 8px from it (the Language list's flags).
+    Combo { label: Option<SharedString>, options: Vec<SharedString>, get: Get<usize>, set: Set<usize>, enabled: Option<Get<bool>>, min_width: f32, leading: Option<Leading> },
+    /// `code_menu`: the box's variables menu ([`Row::code_menu`]). Without a label the box takes the card's width
+    /// (a `TextBox` straight in the card's `StackPanel`).
+    Text { label: Option<SharedString>, get: Get<String>, set: Set<String>, password: bool, code_menu: Option<Vec<CodeEntry>>, enabled: Option<Get<bool>> },
+    /// A multi-line text box ([`Row::text_area`]).
+    TextArea { label: Option<SharedString>, get: Get<String>, set: Set<String>, min_height: f32, enabled: Option<Get<bool>> },
+    /// `step`: what a spinner button adds (`Increment`, 1 unless [`Row::step`] sets it). `single`: the setting is a
+    /// `float` ([`Row::single`]).
+    Number { label: SharedString, min: f64, max: f64, step: f64, single: bool, get: Get<f64>, set: Set<f64>, suffix: Option<SharedString>, enabled: Option<Get<bool>> },
+    /// `Button.compact`s in a row ([`Row::button`], [`Row::buttons`]).
+    Buttons { buttons: Vec<(SharedString, Action)>, enabled: Option<Get<bool>> },
     /// A text box with buttons after it (`Grid ColumnDefinitions="*,Auto,Auto"`), like a path with Browse and Open.
-    /// The box follows the value when a button changes it.
-    TextButtons { get: Get<String>, set: Set<String>, buttons: Vec<(SharedString, Action)> },
+    /// The box follows the value when a button changes it. `spacing`: the grid's `ColumnSpacing` (8 unless
+    /// [`Row::column_spacing`] sets it). `height`: the box's height when the grid's row is taller than the box
+    /// ([`Row::box_height`]).
+    TextButtons { get: Get<String>, set: Set<String>, buttons: Vec<(SharedString, Action)>, spacing: f32, height: Option<f32>, enabled: Option<Get<bool>> },
     Hint(SharedString),
     /// A button showing the current value that opens a menu (`TaskMenu`, `TaskFlagsMenu`, `DestinationMenu`).
     Menu { label: Option<SharedString>, icon: Get<&'static str>, text: Get<SharedString>, menu: Rc<dyn Fn(&App) -> Vec<crate::flyout::FlyoutEntry>>, min_width: f32, enabled: Option<Get<bool>> },
     /// A color (`ColorPickerDropdown`): a button with a swatch that opens the color picker under it. Changes apply
     /// live.
-    Color { label: Option<SharedString>, get: Get<Rgba8>, set: Set<Rgba8> },
+    Color { label: Option<SharedString>, get: Get<Rgba8>, set: Set<Rgba8>, enabled: Option<Get<bool>> },
     /// A row shown only while `visible` is true (`IsVisible` bindings).
     Visible { visible: Get<bool>, row: Box<Row> },
+    /// A row with the text it shows that the settings search can't read from it ([`Row::search_text`]).
+    Searched { texts: Vec<SharedString>, row: Box<Row> },
+    /// A row with a tooltip on its label and control (`Row(label, editor, tooltip)`: `ToolTip.SetTip` on both).
+    /// `when`: the tooltip shows only while it's true ([`Row::tooltip_when`]). `enabled`: whether a row built on render
+    /// is enabled, which the row can't say itself ([`Row::tooltip_while_enabled`]).
+    Tip { text: SharedString, when: Option<Get<bool>>, enabled: Option<Get<bool>>, row: Box<Row> },
     /// Anything else, built on render.
     Custom(Build),
     /// A label with anything built on render in the control column (`Row(label, control)` with a control the
@@ -61,31 +84,94 @@ impl Row {
     }
 
     pub fn combo(label: impl Into<SharedString>, options: Vec<SharedString>, get: impl Fn(&App) -> usize + 'static, set: impl Fn(usize, &mut App) + 'static) -> Self {
-        Row::Combo { label: Some(label.into()), options, get: Rc::new(get), set: Rc::new(set), enabled: None, min_width: 250.0 }
+        Row::Combo { label: Some(label.into()), options, get: Rc::new(get), set: Rc::new(set), enabled: None, min_width: 250.0, leading: None }
     }
 
     /// A combo box's own `MinWidth` (130 on the Theme page) instead of the form's 250.
     pub fn min_width(self, width: f32) -> Self {
         match self {
-            Row::Combo { label, options, get, set, enabled, .. } => Row::Combo { label, options, get, set, enabled, min_width: width },
+            Row::Combo { label, options, get, set, enabled, leading, .. } => Row::Combo { label, options, get, set, enabled, min_width: width, leading },
+            r => r,
+        }
+    }
+
+    /// Draws `leading(i)` before each option of a combo box, in the box and in its list, 8px from the text (an
+    /// `ItemTemplate`'s `StackPanel Orientation="Horizontal" Spacing="8"`).
+    pub fn leading(self, leading: impl Fn(usize, &mut Window, &mut App) -> Option<AnyElement> + 'static) -> Self {
+        match self {
+            Row::Combo { label, options, get, set, enabled, min_width, .. } => {
+                Row::Combo { label, options, get, set, enabled, min_width, leading: Some(Rc::new(leading)) }
+            }
             r => r,
         }
     }
 
     pub fn text(label: impl Into<SharedString>, get: impl Fn(&App) -> String + 'static, set: impl Fn(String, &mut App) + 'static) -> Self {
-        Row::Text { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set), password: false, code_menu: None }
+        Row::Text { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set), password: false, code_menu: None, enabled: None }
+    }
+
+    /// A text box without a label, across the card (a `TextBox` straight in the card's `StackPanel`, such as Region
+    /// capture's custom info text under its check box).
+    pub fn bare_text(get: impl Fn(&App) -> String + 'static, set: impl Fn(String, &mut App) + 'static) -> Self {
+        Row::Text { label: None, get: Rc::new(get), set: Rc::new(set), password: false, code_menu: None, enabled: None }
+    }
+
+    /// A multi-line `TextBox.form-control` (`AcceptsReturn`, `TextWrapping = Wrap`, `MinHeight = min_height`): Enter
+    /// adds a line, long lines wrap, and with ShareX's `TextBox` style (`VerticalContentAlignment = Center`) the lines
+    /// sit in the middle of the box, which grows with them past `min_height` while the page scrolls
+    /// ([`crate::text_area::VerticalContent::Center`]).
+    pub fn text_area(label: impl Into<SharedString>, min_height: f32, get: impl Fn(&App) -> String + 'static, set: impl Fn(String, &mut App) + 'static) -> Self {
+        Row::TextArea { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set), min_height, enabled: None }
     }
 
     pub fn number(label: impl Into<SharedString>, min: f64, max: f64, get: impl Fn(&App) -> f64 + 'static, set: impl Fn(f64, &mut App) + 'static) -> Self {
-        Row::Number { label: label.into(), min, max, get: Rc::new(get), set: Rc::new(set), suffix: None }
+        Row::Number { label: label.into(), min, max, step: 1.0, single: false, get: Rc::new(get), set: Rc::new(set), suffix: None, enabled: None }
+    }
+
+    /// A number box's spinner step (`Increment`).
+    pub fn step(self, step: f64) -> Self {
+        match self {
+            Row::Number { label, min, max, single, get, set, suffix, enabled, .. } => Row::Number { label, min, max, step, single, get, set, suffix, enabled },
+            r => r,
+        }
+    }
+
+    /// A number box over a `float` setting, whose value the box takes as `(decimal)value` ([`NumberBox::single`]).
+    pub fn single(self) -> Self {
+        match self {
+            Row::Number { label, min, max, step, get, set, suffix, enabled, .. } => Row::Number { label, min, max, step, single: true, get, set, suffix, enabled },
+            r => r,
+        }
     }
 
     pub fn button(label: impl Into<SharedString>, action: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Row::Buttons(vec![(label.into(), Rc::new(action))])
+        Row::Buttons { buttons: vec![(label.into(), Rc::new(action))], enabled: None }
+    }
+
+    /// Several buttons in a row.
+    pub fn buttons(buttons: Vec<(SharedString, Action)>) -> Self {
+        Row::Buttons { buttons, enabled: None }
     }
 
     pub fn text_buttons(get: impl Fn(&App) -> String + 'static, set: impl Fn(String, &mut App) + 'static, buttons: Vec<(SharedString, Action)>) -> Self {
-        Row::TextButtons { get: Rc::new(get), set: Rc::new(set), buttons }
+        Row::TextButtons { get: Rc::new(get), set: Rc::new(set), buttons, spacing: 8.0, height: None, enabled: None }
+    }
+
+    /// The space between a [`Row::TextButtons`] box and its buttons (the grid's `ColumnSpacing`).
+    pub fn column_spacing(self, spacing: f32) -> Self {
+        match self {
+            Row::TextButtons { get, set, buttons, height, enabled, .. } => Row::TextButtons { get, set, buttons, spacing, height, enabled },
+            r => r,
+        }
+    }
+
+    /// The height of a [`Row::TextButtons`] box, which stretches to the grid's row: 40 where the window leaves its
+    /// buttons the global `Button` style's `Height` of 40 (Task settings' `InputWithButton`), with the button centred.
+    pub fn box_height(self, height: f32) -> Self {
+        match self {
+            Row::TextButtons { get, set, buttons, spacing, enabled, .. } => Row::TextButtons { get, set, buttons, spacing, height: Some(height), enabled },
+            r => r,
+        }
     }
 
     pub fn hint(text: impl Into<SharedString>) -> Self {
@@ -108,7 +194,7 @@ impl Row {
     }
 
     pub fn color(label: impl Into<SharedString>, get: impl Fn(&App) -> Rgba8 + 'static, set: impl Fn(Rgba8, &mut App) + 'static) -> Self {
-        Row::Color { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set) }
+        Row::Color { label: Some(label.into()), get: Rc::new(get), set: Rc::new(set), enabled: None }
     }
 
     /// Shows the row only while `visible` is true (`IsVisible` bindings).
@@ -116,26 +202,94 @@ impl Row {
         Row::Visible { visible: Rc::new(visible), row: Box::new(self) }
     }
 
-    fn is_visible(&self, cx: &App) -> bool {
+    /// Gives a row built on render ([`Row::Custom`], [`Row::LabeledCustom`]) the text it shows (labels, button
+    /// text), which the settings search reads as it reads every control's text in the C# card.
+    pub fn search_text(self, texts: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
+        Row::Searched { texts: texts.into_iter().map(Into::into).collect(), row: Box::new(self) }
+    }
+
+    /// Shows `text` as the row's tooltip ([`Row::Tip`]).
+    pub fn tooltip(self, text: impl Into<SharedString>) -> Self {
+        Row::Tip { text: text.into(), when: None, enabled: None, row: Box::new(self) }
+    }
+
+    /// [`Row::tooltip`] for a row built on render ([`Row::Custom`]) that is enabled only while `enabled` is true: no
+    /// tooltip while it is off, but the text stays its help text.
+    pub fn tooltip_while_enabled(self, text: impl Into<SharedString>, enabled: impl Fn(&App) -> bool + 'static) -> Self {
+        Row::Tip { text: text.into(), when: None, enabled: Some(Rc::new(enabled)), row: Box::new(self) }
+    }
+
+    /// [`Row::tooltip`] only while `when` is true (a `ToolTip.Tip` bound to a setting, null otherwise), whether the row
+    /// is enabled or not: `BindDisabledTip` (`ToolTip.ShowOnDisabled`) uses it to say why a control is off.
+    pub fn tooltip_when(self, text: impl Into<SharedString>, when: impl Fn(&App) -> bool + 'static) -> Self {
+        Row::Tip { text: text.into(), when: Some(Rc::new(when)), enabled: None, row: Box::new(self) }
+    }
+
+    /// Whether the row's control is enabled now ([`Row::enabled_when`]). Rows built on render count as enabled.
+    fn is_enabled(&self, cx: &App) -> bool {
         match self {
-            Row::Visible { visible, row } => visible(cx) && row.is_visible(cx),
+            Row::Check { enabled, .. }
+            | Row::Combo { enabled, .. }
+            | Row::Text { enabled, .. }
+            | Row::TextArea { enabled, .. }
+            | Row::Number { enabled, .. }
+            | Row::Buttons { enabled, .. }
+            | Row::TextButtons { enabled, .. }
+            | Row::Menu { enabled, .. }
+            | Row::Color { enabled, .. } => enabled.as_ref().is_none_or(|e| e(cx)),
+            Row::Tip { enabled: Some(enabled), row, .. } => enabled(cx) && row.is_enabled(cx),
+            Row::Visible { row, .. } | Row::Searched { row, .. } | Row::Tip { row, .. } => row.is_enabled(cx),
             _ => true,
         }
     }
 
-    /// Enables the row only while `enabled` is true (`IsEnabled` bindings).
-    pub fn enabled_when(self, enabled: impl Fn(&App) -> bool + 'static) -> Self {
+    /// Whether the row is a check box, which is only as wide as its content ([`crate::form::check_box_with`]).
+    fn is_check(&self) -> bool {
         match self {
-            Row::Check { label, get, set, .. } => Row::Check { label, get, set, enabled: Some(Rc::new(enabled)) },
-            Row::Combo { label, options, get, set, min_width, .. } => Row::Combo { label, options, get, set, enabled: Some(Rc::new(enabled)), min_width },
-            Row::Menu { label, icon, text, menu, min_width, .. } => Row::Menu { label, icon, text, menu, min_width, enabled: Some(Rc::new(enabled)) },
+            Row::Check { .. } => true,
+            Row::Visible { row, .. } | Row::Searched { row, .. } | Row::Tip { row, .. } => row.is_check(),
+            _ => false,
+        }
+    }
+
+    fn is_visible(&self, cx: &App) -> bool {
+        match self {
+            Row::Visible { visible, row } => visible(cx) && row.is_visible(cx),
+            Row::Searched { row, .. } | Row::Tip { row, .. } => row.is_visible(cx),
+            _ => true,
+        }
+    }
+
+    /// Enables the row only while `enabled` is true (`IsEnabled` bindings, and `EnabledCard`, which disables a card's
+    /// controls while a hotkey inherits its section). It replaces any condition the row had, so give the whole one.
+    /// A disabled row keeps its label's colour: an Avalonia `TextBlock` has no disabled look. Rows built on render
+    /// ([`Row::Custom`], [`Row::LabeledCustom`], [`Row::Hint`]) are left as they are.
+    pub fn enabled_when(self, enabled: impl Fn(&App) -> bool + 'static) -> Self {
+        self.with_enabled(Rc::new(enabled))
+    }
+
+    fn with_enabled(self, enabled: Get<bool>) -> Self {
+        let e = Some(enabled.clone());
+        match self {
+            Row::Check { label, get, set, .. } => Row::Check { label, get, set, enabled: e },
+            Row::Combo { label, options, get, set, min_width, leading, .. } => Row::Combo { label, options, get, set, enabled: e, min_width, leading },
+            Row::Menu { label, icon, text, menu, min_width, .. } => Row::Menu { label, icon, text, menu, min_width, enabled: e },
+            Row::Text { label, get, set, password, code_menu, .. } => Row::Text { label, get, set, password, code_menu, enabled: e },
+            Row::TextArea { label, get, set, min_height, .. } => Row::TextArea { label, get, set, min_height, enabled: e },
+            Row::Number { label, min, max, step, single, get, set, suffix, .. } => Row::Number { label, min, max, step, single, get, set, suffix, enabled: e },
+            Row::Buttons { buttons, .. } => Row::Buttons { buttons, enabled: e },
+            Row::Color { label, get, set, .. } => Row::Color { label, get, set, enabled: e },
+            Row::TextButtons { get, set, buttons, spacing, height, .. } => Row::TextButtons { get, set, buttons, spacing, height, enabled: e },
+            Row::Visible { visible, row } => Row::Visible { visible, row: Box::new(row.with_enabled(enabled)) },
+            Row::Searched { texts, row } => Row::Searched { texts, row: Box::new(row.with_enabled(enabled)) },
+            Row::Tip { text, when, enabled: own, row } => Row::Tip { text, when, enabled: own, row: Box::new(row.with_enabled(enabled)) },
             r => r,
         }
     }
 
     pub fn password(self) -> Self {
         match self {
-            Row::Text { label, get, set, code_menu, .. } => Row::Text { label, get, set, password: true, code_menu },
+            Row::Text { label, get, set, code_menu, enabled, .. } => Row::Text { label, get, set, password: true, code_menu, enabled },
             r => r,
         }
     }
@@ -144,7 +298,7 @@ impl Row {
     /// variables, which open when the box gets the focus or is clicked.
     pub fn code_menu(self, entries: Vec<CodeEntry>) -> Self {
         match self {
-            Row::Text { label, get, set, password, .. } => Row::Text { label, get, set, password, code_menu: Some(entries) },
+            Row::Text { label, get, set, password, enabled, .. } => Row::Text { label, get, set, password, code_menu: Some(entries), enabled },
             r => r,
         }
     }
@@ -154,8 +308,8 @@ impl Row {
     pub(crate) fn control_name(&self) -> SharedString {
         match self {
             Row::Check { label, .. } | Row::Number { label, .. } => label.clone(),
-            Row::Combo { label, .. } | Row::Text { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.clone().unwrap_or_default(),
-            Row::Visible { row, .. } => row.control_name(),
+            Row::Combo { label, .. } | Row::Text { label, .. } | Row::TextArea { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.clone().unwrap_or_default(),
+            Row::Visible { row, .. } | Row::Searched { row, .. } | Row::Tip { row, .. } => row.control_name(),
             _ => SharedString::default(),
         }
     }
@@ -163,10 +317,41 @@ impl Row {
     fn label(&self) -> Option<&str> {
         match self {
             Row::Check { label, .. } | Row::Number { label, .. } | Row::LabeledCustom { label, .. } => Some(label),
-            Row::Combo { label, .. } | Row::Text { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.as_deref(),
+            Row::Combo { label, .. } | Row::Text { label, .. } | Row::TextArea { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.as_deref(),
             Row::Hint(t) => Some(t),
-            Row::Visible { row, .. } => row.label(),
+            Row::Visible { row, .. } | Row::Searched { row, .. } | Row::Tip { row, .. } => row.label(),
             _ => None,
+        }
+    }
+
+    /// The row's text that the settings search reads (`SettingsSearch.GetDisplayedSearchText`: the `Text`, `Content`,
+    /// `Header` and `Watermark` of every control, a `TextBox`'s text left out, and the titles of a combo box's items).
+    /// So a label, a check box's text, a hint, a button's text and a combo box's options; with `cx`, also the value a
+    /// number box shows (`NumericUpDown.Text`) and a menu button's value (its `TextBlock`), which change with the
+    /// settings. A tooltip isn't read (`ToolTip.Tip` is none of those properties), nor is a hidden row's visibility:
+    /// only an availability container hides text from the search, and the pages leave those rows out instead.
+    fn search_texts(&self, cx: Option<&App>, out: &mut Vec<String>) {
+        match self {
+            Row::Visible { row, .. } | Row::Tip { row, .. } => return row.search_texts(cx, out),
+            Row::Searched { texts, row } => {
+                out.extend(texts.iter().map(|t| t.to_string()));
+                return row.search_texts(cx, out);
+            }
+            _ => {}
+        }
+        out.extend(self.label().map(str::to_string));
+        match self {
+            Row::Combo { options, .. } => out.extend(options.iter().map(|o| o.to_string())),
+            Row::Number { min, max, single, get, suffix, .. } => {
+                if let Some(cx) = cx {
+                    let number = NumberBox::new(get(cx), *min, *max);
+                    out.push(if *single { number.single() } else { number }.text());
+                }
+                out.extend(suffix.as_ref().map(|s| s.to_string()));
+            }
+            Row::Buttons { buttons, .. } | Row::TextButtons { buttons, .. } => out.extend(buttons.iter().map(|(l, _)| l.to_string())),
+            Row::Menu { text, .. } => out.extend(cx.map(|cx| text(cx).to_string())),
+            _ => {}
         }
     }
 }
@@ -183,15 +368,23 @@ pub struct Card {
     pub spacing: f32,
     /// Text of custom rows that the settings search finds (`SettingsSearch` indexes every text in the card).
     pub search_terms: Vec<SharedString>,
+    /// A hotkey's "Override ... settings" card (`Border.override-card`) rather than a `section-card`.
+    pub override_card: bool,
 }
 
 impl Card {
     pub fn new(title: impl Into<SharedString>, rows: Vec<Row>) -> Self {
-        Self { title: Some(title.into()), rows, label_width: 190.0, bare: false, spacing: 4.0, search_terms: Vec::new() }
+        Self { title: Some(title.into()), rows, label_width: 190.0, bare: false, spacing: 4.0, search_terms: Vec::new(), override_card: false }
     }
 
     pub fn untitled(rows: Vec<Row>) -> Self {
-        Self { title: None, rows, label_width: 190.0, bare: false, spacing: 4.0, search_terms: Vec::new() }
+        Self { title: None, rows, label_width: 190.0, bare: false, spacing: 4.0, search_terms: Vec::new(), override_card: false }
+    }
+
+    /// The card of a hotkey's "Override ... settings" check box (`OverrideCard`, `Border.override-card`): outlined in
+    /// `Accent.Border`, with a fixed 12,8 padding that doesn't follow the settings spacing, 8 above the next card.
+    pub fn override_card(rows: Vec<Row>) -> Self {
+        Self { override_card: true, ..Self::untitled(rows) }
     }
 
     /// Rows laid out on the page itself, 8px above the next card, with no card around them.
@@ -215,6 +408,52 @@ impl Card {
         self.search_terms = terms;
         self
     }
+
+    /// Whether the card is a search panel (`SettingsSearch.IsPanel`: every `section-card` and `override-card`). Rows
+    /// on the page itself ([`Card::bare`], a `TextBlock.hint` above the cards) aren't: the search neither reads nor
+    /// hides them.
+    fn is_panel(&self) -> bool {
+        !self.bare
+    }
+
+    /// The card's text that the settings search reads: its title, its rows' text ([`Row::search_texts`]) and the text
+    /// of its custom rows. Without `cx`, only the text that doesn't follow the settings' values.
+    fn search_texts(&self, cx: Option<&App>) -> Vec<String> {
+        let mut out: Vec<String> = self.title.iter().map(|t| t.to_string()).collect();
+        for row in &self.rows {
+            row.search_texts(cx, &mut out);
+        }
+        out.extend(self.search_terms.iter().map(|t| t.to_string()));
+        out
+    }
+}
+
+/// Which cards of a page titled `title` a search for `terms` shows, from each card's panel flag and search text
+/// (`SettingsSearch.Apply`): a panel shows when every term is in the page title or the panel's text (`Matches(pageTitle
+/// + " " + panelSearchText, query)`), with the matcher the page list uses ([`settings_nav::matches_terms`]). So a query
+/// that matches the title shows every card, an empty query shows them all, and rows that aren't a panel always show.
+/// A card that isn't available (`isAvailable`) isn't on the page at all: the pages leave it out.
+fn shown_cards(title: &str, cards: &[(bool, Vec<String>)], terms: &[String]) -> Vec<bool> {
+    cards.iter().map(|(panel, texts)| !panel || settings_nav::matches_terms(terms, std::iter::once(title).chain(texts.iter().map(String::as_str)))).collect()
+}
+
+/// Whether a page whose title is `title`, with its panels' search texts `panels`, matches every term: the text the
+/// page list searches is the title and the text of every available panel (`UpdateSearchText(string.Join(' ',
+/// pageSearchText))`).
+fn page_matches(title: &str, panels: &[Vec<String>], terms: &[String]) -> bool {
+    settings_nav::matches_terms(terms, std::iter::once(title).chain(panels.iter().flatten().map(String::as_str)))
+}
+
+/// What the card filter last decided for the selected page, which stands until the query, the page or what the page
+/// offers changes, as the C# window filters only when the query or the selected page changes, or a page asks for it
+/// because what it offers changed (`RefreshSettingsSearch` after the image format changes). A change of a value the
+/// search reads (a number, a menu's value) doesn't hide the card being edited.
+struct CardFilter {
+    query: String,
+    page: &'static str,
+    /// The page's cards' text that doesn't follow the settings' values ([`Card::search_texts`] without `cx`).
+    offered: Vec<(bool, Vec<String>)>,
+    shown: Vec<bool>,
 }
 
 pub struct Page {
@@ -227,14 +466,14 @@ pub struct Page {
 }
 
 impl Page {
-    fn matches(&self, search: &str) -> bool {
-        let s = search.to_lowercase();
-        self.title.to_lowercase().contains(&s)
-            || self.cards.iter().any(|c| {
-                c.title.as_ref().is_some_and(|t| t.to_lowercase().contains(&s))
-                    || c.rows.iter().any(|r| r.label().is_some_and(|l| l.to_lowercase().contains(&s)))
-                    || c.search_terms.iter().any(|t| t.to_lowercase().contains(&s))
-            })
+    /// Whether every term of a query ([`settings_nav::terms`]) is in the page's text: its title and the search text of
+    /// each of its panels ([`page_matches`]).
+    fn matches(&self, terms: &[String], cx: &App) -> bool {
+        if terms.is_empty() {
+            return true;
+        }
+        let panels: Vec<Vec<String>> = self.cards.iter().filter(|c| c.is_panel()).map(|c| c.search_texts(Some(cx))).collect();
+        page_matches(&self.title, &panels, terms)
     }
 }
 
@@ -257,26 +496,89 @@ pub struct SettingsView {
     /// without room there, above it (Avalonia's `Popup` placement).
     color_buttons: Rc<std::cell::RefCell<HashMap<String, gpui::Bounds<gpui::Pixels>>>>,
     inputs: HashMap<String, (Entity<InputState>, Subscription)>,
+    /// The states of the `Row::TextArea` boxes, by row key.
+    text_areas: HashMap<String, (Entity<TextareaState>, Subscription)>,
     /// The stored value each `Row::TextButtons` box last showed, by row key.
     synced: HashMap<String, String>,
+    /// The value of each `Row::Number` box, by row key.
+    numbers: HashMap<String, Rc<RefCell<NumberBox>>>,
     focus: FocusHandle,
-    /// The page's scroll position, which a control focused with Tab is brought into view in.
-    page_scroll: gpui::ScrollHandle,
+    /// Each page's scroll position ([`PageScrolls`]), which a control focused with Tab is brought into view in.
+    page_scrolls: PageScrolls,
     _search_subscription: Subscription,
     on_change: Rc<dyn Fn(&mut App)>,
     /// Top margin of section titles: 4 in Application settings, 1 in Task settings.
     pub section_title_top: f32,
+    /// The vertical margin of hints ([`Row::Hint`]) and of `Button.compact`s ([`Row::Buttons`]): 0 in Application
+    /// settings, 4 in Task settings, whose `TextBlock.hint` and `Button.compact` styles set `Margin="0,4"`.
+    pub compact_margin: f32,
+    /// The space between [`Row::Buttons`]: 8 in Application settings, 6 in Task settings (`ButtonRow`'s spacing).
+    pub button_spacing: f32,
+    /// The densities of a window whose styles are fixed numbers rather than `ShareX.Density.Settings.*` resources
+    /// (Destination settings), so the settings windows spacing doesn't change it. The theme's when none.
+    pub density: Option<sharex_theme::Density>,
+    /// The page's `MaxWidth`, without its margin. With it the page is as wide as its widest row up to that width, at the
+    /// left (`HorizontalAlignment.Left`), and its cards stretch to that width; without it the cards fill the page.
+    pub max_page_width: Option<f32>,
+    /// Whether the navigation shows the pages' icons. Without it (`SettingsNavigationItem` made with no icon) only the
+    /// page title shows one.
+    pub nav_icons: bool,
     /// Runs when a page is picked in the navigation, with its id (`SelectedNavigationItem`'s setter).
     pub on_select: Option<OnSelect>,
+    /// The text of the status banner above the pages (`StatusMessage`, `IsVisible="{Binding HasStatusMessage}"`), shown
+    /// while it is not empty.
+    pub status: Option<Rc<dyn Fn(&App) -> String>>,
+    /// How long the window has been busy, while it is (`IsBusy`): the banner shows the indeterminate bar left of its
+    /// text for that long.
+    pub busy: Option<Rc<dyn Fn(&App) -> Option<std::time::Duration>>>,
+    /// The page a pick of each page selects, when it isn't that page (`TaskSettingsViewModel.SelectedNavigationItem`
+    /// selects the default task's General and Upload's first child). The list's keyboard stays on the page picked.
+    pub redirect: Option<Rc<dyn Fn(&'static str) -> &'static str>>,
     /// The page a search picked, and the search: it stays listed while the search is the same, as the C# window
     /// matches a search once, even if the hook changed the text that matched (`SettingsSearch.Apply`).
     search_pick: Option<(String, &'static str)>,
+    /// The parents whose pages are hidden (`IsExpanded` off). Every parent starts expanded in each window.
+    collapsed: HashSet<&'static str>,
+    /// The page the list's keyboard is on, when it isn't the selected one: a press on a parent's chevron focuses that
+    /// parent without selecting it, and the arrow keys go on from there.
+    nav_focus: Option<&'static str>,
+    /// Whether the list's focus came from a press on a page's row or chevron, which in Avalonia leaves the focus inside
+    /// the item rather than on it: the first Left or keypad - on an expanded parent then only focuses it
+    /// ([`settings_nav::still_pressed`]). A key that moves to an item, or the list losing the focus, ends it.
+    nav_pressed: bool,
+    /// Whether the navigation list had the keyboard focus at the last render.
+    nav_had_focus: bool,
+    /// The page list's focus handle ([`crate::focus::list_focus`]), from the last render.
+    nav_handle: Option<FocusHandle>,
+    /// The page the list scrolls to on its next render, once the rows it shows are known.
+    reveal: Option<&'static str>,
     /// What closing the window runs first (set with [`SettingsView::on_close`]): the caption's close button and
     /// Escape both go through it.
     closing: Option<Closing>,
+    /// Which of the selected page's cards the search shows ([`SettingsView::cards_shown`]).
+    card_filter: Option<CardFilter>,
+    /// The rows of each card whose spacing falls between device pixels, by card key, for the gaps Avalonia's
+    /// `StackPanel` leaves ([`crate::layout_round::Measured`]).
+    card_rows: HashMap<String, crate::layout_round::Measured>,
 }
 
 type Closing = Rc<dyn Fn(&mut Window, &mut App) -> bool>;
+
+/// The scroll position of each page of a settings window. Every C# page is a `ScrollViewer` of its own, made with the
+/// window and hidden while another page shows (`TaskSettingsWindow.SelectPage`, the `IsVisible` bindings of
+/// `ApplicationSettingsWindow`), so a page opens at the top the first time it shows, and where it was left when it
+/// shows again, until the window closes. When the search hides cards, the page is shorter and its offset is clamped to
+/// it, and it stays there when they come back, as the `ScrollViewer` coerces its offset: GPUI clamps the handle's offset
+/// the same way when it lays the page out.
+#[derive(Default)]
+struct PageScrolls(HashMap<&'static str, gpui::ScrollHandle>);
+
+impl PageScrolls {
+    /// The scroll position of the page `id`: at the top the first time.
+    fn page(&mut self, id: &'static str) -> gpui::ScrollHandle {
+        self.0.entry(id).or_insert_with(gpui::ScrollHandle::new).clone()
+    }
+}
 
 impl SettingsView {
     /// Runs `closing` when the window is asked to close, by its caption's close button, the system or Escape; the
@@ -290,6 +592,15 @@ impl SettingsView {
     /// `OnWindowKeyDown`: Escape closes the open combo box list or menu, then the window, whatever has the focus.
     /// An open color picker doesn't take it: the C# window closes with its color popup open.
     fn key_down(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // No control has the focus (Enter collapsed the parent of the page the list was on, or a card the search hid
+        // took the focus with it): an arrow key goes to the first tab stop, the search box, as Avalonia's keyboard
+        // navigation does from no focused element (`TabNavigation.GetNextTab(owner, goDownOnly: true)`, focused with
+        // `NavigationMethod.Directional`, so with the adorner).
+        if self.focus.is_focused(window) && no_focus_arrow(&e.keystroke.key) {
+            crate::focus::advance(false, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         let popup_open = self.open_combo.is_some() || self.open_menu.is_some();
         // An editor over the page (a clipboard format) is a row's own view, which handles Escape itself.
         match crate::escape::route(&e.keystroke.key, crate::escape::blocked(window, cx), popup_open, false) {
@@ -317,8 +628,10 @@ impl SettingsView {
         let all = pages(cx);
         let first = all.iter().find(|p| !p.cards.is_empty()).or(all.first()).map(|p| p.id).unwrap_or("");
         let search = cx.new(|cx| InputState::new(window, cx));
-        let sub = cx.subscribe(&search, |_, _, e: &InputEvent, cx| {
+        let sub = cx.subscribe(&search, |view: &mut Self, _, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
+                // Each change of the query filters the list again (`QueueFilterUpdate`), expanding parents as it goes.
+                view.expand_for_search(cx);
                 cx.notify();
             }
         });
@@ -331,27 +644,134 @@ impl SettingsView {
             open_color: None,
             color_buttons: Rc::default(),
             inputs: HashMap::new(),
+            text_areas: HashMap::new(),
             synced: HashMap::new(),
+            numbers: HashMap::new(),
             focus: crate::focus::initial_focus(window, cx),
-            page_scroll: gpui::ScrollHandle::new(),
+            page_scrolls: PageScrolls::default(),
             _search_subscription: sub,
             on_change: Rc::new(on_change),
             section_title_top: 4.0,
+            compact_margin: 0.0,
+            button_spacing: 8.0,
+            density: None,
+            max_page_width: None,
+            nav_icons: true,
             on_select: None,
+            status: None,
+            busy: None,
+            redirect: None,
             search_pick: None,
+            collapsed: HashSet::new(),
+            nav_focus: None,
+            nav_pressed: false,
+            nav_had_focus: false,
+            nav_handle: None,
+            reveal: None,
             closing: None,
+            card_filter: None,
+            card_rows: HashMap::new(),
         }
     }
 
+    /// The pages, their levels, and which pages the query lists ([`settings_nav::listed`]): a page that matches every
+    /// term, or that a search picked while the query is the same ([`SettingsView::search_pick`]), or that has a listed
+    /// child.
+    fn listed(&self, pages: &[Page], query: &str, cx: &App) -> (Vec<u8>, Vec<bool>) {
+        let terms = settings_nav::terms(query);
+        let trimmed = query.trim();
+        let levels: Vec<u8> = pages.iter().map(|p| p.level).collect();
+        let matches: Vec<bool> = pages
+            .iter()
+            .map(|pg| pg.matches(&terms, cx) || self.search_pick.as_ref().is_some_and(|(q, id)| q == trimmed && *id == pg.id))
+            .collect();
+        let listed = settings_nav::listed(&levels, &matches);
+        (levels, listed)
+    }
+
+    /// Which of `page`'s cards the search for `query` shows ([`shown_cards`]), filtered again only when the query, the
+    /// page or what the page offers changed since the last time ([`CardFilter`]).
+    fn cards_shown(&mut self, page: &Page, query: &str, cx: &App) -> Vec<bool> {
+        let offered: Vec<(bool, Vec<String>)> = page.cards.iter().map(|c| (c.is_panel(), c.search_texts(None))).collect();
+        if let Some(f) = &self.card_filter
+            && f.query == query
+            && f.page == page.id
+            && f.offered == offered
+        {
+            return f.shown.clone();
+        }
+        let texts: Vec<(bool, Vec<String>)> = page.cards.iter().map(|c| (c.is_panel(), c.search_texts(Some(cx)))).collect();
+        let shown = shown_cards(&page.title, &texts, &settings_nav::terms(query));
+        self.card_filter = Some(CardFilter { query: query.to_string(), page: page.id, offered, shown: shown.clone() });
+        shown
+    }
+
+    /// Filters the list for the query (`SettingsNavigationItem.ApplyFilter`): a parent with a listed child is
+    /// expanded while the query isn't empty. The C# list runs it when the query or the selected page changes.
+    fn expand_for_search(&mut self, cx: &App) {
+        let query = self.search.read(cx).value().to_string();
+        if query.trim().is_empty() {
+            return;
+        }
+        let pages = (self.pages)(cx);
+        let (levels, listed) = self.listed(&pages, &query, cx);
+        for p in settings_nav::expanded_by_search(&levels, &listed) {
+            self.collapsed.remove(pages[p].id);
+        }
+    }
+
+    /// Collapses or expands the parent `id` (the chevron, Left, Right, Enter, double-click, a screen reader). When the
+    /// list's keyboard was on one of the pages it hides, the focus leaves the list, as Avalonia drops the focus of a
+    /// control that is hidden.
+    fn set_expanded(&mut self, id: &'static str, expanded: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if expanded {
+            self.collapsed.remove(id);
+        } else if self.collapsed.insert(id) {
+            let pages = (self.pages)(cx);
+            let levels: Vec<u8> = pages.iter().map(|p| p.level).collect();
+            let on = self.nav_focus.unwrap_or(self.selected);
+            let parent = pages.iter().position(|p| p.id == id);
+            let hidden = pages.iter().position(|p| p.id == on).is_some_and(|mut at| {
+                while let Some(p) = settings_nav::parent(&levels, at) {
+                    if Some(p) == parent {
+                        return true;
+                    }
+                    at = p;
+                }
+                false
+            });
+            if hidden && self.nav_handle.as_ref().is_some_and(|h| h.is_focused(window)) {
+                self.nav_focus = None;
+                window.focus(&self.focus, cx);
+            }
+        }
+        cx.notify();
+    }
+
     pub fn select(&mut self, id: &'static str, cx: &mut Context<Self>) {
-        self.selected = id;
+        let target = self.redirect.as_ref().map_or(id, |r| r(id));
+        let changed = target != self.selected;
+        // A page listed by the search when it's picked stays listed as a searched one does, whatever the hook changes.
+        // One the search doesn't list (a link to another page) is filtered as usual.
+        let search = self.search.read(cx).value().to_string();
+        let query = search.trim().to_string();
+        let listed = {
+            let pages = (self.pages)(cx);
+            let (_, listed) = self.listed(&pages, &search, cx);
+            pages.iter().position(|p| p.id == target).is_some_and(|i| listed[i])
+        };
+        self.search_pick = (!query.is_empty() && listed).then_some((query, target));
+        self.selected = target;
+        self.nav_focus = (target != id).then_some(id);
+        self.reveal = Some(id);
         self.open_combo = None;
         self.close_color_picker(cx);
-        // A page clicked during a search stays listed as a searched one does, whatever the hook changes.
-        let query = self.search.read(cx).value().trim().to_string();
-        self.search_pick = (!query.is_empty()).then_some((query, id));
         if let Some(on_select) = self.on_select.clone() {
-            on_select(id, cx);
+            on_select(target, cx);
+        }
+        // A new selected page filters the list again, as the C# list does (`SelectedItem` changed).
+        if changed {
+            self.expand_for_search(cx);
         }
         cx.notify();
     }
@@ -396,19 +816,27 @@ impl SettingsView {
         self.open_color = Some((key, picker, sub));
     }
 
-    /// A text input bound to a row, created once and kept while the page shows.
-    fn input(&mut self, key: &str, value: String, set: Set<String>, password: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+    /// A text input bound to a row, created once and kept while the page shows. `stored` reads the row's value as the
+    /// box shows it, so what typing stored counts as shown ([`stored_changed`]).
+    /// `on_enter` runs on Enter (a number box's commit).
+    #[allow(clippy::too_many_arguments)]
+    fn input(&mut self, key: &str, value: String, set: Set<String>, stored: Get<String>, password: bool, on_enter: Option<Rc<dyn Fn()>>, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         if let Some((state, _)) = self.inputs.get(key) {
             return state.clone();
         }
         let state = cx.new(|cx| InputState::new(window, cx).default_value(value).masked(password));
         let on_change = self.on_change.clone();
-        let sub = cx.subscribe(&state, move |_, state, e: &InputEvent, cx| {
+        let k = key.to_string();
+        let sub = cx.subscribe(&state, move |view, state, e: &InputEvent, cx| {
             if matches!(e, InputEvent::Change) {
                 let v = state.read(cx).value().to_string();
                 set(v, cx);
+                typed(&mut view.synced, &k, stored(cx));
                 on_change(cx);
                 // Rows built from the value (a preview of a typed path) show it as it is typed.
+                cx.notify();
+            } else if let (InputEvent::PressEnter { .. }, Some(on_enter)) = (e, &on_enter) {
+                on_enter();
                 cx.notify();
             }
         });
@@ -416,21 +844,46 @@ impl SettingsView {
         state
     }
 
+    /// Whether the box at `key` should show its stored value because it changed since the box last showed it (its
+    /// section was turned on, so it shows the hotkey's own value, or another row or window wrote it). While the box is
+    /// being edited (focused in the active window) the change waits, so it is applied once the box loses the focus or
+    /// its window is deactivated. What typing stores counts as shown ([`typed`]), so a box whose text is stored in
+    /// another form (an extension list, a number) isn't rewritten under the caret.
+    fn stored_changed(&mut self, key: &str, value: &str, editing: bool) -> bool {
+        stored_changed(&mut self.synced, key, value, editing)
+    }
+
+    /// The state of a [`Row::TextArea`] box, made on its first render: wrapping, and as tall as its lines so the box
+    /// can centre them and grow with them ([`crate::text_area::centred`]).
+    fn text_area(&mut self, key: &str, value: String, set: Set<String>, stored: Get<String>, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
+        if let Some((state, _)) = self.text_areas.get(key) {
+            return state.clone();
+        }
+        let state = cx.new(|cx| crate::text_area::centred(TextareaState::new(window, cx).soft_wrap(true), cx).default_value(value));
+        let on_change = self.on_change.clone();
+        let k = key.to_string();
+        let sub = cx.subscribe(&state, move |view, state, e: &InputEvent, cx| {
+            if matches!(e, InputEvent::Change) {
+                let v = state.read(cx).value().to_string();
+                set(v, cx);
+                typed(&mut view.synced, &k, stored(cx));
+                on_change(cx);
+                cx.notify();
+            }
+        });
+        self.text_areas.insert(key.to_string(), (state.clone(), sub));
+        state
+    }
+
     fn row(&mut self, key: String, row: &Row, label_width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Theme::get(cx).palette.clone();
-        let d = Theme::get(cx).density.clone();
+        let d = self.density.clone().unwrap_or_else(|| Theme::get(cx).density.clone());
         let control_h = d.settings_control_min_height;
         let on_change = self.on_change.clone();
-        let labeled = |label: &Option<SharedString>, control: AnyElement| -> AnyElement {
+        // `stretch`: the control fills the rest of the row (a `TextBox` in the grid's `*` column).
+        let labeled = |label: &Option<SharedString>, control: AnyElement, stretch: bool| -> AnyElement {
             match label {
-                // `Grid ColumnDefinitions="190,*"`.
-                Some(l) => div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(div().w(px(label_width)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text)).child(l.clone()))
-                    .child(control)
-                    .into_any_element(),
+                Some(l) => labeled_row(l.clone(), label_width, hsla(p.text), control, stretch),
                 None => control,
             }
         };
@@ -446,10 +899,12 @@ impl SettingsView {
                     // outside the settings (the startup entry).
                     window.refresh();
                 })
-                .min_h(px(d.settings_check_box_min_height))
+                // `MinHeight` and `Margin="0,1"`, rounded to device pixels as Avalonia rounds them (#1080).
+                .min_h(px(crate::layout_round::round_up(d.settings_check_box_min_height, window.scale_factor())))
+                .my(px(crate::layout_round::round(1.0, window.scale_factor())))
                 .into_any_element()
             }
-            Row::Combo { label, options, get, set, enabled, min_width } => {
+            Row::Combo { label, options, get, set, enabled, min_width, leading } => {
                 let selected = get(cx).min(options.len().saturating_sub(1));
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
                 let open = self.open_combo.as_deref() == Some(key.as_str());
@@ -480,11 +935,14 @@ impl SettingsView {
                     move |i, w, cx| select(i, w, cx)
                 })
                 .enabled(enabled);
-                let trigger = combo_box(SharedString::from(format!("{key}-box")), text, *min_width, enabled, open, &p)
+                let shown = leading.as_ref().and_then(|l| l(selected, window, cx));
+                // Fluent's template lays the selection out over the border, not inside it: its padding counts from the
+                // outer edge.
+                let trigger = crate::form::fluent_combo_box_with(SharedString::from(format!("{key}-box")), shown, text, *min_width, enabled, open, &p)
                     .map(|t| crate::a11y::name(t, row.control_name()))
                     .h(px(control_h))
-                    .pl(px(d.settings_control_padding.left))
-                    .pr(px(d.settings_control_padding.right))
+                    .pl(px(d.settings_control_padding.left - crate::form::combo_border()))
+                    .pr(px(d.settings_control_padding.right - crate::form::combo_border()))
                     .when(enabled, |d| {
                     d.on_click(cx.listener(move |v, _, _, cx| {
                         v.open_combo = if v.open_combo.as_deref() == Some(k.as_str()) { None } else { Some(k.clone()) };
@@ -493,93 +951,169 @@ impl SettingsView {
                 });
                 let mut wrapper = div().relative().child(combo::keyboard(trigger, &nav, keys, &p, window, cx));
                 if open {
-                    let list = combo_list(SharedString::from(format!("{key}-list")), options.clone(), selected, *min_width, nav.read(cx).list(), &p, move |i, w, cx| {
-                        select(i, w, cx)
-                    });
-                    wrapper = wrapper.child(div().absolute().top(px(control_h + 2.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(2)));
+                    let marks: Option<Vec<Option<AnyElement>>> = leading.as_ref().map(|l| (0..options.len()).map(|i| l(i, window, cx)).collect());
+                    let list = crate::form::combo_list_with(
+                        SharedString::from(format!("{key}-list")),
+                        options.clone(),
+                        marks,
+                        selected,
+                        *min_width,
+                        nav.read(cx).list(),
+                        &p,
+                        move |i, w, cx| select(i, w, cx),
+                    );
+                    wrapper = crate::combo::with_drop_down(wrapper, list, 2);
                 }
-                labeled(label, wrapper.into_any_element())
+                labeled(label, wrapper.into_any_element(), false)
             }
-            Row::Text { label, get, set, password, code_menu } => {
+            Row::Text { label, get, set, password, code_menu, enabled } => {
                 let value = get(cx);
-                let state = self.input(&key, value, set.clone(), *password, window, cx);
-                let input = crate::text_menu::input(crate::a11y::text_input(frame_input(&state), row.control_name()), &state);
+                let enabled = enabled.as_ref().is_none_or(|e| e(cx));
+                let state = self.input(&key, value.clone(), set.clone(), get.clone(), *password, None, window, cx);
+                if self.stored_changed(&key, &value, window.is_window_active() && state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != value.as_str() {
+                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                }
+                // A disabled box takes no input and no pointer, so neither its menu nor its variables open, and Tab
+                // passes it by.
+                crate::focus::skip_input(&state, !enabled, cx);
+                let input = crate::text_menu::input(disabled_text(crate::a11y::text_input(frame_input(&state), row.control_name()), enabled, &p), &state);
                 let input = match code_menu {
                     Some(entries) => input.code_menu(entries.clone()),
                     None => input,
                 };
-                let control = settings_text_box_for(&state.focus_handle(cx), true, &p, &d).min_w(px(300.0)).flex_1().child(input).child(reveal_input(&state, cx)).into_any_element();
-                labeled(label, div().flex_1().flex().child(control).into_any_element())
+                let control = takes_no_pointer(settings_text_box_for(&state.focus_handle(cx), enabled, &p, &d), enabled).min_w(px(300.0)).flex_1().child(input).child(reveal_input(&state, cx)).into_any_element();
+                labeled(label, div().flex_1().flex().child(control).into_any_element(), true)
             }
-            Row::Number { label, min, max, get, set, suffix } => {
+            Row::TextArea { label, get, set, min_height, enabled } => {
                 let value = get(cx);
-                let (min, max) = (*min, *max);
+                let enabled = enabled.as_ref().is_none_or(|e| e(cx));
+                let state = self.text_area(&key, value.clone(), set.clone(), get.clone(), window, cx);
+                if self.stored_changed(&key, &value, window.is_window_active() && state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != value.as_str() {
+                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                }
+                crate::focus::skip_input(&state, !enabled, cx);
+                let size = gpui::component::Size::XSmall;
+                // `TextBox` text: Inter 14, at its own line height (ascent and descent), as Avalonia lays the lines.
+                let text_area = crate::text_menu::textarea(
+                    Textarea::new(&state)
+                        .appearance(false)
+                        .aria_label(row.control_name())
+                        .with_size(size)
+                        .text_size(px(14.0))
+                        .line_height(px(14.0 * crate::fonts::INTER_LINE_HEIGHT))
+                        .disabled(!enabled),
+                    &state,
+                );
+                // The box's padding (`ControlPadding`) less the editor padding GPUI Kit keeps at the text's left and right.
+                let px_frame = (d.settings_control_padding.left - f32::from(size.input_px())).max(0.0);
+                let control = crate::text_area::text_area_box(&state, crate::text_area::VerticalContent::Center, size, enabled, &p, text_area, cx)
+                    .min_w(px(300.0))
+                    .flex_1()
+                    .min_h(px(*min_height))
+                    .px(px(px_frame))
+                    .py(px(d.settings_control_padding.top))
+                    .child(crate::focus::reveal(&state.focus_handle(cx)))
+                    .into_any_element();
+                labeled(label, div().flex_1().flex().child(control).into_any_element(), true)
+            }
+            Row::Number { label, min, max, step: increment, single, get, set, suffix, enabled } => {
+                let value = get(cx);
+                let enabled = enabled.as_ref().is_none_or(|e| e(cx));
+                let (min, max, increment) = (*min, *max, crate::numeric::Decimal::from_f64(*increment));
+                // `NumericUpDown`'s own value beside its text ([`crate::numeric`]).
+                let single = *single;
+                let number = self
+                    .numbers
+                    .entry(key.clone())
+                    .or_insert_with(|| {
+                        let b = NumberBox::new(value, min, max);
+                        Rc::new(RefCell::new(if single { b.single() } else { b }))
+                    })
+                    .clone();
                 let set_text: Set<String> = {
-                    let set = set.clone();
+                    let (set, get, number) = (set.clone(), get.clone(), number.clone());
                     Rc::new(move |text: String, cx: &mut App| {
-                        if let Ok(v) = text.trim().parse::<f64>() {
-                            set(v.clamp(min, max), cx);
+                        let typed = number.borrow_mut().typed(&text);
+                        if let Some(v) = typed {
+                            set(v, cx);
+                            number.borrow_mut().stored_here(get(cx));
                         }
                     })
                 };
-                let state = self.input(&key, format_number(value), set_text, false, window, cx);
-                let step = |delta: f64| {
-                    let set = set.clone();
+                let stored: Get<String> = {
                     let get = get.clone();
-                    let state = state.clone();
+                    Rc::new(move |cx: &App| format_number(get(cx)))
+                };
+                let on_enter: Rc<dyn Fn()> = {
+                    let number = number.clone();
+                    Rc::new(move || number.borrow_mut().entered())
+                };
+                let state = self.input(&key, number.borrow().text(), set_text, stored, false, Some(on_enter), window, cx);
+                // Left (Tab, a click elsewhere, the window deactivated, as Avalonia clears the focus then), the box
+                // shows its value, so a number that was refused or written in another form doesn't stay. A change
+                // made elsewhere waits while the box is being edited.
+                let editing = window.is_window_active() && state.focus_handle(cx).is_focused(window);
+                let shown = number.borrow_mut().render(value, editing);
+                if let Some(text) = shown
+                    && state.read(cx).value().as_ref() != text
+                {
+                    state.update(cx, |s, cx| s.set_value(text, window, cx));
+                }
+                crate::focus::skip_input(&state, !enabled, cx);
+                let step = |up: bool| {
+                    let (set, get, number, state) = (set.clone(), get.clone(), number.clone(), state.clone());
                     let on_change = on_change.clone();
                     move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                        let v = (get(cx) + delta).clamp(min, max);
+                        let spun = number.borrow_mut().spin(up, increment);
+                        let Some((v, text)) = spun else { return };
                         set(v, cx);
+                        // The box shows what it stepped to, even where the setting keeps it in another form.
+                        number.borrow_mut().stored_here(get(cx));
                         on_change(cx);
-                        state.update(cx, |s, cx| s.set_value(format_number(v), window, cx));
+                        state.update(cx, |s, cx| s.set_value(text, window, cx));
                     }
                 };
                 // A `Spinner` with RangeValue for screen readers, as Avalonia's `NumericUpDown`, named after its label;
-                // Increment and Decrement step it as the spinner's buttons do.
+                // Increment and Decrement step it as the spinner's buttons do, while it is enabled.
                 let on_step: Rc<dyn Fn(bool, &mut Window, &mut App)> = {
-                    let (up, down) = (Rc::new(step(1.0)), Rc::new(step(-1.0)));
+                    let (up, down) = (Rc::new(step(true)), Rc::new(step(false)));
                     Rc::new(move |increment, window, cx| {
+                        if !enabled {
+                            return;
+                        }
                         let click = gpui::ClickEvent::default();
                         if increment { up(&click, window, cx) } else { down(&click, window, cx) }
                     })
                 };
-                let spin = crate::a11y::RangeA11y::new(row.control_name(), value, min, max, 1.0);
+                let spin = crate::a11y::RangeA11y::new(row.control_name(), number.borrow().value().unwrap_or(value), min, max, increment.to_f64());
+                let spin_dirs = (number.borrow().can_spin(true), number.borrow().can_spin(false));
+                let input = div()
+                    .child(crate::text_menu::input(crate::a11y::text_input(frame_input(&state), row.control_name()).text_center().readonly(!enabled), &state))
+                    .child(reveal_input(&state, cx));
                 // `NumericUpDown.form-control`: width 130, height `NumberBoxHeight` (40), a spinner on the right.
                 let control = spin
                     .apply(div().id(SharedString::from(format!("{key}-number"))), gpui::Role::SpinButton, on_step)
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(
-                        settings_text_box(true, &p, &d)
-                            .w(px(130.0))
-                            .h(px(d.settings_number_box_height))
-                            .pr(px(0.0))
-                            .child(div().flex_1().child(crate::text_menu::input(crate::a11y::text_input(frame_input(&state), row.control_name()).text_center(), &state)))
-                            .child(reveal_input(&state, cx))
-                            // `ButtonSpinner` on the right: two 34px buttons side by side, separated by the border color.
-                            .child(
-                                crate::text_menu::keeps_press(div().h_full().flex())
-                                    .child(div().id(SharedString::from(format!("{key}-up"))).w(px(34.0)).h_full().border_l_1().border_color(hsla(p.border)).flex().items_center().justify_center().hover(|s| s.bg(hsla(p.control_background_hover))).child(icon(sharex_icons::app::CHEVRON_UP, 16.0, p.text)).on_click(step(1.0)))
-                                    .child(div().id(SharedString::from(format!("{key}-down"))).w(px(34.0)).h_full().border_l_1().border_color(hsla(p.border)).rounded_tr(px(4.0)).rounded_br(px(4.0)).flex().items_center().justify_center().hover(|s| s.bg(hsla(p.control_background_hover))).child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, p.text)).on_click(step(-1.0))),
-                            ),
-                    )
+                    .child(crate::form::number_box_spin(&key, enabled, spin_dirs, 130.0, input, step(true), step(false), &p, &d))
                     .children(suffix.clone().map(|s| hint(s, &p)))
                     .into_any_element();
-                labeled(&Some(label.clone()), control)
+                labeled(&Some(label.clone()), control, false)
             }
-            Row::Buttons(buttons) => {
-                let mut row = div().flex().gap(px(8.0));
+            Row::Buttons { buttons, enabled } => {
+                let enabled = enabled.as_ref().is_none_or(|e| e(cx));
+                let mut row = div().my(px(self.compact_margin)).flex().gap(px(self.button_spacing));
                 for (i, (label, action)) in buttons.iter().enumerate() {
                     let action = action.clone();
-                    row = row.child(settings_button(SharedString::from(format!("{key}-{i}")), label.clone(), &p, &d, move |w, cx| action(w, cx)));
+                    row = row.child(button(SharedString::from(format!("{key}-{i}")), label.clone(), enabled, &p, &d, move |w, cx| action(w, cx)));
                 }
                 row.into_any_element()
             }
-            Row::TextButtons { get, set, buttons } => {
+            Row::TextButtons { get, set, buttons, spacing, height, enabled } => {
                 let value = get(cx);
-                let state = self.input(&key, value.clone(), set.clone(), false, window, cx);
+                let enabled = enabled.as_ref().is_none_or(|e| e(cx));
+                let state = self.input(&key, value.clone(), set.clone(), get.clone(), false, None, window, cx);
                 // A button (Browse) changed the value: show it. Only a change of the stored value counts, so text
                 // being composed in the box (IME) is left alone. The value is already stored, and `set_value` sends
                 // no change event.
@@ -590,10 +1124,13 @@ impl SettingsView {
                         state.update(cx, |s, cx| s.set_value(value, window, cx));
                     }
                 }
-                let mut row = div().flex().items_center().gap(px(8.0)).child(settings_text_box_for(&state.focus_handle(cx), true, &p, &d).min_w(px(300.0)).flex_1().child(crate::text_menu::input(frame_input(&state), &state)).child(reveal_input(&state, cx)));
+                // A disabled box takes no input and no pointer, and Tab passes it by, as a disabled button does.
+                crate::focus::skip_input(&state, !enabled, cx);
+                let input = crate::text_menu::input(disabled_text(frame_input(&state), enabled, &p), &state);
+                let mut row = div().flex().items_center().gap(px(*spacing)).child(takes_no_pointer(settings_text_box_for(&state.focus_handle(cx), enabled, &p, &d), enabled).min_w(px(300.0)).flex_1().when_some(*height, |b, h| b.h(px(h))).child(input).child(reveal_input(&state, cx)));
                 for (i, (label, action)) in buttons.iter().enumerate() {
                     let action = action.clone();
-                    row = row.child(settings_button(SharedString::from(format!("{key}-{i}")), label.clone(), &p, &d, move |w, cx| action(w, cx)));
+                    row = row.child(button(SharedString::from(format!("{key}-{i}")), label.clone(), enabled, &p, &d, move |w, cx| action(w, cx)));
                 }
                 row.into_any_element()
             }
@@ -652,11 +1189,17 @@ impl SettingsView {
                         wrapper = wrapper.child(div().absolute().top(px(42.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(flyout.clone())).with_priority(2)));
                     }
                 }
-                labeled(label, wrapper.into_any_element())
+                labeled(label, wrapper.into_any_element(), false)
             }
-            Row::Color { label, get, set } => {
+            Row::Color { label, get, set, enabled } => {
                 let color = get(cx);
-                let open = self.open_color.as_ref().is_some_and(|(k, _, _)| *k == key);
+                let enabled = enabled.as_ref().is_none_or(|e| e(cx));
+                let mut open = self.open_color.as_ref().is_some_and(|(k, _, _)| *k == key);
+                // The row was disabled (a hotkey's override turned off) with its picker open: it closes.
+                if open && !enabled {
+                    self.close_color_picker(cx);
+                    open = false;
+                }
                 let k = key.clone();
                 let (get, set) = (get.clone(), set.clone());
                 // `ColorPickerDropdown`: a 24px swatch (radius 4, 6px gap) and a 10px chevron, 62 x 40 as the C# app
@@ -664,10 +1207,8 @@ impl SettingsView {
                 let button = crate::controls::DropdownButton::new(SharedString::from(format!("{key}-color")), div().mr(px(6.0)).child(crate::controls::color_swatch(color, 24.0, 4.0, false, &p)))
                     .name(row.control_name())
                     .open(open)
-                    .on_click(cx.listener(move |v, e: &gpui::ClickEvent, window, cx| {
-                        if crate::dismiss::just_closed(&k, e) {
-                            return;
-                        }
+                    .disabled(!enabled)
+                    .on_click(cx.listener(move |v, _: &gpui::ClickEvent, window, cx| {
                         if v.open_color.as_ref().is_some_and(|(open, _, _)| *open == k) {
                             v.close_color_picker(cx);
                         } else {
@@ -692,10 +1233,9 @@ impl SettingsView {
                 if let (Some((open_key, picker, _)), Some(anchor)) = (&self.open_color, anchor)
                     && *open_key == key
                 {
-                    let entity = cx.entity();
-                    let k = key.clone();
                     // The `Popup` below the button, or above it without room (`Placement="Bottom"`,
-                    // `VerticalOffset` 4): `Background.Panel`, radius 8, padding 4.
+                    // `VerticalOffset` 4): `Background.Panel`, radius 8, padding 4. A press outside it goes to the
+                    // page's dismiss layer.
                     wrapper = wrapper.child(
                         div().absolute().top_0().left_0().child(
                             gpui::deferred(
@@ -708,17 +1248,10 @@ impl SettingsView {
                                         .id(SharedString::from(format!("{key}-color-popup")))
                                         .occlude()
                                         .bg(hsla(p.background_panel))
-                                        .border_1()
+                                        .scaled_border(1.0)
                                         .border_color(hsla(p.border))
                                         .rounded(px(8.0))
                                         .p(px(4.0))
-                                        .on_mouse_down_out(move |e, _, cx| {
-                                            crate::dismiss::closed_by_press(k.clone(), e.position);
-                                            entity.update(cx, |v, cx| {
-                                                v.close_color_picker(cx);
-                                                cx.notify();
-                                            });
-                                        })
                                         .child(picker.clone()),
                                 ),
                             )
@@ -726,14 +1259,125 @@ impl SettingsView {
                         ),
                     );
                 }
-                labeled(label, wrapper.into_any_element())
+                labeled(label, wrapper.into_any_element(), false)
             }
-            Row::Visible { row, .. } => self.row(key, row, label_width, window, cx),
-            Row::Hint(text) => hint(text.clone(), &p).into_any_element(),
+            Row::Visible { row, .. } | Row::Searched { row, .. } => self.row(key, row, label_width, window, cx),
+            this_row @ Row::Tip { text, when, row, .. } => {
+                // A bound tip is there only while its condition holds, and then on a disabled row too
+                // (`BindDisabledTip`). Otherwise a disabled row shows none (`ToolTip.ShowOnDisabled` is off: a hotkey
+                // that inherits a section disables its card) but keeps the text as its help text.
+                let set = when.as_ref().is_none_or(|when| when(cx));
+                let shown = set && (when.is_some() || this_row.is_enabled(cx));
+                // A row with a label puts the tip on the label's text and on its control ([`labeled_row`]), as C# sets
+                // it on both, so the gap between them and the rest of the label's column show none.
+                let id = SharedString::from(format!("{key}-tip"));
+                let tip = Rc::new(RowTip { key: id.clone(), text: text.clone(), shown, taken: std::cell::Cell::new(false) });
+                let control = with_row_tip(tip.clone(), || {
+                    if set { crate::a11y::with_help(text.clone(), || self.row(key, row, label_width, window, cx)) } else { self.row(key, row, label_width, window, cx) }
+                });
+                if tip.taken.get() {
+                    return control;
+                }
+                // Without a label (a check box, a row built on render) the tip covers the control. The wrapper stays
+                // while the tip is off, so the control keeps its element state when it comes and goes. It is a flex
+                // column, so a check box in it keeps its own width (a block would stretch it and its hit target), and
+                // takes the check box's width itself, so the tip shows only over it.
+                use crate::tooltip::TooltipExt as _;
+                // SemiBold: the tip is on the row's label and its control, not on a `Button` (measured on the C#
+                // Task settings > Image > PNG compression level: 315 wide, where Regular is narrower).
+                div().id(id).flex().flex_col().when(row.is_check(), |d| d.self_start()).when(shown, |d| d.tip(text.clone())).child(control).into_any_element()
+            }
+            Row::Hint(text) => hint(text.clone(), &p).my(px(self.compact_margin)).into_any_element(),
             Row::Custom(build) => build(window, cx),
-            Row::LabeledCustom { label, build } => labeled(&Some(label.clone()), build(window, cx)),
+            Row::LabeledCustom { label, build } => {
+                // The label is a `TextBlock`, which Avalonia makes a whole number of pixels high, rounded up (13px
+                // Segoe UI: 17.3 to 18). Beside a line of text rather than a taller control that is the row's height,
+                // so the row keeps it below its content, which stays where it is.
+                let line = label_line_height(Theme::get(cx).line_height, window.scale_factor());
+                div().flex().flex_col().min_h(px(line)).child(labeled(&Some(label.clone()), build(window, cx), true)).into_any_element()
+            }
         }
     }
+}
+
+/// The tooltip of the row being built ([`Row::Tip`]): the prefix of its elements' ids, its text, whether it shows
+/// now, and whether a labeled row took it ([`labeled_row`]).
+struct RowTip {
+    key: SharedString,
+    text: SharedString,
+    shown: bool,
+    taken: std::cell::Cell<bool>,
+}
+
+thread_local! {
+    static ROW_TIP: RefCell<Option<Rc<RowTip>>> = const { RefCell::new(None) };
+}
+
+/// Builds a row with `tip` as the tooltip its [`labeled_row`] takes, and puts the outer one back after.
+fn with_row_tip<R>(tip: Rc<RowTip>, build: impl FnOnce() -> R) -> R {
+    /// Puts the outer tip back even if `build` panics.
+    struct Restore(Option<Rc<RowTip>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = self.0.take();
+            ROW_TIP.with(|t| *t.borrow_mut() = outer);
+        }
+    }
+    let _restore = Restore(ROW_TIP.with(|t| t.replace(Some(tip))));
+    build()
+}
+
+/// A settings row's label and control as `Row(label, editor)` lays them out: `Grid ColumnDefinitions="210,*"` with a
+/// `ColumnSpacing` of 8, the label a `TextBlock` in `FontWeight.Normal`, centred. `stretch`: the control fills the rest
+/// of the row (a `TextBox` in the `*` column). For rows built on render too ([`Row::Custom`]).
+///
+/// A row with a tooltip ([`Row::tooltip`]) shows it over the label's text and over the control only, as C#'s
+/// `Row(label, editor, tooltip)` sets `ToolTip.Tip` on the label and the editor (and Destination settings on the row's
+/// `Grid`, which has no background, so only its children take the pointer): measured on the reference (#1104), the
+/// label takes the pointer only in its text's ink ([`crate::rounded_text::over_ink`]), and the 8px gap, the rest of
+/// the label's column and the row right of a combo box show no tip.
+pub fn labeled_row(label: impl Into<SharedString>, label_width: f32, color: gpui::Hsla, control: AnyElement, stretch: bool) -> AnyElement {
+    use crate::tooltip::TooltipExt as _;
+    let label: SharedString = label.into();
+    // One row takes its tip, once.
+    let tip = ROW_TIP.with(|t| t.borrow_mut().take());
+    let text = match &tip {
+        Some(tip) if tip.shown => {
+            let (id, text) = (SharedString::from(format!("{}-label", tip.key)), tip.text.clone());
+            // SemiBold: the tip is on a `TextBlock` and the editor, not on a `Button` (measured on the C# Task settings
+            // > Image > PNG compression level: 315 wide, where Regular is narrower).
+            crate::rounded_text::over_ink(label.clone(), label, move |size| div().id(id).w(size.width).h(size.height).tip(text).into_any_element()).into_any_element()
+        }
+        _ => label.into_any_element(),
+    };
+    let control = match &tip {
+        Some(tip) => {
+            tip.taken.set(true);
+            // The wrapper stays while the tip is off, so the control keeps its element state when it comes and goes.
+            div().id(SharedString::from(format!("{}-control", tip.key))).flex().when(stretch, |d| d.flex_1()).when(tip.shown, |d| d.tip(tip.text.clone())).child(control).into_any_element()
+        }
+        None => control,
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(div().w(px(label_width)).flex_none().font_weight(FontWeight::NORMAL).text_color(color).child(text))
+        .child(control)
+        .into_any_element()
+}
+
+/// A settings `TextBox`'s input while the box is `enabled` or not. A disabled `TextBox` shows its text in
+/// `Text.Secondary` (`TextBox:disabled /template/ TextPresenter`), where a disabled input draws its text at half
+/// opacity: so a disabled box's input is read-only in that colour, and the box takes no pointer
+/// ([`takes_no_pointer`]) and Tab passes it by ([`crate::focus::skip_input`]).
+pub fn disabled_text(input: gpui::component::input::Input, enabled: bool, p: &sharex_theme::Palette) -> gpui::component::input::Input {
+    if enabled { input } else { input.readonly(true).text_color(hsla(p.text_secondary)) }
+}
+
+/// A box that takes no press while it is disabled, so its input neither takes the focus nor opens its menus.
+pub fn takes_no_pointer(frame: gpui::Div, enabled: bool) -> gpui::Div {
+    frame.when(!enabled, |f| f.capture_any_mouse_down(|_, _, cx| cx.stop_propagation()))
 }
 
 /// A `Button.compact` in a settings window: height `ControlMinHeight` (32), padding `ButtonPadding` (10,4).
@@ -744,7 +1388,52 @@ pub fn settings_button(
     d: &sharex_theme::Density,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    crate::flyout::thickness_padding(compact_button(id, label, true, p, on_click).h(px(d.settings_control_min_height)), d.settings_button_padding)
+    button(id, label, true, p, d, on_click)
+}
+
+/// [`settings_button`], enabled or not (a `Button.compact` with an `IsEnabled` binding of its own).
+pub fn settings_button_with(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    p: &sharex_theme::Palette,
+    d: &sharex_theme::Density,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    button(id, label, enabled, p, d, on_click)
+}
+
+/// [`settings_button`], enabled or not.
+fn button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    enabled: bool,
+    p: &sharex_theme::Palette,
+    d: &sharex_theme::Density,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    crate::flyout::thickness_padding(compact_button(id, label, enabled, p, on_click).h(px(d.settings_control_min_height)), d.settings_button_padding)
+}
+
+/// Whether `key` is one Avalonia's `KeyboardNavigationHandler` moves the focus with from no focused element: the four
+/// arrow keys, whatever the modifiers. Tab and Shift+Tab get there through the window's tab navigation.
+fn no_focus_arrow(key: &str) -> bool {
+    matches!(key, "up" | "down" | "left" | "right")
+}
+
+/// Typing in the box at `key` stored `stored`: the box shows it, in its own form, so it isn't a change to show.
+fn typed(synced: &mut HashMap<String, String>, key: &str, stored: String) {
+    synced.insert(key.to_string(), stored);
+}
+
+/// [`SettingsView::stored_changed`], over the values each box last showed.
+fn stored_changed(synced: &mut HashMap<String, String>, key: &str, value: &str, editing: bool) -> bool {
+    let shown = synced.entry(key.to_string()).or_insert_with(|| value.to_string());
+    if *shown == value || editing {
+        return false;
+    }
+    *shown = value.to_string();
+    true
 }
 
 fn format_number(v: f64) -> String {
@@ -759,87 +1448,239 @@ impl Focusable for SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
-        let d = theme.density.clone();
+        let d = self.density.clone().unwrap_or_else(|| theme.density.clone());
         let search = self.search.read(cx).value().to_string();
         let query = search.trim().to_string();
-        let shown = |pg: &Page, pick: &Option<(String, &'static str)>| {
-            query.is_empty() || pg.matches(&query) || pick.as_ref().is_some_and(|(q, id)| *q == query && *id == pg.id)
-        };
         let mut pages = (self.pages)(cx);
-        let picked = {
-            let visible: Vec<&Page> = pages.iter().filter(|pg| shown(pg, &self.search_pick)).collect();
-            if visible.iter().any(|pg| pg.id == self.selected) { None } else { visible.first().map(|pg| pg.id) }
-        };
-        if let Some(id) = picked {
-            self.selected = id;
-            self.search_pick = Some((query.clone(), id));
-            // A search picked the page: it is picked as a click picks it, and built again with what the hook read.
-            if let Some(on_select) = self.on_select.clone() {
-                on_select(id, cx);
-                pages = (self.pages)(cx);
+        let (mut levels, mut listed) = self.listed(&pages, &search, cx);
+        // The selected page isn't listed: the first listed page without children is picked, else the first listed. With
+        // nothing listed, nothing is selected and no page shows (`SelectedItem` is null).
+        if let Some(i) = settings_nav::pick(&levels, &listed, pages.iter().position(|pg| pg.id == self.selected)) {
+            let id = pages[i].id;
+            // A redirect can select a page the search doesn't list (the default task's Upload to File naming): it
+            // shows but stays out of the list, and picking it again changes nothing (the C# setter's same-item return).
+            let id = self.redirect.as_ref().map_or(id, |r| r(id));
+            if id != self.selected {
+                self.selected = id;
+                self.nav_focus = None;
+                let target_listed = pages.iter().position(|pg| pg.id == id).is_some_and(|j| listed[j]);
+                self.search_pick = target_listed.then(|| (query.clone(), id));
+                // A search picked the page: it is picked as a click picks it, and built again with what the hook read.
+                if let Some(on_select) = self.on_select.clone() {
+                    on_select(id, cx);
+                    pages = (self.pages)(cx);
+                    (levels, listed) = self.listed(&pages, &search, cx);
+                }
             }
+        } else if !listed.iter().any(|l| *l) {
+            self.selected = "";
+            self.nav_focus = None;
+            self.search_pick = None;
         }
-        let visible: Vec<&Page> = pages.iter().filter(|pg| shown(pg, &self.search_pick)).collect();
+        // The rows: listed pages whose parents are expanded.
+        let rows = settings_nav::rows(&levels, &listed, |p| !self.collapsed.contains(pages[p].id));
+        let visible: Vec<&Page> = rows.iter().map(|&i| &pages[i]).collect();
 
         // Sidebar: `Border` padding 8 on `Background.Toolbar`; the search box, `NavSpacing` (10px), then the pages.
         // Items are `NavItemMinHeight` (32) tall with `NavItemMargin` (2,3) around their contents.
         let item = d.settings_nav_item_margin;
-        // The `TreeView` is one tab stop; Up, Down, Home and End move the selection, which shows its page.
+        // The `TreeView` is one tab stop; Up, Down, Home and End move the selection, which shows its page, and Left,
+        // Right and Enter collapse, expand and move as `TreeViewItem.OnKeyDown` does ([`settings_nav::tree_key`]).
         let focus = crate::focus::list_focus("settings-nav", window, cx);
+        self.nav_handle = Some(focus.clone());
+        // Tab back into the list goes to the selected page (`TreeView` re-enters on `SelectedItem`), not to the page a
+        // chevron press focused before the list lost the focus.
+        let nav_focused = focus.is_focused(window);
+        if !nav_focused {
+            self.nav_focus = None;
+            self.nav_pressed = false;
+        }
+        // Taking the focus (Tab, or a press that focuses the list) brings the item the keyboard is on into view, as the
+        // C# `TreeView` brings its focused item into view (#982): the selected page after Tab, a pressed chevron's page.
+        if let Some(id) = reveal_on_focus(self.nav_had_focus, nav_focused, self.reveal.is_some(), self.nav_focus, self.selected) {
+            self.reveal = Some(id);
+        }
+        self.nav_had_focus = nav_focused;
+        if let Some(n) = self.reveal.take().and_then(|id| visible.iter().position(|pg| pg.id == id)) {
+            crate::focus::keyed_scroll("settings-nav", window, cx).scroll_to_item(n);
+        }
         let scroll = crate::focus::keyed_scroll("settings-nav", window, cx);
         let ring = crate::focus::keyboard_focused(&focus, window, cx);
-        let current = visible.iter().position(|pg| pg.id == self.selected);
+        // The keyboard is on the page a chevron press focused, else on the selected page.
+        let current = self.nav_focus.and_then(|f| visible.iter().position(|pg| pg.id == f)).or_else(|| visible.iter().position(|pg| pg.id == self.selected));
         let ids: Vec<&'static str> = visible.iter().map(|pg| pg.id).collect();
+        let pointer = crate::list_item::pointer("settings-nav", |k| ids.contains(&k), window, cx);
         let view = cx.entity().downgrade();
-        let to = scroll.clone();
-        let select = move |n: usize, _: &mut Window, cx: &mut App| {
-            to.scroll_to_item(n);
-            let _ = view.update(cx, |v, cx| v.select(ids[n], cx));
+        let select = {
+            let ids = ids.clone();
+            move |n: usize, _: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |v, cx| {
+                    v.nav_pressed = false;
+                    v.select(ids[n], cx);
+                });
+            }
         };
-        let nav = div().id("settings-nav").role(gpui::Role::Tree).track_scroll(&scroll);
+        let tree_keys = {
+            let view = cx.entity().downgrade();
+            let (levels, rows) = (levels.clone(), rows.clone());
+            let page_ids: Vec<&'static str> = pages.iter().map(|pg| pg.id).collect();
+            let collapsed = self.collapsed.clone();
+            move |e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App| {
+                let m = e.keystroke.modifiers;
+                // Ctrl applies a key to the page's subtree, which in a two-level list does the same.
+                if m.shift || m.alt || m.platform || m.function || window.default_prevented() {
+                    return;
+                }
+                let Some(row) = current else { return };
+                // The numeric keypad's operators by their own names, as Avalonia tells `Key.Add` from `Key.OemPlus`.
+                let key = crate::sys::keypad_operator(&e.keystroke.key).unwrap_or(e.keystroke.key.as_str());
+                let action = view.update(cx, |v, cx| {
+                    let action = settings_nav::tree_key(key, &levels, rows[row], v.nav_pressed, |p| !collapsed.contains(page_ids[p]));
+                    v.nav_pressed = settings_nav::still_pressed(v.nav_pressed, action);
+                    match action {
+                        TreeKey::Collapse(p) => v.set_expanded(page_ids[p], false, window, cx),
+                        TreeKey::Expand(p) => v.set_expanded(page_ids[p], true, window, cx),
+                        TreeKey::Focus(p) => {
+                            v.select(page_ids[p], cx);
+                            crate::focus::moved_by_keyboard(window, cx);
+                        }
+                        TreeKey::Down => {
+                            if let Some(&p) = rows.get(row + 1) {
+                                v.select(page_ids[p], cx);
+                                crate::focus::moved_by_keyboard(window, cx);
+                            }
+                        }
+                        TreeKey::None => {}
+                    }
+                    action
+                });
+                let Ok(action) = action else { return };
+                if action != TreeKey::None {
+                    cx.stop_propagation();
+                }
+            }
+        };
+        let nav = div().id("settings-nav").role(gpui::Role::Tree).track_scroll(&scroll).on_key_down(tree_keys);
         let mut nav = crate::focus::list_keys(nav, &focus, visible.len(), current, crate::focus::ListKind::Tree, select).flex_1().overflow_y_scroll().flex().flex_col();
-        let hover = hsla(p.control_background_hover);
+        let brushes = p.tree_view_item();
         for (n, page) in visible.iter().enumerate() {
             let selected = page.id == self.selected;
+            let keyboard = Some(n) == current;
             let id = page.id;
             let focus = focus.clone();
-            // `TreeViewItem`: children are indented 16px; parents show an expanded chevron.
-            let indent = 37.0 + 16.0 * page.level as f32;
-            let is_parent = page.level == 0 && visible.get(n + 1).is_some_and(|next| next.level > 0);
-            let fg = if selected { p.accent_foreground } else { p.text };
-            // A `TreeItem` named after the page, selected while it shows (`SettingsNavigation`'s `TreeView`, whose items
-            // report no level or expanded state).
+            // `TreeViewItem`: `PART_Header` is indented 16px a level (`TreeViewItemIndent`), and its content starts after
+            // the chevron's column, 12 + 12 + 12 wide; a parent shows its chevron, even while a search lists none of its
+            // children (`:empty` follows `ItemCount`).
+            let indent = TREE_CHEVRON_COLUMN + 16.0 * page.level as f32;
+            let is_parent = settings_nav::has_children(&levels, rows[n]);
+            let expanded = !self.collapsed.contains(id);
+            // The chevron is filled with `TreeViewItemForeground` (`SystemControlForegroundBaseHighBrush`), which ShareX
+            // leaves alone: the base colour in every state, not the item's text colour (measured, #697).
+            let chevron = p.text_strong;
+            // A `TreeItem` named after the page, selected while it shows; a parent reports whether it is expanded and
+            // takes Expand and Collapse (`TreeViewItemAutomationPeer`'s `IExpandCollapseProvider`).
             let tree_item = div()
                 .id(SharedString::from(format!("nav-{id}")))
                 .role(gpui::Role::TreeItem)
                 .aria_label(page.title.clone())
                 .aria_selected(selected)
-                .when(focus.is_focused(window) && selected, |d| d.aria_active_descendant());
+                .when(is_parent, |d| {
+                    let (open, close) = (cx.entity().downgrade(), cx.entity().downgrade());
+                    d.aria_expanded(expanded)
+                        .on_a11y_action(gpui::AccessibleAction::Expand, move |_, window, cx| {
+                            let _ = open.update(cx, |v, cx| v.set_expanded(id, true, window, cx));
+                        })
+                        .on_a11y_action(gpui::AccessibleAction::Collapse, move |_, window, cx| {
+                            let _ = close.update(cx, |v, cx| v.set_expanded(id, false, window, cx));
+                        })
+                })
+                .when(focus.is_focused(window) && keyboard, |d| d.aria_active_descendant());
             nav = nav.child(
                 crate::focus::list_item(tree_item)
                     .min_h(px(d.settings_nav_item_min_height))
-                    .my(px(1.0))
+                    .map(|d| {
+                        let (top, bottom) = tree_item_margins(usize::from(page.level), visible.get(n + 1).map(|next| usize::from(next.level)), window.scale_factor());
+                        d.mt(px(top)).mb(px(bottom))
+                    })
                     .rounded(px(4.0))
                     .flex()
                     .items_center()
                     .relative()
-                    // `TreeViewItemBackgroundSelected`: the solid accent fill, not the gradient, outlined inside in
-                    // `Accent.Border` (`ShareX.BoxShadow.Accent.Outline`, which shows when the fill is close to the
-                    // background). The 1px border replaces 1px of padding, so nothing moves.
+                    // `TreeViewItemBackground*` at rest, with the pointer over it and pressed; selected, the solid accent
+                    // fill, not the gradient.
+                    .map(|d| crate::list_item::item(crate::flyout::thickness_padding(d, item), &brushes, selected, id.into(), &pointer, window, cx))
+                    // Selected, the fill is outlined inside in `Accent.Border` (`ShareX.BoxShadow.Accent.Outline`, which
+                    // shows when the fill is close to the background). A child rather than a border, so the focus ring
+                    // drawn after it covers it, as Avalonia's adorner covers the item: GPUI paints a border over children.
+                    .when(selected, |d| d.child(div().absolute().inset_0().rounded(px(4.0)).scaled_border(1.0).border_color(hsla(p.accent_border))))
+                    .when(is_parent, |d| {
+                        let view = cx.entity().downgrade();
+                        let toggle = cx.entity().downgrade();
+                        let focus = focus.clone();
+                        d.child(tree_chevron(chevron, expanded)).child(
+                            // `PART_ExpandCollapseChevron`, a 12px `ToggleButton` that isn't focusable: a press focuses the
+                            // item without selecting it (the button handles the press), and the click toggles it.
+                            div()
+                                .absolute()
+                                .left(px(TREE_CHEVRON_MARGIN))
+                                .top_0()
+                                .bottom_0()
+                                .flex()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("nav-{id}-chevron")))
+                                        .size(px(TREE_CHEVRON_SIZE))
+                                        .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                                            window.prevent_default();
+                                            crate::focus::list_clicked(&focus, n, current, window, cx);
+                                            crate::focus::moved_without_adorner(window, cx);
+                                            let _ = view.update(cx, |v, cx| {
+                                                v.nav_focus = Some(id);
+                                                v.nav_pressed = true;
+                                                cx.notify();
+                                            });
+                                        })
+                                        .on_click(move |_, window, cx| {
+                                            let _ = toggle.update(cx, |v, cx| v.set_expanded(id, v.collapsed.contains(id), window, cx));
+                                        }),
+                                ),
+                        )
+                    })
                     .map(|d| {
-                        if selected {
-                            let inner = sharex_theme::Thickness::ltrb(item.left - 1.0, item.top - 1.0, item.right - 1.0, item.bottom - 1.0);
-                            crate::flyout::thickness_padding(d, inner).border_1().border_color(hsla(p.accent_border)).bg(hsla(p.accent_start))
+                        if !self.nav_icons {
+                            d.child(div().w(px(indent)).flex_none())
                         } else {
-                            crate::flyout::thickness_padding(d, item).hover(move |s| s.bg(hover))
+                            d.child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
                         }
                     })
-                    .when(is_parent, |d| d.child(div().absolute().left(px(if selected { 9.0 } else { 10.0 })).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::CHEVRON_DOWN, 16.0, fg))))
-                    .child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
-                    .when(ring && selected, |d| d.child(crate::combo::focus_ring(&p)))
+                    .when(ring && keyboard, |d| d.child(crate::combo::focus_ring_over_bars(&p)))
+                    // A left press on the row leaves the focus inside the item ([`SettingsView::nav_pressed`]), which
+                    // ends the item's adorner, even on the item the keyboard was on (`NavigationMethod.Pointer`). One on
+                    // the chevron does the same itself, having prevented the default.
+                    .map(|d| {
+                        let view = cx.entity().downgrade();
+                        d.on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
+                            if !window.default_prevented() {
+                                crate::focus::moved_without_adorner(window, cx);
+                                let _ = view.update(cx, |v, _| v.nav_pressed = true);
+                            }
+                        })
+                    })
+                    // A double-click on the header toggles a parent (`OnHeaderDoubleTapped`), after the first press
+                    // selected it.
+                    .when(is_parent, |d| {
+                        let view = cx.entity().downgrade();
+                        d.on_mouse_down(gpui::MouseButton::Left, move |e, window, cx| {
+                            if e.click_count == 2 && !window.default_prevented() {
+                                let _ = view.update(cx, |v, cx| v.set_expanded(id, v.collapsed.contains(id), window, cx));
+                            }
+                        })
+                    })
                     .map(|d| {
                         let view = cx.entity().downgrade();
                         crate::focus::select_on_press(d, &focus, n, current, move |_, cx| {
@@ -848,23 +1689,27 @@ impl Render for SettingsView {
                     }),
             );
         }
+        // The last item's bottom margins count towards how far the list scrolls, as in the C# `TreeView` (#982); a
+        // scroll container leaves out its last child's margin, so a child of no height after it takes it in.
+        let nav = nav.child(div().flex_none().h(px(0.0)));
         let sidebar = div()
             .w(px(220.0))
             .flex_none()
             .h_full()
             .p(px(8.0))
             .bg(hsla(p.background_toolbar))
-            .border_r_1()
+            .scaled_border_r(1.0)
             .border_color(hsla(p.border))
             .flex()
             .flex_col()
             .gap(px(d.settings_nav_spacing))
             // The search icon sits 8px in, over the text box whose text starts 30px in (`SearchPadding` 30,8,8,8). Its
-            // height follows the padding's top and bottom: 40 at the default spacing.
+            // height follows the padding's top and bottom, but ShareX's `TextBox` style keeps it at least 40 tall
+            // (`MinHeight`), whatever the spacing.
             .child(
                 text_box_frame_for(&self.search.focus_handle(cx), true, &p)
                     .relative()
-                    .h(px(24.0 + d.settings_search_padding.top + d.settings_search_padding.bottom))
+                    .h(px((24.0 + d.settings_search_padding.top + d.settings_search_padding.bottom).max(40.0)))
                     .pl(px(21.0))
                     .font_weight(FontWeight::NORMAL)
                     .child(div().absolute().left(px(7.0)).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::SEARCH, 16.0, p.text)))
@@ -877,7 +1722,7 @@ impl Render for SettingsView {
                             .children(crate::fields::watermark(&self.search, sharex_l10n::tr(sharex_l10n::avalonia::SettingsNavigation_Search_settings), 9.0, cx)),
                     ),
             )
-            .child(nav.vertical_scroll_bar(&scroll, cx));
+            .child(nav.child(crate::list_item::exit_tracker(&pointer)).vertical_scroll_bar(&scroll, cx));
 
         // The page: `PageMargin` (28,24,28,32); the title (`PageTitleFontSize` 24px SemiBold accent, `PageTitleIconSize`
         // 22px icon, spacing 9) then `PageTitleMargin` (14px).
@@ -893,18 +1738,35 @@ impl Render for SettingsView {
                     .child(
                         div()
                             .text_size(px(d.settings_page_title_font_size))
-                            // Avalonia rounds a TextBlock's line height up to whole pixels (19px: 25.3 -> 26).
-                            .line_height(px((d.settings_page_title_font_size * theme.line_height).ceil()))
+                            // Avalonia rounds a TextBlock's line height up to whole device pixels (19px: 25.3 -> 26).
+                            .line_height(px(crate::layout_round::round_up(d.settings_page_title_font_size * theme.line_height, window.scale_factor())))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(p.accent_text))
                             .child(page.title.clone()),
                     ),
             );
+            // The cards the search leaves (`panel.IsVisible`). A hidden card that held the focus takes it away with it
+            // (Avalonia's `Focus(null)` when a focused control is hidden; here the root's focus-lost fallback), and
+            // closes its open popup.
+            let shown = self.cards_shown(page, &search, cx);
             for (ci, card) in page.cards.iter().enumerate() {
-                let mut body = div().flex().flex_col().gap(px(card.spacing));
+                if !shown[ci] {
+                    let prefix = format!("{}-{ci}-", page.id);
+                    if self.open_color.as_ref().is_some_and(|(k, _, _)| k.starts_with(&prefix)) {
+                        self.close_color_picker(cx);
+                    }
+                    if self.open_combo.as_ref().is_some_and(|k| k.starts_with(&prefix)) {
+                        self.open_combo = None;
+                    }
+                    if self.open_menu.as_ref().is_some_and(|(k, _)| k.starts_with(&prefix)) {
+                        self.open_menu = None;
+                    }
+                    continue;
+                }
+                let mut children: Vec<AnyElement> = Vec::new();
                 if let Some(t) = &card.title {
                     let size = d.settings_section_title_font_size;
-                    body = body.child(section_title(t.clone(), &p).mt(px(self.section_title_top)).text_size(px(size)).line_height(px((size * theme.line_height).ceil())));
+                    children.push(section_title(t.clone(), &p).mt(px(crate::layout_round::round(self.section_title_top, window.scale_factor()))).text_size(px(size)).line_height(px(crate::layout_round::round_up(size * theme.line_height, window.scale_factor()))).into_any_element());
                 }
                 for (ri, row) in card.rows.iter().enumerate() {
                     let key = format!("{}-{ci}-{ri}", page.id);
@@ -916,20 +1778,45 @@ impl Render for SettingsView {
                         }
                         continue;
                     }
-                    body = body.child(self.row(key, row, card.label_width, window, cx));
+                    children.push(self.row(key, row, card.label_width, window, cx).into_any_element());
                 }
+                // A spacing between device pixels (the Tray actions card's 6 at 125%): Avalonia's `StackPanel` rounds
+                // each child's start, not each gap, so the gaps come from the rows' measured heights (#1123).
+                let scale = window.scale_factor();
+                let spacing = card.spacing * scale;
+                let body = if (spacing - spacing.round()).abs() > 1e-3 {
+                    let rows = self.card_rows.entry(format!("{}-{ci}", page.id)).or_default().clone();
+                    let gaps = rows.gaps(children.len(), card.spacing, scale);
+                    div().flex().flex_col().children(children.into_iter().enumerate().map(|(i, child)| {
+                        let gap = if i == 0 { 0.0 } else { gaps.get(i - 1).copied().unwrap_or(card.spacing) };
+                        div().relative().flex().flex_col().mt(px(gap)).child(child).child(rows.probe(i, false))
+                    }))
+                } else {
+                    div().flex().flex_col().gap(px(card.spacing)).children(children)
+                };
                 content = content.child(if card.bare {
                     div().mb(px(8.0)).child(body)
+                } else if card.override_card {
+                    div().mb(px(8.0)).px(px(12.0)).py(px(8.0)).bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.accent_border)).rounded(px(6.0)).child(body)
                 } else {
-                    crate::flyout::thickness_padding(div().mb(px(d.settings_card_margin.bottom)), d.settings_card_padding).bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0)).child(body)
+                    crate::flyout::thickness_padding(div().mb(px(d.settings_card_margin.bottom)), d.settings_card_padding).bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0)).child(body)
                 });
             }
         }
         // Inputs of other pages are dropped so they rebuild from the settings when shown again.
         let prefix = format!("{}-", self.selected);
         self.inputs.retain(|k, _| k.starts_with(&prefix));
+        self.text_areas.retain(|k, _| k.starts_with(&prefix));
         self.synced.retain(|k, _| k.starts_with(&prefix));
+        self.numbers.retain(|k, _| k.starts_with(&prefix));
 
+        let page_scroll = self.page_scrolls.page(self.selected);
+        // The bar keeps its state (a drag, the space an always-expanded bar took) for each page, as each C# page has its
+        // own `ScrollViewer`, and lays the page out again when the space it kept for an always-expanded bar is wrong
+        // (shown for the first time, or shown again after a resize while it was hidden).
+        let page_bar = crate::scroll_bar::vertical(&page_scroll)
+            .id(SharedString::from(format!("settings-page-bar-{}", self.selected)))
+            .reserved_in_layout(crate::scroll_bar::reserved_width(&page_scroll, cx) > 0.0);
         let entity = cx.entity();
         // The window's focus, before Tab moves it to a control, needs a node of its own.
         crate::a11y::focus_container(div().id("settings"))
@@ -941,27 +1828,88 @@ impl Render for SettingsView {
             .size_full()
             .relative()
             .flex()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
-            .child(sidebar)
-            .child(crate::focus::scroll_viewer(div(), &self.page_scroll).id("settings-page").flex_1().h_full().overflow_y_scroll().track_scroll(&self.page_scroll).child(content).vertical_scroll_bar(&self.page_scroll, cx))
-            .when(self.open_combo.is_some() || self.open_menu.is_some(), |d| {
+            // Before the body: deferred layers of the same priority stack in the order they are laid out, so the open
+            // list or menu in the body stays above the layer that closes it.
+            .when(self.open_combo.is_some() || self.open_menu.is_some() || self.open_color.is_some(), |d| {
                 let on_change = self.on_change.clone();
-                d.child(crate::flyout::dismiss_layer(move |_, cx| {
+                // A row's menu is a `ContextMenu`, which lets the press through; a combo box's drop-down and a color
+                // row's `Popup` don't.
+                let kind = if self.open_menu.is_some() { crate::dismiss::Kind::ContextMenu } else { crate::dismiss::Kind::Popup };
+                d.child(crate::flyout::dismiss_layer(kind, move |_, cx| {
                     on_change(cx);
                     entity.update(cx, |v, cx| {
                         v.open_combo = None;
                         v.open_menu = None;
+                        if v.open_color.is_some() {
+                            v.close_color_picker(cx);
+                        }
                         cx.notify();
                     })
                 }))
             })
+            .child(sidebar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .children(self.status.as_ref().map(|s| s(cx)).filter(|t| !t.trim().is_empty()).map(|text| {
+                        let busy = self.busy.as_ref().and_then(|b| b(cx));
+                        status_banner(text, busy, &p, window)
+                    }))
+                    .child(
+                        crate::focus::scroll_viewer(div(), &page_scroll)
+                            .id("settings-page")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&page_scroll)
+                            .child(match self.max_page_width {
+                                // `MaxWidth` is the page's content; the margin is outside it. `HorizontalAlignment.Left`:
+                                // the page is as wide as its widest row, up to that width, and the cards stretch to it.
+                                Some(width) => div()
+                                    .flex()
+                                    .items_start()
+                                    .child(content.min_w_0().max_w(px(width + d.settings_page_margin.left + d.settings_page_margin.right))),
+                                None => content,
+                            })
+                            .map(|d| crate::scroll_bar::reserve(d, &page_scroll, cx))
+                            .child(page_bar),
+                    ),
+            )
             // A message box over the window, where the system does not disable it: the window takes no clicks.
             .children(crate::message_box::owner_blocker(window.window_handle(), cx))
     }
+}
+
+/// The status banner above a settings window's pages (`Border Margin="20,10,20,0" Padding="12,8"` in
+/// `Control.Background` with a 1px border and radius 5). Inside, a `Grid ColumnDefinitions="Auto,*" ColumnSpacing="8"`:
+/// the indeterminate `ProgressBar` (18 high, centred) while `busy`, and the `TextBlock`, Normal and wrapping. The
+/// spacing stays when the bar is hidden, so the text always starts 8 in.
+fn status_banner(text: String, busy: Option<std::time::Duration>, p: &sharex_theme::Palette, window: &mut Window) -> AnyElement {
+    let bar = busy.map(|elapsed| div().flex_none().self_center().child(crate::progress::indeterminate_bar(elapsed, 18.0, p, window)));
+    div()
+        .mx(px(20.0))
+        .mt(px(10.0))
+        .px(px(12.0))
+        .py(px(8.0))
+        .bg(hsla(p.control_background))
+        .scaled_border(1.0)
+        .border_color(hsla(p.border))
+        .rounded(px(5.0))
+        .font_weight(FontWeight::NORMAL)
+        .text_color(hsla(p.text))
+        .flex()
+        .children(bar)
+        .child(div().flex_1().min_w_0().ml(px(8.0)).child(text))
+        .into_any_element()
 }
 
 /// `MinHeight` of a settings window.
@@ -976,7 +1924,7 @@ pub fn open_settings_window(
     cx: &mut App,
 ) -> anyhow::Result<gpui::WindowHandle<SettingsView>> {
     let width = Theme::get(cx).density.settings_window_width;
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(width), px(720.0)), cx);
+    let bounds = crate::window_place::centered(None, gpui::size(px(width), px(720.0)), cx);
     let title = SharedString::from(title.to_string());
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -1011,9 +1959,315 @@ pub fn follow_window_width(handle: gpui::WindowHandle<SettingsView>, old: &share
     });
 }
 
+/// Fluent's `TreeViewItemExpandedChevronPathData` (`M0,1 L10,10 20,1 19,0 10,8 1,0 Z`): a down chevron.
+const TREE_CHEVRON_EXPANDED: [(f32, f32); 6] = [(0.0, 1.0), (10.0, 10.0), (20.0, 1.0), (19.0, 0.0), (10.0, 8.0), (1.0, 0.0)];
+/// Fluent's `TreeViewItemCollapsedChevronPathData` (`M 1,0 10,10 l -9,10 -1,-1 L 8,10 -0,1 Z`): a right chevron,
+/// 10 x 20.
+const TREE_CHEVRON_COLLAPSED: [(f32, f32); 6] = [(1.0, 0.0), (10.0, 10.0), (1.0, 20.0), (0.0, 19.0), (8.0, 10.0), (0.0, 1.0)];
+/// `TreeViewItemExpandCollapseChevronSize`: the toggle's width and height.
+const TREE_CHEVRON_SIZE: f32 = 12.0;
+/// `TreeViewItemExpandCollapseChevronMargin` (12,0,12,0) around the toggle.
+const TREE_CHEVRON_MARGIN: f32 = 12.0;
+/// Where a level-0 item's content starts: the chevron's column, as wide on an item without children.
+const TREE_CHEVRON_COLUMN: f32 = TREE_CHEVRON_MARGIN + TREE_CHEVRON_SIZE + TREE_CHEVRON_MARGIN;
+
+/// The page the navigation list brings into view at this render: when it has just taken the focus and no other page is
+/// already to be brought into view, the page the keyboard is on (`focused`, a page a chevron press focused) or else the
+/// selected page.
+fn reveal_on_focus(had_focus: bool, has_focus: bool, pending: bool, focused: Option<&'static str>, selected: &'static str) -> Option<&'static str> {
+    (has_focus && !had_focus && !pending).then(|| focused.unwrap_or(selected))
+}
+
+use crate::layout_round::round as layout_round;
+
+/// The height of a row label, a 13px `TextBlock` in a font whose lines are `line_height` times its size: Avalonia rounds
+/// a `TextBlock`'s line up to whole device pixels at `scale`.
+fn label_line_height(line_height: f32, scale: f32) -> f32 {
+    crate::layout_round::round_up(13.0 * line_height, scale)
+}
+
+/// The top and bottom margins of an item at `level` followed by one at `next` (`None` at the end), at `scale` device
+/// pixels a pixel. Each `TreeViewItem` has `Margin` 0,1 around its header and its children, so a parent's bottom margin
+/// comes after its last child: 1px from a parent to its first child, 2 between siblings, 3 from a last child to the next
+/// parent. Avalonia rounds each item's margin to device pixels on its own, so the margins a row ends add up rounded.
+fn tree_item_margins(level: usize, next: Option<usize>, scale: f32) -> (f32, f32) {
+    let next = next.unwrap_or(0);
+    let unit = layout_round(1.0, scale);
+    let ends = if next > level { 0 } else { 1 + level - next };
+    (unit, ends as f32 * unit)
+}
+
+/// The chevron's outline in the toggle whose top left corner is `origin`, at `device` device pixels a pixel: the
+/// `Path` has `Stretch="Uniform"` and is centred, so the expanded path's 20 x 10 bounds are scaled to 12 x 6 in the
+/// 12px square (the collapsed one's 10 x 20 to 6 x 12), centred as Avalonia arranges it: the path's 6px side rounded
+/// up to device pixels (a desired size), then its offset rounded.
+fn tree_chevron_points(origin: (f32, f32), device: f32, expanded: bool) -> [(f32, f32); 6] {
+    let scale = TREE_CHEVRON_SIZE / 20.0;
+    let short = (10.0 * scale * device).ceil() / device;
+    let offset = layout_round((TREE_CHEVRON_SIZE - short) / 2.0, device);
+    if expanded {
+        TREE_CHEVRON_EXPANDED.map(|(x, y)| (origin.0 + x * scale, origin.1 + offset + y * scale))
+    } else {
+        TREE_CHEVRON_COLLAPSED.map(|(x, y)| (origin.0 + offset + x * scale, origin.1 + y * scale))
+    }
+}
+
+/// How far below the item's top the toggle is, in an item `height` tall at `scale` device pixels a pixel: centred, and
+/// rounded to device pixels as Avalonia's layout rounding does (`Math.Round`, halves to even).
+fn tree_chevron_top(height: f32, scale: f32) -> f32 {
+    layout_round((height - TREE_CHEVRON_SIZE) / 2.0, scale)
+}
+
+/// A tree item's chevron (`PART_ExpandCollapseChevron`), down while `expanded`, right while collapsed, filled in
+/// `color`: the toggle is 12px from the item's left edge and centred on its height.
+fn tree_chevron(color: Rgba8, expanded: bool) -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let x = f32::from(bounds.origin.x);
+            let scale = window.scale_factor();
+            let y = f32::from(bounds.origin.y) + tree_chevron_top(f32::from(bounds.size.height), scale);
+            let pts = tree_chevron_points((x, y), scale, expanded).map(|(x, y)| gpui::point(px(x), px(y)));
+            let mut path = gpui::PathBuilder::fill();
+            path.add_polygon(&pts, true);
+            if let Ok(path) = path.build() {
+                window.paint_path(path, hsla(color));
+            }
+        },
+    )
+    .absolute()
+    .left(px(TREE_CHEVRON_MARGIN))
+    .top_0()
+    .bottom_0()
+    .w(px(TREE_CHEVRON_SIZE))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn a_row_tooltip_sees_whether_the_row_inside_it_is_enabled(cx: &mut gpui::TestAppContext) {
+        let check = || Row::check("Check", |_| false, |_, _| {});
+        cx.update(|cx| {
+            // A card that a hotkey inherits disables its rows after their tooltips are attached.
+            let off = check().tooltip("Tip").enabled_when(|_| false);
+            assert!(!off.is_enabled(cx) && off.is_check());
+            assert!(check().tooltip("Tip").is_enabled(cx));
+            let combo = Row::combo("Combo", vec![], |_| 0, |_, _| {}).tooltip("Tip").enabled_when(|_| false);
+            assert!(!combo.is_enabled(cx) && !combo.is_check());
+            // A row built on render says through its tooltip when it is enabled.
+            let custom = || Row::Custom(Rc::new(|_, _| div().into_any_element()));
+            assert!(!custom().tooltip_while_enabled("Tip", |_| false).is_enabled(cx));
+            assert!(custom().tooltip_while_enabled("Tip", |_| true).is_enabled(cx));
+        });
+    }
+
+    fn row_tip(shown: bool) -> Rc<RowTip> {
+        Rc::new(RowTip { key: "k-tip".into(), text: "Tip".into(), shown, taken: std::cell::Cell::new(false) })
+    }
+
+    #[test]
+    fn a_labeled_row_takes_its_rows_tooltip_once() {
+        // C# sets the tip on the label and the editor (#1104): the labeled row takes it, so the row isn't wrapped.
+        let tip = row_tip(true);
+        with_row_tip(tip.clone(), || {
+            let _ = labeled_row("Label", 210.0, gpui::black(), div().into_any_element(), false);
+            // A second labeled row built in the same scope gets none.
+            assert!(ROW_TIP.with(|t| t.borrow().is_none()));
+        });
+        assert!(tip.taken.get());
+        // A tip that is off is taken too: the control keeps its wrapper, so its element state stays.
+        let off = row_tip(false);
+        with_row_tip(off.clone(), || labeled_row("Label", 210.0, gpui::black(), div().into_any_element(), true));
+        assert!(off.taken.get());
+    }
+
+    #[test]
+    fn a_row_without_a_label_leaves_its_tooltip_to_the_rows_wrapper() {
+        let tip = row_tip(true);
+        with_row_tip(tip.clone(), || ());
+        assert!(!tip.taken.get());
+        // Labeled rows outside a tipped row take nothing, and the outer scope comes back after an inner one.
+        assert!(ROW_TIP.with(|t| t.borrow().is_none()));
+        let outer = row_tip(true);
+        with_row_tip(outer.clone(), || {
+            with_row_tip(row_tip(true), || ());
+            assert!(ROW_TIP.with(|t| t.borrow().as_ref().is_some_and(|t| Rc::ptr_eq(t, &outer))));
+        });
+    }
+
+    #[test]
+    fn a_label_beside_a_line_of_text_is_as_tall_as_avalonias_rounded_text_block() {
+        // Segoe UI 13px: 17.29 rounded up (the destination settings' Status rows, measured 18 in the C# app).
+        assert_eq!(label_line_height(2724.0 / 2048.0, 1.0), 18.0);
+        // Inter 13px: 15.73.
+        assert_eq!(label_line_height(1.21, 1.0), 16.0);
+        // At 150% the Segoe UI line is 25.94 device pixels, 26 rounded up: 17.33, not 18.
+        assert_eq!(label_line_height(2724.0 / 2048.0, 1.5) * 1.5, 26.0);
+    }
+
+    #[test]
+    fn a_stored_value_that_changed_while_its_box_was_edited_is_shown_once_the_box_is_left() {
+        let mut synced = HashMap::new();
+        assert!(!stored_changed(&mut synced, "k", "a", false), "the first render shows the value it made the box with");
+        assert!(!stored_changed(&mut synced, "k", "b", true), "no change while the box is being edited");
+        assert!(stored_changed(&mut synced, "k", "b", false), "the change waits until the box is left");
+        assert!(!stored_changed(&mut synced, "k", "b", false));
+        assert!(stored_changed(&mut synced, "k", "c", false), "a box that isn't being edited shows a change at once");
+        // Typing `jpg,` in an extension list stores `jpg`: leaving the box doesn't rewrite it.
+        stored_changed(&mut synced, "ext", "jpg, png", false);
+        typed(&mut synced, "ext", "jpg".into());
+        assert!(!stored_changed(&mut synced, "ext", "jpg", false));
+    }
+
+    #[test]
+    fn the_tree_chevron_fills_the_12px_toggle_as_fluents_uniform_path_does() {
+        let pts = tree_chevron_points((12.0, 10.0), 1.0, true);
+        let bounds = pts.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(a, b, c, d), &(x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)));
+        // 20 x 10 scaled to 12 x 6, centred vertically in the square at (12, 10); the tip at the middle of the bottom.
+        assert_eq!(bounds, (12.0, 13.0, 24.0, 19.0));
+        assert_eq!(pts[1], (18.0, 19.0));
+        // At 150% the 3px offset is 4.5 device pixels, which Avalonia arranges at 4.
+        assert_eq!(tree_chevron_points((0.0, 0.0), 1.5, true)[3].1, 4.0 / 1.5);
+        // At 225% the path is 13.5 device pixels tall, laid out as 14, so it sits (27 - 14) / 2 = 6.5, rounded to 6, down.
+        assert_eq!(tree_chevron_points((0.0, 0.0), 2.25, true)[3].1, 6.0 / 2.25);
+        // Collapsed: 10 x 20 scaled to 6 x 12, centred across the square, the tip at the middle of the right side.
+        let pts = tree_chevron_points((12.0, 10.0), 1.0, false);
+        let bounds = pts.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(a, b, c, d), &(x, y)| (a.min(x), b.min(y), c.max(x), d.max(y)));
+        assert_eq!(bounds, (15.0, 10.0, 21.0, 22.0));
+        assert_eq!(pts[1], (21.0, 16.0));
+        // The toggle is centred on the item and rounded as Avalonia rounds: halves go to even.
+        assert_eq!(tree_chevron_top(32.0, 1.0), 10.0);
+        assert_eq!(tree_chevron_top(29.0, 1.0), 8.0);
+        assert_eq!(tree_chevron_top(31.0, 1.0), 10.0);
+        assert_eq!(tree_chevron_top(30.0, 1.5), 14.0 / 1.5);
+        // A level-0 item's content starts after the 12 + 12 + 12 chevron column.
+        assert_eq!(TREE_CHEVRON_COLUMN, 36.0);
+    }
+
+    #[test]
+    fn a_parents_margin_comes_after_its_children() {
+        // General, Notifications, Image, Effects, Thumbnail, Capture (Task settings).
+        let levels = [0, 1, 0, 1, 1, 0];
+        let margins = |n: usize| tree_item_margins(levels[n], levels.get(n + 1).copied(), 1.0);
+        let gaps: Vec<f32> = (0..levels.len() - 1).map(|n| margins(n).1 + margins(n + 1).0).collect();
+        assert_eq!(gaps, [1.0, 3.0, 1.0, 2.0, 3.0]);
+        // A flat list (Application settings): 2px between items, 1 at either end.
+        assert_eq!(tree_item_margins(0, Some(0), 1.0), (1.0, 1.0));
+        assert_eq!(tree_item_margins(0, None, 1.0), (1.0, 1.0));
+        // The last child closes its parent too.
+        assert_eq!(tree_item_margins(1, None, 1.0), (1.0, 2.0));
+        // At 175% each 1px margin is 2 device pixels, so a last child's gap to the next parent is 6, not 5.25 rounded.
+        let (child_bottom, parent_top) = (tree_item_margins(1, Some(0), 1.75).1, tree_item_margins(0, None, 1.75).0);
+        assert_eq!(((child_bottom + parent_top) * 1.75).round(), 6.0);
+    }
+
+    #[test]
+    fn each_page_keeps_its_own_scroll_position_while_the_window_is_open() {
+        let mut scrolls = PageScrolls::default();
+        // Region capture, scrolled down.
+        scrolls.page("region").set_offset(gpui::point(px(0.0), px(-900.0)));
+        // Advanced, the first time: at the top, not where Region capture was left.
+        assert_eq!(scrolls.page("advanced").offset(), gpui::point(px(0.0), px(0.0)));
+        scrolls.page("advanced").set_offset(gpui::point(px(0.0), px(-120.0)));
+        // Back to Region capture: where it was left. Then Advanced again: where that was left.
+        assert_eq!(scrolls.page("region").offset().y, px(-900.0));
+        assert_eq!(scrolls.page("advanced").offset().y, px(-120.0));
+        // A window opened again starts every page at the top.
+        let mut reopened = PageScrolls::default();
+        assert_eq!(reopened.page("region").offset().y, px(0.0));
+    }
+
+    #[test]
+    fn with_no_focus_only_the_arrow_keys_move_to_the_search_box() {
+        for key in ["up", "down", "left", "right"] {
+            assert!(no_focus_arrow(key), "{key}");
+        }
+        // Tab goes through the tab navigation; the rest do nothing there.
+        for key in ["tab", "enter", "space", "home", "end", "pageup", "pagedown", "escape", "a", "add"] {
+            assert!(!no_focus_arrow(key), "{key}");
+        }
+    }
+
+    /// Region capture in Task settings, cut down: three cards and a page hint above them.
+    fn region_capture() -> (&'static str, Vec<Card>) {
+        let cards = vec![
+            Card::bare(vec![Row::hint("Settings for the region capture tool")]),
+            Card::new("Mouse actions", vec![Row::combo("Right click:", vec!["Cancel capture".into(), "Remove shape".into()], |_| 0, |_, _| {})]),
+            Card::new("Information and magnifier", vec![Row::check("Show magnifier", |_| true, |_, _| {}), Row::number("Magnifier pixel count", 1.0, 35.0, |_| 15.0, |_, _| {})]),
+            Card::new("Advanced", vec![Row::button("Reset", |_, _| {}), Row::text("Custom info text", |_| "secret value".into(), |_, _| {}).visible_when(|_| false)]),
+            Card::new("Sounds", vec![Row::Custom(Rc::new(|_, _| div().into_any_element())).search_text(["Use custom capture sound", "..."])]),
+        ];
+        ("Region capture", cards)
+    }
+
+    fn texts(cards: &[Card]) -> Vec<(bool, Vec<String>)> {
+        cards.iter().map(|c| (c.is_panel(), c.search_texts(None))).collect()
+    }
+
+    fn shown(query: &str) -> Vec<bool> {
+        let (title, cards) = region_capture();
+        shown_cards(title, &texts(&cards), &settings_nav::terms(query))
+    }
+
+    #[test]
+    fn a_search_shows_the_cards_whose_text_with_the_page_title_has_every_term() {
+        // The bare hint isn't a panel: it always shows.
+        assert_eq!(shown("region magnifier"), [true, false, true, false, false]);
+        assert_eq!(shown("magnifier"), [true, false, true, false, false]);
+        // Two terms in one card, in any order, either case.
+        assert_eq!(shown("PIXEL show"), [true, false, true, false, false]);
+        // A combo box's options and a button's text are searched.
+        assert_eq!(shown("remove shape"), [true, true, false, false, false]);
+        assert_eq!(shown("reset"), [true, false, false, true, false]);
+        // A hidden row's label still is, but a text box's text isn't.
+        assert_eq!(shown("custom info"), [true, false, false, true, false]);
+        assert_eq!(shown("secret"), [true, false, false, false, false]);
+        // The page title alone: every card. An empty query: every card.
+        assert_eq!(shown("capture"), [true; 5]);
+        assert_eq!(shown("  "), [true; 5]);
+        // The terms are in two different cards: the page matches, but no card does.
+        assert_eq!(shown("magnifier reset"), [true, false, false, false, false]);
+        // Nothing matches.
+        assert_eq!(shown("clipboard"), [true, false, false, false, false]);
+        // A custom row's text, given with `search_text`: the check box and its "..." button.
+        assert_eq!(shown("capture sound"), [true, false, false, false, true]);
+        assert_eq!(shown("..."), [true, false, false, false, true]);
+    }
+
+    #[test]
+    fn the_page_list_and_the_cards_agree_on_every_query() {
+        let (title, cards) = region_capture();
+        let texts = texts(&cards);
+        let panels: Vec<Vec<String>> = texts.iter().filter(|(panel, _)| *panel).map(|(_, t)| t.clone()).collect();
+        for query in ["capture sound", "region magnifier", "magnifier", "PIXEL show", "remove shape", "reset", "capture", "", "magnifier reset", "clipboard", "settings for", "ion cap", "35"] {
+            let terms = settings_nav::terms(query);
+            let listed = page_matches(title, &panels, &terms);
+            let shown = shown_cards(title, &texts, &terms);
+            // A card the search shows lists its page, and a page the title alone matches shows every card.
+            let panel_shown = shown.iter().zip(&texts).any(|(s, (panel, _))| *s && *panel);
+            assert!(!panel_shown || listed, "{query:?} shows a card of a page it doesn't list");
+            if settings_nav::matches_terms(&terms, std::iter::once(title)) {
+                assert!(shown.iter().all(|s| *s), "{query:?} matches the title but hides a card");
+            }
+            // A query of one term lists the page exactly when it shows one of its panels.
+            if terms.len() == 1 {
+                assert_eq!(listed, panel_shown, "{query:?}");
+            }
+        }
+        // The page hint isn't searched: "settings for" lists nothing.
+        assert!(!page_matches(title, &panels, &settings_nav::terms("settings for")));
+    }
+
+    #[test]
+    fn the_text_that_follows_the_values_is_read_only_with_the_settings() {
+        let (_, cards) = region_capture();
+        // Without the settings the number box's value isn't read: "35" (its maximum) and "15" (its value) aren't there.
+        assert!(!cards[2].search_texts(None).iter().any(|t| t.contains("15") || t.contains("35")));
+        assert_eq!(cards[2].search_texts(None), ["Information and magnifier", "Show magnifier", "Magnifier pixel count"]);
+        assert_eq!(cards[3].search_texts(None), ["Advanced", "Reset", "Custom info text"]);
+    }
 
     #[test]
     fn a_settings_control_is_named_after_its_label() {
@@ -1028,5 +2282,15 @@ mod tests {
         assert_eq!(shown.control_name().as_ref(), "Show tray icon");
         assert_eq!(Row::text_buttons(|_| String::new(), |_, _| {}, Vec::new()).control_name().as_ref(), "");
         assert_eq!(Row::hint("A hint").control_name().as_ref(), "");
+    }
+
+    #[test]
+    fn the_list_brings_the_selected_page_into_view_when_it_takes_the_focus() {
+        assert_eq!(reveal_on_focus(false, true, false, None, "imgur"), Some("imgur"), "Tab into the list: the selected page");
+        // A press on a parent's chevron focuses that page, which is under the pointer: the list doesn't jump away.
+        assert_eq!(reveal_on_focus(false, true, false, Some("text"), "imgur"), Some("text"));
+        assert_eq!(reveal_on_focus(true, true, false, None, "imgur"), None, "while it keeps the focus the user scrolls freely");
+        assert_eq!(reveal_on_focus(false, false, false, None, "imgur"), None);
+        assert_eq!(reveal_on_focus(false, true, true, None, "imgur"), None, "a page already being revealed wins");
     }
 }

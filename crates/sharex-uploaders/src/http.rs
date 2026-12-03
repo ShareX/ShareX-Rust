@@ -34,6 +34,9 @@ impl Progress {
 
 pub type ProgressFn = Arc<dyn Fn(Progress) + Send + Sync>;
 
+/// What an uploader calls with the URL a file will have, before it sends it (`EarlyURLCopyRequested`).
+pub type EarlyUrlFn = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// What an upload reports to and is controlled by: progress, cancellation and the accumulated errors.
 #[derive(Clone)]
 pub struct Job {
@@ -44,17 +47,27 @@ pub struct Job {
     /// The known hosts file SFTP trusts host keys through (`<settings folder>/SftpKnownHosts`), set by the app. None
     /// refuses SFTP, as a key that cannot be remembered is never accepted.
     pub known_hosts: Option<std::path::PathBuf>,
+    /// Told the URL as soon as an uploader that knows it beforehand has it (S3, Azure, Google Cloud Storage, FTP and
+    /// SFTP), for "Early copy URL".
+    pub early_url: Option<EarlyUrlFn>,
 }
 
 impl Default for Job {
     fn default() -> Self {
-        Self { progress: None, cancel: Arc::new(AtomicBool::new(false)), proxy: None, known_hosts: None }
+        Self { progress: None, cancel: Arc::new(AtomicBool::new(false)), proxy: None, known_hosts: None, early_url: None }
     }
 }
 
 impl Job {
     pub fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// `OnEarlyURLCopyRequested`: hands a non-empty `url` to [`Job::early_url`].
+    pub fn early_url_known(&self, url: &str) {
+        if let Some(f) = self.early_url.as_ref().filter(|_| !url.is_empty()) {
+            f(url);
+        }
     }
 }
 
@@ -336,13 +349,25 @@ impl Method {
 /// `ProxyInfo` (`ProxySettings.*` in `ApplicationConfig`): the settings a job resolves its proxy
 /// from, request by request. `method` is `ProxyMethod` as it is serialized: "None", "Manual" or
 /// "Automatic".
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ProxySettings {
     pub method: String,
     pub host: String,
     pub port: i64,
     pub username: String,
     pub password: String,
+}
+
+impl std::fmt::Debug for ProxySettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxySettings")
+            .field("method", &self.method)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("password", &crate::oauth::redact_str(&self.password))
+            .finish()
+    }
 }
 
 impl ProxySettings {
@@ -357,7 +382,11 @@ impl ProxySettings {
         }
         match self.method.as_str() {
             "None" => None,
-            "Automatic" => self.automatic_from(system_env_proxy(is_https(target)).as_deref(), no_proxy_env().as_deref().unwrap_or(""), target),
+            // .NET reads the environment variables first, then the operating system's settings.
+            "Automatic" => match system_env_proxy(is_https(target)) {
+                Some(from_env) => self.automatic_from(Some(&from_env), no_proxy_env().as_deref().unwrap_or(""), target),
+                None => self.automatic_from(crate::sys::system_proxy(target).as_deref(), "", target),
+            },
             // A missing method is the legacy default: `ProxyInfo()` starts as Manual, and the
             // settings window shows Manual for anything it does not recognize.
             _ => self.manual_url(),
@@ -409,10 +438,10 @@ impl ProxySettings {
     }
 }
 
-/// The automatic method's system proxy (`ProxyInfo.GetDefaultWebProxy`): the proxy the environment
-/// names for the target's scheme — `HTTPS_PROXY` or `HTTP_PROXY` first, then `ALL_PROXY`, either
-/// case. The Windows and macOS system proxy settings are deliberately not read: that is a recorded
-/// gap (GitHub issue #136), and the environment is the system source for now.
+/// The automatic method's proxy from the environment, which .NET reads before the operating
+/// system's settings (`HttpEnvironmentProxy`): the proxy named for the target's scheme —
+/// `HTTPS_PROXY` or `HTTP_PROXY` first, then `ALL_PROXY`, either case. Without one, the system's
+/// settings are read ([`crate::sys::system_proxy`]: Internet Options on Windows).
 fn system_env_proxy(https: bool) -> Option<String> {
     env_proxy_names(https).into_iter().find_map(|name| std::env::var(name).ok().filter(|p| !p.is_empty()))
 }
@@ -1532,5 +1561,19 @@ mod tests {
         let err = download_bytes(&Job::default(), &url, 16).unwrap_err();
         assert!(err.to_string().contains("exceeds maximum allowed size"));
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn proxy_settings_debug_redacts_password() {
+        let proxy = ProxySettings {
+            method: "Manual".into(),
+            host: "proxy.example.com".into(),
+            port: 8080,
+            username: "alice".into(),
+            password: "PROXY-SECRET-PASSWORD".into(),
+        };
+        let dbg = format!("{proxy:?}");
+        assert!(dbg.contains("proxy.example.com") && dbg.contains("alice"));
+        assert!(!dbg.contains("PROXY-SECRET-PASSWORD"), "{dbg}");
     }
 }

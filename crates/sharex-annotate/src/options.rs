@@ -126,7 +126,6 @@ pub struct EditorOptions {
     pub speech_balloon_text_bold: bool,
     pub speech_balloon_text_italic: bool,
     pub speech_balloon_tail: bool,
-    pub speech_balloon_auto_size: bool,
 
     // Step
     #[serde(rename = "StepBorderColorHex", with = "hex")]
@@ -258,7 +257,6 @@ impl Default for EditorOptions {
             speech_balloon_text_bold: true,
             speech_balloon_text_italic: false,
             speech_balloon_tail: true,
-            speech_balloon_auto_size: false,
             step_border_color: Rgba8::TRANSPARENT,
             step_fill_color: PRIMARY_COLOR,
             step_text_color: SECONDARY_COLOR,
@@ -349,7 +347,6 @@ pub struct ToolOptionVisibility {
     pub arrow_rounded_corners: bool,
     pub freehand_arrow: bool,
     pub speech_balloon_tail: bool,
-    pub speech_balloon_auto_size: bool,
     pub shadow: bool,
 }
 
@@ -413,7 +410,6 @@ impl ToolOptionVisibility {
                 v.text_style = true;
                 v.corner_radius = true;
                 v.speech_balloon_tail = true;
-                v.speech_balloon_auto_size = true;
                 v.shadow = true;
             }
             EditorTool::Step => {

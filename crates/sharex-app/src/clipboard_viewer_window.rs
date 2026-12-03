@@ -6,12 +6,14 @@
 //! The system clipboard is read through arboard, which gives text, HTML, an image and a file list, so those are the
 //! formats listed (D049).
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::{Textarea, TextareaState};
 use gpui::component::Sizable as _;
 use gpui::{
-    div, img, prelude::FluentBuilder, px, size, App, AppContext, Bounds, ClickEvent, Context, Entity, FocusHandle, FontWeight,
-    ImageSource, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, Render, RenderImage, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Task, Window,
+    div, prelude::FluentBuilder, px, size, App, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement,
+    Styled, Task, Window,
 };
 use image::RgbaImage;
 use sharex_icons::app as i;
@@ -19,8 +21,37 @@ use sharex_l10n::{tools as t, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{hsla, icon, Theme};
+use sharex_tools::ocr::LINE_ENDING;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+use crate::comparison_slider::ComparisonSlider;
+
+/// `TextBox.preview-text`: Consolas at the `TextBox`'s 14px. Its lines are the font's 16.4px apart (measured on the
+/// reference: eleven lines span 180px).
+const PREVIEW_TEXT_SIZE: f32 = 14.0;
+const PREVIEW_LINE_HEIGHT: f32 = 16.4;
+/// The box's `Padding="12"`, less the input's own inset ([`gpui::component::Size::XSmall`]).
+const PREVIEW_TEXT_PADDING_X: f32 = 8.0;
+const PREVIEW_TEXT_PADDING_Y: f32 = 12.0;
+/// A format's icon: the window's 14px `FontSize` (`IconPresenter` sizes to it).
+const LIST_ICON_SIZE: f32 = 14.0;
+/// A format's name: Segoe UI 13px is 17.3px a line, which Avalonia rounds up, so an item is 8 + 18 + 8 high.
+const LIST_LINE_HEIGHT: f32 = 18.0;
+
+/// Fluent's `ListBoxItem` backgrounds unselected: none at rest, `SystemListLowColor` (the base colour at 0x19) with the
+/// pointer over it and `SystemListMediumColor` (0x33) pressed. The selected fields aren't drawn from here: ShareX gives
+/// a selected item the accent gradient in every state, which the list paints itself.
+fn list_box_item_brushes(p: &Palette) -> sharex_theme::ListItemBrushes {
+    sharex_theme::ListItemBrushes {
+        rest: Rgba8::TRANSPARENT,
+        pointer_over: Rgba8 { a: 0x19, ..p.text_strong },
+        pressed: p.list_medium(),
+        selected: p.accent_start,
+        selected_pointer_over: p.accent_start,
+        selected_pressed: p.accent_start,
+    }
+}
 
 /// The text on the clipboard (`ClipboardDataFormats.UnicodeText`).
 pub const FORMAT_TEXT: &str = "UnicodeText";
@@ -66,11 +97,11 @@ impl ClipboardSnapshot {
         formats
     }
 
-    /// `ClipboardViewerData.GetPreview`: files one path to a line, an image as itself, anything else as text. A format
+    /// `ClipboardViewerData.GetPreview`: files one path to a line (joined by `Environment.NewLine`), an image as itself, anything else as text. A format
     /// that is not there previews as empty text.
     pub fn preview(&self, format: &str) -> Preview {
         let text = match format {
-            FORMAT_FILES if !self.files.is_empty() => self.files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>().join("\n"),
+            FORMAT_FILES if !self.files.is_empty() => self.files.iter().map(|f| f.to_string_lossy()).collect::<Vec<_>>().join(LINE_ENDING),
             FORMAT_TEXT => self.text.clone().unwrap_or_default(),
             FORMAT_HTML => self.html.clone().unwrap_or_default(),
             FORMAT_IMAGE => match &self.image {
@@ -216,7 +247,7 @@ fn clear_system() {
 /// Opens a Clipboard viewer.
 pub fn show(cx: &mut App) {
     // 900x580, MinWidth 720, MinHeight 460, CenterScreen.
-    let bounds = Bounds::centered(None, size(px(900.0), px(580.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, size(px(900.0), px(580.0)), cx);
     let title = SharedString::from(tr(t::ClipboardViewerWindow_ShareX_Clipboard_Viewer));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -240,24 +271,43 @@ pub fn show(cx: &mut App) {
 /// One read for the worker, which does them one at a time in the order they were asked.
 struct Request {
     clear_first: bool,
-    reply: async_channel::Sender<Result<ClipboardSnapshot, String>>,
+    reply: async_channel::Sender<Result<ClipboardRead, String>>,
+}
+
+/// A read clipboard with its image already made drawable, so selecting the image copies nothing on the UI thread.
+struct ClipboardRead {
+    snapshot: ClipboardSnapshot,
+    render: Option<Arc<RenderImage>>,
+}
+
+impl ClipboardRead {
+    /// Runs on the worker: the BGRA copy of a large image is the slow part.
+    fn new(snapshot: ClipboardSnapshot) -> Self {
+        let render = snapshot.image.as_deref().map(|image| Arc::new(RenderImage::new([image::Frame::new(to_bgra(image))])));
+        Self { snapshot, render }
+    }
 }
 
 /// The preview of the selected format as the window holds it.
 enum Shown {
     None,
     Text,
-    Image { image: Arc<RgbaImage>, render: Arc<RenderImage> },
+    /// The image, for the image viewer; the slider draws it.
+    Image { image: Arc<RgbaImage> },
 }
 
 pub struct ClipboardViewerWindow {
     snapshot: Option<ClipboardSnapshot>,
+    /// The snapshot's image as GPUI draws it, made off the UI thread.
+    render: Option<Arc<RenderImage>>,
     formats: Vec<&'static str>,
     selected: Option<&'static str>,
     shown: Shown,
     details: String,
     empty_message: String,
     text: Entity<TextareaState>,
+    /// `ImageComparisonSlider`, holding the selected image as `LeftImage`.
+    slider: Entity<ComparisonSlider>,
     list_scroll: gpui::ScrollHandle,
     /// The format to select when the next read applies.
     wanted: Option<&'static str>,
@@ -277,7 +327,7 @@ impl ClipboardViewerWindow {
                 if request.clear_first {
                     clear_system();
                 }
-                let _ = request.reply.send(capture_system()).await;
+                let _ = request.reply.send(capture_system().map(ClipboardRead::new)).await;
             }
         });
         Self {
@@ -286,12 +336,14 @@ impl ClipboardViewerWindow {
             requests,
             _worker: worker,
             snapshot: None,
+            render: None,
             formats: Vec::new(),
             selected: None,
             shown: Shown::None,
             details: tr(t::ClipboardViewerViewModel_Select_format).to_string(),
             empty_message: tr(t::ClipboardViewerViewModel_Clipboard_empty).to_string(),
             text,
+            slider: cx.new(|_| ComparisonSlider::new()),
             list_scroll: gpui::ScrollHandle::new(),
             _read: None,
             focus: sharex_ui::focus::initial_focus(window, cx),
@@ -311,7 +363,7 @@ impl ClipboardViewerWindow {
         self.select(None, window, cx);
         self.generation += 1;
         let generation = self.generation;
-        let (reply, receiver) = async_channel::bounded::<Result<ClipboardSnapshot, String>>(1);
+        let (reply, receiver) = async_channel::bounded::<Result<ClipboardRead, String>>(1);
         let _ = self.requests.try_send(Request { clear_first, reply });
         self._read = Some(cx.spawn_in(window, async move |this, cx| {
             if let Ok(result) = receiver.recv().await {
@@ -325,11 +377,12 @@ impl ClipboardViewerWindow {
         }));
     }
 
-    fn loaded(&mut self, result: Result<ClipboardSnapshot, String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn loaded(&mut self, result: Result<ClipboardRead, String>, window: &mut Window, cx: &mut Context<Self>) {
         match result {
-            Ok(snapshot) => {
+            Ok(ClipboardRead { snapshot, render }) => {
                 self.formats = snapshot.formats();
                 self.snapshot = Some(snapshot);
+                self.render = render;
                 self.empty_message = tr(t::ClipboardViewerViewModel_Clipboard_empty).to_string();
                 // A format clicked while the read was pending wins over the one wanted before it.
                 let next = next_selection(&self.formats, self.selected.or(self.wanted));
@@ -338,6 +391,7 @@ impl ClipboardViewerWindow {
             }
             Err(e) => {
                 self.snapshot = None;
+                self.render = None;
                 self.formats.clear();
                 self.wanted = None;
                 self.empty_message = message(t::ClipboardViewerViewModel_Unable_read_clipboard, &e);
@@ -351,6 +405,7 @@ impl ClipboardViewerWindow {
     fn select(&mut self, format: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = format;
         self.shown = Shown::None;
+        let mut shown_image = None;
         self.details = tr(t::ClipboardViewerViewModel_Select_format).to_string();
         self.text.update(cx, |s, cx| s.set_value(String::new(), window, cx));
         if let (Some(format), Some(snapshot)) = (format, &self.snapshot) {
@@ -358,8 +413,11 @@ impl ClipboardViewerWindow {
             match snapshot.preview(format) {
                 Preview::Image(image) => {
                     self.details = image_details(image.width(), image.height());
-                    let render = Arc::new(RenderImage::new([image::Frame::new(to_bgra(&image))]));
-                    self.shown = Shown::Image { image, render };
+                    // Made on the worker with the read ([`ClipboardRead::new`]); only the handles are cloned here.
+                    if let Some(render) = self.render.clone() {
+                        shown_image = Some((render, image.dimensions()));
+                        self.shown = Shown::Image { image };
+                    }
                 }
                 Preview::Text(text) => {
                     self.details = text_details(&text);
@@ -370,6 +428,7 @@ impl ClipboardViewerWindow {
                 }
             }
         }
+        self.slider.update(cx, |s, cx| s.set_left(shown_image, cx));
         cx.notify();
     }
 
@@ -385,7 +444,7 @@ impl ClipboardViewerWindow {
 
     /// `Border.tool-panel`.
     fn tool_panel(p: &Palette) -> gpui::Div {
-        div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+        div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
     }
 
     /// The empty state of a panel: an icon over a line of text.
@@ -417,7 +476,8 @@ impl ClipboardViewerWindow {
         };
         let current = sharex_ui::focus::keyboard_item(selected, count);
         let list_focused = focus.is_focused(window);
-        let hover = hsla(p.control_background_hover);
+        let brushes = list_box_item_brushes(p);
+        let pointer = sharex_ui::list_item::pointer("clipboard-formats", |k| k.parse::<usize>().is_ok_and(|i| i < count), window, cx);
         let rows = sharex_ui::a11y::list_box(div().id("clipboard-formats"), count).track_scroll(&self.list_scroll);
         let mut rows = sharex_ui::focus::list_keys(rows, &focus, count, current, sharex_ui::focus::ListKind::Vertical, pick)
             .size_full()
@@ -428,8 +488,10 @@ impl ClipboardViewerWindow {
             let is_selected = selected == Some(index);
             let focus = focus.clone();
             let a11y = sharex_ui::a11y::OptionA11y::new(format, index, is_selected, is_selected && list_focused);
+            let key = SharedString::from(index.to_string());
             rows = rows.child(
-                // `ListBoxItem` with Padding 10,8 holding the text icon and the name 10 apart.
+                // `ListBoxItem` with Padding 10,8 holding the text icon and the name 10 apart: square, Fluent's fills
+                // unselected, and selected ShareX's accent fill outlined inside in `Accent.Border`.
                 sharex_ui::focus::list_item(a11y.apply(div().id(("clipboard-format", index))))
                     .map(|d| {
                         let view = cx.entity().downgrade();
@@ -441,13 +503,20 @@ impl ClipboardViewerWindow {
                     .flex_none()
                     .px(px(10.0))
                     .py(px(8.0))
-                    .rounded(px(4.0))
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .when(is_selected, |d| d.bg(sharex_ui::accent_gradient(p)))
-                    .when(!is_selected, |d| d.hover(move |s| s.bg(hover)))
-                    .child(icon(i::FILE_TEXT, 16.0, if is_selected { p.accent_foreground } else { p.text_secondary }))
+                    .map(|d| {
+                        if is_selected {
+                            sharex_ui::list_item::track(d.bg(sharex_ui::accent_gradient(p)), key, &pointer)
+                                .child(div().absolute().inset_0().scaled_border(1.0).border_color(hsla(p.accent_border)))
+                        } else {
+                            sharex_ui::list_item::item(d, &brushes, false, key, &pointer, window, cx)
+                        }
+                    })
+                    // The icon takes the window's 14px `FontSize`; the template's `TextBlock` keeps ShareX's 13px, Normal,
+                    // in `Text.Secondary`, one 18px line (Avalonia rounds Segoe UI's 17.3 up).
+                    .child(icon(i::FILE_TEXT, LIST_ICON_SIZE, if is_selected { p.accent_foreground } else { p.text_secondary }))
                     .child(
                         div()
                             .flex_1()
@@ -455,13 +524,15 @@ impl ClipboardViewerWindow {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
+                            .line_height(px(LIST_LINE_HEIGHT))
                             .font_weight(FontWeight::NORMAL)
-                            .text_color(hsla(if is_selected { p.accent_foreground } else { p.text }))
+                            .text_color(hsla(if is_selected { p.accent_foreground } else { p.text_secondary }))
                             .child(format),
                     )
                     .when(ring && current == Some(index), |d| d.child(sharex_ui::combo::focus_ring(p))),
             );
         }
+        let rows = rows.child(sharex_ui::list_item::exit_tracker(&pointer));
         let list = div()
             .flex_1()
             .min_h_0()
@@ -486,15 +557,17 @@ impl ClipboardViewerWindow {
             .child(list)
     }
 
-    /// A `Button` of the preview header: an icon and its label 8 apart.
-    fn header_button(id: &'static str, key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    /// A `Button` of the preview header: an icon and its label 8 apart. The icon takes the button's 13px `FontSize`;
+    /// the label is a `TextBlock`, so it is in the theme font (not the button's Inter), Normal.
+    fn header_button(id: &'static str, key: &'static str, label: &'static str, enabled: bool, font: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
         sharex_ui::a11y::name(sharex_ui::dialog::button_for(id, sharex_ui::controls::ButtonContent::TextBlock, enabled, p), label)
             .gap(px(8.0))
-            .child(sharex_ui::controls::button_icon(key, 12.0, false, enabled, p))
-            .child(div().font_weight(FontWeight::NORMAL).child(label))
+            .child(sharex_ui::controls::button_icon(key, 13.0, false, enabled, p))
+            .child(div().text_font(font).font_weight(FontWeight::NORMAL).child(label))
     }
 
     fn preview_panel(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let font = Theme::get(cx).font_family;
         let title = self.selected.map_or_else(|| tr(t::ClipboardViewerViewModel_Clipboard_content).to_string(), str::to_string);
         let has_formats = !self.formats.is_empty();
         let header = div()
@@ -512,9 +585,9 @@ impl ClipboardViewerWindow {
                     .child(Self::heading(title, p).overflow_hidden().whitespace_nowrap().text_ellipsis())
                     .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(self.details.clone())),
             )
-            .child(Self::header_button("clipboard-refresh", i::REFRESH, tr(t::ClipboardViewerWindow_Refresh), true, p).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.refresh(window, cx))))
+            .child(Self::header_button("clipboard-refresh", i::REFRESH, tr(t::ClipboardViewerWindow_Refresh), true, font, p).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.refresh(window, cx))))
             .child(
-                Self::header_button("clipboard-clear", i::TRASH, tr(t::ClipboardViewerWindow_Clear), has_formats, p)
+                Self::header_button("clipboard-clear", i::TRASH, tr(t::ClipboardViewerWindow_Clear), has_formats, font, p)
                     .when(has_formats, |d| d.on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.clear(window, cx)))),
             );
 
@@ -522,42 +595,41 @@ impl ClipboardViewerWindow {
         match &self.shown {
             Shown::Text => {
                 body = body.child(
-                    // `TextBox.preview-text`: read-only, Consolas, padding 12, no wrapping.
-                    div()
+                    // `TextBox.preview-text`: a ShareX `TextBox` (its own 1px border, the pointer-over fill and the 2px
+                    // focused border) stretched over the frame, read-only, Consolas at the `TextBox`'s 14px, padding 12,
+                    // no wrapping.
+                    sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(&self.text, cx), true, p)
                         .size_full()
-                        .px(px(8.0))
-                        .py(px(12.0))
-                        .bg(hsla(p.control_background))
-                        .font_family("Consolas")
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(hsla(p.text))
-                        .child(sharex_ui::text_menu::frame(true))
+                        .items_start()
+                        .px(px(PREVIEW_TEXT_PADDING_X))
+                        .py(px(PREVIEW_TEXT_PADDING_Y))
+                        .text_font("Consolas")
+                        .text_size(px(PREVIEW_TEXT_SIZE))
                         .child(
-                            sharex_ui::text_menu::textarea(Textarea::new(&self.text)
+                            sharex_ui::text_area::clipped(gpui::component::Size::XSmall, sharex_ui::text_menu::textarea(Textarea::new(&self.text)
                                 .appearance(false)
                                 .aria_label(tr(t::ClipboardViewerViewModel_Clipboard_content))
                                 .readonly(true)
                                 .with_size(gpui::component::Size::XSmall)
-                                .text_size(px(13.0))
-                                .line_height(px(16.33))
-                                .h_full(), &self.text),
+                                .text_size(px(PREVIEW_TEXT_SIZE))
+                                .line_height(px(PREVIEW_LINE_HEIGHT))
+                                .h_full(), &self.text)),
                         ),
                 );
             }
-            Shown::Image { image, render } => {
-                // A click opens the image in the viewer (`OnImagePointerPressed`).
+            Shown::Image { image } => {
+                // `ImageComparisonSlider` with only `LeftImage`: the image on the checkerboard, no cursor of its own. A
+                // left press opens the image in the viewer (`OnImagePointerPressed`).
                 let (image, name) = (image.clone(), self.selected.map(str::to_string));
                 body = body.child(
                     div()
                         .id("clipboard-image")
                         .size_full()
-                        .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                             let (image, name) = (image.clone(), name.clone());
                             cx.defer(move |cx| crate::image_viewer::show_image(image, name, cx));
                         })
-                        .child(img(ImageSource::Render(render.clone())).size_full().object_fit(ObjectFit::Contain)),
+                        .child(self.slider.clone()),
                 );
             }
             Shown::None => {
@@ -567,7 +639,7 @@ impl ClipboardViewerWindow {
         div().flex_1().min_w_0().child(
             Self::tool_panel(p).p_0().size_full().overflow_hidden().flex().flex_col().child(header).child(
                 // `Margin="12,0,12,12"`, a 1px border, radius 4.
-                div().flex_1().min_h_0().mx(px(12.0)).mb(px(12.0)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).overflow_hidden().flex().flex_col().child(body),
+                div().flex_1().min_h_0().mx(px(12.0)).mb(px(12.0)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).overflow_hidden().flex().flex_col().child(body),
             ),
         )
     }
@@ -575,6 +647,7 @@ impl ClipboardViewerWindow {
 
 impl Render for ClipboardViewerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         div()
@@ -582,7 +655,7 @@ impl Render for ClipboardViewerWindow {
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -671,7 +744,7 @@ mod tests {
         .unwrap();
         assert_eq!(text_of(snapshot.preview(FORMAT_TEXT)), "line 1\nline 2");
         assert_eq!(text_of(snapshot.preview(FORMAT_HTML)), "<p>x</p>");
-        assert_eq!(text_of(snapshot.preview(FORMAT_FILES)), "/a/one.png\n/a/two.png");
+        assert_eq!(text_of(snapshot.preview(FORMAT_FILES)), format!("/a/one.png{LINE_ENDING}/a/two.png"));
     }
 
     #[test]
@@ -686,6 +759,22 @@ mod tests {
             }
             Preview::Text(_) => panic!("expected an image"),
         }
+    }
+
+    #[test]
+    fn a_read_image_is_made_drawable_with_the_read() {
+        let mut image = RgbaImage::new(2, 1);
+        image.put_pixel(1, 0, image::Rgba([1, 2, 3, 4]));
+        let read = ClipboardRead::new(capture(&mut Fake { image: Some(image), ..Default::default() }).unwrap());
+        let render = read.render.expect("the image is drawable");
+        assert_eq!(&render.as_bytes(0).unwrap()[4..], &[3, 2, 1, 4], "BGRA for GPUI");
+        // Selecting the image shares the snapshot's pixels instead of copying them.
+        match read.snapshot.preview(FORMAT_IMAGE) {
+            Preview::Image(i) => assert!(Arc::ptr_eq(&i, read.snapshot.image.as_ref().unwrap())),
+            Preview::Text(_) => panic!("expected an image"),
+        }
+        let text_only = ClipboardRead::new(capture(&mut Fake { text: Some("x".into()), ..Default::default() }).unwrap());
+        assert!(text_only.render.is_none());
     }
 
     #[test]

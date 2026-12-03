@@ -1,0 +1,768 @@
+//! The Video thumbnailer window (`ShareX.Tools/Tools/VideoThumbnailer/VideoThumbnailerWindow.axaml`,
+//! `VideoThumbnailerViewModel`, `TaskHelpers.OpenVideoThumbnailer`): a video, the thumbnail and output options on the
+//! left, the contact sheet options on the right, and Create thumbnails below. The frames come from
+//! `sharex_tools::video_thumbnailer` on a background thread; the options are the task's tools settings
+//! (`VideoThumbnailOptions`), saved as they change. Created thumbnails are uploaded with the task when Upload is on.
+
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
+use crate::state::AppState;
+use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::{
+    div, prelude::FluentBuilder, px, size, App, AppContext, ClickEvent, Context, Entity, ExternalPaths, FocusHandle,
+    FontWeight, InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
+};
+use sharex_core::enums::ImageFormat;
+use sharex_core::settings::task::{ThumbnailLocationType, VideoThumbnailOptions};
+use sharex_core::settings::TaskSettings;
+use sharex_icons::app as i;
+use sharex_l10n::{helpers as h, main as m, tools as t, tr};
+use sharex_theme::{Palette, Rgba8};
+use sharex_tools::video_thumbnailer::{self as thumbs, Location, Options};
+use sharex_ui::combo::{self, ComboKeys};
+use sharex_ui::controls::{button_icon, button_text, ButtonContent};
+use sharex_ui::form::{combo_list_weighted, switch_row};
+use sharex_ui::{dialog, fields, hsla, Theme};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+/// `CheckFFmpeg`: the FFmpeg executable the task uses, or a message saying it is missing.
+pub(crate) fn check_ffmpeg(task: &TaskSettings, cx: &mut App) -> Option<PathBuf> {
+    let state = AppState::get(cx);
+    let app = sharex_core::paths::application_folder();
+    let path = sharex_record::ffmpeg::resolve_ffmpeg_path(&task.capture().ffmpeg_options, Some(&state.paths.personal_folder), Some(&app));
+    if path.is_file() {
+        return Some(path);
+    }
+    let text = format!("{}\r\n{}", tr(m::FFmpegDoesNotExistAtTheFollowingPath), path.display());
+    let msg = crate::message_box::MessageBox::new(text, format!("ShareX - {}", tr(m::FFmpegIsMissing)), crate::message_box::Buttons::Ok)
+        .icon(crate::message_box::Icon::Warning);
+    crate::message_box::show_over_active(msg, |_, _, _| {}, cx);
+    None
+}
+
+/// The hotkey whose own tools settings `task` uses, if any (`ToolsSettingsReference`).
+fn own_tools_hotkey(task: &TaskSettings, state: &AppState) -> Option<usize> {
+    if task.is_using_default_settings() || task.use_default_tools_settings {
+        return None;
+    }
+    state.hotkeys.hotkeys.iter().position(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_tools_settings)
+}
+
+fn stored_options(task: &TaskSettings, cx: &App) -> VideoThumbnailOptions {
+    let state = AppState::get(cx);
+    match own_tools_hotkey(task, state) {
+        Some(i) => state.hotkeys.hotkeys[i].task_settings.tools().video_thumbnail_options,
+        None => state.config.default_task_settings.tools().video_thumbnail_options,
+    }
+}
+
+fn save_options(task: &TaskSettings, options: &VideoThumbnailOptions, cx: &mut App) {
+    let hotkey = own_tools_hotkey(task, AppState::get(cx));
+    let state = AppState::get_mut(cx);
+    let settings = match hotkey {
+        Some(i) => &mut state.hotkeys.hotkeys[i].task_settings,
+        None => &mut state.config.default_task_settings,
+    };
+    settings.tools_settings.get_or_insert_with(Default::default).video_thumbnail_options = options.clone();
+}
+
+/// `TaskHelpers.OpenVideoThumbnailer`: FFmpeg first, then the window with the task's options, their default folder the
+/// task's screenshots folder.
+pub fn show(task: TaskSettings, cx: &mut App) {
+    let Some(ffmpeg) = check_ffmpeg(&task, cx) else { return };
+    let mut options = stored_options(&task, cx);
+    {
+        let state = AppState::get(cx);
+        let folder = sharex_core::task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &Default::default());
+        options.default_output_directory = folder.to_string_lossy().into_owned();
+    }
+    save_options(&task, &options, cx);
+    // Width 900, Height 650, MinWidth 760, MinHeight 580, CenterScreen.
+    let bounds = sharex_ui::window_place::centered(None, size(px(900.0), px(650.0)), cx);
+    let title = SharedString::from(tr(t::VideoThumbnailerWindow_ShareX_Video_Thumbnailer));
+    let window_options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
+        window_min_size: Some(size(px(760.0), px(580.0))),
+        is_resizable: true,
+        app_id: Some("ShareX".into()),
+        ..Default::default()
+    };
+    let opened = cx.open_window(window_options, move |window, cx| {
+        window.set_window_title(&title);
+        cx.new(|cx| VideoThumbnailerWindow::new(task, ffmpeg, options, window, cx))
+    });
+    if let Err(e) = opened {
+        log::error!("opening the Video thumbnailer failed: {e:#}");
+    }
+}
+
+/// A `NumericUpDown` of the window.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Number {
+    Count,
+    MaxWidth,
+    Columns,
+    Padding,
+    Spacing,
+}
+
+impl Number {
+    const ALL: [Number; 5] = [Number::Count, Number::MaxWidth, Number::Columns, Number::Padding, Number::Spacing];
+
+    fn id(self) -> &'static str {
+        match self {
+            Number::Count => "vt-count",
+            Number::MaxWidth => "vt-max-width",
+            Number::Columns => "vt-columns",
+            Number::Padding => "vt-padding",
+            Number::Spacing => "vt-spacing",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Number::Count => tr(t::VideoThumbnailerWindow_Count),
+            Number::MaxWidth => tr(t::VideoThumbnailerWindow_Maximum_width),
+            Number::Columns => tr(t::VideoThumbnailerWindow_Columns),
+            Number::Padding => tr(t::VideoThumbnailerWindow_Outer_padding),
+            Number::Spacing => tr(t::VideoThumbnailerWindow_Thumbnail_spacing),
+        }
+    }
+
+    /// `Minimum` and `Maximum`.
+    pub(crate) fn range(self) -> (i32, i32) {
+        match self {
+            Number::Count => (1, 100),
+            Number::MaxWidth => (0, 10000),
+            Number::Columns => (1, 20),
+            Number::Padding | Number::Spacing => (0, 500),
+        }
+    }
+
+    fn get(self, o: &VideoThumbnailOptions) -> i32 {
+        match self {
+            Number::Count => o.thumbnail_count,
+            Number::MaxWidth => o.max_thumbnail_width,
+            Number::Columns => o.column_count,
+            Number::Padding => o.padding,
+            Number::Spacing => o.spacing,
+        }
+    }
+
+    fn set(self, o: &mut VideoThumbnailOptions, v: i32) {
+        match self {
+            Number::Count => o.thumbnail_count = v,
+            Number::MaxWidth => o.max_thumbnail_width = v,
+            Number::Columns => o.column_count = v,
+            Number::Padding => o.padding = v,
+            Number::Spacing => o.spacing = v,
+        }
+    }
+
+    pub(crate) fn clamp(self, v: i32) -> i32 {
+        let (min, max) = self.range();
+        v.clamp(min, max)
+    }
+
+    /// `FormatString="0"`: a whole number in range; text that is not a number keeps the last value.
+    pub(crate) fn parse(self, text: &str) -> Option<i32> {
+        let v = text.trim().parse::<f64>().ok().filter(|v| v.is_finite())?;
+        Some(self.clamp(v.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32))
+    }
+}
+
+const OUTPUTS: [ThumbnailLocationType; 3] = [ThumbnailLocationType::DefaultFolder, ThumbnailLocationType::ParentFolder, ThumbnailLocationType::CustomFolder];
+
+fn output_name(l: ThumbnailLocationType) -> &'static str {
+    match l {
+        ThumbnailLocationType::DefaultFolder => tr(t::VideoThumbnailerViewModel_Default_screenshots_folder),
+        ThumbnailLocationType::ParentFolder => tr(t::VideoThumbnailerViewModel_Same_folder_as_video),
+        ThumbnailLocationType::CustomFolder => tr(t::VideoThumbnailerViewModel_Custom_folder),
+    }
+}
+
+/// `EImageFormat`'s descriptions.
+fn format_name(f: ImageFormat) -> &'static str {
+    match f {
+        ImageFormat::PNG => "PNG",
+        ImageFormat::JPEG => "JPEG",
+        ImageFormat::WEBP => "WebP",
+        ImageFormat::GIF => "GIF",
+        ImageFormat::BMP => "BMP",
+    }
+}
+
+/// `EImageFormat.GetFileExtension`.
+pub(crate) fn format_extension(f: ImageFormat) -> &'static str {
+    match f {
+        ImageFormat::PNG => "png",
+        ImageFormat::JPEG => "jpg",
+        ImageFormat::WEBP => "webp",
+        ImageFormat::GIF => "gif",
+        ImageFormat::BMP => "bmp",
+    }
+}
+
+/// The thumbnailer's options from the settings.
+pub(crate) fn tool_options(o: &VideoThumbnailOptions) -> Options {
+    Options {
+        location: match o.output_location {
+            ThumbnailLocationType::DefaultFolder => Location::DefaultFolder,
+            ThumbnailLocationType::ParentFolder => Location::ParentFolder,
+            ThumbnailLocationType::CustomFolder => Location::CustomFolder,
+        },
+        default_folder: PathBuf::from(&o.default_output_directory),
+        custom_folder: PathBuf::from(sharex_core::paths::expand_folder_variables(&o.custom_output_directory)),
+        extension: format_extension(o.image_format).to_owned(),
+        count: o.thumbnail_count.max(1) as u32,
+        filename_suffix: o.filename_suffix.clone(),
+        random_frame: o.random_frame,
+        keep_screenshots: o.keep_screenshots,
+        max_thumbnail_width: o.max_thumbnail_width.max(0) as u32,
+        combine: o.combine_screenshots,
+        padding: o.padding.max(0) as u32,
+        spacing: o.spacing.max(0) as u32,
+        columns: o.column_count.max(1) as u32,
+        add_video_info: o.add_video_info,
+        add_timestamp: o.add_timestamp,
+        draw_shadow: o.draw_shadow,
+        draw_border: o.draw_border,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpenCombo {
+    Format,
+    Output,
+}
+
+pub struct VideoThumbnailerWindow {
+    task: TaskSettings,
+    ffmpeg: PathBuf,
+    options: VideoThumbnailOptions,
+    numbers: Vec<Entity<InputState>>,
+    suffix: Entity<InputState>,
+    custom_folder: Entity<InputState>,
+    open_combo: Option<OpenCombo>,
+    busy: bool,
+    progress: (u32, u32),
+    error: String,
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl VideoThumbnailerWindow {
+    fn new(task: TaskSettings, ffmpeg: PathBuf, options: VideoThumbnailOptions, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let numbers: Vec<Entity<InputState>> = Number::ALL
+            .iter()
+            .map(|n| {
+                let value = n.clamp(n.get(&options)).to_string();
+                cx.new(|cx| InputState::new(window, cx).default_value(value))
+            })
+            .collect();
+        let suffix = cx.new(|cx| InputState::new(window, cx).default_value(options.filename_suffix.clone()));
+        let custom_folder = cx.new(|cx| InputState::new(window, cx).default_value(options.custom_output_directory.clone()));
+        let mut subscriptions: Vec<Subscription> = Number::ALL
+            .iter()
+            .zip(&numbers)
+            .map(|(n, input)| {
+                let n = *n;
+                cx.subscribe_in(input, window, move |this: &mut Self, state, e: &InputEvent, window, cx| this.number_event(n, state, e, window, cx))
+            })
+            .collect();
+        subscriptions.push(cx.subscribe_in(&suffix, window, |this: &mut Self, state, e: &InputEvent, _, cx| {
+            if let InputEvent::Change = e {
+                let value = state.read(cx).value().to_string();
+                this.update(cx, |o| o.filename_suffix = value);
+            }
+        }));
+        subscriptions.push(cx.subscribe_in(&custom_folder, window, |this: &mut Self, state, e: &InputEvent, _, cx| {
+            if let InputEvent::Change = e {
+                let value = state.read(cx).value().to_string();
+                this.update(cx, |o| o.custom_output_directory = value);
+            }
+        }));
+        Self {
+            task,
+            ffmpeg,
+            options,
+            numbers,
+            suffix,
+            custom_folder,
+            open_combo: None,
+            busy: false,
+            progress: (0, 1),
+            error: String::new(),
+            focus: sharex_ui::focus::initial_focus(window, cx),
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// The view model's `On*Changed`: the options are written back as they change.
+    fn update(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut VideoThumbnailOptions)) {
+        f(&mut self.options);
+        save_options(&self.task, &self.options, cx);
+        cx.notify();
+    }
+
+    fn video_path(&self) -> Option<PathBuf> {
+        (!self.options.last_video_path.trim().is_empty()).then(|| PathBuf::from(&self.options.last_video_path))
+    }
+
+    /// `CanStart`.
+    fn can_start(&self) -> bool {
+        self.video_path().is_some_and(|p| p.is_file()) && self.ffmpeg.is_file() && !self.busy
+    }
+
+    /// `VideoPath` set: the error goes.
+    fn set_video(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.error.clear();
+        self.update(cx, |o| o.last_video_path = path.to_string_lossy().into_owned());
+    }
+
+    /// `SelectVideoAsync`.
+    fn browse_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(crate::picker_types::video_thumbnailer_types()).title(tr(t::VideoThumbnailerWindow_Select_video_dialog)), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            if let Some(path) = paths.into_iter().next() {
+                let _ = this.update(cx, |this, cx| this.set_video(path, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// `SelectOutputFolderAsync`.
+    fn browse_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().start_folder_opt(sharex_ui::open_dialog::existing_folder(&self.options.custom_output_directory)).title(tr(t::VideoThumbnailerWindow_Select_output_folder_dialog)), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else { return };
+            if let Some(path) = paths.into_iter().next() {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let text = path.to_string_lossy().into_owned();
+                    this.custom_folder.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+                    this.update(cx, |o| o.custom_output_directory = text);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// `StartAsync`: the frames off the UI thread, the progress as they come; the thumbnails then go to the task when
+    /// Upload is on (`UploadManager.UploadFile`), else an error says there were none.
+    fn start(&mut self, cx: &mut Context<Self>) {
+        let Some(video) = self.video_path().filter(|_| self.can_start()) else { return };
+        self.busy = true;
+        self.error.clear();
+        self.progress = (0, self.options.thumbnail_count.max(1) as u32);
+        self.open_combo = None;
+        cx.notify();
+        let options = tool_options(&self.options);
+        let open_directory = self.options.open_directory;
+        let upload = self.options.upload_thumbnails;
+        let task = self.task.clone();
+        let ffmpeg = self.ffmpeg.clone();
+        let (tx, rx) = async_channel::unbounded::<(u32, u32)>();
+        let (summary, video_details, audio_details) = (tr(h::VideoInfo_Summary).to_owned(), tr(h::VideoInfo_Video_details).to_owned(), tr(h::VideoInfo_Audio_details).to_owned());
+        let work = cx.background_executor().spawn(async move {
+            thumbs::take_thumbnails(&ffmpeg, &video, &options, |info| info.summary(&summary, &video_details, &audio_details), |done, total| {
+                let _ = tx.try_send((done, total));
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            while let Ok(progress) = rx.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    this.progress = progress;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            // The folder opens and the thumbnails upload even when the window was closed meanwhile, as C#'s
+            // thumbnailer and task callback do.
+            if let Ok(Some(list)) = &result
+                && !list.is_empty()
+            {
+                // `OpenDirectory`: the folder with the first image selected.
+                if open_directory {
+                    sharex_core::shell::show_in_explorer(&list[0].path);
+                }
+                if upload {
+                    let paths: Vec<PathBuf> = list.iter().map(|t| t.path.clone()).collect();
+                    let _ = cx.update(|cx| {
+                        for path in paths {
+                            crate::upload_jobs::upload_file(path, task.clone(), cx);
+                        }
+                    });
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(Some(list)) if !list.is_empty() => {}
+                    Ok(_) => this.error = tr(t::VideoThumbnailerViewModel_No_thumbnails).to_owned(),
+                    Err(e) => {
+                        log::warn!("creating video thumbnails failed: {e:#}");
+                        this.error = e.to_string();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn number_event(&mut self, number: Number, state: &Entity<InputState>, e: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match e {
+            InputEvent::Change => {
+                if let Some(v) = number.parse(&state.read(cx).value())
+                    && v != number.get(&self.options)
+                {
+                    self.update(cx, |o| number.set(o, v));
+                }
+            }
+            InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                let value = number.clamp(number.get(&self.options)).to_string();
+                if state.read(cx).value() != value.as_str() {
+                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn step(&mut self, number: Number, up: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let value = number.clamp(number.get(&self.options).saturating_add(if up { 1 } else { -1 }));
+        let index = Number::ALL.iter().position(|n| *n == number).unwrap_or(0);
+        self.numbers[index].update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+        self.update(cx, |o| number.set(o, value));
+    }
+
+    fn numeric(&self, number: Number, enabled: bool, p: &Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let id = number.id();
+        let index = Number::ALL.iter().position(|n| *n == number).unwrap_or(0);
+        let state = self.numbers[index].clone();
+        let step = |up: bool| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.step(number, up, window, cx));
+        // A button stops at its end of the range (`SetValidSpinDirection`).
+        let ((min, max), value) = (number.range(), number.get(&self.options));
+        let (can_up, can_down) = (enabled && value < max, enabled && value > min);
+        fields::text_box(p)
+            .flex_1()
+            .min_w_0()
+            .h(px(40.0))
+            .pr(px(0.0))
+            .when(!enabled, |d| d.opacity(0.5))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .mr(px(8.0))
+                    .relative()
+                    .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(&state).appearance(false).px_0().disabled(!enabled), number.label()).text_center(), &state))
+                    // The maximum width's placeholder, centred over the text as the centred `TextBox` draws it. Avalonia
+                    // centres a line only while it fits, so in a box narrower than the text (the 760px minimum window)
+                    // it starts at the left and is cut at the right (#1136): auto margins, which never go below zero.
+                    .children(if number == Number::MaxWidth { fields::watermark_centred(&state, tr(t::VideoThumbnailerWindow_0_keeps_original_size), cx) } else { None }),
+            )
+            .child(
+                sharex_ui::text_menu::keeps_press(div().h_full().flex())
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-up")), true, can_up, p, step(true)))
+                    .child(sharex_ui::form::spin_button(SharedString::from(format!("{id}-down")), false, can_down, p, step(false))),
+            )
+            .into_any_element()
+    }
+
+    fn text_input(&self, state: &Entity<InputState>, name: &'static str, placeholder: Option<&'static str>, p: &Palette, cx: &App) -> gpui::AnyElement {
+        fields::text_box(p)
+            .flex_1()
+            .min_w_0()
+            .h(px(40.0))
+            .relative()
+            .child(div().flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), name), state)))
+            .children(placeholder.and_then(|text| fields::watermark(state, text, 8.0, cx)))
+            .into_any_element()
+    }
+
+    fn combo(&self, which: OpenCombo, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (id, list_id, label, names, selected): (&'static str, &'static str, &'static str, Vec<SharedString>, usize) = match which {
+            OpenCombo::Format => ("vt-format", "vt-format-list", tr(t::VideoThumbnailerWindow_Image_format), ImageFormat::ALL.iter().map(|f| SharedString::from(format_name(*f))).collect(), self.options.image_format.index()),
+            OpenCombo::Output => ("vt-output", "vt-output-list", tr(t::VideoThumbnailerWindow_Save_to), OUTPUTS.iter().map(|l| SharedString::from(output_name(*l))).collect(), self.options.output_location.index()),
+        };
+        let open = self.open_combo == Some(which);
+        let select = Rc::new(fields::by_value(cx, move |this: &mut Self, index: usize, _, cx| {
+            this.open_combo = None;
+            match which {
+                OpenCombo::Format => {
+                    if let Some(f) = ImageFormat::ALL.get(index) {
+                        let f = *f;
+                        this.update(cx, |o| o.image_format = f);
+                    }
+                }
+                OpenCombo::Output => {
+                    if let Some(l) = OUTPUTS.get(index) {
+                        let l = *l;
+                        this.update(cx, |o| o.output_location = l);
+                    }
+                }
+            }
+            cx.notify();
+        }));
+        let set_open = fields::by_value(cx, move |this: &mut Self, open: bool, _, cx| {
+            this.open_combo = open.then_some(which);
+            cx.notify();
+        });
+        let nav = combo::state(id, window, cx);
+        let keys = ComboKeys::new(open, names.clone(), Some(selected), set_open, {
+            let select = select.clone();
+            move |i, w, cx| select(i, w, cx)
+        });
+        // `ComboBox` with its default `HorizontalAlignment="Left"`: as wide as its content; the item template's
+        // `TextBlock` is Normal.
+        let trigger = sharex_ui::a11y::name(fields::combo(id, names.get(selected).cloned(), "", true, p), label)
+            .font_weight(FontWeight::NORMAL)
+            .on_click(cx.listener(move |this, e, _, cx| {
+                if sharex_ui::dismiss::just_closed(id, e) {
+                    return;
+                }
+                this.open_combo = if this.open_combo == Some(which) { None } else { Some(which) };
+                cx.notify();
+            }));
+        let mut el = div().relative().flex_none().flex().child(combo::keyboard(trigger, &nav, keys, p, window, cx));
+        if open {
+            // The reference's `ItemTemplate`s set `FontWeight="Normal"`, as the box does.
+            let list = combo_list_weighted(list_id, names, selected, 80.0, nav.read(cx).list(), FontWeight::NORMAL, p, move |i, w, cx| select(i, w, cx));
+            el = sharex_ui::combo::with_drop_down(el, list, 3);
+        }
+        el.into_any_element()
+    }
+
+    fn switch(&self, id: &'static str, label: &'static str, on: bool, enabled: bool, set: fn(&mut VideoThumbnailOptions, bool), p: &Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let view = cx.entity().downgrade();
+        switch_row(id, label, on, enabled, p, move |_, _, cx| {
+            let _ = view.update(cx, |this, cx| this.update(cx, |o| set(o, !on)));
+        })
+        .min_h(px(30.0))
+        .into_any_element()
+    }
+}
+
+pub(crate) fn tool_panel(p: &Palette) -> gpui::Div {
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
+}
+
+pub(crate) fn heading(text: &'static str, p: &Palette) -> gpui::Div {
+    div().text_size(px(15.0)).text_color(hsla(p.text)).child(text)
+}
+
+pub(crate) fn row_label(text: &'static str, width: f32, p: &Palette) -> gpui::Div {
+    div().w(px(width)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
+}
+
+/// A button whose content is a string (`Content="..."`).
+fn text_button(id: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    sharex_ui::a11y::name(dialog::button_for(id, ButtonContent::Text, enabled, p), label).flex_none().child(label)
+}
+
+impl Render for VideoThumbnailerWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
+        let idle = !self.busy;
+        let o = self.options.clone();
+        let path_text = self.video_path().map_or_else(|| "No video selected".to_owned(), |p| p.display().to_string());
+        let video_panel = tool_panel(&p)
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .child(heading(tr(t::VideoThumbnailerWindow_Video), &p).flex_none())
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(path_text))
+            .child(text_button("vt-browse-video", tr(t::VideoThumbnailerWindow_Browse), idle, &p).when(idle, |d| d.on_click(cx.listener(|this, _, w, cx| this.browse_video(w, cx)))));
+
+        let row = |label: &'static str, width: f32, control: gpui::AnyElement| div().flex().items_center().gap(px(10.0)).child(row_label(label, width, &p)).child(control);
+        let thumbnails = tool_panel(&p)
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(heading(tr(t::VideoThumbnailerWindow_Thumbnails), &p))
+            .child(row(Number::Count.label(), 125.0, self.numeric(Number::Count, true, &p, cx)))
+            .child(row(tr(t::VideoThumbnailerWindow_Image_format), 125.0, self.combo(OpenCombo::Format, &p, window, cx)))
+            .child(row(Number::MaxWidth.label(), 125.0, self.numeric(Number::MaxWidth, true, &p, cx)))
+            .child(row(tr(t::VideoThumbnailerWindow_Filename_suffix), 125.0, self.text_input(&self.suffix, tr(t::VideoThumbnailerWindow_Filename_suffix), None, &p, cx)))
+            .child(self.switch("vt-random", tr(t::VideoThumbnailerWindow_Choose_a_random_frame_for_each_thumbnail), o.random_frame, true, |o, v| o.random_frame = v, &p, cx));
+
+        let custom = o.output_location == ThumbnailLocationType::CustomFolder;
+        let output = tool_panel(&p)
+            .flex_1()
+            .flex()
+            .flex_col()
+            .child(heading(tr(t::VideoThumbnailerWindow_Output), &p).mb(px(10.0)))
+            .child(row(tr(t::VideoThumbnailerWindow_Save_to), 125.0, self.combo(OpenCombo::Output, &p, window, cx)))
+            .when(custom, |d| {
+                d.child(
+                    div()
+                        .mt(px(10.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(self.text_input(&self.custom_folder, tr(t::VideoThumbnailerWindow_Choose_an_output_folder), Some(tr(t::VideoThumbnailerWindow_Choose_an_output_folder)), &p, cx))
+                        .child(text_button("vt-browse-folder", tr(t::VideoThumbnailerWindow_Browse), idle, &p).when(idle, |d| d.on_click(cx.listener(|this, _, w, cx| this.browse_folder(w, cx))))),
+                )
+            })
+            .child(
+                div()
+                    .mt(px(10.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(self.switch("vt-upload", tr(t::VideoThumbnailerWindow_Upload_created_thumbnails), o.upload_thumbnails, true, |o, v| o.upload_thumbnails = v, &p, cx))
+                    .child(self.switch("vt-open-folder", tr(t::VideoThumbnailerWindow_Open_output_folder_when_finished), o.open_directory, true, |o, v| o.open_directory = v, &p, cx)),
+            );
+
+        let combined = o.combine_screenshots && idle;
+        let combined_header = {
+            let view = cx.entity().downgrade();
+            let on = o.combine_screenshots;
+            div().flex().items_center().min_h(px(30.0)).child(heading(tr(t::VideoThumbnailerWindow_Combined_contact_sheet), &p).flex_1()).child(sharex_ui::form::switch(
+                "vt-combine",
+                tr(t::VideoThumbnailerWindow_Combined_contact_sheet),
+                on,
+                idle,
+                &p,
+                move |_, _, cx| {
+                    let _ = view.update(cx, |this, cx| this.update(cx, |o| o.combine_screenshots = !on));
+                },
+            ))
+        };
+        let sheet = tool_panel(&p)
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(combined_header)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(row(Number::Columns.label(), 150.0, self.numeric(Number::Columns, combined, &p, cx)))
+                    .child(row(Number::Padding.label(), 150.0, self.numeric(Number::Padding, combined, &p, cx)))
+                    .child(row(Number::Spacing.label(), 150.0, self.numeric(Number::Spacing, combined, &p, cx)))
+                    .child(self.switch("vt-video-info", tr(t::VideoThumbnailerWindow_Add_video_information), o.add_video_info, combined, |o, v| o.add_video_info = v, &p, cx))
+                    .child(self.switch("vt-timestamps", tr(t::VideoThumbnailerWindow_Show_timestamps), o.add_timestamp, combined, |o, v| o.add_timestamp = v, &p, cx))
+                    .child(self.switch("vt-shadows", tr(t::VideoThumbnailerWindow_Draw_thumbnail_shadows), o.draw_shadow, combined, |o, v| o.draw_shadow = v, &p, cx))
+                    .child(self.switch("vt-borders", tr(t::VideoThumbnailerWindow_Draw_thumbnail_borders), o.draw_border, combined, |o, v| o.draw_border = v, &p, cx))
+                    .child(self.switch("vt-keep", tr(t::VideoThumbnailerWindow_Keep_individual_screenshots), o.keep_screenshots, combined, |o, v| o.keep_screenshots = v, &p, cx)),
+            );
+
+        let can_start = self.can_start();
+        let label = tr(t::VideoThumbnailerWindow_Create_thumbnails);
+        let start = sharex_ui::a11y::name(dialog::button_for("vt-start", ButtonContent::TextBlock, can_start, &p), label)
+            .flex_none()
+            .gap(px(8.0))
+            .text_color(hsla(button_text(ButtonContent::TextBlock, can_start, &p).rest))
+            .child(button_icon(i::IMAGES, 13.0, false, can_start, &p))
+            .child(div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(label))
+            .when(can_start, |d| d.on_click(cx.listener(|this, _, _, cx| this.start(cx))));
+        let track = if p.is_dark() { Rgba8::argb(0x33FFFFFF) } else { Rgba8::argb(0x33000000) };
+        let fraction = self.progress.0 as f32 / self.progress.1.max(1) as f32;
+        let footer = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            // The progress row keeps its 8px spacing while the bar is hidden, as the C# grid does.
+            .child(if self.busy {
+                div().h(px(5.0)).rounded(px(2.5)).bg(hsla(track)).overflow_hidden().child(div().h_full().w(gpui::relative(fraction)).bg(sharex_ui::accent_gradient(&p)))
+            } else {
+                div().h(px(0.0))
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(div().flex_1().min_w_0().when(!self.error.trim().is_empty(), |d| d.font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(self.error.clone())))
+                    .child(start),
+            );
+
+        div()
+            .id("video-thumbnailer")
+            .track_focus(&self.focus)
+            .map(sharex_ui::focus::tab_navigation)
+            .size_full()
+            .text_font(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(gpui::relative(theme.line_height))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(hsla(p.text_secondary))
+            .bg(hsla(p.background_main))
+            // `OnDrop`: the first dropped file, while idle.
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                if let Some(file) = paths.paths().first().cloned() {
+                    this.set_video(file, cx);
+                }
+            }))
+            .child(
+                div()
+                    .size_full()
+                    .p(px(16.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(video_panel)
+                    // `ColumnDefinitions="*,*"`: two equal columns whatever their content.
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .gap(px(12.0))
+                            .child(div().flex_1().flex_basis(px(0.0)).min_w_0().flex().flex_col().gap(px(12.0)).child(thumbnails).child(output))
+                            // The panel's padding and border inside the column, so both columns start from the same basis.
+                            .child(div().flex_1().flex_basis(px(0.0)).min_w_0().flex().flex_col().child(sheet.w_full())),
+                    )
+                    .child(footer),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_keep_their_ranges() {
+        assert_eq!(Number::Count.parse("0"), Some(1));
+        assert_eq!(Number::Count.parse("250"), Some(100));
+        assert_eq!(Number::MaxWidth.parse("0"), Some(0));
+        assert_eq!(Number::Columns.parse("3.6"), Some(4));
+        assert_eq!(Number::Spacing.parse("x"), None);
+    }
+
+    #[test]
+    fn options_map_to_the_tool() {
+        let mut o = VideoThumbnailOptions::default();
+        o.image_format = ImageFormat::JPEG;
+        o.output_location = ThumbnailLocationType::CustomFolder;
+        o.custom_output_directory = "C:/out".into();
+        let t = tool_options(&o);
+        assert_eq!((t.extension.as_str(), t.location, t.count, t.columns, t.max_thumbnail_width), ("jpg", Location::CustomFolder, 9, 3, 512));
+        assert_eq!(t.custom_folder, PathBuf::from("C:/out"));
+        assert!(t.combine && t.add_timestamp && t.draw_border && !t.keep_screenshots);
+    }
+}

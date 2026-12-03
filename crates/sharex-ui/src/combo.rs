@@ -3,14 +3,18 @@
 //!
 //! - Closed: Enter, Space, F4 or Alt+Up/Down opens the list. Up and Down select the previous or next item at once,
 //!   stopping at the ends. Home, End, PageUp and PageDown do nothing.
-//! - Open: the selected item has the keyboard highlight. Up, Down, Home and End move it, stopping at the ends;
-//!   PageUp and PageDown do nothing. Enter or Space selects the highlighted item and closes the list. Esc, F4 or
+//! - Open: the selected item has the keyboard highlight. Up, Down, Home and End move it, stopping at the ends, and
+//!   scroll it into view. PageUp and PageDown scroll the list by a page and leave the highlight where it is (the
+//!   list's `ScrollViewer` takes them; seen on the reference with real keys: the next Down goes on from the old
+//!   highlight). Enter or Space selects the highlighted item and closes the list. Esc, F4 or
 //!   Alt+Up/Down closes it without changing the selection.
 //! - Tab and Shift+Tab close the list and move the focus on.
 //! - Typing selects the first item that starts with what was typed in the last second, ignoring case, and leaves
 //!   the list open or closed as it was.
 //! - The mouse wheel over a focused, closed combo selects the next item (down) or the previous one, stopping at the
 //!   ends; over an open one it does nothing (`ComboBox.OnPointerWheelChanged`).
+//! - A press of any button outside the open list closes it and goes no further, the combo's own one too, which leaves
+//!   it closed (the drop-down `Popup`'s light dismiss, [`crate::dismiss::Kind::Popup`]).
 //!
 //! Screen readers see the closed part as a `ComboBox`, expanded while the list is open, whose value is the selected
 //! item, or the highlighted one while the list is open (`crate::a11y::combo_box`).
@@ -19,10 +23,11 @@
 //! background), and the highlighted item with Fluent's focus rectangle once the keyboard has moved it. Neither shows
 //! after a click, as in Avalonia, where they belong to `:focus-visible`.
 
+use crate::border::ScaledBorder;
 use crate::hsla;
 use gpui::{
-    div, prelude::FluentBuilder, px, App, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, Styled, Window,
+    div, prelude::FluentBuilder, px, App, Bounds, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Pixels, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, Styled, Window,
 };
 use sharex_theme::{approach, Palette, Rgba8};
 use std::rc::Rc;
@@ -57,6 +62,8 @@ pub(crate) enum Action {
     Commit(usize),
     /// Move the keyboard highlight in the open list.
     Highlight(usize),
+    /// Scroll the open list a page down (`true`) or up.
+    Page(bool),
     /// Close the list if it is open and move the focus to the next control, or the previous one when `back`.
     Tab { back: bool },
     /// The key is the combo's, but there is nothing to do (Enter or Space with nothing highlighted).
@@ -97,6 +104,8 @@ pub(crate) fn key_action(key: &str, mods: Mods, open: bool, selected: Option<usi
         // `ItemsControl.OnKeyDown` moves the focus between items (`VirtualizingStackPanel.GetControl`, no wrap).
         ("up", Some(h)) => (h > 0).then(|| Action::Highlight(h - 1)),
         ("down", Some(h)) => (h + 1 < count).then(|| Action::Highlight(h + 1)),
+        ("pagedown", _) => Some(Action::Page(true)),
+        ("pageup", _) => Some(Action::Page(false)),
         ("home", Some(_)) => Some(Action::Highlight(0)),
         ("end", Some(_)) => Some(Action::Highlight(count - 1)),
         // A vertical panel answers Left and Right with the same item, which it focuses again from the keyboard.
@@ -314,6 +323,11 @@ pub fn attach(
 /// highlight ([`ComboState::list`]) after this, which updates it when the list opens.
 pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, keys: ComboKeys, p: &Palette, window: &mut Window, cx: &mut App) -> gpui::Stateful<gpui::Div> {
     let count = keys.items.len();
+    // Under the list (drawn deferred at priority 3 by the call site), over the rest of the window.
+    let dismiss = keys.open.then(|| {
+        let set_open = keys.set_open.clone();
+        crate::dismiss::window_layer("combo-dismiss", crate::dismiss::Kind::Popup, 2, window.viewport_size(), move |w, cx| set_open(false, w, cx))
+    });
     let focused = state.update(cx, |s, _| {
         if let Some(i) = s.nav.sync(keys.open, keys.selected, count) {
             s.scroll.scroll_to_item(i);
@@ -327,7 +341,7 @@ pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, 
     });
     // A `ComboBox` node; the drop-down list is drawn deferred, outside it, so the highlight is its value while open.
     let value = crate::a11y::combo_value(&keys.items, keys.selected, state.read(cx).nav.highlight, keys.open);
-    let trigger = crate::a11y::combo_box(trigger, value, keys.open);
+    let trigger = crate::a11y::combo_box(trigger, value, keys.open).children(dismiss);
     if !keys.enabled {
         return trigger;
     }
@@ -437,9 +451,31 @@ fn handle_key(e: &KeyDownEvent, state: &Entity<ComboState>, keys: &ComboKeys, wi
             s.scroll.scroll_to_item(i);
             cx.notify();
         }),
+        Action::Page(down) => state.update(cx, |s, cx| {
+            page(&s.scroll, down, window.scale_factor());
+            cx.notify();
+        }),
         Action::Tab { back } => tab(back, keys, window, cx),
         Action::Ignore => {}
     }
+}
+
+/// The border of a [`crate::form::combo_list`], inside which its `ScrollViewer` pages.
+const LIST_BORDER: f32 = 1.0;
+
+/// Scrolls an open list a page down or up (`ScrollViewer.PageDown`), leaving its highlight where it is, in a window
+/// at `scale`.
+pub(crate) fn page(scroll: &ScrollHandle, down: bool, scale: f32) {
+    let page = scroll.bounds().size.height - px(2.0 * crate::border::width_at(LIST_BORDER, scale));
+    let y = page_offset(scroll.offset().y, scroll.max_offset().y, page, down);
+    scroll.set_offset(gpui::point(scroll.offset().x, y));
+}
+
+/// The scroll offset (GPUI's: 0 at the top, `-max` at the end) after a page down or up of `page`, stopping at the ends
+/// (`ScrollViewer.PageDown`: the viewport's height).
+fn page_offset(offset: Pixels, max: Pixels, page: Pixels, down: bool) -> Pixels {
+    let y = if down { offset - page } else { offset + page };
+    y.clamp(-max.max(px(0.0)), px(0.0))
 }
 
 /// `ComboBox.OnKeyDown` closes an open list on Tab, and the window moves the focus on.
@@ -460,9 +496,175 @@ pub fn focus_ring(p: &Palette) -> impl IntoElement {
     div()
         .absolute()
         .inset_0()
-        .border(px(2.0))
+        .scaled_border(2.0)
         .border_color(hsla(primary))
-        .child(div().size_full().border_1().border_color(hsla(secondary)))
+        .child(div().size_full().scaled_border(1.0).border_color(hsla(secondary)))
+}
+
+/// [`focus_ring`] over its item, drawn after the rest of the window yet clipped where the item is: Avalonia draws its
+/// focus adorner in the adorner layer, over the thin scroll bar that lies over the item's right edge, and clips it to
+/// the item's scroll viewer, so a half scrolled-out item's rectangle stops at the list's edge (measured on the C#
+/// Destination settings' list, #982: over the bar at the list's start, middle and end; cut at its top when scrolled).
+/// Make it a child of the item, which is `relative`.
+pub fn focus_ring_over_bars(p: &Palette) -> impl IntoElement {
+    OverBars { palette: p.clone() }
+}
+
+/// Above the window's own content, its scroll bars included, as the window's other focus rings
+/// (`focus::FocusMark`), and below its popups.
+const OVER_BARS_PRIORITY: usize = 0;
+
+struct OverBars {
+    palette: Palette,
+}
+
+impl gpui::Element for OverBars {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, ()) {
+        // As large as the item, and nothing drawn in its place.
+        let style = gpui::Style { position: gpui::Position::Absolute, inset: gpui::Edges::all(gpui::Length::Definite(px(0.0).into())), ..gpui::Style::default() };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        let mut ring = div().relative().w(bounds.size.width).h(bounds.size.height).child(focus_ring(&self.palette)).into_any_element();
+        ring.layout_as_root(bounds.size.into(), window, cx);
+        // The clip in force here is the list's: the ring keeps it when it is drawn later.
+        let mask = window.content_mask();
+        window.defer_draw(ring, bounds.origin, OVER_BARS_PRIORITY, Some(mask));
+    }
+
+    fn paint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), _: &mut Window, _: &mut App) {}
+}
+
+/// Where an open drop-down goes, in window coordinates, for a box at `anchor` and a list of `size` in a window of
+/// `viewport`: Fluent's `ComboBox` popup is `Placement="Bottom"` with Avalonia's default constraint adjustment
+/// (`ManagedPopupPositioner.Calculate`, Avalonia 12.2.0):
+/// - centred under the box (anchor and gravity `Bottom`), its top on the box's bottom edge;
+/// - slid sideways into the bounds where it sticks out;
+/// - flipped above the box when it doesn't fit below and does fit above; otherwise slid up into the bounds, over the
+///   box, as far as it has to;
+/// - never past the bounds' top (a list taller than the bounds is made as tall as them, [`drop_down`]).
+///
+/// The reference's bounds are the screen's work area, since its popup is a window of its own; a GPUI list is drawn in
+/// its window, so the window's are used (D071 in `DIFFERENCES.md`).
+///
+/// The popup window goes to the whole device pixel at or before that point (`ManagedPopupPositionerPopupImplHelper.
+/// MoveAndResize` makes a `PixelPoint` with `(int)`), so a list centred at a half pixel lands on the pixel to its left
+/// or above it, at `scale` device pixels a pixel: GPUI would round it the other way (#975 row 11: a 403px list under
+/// a 250px box at x 479 is at 402 in C#).
+pub fn place_drop_down(anchor: Bounds<Pixels>, size: gpui::Size<Pixels>, viewport: gpui::Size<Pixels>, scale: f32) -> gpui::Point<Pixels> {
+    let (w, h) = (size.width, size.height);
+    let mut x = anchor.origin.x + (anchor.size.width - w) / 2.0;
+    x = x.max(px(0.0));
+    if x + w > viewport.width {
+        x = (viewport.width - w).max(px(0.0));
+    }
+    let mut y = anchor.bottom();
+    if y + h > viewport.height {
+        let above = anchor.top() - h;
+        if above >= px(0.0) {
+            y = above;
+        }
+    }
+    if y + h > viewport.height {
+        y = viewport.height - h;
+    }
+    gpui::point(popup_pixel(x, scale), popup_pixel(y.max(px(0.0)), scale))
+}
+
+/// `v` on the whole device pixel at or before it, as Avalonia places a popup window (see [`place_drop_down`]). A
+/// position GPUI laid out on a whole device pixel can come back a hair under it at a fractional scale (98 at 150% is
+/// 65.333336 pixels, 97.99999 again), so a thousandth of a pixel is allowed for before dropping the fraction.
+fn popup_pixel(v: Pixels, scale: f32) -> Pixels {
+    px((f32::from(v) * scale + 1e-3).floor() / scale)
+}
+
+/// Adds a combo box's open `list` to `wrapper`, the element that holds the closed box as its first child: the list is
+/// placed as the reference places it ([`place_drop_down`]) from the box's bounds, and drawn over the window at
+/// `priority`. It is at least as wide as `wrapper` (Fluent binds the popup's `MinWidth` to the combo's width: keep the
+/// wrapper as wide as the box) and at most as tall and as wide as the window (`ManagedPopupPositioner`'s `ResizeY` and
+/// `ResizeX`). A caller that wraps the scrolling list in an element of its own makes that wrapper a flex column that can
+/// shrink ([`shrinkable`]), so the list inside it is shortened too (#758).
+/// Makes an element that wraps a drop-down's scrolling list able to shrink to the window ([`with_drop_down`]): a flex
+/// column with no minimum height, so the list inside it (a scrolling element, whose minimum height is 0) takes what is
+/// left.
+pub fn shrinkable<E: gpui::Styled>(wrapper: E) -> E {
+    wrapper.flex().flex_col().min_h_0().min_w_0()
+}
+
+pub fn with_drop_down(wrapper: gpui::Div, list: impl IntoElement, priority: usize) -> gpui::Div {
+    let anchor = Rc::new(std::cell::Cell::new(None));
+    let seen = anchor.clone();
+    wrapper
+        .on_children_prepainted(move |children, _, _| seen.set(children.first().copied()))
+        .child(gpui::deferred(DropDown { list: Some(list.into_any_element()), child: None, anchor }).with_priority(priority))
+}
+
+struct DropDown {
+    list: Option<gpui::AnyElement>,
+    child: Option<gpui::AnyElement>,
+    /// The closed box's bounds, as its parent prepainted it this frame (before this deferred list).
+    anchor: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl gpui::Element for DropDown {
+    type RequestLayoutState = gpui::LayoutId;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, gpui::LayoutId) {
+        let list = self.list.take().unwrap_or_else(|| div().into_any_element());
+        // A flex column, so the list (a scrolling element, whose automatic minimum height is 0) shrinks to the window.
+        let viewport = window.viewport_size();
+        let mut child = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .min_w(gpui::relative(1.0))
+            .max_w(viewport.width)
+            .max_h(viewport.height)
+            .flex()
+            .flex_col()
+            .child(list)
+            .into_any_element();
+        let child_id = child.request_layout(window, cx);
+        self.child = Some(child);
+        let style = gpui::Style { position: gpui::Position::Absolute, inset: gpui::Edges::all(gpui::Length::Definite(px(0.0).into())), ..gpui::Style::default() };
+        (window.request_layout(style, [child_id], cx), child_id)
+    }
+
+    fn prepaint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, child_id: &mut gpui::LayoutId, window: &mut Window, cx: &mut App) {
+        let Some(child) = self.child.as_mut() else { return };
+        let laid_out = window.layout_bounds(*child_id);
+        let anchor = self.anchor.get().unwrap_or(bounds);
+        let target = place_drop_down(anchor, laid_out.size, window.viewport_size(), window.scale_factor());
+        let offset = window.pixel_snap_point(target - laid_out.origin);
+        window.with_element_offset(offset, |window| child.prepaint(window, cx));
+    }
+
+    fn paint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, _: Bounds<Pixels>, _: &mut gpui::LayoutId, _: &mut (), window: &mut Window, cx: &mut App) {
+        if let Some(child) = self.child.as_mut() {
+            child.paint(window, cx);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -520,8 +722,91 @@ mod tests {
         assert_eq!(open("down", Some(5)), None);
         assert_eq!(open("up", Some(0)), None);
         assert_eq!(open("left", Some(2)), Some(Action::Highlight(2)));
-        assert_eq!(open("pageup", Some(3)), None);
-        assert_eq!(open("pagedown", Some(3)), None);
+        // A page of the list's `ScrollViewer`, which leaves the highlight where it is.
+        assert_eq!(open("pageup", Some(3)), Some(Action::Page(false)));
+        assert_eq!(open("pagedown", Some(3)), Some(Action::Page(true)));
+        assert_eq!(open("pagedown", None), Some(Action::Page(true)));
+    }
+
+    #[test]
+    fn a_page_scrolls_by_the_viewport_and_stops_at_the_ends() {
+        let (max, page) = (px(1000.0), px(502.0));
+        assert_eq!(page_offset(px(0.0), max, page, true), px(-502.0));
+        assert_eq!(page_offset(px(-502.0), max, page, true), px(-1000.0));
+        assert_eq!(page_offset(px(-1000.0), max, page, false), px(-498.0));
+        assert_eq!(page_offset(px(-100.0), max, page, false), px(0.0));
+        // A list that fits doesn't move.
+        assert_eq!(page_offset(px(0.0), px(0.0), page, true), px(0.0));
+    }
+
+    fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h)))
+    }
+
+    fn at(anchor: Bounds<Pixels>, w: f32, h: f32) -> (f32, f32) {
+        at_scale(anchor, w, h, 1.0)
+    }
+
+    fn at_scale(anchor: Bounds<Pixels>, w: f32, h: f32, scale: f32) -> (f32, f32) {
+        let p = place_drop_down(anchor, gpui::size(px(w), px(h)), gpui::size(px(966.0), px(759.0)), scale);
+        (f32::from(p.x), f32::from(p.y))
+    }
+
+    #[test]
+    fn a_drop_down_centred_at_a_half_pixel_goes_to_the_pixel_before_it() {
+        // Task settings > Image > GIF quality (#975 row 11): a 403px list under the 250px box at 479 is centred at
+        // 402.5; the reference's popup is at 402, where GPUI would round to 403.
+        assert_eq!(at(b(479.0, 147.0, 250.0, 32.0), 403.0, 184.0), (402.0, 179.0));
+        // Truncated, not rounded to even: 403.5 goes to 403 as well.
+        assert_eq!(at(b(480.0, 147.0, 250.0, 32.0), 403.0, 184.0), (403.0, 179.0));
+        // At 150% the half pixel is 0.75 device pixels: 402.5 * 1.5 = 603.75, so device pixel 603, 402 logical (the box's
+        // bottom, 178, is a whole device pixel there, 267, as GPUI's layout makes it).
+        assert_eq!(at_scale(b(479.0, 146.0, 250.0, 32.0), 403.0, 184.0, 1.5), (402.0, 178.0));
+        // At 125%, 402.5 is device pixel 503.125, so 503 (402.4 logical).
+        let (x, _) = at_scale(b(479.0, 147.0, 250.0, 32.0), 403.0, 184.0, 1.25);
+        assert!((x - 402.4).abs() < 1e-3, "{x}");
+        // A box laid out on whole device pixels at 150% stays on them: its bottom at device pixel 98 is 65.333336
+        // pixels, which `* 1.5` gives back as 97.99999; the list still starts at 98, not 97.
+        let (_, y) = at_scale(b(479.0 * 2.0 / 3.0, 50.0 / 1.5, 250.0, 32.0), 250.0, 184.0, 1.5);
+        assert_eq!((y * 1.5).round(), 98.0, "{y}");
+        assert!((y * 1.5 - 98.0).abs() < 1e-3, "{y}");
+    }
+
+    #[test]
+    fn a_drop_down_no_wider_than_its_box_and_one_slid_to_the_edge_stay_on_whole_pixels() {
+        // A list as wide as the box (Fluent's `MinWidth`) starts at the box.
+        assert_eq!(at(b(479.0, 147.0, 250.0, 32.0), 250.0, 184.0), (479.0, 179.0));
+        // At the window's right edge: slid in to end on the edge, 966 - 403.
+        assert_eq!(at(b(800.0, 147.0, 151.0, 32.0), 403.0, 184.0), (563.0, 179.0));
+    }
+
+    #[test]
+    fn a_drop_down_opens_on_the_box_s_bottom_edge_centred_on_it() {
+        // Application settings' Language box (measured on the reference: the list's top is the row under the box).
+        assert_eq!(at(b(467.0, 145.0, 250.0, 32.0), 250.0, 504.0), (467.0, 177.0));
+        // Wider than the box: centred, sticking out on both sides (the History Host list, #706).
+        assert_eq!(at(b(400.0, 100.0, 100.0, 40.0), 200.0, 100.0), (350.0, 140.0));
+    }
+
+    #[test]
+    fn a_drop_down_slides_sideways_into_the_window() {
+        assert_eq!(at(b(0.0, 100.0, 100.0, 40.0), 300.0, 100.0), (0.0, 140.0));
+        assert_eq!(at(b(900.0, 100.0, 60.0, 40.0), 300.0, 100.0), (666.0, 140.0));
+    }
+
+    #[test]
+    fn a_drop_down_flips_above_only_when_it_fits_there() {
+        // No room below, room above: above the box, its bottom on the box's top.
+        assert_eq!(at(b(100.0, 600.0, 200.0, 32.0), 200.0, 300.0), (100.0, 300.0));
+        // No room on either side: below, slid up over the box until its bottom is the window's.
+        assert_eq!(at(b(100.0, 400.0, 200.0, 32.0), 200.0, 504.0), (100.0, 255.0));
+        // Room below: below, even with more room above.
+        assert_eq!(at(b(100.0, 500.0, 200.0, 32.0), 200.0, 200.0), (100.0, 532.0));
+    }
+
+    #[test]
+    fn a_drop_down_taller_than_the_window_starts_at_its_top() {
+        assert_eq!(at(b(100.0, 300.0, 200.0, 32.0), 200.0, 900.0), (100.0, 0.0));
     }
 
     #[test]

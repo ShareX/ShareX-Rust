@@ -1,4 +1,4 @@
-//! macOS and Linux: the C# app registers the host on Windows only, so nothing starts it here. ShareX is started as
+//! macOS and Linux: the Integration page registers the host with manifest files (#500, D074). ShareX is started as
 //! a plain process with no standard input or output, and a message goes to standard error.
 
 use super::Icon;

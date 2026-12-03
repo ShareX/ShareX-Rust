@@ -3,7 +3,6 @@
 
 use super::record_window::{
     RecordControlAction, RecordControlState, ScreenRecordState, ScreenRecordWindow,
-    ScreenRecordingStatus,
 };
 use super::setup_bar::{self, ScreenRecorderBarWindow};
 use crate::state::AppState;
@@ -14,13 +13,11 @@ use sharex_core::enums::{FFmpegVideoCodec, ScreenRecordOutput, ScreenRecordStart
 use sharex_core::settings::{FFmpegOptions, TaskSettings, TaskSettingsCapture};
 use sharex_core::task_helpers::{self, TaskMetadata};
 use sharex_core::{AfterCaptureTasks, TaskJob, TaskStatus};
-use sharex_icons::app as i;
-use sharex_l10n::{main as m, screen_capture as sc, tr};
+use sharex_l10n::{main as m, tr};
 use sharex_record::{
     PixelRect, RecorderBackend, RecorderCallbacks, RecordingOptions, RecordingResult,
     RecordingTarget,
 };
-use sharex_ui::flyout::FlyoutEntry;
 use sharex_uploaders::DataKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -363,9 +360,14 @@ where
             let mut aborted = false;
             let mut stopped = false;
 
+            let mut pending_progress = Vec::new();
             while !aborted && !stopped && !restart_requested {
                 while let Ok(ev) = cb_rx.try_recv() {
-                    emit(ev);
+                    if let RunnerEvent::EncodingProgress(pct) = ev {
+                        pending_progress.push(pct);
+                    } else {
+                        emit(ev);
+                    }
                 }
 
                 if fixed_duration > Duration::ZERO {
@@ -422,36 +424,50 @@ where
                 }
             }
 
-            let wait_result = recorder.wait();
+            // Capture has ended: show it on the bar now, not after finalization. A GIF is always
+            // encoded after capture, so its bar switches to the encoding state straight away; other
+            // outputs (FFmpeg two-pass) switch on their first progress report.
+            emit(RunnerEvent::State(ScreenRecordState::RecordingEnd));
+            let suppress_encoding = aborted || restart_requested;
             let mut saw_encoding = false;
-            while let Ok(ev) = cb_rx.try_recv() {
+            if self.config.is_gif && !suppress_encoding {
+                saw_encoding = true;
+                emit(RunnerEvent::State(ScreenRecordState::Encoding));
+            }
+            let mut forward = |ev: RunnerEvent| {
                 if let RunnerEvent::EncodingProgress(pct) = ev {
+                    if suppress_encoding {
+                        return;
+                    }
                     if !saw_encoding {
                         saw_encoding = true;
-                        emit(RunnerEvent::State(ScreenRecordState::RecordingEnd));
                         emit(RunnerEvent::State(ScreenRecordState::Encoding));
                     }
                     emit(RunnerEvent::EncodingProgress(pct));
                 } else {
                     emit(ev);
                 }
+            };
+            for pct in pending_progress {
+                forward(RunnerEvent::EncodingProgress(pct));
             }
-            if !saw_encoding {
-                emit(RunnerEvent::State(ScreenRecordState::RecordingEnd));
-            }
+            // Abort still works while a GIF encodes (#719): the recorder stops between frames.
+            // A restarted attempt leaves its commands queued for the next attempt.
+            let commands = (!aborted && !restart_requested).then_some(cmd_rx);
+            let waited = wait_forwarding_events(recorder.as_mut(), &cb_rx, commands, &mut forward);
 
             if restart_requested {
                 let _ = std::fs::remove_file(&temp_path);
                 continue;
             }
 
-            if aborted {
+            if aborted || waited.aborted {
                 let _ = std::fs::remove_file(&temp_path);
                 emit(RunnerEvent::Finished(RecordingSessionOutcome::Aborted));
                 return RecordingSessionOutcome::Aborted;
             }
 
-            match wait_result {
+            match waited.result {
                 Ok(mut result) => {
                     if let Err(e) = commit_temp_output(
                         &temp_path,
@@ -481,6 +497,67 @@ where
     }
 }
 
+/// What [`wait_forwarding_events`] returns: the recorder's result, and whether an Abort command
+/// arrived while it was finishing.
+struct WaitOutcome {
+    result: anyhow::Result<RecordingResult>,
+    aborted: bool,
+}
+
+/// Runs `recorder.wait()` (which finalizes and encodes the output, and can take minutes for a large
+/// GIF) on a scoped thread while forwarding the recorder's callback events to `forward` as they
+/// arrive, so the recording bar shows encoding progress live instead of in one burst at the end.
+///
+/// When `cmd_rx` is given, an Abort read from it meanwhile goes to the recorder's
+/// [`sharex_record::AbortHandle`], which stops the encode between frames and discards its output;
+/// progress after it is not forwarded. Other commands have nothing left to act on once the
+/// session is finishing and are dropped.
+fn wait_forwarding_events(
+    recorder: &mut dyn RecorderBackend,
+    cb_rx: &mpsc::Receiver<RunnerEvent>,
+    cmd_rx: Option<&mpsc::Receiver<RunnerCommand>>,
+    forward: &mut impl FnMut(RunnerEvent),
+) -> WaitOutcome {
+    let abort_handle = recorder.abort_handle();
+    let mut aborted = false;
+    let mut forward_unless_aborted = |ev: RunnerEvent, aborted: bool| {
+        if !(aborted && matches!(ev, RunnerEvent::EncodingProgress(_))) {
+            forward(ev);
+        }
+    };
+    std::thread::scope(|scope| {
+        let waiter = scope.spawn(move || recorder.wait());
+        let poll_abort = |aborted: &mut bool| {
+            while let Some(Ok(cmd)) = cmd_rx.map(mpsc::Receiver::try_recv) {
+                if cmd == RunnerCommand::Abort && !*aborted {
+                    *aborted = true;
+                    if let Some(handle) = &abort_handle {
+                        handle.abort();
+                    }
+                }
+            }
+        };
+        // The runner still holds a sender, so the channel never disconnects: stop when the waiter does.
+        while !waiter.is_finished() {
+            poll_abort(&mut aborted);
+            match cb_rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(ev) => forward_unless_aborted(ev, aborted),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        let result = waiter
+            .join()
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("the recorder panicked while finishing the recording")));
+        poll_abort(&mut aborted);
+        // Events sent just before wait() returned (such as the final 100%).
+        while let Ok(ev) = cb_rx.try_recv() {
+            forward_unless_aborted(ev, aborted);
+        }
+        WaitOutcome { result, aborted }
+    })
+}
+
 /// Active screen recording phase tracked globally in GPUI `App`.
 #[derive(Default)]
 struct ScreenRecordGlobal {
@@ -506,66 +583,6 @@ impl Global for ScreenRecordGlobal {}
 pub fn is_recording(cx: &App) -> bool {
     cx.try_global::<ScreenRecordGlobal>()
         .is_some_and(|g| !matches!(g.phase, ActivePhase::Idle))
-}
-
-/// Tray menu entries shown at the top of the tray menu while a recording is active.
-pub fn recording_tray_entries(cx: &App) -> Vec<FlyoutEntry> {
-    let Some(global) = cx.try_global::<ScreenRecordGlobal>() else {
-        return Vec::new();
-    };
-    match &global.phase {
-        ActivePhase::SetupBar(_) => vec![
-            FlyoutEntry::item(tr(m::ScreenRecorderBar_Record), i::CIRCLE_PLAY, |cx| {
-                if let Some(g) = cx.try_global::<ScreenRecordGlobal>()
-                    && let ActivePhase::SetupBar(bar) = g.phase
-                {
-                    let _ = bar.update(cx, |view, window, cx| view.request_record(window, cx));
-                }
-            }),
-            FlyoutEntry::item(tr(m::TaskSettingsWindow_Cancel), i::CLOSE, abort_recording),
-            FlyoutEntry::Separator,
-        ],
-        ActivePhase::Recording { window, .. } => {
-            let status = window
-                .read_with(cx, |view, _| view.state.status)
-                .unwrap_or(ScreenRecordingStatus::Recording);
-            let (start_label, start_icon) = match status {
-                ScreenRecordingStatus::Working
-                | ScreenRecordingStatus::Recording
-                | ScreenRecordingStatus::Paused => (tr(sc::ScreenRecordForm_Stop), i::STOP),
-                _ => (tr(sc::ScreenRecordForm_Start), i::CIRCLE_PLAY),
-            };
-            let (pause_label, pause_icon) = match status {
-                ScreenRecordingStatus::Waiting | ScreenRecordingStatus::Paused => {
-                    (tr(sc::Resume), i::PLAY)
-                }
-                _ => (tr(sc::Pause), i::PAUSE),
-            };
-            let can_restart = matches!(
-                status,
-                ScreenRecordingStatus::Recording | ScreenRecordingStatus::Paused
-            );
-            let mut entries = vec![
-                FlyoutEntry::item(start_label, start_icon, stop_recording),
-                FlyoutEntry::item(pause_label, pause_icon, pause_resume_recording),
-            ];
-            if can_restart {
-                entries.push(FlyoutEntry::item(
-                    tr(sc::ScreenRecordWindow_Restart),
-                    i::RESET,
-                    restart_recording,
-                ));
-            }
-            entries.push(FlyoutEntry::item(
-                tr(sc::ScreenRecordWindow_Abort),
-                i::CLOSE,
-                abort_recording,
-            ));
-            entries.push(FlyoutEntry::Separator);
-            entries
-        }
-        ActivePhase::Idle | ActivePhase::SelectingRegion => Vec::new(),
-    }
 }
 
 /// Toggle entrypoint matching `ScreenRecordManager.StartStopRecording`.
@@ -630,15 +647,6 @@ pub fn pause_resume_recording(cx: &mut App) {
     {
         let window = *window;
         let _ = window.update(cx, |view, _, cx| view.pause_resume(cx));
-    }
-}
-
-/// Restarts the active recording from the tray menu.
-pub fn restart_recording(cx: &mut App) {
-    if let ActivePhase::Recording { window, .. } = &cx.default_global::<ScreenRecordGlobal>().phase
-    {
-        let window = *window;
-        let _ = window.update(cx, |view, win, cx| view.restart(win, cx));
     }
 }
 
@@ -712,7 +720,7 @@ fn start_recording(
     match start_method {
         ScreenRecordStartMethod::Region => {
             cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::SelectingRegion;
-            let screenshot = match sharex_capture::capture_all() {
+            let screenshot = match crate::jobs::capture_screen(&task) {
                 Ok(s) => s,
                 Err(e) => {
                     log::error!("capture for region selection failed: {e:#}");
@@ -1072,8 +1080,10 @@ fn launch_recording_window_and_runner(
                 }
                 RunnerEvent::Finished(outcome) => {
                     stop_recording_highlighter(cx);
-                    let _ = record_window.update(cx, |_, win, _| win.remove_window());
-                    crate::tray::set_tooltip(&crate::progress_ui::shown_title(cx), cx);
+                    let _ = record_window.update(cx, |view, win, _| {
+                        view.remove_tray();
+                        win.remove_window();
+                    });
                     match outcome {
                         RecordingSessionOutcome::Completed { path, result } => {
                             log::info!(
@@ -1306,6 +1316,7 @@ mod tests {
     use super::*;
     use sharex_record::FakeRecorder;
     use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
 
     fn temp_dir(label: &str) -> PathBuf {
         let id = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
@@ -1460,6 +1471,108 @@ mod tests {
         }
         assert_eq!(*seen_resumes.lock().unwrap(), vec![Some(moved_region)]);
         assert_eq!(progress_seen, vec![0, 25, 50, 75, 100]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_forwards_encoding_state_and_progress_while_wait_blocks() {
+        let dir = temp_dir("live-progress");
+        let final_path = dir.join("clip.gif");
+
+        // wait() reports 40% and then blocks until the runner has passed that report to the UI.
+        // A runner that only drains events after wait() returns never releases it.
+        struct SlowEncoder {
+            inner: FakeRecorder,
+            callbacks: RecorderCallbacks,
+            release: mpsc::Receiver<()>,
+            released_by_ui: Arc<AtomicBool>,
+        }
+        impl RecorderBackend for SlowEncoder {
+            fn prepare(&mut self) -> anyhow::Result<()> {
+                self.inner.prepare()
+            }
+            fn start(&mut self) -> anyhow::Result<()> {
+                self.inner.start()
+            }
+            fn pause(&mut self) -> anyhow::Result<()> {
+                self.inner.pause()
+            }
+            fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> {
+                self.inner.resume(moved)
+            }
+            fn request_stop(&self) {
+                self.inner.request_stop();
+            }
+            fn request_abort(&self) {
+                self.inner.request_abort();
+            }
+            fn wait(&mut self) -> anyhow::Result<RecordingResult> {
+                self.callbacks.emit_encoding_progress(40);
+                let released = self.release.recv_timeout(Duration::from_secs(5)).is_ok();
+                self.released_by_ui.store(released, Ordering::SeqCst);
+                self.inner.wait()
+            }
+            fn is_recording(&self) -> bool {
+                self.inner.is_recording()
+            }
+            fn is_paused(&self) -> bool {
+                self.inner.is_paused()
+            }
+            fn elapsed(&self) -> Duration {
+                self.inner.elapsed()
+            }
+        }
+
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        cmd_tx.send(RunnerCommand::Stop).unwrap();
+        let config = RecordingSessionConfig {
+            final_output_path: final_path.clone(),
+            replace_existing: false,
+            capture: TaskSettingsCapture::default(),
+            region: PixelRect::new(0, 0, 320, 240),
+            capture_window: None,
+            is_gif: true,
+            use_native: true,
+        };
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let mut release_rx = Some(release_rx);
+        let released_by_ui = Arc::new(AtomicBool::new(false));
+        let released_flag = released_by_ui.clone();
+        let session = RecordingSession::new(config, move |opts, cbs| {
+            let inner = FakeRecorder::new(opts, cbs.clone())?;
+            Ok(Box::new(SlowEncoder {
+                inner,
+                callbacks: cbs,
+                release: release_rx.take().expect("one recorder"),
+                released_by_ui: released_flag.clone(),
+            }))
+        });
+
+        let mut events = Vec::new();
+        let outcome = session.run(&cmd_rx, |ev| {
+            match &ev {
+                RunnerEvent::State(s) => events.push(format!("{s:?}")),
+                RunnerEvent::EncodingProgress(p) => {
+                    if *p == 40 {
+                        let _ = release_tx.send(());
+                    }
+                    events.push(format!("{p}%"));
+                }
+                RunnerEvent::Finished(_) => events.push("Finished".into()),
+                _ => {}
+            }
+        });
+
+        assert!(matches!(outcome, RecordingSessionOutcome::Completed { .. }), "{outcome:?}");
+        assert!(
+            released_by_ui.load(Ordering::SeqCst),
+            "progress reported during wait() reached the UI only after wait() returned"
+        );
+        let pos = |name: &str| events.iter().position(|e| e == name).unwrap_or_else(|| panic!("{name} missing from {events:?}"));
+        assert!(pos("RecordingEnd") < pos("Encoding"), "{events:?}");
+        assert!(pos("Encoding") < pos("40%"), "{events:?}");
+        assert_eq!(events.iter().filter(|e| *e == "Encoding").count(), 1, "{events:?}");
+        assert_eq!(events.last().map(String::as_str), Some("Finished"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1624,6 +1737,752 @@ mod tests {
         .run(&cmd_rx2, |_| {});
         assert_eq!(outcome2, RecordingSessionOutcome::Aborted);
         assert!(!aborted_path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_mp4_emits_recording_end_without_encoding_state() {
+        let dir = temp_dir("mp4-no-encoding");
+        let final_path = dir.join("clip.mp4");
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        cmd_tx.send(RunnerCommand::Stop).unwrap();
+
+        let config = RecordingSessionConfig {
+            final_output_path: final_path.clone(),
+            replace_existing: false,
+            capture: TaskSettingsCapture::default(),
+            region: PixelRect::new(0, 0, 320, 240),
+            capture_window: None,
+            is_gif: false,
+            use_native: true,
+        };
+        let session = RecordingSession::new(config, |opts, cbs| {
+            Ok(Box::new(FakeRecorder::new(opts, cbs)?))
+        });
+
+        let mut events = Vec::new();
+        let outcome = session.run(&cmd_rx, |ev| match &ev {
+            RunnerEvent::State(s) => events.push(format!("{s:?}")),
+            RunnerEvent::EncodingProgress(p) => events.push(format!("{p}%")),
+            RunnerEvent::Finished(_) => events.push("Finished".into()),
+            _ => {}
+        });
+
+        assert!(matches!(outcome, RecordingSessionOutcome::Completed { .. }));
+        assert_eq!(
+            events,
+            vec!["BeforeStart", "AfterStart", "AfterRecordingStart", "RecordingEnd", "Finished"]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_non_gif_two_pass_emits_encoding_lazily_and_delivers_final_100_percent() {
+        let dir = temp_dir("two-pass-order");
+        let final_path = dir.join("clip.mp4");
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        cmd_tx.send(RunnerCommand::Stop).unwrap();
+
+        let config = RecordingSessionConfig {
+            final_output_path: final_path.clone(),
+            replace_existing: false,
+            capture: TaskSettingsCapture::default(),
+            region: PixelRect::new(0, 0, 320, 240),
+            capture_window: None,
+            is_gif: false,
+            use_native: false,
+        };
+        let session = RecordingSession::new(config, |opts, cbs| {
+            let mut fake = FakeRecorder::new(opts, cbs)?;
+            fake.progress_steps = vec![20, 60, 100];
+            Ok(Box::new(fake))
+        });
+
+        let mut events = Vec::new();
+        let outcome = session.run(&cmd_rx, |ev| match &ev {
+            RunnerEvent::State(s) => events.push(format!("{s:?}")),
+            RunnerEvent::EncodingProgress(p) => events.push(format!("{p}%")),
+            RunnerEvent::Finished(_) => events.push("Finished".into()),
+            _ => {}
+        });
+
+        assert!(matches!(outcome, RecordingSessionOutcome::Completed { .. }));
+        assert_eq!(
+            events,
+            vec![
+                "BeforeStart",
+                "AfterStart",
+                "AfterRecordingStart",
+                "RecordingEnd",
+                "Encoding",
+                "20%",
+                "60%",
+                "100%",
+                "Finished",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_abort_cancels_a_gif_encode_in_progress() {
+        let dir = temp_dir("gif-abort-encoding");
+        let final_path = dir.join("clip.gif");
+        std::fs::write(&final_path, b"EXISTING").unwrap();
+
+        // wait() reports 30% and then encodes "frames" until it is aborted (or gives up after 5 s),
+        // as GifWriter::finish checks its abort flag between frames.
+        struct EndlessGifEncode {
+            inner: FakeRecorder,
+            callbacks: RecorderCallbacks,
+            abort: Arc<AtomicBool>,
+            output: PathBuf,
+        }
+        impl RecorderBackend for EndlessGifEncode {
+            fn prepare(&mut self) -> anyhow::Result<()> {
+                self.inner.prepare()
+            }
+            fn start(&mut self) -> anyhow::Result<()> {
+                self.inner.start()
+            }
+            fn pause(&mut self) -> anyhow::Result<()> {
+                self.inner.pause()
+            }
+            fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> {
+                self.inner.resume(moved)
+            }
+            fn request_stop(&self) {
+                self.inner.request_stop();
+            }
+            fn request_abort(&self) {
+                self.abort.store(true, Ordering::SeqCst);
+            }
+            fn abort_handle(&self) -> Option<sharex_record::AbortHandle> {
+                let abort = self.abort.clone();
+                Some(sharex_record::AbortHandle::new(move || abort.store(true, Ordering::SeqCst)))
+            }
+            fn wait(&mut self) -> anyhow::Result<RecordingResult> {
+                std::fs::write(&self.output, b"PARTIAL GIF").unwrap();
+                self.callbacks.emit_encoding_progress(30);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < deadline {
+                    if self.abort.load(Ordering::SeqCst) {
+                        // A late progress report must not reach the bar after the abort.
+                        self.callbacks.emit_encoding_progress(31);
+                        let _ = std::fs::remove_file(&self.output);
+                        anyhow::bail!("GIF encoding aborted.");
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                self.inner.wait()
+            }
+            fn is_recording(&self) -> bool {
+                self.inner.is_recording()
+            }
+            fn is_paused(&self) -> bool {
+                self.inner.is_paused()
+            }
+            fn elapsed(&self) -> Duration {
+                self.inner.elapsed()
+            }
+        }
+
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        cmd_tx.send(RunnerCommand::Stop).unwrap();
+        let config = RecordingSessionConfig {
+            final_output_path: final_path.clone(),
+            replace_existing: true,
+            capture: TaskSettingsCapture::default(),
+            region: PixelRect::new(0, 0, 320, 240),
+            capture_window: None,
+            is_gif: true,
+            use_native: true,
+        };
+        let session = RecordingSession::new(config, |opts, cbs| {
+            let output = opts.output_path.clone();
+            let inner = FakeRecorder::new(opts, cbs.clone())?;
+            Ok(Box::new(EndlessGifEncode {
+                inner,
+                callbacks: cbs,
+                abort: Arc::new(AtomicBool::new(false)),
+                output,
+            }))
+        });
+
+        let started = Instant::now();
+        let mut events = Vec::new();
+        let outcome = session.run(&cmd_rx, |ev| match &ev {
+            RunnerEvent::State(s) => events.push(format!("{s:?}")),
+            RunnerEvent::EncodingProgress(p) => {
+                if *p == 30 {
+                    // The user aborts from the tray or a hotkey while the bar shows encoding.
+                    cmd_tx.send(RunnerCommand::Abort).unwrap();
+                }
+                events.push(format!("{p}%"));
+            }
+            RunnerEvent::Finished(o) => events.push(format!("Finished({o:?})")),
+            _ => {}
+        });
+
+        assert_eq!(outcome, RecordingSessionOutcome::Aborted);
+        assert!(started.elapsed() < Duration::from_secs(4), "abort did not stop the encode");
+        assert_eq!(
+            events,
+            vec![
+                "BeforeStart",
+                "AfterStart",
+                "AfterRecordingStart",
+                "RecordingEnd",
+                "Encoding",
+                "30%",
+                "Finished(Aborted)",
+            ]
+        );
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"EXISTING", "an aborted encode keeps the existing file");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n != "clip.gif")
+            .collect();
+        assert!(leftovers.is_empty(), "partial output left behind: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_gif_abort_and_restart_never_emit_encoding_even_with_stray_progress() {
+        struct ProgressOnAbortRecorder {
+            inner: FakeRecorder,
+            callbacks: RecorderCallbacks,
+            emit_progress_on_abort: bool,
+        }
+        impl RecorderBackend for ProgressOnAbortRecorder {
+            fn prepare(&mut self) -> anyhow::Result<()> {
+                self.inner.prepare()
+            }
+            fn start(&mut self) -> anyhow::Result<()> {
+                self.inner.start()
+            }
+            fn pause(&mut self) -> anyhow::Result<()> {
+                self.inner.pause()
+            }
+            fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> {
+                self.inner.resume(moved)
+            }
+            fn request_stop(&self) {
+                self.inner.request_stop();
+            }
+            fn request_abort(&self) {
+                self.inner.request_abort();
+            }
+            fn wait(&mut self) -> anyhow::Result<RecordingResult> {
+                if self.emit_progress_on_abort && self.inner.abort_requested() {
+                    self.callbacks.emit_encoding_progress(15);
+                }
+                self.inner.wait()
+            }
+            fn is_recording(&self) -> bool {
+                self.inner.is_recording()
+            }
+            fn is_paused(&self) -> bool {
+                self.inner.is_paused()
+            }
+            fn elapsed(&self) -> Duration {
+                self.inner.elapsed()
+            }
+        }
+
+        // 1. Aborted GIF recording must never emit Encoding or EncodingProgress.
+        let dir = temp_dir("gif-abort-no-encoding");
+        let final_path = dir.join("aborted.gif");
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        cmd_tx.send(RunnerCommand::Abort).unwrap();
+
+        let config = RecordingSessionConfig {
+            final_output_path: final_path.clone(),
+            replace_existing: false,
+            capture: TaskSettingsCapture::default(),
+            region: PixelRect::new(0, 0, 320, 240),
+            capture_window: None,
+            is_gif: true,
+            use_native: true,
+        };
+        let session = RecordingSession::new(config.clone(), |opts, cbs| {
+            let inner = FakeRecorder::new(opts, cbs.clone())?;
+            Ok(Box::new(ProgressOnAbortRecorder {
+                inner,
+                callbacks: cbs,
+                emit_progress_on_abort: true,
+            }))
+        });
+
+        let mut abort_events = Vec::new();
+        let outcome = session.run(&cmd_rx, |ev| match &ev {
+            RunnerEvent::State(s) => abort_events.push(format!("{s:?}")),
+            RunnerEvent::EncodingProgress(p) => abort_events.push(format!("{p}%")),
+            RunnerEvent::Finished(o) => abort_events.push(format!("Finished({o:?})")),
+            _ => {}
+        });
+
+        assert_eq!(outcome, RecordingSessionOutcome::Aborted);
+        assert_eq!(
+            abort_events,
+            vec![
+                "BeforeStart",
+                "AfterStart",
+                "AfterRecordingStart",
+                "RecordingEnd",
+                "Finished(Aborted)",
+            ]
+        );
+
+        // 2. Restarted GIF recording must not flash Encoding on the discarded attempt,
+        //    then must emit RecordingEnd -> Encoding -> 0..=100% -> Finished on attempt 2.
+        let final_path2 = dir.join("restarted.gif");
+        let (cmd_tx2, cmd_rx2) = mpsc::channel();
+        cmd_tx2.send(RunnerCommand::Restart).unwrap();
+        cmd_tx2.send(RunnerCommand::Stop).unwrap();
+
+        let mut config2 = config;
+        config2.final_output_path = final_path2;
+        let session2 = RecordingSession::new(config2, |opts, cbs| {
+            let inner = FakeRecorder::new(opts, cbs.clone())?;
+            Ok(Box::new(ProgressOnAbortRecorder {
+                inner,
+                callbacks: cbs,
+                emit_progress_on_abort: true,
+            }))
+        });
+
+        let mut restart_events = Vec::new();
+        let outcome2 = session2.run(&cmd_rx2, |ev| match &ev {
+            RunnerEvent::State(s) => restart_events.push(format!("{s:?}")),
+            RunnerEvent::EncodingProgress(p) => restart_events.push(format!("{p}%")),
+            RunnerEvent::Finished(_) => restart_events.push("Finished".into()),
+            _ => {}
+        });
+
+        assert!(matches!(outcome2, RecordingSessionOutcome::Completed { .. }));
+        assert_eq!(
+            restart_events,
+            vec![
+                "BeforeStart",
+                "AfterStart",
+                "AfterRecordingStart",
+                "RecordingEnd",
+                "BeforeStart",
+                "AfterStart",
+                "AfterRecordingStart",
+                "RecordingEnd",
+                "Encoding",
+                "0%",
+                "25%",
+                "50%",
+                "75%",
+                "100%",
+                "Finished",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wait_forwarding_events_delivers_final_events_and_handles_dropped_receivers_cleanly() {
+        let dir = temp_dir("dropped-rx");
+        let final_path = dir.join("clip.gif");
+
+        // 1. UI event receiver dropped while encoding is still running: session finishes without panic or hang.
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        cmd_tx.send(RunnerCommand::Stop).unwrap();
+        let (ev_tx, ev_rx) = async_channel::unbounded::<RunnerEvent>();
+        drop(ev_rx);
+
+        let config = RecordingSessionConfig {
+            final_output_path: final_path.clone(),
+            replace_existing: false,
+            capture: TaskSettingsCapture::default(),
+            region: PixelRect::new(0, 0, 320, 240),
+            capture_window: None,
+            is_gif: true,
+            use_native: true,
+        };
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let session = RecordingSession::new(config, |opts, cbs| {
+                Ok(Box::new(FakeRecorder::new(opts, cbs)?))
+            });
+            let outcome = session.run(&cmd_rx, |ev| {
+                let _ = ev_tx.try_send(ev);
+            });
+            let _ = done_tx.send(outcome);
+        });
+        let outcome = done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("runner hung after UI receiver dropped");
+        assert!(matches!(outcome, RecordingSessionOutcome::Completed { .. }));
+
+        // 2. Callback channel sender disconnected before wait() finishes: exits cleanly without spinning.
+        struct DelayedRecorder {
+            inner: FakeRecorder,
+        }
+        impl RecorderBackend for DelayedRecorder {
+            fn prepare(&mut self) -> anyhow::Result<()> {
+                self.inner.prepare()
+            }
+            fn start(&mut self) -> anyhow::Result<()> {
+                self.inner.start()
+            }
+            fn pause(&mut self) -> anyhow::Result<()> {
+                self.inner.pause()
+            }
+            fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> {
+                self.inner.resume(moved)
+            }
+            fn request_stop(&self) {
+                self.inner.request_stop();
+            }
+            fn request_abort(&self) {
+                self.inner.request_abort();
+            }
+            fn wait(&mut self) -> anyhow::Result<RecordingResult> {
+                std::thread::sleep(Duration::from_millis(30));
+                self.inner.wait()
+            }
+            fn is_recording(&self) -> bool {
+                self.inner.is_recording()
+            }
+            fn is_paused(&self) -> bool {
+                self.inner.is_paused()
+            }
+            fn elapsed(&self) -> Duration {
+                self.inner.elapsed()
+            }
+        }
+
+        let opts = RecordingOptions {
+            output_path: dir.join("disconnected.gif"),
+            target: RecordingTarget::Region(PixelRect::new(0, 0, 320, 240)),
+            ..RecordingOptions::default()
+        };
+        let (cb_tx, cb_rx) = mpsc::channel::<RunnerEvent>();
+        cb_tx.send(RunnerEvent::EncodingProgress(50)).unwrap();
+        cb_tx.send(RunnerEvent::EncodingProgress(100)).unwrap();
+        drop(cb_tx);
+
+        let mut rec = DelayedRecorder {
+            inner: FakeRecorder::new(opts, RecorderCallbacks::default()).unwrap(),
+        };
+        rec.prepare().unwrap();
+        rec.start().unwrap();
+        rec.request_stop();
+
+        let mut forwarded = Vec::new();
+        let (_idle_cmd_tx, idle_cmd_rx) = mpsc::channel();
+        let waited = wait_forwarding_events(&mut rec, &cb_rx, Some(&idle_cmd_rx), &mut |ev| {
+            if let RunnerEvent::EncodingProgress(p) = ev {
+                forwarded.push(p);
+            }
+        });
+        assert!(waited.result.is_ok(), "{:?}", waited.result);
+        assert!(!waited.aborted);
+        assert_eq!(forwarded, vec![50, 100]);
+
+        // 3. Recorder panic during wait() is converted to Failed and still emits Finished.
+        struct PanickingRecorder {
+            inner: FakeRecorder,
+            callbacks: RecorderCallbacks,
+        }
+        impl RecorderBackend for PanickingRecorder {
+            fn prepare(&mut self) -> anyhow::Result<()> {
+                self.inner.prepare()
+            }
+            fn start(&mut self) -> anyhow::Result<()> {
+                self.inner.start()
+            }
+            fn pause(&mut self) -> anyhow::Result<()> {
+                self.inner.pause()
+            }
+            fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> {
+                self.inner.resume(moved)
+            }
+            fn request_stop(&self) {
+                self.inner.request_stop();
+            }
+            fn request_abort(&self) {
+                self.inner.request_abort();
+            }
+            fn wait(&mut self) -> anyhow::Result<RecordingResult> {
+                self.callbacks.emit_encoding_progress(70);
+                panic!("simulated encoder crash");
+            }
+            fn is_recording(&self) -> bool {
+                self.inner.is_recording()
+            }
+            fn is_paused(&self) -> bool {
+                self.inner.is_paused()
+            }
+            fn elapsed(&self) -> Duration {
+                self.inner.elapsed()
+            }
+        }
+
+        let (cmd_tx3, cmd_rx3) = mpsc::channel();
+        cmd_tx3.send(RunnerCommand::Stop).unwrap();
+        let config3 = RecordingSessionConfig {
+            final_output_path: dir.join("panic.gif"),
+            replace_existing: false,
+            capture: TaskSettingsCapture::default(),
+            region: PixelRect::new(0, 0, 320, 240),
+            capture_window: None,
+            is_gif: true,
+            use_native: true,
+        };
+        let session3 = RecordingSession::new(config3, |opts, cbs| {
+            let inner = FakeRecorder::new(opts, cbs.clone())?;
+            Ok(Box::new(PanickingRecorder {
+                inner,
+                callbacks: cbs,
+            }))
+        });
+        let mut panic_events = Vec::new();
+        let outcome3 = session3.run(&cmd_rx3, |ev| match &ev {
+            RunnerEvent::State(s) => panic_events.push(format!("{s:?}")),
+            RunnerEvent::EncodingProgress(p) => panic_events.push(format!("{p}%")),
+            RunnerEvent::Finished(RecordingSessionOutcome::Failed(_)) => {
+                panic_events.push("Finished(Failed)".into())
+            }
+            _ => {}
+        });
+        assert!(matches!(outcome3, RecordingSessionOutcome::Failed(_)));
+        assert_eq!(
+            panic_events,
+            vec![
+                "BeforeStart",
+                "AfterStart",
+                "AfterRecordingStart",
+                "RecordingEnd",
+                "Encoding",
+                "70%",
+                "Finished(Failed)",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_defers_premature_encoding_progress_until_after_recording_end() {
+        struct EarlyProgressRecorder {
+            inner: FakeRecorder,
+            callbacks: RecorderCallbacks,
+        }
+        impl RecorderBackend for EarlyProgressRecorder {
+            fn prepare(&mut self) -> anyhow::Result<()> {
+                self.inner.prepare()
+            }
+            fn start(&mut self) -> anyhow::Result<()> {
+                self.inner.start()?;
+                // Simulate backend reaching fixed duration and starting encode before runner polls Stop.
+                self.callbacks.emit_encoding_progress(10);
+                Ok(())
+            }
+            fn pause(&mut self) -> anyhow::Result<()> {
+                self.inner.pause()
+            }
+            fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> {
+                self.inner.resume(moved)
+            }
+            fn request_stop(&self) {
+                self.inner.request_stop();
+            }
+            fn request_abort(&self) {
+                self.inner.request_abort();
+            }
+            fn wait(&mut self) -> anyhow::Result<RecordingResult> {
+                self.inner.wait()
+            }
+            fn is_recording(&self) -> bool {
+                self.inner.is_recording()
+            }
+            fn is_paused(&self) -> bool {
+                self.inner.is_paused()
+            }
+            fn elapsed(&self) -> Duration {
+                self.inner.elapsed()
+            }
+        }
+
+        let dir = temp_dir("early-progress");
+        let final_path = dir.join("early.gif");
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        cmd_tx.send(RunnerCommand::Stop).unwrap();
+
+        let config = RecordingSessionConfig {
+            final_output_path: final_path,
+            replace_existing: false,
+            capture: TaskSettingsCapture::default(),
+            region: PixelRect::new(0, 0, 320, 240),
+            capture_window: None,
+            is_gif: true,
+            use_native: true,
+        };
+        let session = RecordingSession::new(config, |opts, cbs| {
+            let mut inner = FakeRecorder::new(opts, cbs.clone())?;
+            inner.progress_steps = vec![50, 100];
+            Ok(Box::new(EarlyProgressRecorder {
+                inner,
+                callbacks: cbs,
+            }))
+        });
+
+        let mut events = Vec::new();
+        let outcome = session.run(&cmd_rx, |ev| match &ev {
+            RunnerEvent::State(s) => events.push(format!("{s:?}")),
+            RunnerEvent::EncodingProgress(p) => events.push(format!("{p}%")),
+            RunnerEvent::Finished(_) => events.push("Finished".into()),
+            _ => {}
+        });
+
+        assert!(matches!(outcome, RecordingSessionOutcome::Completed { .. }));
+        assert_eq!(
+            events,
+            vec![
+                "BeforeStart",
+                "AfterStart",
+                "AfterRecordingStart",
+                "RecordingEnd",
+                "Encoding",
+                "10%",
+                "50%",
+                "100%",
+                "Finished",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_abort_during_wait_without_abort_handle_discards_output() {
+        let dir = temp_dir("abort-without-handle");
+        let final_path = dir.join("clip.gif");
+        std::fs::write(&final_path, b"EXISTING").unwrap();
+
+        struct NoAbortHandleRecorder {
+            inner: FakeRecorder,
+            callbacks: RecorderCallbacks,
+            output: PathBuf,
+            abort_sent_rx: mpsc::Receiver<()>,
+        }
+        impl RecorderBackend for NoAbortHandleRecorder {
+            fn prepare(&mut self) -> anyhow::Result<()> {
+                self.inner.prepare()
+            }
+            fn start(&mut self) -> anyhow::Result<()> {
+                self.inner.start()
+            }
+            fn pause(&mut self) -> anyhow::Result<()> {
+                self.inner.pause()
+            }
+            fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> {
+                self.inner.resume(moved)
+            }
+            fn request_stop(&self) {
+                self.inner.request_stop();
+            }
+            fn request_abort(&self) {
+                self.inner.request_abort();
+            }
+            // Deliberately keep the default `abort_handle() == None` implementation.
+            fn wait(&mut self) -> anyhow::Result<RecordingResult> {
+                self.callbacks.emit_encoding_progress(25);
+                // Synchronize deterministically on the test callback queueing `RunnerCommand::Abort`
+                // (no sleep needed: `wait_forwarding_events` polls `cmd_rx` before reading `cb_rx` again).
+                self.abort_sent_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("Abort command queued after 25% progress");
+                self.callbacks.emit_encoding_progress(100);
+                std::fs::write(&self.output, b"NEW_ABORTED_GIF")?;
+                Ok(RecordingResult {
+                    output_path: self.output.clone(),
+                    duration: Duration::from_millis(200),
+                    video_frames: 4,
+                    dropped_video_frames: 0,
+                    audio_discontinuities: 0,
+                    encoder: sharex_record::VideoEncoderInfo {
+                        name: "fake-no-abort-handle".into(),
+                        is_hardware_accelerated: false,
+                        is_gpu_surface_aware: false,
+                    },
+                })
+            }
+            fn is_recording(&self) -> bool {
+                self.inner.is_recording()
+            }
+            fn is_paused(&self) -> bool {
+                self.inner.is_paused()
+            }
+            fn elapsed(&self) -> Duration {
+                self.inner.elapsed()
+            }
+        }
+
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        cmd_tx.send(RunnerCommand::Stop).unwrap();
+        let (abort_sent_tx, abort_sent_rx) = mpsc::channel();
+        let abort_sent_rx = std::cell::RefCell::new(Some(abort_sent_rx));
+
+        let config = RecordingSessionConfig {
+            final_output_path: final_path.clone(),
+            replace_existing: true,
+            capture: TaskSettingsCapture::default(),
+            region: PixelRect::new(0, 0, 320, 240),
+            capture_window: None,
+            is_gif: true,
+            use_native: true,
+        };
+        let session = RecordingSession::new(config, |opts, cbs| {
+            let output = opts.output_path.clone();
+            let inner = FakeRecorder::new(opts, cbs.clone())?;
+            Ok(Box::new(NoAbortHandleRecorder {
+                inner,
+                callbacks: cbs,
+                output,
+                abort_sent_rx: abort_sent_rx.borrow_mut().take().expect("recorder built once"),
+            }))
+        });
+
+        let mut events = Vec::new();
+        let outcome = session.run(&cmd_rx, |ev| match &ev {
+            RunnerEvent::State(s) => events.push(format!("{s:?}")),
+            RunnerEvent::EncodingProgress(p) => {
+                if *p == 25 {
+                    cmd_tx.send(RunnerCommand::Abort).unwrap();
+                    abort_sent_tx.send(()).unwrap();
+                }
+                events.push(format!("{p}%"));
+            }
+            RunnerEvent::Finished(o) => events.push(format!("Finished({o:?})")),
+            _ => {}
+        });
+
+        assert_eq!(outcome, RecordingSessionOutcome::Aborted);
+        assert_eq!(
+            events,
+            vec![
+                "BeforeStart",
+                "AfterStart",
+                "AfterRecordingStart",
+                "RecordingEnd",
+                "Encoding",
+                "25%",
+                "Finished(Aborted)",
+            ]
+        );
+        assert_eq!(std::fs::read(&final_path).unwrap(), b"EXISTING");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n != "clip.gif")
+            .collect();
+        assert!(leftovers.is_empty(), "temp output left behind: {leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

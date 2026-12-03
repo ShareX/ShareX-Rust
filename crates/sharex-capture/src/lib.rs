@@ -1,12 +1,18 @@
 //! Screen capture: monitors, the virtual screen and top-level windows.
 //!
-//! Captures use xcap (Windows: DXGI/GDI, macOS: CoreGraphics, Linux: X11 or the XDG desktop portal on Wayland).
+//! Captures use xcap (Windows: DXGI/GDI, macOS: CoreGraphics, Linux: X11 or the XDG desktop portal on Wayland), and
+//! wlr-screencopy directly on Wayland compositors that have it.
 //! The virtual screen is composed in capture pixels, the physical pixels on Windows and Linux; on macOS monitor
 //! positions are in points and are scaled by the largest monitor scale.
 
 use anyhow::{Context, Result};
 use image::RgbaImage;
 
+pub mod hdr;
+pub mod input;
+pub mod profile;
+pub mod scrolling;
+pub mod transparent;
 mod sys;
 
 /// A rectangle in capture pixels.
@@ -75,6 +81,8 @@ pub struct WindowInfo {
     pub pid: u32,
     /// Bounds in capture pixels (desktop coordinates), without invisible resize borders.
     pub bounds: PixelRect,
+    /// The native handle: the `HWND` on Windows, the X11 window or `CGWindowID` elsewhere; 0 when unknown.
+    pub handle: u64,
 }
 
 /// A frozen image of every monitor.
@@ -86,9 +94,17 @@ pub struct Screenshot {
     pub monitors: Vec<MonitorInfo>,
     /// Top-level windows, topmost first, in desktop coordinates.
     pub windows: Vec<WindowInfo>,
+    /// The pointer in desktop pixels when the screen was captured, where the platform tells it at capture time but
+    /// not through [`cursor_position`] (Hyprland); `None` elsewhere. Prefer [`Screenshot::pointer`].
+    pub pointer: Option<(i32, i32)>,
 }
 
 impl Screenshot {
+    /// The pointer position: the one read at capture time, else [`cursor_position`] now.
+    pub fn pointer(&self) -> Option<(i32, i32)> {
+        self.pointer.or_else(cursor_position)
+    }
+
     /// The virtual screen in desktop coordinates.
     pub fn bounds(&self) -> PixelRect {
         PixelRect { x: self.origin.0, y: self.origin.1, width: self.image.width(), height: self.image.height() }
@@ -160,9 +176,25 @@ fn should_adopt_captured_size(os: &str, captured: (u32, u32)) -> bool {
 
 /// Lists the monitors.
 pub fn monitors() -> Result<Vec<MonitorInfo>> {
-    let list = xcap::Monitor::all().context("listing monitors")?;
+    if let Some(monitors) = sys::fallback_monitors() {
+        return monitors;
+    }
+    monitor_infos(&xcap_monitors()?)
+}
+
+/// xcap's monitors, or an error where xcap's Wayland backend would panic instead of listing them (a compositor
+/// without xdg-output 3, such as WSLg's), so the callers report it and the app keeps running.
+fn xcap_monitors() -> Result<Vec<xcap::Monitor>> {
+    if let Some(reason) = sys::xcap_unsupported() {
+        anyhow::bail!(reason);
+    }
+    xcap::Monitor::all().context("listing monitors")
+}
+
+/// [`MonitorInfo`] for each of xcap's monitors, in the same order.
+fn monitor_infos(list: &[xcap::Monitor]) -> Result<Vec<MonitorInfo>> {
     let max_scale = list.iter().filter_map(|m| m.scale_factor().ok()).fold(1.0f32, f32::max);
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(list.len());
     for m in list {
         let scale = m.scale_factor().unwrap_or(1.0);
         let raw = (m.x()?, m.y()?, m.width()?, m.height()?);
@@ -170,6 +202,30 @@ pub fn monitors() -> Result<Vec<MonitorInfo>> {
         out.push(MonitorInfo { name: m.name().unwrap_or_default(), primary: m.is_primary().unwrap_or(false), bounds, scale_factor: scale, logical });
     }
     Ok(out)
+}
+
+/// Runs `open`, which opens windows on this thread, so that they appear without the system's open animation (Windows:
+/// `DWMWA_TRANSITIONS_FORCEDISABLED`, set before each window is first shown, like ShareX's Region Capture window).
+/// Elsewhere it just runs `open`.
+pub fn without_open_animation<R>(open: impl FnOnce() -> R) -> R {
+    sys::without_open_animation(open)
+}
+
+/// One xcap image per monitor (`list[i]` for `infos[i]`), in order; the first monitor that fails, in that order, fails
+/// the whole grab.
+fn grab_monitors_in_turn(list: &[xcap::Monitor], infos: &[MonitorInfo]) -> Result<Vec<RgbaImage>> {
+    list.iter().zip(infos).map(|(m, info)| grab_monitor(m, info)).collect()
+}
+
+fn grab_monitor(monitor: &xcap::Monitor, info: &MonitorInfo) -> Result<RgbaImage> {
+    monitor.capture_image().with_context(|| format!("capturing {}", info.name))
+}
+
+/// Monitor pixels captured without xcap ([`sys::direct_capture`]): one upright image per monitor, in the order of
+/// the monitor list, and the pointer when it was read meanwhile.
+pub(crate) struct DirectCapture {
+    pub images: Vec<RgbaImage>,
+    pub pointer: Option<(i32, i32)>,
 }
 
 /// Lists the rectangles Region Capture can select by hovering: visible top-level windows topmost first, with
@@ -188,7 +244,7 @@ pub fn windows() -> Vec<WindowInfo> {
 #[cfg(not(target_os = "windows"))]
 fn xcap_windows() -> Vec<WindowInfo> {
     let max_scale = if cfg!(target_os = "macos") {
-        xcap::Monitor::all().ok().map(|l| l.iter().filter_map(|m| m.scale_factor().ok()).fold(1.0f32, f32::max)).unwrap_or(1.0)
+        xcap_monitors().ok().map(|l| l.iter().filter_map(|m| m.scale_factor().ok()).fold(1.0f32, f32::max)).unwrap_or(1.0)
     } else {
         1.0
     };
@@ -208,6 +264,7 @@ fn xcap_windows() -> Vec<WindowInfo> {
                 title: w.title().unwrap_or_default(),
                 app_name: w.app_name().unwrap_or_default(),
                 pid: w.pid().unwrap_or(0),
+                handle: w.id().map(u64::from).unwrap_or(0),
                 bounds: PixelRect {
                     x: (x as f32 * k).round() as i32,
                     y: (y as f32 * k).round() as i32,
@@ -221,34 +278,177 @@ fn xcap_windows() -> Vec<WindowInfo> {
 
 /// Captures every monitor and composes the virtual screen.
 pub fn capture_all() -> Result<Screenshot> {
-    let windows = windows();
-    let list = xcap::Monitor::all().context("listing monitors")?;
-    let mut infos = monitors()?;
-    let mut captures = Vec::new();
-    for (m, info) in list.iter().zip(infos.iter_mut()) {
-        let image = m.capture_image().with_context(|| format!("capturing {}", info.name))?;
-        if should_adopt_captured_size(std::env::consts::OS, image.dimensions()) {
-            info.bounds.width = image.width();
-            info.bounds.height = image.height();
+    profile::mark("capture: start");
+    // Hyprland lists its own windows (xcap sees none of the native Wayland ones); elsewhere they are listed first.
+    let compositor_windows = sys::spawn_window_list();
+    let early = compositor_windows.is_none().then(windows);
+    let list = xcap_monitors()?;
+    let mut infos = monitor_infos(&list)?;
+    profile::mark("capture: windows and monitors listed");
+    let (shots, pointer) = match sys::direct_capture(&infos) {
+        Some(direct) => {
+            profile::mark("capture: monitors grabbed (direct)");
+            (direct.images, direct.pointer)
         }
-        captures.push((info.clone(), image));
+        None => {
+            let shots = sys::grab_monitors(&list, &infos)?;
+            profile::mark("capture: monitors grabbed (xcap)");
+            (shots, None)
+        }
+    };
+    for (info, shot) in infos.iter_mut().zip(&shots) {
+        if should_adopt_captured_size(std::env::consts::OS, shot.dimensions()) {
+            info.bounds.width = shot.width();
+            info.bounds.height = shot.height();
+        }
     }
     let bounds = infos.iter().map(|m| m.bounds).reduce(|a, b| a.union(&b)).context("no monitors")?;
-    let mut image = RgbaImage::new(bounds.width, bounds.height);
-    for (info, shot) in &captures {
-        let shot = if shot.width() != info.bounds.width || shot.height() != info.bounds.height {
-            image::imageops::resize(shot, info.bounds.width, info.bounds.height, image::imageops::FilterType::Triangle)
-        } else {
-            shot.clone()
-        };
-        image::imageops::replace(&mut image, &shot, (info.bounds.x - bounds.x) as i64, (info.bounds.y - bounds.y) as i64);
+    let windows = early.unwrap_or_else(|| compositor_windows.and_then(|l| l.collect(&infos)).unwrap_or_else(windows));
+    let image = compose(bounds, &infos, shots);
+    profile::mark("capture: composed");
+    Ok(Screenshot { image, origin: (bounds.x, bounds.y), monitors: infos, windows, pointer })
+}
+
+/// The virtual screen `bounds` from one image per monitor (`shots[i]` for `infos[i]`), resized to its bounds where
+/// needed. A single monitor whose image already covers the whole virtual screen is moved in, not copied.
+fn compose(bounds: PixelRect, infos: &[MonitorInfo], mut shots: Vec<RgbaImage>) -> RgbaImage {
+    let fits = |info: &MonitorInfo, shot: &RgbaImage| shot.width() == info.bounds.width && shot.height() == info.bounds.height;
+    for (info, shot) in infos.iter().zip(&mut shots) {
+        if !fits(info, shot) {
+            *shot = image::imageops::resize(shot, info.bounds.width, info.bounds.height, image::imageops::FilterType::Triangle);
+        }
     }
-    Ok(Screenshot { image, origin: (bounds.x, bounds.y), monitors: infos, windows })
+    if let [info] = infos
+        && shots.len() == 1
+        && info.bounds == bounds
+        && let Some(only) = shots.pop()
+    {
+        return only;
+    }
+    let parts: Vec<(&RgbaImage, i64, i64)> = infos
+        .iter()
+        .zip(&shots)
+        .map(|(info, shot)| (shot, (info.bounds.x - bounds.x) as i64, (info.bounds.y - bounds.y) as i64))
+        .collect();
+    let mut image = RgbaImage::new(bounds.width, bounds.height);
+    paste_all(&mut image, &parts);
+    image
+}
+
+/// Pastes each `(image, x, y)` of `parts` into `canvas` in order, like `image::imageops::replace` one after another
+/// (later parts cover earlier ones, pixels outside the canvas are dropped), but a row at a time and in horizontal
+/// bands of the canvas on several threads.
+fn paste_all(canvas: &mut RgbaImage, parts: &[(&RgbaImage, i64, i64)]) {
+    let (width, height) = (canvas.width() as usize, canvas.height() as usize);
+    if width == 0 || height == 0 {
+        return;
+    }
+    let stride = width * 4;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 8).min(height);
+    let band_rows = height.div_ceil(threads);
+    let paste_band = |band: &mut [u8], top: usize| {
+        for &(part, x, y) in parts {
+            paste_rows(band, top as i64, width as i64, part, x, y);
+        }
+    };
+    let raw: &mut [u8] = canvas;
+    if threads == 1 {
+        paste_band(raw, 0);
+        return;
+    }
+    std::thread::scope(|s| {
+        for (i, band) in raw.chunks_mut(band_rows * stride).enumerate() {
+            s.spawn(move || paste_band(band, i * band_rows));
+        }
+    });
+}
+
+/// Copies the rows of `part` placed at `(x, y)` that fall in `band`: the canvas rows from `top`, `width` pixels wide.
+fn paste_rows(band: &mut [u8], top: i64, width: i64, part: &RgbaImage, x: i64, y: i64) {
+    let stride = width as usize * 4;
+    let rows = (band.len() / stride) as i64;
+    let (part_w, part_h) = (part.width() as i64, part.height() as i64);
+    let (x0, x1) = (x.max(0), (x + part_w).min(width));
+    let (y0, y1) = (y.max(top), (y + part_h).min(top + rows));
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let len = (x1 - x0) as usize * 4;
+    let src = part.as_raw();
+    let src_stride = part_w as usize * 4;
+    for row in y0..y1 {
+        let from = (row - y) as usize * src_stride + (x0 - x) as usize * 4;
+        let to = (row - top) as usize * stride + x0 as usize * 4;
+        band[to..to + len].copy_from_slice(&src[from..from + len]);
+    }
+}
+
+/// Captures one desktop rectangle, without the cursor (`Screenshot.CaptureRectangle`). Parts outside every monitor
+/// stay transparent.
+///
+/// Windows captures only the monitors the rectangle crosses, each with xcap's region capture (GDI `BitBlt`, like
+/// ShareX). Elsewhere xcap's region coordinates are logical, so the rectangle is cropped out of a full capture.
+pub fn capture_rect(rect: PixelRect) -> Result<RgbaImage> {
+    anyhow::ensure!(rect.width > 0 && rect.height > 0, "empty capture rectangle");
+    if cfg!(target_os = "windows") {
+        let list = xcap_monitors()?;
+        let infos = monitors()?;
+        let mut image = RgbaImage::new(rect.width, rect.height);
+        for (m, info) in list.iter().zip(infos.iter()) {
+            let Some(part) = info.bounds.intersect(&rect) else { continue };
+            let shot = m
+                .capture_region((part.x - info.bounds.x) as u32, (part.y - info.bounds.y) as u32, part.width, part.height)
+                .with_context(|| format!("capturing a region of {}", info.name))?;
+            image::imageops::replace(&mut image, &shot, (part.x - rect.x) as i64, (part.y - rect.y) as i64);
+        }
+        Ok(image)
+    } else {
+        let screenshot = capture_all()?;
+        screenshot.crop(rect).context("the rectangle is outside every monitor")
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn noise(width: u32, height: u32, seed: u32) -> RgbaImage {
+        let mut state = seed.wrapping_mul(2_654_435_761).wrapping_add(1);
+        RgbaImage::from_fn(width, height, |_, _| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            image::Rgba(state.to_le_bytes())
+        })
+    }
+
+    #[test]
+    fn paste_all_matches_imageops_replace() {
+        let parts = [(noise(40, 30, 1), 0, 0), (noise(25, 50, 2), 30, -10), (noise(17, 9, 3), -5, 25), (noise(8, 8, 4), 100, 100), (noise(64, 3, 5), -12, 71)];
+        let mut expected = noise(53, 77, 9);
+        for (part, x, y) in &parts {
+            image::imageops::replace(&mut expected, part, *x, *y);
+        }
+        let mut canvas = noise(53, 77, 9);
+        let refs: Vec<(&RgbaImage, i64, i64)> = parts.iter().map(|(p, x, y)| (p, *x, *y)).collect();
+        paste_all(&mut canvas, &refs);
+        assert_eq!(canvas, expected);
+    }
+
+    #[test]
+    fn compose_places_and_resizes_monitors() {
+        let infos = [
+            MonitorInfo { name: "a".into(), primary: true, bounds: PixelRect { x: -20, y: 0, width: 20, height: 10 }, scale_factor: 1.0, logical: (0.0, 0.0, 0.0, 0.0) },
+            MonitorInfo { name: "b".into(), primary: false, bounds: PixelRect { x: 0, y: -4, width: 16, height: 12 }, scale_factor: 1.0, logical: (0.0, 0.0, 0.0, 0.0) },
+        ];
+        let shots = vec![noise(20, 10, 1), noise(8, 6, 2)];
+        let bounds = infos[0].bounds.union(&infos[1].bounds);
+        let mut expected = RgbaImage::new(bounds.width, bounds.height);
+        image::imageops::replace(&mut expected, &shots[0], 0, 4);
+        let resized = image::imageops::resize(&shots[1], 16, 12, image::imageops::FilterType::Triangle);
+        image::imageops::replace(&mut expected, &resized, 20, 0);
+        assert_eq!(compose(bounds, &infos, shots), expected);
+    }
 
     #[test]
     fn rect_math() {
@@ -305,9 +505,112 @@ pub fn active_window() -> Option<(WindowInfo, PixelRect)> {
     }
     #[cfg(not(target_os = "windows"))]
     {
+        if let Some(window) = sys::compositor_active_window() {
+            // Hyprland only reports the whole window.
+            return window.map(|w| {
+                let bounds = w.bounds;
+                (w, bounds)
+            });
+        }
         let w = xcap::Window::all().ok()?.into_iter().find(|w| w.is_focused().unwrap_or(false))?;
         let bounds = PixelRect { x: w.x().ok()?, y: w.y().ok()?, width: w.width().ok()?, height: w.height().ok()? };
-        Some((WindowInfo { title: w.title().unwrap_or_default(), app_name: w.app_name().unwrap_or_default(), pid: w.pid().unwrap_or(0), bounds }, bounds))
+        Some((WindowInfo { title: w.title().unwrap_or_default(), app_name: w.app_name().unwrap_or_default(), pid: w.pid().unwrap_or(0), bounds, handle: w.id().map(u64::from).unwrap_or(0) }, bounds))
+    }
+}
+
+/// `WindowsList.GetVisibleWindowsList`, for the Capture > Window menu: top-level windows with a title, topmost first,
+/// minimized ones included.
+pub fn visible_windows() -> Vec<WindowInfo> {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::visible_windows()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        xcap_windows().into_iter().filter(|w| !w.title.trim().is_empty()).collect()
+    }
+}
+
+/// A window's frame bounds and client area by its native handle ([`WindowInfo::handle`]), `None` when it is gone.
+pub fn window_by_handle(handle: u64) -> Option<(WindowInfo, PixelRect)> {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::window_info(handle)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        xcap_windows().into_iter().find(|w| w.handle == handle).map(|w| {
+            let bounds = w.bounds;
+            (w, bounds)
+        })
+    }
+}
+
+/// `NativeMethods.SearchWindow`: the handle of the window titled `title`, else of the first window whose title
+/// contains it, ignoring case.
+pub fn find_window(title: &str) -> Option<u64> {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::find_window(title)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let list = xcap_windows();
+        let needle = title.to_lowercase();
+        list.iter().find(|w| w.title == title).or_else(|| list.iter().find(|w| !w.title.is_empty() && w.title.to_lowercase().contains(&needle))).map(|w| w.handle)
+    }
+}
+
+/// Whether the desktop's icons are showing (`DesktopIconManager.AreDesktopIconsVisible`). Windows only: elsewhere
+/// there are none to hide, as in C#, and this is false.
+pub fn desktop_icons_visible() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::desktop_icons::visible()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// Shows or hides the desktop's icons (`DesktopIconManager.SetDesktopIconsVisibility`); whether there was a desktop to
+/// do it on. Windows only.
+pub fn set_desktop_icons_visible(show: bool) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::desktop_icons::set_visible(show)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = show;
+        false
+    }
+}
+
+/// Restores a minimized window and brings it to the front (`CaptureWindow.Execute`). Returns (was minimized, was
+/// active), which say how long to wait before capturing it; `(false, true)` where windows cannot be raised.
+pub fn restore_and_activate_window(handle: u64) -> (bool, bool) {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::restore_and_activate(handle)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = handle;
+        (false, true)
+    }
+}
+
+/// Turns the foreground window's always-on-top state over (`MakeActiveWindowTopMost`). Returns whether it did.
+pub fn toggle_foreground_topmost() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::toggle_foreground_topmost()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
     }
 }
 
@@ -358,6 +661,150 @@ pub fn cursor_image(screenshot: Option<&Screenshot>) -> Option<(RgbaImage, (i32,
     }
 }
 
+/// How [`capture_window_transparent`] captures (the task's capture settings).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransparentOptions {
+    /// `CaptureShadow`: the window's shadow is captured too, unless it is maximized.
+    pub shadow: bool,
+    /// `CaptureShadowOffset`: how far around the window the shadow is looked for.
+    pub shadow_offset: i32,
+    /// `CaptureCursor`: the cursor is drawn in.
+    pub cursor: bool,
+    /// `AutoHideTaskbar`: the taskbar is hidden while it overlaps the capture.
+    pub auto_hide_taskbar: bool,
+    /// `HDRScreenshotColorCorrection`: each capture is corrected on HDR displays ([`correct_hdr`]).
+    pub hdr: bool,
+}
+
+/// The taskbar hidden while it overlaps a capture, shown again when dropped (`AutoHideTaskbar`, Windows; elsewhere
+/// nothing is hidden).
+pub struct TaskbarHidden(bool);
+
+impl TaskbarHidden {
+    /// Hides the taskbar when it overlaps `rect`.
+    pub fn over(rect: PixelRect) -> TaskbarHidden {
+        #[cfg(target_os = "windows")]
+        {
+            TaskbarHidden(sys::windows::hide_taskbar_if_intersects(rect))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = rect;
+            TaskbarHidden(false)
+        }
+    }
+
+    /// Whether the taskbar was hidden.
+    pub fn hidden(&self) -> bool {
+        self.0
+    }
+}
+
+impl Drop for TaskbarHidden {
+    fn drop(&mut self) {
+        #[cfg(target_os = "windows")]
+        if self.0 {
+            sys::windows::show_taskbar();
+        }
+    }
+}
+
+/// `Screenshot.CaptureWindowTransparent`: the window with its rounded corners (and its shadow) transparent, captured
+/// over a background that turns white, black and white again under it ([`transparent`]). When the background can't be
+/// put under the window, the window is captured plainly; when the two white captures differ (the window changed
+/// meanwhile), the last one is used as it is, opaque. `None` where the system can't do it (Windows only, as in ShareX),
+/// for the caller to capture the window plainly.
+pub fn capture_window_transparent(handle: u64, options: &TransparentOptions) -> Result<Option<RgbaImage>> {
+    capture_window_transparent_core(handle, None, options)
+}
+
+/// `Screenshot.CaptureWindowTransparent(handle, windowImage, windowRectangle)`: the rounded corners (and the shadow) of
+/// a window that Region Capture captured whole, from the live screen, around the pixels of `window_image` (the region's
+/// image, annotations included), taken at `window_rect`. `None` when that can't be done: the window moved or changed
+/// size since, the background couldn't go under it, or it changed between the captures; the caller keeps its image.
+/// The cursor is never drawn (the region's image has it when it should).
+pub fn capture_window_transparent_over(handle: u64, window_image: &RgbaImage, window_rect: PixelRect, options: &TransparentOptions) -> Result<Option<RgbaImage>> {
+    capture_window_transparent_core(handle, Some((window_image, window_rect)), &TransparentOptions { cursor: false, ..*options })
+}
+
+/// Whether `handle` is a top-level window, not a control in one (`IsWindow` of a Region Capture candidate).
+pub fn is_top_level_window(handle: u64) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        sys::windows::input::is_top_level(handle)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        handle != 0
+    }
+}
+
+fn capture_window_transparent_core(handle: u64, window_image: Option<(&RgbaImage, PixelRect)>, options: &TransparentOptions) -> Result<Option<RgbaImage>> {
+    #[cfg(target_os = "windows")]
+    {
+        let Some((window, _)) = window_by_handle(handle) else { anyhow::bail!("the window is gone") };
+        if let Some((image, rect)) = window_image
+            && (window.bounds != rect || image.dimensions() != (rect.width, rect.height))
+        {
+            log::debug!("transparent capture skipped: the window rectangle changed");
+            return Ok(None);
+        }
+        let shadow = options.shadow && !sys::windows::transparent::is_maximized(handle);
+        let screens: Vec<PixelRect> = monitors()?.iter().map(|m| m.bounds).collect();
+        let rect = transparent::capture_rect(window.bounds, shadow, options.shadow_offset, &screens);
+        let taskbar = options.auto_hide_taskbar.then(|| TaskbarHidden::over(rect));
+        // `CaptureRectangleNative`, with the HDR correction when asked for.
+        let capture = |r: PixelRect| -> Result<RgbaImage> {
+            let mut image = capture_rect(r)?;
+            if options.hdr {
+                correct_hdr(&mut image, (r.x, r.y));
+            }
+            Ok(image)
+        };
+        let captured = sys::windows::transparent::capture_over_backgrounds(handle, rect, &capture)?;
+        drop(taskbar);
+        let (mut image, transparent) = match captured {
+            None if window_image.is_some() => return Ok(None),
+            None => (capture(window.bounds)?, false),
+            Some([white, black, white2]) if white == white2 => match transparent::create_transparent_image(&white, &black) {
+                Some(image) => (image, true),
+                None if window_image.is_some() => return Ok(None),
+                None => (white2, false),
+            },
+            Some(_) if window_image.is_some() => {
+                log::debug!("transparent capture skipped: the window changed between the captures");
+                return Ok(None);
+            }
+            Some([_, _, white2]) => {
+                log::debug!("transparent capture failed: the window changed between the captures");
+                (white2, false)
+            }
+        };
+        if let Some((source, _)) = window_image {
+            transparent::copy_opaque_pixels(source, &mut image, (window.bounds.x - rect.x, window.bounds.y - rect.y));
+        }
+        // The plain fallback is the window's own rectangle; the others are the whole capture rectangle.
+        let origin = if image.dimensions() == (rect.width, rect.height) { (rect.x, rect.y) } else { (window.bounds.x, window.bounds.y) };
+        if options.cursor
+            && let Some((cursor, (x, y))) = cursor_image(None)
+        {
+            image::imageops::overlay(&mut image, &cursor, (x - origin.0) as i64, (y - origin.1) as i64);
+        }
+        if transparent {
+            image = transparent::auto_crop(image);
+            if !options.shadow {
+                transparent::trim_shadow(&mut image, sys::windows::transparent::is_windows_11());
+            }
+        }
+        Ok(Some(image))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (handle, window_image, options);
+        Ok(None)
+    }
+}
+
 /// Keeps the pointer inside `rect` (desktop pixels) until called with `None` (`Helpers.LockCursorToWindow`, Windows).
 pub fn clip_cursor(rect: Option<PixelRect>) -> bool {
     #[cfg(target_os = "windows")]
@@ -376,7 +823,7 @@ impl Screenshot {
     pub fn restrict_to(&self, monitor: usize) -> Option<Screenshot> {
         let m = self.monitors.get(monitor)?.clone();
         let image = self.crop(m.bounds)?;
-        Some(Screenshot { image, origin: (m.bounds.x, m.bounds.y), monitors: vec![m], windows: self.windows.clone() })
+        Some(Screenshot { image, origin: (m.bounds.x, m.bounds.y), monitors: vec![m], windows: self.windows.clone(), pointer: self.pointer })
     }
 }
 
@@ -406,20 +853,79 @@ pub fn system_cursor_image(id: u32) -> Option<RgbaImage> {
     }
 }
 
-/// The desktop wallpaper's image file (`IDesktopWallpaperService.TryGetDesktopWallpaper`), where the platform lets
-/// it be read; Windows only for now.
-pub fn desktop_wallpaper() -> Option<std::path::PathBuf> {
-    #[cfg(target_os = "windows")]
-    {
-        sys::windows::desktop_wallpaper()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        None
-    }
+/// How the desktop shows its wallpaper (`DesktopWallpaperLayout`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WallpaperLayout {
+    /// Scaled to cover the screen, centered, cut where it overflows.
+    #[default]
+    Fill,
+    /// Scaled to fit inside the screen, centered.
+    Fit,
+    /// Scaled to the screen's width and height, ignoring its aspect ratio.
+    Stretch,
+    /// At its own size, centered.
+    Center,
+    /// At its own size, repeated from the top-left corner.
+    Tile,
+    /// One picture across all screens.
+    Span,
+}
+
+/// The desktop wallpaper (`DesktopWallpaperInfo`): its image file and how the desktop lays it out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DesktopWallpaper {
+    pub path: std::path::PathBuf,
+    pub layout: WallpaperLayout,
+}
+
+/// The desktop wallpaper (`IDesktopWallpaperService.TryGetDesktopWallpaper`), where the platform lets it be read:
+/// on Windows the system's wallpaper file, always laid out as Fill; on Linux the running desktop's setting (GNOME,
+/// Cinnamon, MATE, Xfce, KDE Plasma, LXQt, LXDE), with a JPEG XL file converted to PNG; on macOS the current
+/// desktop's picture and its placement. On Linux and macOS this runs the desktop's command-line tools, so it can take
+/// a moment.
+pub fn desktop_wallpaper() -> Option<DesktopWallpaper> {
+    sys::desktop_wallpaper()
 }
 
 /// Whether [`desktop_wallpaper`] can work on this platform (`IsSupported`), so the wallpaper background is offered.
+/// On Linux it asks once which desktops' settings can be read and remembers the answer.
 pub fn desktop_wallpaper_supported() -> bool {
-    cfg!(target_os = "windows")
+    sys::desktop_wallpaper_supported()
+}
+
+/// Starts looking the wallpaper up on a thread of its own where the lookup is slow (Linux and macOS), so a wallpaper
+/// that has to be converted is ready when it is picked (`StartDesktopWallpaperPrewarm`). There [`desktop_wallpaper`]
+/// then answers with the last lookup at once and looks up again in the background for the next call.
+pub fn prewarm_desktop_wallpaper() {
+    sys::prewarm_desktop_wallpaper()
+}
+
+/// HDR screenshot colour correction (`HDRScreenshotColorCorrection`): the parts of `image` (whose top left pixel is at
+/// `origin` on the desktop) on HDR displays are redone from those displays' own frames, so bright content is
+/// tone-mapped instead of clipped and SDR content has its real brightness ([`hdr`]). Whether anything was corrected;
+/// nothing is on SDR displays and on systems without it (Windows only, as in ShareX).
+pub fn correct_hdr(image: &mut RgbaImage, origin: (i32, i32)) -> bool {
+    let rect = PixelRect { x: origin.0, y: origin.1, width: image.width(), height: image.height() };
+    if rect.width == 0 || rect.height == 0 {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let outputs = sys::windows::hdr::corrected_outputs(rect);
+        for output in &outputs {
+            hdr::merge(image, rect, output);
+        }
+        !outputs.is_empty()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+impl Screenshot {
+    /// [`correct_hdr`] on the whole virtual screen.
+    pub fn correct_hdr(&mut self) -> bool {
+        correct_hdr(&mut self.image, self.origin)
+    }
 }

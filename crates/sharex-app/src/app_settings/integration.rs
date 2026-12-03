@@ -1,7 +1,7 @@
 //! The Application settings window's Integration page (`integration` in `ApplicationSettingsWindow.axaml`): start with
 //! the system (AS-02, on every system), the Windows card's Explorer context menu and Send To options
-//! (`WindowsIntegrationVisible`), the Chrome extension and Firefox addon cards after it (also `WindowsIntegrationVisible`,
-//! AS-04), and on Linux the file manager entries (#399, D007).
+//! (`WindowsIntegrationVisible`), the Chrome extension and Firefox addon cards after it (`WindowsIntegrationVisible`
+//! in C#, AS-04; on every system here, D074), and on Linux the file manager entries (#399, D007).
 //!
 //! The states are read once when the window opens (`RefreshIntegrations`) and kept here; a click sets the state and
 //! then writes the entries, and the box keeps the new state even if writing failed, as in the C# app.
@@ -31,28 +31,24 @@ impl gpui::Global for States {}
 
 /// Reads the states from the system (`RefreshIntegrations`); called when the window opens.
 pub(super) fn refresh(cx: &mut App) {
+    let mut states = States::default();
+    if crate::sys::shell::AVAILABLE {
+        states.upload = integration::shell_menu_enabled(ShellMenu::Upload);
+        states.image_editor = integration::shell_menu_enabled(ShellMenu::ImageEditor);
+        states.photo_editor = integration::shell_menu_enabled(ShellMenu::PhotoEditor);
+        states.send_to = integration::send_to_enabled();
+    }
+    if integration::browsers_available() {
+        states.chrome = integration::browser_enabled(Browser::Chrome);
+        states.firefox = integration::browser_enabled(Browser::Firefox);
+    }
     #[cfg(not(windows))]
     if crate::sys::shell::FILE_MANAGER_AVAILABLE {
         use crate::sys::shell::file_manager::Action;
-        cx.set_global(States {
-            fm_upload: integration::file_manager::enabled(Action::Upload),
-            fm_edit_image: integration::file_manager::enabled(Action::EditImage),
-            ..States::default()
-        });
-        return;
+        states.fm_upload = integration::file_manager::enabled(Action::Upload);
+        states.fm_edit_image = integration::file_manager::enabled(Action::EditImage);
     }
-    if !crate::sys::shell::AVAILABLE {
-        return;
-    }
-    cx.set_global(States {
-        upload: integration::shell_menu_enabled(ShellMenu::Upload),
-        image_editor: integration::shell_menu_enabled(ShellMenu::ImageEditor),
-        photo_editor: integration::shell_menu_enabled(ShellMenu::PhotoEditor),
-        send_to: integration::send_to_enabled(),
-        chrome: integration::browser_enabled(Browser::Chrome),
-        firefox: integration::browser_enabled(Browser::Firefox),
-        ..States::default()
-    });
+    cx.set_global(states);
 }
 
 fn state(cx: &App) -> States {
@@ -84,9 +80,7 @@ pub(super) fn windows_rows() -> Vec<Row> {
             ShellMenu::PhotoEditor,
             |s| s.photo_editor,
             |s, v| s.photo_editor = v,
-        )
-        // The Photo editor is not ported yet (PE-02), so the entry would only say so; it can still be turned off.
-        .enabled_when(|cx| state(cx).photo_editor),
+        ),
         Row::check(tr(m::ApplicationSettingsWindow_ShowShareXInSendToMenu), |cx| state(cx).send_to, |on, cx| {
             cx.default_global::<States>().send_to = on;
             if let Err(e) = integration::set_send_to(on) {
@@ -99,8 +93,9 @@ pub(super) fn windows_rows() -> Vec<Row> {
 }
 
 /// The Chrome extension or Firefox addon card: "Enable ... support" registers the native messaging host, and the
-/// install button, enabled while the box is ticked, opens the extension's store page. As in the C# app a failure is
-/// only logged and the box keeps its new state.
+/// install button, enabled while the box is ticked, opens the extension's store page. On Windows, as in the C# app, a
+/// failure is only logged and the box keeps its new state; on macOS and Linux (D074) it shows in an error box and a
+/// box being ticked goes back to off, as the file manager rows do.
 fn browser_card(browser: Browser, get: fn(&States) -> bool, set: fn(&mut States, bool)) -> Card {
     let (title, check, install, id) = match browser {
         Browser::Chrome => (
@@ -123,7 +118,16 @@ fn browser_card(browser: Browser, get: fn(&States) -> bool, set: fn(&mut States,
         vec![
             Row::check(tr(check), move |cx| get(&state(cx)), move |on, cx| {
                 set(cx.default_global::<States>(), on);
-                integration::set_browser(browser, on);
+                if let Err(e) = integration::set_browser(browser, on) {
+                    if on {
+                        set(cx.default_global::<States>(), false);
+                    }
+                    let window = cx.active_window();
+                    cx.defer(move |cx| {
+                        cx.refresh_windows();
+                        show_error(window, e, cx);
+                    });
+                }
             }),
             // `Button.compact` with `IsEnabled` bound to the box (`Row::Buttons` has no enabled state).
             Row::Custom(std::rc::Rc::new(move |_window, cx| {
@@ -173,14 +177,15 @@ fn show_error(window: Option<gpui::AnyWindowHandle>, message: String, cx: &mut A
 }
 
 /// The Integration page. Its first card holds start with the system: "Windows" on Windows, with the shell options
-/// after it as in the C# page, and "System" elsewhere. Linux adds its file managers' card.
+/// after it as in the C# page, and "System" elsewhere. The browser cards follow on every system; Linux adds its file
+/// managers' card.
 pub(super) fn page(cx: &App) -> Page {
     let mut first = vec![startup_row(cx)];
     if crate::sys::shell::AVAILABLE {
         first.extend(windows_rows());
     }
     let mut cards = vec![Card::new(crate::startup::section_title(), first)];
-    if crate::sys::shell::AVAILABLE {
+    if integration::browsers_available() {
         cards.push(browser_card(Browser::Chrome, |s| s.chrome, |s, v| s.chrome = v));
         cards.push(browser_card(Browser::Firefox, |s| s.firefox, |s, v| s.firefox = v));
     }

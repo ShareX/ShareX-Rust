@@ -1,0 +1,326 @@
+//! The title bar's main menu (`MenuBuilder`): the headers, the open menu under its header, and each menu's items made
+//! from the command tree with their state when they are drawn (`RefreshItems`: enabled, checked, the dynamic items).
+
+use crate::commands::{self, Dynamic, MenuNode};
+use crate::window::{access_text, PhotoEditorWindow};
+use gpui::{AnyWindowHandle, App, AppContext, Context, Entity, WeakEntity, Window};
+use sharex_l10n::{photo_editor as s, tr};
+use sharex_ui::flyout::{FlyoutEntry, FlyoutMenu, MenuLook, Toggle};
+use std::rc::Rc;
+
+/// The editor's menu look (`PhotoEditorTheme.axaml`'s `Menu`, `MenuItem` and presenter styles), measured on the C#
+/// app's File and View menus: a 1px #1E1E1E border, 4px padding and 4px scroller margins above and below, 24px rows
+/// with the text 10px in, 1px #474747 separators with 3px above and below, the check column 16px wide and 8px from the
+/// text, the input gestures 28px after the header in 11px and Fluent's 60% white, the chevron column 20px (Fluent's
+/// 12px margin and 8px path, the path scaled to 0.55 about its centre), disabled text in Fluent's 40% white
+/// (the template's brushes win over the theme's `:disabled` setter), the accent gradient under the pointer.
+pub fn menu_look(cx: &App) -> Rc<MenuLook> {
+    use sharex_theme::photo_editor::colors as c;
+    let theme = sharex_ui::Theme::get(cx);
+    let palette = sharex_theme::photo_editor::palette(&theme.palette);
+    let over = |alpha: f32| {
+        let v = (c::MENU.r as f32 + alpha * (255.0 - c::MENU.r as f32)).round() as u32;
+        sharex_theme::Rgba8::rgb((v << 16) | (v << 8) | v)
+    };
+    Rc::new(MenuLook {
+        background: c::MENU,
+        border: c::GUTTER,
+        radius: 5.0,
+        padding_y: 4.0,
+        font_family: theme.font_family,
+        text_size: 12.0,
+        line_height: theme.line_height,
+        item_height: 24.0,
+        item_padding_x: 10.0,
+        item_radius: 0.0,
+        text: c::TEXT,
+        disabled: over(0.4),
+        hover_accent: true,
+        check: palette.accent_icon,
+        check_column: 16.0,
+        check_column_when_checked: false,
+        icon_column: 0.0,
+        icon_size: 16.0,
+        icon_gap: 0.0,
+        item_margin: (0.0, 0.0),
+        radio_dot: 8.0,
+        min_width: 0.0,
+        trailing_space: 0.0,
+        check_gap: 8.0,
+        gesture: over(0.6),
+        gesture_size: 11.0,
+        gesture_margin: 28.0,
+        chevron_column: 20.0,
+        chevron_center: 4.0,
+        chevron_size: 12.0,
+        separator: c::DIVIDER,
+        separator_margin_x: 0.0,
+        separator_margin_y: 3.0,
+        palette,
+    })
+}
+
+/// Runs a command in the editor window after the menu's own update.
+fn run(view: &WeakEntity<PhotoEditorWindow>, window: AnyWindowHandle, id: String) -> impl Fn(&mut App) + 'static {
+    let view = view.clone();
+    move |cx| {
+        let (view, id) = (view.clone(), id.clone());
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                let _ = view.update(cx, |v, cx| v.execute(&id, window, cx));
+            });
+        })
+    }
+}
+
+/// The items of a menu level, with the window's state now.
+pub fn entries(nodes: &[MenuNode], dynamic: Option<Dynamic>, view: &WeakEntity<PhotoEditorWindow>, window: AnyWindowHandle, cx: &App) -> Vec<FlyoutEntry> {
+    let Some(editor) = view.upgrade() else { return Vec::new() };
+    entries_of(editor.read(cx), nodes, dynamic, view, window)
+}
+
+/// [`entries`] from the editor itself, for when it is being updated (its entity can't be read then).
+fn entries_of(editor: &PhotoEditorWindow, nodes: &[MenuNode], dynamic: Option<Dynamic>, view: &WeakEntity<PhotoEditorWindow>, window: AnyWindowHandle) -> Vec<FlyoutEntry> {
+    let mut out: Vec<FlyoutEntry> = Vec::new();
+    for node in nodes {
+        match node {
+            MenuNode::Separator => out.push(FlyoutEntry::Separator),
+            MenuNode::Command(id) => {
+                let Some(command) = commands::get(id) else { continue };
+                let mut entry = FlyoutEntry::item(command.text.clone(), "", run(view, window, id.clone())).enabled(editor.can_execute(id));
+                if let Some(gesture) = commands::gesture_of(command, &editor.settings.shortcuts).and_then(commands::first) {
+                    entry = entry.gesture(commands::display(&gesture));
+                }
+                if let Some(checked) = editor.is_checked(id) {
+                    entry = entry.toggle(Toggle::CheckBox(checked));
+                }
+                out.push(entry);
+            }
+            MenuNode::Submenu { header, children, dynamic } => {
+                let (children, dynamic) = (children.clone(), *dynamic);
+                let (view, header) = (view.clone(), header.clone());
+                out.push(FlyoutEntry::parent(header, "", move |cx| entries(&children, dynamic, &view, window, cx)));
+            }
+        }
+    }
+    if let Some(dynamic) = dynamic {
+        let items = dynamic_items(dynamic, editor, view, window);
+        // `MenuBuilder_Empty`: a disabled item stands in when the dynamic part has nothing.
+        if items.is_empty() {
+            out.push(FlyoutEntry::disabled(tr(s::MenuBuilder_Empty), ""));
+        }
+        out.extend(items);
+    }
+    out
+}
+
+/// The items made when a menu opens (`MenuNode.Dynamic`).
+fn dynamic_items(dynamic: Dynamic, editor: &PhotoEditorWindow, view: &WeakEntity<PhotoEditorWindow>, window: AnyWindowHandle) -> Vec<FlyoutEntry> {
+    let on = |f: Rc<dyn Fn(&mut PhotoEditorWindow, &mut Window, &mut Context<PhotoEditorWindow>)>| {
+        let view = view.clone();
+        move |cx: &mut App| {
+            let (view, f) = (view.clone(), f.clone());
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    let _ = view.update(cx, |v, cx| f(v, window, cx));
+                });
+            })
+        }
+    };
+    match dynamic {
+        // `RecentFiles`: the first 15 that exist, then Clear Recent File List.
+        Dynamic::RecentFiles => {
+            let mut items: Vec<FlyoutEntry> = editor
+                .menu_recent
+                .iter()
+                .cloned()
+                .map(|path| {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let open = path.clone();
+                    // Not while slow work runs: the document it works on stays the active one.
+                    FlyoutEntry::item(name, "", on(Rc::new(move |v, window, cx| {
+                        if !v.tools.busy {
+                            v.open_file(&open, window, cx);
+                        }
+                    })))
+                })
+                .collect();
+            if !items.is_empty() {
+                items.push(FlyoutEntry::Separator);
+                items.push(FlyoutEntry::item(access_text(tr(s::EditorCommands_ClearRecentFileList)).0, "", on(Rc::new(|v, window, cx| {
+                    if !v.tools.busy {
+                        v.clear_recent_files(window, cx);
+                    }
+                }))));
+            }
+            items
+        }
+        // The open documents, by their names.
+        Dynamic::Documents => editor
+            .docs
+            .iter()
+            .enumerate()
+            .map(|(i, e)| FlyoutEntry::item(e.doc.display_name(), "", on(Rc::new(move |v, _, cx| {
+                if !v.tools.busy {
+                    v.activate(i, cx);
+                }
+            }))))
+            .collect(),
+        // `LibraryNodes`: the Image Editor's effects by category, each under its `BrowserLabel`.
+        Dynamic::EffectsLibrary => {
+            let mut groups: Vec<(&'static str, Vec<FlyoutEntry>)> = Vec::new();
+            for (ty, definition) in crate::filter_commands::library_effects() {
+                let item = FlyoutEntry::item(crate::filter_commands::browser_label(definition), "", on(Rc::new(move |v, window, cx| {
+                    // Not while slow work runs: a commit under way keeps the one preview session.
+                    if !v.tools.busy {
+                        v.run_library_effect(ty, None, window, cx);
+                    }
+                })));
+                match groups.last_mut() {
+                    Some((category, items)) if *category == definition.category.name() => items.push(item),
+                    _ => groups.push((definition.category.name(), vec![item])),
+                }
+            }
+            let groups: Vec<FlyoutEntry> = groups.into_iter().map(|(category, items)| FlyoutEntry::parent(category, "", move |_| items.clone())).collect();
+            vec![FlyoutEntry::parent(access_text(tr(s::EditorCommands_EffectsLibrary)).0, "", move |_| groups.clone())]
+        }
+    }
+}
+
+/// The first item of the menu under header `index` that can be selected (`MoveSelection(First)` skips disabled
+/// items), which a menu opened from the keyboard selects.
+pub fn first_enabled(index: usize, editor: &PhotoEditorWindow, view: &WeakEntity<PhotoEditorWindow>, window: AnyWindowHandle) -> Option<usize> {
+    match commands::main_menu().get(index) {
+        Some(MenuNode::Submenu { children, dynamic, .. }) => entries_of(editor, children, *dynamic, view, window).iter().position(|e| matches!(e, FlyoutEntry::Item(i) if i.enabled)),
+        _ => None,
+    }
+}
+
+/// The menu open under the header `index`, for `view`, with item `first` selected when it opens from the keyboard.
+pub fn open(index: usize, first: Option<usize>, view: &Entity<PhotoEditorWindow>, window: &mut Window, cx: &mut App) -> Entity<FlyoutMenu> {
+    let menus = Rc::new(commands::main_menu());
+    let weak = view.downgrade();
+    let handle = window.window_handle();
+    let look = menu_look(cx);
+    let close_view = weak.clone();
+    let hook_view = weak.clone();
+    cx.new(move |_| {
+        let menu = FlyoutMenu::new(
+            format!("pe-menu-{index}"),
+            move |cx| match menus.get(index) {
+                Some(MenuNode::Submenu { children, dynamic, .. }) => entries(children, *dynamic, &weak, handle, cx),
+                _ => Vec::new(),
+            },
+            move |window, cx| {
+                let _ = close_view.update(cx, |v, cx| v.menu_closed(window, cx));
+            },
+        )
+        .look(look)
+        .menu_bar(crate::menu_keys::menu_hook(hook_view, handle))
+        .priority(4);
+        match first {
+            Some(i) => menu.focused(i),
+            None => menu,
+        }
+    })
+}
+
+/// A US layout key's character with Shift.
+fn us_shifted(c: char) -> Option<char> {
+    let shifted = match c {
+        ';' => ':',
+        '\'' => '"',
+        ',' => '<',
+        '.' => '>',
+        '/' => '?',
+        '[' => '{',
+        ']' => '}',
+        '\\' => '|',
+        '=' => '+',
+        '-' => '_',
+        '`' => '~',
+        '1' => '!',
+        '2' => '@',
+        '3' => '#',
+        '4' => '$',
+        '5' => '%',
+        '6' => '^',
+        '7' => '&',
+        '8' => '*',
+        '9' => '(',
+        '0' => ')',
+        _ => return None,
+    };
+    Some(shifted)
+}
+
+/// The header's label without its access key marker.
+pub fn header_text(index: usize) -> String {
+    access_text(tr(commands::MENU_HEADERS[index])).0
+}
+
+/// For the window's key dispatch: whether a keystroke opens a command, and which. A gesture on a digit or punctuation
+/// key also matches as the platform reports it, as the reference matches the virtual key: Windows gives the key's
+/// character on the current layout, and with Shift the shifted character without Shift (Ctrl+Shift+; comes as Ctrl
+/// and `:` on a US layout), which GPUI's keyboard mapper gives for the gesture too.
+pub fn command_for(keystroke: &gpui::Keystroke, editor: &PhotoEditorWindow, cx: &App) -> Option<&'static str> {
+    commands::find_by(&editor.settings.shortcuts, |g| keystroke_matches(g, keystroke, cx)).map(|c| c.id.as_str())
+}
+
+/// Whether a keystroke is a gesture, as [`command_for`] matches them (the Pixel editor matches its own commands with
+/// it too).
+pub fn keystroke_matches(g: &commands::Gesture, keystroke: &gpui::Keystroke, cx: &App) -> bool {
+    let m = &keystroke.modifiers;
+    let mapper = cx.keyboard_mapper().clone();
+    {
+        if commands::matches(g, &keystroke.key, m.control, m.shift, m.alt, m.platform) {
+            return true;
+        }
+        let key = commands::gpui_key(&g.key);
+        let mut chars = key.chars();
+        let Some(symbol) = (match (chars.next(), chars.next()) {
+            (Some(c), None) if !c.is_alphabetic() => Some(c),
+            _ => None,
+        }) else {
+            return false;
+        };
+        let gesture = gpui::Keystroke {
+            modifiers: gpui::Modifiers { control: g.ctrl, alt: g.alt, shift: g.shift, platform: g.meta, function: false },
+            key,
+            key_char: None,
+        };
+        let mapped = mapper.map_key_equivalent(gesture.clone(), true);
+        let inner = mapped.inner();
+        if inner.key == keystroke.key && inner.modifiers.control == m.control && inner.modifiers.shift == m.shift && inner.modifiers.alt == m.alt && inner.modifiers.platform == m.platform {
+            return true;
+        }
+        // Without a mapper of its own (X11 and Wayland, where the gesture comes back as it went in) the platform still
+        // reports the shifted character without Shift: the US layout's, as the gestures are written. (Other layouts
+        // there need the key code, which GPUI doesn't give.)
+        let unmapped = inner.key == gesture.key && inner.modifiers == gesture.modifiers;
+        unmapped && g.shift && us_shifted(symbol).is_some_and(|c| keystroke.key.chars().eq([c])) && !m.shift && m.control == g.ctrl && m.alt == g.alt && m.platform == g.meta
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn access_keys_open_their_menus() {
+        let headers: Vec<&str> = commands::MENU_HEADERS.iter().map(|h| tr(*h)).collect();
+        assert_eq!(crate::menu_keys::access_matches("f", &headers), vec![0]);
+        assert_eq!(crate::menu_keys::access_matches("v", &headers), vec![7]);
+        assert_eq!(crate::menu_keys::access_matches("w", &headers), vec![8]);
+        // Type and Filter share T.
+        assert_eq!(crate::menu_keys::access_matches("t", &headers), vec![4, 6]);
+    }
+
+    #[test]
+    fn shifted_symbols_are_the_us_layout_ones() {
+        assert_eq!(us_shifted(';'), Some(':'));
+        assert_eq!(us_shifted('\\'), Some('|'));
+        assert_eq!(us_shifted('0'), Some(')'));
+        assert_eq!(us_shifted('a'), None);
+    }
+}

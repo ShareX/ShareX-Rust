@@ -40,11 +40,22 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
     match job {
         HotkeyType::PrintScreen => capture(CaptureKind::Fullscreen, task, false, cx),
         HotkeyType::ActiveWindow => capture(CaptureKind::ActiveWindow, task, false, cx),
+        HotkeyType::CustomWindow => custom_window(task, cx),
+        HotkeyType::ActiveWindowTopMost => {
+            // `MakeActiveWindowTopMost`.
+            if sharex_capture::toggle_foreground_topmost() {
+                crate::sound::play(sharex_core::NotificationSound::ActionCompleted, &task);
+            }
+        }
         HotkeyType::ActiveMonitor => capture(CaptureKind::ActiveMonitor, task, false, cx),
         HotkeyType::RectangleRegion => capture(CaptureKind::Region, task, false, cx),
         HotkeyType::RectangleTransparent => transparent_region(task, cx),
         HotkeyType::CustomRegion => capture(CaptureKind::CustomRegion, task, false, cx),
         HotkeyType::LastRegion => capture(CaptureKind::LastRegion, task, false, cx),
+        HotkeyType::ScrollingCapture => crate::scrolling_capture_window::start_stop(task, cx),
+        HotkeyType::AutoCapture => crate::auto_capture_window::show(task, cx),
+        HotkeyType::StartAutoCapture => crate::auto_capture_window::start(task, cx),
+        HotkeyType::StopAutoCapture => crate::auto_capture_window::stop(cx),
         HotkeyType::ScreenRecorder => crate::screen_recording::start_stop_recording(
             sharex_core::enums::ScreenRecordOutput::FFmpeg,
             sharex_core::enums::ScreenRecordStartMethod::Region,
@@ -100,6 +111,10 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
             Some(ref path) => annotate_image_from_file_with_options(path, Some(task.clone()), task.image_editor_options(), cx),
             None => open_image_editor(cx),
         },
+        // `OpenPhotoEditor(filePath, safeTaskSettings)`.
+        HotkeyType::PhotoEditor => crate::photo_editor::open(file_path.clone().into_iter().collect(), None, Some(task.clone()), cx),
+        // `OpenPixelEditor(filePath, safeTaskSettings)`.
+        HotkeyType::PixelEditor => crate::pixel_editor::open(file_path.clone().into_iter().collect(), Some(task.clone()), cx),
         HotkeyType::ClassicRuler => classic_ruler(&task, cx),
         HotkeyType::OpenHistory => crate::history::open_history(cx),
         HotkeyType::Ruler => crate::ruler::open(cx),
@@ -133,6 +148,13 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::ImageConverter => crate::image_converter_window::show(Vec::new(), cx),
         HotkeyType::IconConverter => crate::icon_converter_window::show(cx),
         HotkeyType::ImageThumbnailer => crate::image_thumbnailer_window::show(cx),
+        HotkeyType::VideoThumbnailer => crate::video_thumbnailer_window::show(task, cx),
+        // `OpenVideoConverter(filePath)`.
+        HotkeyType::VideoConverter => crate::video_converter_window::show(file_path.clone(), task, cx),
+        // `OpenAnimatedGifTrimmer(filePath, safeTaskSettings)`.
+        HotkeyType::AnimatedGifTrimmer => crate::animated_gif_trimmer_window::show(file_path.clone(), task, cx),
+        // `OpenVideoTrimmer(safeTaskSettings, filePath)`.
+        HotkeyType::VideoTrimmer => crate::video_trimmer_window::show(file_path.clone(), task, cx),
         HotkeyType::ImageWatermark => crate::image_watermark_window::show(cx),
         // `OpenImageEffects(filePath)`, or the file dialog first.
         HotkeyType::ImageEffects => crate::image_effects_window::show_tool(file_path.clone(), Some(task.clone()), cx),
@@ -187,9 +209,9 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
             tasks::open_path(&folder);
         }
         HotkeyType::DisableHotkeys => {
-            let state = AppState::get_mut(cx);
-            state.config.disable_hotkeys = !state.config.disable_hotkeys;
-            let text = if state.config.disable_hotkeys { m::TaskHelpers_ToggleHotkeys_Hotkeys_disabled_ } else { m::TaskHelpers_ToggleHotkeys_Hotkeys_enabled_ };
+            let disabled = !AppState::get(cx).config.disable_hotkeys;
+            crate::hotkeys::set_disabled(disabled, cx);
+            let text = if disabled { m::TaskHelpers_ToggleHotkeys_Hotkeys_disabled_ } else { m::TaskHelpers_ToggleHotkeys_Hotkeys_enabled_ };
             crate::notification::show_task_tip(&task.general(), tr(text), "ShareX", None, cx);
         }
         HotkeyType::ExitShareX => crate::exit(cx),
@@ -235,7 +257,7 @@ impl JobWait {
 /// awaiting it. Only the jobs C# awaits hold it: the Text upload, URL upload and Shorten URL dialogs until they close,
 /// and Pin to screen (from screen) until the region is picked or the capture cancelled. Every other job starts its
 /// capture, tool or window without being awaited, so `done` is dropped before this returns. (C# also awaits Scrolling
-/// capture and OCR, which are not ported yet.)
+/// capture, whose `StartStopAsync` returns once the window is posted, and OCR, which is not ported yet.)
 pub fn execute_job_awaited(job: HotkeyType, done: JobDone, cx: &mut App) {
     let mut task = AppState::get(cx).default_task_settings();
     task.job = job;
@@ -259,6 +281,8 @@ pub enum CaptureKind {
     ActiveWindow,
     ActiveMonitor,
     Monitor(usize),
+    /// A window by its native handle (`CaptureWindow`): restored and activated first.
+    Window(u64),
     Region,
     CustomRegion,
     LastRegion,
@@ -277,6 +301,7 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
         }
     }
     let auto_hide_notification = task.general().toast_window_auto_hide;
+    let auto_hide_icons = capture_settings.capture_auto_hide_desktop_icons;
     cx.spawn(async move |cx| {
         // Hidden from the task, not here: a menu item runs inside the main window's click, where the window cannot
         // be updated, so hiding it here did nothing.
@@ -285,12 +310,28 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
             cx.background_executor().timer(Duration::from_secs_f64(delay)).await;
         }
         // `CaptureInternalAsync`: after the delay the notification closes, so one shown meanwhile is not captured,
-        // then, with the main window hidden, 250 ms let both disappear from the screen.
+        // then, with the main window or the desktop icons hidden, 250 ms let them disappear from the screen.
         if auto_hide_notification && cx.update(crate::notification::close_active) && !hide {
             cx.background_executor().timer(NOTIFICATION_GONE).await;
         }
-        if hide {
+        // `CaptureAutoHideDesktopIcons`: hidden unless a full screen application is in front, and shown again after.
+        let icons_hidden = auto_hide_icons
+            && !sharex_tools::inspect_window::is_active_window_fullscreen()
+            && sharex_capture::desktop_icons_visible()
+            && sharex_capture::set_desktop_icons_visible(false);
+        if hide || icons_hidden {
             cx.background_executor().timer(Duration::from_millis(250)).await;
+        }
+        // `CaptureWindow.Execute`: a minimized window is restored and given 250 ms, an inactive one activated and
+        // given 100 ms.
+        if let CaptureKind::Window(handle) = kind {
+            let (minimized, active) = sharex_capture::restore_and_activate_window(handle);
+            if minimized {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+            }
+            if !active {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+            }
         }
         // One that opened during the wait (an upload finishing) is closed too, and new ones wait until the screen
         // has been read.
@@ -306,8 +347,89 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
                 crate::main_window::restore_after_capture(cx);
             }
         });
+        // The screen has been read by now (a region capture works on the screenshot it took as it opened).
+        if icons_hidden {
+            sharex_capture::set_desktop_icons_visible(true);
+        }
     })
     .detach();
+}
+
+/// `TaskHelpers.GetScreenshot(taskSettings)`: the whole desktop, with the HDR colour correction when the task's
+/// capture settings ask for it (`HDRScreenshotColorCorrection`).
+pub(crate) fn capture_screen(task: &TaskSettings) -> anyhow::Result<Screenshot> {
+    let mut screenshot = sharex_capture::capture_all()?;
+    if task.capture().hdr_screenshot_color_correction {
+        screenshot.correct_hdr();
+    }
+    Ok(screenshot)
+}
+
+/// `TaskHelpers.GetScreenshot().CaptureActiveMonitor()`: the monitor under the pointer, with the cursor when the
+/// task's capture settings ask for it.
+pub(crate) fn capture_active_monitor(task: &TaskSettings) -> Option<image::RgbaImage> {
+    let mut screenshot = match capture_screen(task) {
+        Ok(s) => s,
+        Err(e) => {
+            log::error!("capture failed: {e:#}");
+            return None;
+        }
+    };
+    let cursor = screenshot.pointer();
+    if task.capture().show_cursor {
+        draw_cursor(&mut screenshot);
+    }
+    let (x, y) = cursor.unwrap_or(screenshot.origin);
+    screenshot.monitor_at(x, y).and_then(|m| screenshot.crop(m.bounds)).or(Some(screenshot.image))
+}
+
+/// `CaptureActiveWindowTransparent` and `CaptureWindowTransparent`: the window with transparent corners (and its shadow)
+/// when the task's Capture transparent is on and it isn't capturing the client area only; `None` otherwise, or when it
+/// could not be done, for the plain capture.
+fn transparent_window(handle: u64, task: &TaskSettings) -> Option<image::RgbaImage> {
+    let c = task.capture();
+    if !c.capture_transparent || c.capture_client_area {
+        return None;
+    }
+    let options = sharex_capture::TransparentOptions {
+        shadow: c.capture_shadow,
+        shadow_offset: c.capture_shadow_offset,
+        cursor: c.show_cursor,
+        auto_hide_taskbar: c.capture_auto_hide_taskbar,
+        hdr: c.hdr_screenshot_color_correction,
+    };
+    sharex_capture::capture_window_transparent(handle, &options).unwrap_or_else(|e| {
+        log::warn!("transparent window capture failed: {e:#}");
+        None
+    })
+}
+
+/// `Screenshot.CaptureWindow`: the window's rectangle out of the screenshot, or, when Auto hide taskbar is on and the
+/// taskbar overlaps it, captured again with the taskbar hidden (with the cursor and the HDR correction as the task
+/// says).
+fn window_image(rect: PixelRect, task: &TaskSettings, screenshot: &Screenshot) -> Option<image::RgbaImage> {
+    let c = task.capture();
+    // `RemoveOutsideScreenArea`: only the part on the screen, as the crop below.
+    let screen = PixelRect { x: screenshot.origin.0, y: screenshot.origin.1, width: screenshot.image.width(), height: screenshot.image.height() };
+    if c.capture_auto_hide_taskbar
+        && let Some(rect) = rect.intersect(&screen)
+    {
+        let taskbar = sharex_capture::TaskbarHidden::over(rect);
+        if taskbar.hidden() {
+            let mut image = sharex_capture::capture_rect(rect).map_err(|e| log::warn!("window capture failed: {e:#}")).ok()?;
+            drop(taskbar);
+            if c.hdr_screenshot_color_correction {
+                sharex_capture::correct_hdr(&mut image, (rect.x, rect.y));
+            }
+            if c.show_cursor
+                && let Some((cursor, (x, y))) = sharex_capture::cursor_image(None)
+            {
+                image::imageops::overlay(&mut image, &cursor, (x - rect.x) as i64, (y - rect.y) as i64);
+            }
+            return Some(image);
+        }
+    }
+    screenshot.crop(rect)
 }
 
 fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
@@ -315,10 +437,11 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
     if task.image().image_effect_only_region_capture && !matches!(kind, CaptureKind::Region | CaptureKind::LastRegion) {
         task.after_capture_job.set(sharex_core::AfterCaptureTasks::AddImageEffects, false);
     }
-    let mut screenshot = match sharex_capture::capture_all() {
+    let mut screenshot = match capture_screen(&task) {
         Ok(s) => s,
         Err(e) => {
             log::error!("capture failed: {e:#}");
+            sharex_capture::profile::finish("capture failed");
             return;
         }
     };
@@ -328,6 +451,10 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
     let interactive = kind == CaptureKind::Region || (kind == CaptureKind::LastRegion && AppState::get(cx).last_region.is_none());
     if task.capture().show_cursor && !interactive {
         draw_cursor(&mut screenshot);
+    }
+    if !interactive {
+        // No overlay follows: the measured part ends here.
+        sharex_capture::profile::finish("capture done (no overlay)");
     }
     let finish = |image: Option<image::RgbaImage>, meta: TaskMetadata, task: TaskSettings, cx: &mut App| {
         if let Some(image) = image {
@@ -347,6 +474,13 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
             let image = rect.and_then(|r| screenshot.crop(r));
             finish(image, TaskMetadata::default(), task, cx);
         }
+        CaptureKind::Window(handle) => {
+            let Some((window, client)) = sharex_capture::window_by_handle(handle) else { return };
+            let rect = if task.capture().capture_client_area { client } else { window.bounds };
+            let image = transparent_window(handle, &task).or_else(|| window_image(rect, &task, &screenshot));
+            let meta = TaskMetadata { window_title: Some(window.title), process_name: Some(window.app_name), ..Default::default() };
+            finish(image, meta, task, cx);
+        }
         CaptureKind::Monitor(index) => {
             let image = screenshot.monitors.get(index).and_then(|m| screenshot.crop(m.bounds));
             finish(image, TaskMetadata::default(), task, cx);
@@ -354,7 +488,7 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
         CaptureKind::ActiveWindow => {
             let Some((window, client)) = sharex_capture::active_window() else { return };
             let rect = if task.capture().capture_client_area { client } else { window.bounds };
-            let image = screenshot.crop(rect);
+            let image = transparent_window(window.handle, &task).or_else(|| window_image(rect, &task, &screenshot));
             let meta = TaskMetadata { window_title: Some(window.title), process_name: Some(window.app_name), ..Default::default() };
             finish(image, meta, task, cx);
         }
@@ -380,6 +514,22 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
             None => region_capture(screenshot, task, cx),
         },
         CaptureKind::Region => region_capture(screenshot, task, cx),
+    }
+}
+
+/// `CaptureCustomWindow`: the window titled `CaptureSettings.CaptureCustomWindow`, or a message when there is none.
+fn custom_window(task: TaskSettings, cx: &mut App) {
+    let title = task.capture().capture_custom_window;
+    if title.is_empty() {
+        return;
+    }
+    match sharex_capture::find_window(&title) {
+        Some(handle) => capture(CaptureKind::Window(handle), task, false, cx),
+        None => {
+            let msg = crate::message_box::MessageBox::new(tr(m::UnableToFindAWindowWithSpecifiedWindowTitle), "ShareX", crate::message_box::Buttons::Ok)
+                .icon(crate::message_box::Icon::Information);
+            crate::message_box::show_over_active(msg, |_, _, _| {}, cx);
+        }
     }
 }
 
@@ -457,7 +607,7 @@ fn region_capture(screenshot: Screenshot, task: TaskSettings, cx: &mut App) {
     options.last_regions = AppState::get(cx).last_regions.clone();
     // `ActiveMonitorMode`: only the monitor under the pointer, and the pointer stays on it.
     let screenshot = if options.active_monitor_mode {
-        let pointer = sharex_capture::cursor_position().unwrap_or(screenshot.origin);
+        let pointer = screenshot.pointer().unwrap_or(screenshot.origin);
         let monitor = screenshot.monitors.iter().position(|m| m.bounds.contains(pointer.0, pointer.1)).unwrap_or(0);
         screenshot.restrict_to(monitor).unwrap_or(screenshot)
     } else {
@@ -472,20 +622,53 @@ fn region_capture(screenshot: Screenshot, task: TaskSettings, cx: &mut App) {
         if let Some(eo) = &options.editor_options {
             editor_options_saver(Some(task.clone()))(eo, cx);
         }
-        if let sharex_region::RegionResult::Captured { image, rect, regions, window } = result {
+        if let sharex_region::RegionResult::Captured { image, rect, regions, window, window_handle } = result {
             let state = AppState::get_mut(cx);
             state.last_region = Some(rect);
             state.last_regions = regions;
+            // `TaskMetadata.UpdateInfo(windowInfo)`: the window's title and its process's name (Region Capture's window
+            // list leaves the name out).
             let meta = match window {
-                Some(w) => TaskMetadata { window_title: Some(w.title), process_name: Some(w.app_name), ..Default::default() },
+                Some(w) => {
+                    let process = if w.app_name.is_empty() { sharex_capture::process_name(w.pid) } else { w.app_name };
+                    TaskMetadata { window_title: Some(w.title), process_name: Some(process), ..Default::default() }
+                }
                 None => TaskMetadata::default(),
             };
             crate::sound::play(sharex_core::NotificationSound::Capture, &task);
-            tasks::run_capture_task(image, meta, task, cx);
+            // `CaptureWindowTransparentAsync`: a window captured whole gets its rounded corners and shadow, once the
+            // overlay is gone, around the region's own pixels.
+            let c = task.capture();
+            match window_handle.filter(|h| c.capture_transparent && sharex_capture::is_top_level_window(*h)) {
+                Some(handle) => {
+                    let options = sharex_capture::TransparentOptions {
+                        shadow: c.capture_shadow,
+                        shadow_offset: c.capture_shadow_offset,
+                        cursor: false,
+                        auto_hide_taskbar: c.capture_auto_hide_taskbar,
+                        hdr: c.hdr_screenshot_color_correction,
+                    };
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(Duration::from_millis(300)).await;
+                        cx.update(|cx| {
+                            let image = sharex_capture::capture_window_transparent_over(handle, &image, rect, &options)
+                                .unwrap_or_else(|e| {
+                                    log::warn!("transparent window capture failed: {e:#}");
+                                    None
+                                })
+                                .unwrap_or(image);
+                            tasks::run_capture_task(image, meta, task, cx);
+                        });
+                    })
+                    .detach();
+                }
+                None => tasks::run_capture_task(image, meta, task, cx),
+            }
         }
     });
     if let Err(e) = result {
         log::error!("region capture failed: {e:#}");
+        sharex_capture::profile::finish("region capture failed");
     }
 }
 
@@ -568,7 +751,7 @@ pub fn open_image_beautifier(path: Option<std::path::PathBuf>, task: TaskSetting
     match path {
         Some(path) => open(path, cx),
         None => {
-            let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+            let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(sharex_ui::open_dialog::image_file_types()), cx);
             cx.spawn(async move |cx| {
                 if let Ok(Ok(Some(paths))) = receiver.await
                     && let Some(path) = paths.into_iter().next()
@@ -613,10 +796,31 @@ fn draw_cursor(screenshot: &mut Screenshot) {
 
 /// `CaptureRegionTransparent`: a rectangle drawn over the live desktop, captured once the selection is gone.
 fn transparent_region(task: TaskSettings, cx: &mut App) {
+    transparent_region_in(task, false, cx);
+}
+
+/// `new CaptureRegionTransparent().Capture(autoHide)` from the main window's Capture menu: with `hide` the main window
+/// is hidden first (250 ms, as `CaptureBase` waits) and shown again once the region is captured or cancelled.
+pub fn transparent_region_from_menu(task: TaskSettings, hide: bool, cx: &mut App) {
+    if !hide {
+        return transparent_region_in(task, false, cx);
+    }
+    cx.spawn(async move |cx| {
+        let hidden = cx.update(crate::main_window::hide_for_capture);
+        if hidden {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+        }
+        let _ = cx.update(|cx| transparent_region_in(task, hidden, cx));
+    })
+    .detach();
+}
+
+fn transparent_region_in(task: TaskSettings, restore_main_window: bool, cx: &mut App) {
     let auto_hide_notification = task.general().toast_window_auto_hide;
     if auto_hide_notification {
         crate::notification::close_active(cx);
     }
+    let hdr = task.capture().hdr_screenshot_color_correction;
     let rc = task.capture().region_capture_options;
     let monitors = sharex_capture::monitors().unwrap_or_default();
     let all = monitors.iter().map(|m| m.bounds).reduce(|a, b| a.union(&b));
@@ -628,7 +832,12 @@ fn transparent_region(task: TaskSettings, cx: &mut App) {
     };
     let Some(screen) = screen else { return };
     let result = sharex_region::select_transparent_region(screen, rc.active_monitor_mode, cx, move |rect, cx| {
-        let Some(rect) = rect else { return };
+        let Some(rect) = rect else {
+            if restore_main_window {
+                crate::main_window::restore_after_capture(cx);
+            }
+            return;
+        };
         // A notification shown while selecting is closed too, before the frame below.
         if auto_hide_notification {
             crate::notification::close_active(cx);
@@ -640,9 +849,17 @@ fn transparent_region(task: TaskSettings, cx: &mut App) {
                 cx.background_executor().timer(NOTIFICATION_GONE).await;
             }
             let _ = cx.update(|cx| {
-                let screenshot = sharex_capture::capture_all();
+                let screenshot = sharex_capture::capture_all().map(|mut s| {
+                    if hdr {
+                        s.correct_hdr();
+                    }
+                    s
+                });
                 if auto_hide_notification {
                     crate::notification::release(cx);
+                }
+                if restore_main_window {
+                    crate::main_window::restore_after_capture(cx);
                 }
                 let mut screenshot = match screenshot {
                     Ok(s) => s,
@@ -669,6 +886,9 @@ fn transparent_region(task: TaskSettings, cx: &mut App) {
     });
     if let Err(e) = result {
         log::error!("transparent region capture failed: {e:#}");
+        if restore_main_window {
+            crate::main_window::restore_after_capture(cx);
+        }
     }
 }
 
@@ -705,18 +925,22 @@ pub fn editor_services(task: &TaskSettings) -> sharex_editor::HostServices {
         upload: Some(std::rc::Rc::new(move |image, cx| crate::upload_jobs::process_image_upload(image, upload_task.clone(), cx))),
         pin: Some(std::rc::Rc::new(move |image, cx| crate::pin_to_screen::pin_image(image, &pin_task, cx))),
         capture_region: Some(std::rc::Rc::new(move |done, cx| capture_region_image(&region_task, done, cx))),
-        capture_fullscreen: Some(std::rc::Rc::new(move |done, cx| {
-            let image = sharex_capture::capture_all().map_err(|e| log::error!("capture failed: {e:#}")).ok().map(|mut s| {
-                if fullscreen_task.capture().show_cursor {
-                    draw_cursor(&mut s);
-                }
-                s.image
-            });
-            done(image, cx);
-        })),
+        capture_fullscreen: Some(std::rc::Rc::new(move |done, cx| capture_fullscreen_image(&fullscreen_task, done, cx))),
         print: crate::sys::print::AVAILABLE.then(|| -> sharex_editor::ImageAction { std::rc::Rc::new(|image, cx| crate::print::print_image(std::sync::Arc::new(image), cx)) }),
         ..Default::default()
     }
+}
+
+/// A full screen screenshot for the editors (`GetScreenshot(taskSettings).CaptureFullscreen()`), with the cursor when
+/// the task shows it.
+pub(crate) fn capture_fullscreen_image(task: &TaskSettings, done: Box<dyn FnOnce(Option<image::RgbaImage>, &mut App)>, cx: &mut App) {
+    let image = capture_screen(task).map_err(|e| log::error!("capture failed: {e:#}")).ok().map(|mut s| {
+        if task.capture().show_cursor {
+            draw_cursor(&mut s);
+        }
+        s.image
+    });
+    done(image, cx);
 }
 
 /// A region screenshot for the editor (`GetRegionImageAsync`): Region Capture with the task's options, handing back the
@@ -728,7 +952,7 @@ pub(crate) fn capture_region_image(task: &TaskSettings, done: Box<dyn FnOnce(Opt
 /// `RegionCaptureTasks.GetRegionImageWithRectangleAsync`: lets the user select a region and hands back its image with
 /// its top left corner in desktop pixels, or `None` when the capture was cancelled.
 pub fn select_region(task: &TaskSettings, done: Box<dyn FnOnce(Option<(image::RgbaImage, (i32, i32))>, &mut App)>, cx: &mut App) {
-    let screenshot = match sharex_capture::capture_all() {
+    let screenshot = match capture_screen(task) {
         Ok(s) => s,
         Err(e) => {
             log::error!("capture failed: {e:#}");
@@ -756,6 +980,7 @@ pub fn select_region(task: &TaskSettings, done: Box<dyn FnOnce(Option<(image::Rg
     });
     if let Err(e) = result {
         log::error!("region capture failed: {e:#}");
+        sharex_capture::profile::finish("region capture failed");
         // The caller still hears that nothing was captured (a window hidden for the capture comes back).
         let done = done.borrow_mut().take();
         if let Some(done) = done {
@@ -776,7 +1001,7 @@ fn screenshots_folder_to_open(sub: std::path::PathBuf, parent: std::path::PathBu
 /// `TaskHelpers.StripMetadata()`: asks for a file (`FileHelpers.BrowseFile`), then strips it; nothing happens when
 /// the dialog is cancelled.
 fn strip_metadata_dialog(task: TaskSettings, cx: &mut App) {
-    let receiver = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+    let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::file().file_types(crate::picker_types::every_file_types()), cx);
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = receiver.await
             && let Some(file) = paths.into_iter().next()
@@ -800,8 +1025,42 @@ fn strip_metadata(path: std::path::PathBuf, task: TaskSettings, cx: &mut App) {
     .detach();
 }
 
-/// Strips `path`; the error box to show when that fails, None when it worked.
+/// The files a metadata strip is running on, by canonical path, and the signal a waiting strip wakes on.
+static STRIPPING: std::sync::LazyLock<(std::sync::Mutex<std::collections::HashSet<std::path::PathBuf>>, std::sync::Condvar)> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Holds one file for a metadata strip; dropping it lets the next strip of that file start.
+pub(crate) struct StripLock(std::path::PathBuf);
+
+impl StripLock {
+    /// Waits until no other strip holds `path` (compared by canonical path, or as given when it cannot be resolved), then
+    /// holds it. The strip runs off the UI thread, so a second press while the first still runs would strip the file
+    /// twice at once; the in-place formats fail the second open. C# strips on the UI thread, so the second press runs
+    /// after the first, and waiting here keeps that order. Blocks: call it off the UI thread.
+    pub(crate) fn acquire(path: &std::path::Path) -> Self {
+        let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let (set, signal) = &*STRIPPING;
+        let mut held = set.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        while held.contains(&key) {
+            held = signal.wait(held).unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        held.insert(key.clone());
+        StripLock(key)
+    }
+}
+
+impl Drop for StripLock {
+    fn drop(&mut self) {
+        let (set, signal) = &*STRIPPING;
+        set.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&self.0);
+        signal.notify_all();
+    }
+}
+
+/// Strips `path`, after any strip of the same file still running ([`StripLock`]); the error box to show when that
+/// fails, None when it worked.
 fn strip_failure(path: &std::path::Path) -> Option<crate::message_box::MessageBox> {
+    let _lock = StripLock::acquire(path);
     match sharex_tools::metadata::strip(path) {
         Ok(()) => None,
         Err(e) => {
@@ -813,7 +1072,7 @@ fn strip_failure(path: &std::path::Path) -> Option<crate::message_box::MessageBo
 
 #[cfg(test)]
 mod strip_metadata_tests {
-    use super::strip_failure;
+    use super::{StripLock, strip_failure};
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("sharex-strip-job-{name}-{}", std::process::id()));
@@ -885,6 +1144,85 @@ mod strip_metadata_tests {
         assert!(!has_png_chunk(&file, b"tEXt"));
         assert_eq!(png_text(&file, "Comment"), None);
         assert!(image::open(&file).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A WebP (stripped in place) with a VP8X header and an EXIF chunk of `exif_len` bytes.
+    fn save_webp_with_exif(path: &std::path::Path, exif_len: usize) {
+        fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+            out.extend_from_slice(kind);
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(data);
+            if data.len() % 2 == 1 {
+                out.push(0);
+            }
+        }
+        let mut body = b"WEBP".to_vec();
+        chunk(&mut body, b"VP8X", &[0x08, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        chunk(&mut body, b"EXIF", &vec![0xAB; exif_len]);
+        let mut riff = b"RIFF".to_vec();
+        riff.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        riff.extend_from_slice(&body);
+        std::fs::write(path, riff).unwrap();
+    }
+
+    fn has_riff_chunk(path: &std::path::Path, kind: &[u8; 4]) -> bool {
+        let bytes = std::fs::read(path).unwrap();
+        let mut pos = 12;
+        while pos + 8 <= bytes.len() {
+            let len = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().unwrap()) as usize;
+            if &bytes[pos..pos + 4] == kind {
+                return true;
+            }
+            pos += 8 + len + (len & 1);
+        }
+        false
+    }
+
+    #[test]
+    fn a_second_strip_of_the_same_file_waits_for_the_first() {
+        let dir = temp_dir("lock");
+        let file = dir.join("a.webp");
+        std::fs::write(&file, b"x").unwrap();
+        let first = StripLock::acquire(&file);
+        let (tx, rx) = std::sync::mpsc::channel();
+        // The same file by another spelling still waits: the lock is by canonical path.
+        let other_spelling = dir.join(".").join("a.webp");
+        let waiter = std::thread::spawn(move || {
+            let _second = StripLock::acquire(&other_spelling);
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(200)).is_err(), "the second strip started while the first held the file");
+        // Another file does not wait.
+        drop(StripLock::acquire(&dir.join("b.webp")));
+        drop(first);
+        rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the second strip starts once the first is done");
+        waiter.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_strips_of_one_in_place_file_at_once_both_succeed() {
+        let dir = temp_dir("concurrent");
+        let file = dir.join("a.webp");
+        save_webp_with_exif(&file, 4 * 1024 * 1024);
+        assert!(has_riff_chunk(&file, b"EXIF"));
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let strips: Vec<_> = (0..2)
+            .map(|_| {
+                let (file, barrier) = (file.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    strip_failure(&file).map(|mb| mb.text)
+                })
+            })
+            .collect();
+        for strip in strips {
+            assert_eq!(strip.join().unwrap(), None, "neither strip shows an error box");
+        }
+        assert!(!has_riff_chunk(&file, b"EXIF"));
+        assert!(has_riff_chunk(&file, b"JUNK"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

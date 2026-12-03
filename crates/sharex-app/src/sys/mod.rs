@@ -6,6 +6,9 @@
 //! changes (Windows' `UISettings`, the XDG desktop portal on Linux X11 and Wayland), and the upload progress on the
 //! main window's taskbar button.
 
+#[cfg(test)]
+pub(crate) mod test_platform;
+
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -177,9 +180,9 @@ pub mod display {
     use crate::display_diagnostics::{CaptureSettings, GpuiDisplay, OtherMonitor, Rect};
 
     #[cfg(not(windows))]
-    pub use super::display_other::{collect, is_elevated};
+    pub use super::display_other::{collect, is_elevated, os_product_name};
     #[cfg(windows)]
-    pub use super::display_windows::{collect, is_elevated};
+    pub use super::display_windows::{collect, is_elevated, os_product_name};
 
     /// What the window passes in: what GPUI and ShareX's capture code know.
     pub struct Inputs {

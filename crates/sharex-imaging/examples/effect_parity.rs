@@ -3,10 +3,12 @@
 //! cargo run -p sharex-imaging --example effect_parity -- gen <out.png>
 //!     writes the test image: gradients, hard edges, noise, text-like strokes and a half transparent corner.
 //!     `gen <out.png> <width> <height>` writes it at another size (the shapes stay where they are).
+//! cargo run -p sharex-imaging --example effect_parity -- pattern <out.png> [<width> <height>]
+//!     writes the Photo editor parity tests' translucent pattern, an input for `STRAIGHT=1` runs.
 //! cargo run -p sharex-imaging --example effect_parity --release -- time <in.png>
 //!     times every effect at its defaults.
 //! cargo run -p sharex-imaging --example effect_parity -- run <effect id> <in.png> <out.png> [key=value ...]
-//!     runs the Rust effect.
+//!     runs the Rust effect (with `STRAIGHT=1` as the Photo editor runs it, on an unpremultiplied bitmap).
 //! cargo run -p sharex-imaging --example effect_parity -- diff <a.png> <b.png> [diff.png]
 //!     prints how far apart two images are, and writes the difference amplified 8 times.
 //! cargo run -p sharex-imaging --example effect_parity -- list
@@ -22,12 +24,17 @@
 use image::{Rgba, RgbaImage};
 use sharex_imaging::effects::{self, ParamKind, Value};
 
-fn main() {
+pub fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("gen") => {
             let size = |i: usize, d: u32| args.get(i).and_then(|v| v.parse().ok()).unwrap_or(d);
             test_image(size(2, 320), size(3, 240)).save(&args[1]).expect("write the test image")
+        }
+        Some("pattern") => {
+            // The Photo editor parity tests' translucent pattern (`Fixtures.Pattern(0, ...)`), here at any size.
+            let size = |i: usize, d: u32| args.get(i).and_then(|v| v.parse().ok()).unwrap_or(d);
+            pattern(size(2, 320), size(3, 240)).save(&args[1]).expect("write the pattern")
         }
         Some("time") => {
             // Every effect at its defaults on the image, one line each: id and milliseconds.
@@ -37,6 +44,23 @@ fn main() {
                 let _ = d.apply(&src, &d.defaults());
                 println!("{}	{}", d.id, start.elapsed().as_millis());
             }
+        }
+        Some("alt") => {
+            let def = effects::find(&args[1]).expect("effect");
+            let mut out = Vec::new();
+            for p in def.params.iter() {
+                let s = match p.kind {
+                    ParamKind::Slider { max, default, tick, snap, .. } => format!("{}", if snap && tick > 0.0 { default + ((max - default) / 4.0 / tick).round_ties_even() * tick } else { default + (max - default) / 4.0 }),
+                    ParamKind::Number { max, default, .. } => format!("{}", default + ((max - default) / 4.0).round_ties_even()),
+                    ParamKind::Toggle { default } => format!("{}", !default),
+                    ParamKind::Choice { options, .. } => format!("{}", options.len() - 1),
+                    ParamKind::Color { .. } => "#B40AC81E".into(),
+                    ParamKind::Text { .. } => "Abc".into(),
+                    ParamKind::FilePath { default } => default.into(),
+                };
+                out.push(format!("{}={}", p.key, s));
+            }
+            println!("{}", out.join(" "));
         }
         Some("run") => run(&args[1], &args[2], &args[3], &args[4..]),
         Some("diff") => diff(&args[1], &args[2], args.get(3).map(String::as_str)),
@@ -49,6 +73,24 @@ fn main() {
             let mut im = RgbaImage::new(41, 41);
             im.put_pixel(20, 20, Rgba([255, 255, 255, 255]));
             im.save(&args[1]).expect("write the impulse");
+        }
+        Some("map") => {
+            // Where two images differ, one character a pixel: `.` the same, digits the largest channel difference in
+            // tens (premultiplied), `#` 100 or more. For images of a few hundred pixels across.
+            let a = image::open(&args[1]).expect("read a").to_rgba8();
+            let b = image::open(&args[2]).expect("read b").to_rgba8();
+            let pm = |p: &Rgba<u8>| [0usize, 1, 2].map(|i| ((p[i] as u32 * p[3] as u32 + 127) / 255) as i32);
+            for y in 0..a.height().min(b.height()) {
+                let line: String = (0..a.width().min(b.width()))
+                    .map(|x| {
+                        let (pa, pb) = (a.get_pixel(x, y), b.get_pixel(x, y));
+                        let (ca, cb) = (pm(pa), pm(pb));
+                        let m = (0..3).map(|i| (ca[i] - cb[i]).abs()).max().unwrap().max((pa[3] as i32 - pb[3] as i32).abs());
+                        match m { 0 => '.', 1..=9 => '1', 10..=99 => char::from(b'0' + (m / 10) as u8), _ => '#' }
+                    })
+                    .collect();
+                println!("{line}");
+            }
         }
         Some("col") => {
             let im = image::open(&args[1]).expect("read").to_rgba8();
@@ -99,6 +141,19 @@ fn test_image(w: u32, h: u32) -> RgbaImage {
     })
 }
 
+/// `Fixtures.Pattern(0, x, y, w, h)`: alpha in diagonal bands from opaque to transparent over gradients, stored
+/// premultiplied and read back straight as a PNG holds it.
+fn pattern(w: u32, h: u32) -> RgbaImage {
+    RgbaImage::from_fn(w, h, |x, y| {
+        let (x, y, w, h) = (x as i32, y as i32, w as i32, h as i32);
+        let a = [255, 255, 200, 128, 64, 0][((x / 3 + y / 5) % 6) as usize];
+        let (r, g, b) = (x * 255 / (w - 1).max(1), y * 255 / (h - 1).max(1), ((x ^ y) * 16) & 255);
+        let pm = |c: i32| (c * a + 127) / 255;
+        let un = |p: i32| if a == 0 { 0 } else { ((p * 255 + a / 2) / a).min(255) as u8 };
+        Rgba([un(pm(r)), un(pm(g)), un(pm(b)), a as u8])
+    })
+}
+
 fn parse_value(kind: ParamKind, text: &str) -> Value {
     match kind {
         ParamKind::Slider { .. } | ParamKind::Number { .. } => Value::Number(text.parse().expect("a number")),
@@ -122,9 +177,17 @@ fn run(id: &str, input: &str, output: &str, values: &[String]) {
         let i = v.index_of(k).unwrap_or_else(|| panic!("{id} has no parameter {k}"));
         v.set(i, parse_value(def.params[i].kind, text));
     }
-    let src = image::open(input).expect("read the input").to_rgba8();
+    let mut src = image::open(input).expect("read the input").to_rgba8();
+    // C# decodes the input premultiplied, and its straight mode unpremultiplies that, as the Photo editor's layers
+    // (premultiplied) hand it over; `apply` does the same for the Image Editor's.
+    if std::env::var("STRAIGHT").as_deref() == Ok("1") {
+        if let Some(held) = effects::premultiplied_round_trip(&src) {
+            src = held;
+        }
+    }
     let start = std::time::Instant::now();
-    let out = def.apply(&src, &v);
+    // STRAIGHT=1: as the Photo editor's smart filters run it, on an unpremultiplied bitmap.
+    let out = if std::env::var("STRAIGHT").as_deref() == Ok("1") { def.apply_unpremultiplied(&src, &v) } else { def.apply(&src, &v) };
     eprintln!("{id}: {} ms", start.elapsed().as_millis());
     out.save(output).expect("write the output");
 }
@@ -149,6 +212,24 @@ fn diff(a: &str, b: &str, out: Option<&str>) {
         over16 += (m > 16) as u64;
         let amp = (m as u32 * 8).min(255) as u8;
         *pd = Rgba([amp, amp, amp, 255]);
+    }
+    // WHERE=<n> lists the n pixels furthest apart (premultiplied), with both colours (straight), to find what differs.
+    if let Some(count) = std::env::var("WHERE").ok().and_then(|s| s.parse::<usize>().ok()) {
+        let mut worst: Vec<(u8, u32, u32)> = a
+            .enumerate_pixels()
+            .map(|(x, y, pa)| {
+                // Ranked premultiplied, as the summary compares them.
+                let pm = |p: &Rgba<u8>| [0usize, 1, 2].map(|i| ((p[i] as u32 * p[3] as u32 + 127) / 255) as u8);
+                let (qa, qb) = (pm(pa), pm(b.get_pixel(x, y)));
+                let m = (0..3).map(|i| qa[i].abs_diff(qb[i])).chain([pa[3].abs_diff(b.get_pixel(x, y)[3])]).max().unwrap();
+                (m, x, y)
+            })
+            .filter(|w| w.0 > 0)
+            .collect();
+        worst.sort_by(|p, q| q.0.cmp(&p.0).then((p.2, p.1).cmp(&(q.2, q.1))));
+        for (m, x, y) in worst.into_iter().take(count) {
+            println!("  ({x}, {y}) {m}: {:?} vs {:?}", a.get_pixel(x, y).0, b.get_pixel(x, y).0);
+        }
     }
     let n = (a.width() * a.height()) as f64;
     println!(

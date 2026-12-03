@@ -9,6 +9,7 @@
 //! The bottom half only draws it. Every control is one of the form's own controls, so Apply, the dirty check, the
 //! validation and the sealed-credential handling are the generic form's, unchanged.
 
+use sharex_ui::border::ScaledBorder;
 use crate::destination_form::{FieldKind, FormField, RawInput, format_label, raw_input_of};
 use crate::destination_settings_form_view::{RowControl, SettingsForm};
 use gpui::component::input::{Input, InputState};
@@ -21,7 +22,7 @@ use sharex_theme::Palette;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::fields::by_value;
 use sharex_ui::form::{check_box, combo_box, combo_list, compact_button, text_box_frame, text_box_frame_for};
-use sharex_ui::{hsla, icon};
+use sharex_ui::hsla;
 use sharex_uploaders::config::{AmazonS3Settings, AmazonS3StorageClass};
 use sharex_uploaders::s3::{S3_ENDPOINTS, s3_endpoint_for, s3_preview_url_at};
 use std::rc::Rc;
@@ -454,7 +455,7 @@ pub(crate) fn render<V: 'static>(
             .gap(px(4.0))
             .p(px(12.0))
             .rounded(px(6.0))
-            .border_1()
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .bg(hsla(p.background_main))
             .child(
@@ -705,35 +706,15 @@ fn number_editor(
     cx: &App,
 ) -> gpui::Div {
     sharex_ui::focus::skip_input(state, !enabled, cx);
-    let hover = hsla(p.control_background_hover);
-    let spin = |suffix: &str, icon_key: &'static str, delta: i64, last: bool| {
+    // A button stops at its end of the range (`SetValidSpinDirection`); with no number in the box both step.
+    let value = state.read(cx).value().trim().parse::<i64>().ok();
+    let can = |up: bool| enabled && value.is_none_or(|v| if up { v < MAX_MULTIPART_CONCURRENCY } else { v > MIN_MULTIPART_CONCURRENCY });
+    let spin = |suffix: &str, up: bool, delta: i64| {
         let state = state.clone();
-        let button = div()
-            .id(SharedString::from(format!("s3-{key}-{suffix}")))
-            .w(px(34.0))
-            .h_full()
-            .border_l_1()
-            .border_color(hsla(p.border))
-            .when(last, |d| d.rounded_tr(px(4.0)).rounded_br(px(4.0)))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(icon(
-                icon_key,
-                16.0,
-                if enabled { p.text } else { p.text_secondary },
-            ));
-        if enabled {
-            button
-                .hover(move |s| s.bg(hover))
-                .on_click(move |_, window, cx| {
-                    let next = step_concurrency(state.read(cx).value().as_ref(), delta);
-                    state.update(cx, |s, cx| s.set_value(next, window, cx));
-                })
-                .into_any_element()
-        } else {
-            button.into_any_element()
-        }
+        sharex_ui::form::spin_button(SharedString::from(format!("s3-{key}-{suffix}")), up, can(up), p, move |_, window, cx| {
+            let next = step_concurrency(state.read(cx).value().as_ref(), delta);
+            state.update(cx, |s, cx| s.set_value(next, window, cx));
+        })
     };
     div().flex().items_center().child(
         text_box_frame(enabled, p)
@@ -749,8 +730,8 @@ fn number_editor(
             )
             .child(
                 sharex_ui::text_menu::keeps_press(div().h_full().flex())
-                    .child(spin("up", sharex_icons::app::CHEVRON_UP, 1, false))
-                    .child(spin("down", sharex_icons::app::CHEVRON_DOWN, -1, true)),
+                    .child(spin("up", true, 1))
+                    .child(spin("down", false, -1)),
             ),
     )
 }
@@ -807,16 +788,7 @@ fn combo_control<V: 'static>(
             p,
             move |i, w, cx| select(i, w, cx),
         );
-        control = control.child(
-            div().absolute().top(px(34.0)).left_0().child(
-                gpui::deferred(
-                    gpui::anchored()
-                        .snap_to_window_with_margin(px(4.0))
-                        .child(list),
-                )
-                .with_priority(3),
-            ),
-        );
+        control = sharex_ui::combo::with_drop_down(control, list, 3);
     }
     control
 }

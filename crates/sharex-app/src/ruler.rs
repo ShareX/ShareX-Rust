@@ -98,7 +98,7 @@ struct Label {
 }
 
 fn shape_label(text: &str, color: Rgba8, window: &Window, theme: &Theme) -> Label {
-    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..gpui::font(theme.font_family) };
+    let font = gpui::Font { weight: FontWeight::SEMIBOLD, ..sharex_ui::fonts::font(theme.font_family) };
     let text = SharedString::from(text.to_string());
     let run = gpui::TextRun { len: text.len(), font, color: hsla(color), background_color: None, underline: None, strikethrough: None };
     let size = layout::LABEL_FONT_SIZE as f32;
@@ -426,6 +426,7 @@ impl Frame {
 
 impl Render for RulerOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let entity: Entity<Self> = cx.entity();
         let frame = self.slots.get(&window.window_handle().window_id()).map(|(monitor, _)| Frame {
             measurements: self.ruler.measurements().to_vec(),

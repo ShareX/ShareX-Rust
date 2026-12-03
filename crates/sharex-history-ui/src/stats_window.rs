@@ -1,6 +1,9 @@
 //! The Stats window (`StatsWindow.axaml`, `StatsCharts.cs`): totals, highlights, a calendar heat map, the time of
 //! day chart and the breakdowns by day of week, application, destination and file type.
 
+use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
+use sharex_ui::tooltip::TooltipExt as _;
 use chrono::{Datelike, Duration, Local, NaiveDate, Weekday};
 use gpui::{
     canvas, div, fill, point, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, Context, Corners, FontWeight,
@@ -127,8 +130,7 @@ fn share(value: usize, total: usize) -> String {
     }
     let share = value as f64 * 100.0 / total as f64;
     if (share > 0.0 && share < 10.0) || (share > 99.0 && share < 100.0) {
-        let s = format!("{share:.1}");
-        format!("{}%", s.trim_end_matches('0').trim_end_matches('.'))
+        format!("{}%", locale::decimal_up_to(share, 1))
     } else {
         format!("{}%", share.round())
     }
@@ -180,16 +182,12 @@ fn hour_span(h: usize) -> String {
 }
 
 fn compact(v: f64) -> String {
-    let short = |x: f64| {
-        let s = format!("{x:.1}");
-        s.trim_end_matches('0').trim_end_matches('.').to_string()
-    };
     if v >= 1_000_000.0 {
-        format!("{}M", short(v / 1_000_000.0))
+        format!("{}M", locale::decimal_up_to(v / 1_000_000.0, 1))
     } else if v >= 1_000.0 {
-        format!("{}k", short(v / 1_000.0))
+        format!("{}k", locale::decimal_up_to(v / 1_000.0, 1))
     } else {
-        format!("{v:.0}")
+        locale::decimal(v, 0)
     }
 }
 
@@ -232,8 +230,7 @@ fn rate(total: usize, days: usize) -> String {
         if v >= 10.0 {
             locale::number(v.round() as i64)
         } else {
-            let s = format!("{v:.1}");
-            s.trim_end_matches('0').trim_end_matches('.').to_string()
+            locale::decimal_up_to(v, 1)
         }
     };
     if per_day >= 1.0 {
@@ -391,7 +388,7 @@ pub fn open_stats_window(db_path: PathBuf, share: Option<ShareImage>, cx: &mut A
             return;
         }
     }
-    let bounds = gpui::Bounds::centered(None, gpui::size(px(1060.0), px(900.0)), cx);
+    let bounds = sharex_ui::window_place::centered(None, gpui::size(px(1060.0), px(900.0)), cx);
     let title = SharedString::from(tr(s::StatsWindow_Title));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
@@ -459,7 +456,7 @@ impl StatsView {
 }
 
 fn card(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(6.0)).p(px(12.0))
+    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0)).p(px(12.0))
 }
 
 fn section_title(text: &str, p: &Palette) -> gpui::Div {
@@ -492,7 +489,7 @@ fn stats_row(id: SharedString, label: String, label_width: f32, fraction: f32, v
         .flex()
         .items_center()
         .gap(px(10.0))
-        .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tooltip.clone(), window, cx))
+        .tip(tooltip.clone())
         .child(
             div()
                 .w(px(label_width))
@@ -513,7 +510,7 @@ fn stats_row(id: SharedString, label: String, label_width: f32, fraction: f32, v
 }
 
 fn paint_text(text: &str, origin: Point<Pixels>, size: f32, color: Hsla, weight: FontWeight, family: &'static str, window: &mut Window, cx: &mut App) -> f32 {
-    let font = gpui::Font { weight, ..gpui::font(family) };
+    let font = gpui::Font { weight, ..sharex_ui::fonts::font(family) };
     let text = SharedString::from(text.to_string());
     let run = gpui::TextRun { len: text.len(), font, color, background_color: None, underline: None, strikethrough: None };
     let line = window.text_system().shape_line(text, px(size), &[run], None);
@@ -524,7 +521,7 @@ fn paint_text(text: &str, origin: Point<Pixels>, size: f32, color: Hsla, weight:
 
 fn measure_text(text: &str, size: f32, family: &'static str, window: &mut Window) -> f32 {
     let text = SharedString::from(text.to_string());
-    let run = gpui::TextRun { len: text.len(), font: gpui::font(family), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+    let run = gpui::TextRun { len: text.len(), font: sharex_ui::fonts::font(family), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
     f32::from(window.text_system().shape_line(text, px(size), &[run], None).width)
 }
 
@@ -546,11 +543,9 @@ impl StatsView {
                 .px(px(10.0))
                 .flex()
                 .items_center()
-                .gap(px(8.0))
                 .font_weight(FontWeight::NORMAL)
                 .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, !disabled, &p).rest))
-                .child(sharex_ui::controls::button_icon(icon_key, 14.0, false, !disabled, &p))
-                .child(label)
+                .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(icon_key, size, false, !disabled, &p), sharex_ui::rounded_text::rounded_text(label)))
         };
         let share_disabled = !self.can_share();
         div()
@@ -570,7 +565,7 @@ impl StatsView {
                         let tip = SharedString::from(tr(s::StatsWindow_ShareToolTip));
                         d.child(
                             action("stats-share", i::SHARE, tr(s::StatsWindow_Share), share_disabled)
-                                .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.clone(), window, cx))
+                                .button_tip_if_enabled(!share_disabled, tip.clone())
                                 .when(!share_disabled, |d| d.on_click(cx.listener(|this, _, window, cx| this.share_page(window, cx)))),
                         )
                     }),
@@ -643,7 +638,7 @@ impl StatsView {
                     .rounded(px(3.0))
                     .bg(normal)
                     .hover(move |s| s.bg(peak))
-                    .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(tip.clone(), window, cx)),
+                    .tip(tip.clone()),
             );
         }
         let legend = KINDS.iter().map(|&kind| {
@@ -673,14 +668,20 @@ impl StatsView {
     }
 
     fn highlights(&self, stats: &HistoryStats, p: &Palette) -> impl IntoElement {
-        let highlight = |title: &str, value: String, note: AnyNote| {
+        // `SetNote`: the note's text is also its tooltip, none when it's empty.
+        let note_text = |id: &'static str, text: SharedString| {
+            let tip = (!text.is_empty()).then(|| text.clone());
+            hint(text, p).id(id).when_some(tip, |d, t| d.tip(t))
+        };
+        let highlight = |id: &'static str, title: &str, value: String, note: AnyNote| {
             card(p).flex_1().min_w_0().child(section_title(title, p).mb(px(3.0))).child(stat_value(value, 26.0, p)).child(match note {
-                AnyNote::Text(t) => hint(t, p).into_any_element(),
+                AnyNote::Text(t) => note_text(id, t.into()).into_any_element(),
                 AnyNote::Change(change, up, note) => div()
                     .flex()
                     .gap(px(5.0))
                     .child(hint(change, p).font_weight(FontWeight::SEMIBOLD).text_color(hsla(if up { p.status_success } else { p.status_error })))
-                    .child(hint(note, p))
+                    // The `*` column.
+                    .child(note_text(id, note.into()).flex_1().min_w_0())
                     .into_any_element(),
             })
         };
@@ -705,10 +706,10 @@ impl StatsView {
         div()
             .flex()
             .gap(px(8.0))
-            .child(highlight(tr(s::StatsWindow_Today), number(stats.today_tally.total()), AnyNote::Text(tally_summary(&stats.today_tally))))
-            .child(highlight(tr(s::StatsWindow_Past7Days), number(stats.past_7_days), week_note))
-            .child(highlight(tr(s::StatsWindow_Streak), days(stats.streak), AnyNote::Text(streak_note)))
-            .child(highlight(tr(s::StatsWindow_BusiestDay), busiest, AnyNote::Text(busiest_note)))
+            .child(highlight("stats-today-note", tr(s::StatsWindow_Today), number(stats.today_tally.total()), AnyNote::Text(tally_summary(&stats.today_tally))))
+            .child(highlight("stats-week-note", tr(s::StatsWindow_Past7Days), number(stats.past_7_days), week_note))
+            .child(highlight("stats-streak-note", tr(s::StatsWindow_Streak), days(stats.streak), AnyNote::Text(streak_note)))
+            .child(highlight("stats-busiest-note", tr(s::StatsWindow_BusiestDay), busiest, AnyNote::Text(busiest_note)))
     }
 
     fn calendar_card(&self, stats: &HistoryStats, colors: &StatsColors, width: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -835,7 +836,7 @@ impl StatsView {
                             let list_keys = nav.read(cx).list();
                             d.child(div().relative().child(trigger).when(self.span_open, |d| {
                                 let list = sharex_ui::form::combo_list("span-list", names, index, 140.0, list_keys, &p, move |i, w, cx| select(i, w, cx));
-                                d.child(gpui::deferred(gpui::anchored().child(div().pt(px(34.0)).child(list))).with_priority(2))
+                                sharex_ui::combo::with_drop_down(d, list, 2)
                             }))
                         }),
                 )
@@ -1091,6 +1092,7 @@ enum AnyNote {
 
 impl Render for StatsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let colors = StatsColors::new(p.kind == sharex_theme::ThemeKind::Dark, p.accent_border);
@@ -1125,7 +1127,11 @@ impl Render for StatsView {
                 page = page.child(card(&p).p(px(24.0)).flex().justify_center().child(hint(text, &p)));
             }
         }
-        let tooltip = self.hover.as_ref().map(|(_, pos, text)| (*pos, sharex_ui::tooltip::Tooltip::view(SharedString::from(text.clone()), window, cx)));
+        // `StatsChartControl.UpdateHover` opens a `ToolTip` on the chart at once, where the pointer is: Fluent's look, its
+        // text SemiBold (the chart isn't a `Button`), 20px below the pointer (measured on the C# app: the 03:00 bar's
+        // tooltip at the pointer's x and 20 below it).
+        let tip_style = sharex_ui::tooltip::TooltipStyle::theme(sharex_ui::Theme::get(cx)).with_weight(FontWeight::SEMIBOLD);
+        let tooltip = self.hover.as_ref().map(|(_, pos, text)| (*pos, sharex_ui::tooltip::Tooltip::content_styled(SharedString::from(text.clone()), tip_style.clone(), window, cx)));
         let scroll = sharex_ui::focus::keyed_scroll("stats-window", window, cx);
         sharex_ui::focus::scroll_viewer(div(), &scroll)
             .id("stats-window")
@@ -1145,7 +1151,7 @@ impl Render for StatsView {
                 cx.stop_propagation();
             }))
             .size_full()
-            .font_family(theme.font_family)
+            .text_font(theme.font_family)
             .text_size(px(13.0))
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::SEMIBOLD)
@@ -1153,17 +1159,21 @@ impl Render for StatsView {
             .bg(hsla(p.background_main))
             .overflow_y_scroll()
             .track_scroll(&scroll)
-            .child(page)
-            .vertical_scroll_bar(&scroll, cx)
-            .when_some(tooltip, |d, (pos, view)| d.child(gpui::deferred(gpui::anchored().position(pos + point(px(12.0), px(18.0))).child(view)).with_priority(4)))
+            // Before the body: deferred layers of the same priority stack in the order they are laid out, so the open
+            // list or menu in the body stays above the layer that closes it.
             .when(self.span_open, |d| {
                 let e = cx.entity().downgrade();
-                d.child(sharex_ui::flyout::dismiss_layer(move |_, cx| {
+                d.child(sharex_ui::dismiss::window_layer("stats-span-dismiss", sharex_ui::dismiss::Kind::Popup, 2, window.viewport_size(), move |_, cx| {
                     let _ = e.update(cx, |v, cx| {
                         v.span_open = false;
                         cx.notify();
                     });
                 }))
+            })
+            .child(page)
+            .vertical_scroll_bar(&scroll, cx)
+            .when_some(tooltip, |d, (pos, view)| {
+                d.child(gpui::deferred(gpui::anchored().position(pos + point(px(0.0), px(sharex_ui::tooltip::POINTER_OFFSET))).child(view)).with_priority(4))
             })
     }
 }

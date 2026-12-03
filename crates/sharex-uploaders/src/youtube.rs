@@ -4,6 +4,7 @@ use crate::config::{UploadersConfig, YouTubeVideoPrivacy};
 use crate::http::{self, Body, Job, Method};
 use crate::oauth::oauth2::{self, GOOGLE_TOKEN_ENDPOINT, OAuth2ClientConfig};
 use crate::oauth::{OAuth2Info, google_oauth2_config};
+use crate::custom::{Interaction, YouTubeVideoOptions};
 use crate::result::UploadResult;
 use serde::{Deserialize, Serialize};
 use sharex_l10n::{tr, uploaders as s};
@@ -117,29 +118,42 @@ fn check_auth(
     info.bearer_header()
 }
 
-/// Builds the JSON metadata payload for a YouTube multipart/related upload.
-pub fn build_metadata(file_name: &str, privacy: YouTubeVideoPrivacy) -> String {
+/// The options a YouTube upload starts from (`UploadCoreAsync`): the file name without its extension as the title,
+/// no description, and the configured visibility.
+pub fn default_options(file_name: &str, privacy: YouTubeVideoPrivacy) -> YouTubeVideoOptions {
     let title = Path::new(file_name)
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_else(|| file_name.to_string());
+    YouTubeVideoOptions { title, description: String::new(), visibility: privacy }
+}
+
+/// Builds the JSON metadata payload for a YouTube multipart/related upload.
+pub fn build_metadata(file_name: &str, privacy: YouTubeVideoPrivacy) -> String {
+    build_metadata_for(&default_options(file_name, privacy))
+}
+
+/// [`build_metadata`] with the title, description and visibility of `options`.
+pub fn build_metadata_for(options: &YouTubeVideoOptions) -> String {
     let payload = YouTubeVideoUpload {
         snippet: YouTubeVideoSnippet {
-            title,
-            description: String::new(),
+            title: options.title.clone(),
+            description: options.description.clone(),
             tags: None,
         },
         status: YouTubeVideoStatusUpload {
-            privacy_status: privacy,
+            privacy_status: options.visibility,
         },
     };
     serde_json::to_string(&payload).unwrap_or_default()
 }
 
 /// Uploads `data` as `file_name` to YouTube (`YouTube.UploadCoreAsync`).
-pub fn upload(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: &str) -> UploadResult {
+///
+/// With `YouTubeShowDialog` on, `interaction` asks for the title, description and visibility first.
+pub fn upload(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: &str, interaction: &dyn Interaction) -> UploadResult {
     let mut auth = config.youtube_oauth2_info.clone();
-    upload_with_auth(job, config, auth.as_mut(), data, file_name)
+    upload_with_auth(job, config, auth.as_mut(), data, file_name, interaction)
 }
 
 /// Uploads to YouTube with an explicit mutable [`OAuth2Info`] so refreshed tokens can be persisted.
@@ -149,8 +163,9 @@ pub fn upload_with_auth(
     auth: Option<&mut OAuth2Info>,
     data: Arc<[u8]>,
     file_name: &str,
+    interaction: &dyn Interaction,
 ) -> UploadResult {
-    upload_at(job, config, auth, data, file_name, API_BASE)
+    upload_at(job, config, auth, data, file_name, API_BASE, interaction)
 }
 
 /// Uploads to YouTube against a configurable API base URL, for tests.
@@ -161,12 +176,14 @@ pub fn upload_at(
     data: Arc<[u8]>,
     file_name: &str,
     api_base: &str,
+    interaction: &dyn Interaction,
 ) -> UploadResult {
     let oauth_cfg = oauth2_config_for(api_base);
-    upload_with_oauth_at(job, config, auth, &oauth_cfg, data, file_name, api_base)
+    upload_with_oauth_at(job, config, auth, &oauth_cfg, data, file_name, api_base, interaction)
 }
 
 /// Uploads to YouTube with explicit [`OAuth2ClientConfig`] and API base URL, for tests.
+#[allow(clippy::too_many_arguments)]
 pub fn upload_with_oauth_at(
     job: &Job,
     config: &UploadersConfig,
@@ -175,13 +192,26 @@ pub fn upload_with_oauth_at(
     data: Arc<[u8]>,
     file_name: &str,
     api_base: &str,
+    interaction: &dyn Interaction,
 ) -> UploadResult {
     let mut result = UploadResult::default();
     let Some(bearer) = check_auth(job, &mut result.errors, auth, oauth_cfg) else {
         return result;
     };
 
-    let metadata = build_metadata(file_name, config.youtube_privacy_type);
+    // Asked after the sign-in check, as C# asks it; a cancelled prompt uploads nothing (`UploadCoreAsync` returns
+    // null) and stops the task.
+    let mut options = default_options(file_name, config.youtube_privacy_type);
+    if config.youtube_show_dialog {
+        match interaction.youtube_video_options(&options) {
+            Some(chosen) => options = chosen,
+            None => {
+                job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                return result;
+            }
+        }
+    }
+    let metadata = build_metadata_for(&options);
     let upload_url = format!(
         "{}/upload/youtube/v3/videos?part=id,snippet,status",
         api_base.trim_end_matches('/')
@@ -322,7 +352,7 @@ mod tests {
             youtube_use_shortened_link: false,
             ..Default::default()
         };
-        let res1 = upload_at(&Job::default(), &cfg1, Some(&mut auth), Arc::from(b"MP4DATA".to_vec()), "my.clip.mp4", &base);
+        let res1 = upload_at(&Job::default(), &cfg1, Some(&mut auth), Arc::from(b"MP4DATA".to_vec()), "my.clip.mp4", &base, &crate::NoInteraction);
         assert!(res1.is_success && res1.errors.is_empty(), "{:?}", res1.errors);
         assert_eq!(res1.url, "https://www.youtube.com/watch?v=vid-1");
 
@@ -333,14 +363,14 @@ mod tests {
             youtube_use_shortened_link: true,
             ..Default::default()
         };
-        let res2 = upload_at(&Job::default(), &cfg2, Some(&mut auth), Arc::from(b"VID2".to_vec()), "demo.webm", &base);
+        let res2 = upload_at(&Job::default(), &cfg2, Some(&mut auth), Arc::from(b"VID2".to_vec()), "demo.webm", &base, &crate::NoInteraction);
         assert!(res2.is_success);
         assert_eq!(res2.url, "https://youtu.be/vid-2");
         assert_eq!(res2.errors, vec![tr(s::YouTube_Upload_failed).replace("{0}", "codec")]);
         assert_eq!(auth.token.as_ref().unwrap().access_token, "yt-tok-2");
 
         // uploadStatus=rejected
-        let res3 = upload_at(&Job::default(), &cfg2, Some(&mut auth), Arc::from(b"VID3".to_vec()), "dup.mp4", &base);
+        let res3 = upload_at(&Job::default(), &cfg2, Some(&mut auth), Arc::from(b"VID3".to_vec()), "dup.mp4", &base, &crate::NoInteraction);
         assert_eq!(res3.url, "https://youtu.be/vid-3");
         assert_eq!(res3.errors, vec![tr(s::YouTube_Upload_rejected).replace("{0}", "duplicate")]);
 
@@ -351,6 +381,58 @@ mod tests {
         assert!(reqs[0].contains(r#""privacyStatus":"unlisted""#), "{}", reqs[0]);
         assert!(reqs[1].starts_with("POST /token HTTP/1.1"), "{}", reqs[1]);
         assert!(reqs[2].contains(r#""title":"demo""#) && reqs[2].contains(r#""privacyStatus":"private""#), "{}", reqs[2]);
+    }
+
+    /// Answers the YouTube video options prompt with what it was given, and records what it was asked with.
+    struct Answer(Option<YouTubeVideoOptions>, Mutex<Vec<YouTubeVideoOptions>>);
+
+    impl Interaction for Answer {
+        fn input_box(&self, _: &str, default: &str) -> Option<String> {
+            Some(default.into())
+        }
+        fn select(&self, values: &[String]) -> Option<String> {
+            values.first().cloned()
+        }
+        fn output_box(&self, _: &str, _: &str) {}
+        fn youtube_video_options(&self, options: &YouTubeVideoOptions) -> Option<YouTubeVideoOptions> {
+            self.1.lock().unwrap().push(options.clone());
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    fn the_video_options_prompt_sets_title_description_and_visibility() {
+        let (base, recorded) = serve_sequence(vec![("200 OK", r#"{"id":"vid-9","status":{"uploadStatus":"uploaded"}}"#)]);
+        let mut auth = valid_oauth("yt-tok", "yt-ref", "2099-01-01T00:00:00Z");
+        let cfg = UploadersConfig { youtube_privacy_type: YouTubeVideoPrivacy::Private, youtube_show_dialog: true, ..Default::default() };
+        let chosen = YouTubeVideoOptions { title: "My \"clip\"".into(), description: "Line 1\nLine 2".into(), visibility: YouTubeVideoPrivacy::Unlisted };
+        let answer = Answer(Some(chosen), Mutex::new(Vec::new()));
+        let res = upload_at(&Job::default(), &cfg, Some(&mut auth), Arc::from(b"VID".to_vec()), "clip.final.mp4", &base, &answer);
+        assert!(res.is_success, "{:?}", res.errors);
+        // It opened with the file name without its extension, no description and the configured visibility.
+        let asked = YouTubeVideoOptions { title: "clip.final".into(), description: String::new(), visibility: YouTubeVideoPrivacy::Private };
+        assert_eq!(*answer.1.lock().unwrap(), [asked]);
+        let reqs = recorded.lock().unwrap();
+        assert!(reqs[0].contains(r#""title":"My \"clip\"""#), "{}", reqs[0]);
+        assert!(reqs[0].contains(r#""description":"Line 1\nLine 2""#), "{}", reqs[0]);
+        assert!(reqs[0].contains(r#""privacyStatus":"unlisted""#), "{}", reqs[0]);
+    }
+
+    #[test]
+    fn a_cancelled_video_options_prompt_uploads_nothing_and_stops_the_task() {
+        let mut auth = valid_oauth("yt-tok", "yt-ref", "2099-01-01T00:00:00Z");
+        let cfg = UploadersConfig { youtube_show_dialog: true, ..Default::default() };
+        let job = Job::default();
+        let answer = Answer(None, Mutex::new(Vec::new()));
+        // No server: a request would fail with an error.
+        let res = upload_at(&job, &cfg, Some(&mut auth), Arc::from(b"VID".to_vec()), "clip.mp4", "http://127.0.0.1:9", &answer);
+        assert!(!res.is_success && res.errors.is_empty() && res.url.is_empty(), "{:?}", res.errors);
+        assert!(job.is_cancelled());
+        // With the prompt off it isn't asked.
+        let cfg = UploadersConfig { youtube_show_dialog: false, ..Default::default() };
+        let quiet = Answer(None, Mutex::new(Vec::new()));
+        let _ = upload_at(&Job::default(), &cfg, Some(&mut auth), Arc::from(b"VID".to_vec()), "clip.mp4", "http://127.0.0.1:9", &quiet);
+        assert!(quiet.1.lock().unwrap().is_empty());
     }
 
     #[test]
