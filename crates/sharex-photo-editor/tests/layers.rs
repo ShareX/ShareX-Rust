@@ -641,7 +641,8 @@ fn freetype_version_tolerance(name: &str, version: (u32, u32, u32)) -> Option<(u
         return Some((25, 1));
     }
     // A colour bitmap scaled through a rotation runs in the float pipeline, a step off in a few channels (FreeType
-    // only loads the bitmap, so this doesn't change with its version).
+    // only loads the bitmap, so this doesn't change with its version). Measured on x86-64: on ARM64 Skia has a legacy
+    // affine filter (NEON) that C# would take instead.
     if name == "colour/rotated" {
         return Some((1, 17));
     }

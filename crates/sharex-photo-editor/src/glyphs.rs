@@ -724,6 +724,8 @@ fn strikes() -> &'static Mutex<HashMap<StrikeKey, Arc<CachedStrike>>> {
 /// Bounds on the caches, which are cleared when they fill up.
 const MAX_STRIKES: usize = 64;
 const MAX_GLYPHS_PER_STRIKE: usize = 4096;
+/// The largest bitmap glyph image kept in a strike's cache (a megabyte).
+const MAX_CACHED_BITMAP_PIXELS: usize = 1 << 18;
 
 impl Strike {
     /// The strike `SkStrikeSpec::MakeMask` makes for the font and device matrix, with `computeMatrices(kVertical)`;
@@ -830,7 +832,8 @@ impl Strike {
         made
     }
 
-    /// A bitmap-only face's glyph image at a subpixel step, cached by glyph and step; `None` when it has none.
+    /// A bitmap-only face's glyph image at a subpixel step, cached by glyph and step (an image over a megabyte is made
+    /// again each time instead, as the cache counts entries, not bytes); `None` when it has none.
     fn bitmap_image(&self, glyph: u16, sub: (u8, u8)) -> Option<Arc<ColorImage>> {
         let key = (glyph, sub.0, sub.1, 0);
         if let Some(found) = self.cached.color_images.lock().unwrap().get(&key) {
@@ -840,6 +843,9 @@ impl Strike {
             GlyphImage::Bitmap { left, top, width, height, pixels } => Some(Arc::new(ColorImage { left, top, width, height, pixels })),
             _ => None,
         };
+        if made.as_ref().is_some_and(|image| image.pixels.len() > MAX_CACHED_BITMAP_PIXELS) {
+            return made;
+        }
         let mut images = self.cached.color_images.lock().unwrap();
         if images.len() >= MAX_GLYPHS_PER_STRIKE {
             images.clear();

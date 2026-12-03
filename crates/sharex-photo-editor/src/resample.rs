@@ -640,8 +640,13 @@ fn nearest_level<'a>(src: Src<'a>, inv: &Matrix, prebuilt: Option<&'a [Level]>, 
     (chosen.src(src.ch), Matrix::concat(&scale, inv))
 }
 
-/// `SkBitmapProcState` filtering (`filter_scale` with clamped tiles, then `S32_alpha_D32_filter_DX`): each span's first
-/// pixel center mapped in floats and moved back half a pixel, stepped in 32.32 fixed point; the two texels on each
+/// How many pixels `shadeSpan` maps and samples at once when filtering through scale and translate
+/// (`maxCountForBufferSize` of its 128-word buffer: `(512 - 4) >> 1 >> 1`).
+const LEGACY_FILTER_CHUNK: usize = 127;
+
+/// `SkBitmapProcState` filtering (`filter_scale` with clamped tiles, then `S32_alpha_D32_filter_DX`): the first
+/// pixel center of each span, and of each 127-pixel chunk of it, mapped in floats and moved back half a pixel, stepped
+/// in 32.32 fixed point; the two texels on each
 /// axis and a 4-bit weight between them from the 16.16 position, `(a * (16 - w) + b * w)` across then down, divided by
 /// 256 once. Blended with `SkBlitRow`'s Source Over. Positions that land on whole pixels (to 1/256) or a source wider
 /// or taller than 14 bits sample the nearest texel instead.
@@ -673,19 +678,21 @@ fn legacy_bilerp(dst: &mut Dst, src: Src, inv: &Matrix, cov: &Coverage) {
     par_rows(dst, cov.y0, cov.y0 + cov.h, cov.w, |dst, y0, y1| for y in y0..y1 {
         let mut fx = 0i64;
         let mut rows = (0, 0, 0);
-        let mut in_span = false;
+        // Pixels left in the chunk `shadeSpan` maps at once; 0 outside a span.
+        let mut left = 0;
         for x in cov.x0..cov.x0 + cov.w {
             let c = cov.get(x, y);
             if c == 0 {
-                in_span = false;
+                left = 0;
                 continue;
             }
-            if !in_span {
-                in_span = true;
+            if left == 0 {
+                left = LEGACY_FILTER_CHUNK;
                 let (px, py) = ((x as f32 + 0.5) * v[0] + v[2], (y as f32 + 0.5) * v[4] + v[5]);
                 fx = fractional(px).wrapping_sub(BIAS);
                 rows = pack((fractional(py).wrapping_sub(BIAS) >> 16) as i32, maxy);
             }
+            left -= 1;
             let (x0, x1, wx) = pack((fx >> 16) as i32, maxx);
             fx = fx.wrapping_add(dx);
             let (r0, r1, wy) = rows;
