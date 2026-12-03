@@ -22,6 +22,8 @@ struct State {
     binary: bool,
     refuse_stor_without_dir: bool,
     read_delay_ms: u64,
+    /// Control connections accepted.
+    connections: usize,
 }
 
 #[derive(Default)]
@@ -34,6 +36,8 @@ struct Config {
     epsv: bool,
     /// Answers STOR with 150 and never opens the data connection.
     no_data: bool,
+    /// Knows `MLSD` (otherwise it answers 502 and the client lists with `LIST`).
+    mlsd: bool,
 }
 
 struct Fake {
@@ -119,6 +123,7 @@ fn start(cfg: Config) -> Fake {
     std::thread::spawn(move || {
         for conn in listener.incoming() {
             let Ok(conn) = conn else { break };
+            st.lock().unwrap().connections += 1;
             let (st, cfg) = (st.clone(), cfg.clone());
             std::thread::spawn(move || serve(conn, st, cfg));
         }
@@ -136,6 +141,7 @@ fn serve(conn: TcpStream, st: Arc<Mutex<State>>, cfg: Arc<Config>) {
     let mut active: Option<SocketAddr> = None;
     let mut user_ok = false;
     let mut prot_p = false;
+    let mut rename_from: Option<String> = None;
     while let Some(line) = ctrl.read_line() {
         let (cmd, arg) = line.split_once(' ').unwrap_or((line.as_str(), ""));
         let cmd = cmd.to_ascii_uppercase();
@@ -179,11 +185,99 @@ fn serve(conn: TcpStream, st: Arc<Mutex<State>>, cfg: Arc<Config>) {
                 ctrl.reply("200 port ok");
             }
             "MKD" => {
-                st.lock().unwrap().dirs.insert(arg.to_string());
-                ctrl.reply("257 created");
+                if st.lock().unwrap().dirs.insert(key(arg)) {
+                    ctrl.reply("257 created");
+                } else {
+                    ctrl.reply("550 already exists");
+                }
             }
-            "CWD" | "NOOP" => ctrl.reply("250 ok"),
+            "CWD" => ctrl.reply("250 ok"),
+            "NOOP" => ctrl.reply("200 ok"),
+            "MLSD" if !cfg.mlsd => ctrl.reply("502 not implemented"),
+            "MLSD" | "LIST" => {
+                let dir = key(arg);
+                let lines = {
+                    let s = st.lock().unwrap();
+                    (dir.is_empty() || s.dirs.contains(&dir)).then(|| listing(&s, &dir, cmd == "MLSD"))
+                };
+                let Some(lines) = lines else {
+                    ctrl.reply("550 no such directory");
+                    continue;
+                };
+                ctrl.reply("150 listing");
+                match open_data(&mut pasv, &mut active) {
+                    Some(data) => {
+                        send_data(&cfg, prot_p, data, lines.as_bytes());
+                        ctrl.reply("226 done");
+                    }
+                    None => ctrl.reply("425 no data connection"),
+                }
+            }
+            "RETR" => {
+                let Some(body) = st.lock().unwrap().files.get(&key(arg)).cloned() else {
+                    ctrl.reply("550 no such file");
+                    continue;
+                };
+                ctrl.reply("150 sending");
+                match open_data(&mut pasv, &mut active) {
+                    Some(data) => {
+                        send_data(&cfg, prot_p, data, &body);
+                        ctrl.reply("226 done");
+                    }
+                    None => ctrl.reply("425 no data connection"),
+                }
+            }
+            "DELE" => {
+                let removed = st.lock().unwrap().files.remove(&key(arg)).is_some();
+                ctrl.reply(if removed { "250 deleted" } else { "550 no such file" });
+            }
+            "RMD" => {
+                let dir = key(arg);
+                let reply = {
+                    let mut s = st.lock().unwrap();
+                    let inside = format!("{dir}/");
+                    let empty = !s.files.keys().chain(s.dirs.iter()).any(|k| k.starts_with(&inside));
+                    if !s.dirs.contains(&dir) {
+                        "550 no such directory"
+                    } else if !empty {
+                        "550 directory not empty"
+                    } else {
+                        s.dirs.remove(&dir);
+                        "250 removed"
+                    }
+                };
+                ctrl.reply(reply);
+            }
+            "RNFR" => {
+                let from = key(arg);
+                let exists = {
+                    let s = st.lock().unwrap();
+                    s.files.contains_key(&from) || s.dirs.contains(&from)
+                };
+                if exists {
+                    rename_from = Some(from);
+                    ctrl.reply("350 ready");
+                } else {
+                    ctrl.reply("550 no such file");
+                }
+            }
+            "RNTO" => {
+                let Some(from) = rename_from.take() else {
+                    ctrl.reply("503 RNFR first");
+                    continue;
+                };
+                let to = key(arg);
+                {
+                    let mut s = st.lock().unwrap();
+                    let inside = format!("{from}/");
+                    let moved = |k: &String| if *k == from { Some(to.clone()) } else { k.strip_prefix(&inside).map(|rest| format!("{to}/{rest}")) };
+                    s.files = std::mem::take(&mut s.files).into_iter().map(|(k, v)| (moved(&k).unwrap_or(k), v)).collect();
+                    s.dirs = std::mem::take(&mut s.dirs).into_iter().map(|k| moved(&k).unwrap_or(k)).collect();
+                }
+                ctrl.reply("250 renamed");
+            }
             "STOR" => {
+                let arg = &key(arg);
                 let dir = arg.rsplit_once('/').map(|(d, _)| d.to_string());
                 let missing = {
                     let s = st.lock().unwrap();
@@ -227,6 +321,55 @@ fn serve(conn: TcpStream, st: Arc<Mutex<State>>, cfg: Arc<Config>) {
                 return;
             }
             _ => ctrl.reply("502 not implemented"),
+        }
+    }
+}
+
+/// A path as the fake keeps it: without the leading `/` of an absolute path.
+fn key(path: &str) -> String {
+    path.trim_start_matches('/').trim_end_matches('/').to_string()
+}
+
+fn parent_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(p, _)| p)
+}
+
+/// The folder's `MLSD` lines (with its own `cdir` entry first) or Unix `LIST` lines (with `total`, `.` and `..`).
+fn listing(s: &State, dir: &str, mlsd: bool) -> String {
+    let mut out = String::new();
+    if mlsd {
+        out.push_str(&format!("type=cdir;modify=20260101000000; /{dir}\r\n"));
+    } else {
+        out.push_str("total 2\r\ndrwxr-xr-x 2 owner group 0 Jan 01 2026 .\r\ndrwxr-xr-x 2 owner group 0 Jan 01 2026 ..\r\n");
+    }
+    for d in s.dirs.iter().filter(|d| parent_of(d) == dir) {
+        let name = d.rsplit('/').next().unwrap();
+        out.push_str(&if mlsd { format!("type=dir;modify=20260102030405; {name}\r\n") } else { format!("drwxr-xr-x 2 owner group 0 Jan 02 2026 {name}\r\n") });
+    }
+    for (f, body) in s.files.iter().filter(|(f, _)| parent_of(f) == dir) {
+        let name = f.rsplit('/').next().unwrap();
+        let n = body.len();
+        out.push_str(&if mlsd { format!("type=file;size={n};modify=20260102030405; {name}\r\n") } else { format!("-rw-r--r-- 1 owner group {n} Jan 02 2026 {name}\r\n") });
+    }
+    out
+}
+
+fn open_data(pasv: &mut Option<TcpListener>, active: &mut Option<SocketAddr>) -> Option<TcpStream> {
+    if let Some(l) = pasv.take() { l.accept().ok().map(|(s, _)| s) } else { active.take().and_then(|a| TcpStream::connect(a).ok()) }
+}
+
+/// Sends `bytes` on the data connection (in TLS after `PROT P`) and closes it.
+fn send_data(cfg: &Config, prot_p: bool, data: TcpStream, bytes: &[u8]) {
+    match (&cfg.tls, prot_p) {
+        (Some(tls), true) => {
+            let mut s = StreamOwned::new(ServerConnection::new(tls.clone()).unwrap(), data);
+            let _ = s.write_all(bytes);
+            s.conn.send_close_notify();
+            let _ = s.flush();
+        }
+        _ => {
+            let mut d = data;
+            let _ = d.write_all(bytes);
         }
     }
 }
@@ -921,5 +1064,168 @@ mod routing {
         let mut h = hotkeys.clone();
         let bad = repair_hotkey_overrides(&mut h, &preview, &table);
         assert!(bad.changed == 0 && !bad.unmatched.is_empty(), "{:?}", bad.unmatched);
+    }
+}
+
+/// The Remote storage browser's FTP and FTPS storage against the fake server.
+mod remote_storage {
+    use super::*;
+    use sharex_uploaders::remote_storage::{ftp_provider, RemoteStorageError, RemoteStorageItem, RemoteStorageProvider};
+
+    fn seeded(cfg: Config) -> Fake {
+        let fake = start(cfg);
+        {
+            let mut s = fake.state.lock().unwrap();
+            s.dirs.extend(["pics".to_string(), "pics/old".to_string(), "Docs".to_string()]);
+            s.files.insert("pics/a.png".into(), b"\x00\x01png\r\n".to_vec());
+            s.files.insert("pics/old/b.png".into(), b"old".to_vec());
+            s.files.insert("root.txt".into(), b"hello".to_vec());
+        }
+        fake
+    }
+
+    fn provider(account: FtpAccount, allow_upload: bool) -> Box<dyn RemoteStorageProvider> {
+        ftp_provider(account, opts(), allow_upload)
+    }
+
+    fn folder(path: &str) -> RemoteStorageItem {
+        RemoteStorageItem { name: path.rsplit('/').next().unwrap().into(), path: path.into(), is_folder: true, size: None, modified: None }
+    }
+
+    fn file(path: &str) -> RemoteStorageItem {
+        RemoteStorageItem { is_folder: false, ..folder(path) }
+    }
+
+    fn names(items: &[RemoteStorageItem]) -> Vec<(&str, &str, bool)> {
+        items.iter().map(|i| (i.name.as_str(), i.path.as_str(), i.is_folder)).collect()
+    }
+
+    /// Everything the browser does, on one provider: the connection is kept between the calls.
+    fn browse(fake: &Fake, p: &dyn RemoteStorageProvider) {
+        let job = Job::default();
+        let root = p.items(&job, "").unwrap();
+        assert_eq!(names(&root), [("Docs", "Docs", true), ("pics", "pics", true), ("root.txt", "root.txt", false)]);
+        assert_eq!(root[2].size, Some(5));
+        assert!(root[0].size.is_none());
+        assert_eq!(root[2].modified.map(|m| m.format("%m-%d").to_string()).as_deref(), Some("01-02"));
+        let pics = p.items(&job, "/pics/").unwrap();
+        assert_eq!(names(&pics), [("old", "pics/old", true), ("a.png", "pics/a.png", false)]);
+
+        assert!(p.has_children(&job, &folder("pics")).unwrap());
+        assert!(!p.has_children(&job, &folder("Docs")).unwrap());
+        assert!(matches!(p.has_children(&job, &file("root.txt")), Err(RemoteStorageError::Invalid(_))));
+
+        let mut out = Vec::new();
+        p.download(&job, &pics[1], &mut out).unwrap();
+        assert_eq!(out, b"\x00\x01png\r\n", "binary bytes come back untouched");
+        assert!(matches!(p.download(&job, &pics[0], &mut Vec::new()), Err(RemoteStorageError::Invalid(_))));
+        assert!(matches!(p.download(&job, &file("missing.png"), &mut Vec::new()), Err(RemoteStorageError::Failed(_))));
+
+        p.upload(&job, "Docs", "new file.bin", b"\x00\xffdata").unwrap();
+        assert_eq!(fake.state.lock().unwrap().files.get("Docs/new file.bin").unwrap(), b"\x00\xffdata");
+        assert!(matches!(p.upload(&job, "Docs", "../x", b"x"), Err(RemoteStorageError::Invalid(_))));
+
+        p.create_folder(&job, "Docs", "Sub").unwrap();
+        assert!(fake.state.lock().unwrap().dirs.contains("Docs/Sub"));
+        assert_eq!(p.create_folder(&job, "Docs", "Sub"), Err(RemoteStorageError::Failed("Creating the folder failed.".into())));
+
+        p.rename(&job, &file("Docs/new file.bin"), "renamed.bin").unwrap();
+        p.rename(&job, &folder("pics"), "photos").unwrap();
+        {
+            let s = fake.state.lock().unwrap();
+            assert!(s.files.contains_key("Docs/renamed.bin") && !s.files.contains_key("Docs/new file.bin"));
+            assert!(s.files.contains_key("photos/old/b.png") && s.dirs.contains("photos/old"), "{:?}", s.dirs);
+        }
+
+        // A folder goes with everything in it; the server refuses to remove a folder that is not empty.
+        p.delete(&job, &folder("photos")).unwrap();
+        p.delete(&job, &file("root.txt")).unwrap();
+        {
+            let s = fake.state.lock().unwrap();
+            assert!(!s.dirs.iter().any(|d| d.starts_with("photos")) && !s.files.keys().any(|f| f.starts_with("photos/")), "{:?}", s.dirs);
+            assert!(!s.files.contains_key("root.txt"));
+        }
+        assert_eq!(names(&p.items(&job, "").unwrap()), [("Docs", "Docs", true)]);
+        // One login for all of it: the session was kept and checked with NOOP.
+        assert_eq!(fake.state.lock().unwrap().connections, 1);
+    }
+
+    #[test]
+    fn lists_downloads_uploads_renames_and_deletes_with_list() {
+        let fake = seeded(plain());
+        let p = provider(account(fake.port), true);
+        browse(&fake, p.as_ref());
+        let s = fake.state.lock().unwrap();
+        assert!(s.commands.iter().any(|c| c.starts_with("MLSD")) && s.commands.iter().any(|c| c.starts_with("LIST")), "MLSD is tried once, then LIST");
+        assert_eq!(s.commands.iter().filter(|c| c.starts_with("MLSD")).count(), 1, "{:?}", s.commands);
+    }
+
+    #[test]
+    fn lists_with_mlsd_when_the_server_knows_it() {
+        let fake = seeded(Config { mlsd: true, ..plain() });
+        let p = provider(account(fake.port), true);
+        browse(&fake, p.as_ref());
+        assert!(!fake.state.lock().unwrap().commands.iter().any(|c| c.starts_with("LIST")));
+    }
+
+    #[test]
+    fn explicit_ftps_lists_and_downloads_over_a_protected_channel() {
+        let (tls, cert) = tls_material("remote-storage");
+        let fake = seeded(Config { tls: Some(tls), epsv: true, mlsd: true, ..Default::default() });
+        let p = provider(ftps(fake.port, Some(&cert), false), true);
+        assert!(p.display_name().starts_with("FTPS - Fake (127.0.0.1:"), "{}", p.display_name());
+        let job = Job::default();
+        assert_eq!(names(&p.items(&job, "pics").unwrap()), [("old", "pics/old", true), ("a.png", "pics/a.png", false)]);
+        let mut out = Vec::new();
+        p.download(&job, &file("pics/old/b.png"), &mut out).unwrap();
+        assert_eq!(out, b"old");
+        p.upload(&job, "", "up.txt", b"tls").unwrap();
+        assert_eq!(fake.state.lock().unwrap().files.get("up.txt").unwrap(), b"tls");
+        assert!(fake.state.lock().unwrap().commands.iter().any(|c| c == "PROT P"));
+    }
+
+    #[test]
+    fn active_mode_lists_and_downloads() {
+        let fake = seeded(plain());
+        let p = provider(FtpAccount { is_active: true, ..account(fake.port) }, true);
+        let job = Job::default();
+        assert_eq!(p.items(&job, "").unwrap().len(), 3);
+        let mut out = Vec::new();
+        p.download(&job, &file("root.txt"), &mut out).unwrap();
+        assert_eq!(out, b"hello");
+    }
+
+    #[test]
+    fn uploads_are_refused_when_uploading_is_off_and_a_cancelled_job_sends_nothing() {
+        let fake = seeded(plain());
+        let p = provider(account(fake.port), false);
+        assert!(!p.capabilities().upload && p.capabilities().download);
+        assert_eq!(p.upload(&Job::default(), "", "a.txt", b"x"), Err(RemoteStorageError::Invalid("Uploading is disabled.".into())));
+        let job = Job::default();
+        job.cancel.store(true, Ordering::Relaxed);
+        assert_eq!(p.items(&job, ""), Err(RemoteStorageError::Cancelled));
+        assert_eq!(p.delete(&job, &file("root.txt")), Err(RemoteStorageError::Cancelled));
+        assert_eq!(fake.state.lock().unwrap().connections, 0);
+    }
+
+    #[test]
+    fn a_wrong_password_fails_without_showing_it() {
+        let fake = seeded(plain());
+        let p = provider(FtpAccount { password: Some("wrong-password-xyz".into()), ..account(fake.port) }, true);
+        match p.items(&Job::default(), "") {
+            Err(RemoteStorageError::Failed(m)) => assert!(m.contains("530") && !m.contains("wrong-password"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn urls_are_the_accounts_http_urls_of_files() {
+        let p = provider(account(21), true);
+        assert_eq!(p.url(&file("pics/a b.png")).as_deref(), Some("http://files.example.com/pics/a%20b.png"));
+        assert_eq!(p.url(&file("top.png")).as_deref(), Some("http://files.example.com/top.png"));
+        assert_eq!(p.url(&folder("pics")), None);
+        assert_eq!(p.display_path("pics/old"), "ftp://127.0.0.1:21/pics/old");
+        assert_eq!(p.parent_path("pics/old"), Some("pics".into()));
+        assert_eq!(p.root_display_name(), "Fake (127.0.0.1:21)");
     }
 }
