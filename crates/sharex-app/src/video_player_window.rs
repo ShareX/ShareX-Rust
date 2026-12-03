@@ -163,7 +163,9 @@ impl VideoPlayerWindow {
         if !path.is_file() {
             return self.fail(tr(t::VideoTrimmer_InvalidVideo).to_owned(), window, cx);
         }
-        match Player::open(&path) {
+        // The Video player has no task of its own: the default task's FFmpeg, which decodes on Linux.
+        let ffmpeg = crate::video_thumbnailer_window::ffmpeg_path(&crate::state::AppState::get(cx).config.default_task_settings, cx);
+        match Player::open(&path, &ffmpeg) {
             Ok(player) => {
                 player.set_volume(self.volume);
                 player.set_muted(self.muted);
