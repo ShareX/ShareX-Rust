@@ -719,7 +719,7 @@ impl PhotoEditorWindow {
     }
 
     /// An item's action: the command runs after the menu has closed.
-    fn run_later(&self, id: &str, window: &Window) -> impl Fn(&mut gpui::App) + 'static {
+    pub(crate) fn run_later(&self, id: &str, window: &Window) -> impl Fn(&mut gpui::App) + 'static {
         let (handle, id) = (window.window_handle(), id.to_string());
         move |cx: &mut gpui::App| {
             let id = id.clone();
@@ -734,7 +734,7 @@ impl PhotoEditorWindow {
     }
 
     /// Opens a menu at `at` in the dock's menu slot: a context menu, or a button's flyout (`Popup` light dismiss).
-    fn open_flyout(&mut self, at: Point<Pixels>, entries: Vec<FlyoutEntry>, context: bool, cx: &mut Context<Self>) {
+    pub(crate) fn open_flyout(&mut self, at: Point<Pixels>, entries: Vec<FlyoutEntry>, context: bool, cx: &mut Context<Self>) {
         let entries = Rc::new(entries);
         let look = crate::menu_bar::menu_look(cx);
         let close_view = cx.entity().downgrade();

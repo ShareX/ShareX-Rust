@@ -85,6 +85,8 @@ pub fn open(owner: Option<crate::platform::Owner>, owner_rect: Option<crate::act
         }
         _ => (sharex_ui::window_place::centered(None, size, cx), None),
     };
+    // On X11 it is placed as it opens, centred on the toolbar as Avalonia places it there.
+    let bounds = owner_rect.map_or(bounds, |r| sharex_ui::window_place::opens_centered_on(bounds, (r.x, r.y, r.width, r.height)));
     let title = SharedString::from(tr(m::ActionsToolbarEditorWindow_Title));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),

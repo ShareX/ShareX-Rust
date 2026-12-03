@@ -135,7 +135,7 @@ jobs:
       - name: Exclude build directories from Windows Defender
         shell: pwsh
         run: |
-          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:LOCALAPPDATA\ort.pyke.io") | Where-Object { $_ }
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:LOCALAPPDATA\sharex-build\onnxruntime") | Where-Object { $_ }
           foreach ($p in $paths) {
             try { Add-MpPreference -ExclusionPath $p -ErrorAction SilentlyContinue } catch {}
           }
@@ -162,10 +162,10 @@ jobs:
       - name: Cache ONNX Runtime binaries
         uses: actions/cache@v4
         with:
-          path: ~/AppData/Local/ort.pyke.io
-          key: ort-Windows-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
+          path: ~/AppData/Local/sharex-build/onnxruntime
+          key: onnxruntime-Windows-${{ matrix.arch }}-${{ hashFiles('crates/sharex-onnx/build.rs') }}
           restore-keys: |
-            ort-Windows-${{ matrix.arch }}-
+            onnxruntime-Windows-${{ matrix.arch }}-
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -254,7 +254,7 @@ jobs:
           - arch: arm64
             target: aarch64-apple-darwin
             runner: macos-latest
-          # x86_64-apple-darwin omitted until ort-sys / dynamic ONNX Runtime publishes Intel macOS binaries.
+          # x86_64-apple-darwin omitted: Microsoft's ONNX Runtime NuGet package has no Intel macOS library.
     env:
       HAS_SIGNING_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE != '' }}
       MACOS_NOTARY_TIMEOUT: 14400
@@ -271,10 +271,10 @@ jobs:
       - name: Cache ONNX Runtime binaries
         uses: actions/cache@v4
         with:
-          path: ~/Library/Caches/ort.pyke.io
-          key: ort-macOS-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
+          path: ~/Library/Caches/sharex-build/onnxruntime
+          key: onnxruntime-macOS-${{ matrix.arch }}-${{ hashFiles('crates/sharex-onnx/build.rs') }}
           restore-keys: |
-            ort-macOS-${{ matrix.arch }}-
+            onnxruntime-macOS-${{ matrix.arch }}-
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -408,10 +408,10 @@ jobs:
       - name: Cache ONNX Runtime binaries
         uses: actions/cache@v4
         with:
-          path: ~/.cache/ort.pyke.io
-          key: ort-Linux-${{ matrix.arch }}-${{ hashFiles('Cargo.lock') }}
+          path: ~/.cache/sharex-build/onnxruntime
+          key: onnxruntime-Linux-${{ matrix.arch }}-${{ hashFiles('crates/sharex-onnx/build.rs') }}
           restore-keys: |
-            ort-Linux-${{ matrix.arch }}-
+            onnxruntime-Linux-${{ matrix.arch }}-
 
       - uses: Swatinem/rust-cache@v2
         with:

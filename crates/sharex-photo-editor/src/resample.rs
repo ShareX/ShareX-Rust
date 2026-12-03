@@ -7,6 +7,9 @@
 //! - Nearest neighbour through scale and translate on a colour image uses the legacy bitmap sampler
 //!   (`SkBitmapProcState`, in 32.32 fixed point).
 //! - Other nearest-neighbour draws, and bilinear draws by whole pixels, run in the 8-bit raster pipeline.
+//! - Bilinear with the nearest mipmap level through scale and translate on a colour image also uses the legacy
+//!   sampler, with its 4-bit weights; elsewhere it runs in the 8-bit pipeline's `bilerp_clamp_8888` on that level, as
+//!   colour images drawn bilinear under perspective do ([`draw_image_bilerp_8888`]).
 //! - Bilinear (with mipmaps, built as `SkMipmap` builds them) and the cubics run in the float pipeline.
 //!
 //! The pixels drawn are Skia's too: for a rectangle, edges rounded half up without antialiasing and `antifillrect`'s
@@ -89,6 +92,8 @@ pub enum Sampling {
     Linear,
     /// `SKFilterMode.Linear` with `SKMipmapMode.Linear`.
     LinearMipmap,
+    /// `SKFilterMode.Linear` with `SKMipmapMode.Nearest`, as Skia's FreeType scaler context scales a bitmap glyph.
+    LinearMipmapNearest,
     /// `SKCubicResampler(B, C)`.
     Cubic { b: f32, c: f32 },
 }
@@ -303,14 +308,24 @@ fn draw(dst: &mut Dst, src: Src, m: &Matrix, sampling: Sampling, aa: bool, mipma
     let Some(cov) = coverage(m, src.w, src.h, dst.w, dst.h, aa) else { return };
     let iv = &inv.values;
     let scale_translate = iv[1] == 0.0 && iv[3] == 0.0 && iv[6] == 0.0 && iv[7] == 0.0 && iv[8] == 1.0;
-    let integer_translate = scale_translate && iv[0] == 1.0 && iv[4] == 1.0 && iv[2] == iv[2] as i32 as f32 && iv[5] == iv[5] as i32 as f32;
     if dst.ch == 4 && sampling == Sampling::Nearest && scale_translate && legacy_handles(&inv, src.w, src.h) {
         return legacy_nearest(dst, src, &inv, &cov);
     }
+    let mut built = Vec::new();
+    let (src, inv) = if sampling == Sampling::LinearMipmapNearest { nearest_level(src, &inv, mipmaps, &mut built) } else { (src, inv) };
+    if dst.ch == 4 && src.ch == 4 && sampling == Sampling::LinearMipmapNearest && scale_translate && legacy_handles(&inv, src.w, src.h) {
+        return legacy_bilerp(dst, src, &inv, &cov);
+    }
+    let iv = &inv.values;
+    let integer_translate = scale_translate && iv[0] == 1.0 && iv[4] == 1.0 && iv[2] == iv[2] as i32 as f32 && iv[5] == iv[5] as i32 as f32;
     // `tweak_sampling`: bilinear by whole pixels is nearest neighbour.
-    let nearest = sampling == Sampling::Nearest || (matches!(sampling, Sampling::Linear | Sampling::LinearMipmap) && integer_translate);
+    let nearest = sampling == Sampling::Nearest || (matches!(sampling, Sampling::Linear | Sampling::LinearMipmap | Sampling::LinearMipmapNearest) && integer_translate);
     if nearest {
         return for_each(dst, &cov, |x, y| lowp_nearest(src, &inv, x, y), store_lowp);
+    }
+    // `bilerp_clamp_8888` on the chosen level, in the 8-bit pipeline.
+    if dst.ch == 4 && src.ch == 4 && sampling == Sampling::LinearMipmapNearest {
+        return for_each(dst, &cov, |x, y| lowp_bilerp(src, &inv, x, y), store_lowp);
     }
     match sampling {
         Sampling::Cubic { b, c } => {
@@ -438,6 +453,61 @@ fn gather(src: Src, x: f32, y: f32) -> [f32; 4] {
 fn lowp_nearest(src: Src, inv: &Matrix, x: i32, y: i32) -> [u8; 4] {
     let (sx, sy) = map(inv, x as f32 + 0.5, y as f32 + 0.5);
     src.texel(clamp_index(sx, src.w, true), clamp_index(sy, src.h, true))
+}
+
+/// The 8-bit pipeline's `bilerp_clamp_8888` at a target pixel: its centre through the matrix stage, quantized to 16.16
+/// fixed point less half a texel; the four texels around it clamped into the image; each pair lerped across, then down,
+/// with Q15 weights (`scaled_mult`, which is `mulhrs` on x86) and the sums `lerpX` and `lerpY` round.
+fn lowp_bilerp(src: Src, inv: &Matrix, x: i32, y: i32) -> [u8; 4] {
+    let (sx, sy) = map(inv, x as f32 + 0.5, y as f32 + 0.5);
+    // `cast<I32>` truncates, giving `i32::MIN` (x86's integer indefinite) out of range.
+    let fixed = |v: f32| {
+        let v = (65536.0 * v + 0.5).floor();
+        (if (-2_147_483_648.0..2_147_483_648.0).contains(&v) { v as i32 } else { i32::MIN }).wrapping_sub(32768)
+    };
+    let (qx, qy) = (fixed(sx), fixed(sy));
+    let (ix, iy) = (qx >> 16, qy >> 16);
+    let (tx, ty) = ((qx ^ 0x8000) as i16, (qy ^ 0x8000) as i16);
+    let scaled_mult = |a: i16, b: i16| ((a as i32 * b as i32 + (1 << 14)) >> 15) as i16;
+    let lerp_x = |l: u16, r: u16| {
+        let width = (r.wrapping_sub(l) as i16).wrapping_shl(7);
+        let middle = r.wrapping_add(l).wrapping_shl(7);
+        (scaled_mult(tx, width) as u16).wrapping_add(middle).wrapping_add(1) >> 1
+    };
+    let lerp_y = |top: u16, bottom: u16| {
+        let width = (bottom as i16).wrapping_sub(top as i16);
+        let middle = bottom.wrapping_add(top);
+        (scaled_mult(ty, width) as u16).wrapping_add(middle).wrapping_add(0x80) >> 8
+    };
+    let texel = |x: i32, y: i32| src.texel(x.clamp(0, src.w - 1), y.clamp(0, src.h - 1)).map(u16::from);
+    let (tl, tr) = (texel(ix, iy), texel(ix.wrapping_add(1), iy));
+    let (bl, br) = (texel(ix, iy.wrapping_add(1)), texel(ix.wrapping_add(1), iy.wrapping_add(1)));
+    std::array::from_fn(|k| lerp_y(lerp_x(tl[k], tr[k]), lerp_x(bl[k], br[k])) as u8)
+}
+
+/// Draws a premultiplied 32-bit image (`image`, `image_width` x `image_height`) through `matrix` onto a premultiplied
+/// 32-bit target with Source Over, as `SkDraw::drawBitmap` draws it with `SkFilterMode::kLinear`, no mipmaps and a
+/// paint of `alpha`, under a perspective matrix (which takes neither the sprite blitter nor the legacy sampler): the
+/// image rectangle filled as a path, antialiased with `anti_alias`, through the 8-bit pipeline's `bilerp_clamp_8888`,
+/// then `scale_1_float` by the paint's alpha. The glyph painter draws colour glyphs this way under perspective (#1236).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_image_bilerp_8888(target: &mut [u8], width: u32, height: u32, image: &[u8], image_width: u32, image_height: u32, matrix: &Matrix, alpha: u8, anti_alias: bool) {
+    let src = Src { w: image_width as i32, h: image_height as i32, ch: 4, data: image };
+    if src.w <= 0 || src.h <= 0 || alpha == 0 || image.len() < (image_width * image_height * 4) as usize {
+        return;
+    }
+    let c = (alpha as f32 * (1.0 / 255.0) * 255.0 + 0.5) as u32;
+    for_each_tile(target, width as i32, height as i32, 4, matrix, src.w, src.h, |dst, m| {
+        if !m.values.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let Some(inv) = m.try_invert() else { return };
+        let Some(cov) = coverage(m, src.w, src.h, dst.w, dst.h, anti_alias) else { return };
+        for_each(dst, &cov, |x, y| {
+            let s = lowp_bilerp(src, &inv, x, y);
+            if c < 255 { s.map(|v| skia::div255(v as u32 * c) as u8) } else { s }
+        }, store_lowp);
+    });
 }
 
 /// The float pipeline's bilinear stages: four texels at half a pixel each way, weighted by area.
@@ -607,6 +677,97 @@ impl<'a> MipChoice<'a> {
 }
 
 // --- The legacy sampler and the stores ------------------------------------------------------------------------------
+
+/// `SkMipmapAccessor` with `SkMipmapMode::kNearest`: the level the inverse's scale rounds to (the base image below
+/// half a level), and the inverse taken on to that level (`Scale(level / base)` before `inv`). The levels come from
+/// `prebuilt` when given, else they are built into `built`.
+fn nearest_level<'a>(src: Src<'a>, inv: &Matrix, prebuilt: Option<&'a [Level]>, built: &'a mut Vec<Level>) -> (Src<'a>, Matrix) {
+    let level = MipChoice::level(inv);
+    // `sk_float_round2int`.
+    let num = if level <= 0.0 { 0 } else { (level + 0.5).floor() as usize };
+    if num == 0 {
+        return (src, *inv);
+    }
+    let mips: &'a [Level] = match prebuilt {
+        Some(levels) => levels,
+        None => {
+            *built = build_mips(src);
+            built
+        }
+    };
+    let Some(chosen) = mips.get(num - 1) else { return (src, *inv) };
+    let scale = Matrix::scale(chosen.w as f32 / src.w as f32, chosen.h as f32 / src.h as f32);
+    (chosen.src(src.ch), Matrix::concat(&scale, inv))
+}
+
+/// How many pixels `shadeSpan` maps and samples at once when filtering through scale and translate
+/// (`maxCountForBufferSize` of its 128-word buffer: `(512 - 4) >> 1 >> 1`).
+const LEGACY_FILTER_CHUNK: usize = 127;
+
+/// `SkBitmapProcState` filtering (`filter_scale` with clamped tiles, then `S32_alpha_D32_filter_DX`): the first
+/// pixel center of each span, and of each 127-pixel chunk of it, mapped in floats and moved back half a pixel, stepped
+/// in 32.32 fixed point; the two texels on each
+/// axis and a 4-bit weight between them from the 16.16 position, `(a * (16 - w) + b * w)` across then down, divided by
+/// 256 once. Blended with `SkBlitRow`'s Source Over. Positions that land on whole pixels (to 1/256) or a source wider
+/// or taller than 14 bits sample the nearest texel instead.
+fn legacy_bilerp(dst: &mut Dst, src: Src, inv: &Matrix, cov: &Coverage) {
+    let mut m = *inv;
+    if m.values[0] != 1.0 || m.values[4] != 1.0 {
+        // `just_trans_general`: a scale this close to 1 is treated as a move.
+        if let Some(f) = m.try_invert() {
+            let tol = 1.0 / 32768.0;
+            if (f.values[0] - 1.0).abs() <= tol && (f.values[4] - 1.0).abs() <= tol {
+                m = Matrix::translation(-f.values[2], -f.values[5]);
+            }
+        }
+    }
+    let v = m.values;
+    // `just_trans_integral` and `valid_for_filtering`.
+    let near_whole = |t: f32| (t - (t + 0.5).floor()).abs() <= 1.0 / 256.0;
+    let integral = v[0] == 1.0 && v[4] == 1.0 && near_whole(v[2]) && near_whole(v[5]);
+    if integral || (src.w | src.h) & !0x3FFF != 0 {
+        return legacy_nearest(dst, src, &m, cov);
+    }
+    let fractional = |x: f32| (x as f64 * 4294967296.0) as i64;
+    // Half of `fFilterOne` (one pixel, 16.16), as 32.32.
+    const BIAS: i64 = 1 << 31;
+    let dx = fractional(v[0]);
+    let (maxx, maxy) = (src.w - 1, src.h - 1);
+    // `pack`: the low and high texels, clamped, and the 4-bit weight of the high one.
+    let pack = |fixed: i32, max: i32| ((fixed >> 16).clamp(0, max), ((fixed.wrapping_add(1 << 16)) >> 16).clamp(0, max), ((fixed >> 12) & 0xF) as u32);
+    par_rows(dst, cov.y0, cov.y0 + cov.h, cov.w, |dst, y0, y1| for y in y0..y1 {
+        let mut fx = 0i64;
+        let mut rows = (0, 0, 0);
+        // Pixels left in the chunk `shadeSpan` maps at once; 0 outside a span.
+        let mut left = 0;
+        for x in cov.x0..cov.x0 + cov.w {
+            let c = cov.get(x, y);
+            if c == 0 {
+                left = 0;
+                continue;
+            }
+            if left == 0 {
+                left = LEGACY_FILTER_CHUNK;
+                let (px, py) = ((x as f32 + 0.5) * v[0] + v[2], (y as f32 + 0.5) * v[4] + v[5]);
+                fx = fractional(px).wrapping_sub(BIAS);
+                rows = pack((fractional(py).wrapping_sub(BIAS) >> 16) as i32, maxy);
+            }
+            left -= 1;
+            let (x0, x1, wx) = pack((fx >> 16) as i32, maxx);
+            fx = fx.wrapping_add(dx);
+            let (r0, r1, wy) = rows;
+            let (tl, tr, bl, br) = (src.texel(x0, r0), src.texel(x1, r0), src.texel(x0, r1), src.texel(x1, r1));
+            let s: [u8; 4] = std::array::from_fn(|k| {
+                let top = tl[k] as u32 * (16 - wx) + tr[k] as u32 * wx;
+                let bottom = bl[k] as u32 * (16 - wx) + br[k] as u32 * wx;
+                ((top * (16 - wy) + bottom * wy) >> 8) as u8
+            });
+            let i = dst.index(x, y);
+            let d = [dst.data[i], dst.data[i + 1], dst.data[i + 2], dst.data[i + 3]];
+            dst.data[i..i + 4].copy_from_slice(&skia::sprite_src_over(s, d, skia::SkBlend::SrcOver, c));
+        }
+    });
+}
 
 /// `legacy_shader_can_handle`: the inverse keeps device coordinates inside the fixed-point range.
 fn legacy_handles(inv: &Matrix, w: i32, h: i32) -> bool {
@@ -1004,6 +1165,37 @@ mod tests {
         let r = f();
         SERIAL.with(|s| s.set(false));
         r
+    }
+
+    #[test]
+    fn lowp_bilerp_rounds_as_skia_fixed_point_does() {
+        // Two texels, transparent then white: a pixel centre on a texel gives it, and one 129/256 of the way gives 129
+        // through the 16-bit lerps, where the float pipeline's 128.496 rounds to 128.
+        let data = [0u8, 0, 0, 0, 255, 255, 255, 255];
+        let src = Src { w: 2, h: 1, ch: 4, data: &data };
+        assert_eq!(lowp_bilerp(src, &Matrix::IDENTITY, 0, 0), [0; 4]);
+        assert_eq!(lowp_bilerp(src, &Matrix::IDENTITY, 1, 0), [255; 4]);
+        assert_eq!(lowp_bilerp(src, &Matrix::translation(0.5 + 1.0 / 256.0, 0.0), 0, 0), [129; 4]);
+        assert_eq!(bilinear(src, 1.0 + 1.0 / 256.0, 0.5).map(|v| (v * 255.0).round_ties_even() as u8), [128; 4]);
+        // Past the edges the texels clamp.
+        assert_eq!(lowp_bilerp(src, &Matrix::translation(-10.0, 0.0), 0, 0), [0; 4]);
+        assert_eq!(lowp_bilerp(src, &Matrix::translation(10.0, 3.0), 0, 0), [255; 4]);
+    }
+
+    #[test]
+    fn bilerp_8888_draws_through_perspective_with_the_paint_alpha() {
+        // A white 4 x 4 image through a mild perspective: the inside is white at full alpha, scaled by the paint's.
+        let image = [255u8; 4 * 4 * 4];
+        let m = Matrix::new([2.0, 0.0, 2.0, 0.0, 2.0, 2.0, 0.002, 0.0, 1.0]);
+        let mut opaque = vec![0u8; 16 * 16 * 4];
+        draw_image_bilerp_8888(&mut opaque, 16, 16, &image, 4, 4, &m, 255, true);
+        let at = |d: &[u8], x: usize, y: usize| d[(y * 16 + x) * 4..][..4].to_vec();
+        assert_eq!(at(&opaque, 5, 5), vec![255; 4]);
+        assert_eq!(at(&opaque, 0, 0), vec![0; 4]);
+        let mut half = vec![0u8; 16 * 16 * 4];
+        draw_image_bilerp_8888(&mut half, 16, 16, &image, 4, 4, &m, 128, true);
+        // `scale_1_float`: (255 * 128 + 255) >> 8.
+        assert_eq!(at(&half, 5, 5), vec![128; 4]);
     }
 
     #[test]

@@ -155,7 +155,13 @@ impl PhotoEditorWindow {
             let (mut folder, mut name) = (folder, name);
             let picked = loop {
                 crate::dialogs::system_dialog_opened();
-                let Ok(receiver) = this.update(cx, |_, cx| sharex_ui::save_dialog::prompt_for_new_path(&folder, Some(&name), &types, cx)) else { return };
+                let Ok(receiver) = this.update(cx, |_, cx| {
+                    // A frame, in which `menu_keys::sync` closes a main menu still open (Ctrl+Shift+S pressed in it).
+                    cx.notify();
+                    sharex_ui::save_dialog::prompt_for_new_path(&folder, Some(&name), &types, cx)
+                }) else {
+                    return;
+                };
                 let Some(path) = receiver.await.ok().and_then(|r| r.ok()).flatten() else { break None };
                 let with = with_extension(path.clone(), project_first);
                 if with == path || !with.exists() {

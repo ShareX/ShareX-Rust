@@ -25,7 +25,6 @@ use std::time::{Duration, Instant};
 use suppaftp::types::FileType;
 use suppaftp::{FtpError, Mode, RustlsConnector, RustlsFtpStream, Status, TlsConnector};
 
-const CHUNK: usize = 32 * 1024;
 
 pub struct FtpTransfer {
     account: FtpAccount,
@@ -41,7 +40,7 @@ impl FtpTransfer {
 /// The sockets of a session, kept so a cancel can close them. Clones of the data sockets must be dropped before
 /// `finish`, or the data connection is never closed and the server never sends its reply.
 #[derive(Default, Debug)]
-struct Sockets {
+pub(crate) struct Sockets {
     control: Mutex<Vec<TcpStream>>,
     data: Mutex<Vec<TcpStream>>,
 }
@@ -59,7 +58,7 @@ impl Sockets {
         }
     }
 
-    fn shutdown_all(&self) {
+    pub(crate) fn shutdown_all(&self) {
         for list in [&self.control, &self.data] {
             if let Ok(l) = list.lock() {
                 for s in l.iter() {
@@ -69,7 +68,7 @@ impl Sockets {
         }
     }
 
-    fn release_data(&self) {
+    pub(crate) fn release_data(&self) {
         if let Ok(mut l) = self.data.lock() {
             l.clear();
         }
@@ -103,9 +102,90 @@ impl TlsConnector for Tracking {
     }
 }
 
-struct Session {
-    ftp: RustlsFtpStream,
-    sockets: Arc<Sockets>,
+/// A logged-in FTP or FTPS connection, with its sockets kept for a cancel.
+pub(crate) struct Session {
+    pub(crate) ftp: RustlsFtpStream,
+    pub(crate) sockets: Arc<Sockets>,
+}
+
+/// Why [`Session::store`] did not store the file.
+pub(crate) enum StoreError {
+    Cancelled,
+    /// A message for the user, without a credential.
+    Failed(String),
+}
+
+impl Session {
+    /// Closes the session's sockets as soon as the job is cancelled, so a read or write blocked on a socket ends at
+    /// once, until the returned guard is dropped.
+    pub(crate) fn watch_cancel(&self, job: &Job) -> StopWatcher {
+        let done = Arc::new(AtomicBool::new(false));
+        let watcher = {
+            let (done, cancel, sockets) = (done.clone(), job.cancel.clone(), self.sockets.clone());
+            std::thread::spawn(move || {
+                while !done.load(Ordering::Relaxed) {
+                    if cancel.load(Ordering::Relaxed) {
+                        sockets.shutdown_all();
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+            })
+        };
+        StopWatcher(done, Some(watcher))
+    }
+
+    /// Gives a data socket that suppaftp opened itself (an active-mode one is accepted inside suppaftp) the timeouts and
+    /// the cancel.
+    pub(crate) fn track_data(&self, tcp: &TcpStream, timeout: Duration) {
+        let _ = tcp.set_read_timeout(Some(timeout));
+        let _ = tcp.set_write_timeout(Some(timeout));
+        self.sockets.add_data(tcp);
+    }
+
+    /// `STOR`s `data` at `remote_path` with progress (`UploadData`). A 550 or 553 means the directory is not there:
+    /// every directory of the path is created and the `STOR` tried once more.
+    pub(crate) fn store(&mut self, job: &Job, account: &FtpAccount, timeout: Duration, remote_path: &str, data: &[u8]) -> Result<(), StoreError> {
+        let first = self.ftp.put_with_stream(remote_path);
+        let opened = match first {
+            Err(FtpError::UnexpectedResponse(r)) if matches!(r.status, Status::FileUnavailable | Status::BadFilename) => {
+                let dirs = if remote_path.contains('/') { directory_prefixes(directory_path(remote_path)) } else { Vec::new() };
+                for dir in dirs {
+                    match self.ftp.mkdir(&dir) {
+                        Ok(()) => log::debug!("FTP directory created: {dir}"),
+                        Err(e) => log::debug!("FTP directory {dir} not created: {e}"),
+                    }
+                }
+                self.ftp.put_with_stream(remote_path)
+            }
+            other => other,
+        };
+        let mut stream = match opened {
+            Ok(s) => s,
+            Err(_) if job.is_cancelled() => return Err(StoreError::Cancelled),
+            Err(e) => return Err(StoreError::Failed(describe(account, &e))),
+        };
+        self.track_data(stream.get_ref().get_ref(), timeout);
+        let mut progress = ProgressManager::new(data.len() as u64, Instant::now());
+        for chunk in data.chunks(crate::http::buffer_size()) {
+            if job.is_cancelled() {
+                self.sockets.shutdown_all();
+                drop(stream);
+                return Err(StoreError::Cancelled);
+            }
+            if let Err(e) = stream.write_all(chunk) {
+                self.sockets.shutdown_all();
+                drop(stream);
+                if job.is_cancelled() {
+                    return Err(StoreError::Cancelled);
+                }
+                return Err(StoreError::Failed(format!("The upload failed: {e}")));
+            }
+            progress.report(job, chunk.len() as u64);
+        }
+        self.sockets.release_data();
+        stream.finish().map_err(|e| StoreError::Failed(describe(account, &e)))
+    }
 }
 
 fn connect_tcp(addrs: &[SocketAddr], timeout: Duration) -> Result<TcpStream, String> {
@@ -126,85 +206,89 @@ fn connect_tcp(addrs: &[SocketAddr], timeout: Duration) -> Result<TcpStream, Str
 
 impl FtpTransfer {
     fn connect(&self, job: &Job) -> Result<Session, String> {
-        let a = &self.account;
-        check_account(a)?;
-        let port = u16::try_from(a.port).ok().filter(|p| *p > 0).ok_or_else(|| format!("The port {} is not valid.", a.port))?;
-        let timeout = self.options.timeout;
-        let addrs: Vec<SocketAddr> = (a.host(), port).to_socket_addrs().map_err(|e| format!("Could not find {}: {e}", a.host()))?.collect();
-        if job.is_cancelled() {
-            return Err(String::new());
-        }
-        let sockets: Arc<Sockets> = Arc::default();
-        let secure = a.protocol == FtpProtocol::FTPS;
-        let implicit = secure && a.ftps_encryption == FtpsEncryption::Implicit;
-        let tracking = |tls: &Arc<ClientConfig>| Tracking { inner: RustlsConnector::from(tls.clone()), sockets: sockets.clone(), timeout, first: AtomicBool::new(false) };
-        let tls = if secure { Some(tls_config(a)?) } else { None };
-        let mut ftp = if implicit {
-            // The TCP connect inside suppaftp has no timeout, so it runs on a thread this call can walk away from.
-            let (tx, rx) = mpsc::channel();
-            let connector = tracking(tls.as_ref().unwrap());
-            let (addrs2, host) = (addrs.clone(), a.host().to_string());
-            std::thread::spawn(move || {
-                let _ = tx.send(RustlsFtpStream::connect_secure_implicit(addrs2.as_slice(), connector, &host));
-            });
-            let deadline = Instant::now() + timeout;
-            loop {
-                match rx.recv_timeout(Duration::from_millis(50)) {
-                    Ok(r) => break r.map_err(|e| describe(a, &e))?,
-                    Err(mpsc::RecvTimeoutError::Timeout) if job.is_cancelled() => {
-                        sockets.shutdown_all();
-                        return Err(String::new());
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() > deadline => {
-                        sockets.shutdown_all();
-                        return Err(format!("Connecting to {}:{port} timed out.", a.host()));
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return Err("The connection could not be opened.".into()),
-                }
-            }
-        } else {
-            let tcp = connect_tcp(&addrs, timeout).map_err(|e| format!("Could not connect to {}:{port}: {e}", a.host()))?;
-            sockets.add_control(&tcp);
-            let ftp = RustlsFtpStream::connect_with_stream(tcp).map_err(|e| describe(a, &e))?;
-            match &tls {
-                Some(tls) => ftp.into_secure(tracking(tls), a.host()).map_err(|e| describe(a, &e))?,
-                None => ftp,
-            }
-        };
-        let user = a.username.as_deref().filter(|u| !u.is_empty()).unwrap_or("anonymous");
-        let pass = a.password.as_deref().unwrap_or("");
-        let pass = if pass.is_empty() && user == "anonymous" { "anonymous@" } else { pass };
-        ftp.login(user, pass).map_err(|e| match &e {
-            FtpError::UnexpectedResponse(_) => format!("The server did not accept the login ({})", describe(a, &e)),
-            _ => describe(a, &e),
-        })?;
-        if implicit {
-            // `into_secure` sends these for explicit TLS; an implicit connection has to say it wants a protected channel.
-            ftp.custom_command("PBSZ 0", &[Status::CommandOk]).map_err(|e| describe(a, &e))?;
-            ftp.custom_command("PROT P", &[Status::CommandOk]).map_err(|e| describe(a, &e))?;
-        }
-        ftp.transfer_type(FileType::Binary).map_err(|e| describe(a, &e))?;
-        if a.is_active {
-            ftp = ftp.active_mode(self.options.active_accept_timeout.min(timeout));
-        } else {
-            // EPSV first (the data port is on the control host), PASV as the fallback. A PASV reply names an address the
-            // server chose, so only its port is used: the data connection goes to the control host.
-            ftp.set_passive_nat_workaround(true);
-            if sockets.control_peer_is_v6() || ftp.custom_command("EPSV", &[Status::ExtendedPassiveMode]).is_ok() {
-                ftp.set_mode(Mode::ExtendedPassive);
-            }
-        }
-        let registry = sockets.clone();
-        ftp = ftp.passive_stream_builder(move |addr| {
-            let s = TcpStream::connect_timeout(&addr, timeout).map_err(FtpError::ConnectionError)?;
-            let _ = s.set_read_timeout(Some(timeout));
-            let _ = s.set_write_timeout(Some(timeout));
-            registry.add_data(&s);
-            Ok(s)
-        });
-        Ok(Session { ftp, sockets })
+        connect(&self.account, &self.options, job)
     }
+}
+
+/// Connects, logs in, sets binary mode and the data connection mode. A cancel during the connect is an empty error.
+pub(crate) fn connect(a: &FtpAccount, options: &TransferOptions, job: &Job) -> Result<Session, String> {
+    check_account(a)?;
+    let port = u16::try_from(a.port).ok().filter(|p| *p > 0).ok_or_else(|| format!("The port {} is not valid.", a.port))?;
+    let timeout = options.timeout;
+    let addrs: Vec<SocketAddr> = (a.host(), port).to_socket_addrs().map_err(|e| format!("Could not find {}: {e}", a.host()))?.collect();
+    if job.is_cancelled() {
+        return Err(String::new());
+    }
+    let sockets: Arc<Sockets> = Arc::default();
+    let secure = a.protocol == FtpProtocol::FTPS;
+    let implicit = secure && a.ftps_encryption == FtpsEncryption::Implicit;
+    let tracking = |tls: &Arc<ClientConfig>| Tracking { inner: RustlsConnector::from(tls.clone()), sockets: sockets.clone(), timeout, first: AtomicBool::new(false) };
+    let tls = if secure { Some(tls_config(a)?) } else { None };
+    let mut ftp = if implicit {
+        // The TCP connect inside suppaftp has no timeout, so it runs on a thread this call can walk away from.
+        let (tx, rx) = mpsc::channel();
+        let connector = tracking(tls.as_ref().unwrap());
+        let (addrs2, host) = (addrs.clone(), a.host().to_string());
+        std::thread::spawn(move || {
+            let _ = tx.send(RustlsFtpStream::connect_secure_implicit(addrs2.as_slice(), connector, &host));
+        });
+        let deadline = Instant::now() + timeout;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(r) => break r.map_err(|e| describe(a, &e))?,
+                Err(mpsc::RecvTimeoutError::Timeout) if job.is_cancelled() => {
+                    sockets.shutdown_all();
+                    return Err(String::new());
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() > deadline => {
+                    sockets.shutdown_all();
+                    return Err(format!("Connecting to {}:{port} timed out.", a.host()));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err("The connection could not be opened.".into()),
+            }
+        }
+    } else {
+        let tcp = connect_tcp(&addrs, timeout).map_err(|e| format!("Could not connect to {}:{port}: {e}", a.host()))?;
+        sockets.add_control(&tcp);
+        let ftp = RustlsFtpStream::connect_with_stream(tcp).map_err(|e| describe(a, &e))?;
+        match &tls {
+            Some(tls) => ftp.into_secure(tracking(tls), a.host()).map_err(|e| describe(a, &e))?,
+            None => ftp,
+        }
+    };
+    let user = a.username.as_deref().filter(|u| !u.is_empty()).unwrap_or("anonymous");
+    let pass = a.password.as_deref().unwrap_or("");
+    let pass = if pass.is_empty() && user == "anonymous" { "anonymous@" } else { pass };
+    ftp.login(user, pass).map_err(|e| match &e {
+        FtpError::UnexpectedResponse(_) => format!("The server did not accept the login ({})", describe(a, &e)),
+        _ => describe(a, &e),
+    })?;
+    if implicit {
+        // `into_secure` sends these for explicit TLS; an implicit connection has to say it wants a protected channel.
+        ftp.custom_command("PBSZ 0", &[Status::CommandOk]).map_err(|e| describe(a, &e))?;
+        ftp.custom_command("PROT P", &[Status::CommandOk]).map_err(|e| describe(a, &e))?;
+    }
+    ftp.transfer_type(FileType::Binary).map_err(|e| describe(a, &e))?;
+    if a.is_active {
+        ftp = ftp.active_mode(options.active_accept_timeout.min(timeout));
+    } else {
+        // EPSV first (the data port is on the control host), PASV as the fallback. A PASV reply names an address the
+        // server chose, so only its port is used: the data connection goes to the control host.
+        ftp.set_passive_nat_workaround(true);
+        if sockets.control_peer_is_v6() || ftp.custom_command("EPSV", &[Status::ExtendedPassiveMode]).is_ok() {
+            ftp.set_mode(Mode::ExtendedPassive);
+        }
+    }
+    let registry = sockets.clone();
+    ftp = ftp.passive_stream_builder(move |addr| {
+        let s = TcpStream::connect_timeout(&addr, timeout).map_err(FtpError::ConnectionError)?;
+        let _ = s.set_read_timeout(Some(timeout));
+        let _ = s.set_write_timeout(Some(timeout));
+        registry.add_data(&s);
+        Ok(s)
+    });
+    Ok(Session { ftp, sockets })
 }
 
 impl RemoteTransfer for FtpTransfer {
@@ -230,78 +314,20 @@ impl RemoteTransfer for FtpTransfer {
             Err(_) if job.is_cancelled() => return UploadResult::default(),
             Err(e) => return failure(&self.account, &e),
         };
-        let mut result = UploadResult::default();
         // A watcher closes the sockets when the job is cancelled, so a write blocked on a full socket ends at once.
-        let done = Arc::new(AtomicBool::new(false));
-        let watcher = {
-            let (done, cancel, sockets) = (done.clone(), job.cancel.clone(), session.sockets.clone());
-            std::thread::spawn(move || {
-                while !done.load(Ordering::Relaxed) {
-                    if cancel.load(Ordering::Relaxed) {
-                        sockets.shutdown_all();
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(25));
-                }
-            })
-        };
-        let _stop = StopWatcher(done, Some(watcher));
-        // A 550 or 553 on STOR means the directory is not there: create every directory of the path and try once more.
-        let first = session.ftp.put_with_stream(&plan.remote_path);
-        let opened = match first {
-            Err(FtpError::UnexpectedResponse(r)) if matches!(r.status, Status::FileUnavailable | Status::BadFilename) => {
-                let dirs = if plan.remote_path.contains('/') { directory_prefixes(directory_path(&plan.remote_path)) } else { Vec::new() };
-                for dir in dirs {
-                    match session.ftp.mkdir(&dir) {
-                        Ok(()) => log::debug!("FTP directory created: {dir}"),
-                        Err(e) => log::debug!("FTP directory {dir} not created: {e}"),
-                    }
-                }
-                session.ftp.put_with_stream(&plan.remote_path)
-            }
-            other => other,
-        };
-        let mut stream = match opened {
-            Ok(s) => s,
-            Err(_) if job.is_cancelled() => return result,
-            Err(e) => return failure(&self.account, &describe(&self.account, &e)),
-        };
-        // The data socket is only known now (an active-mode one is accepted inside suppaftp): give it the timeouts and
-        // the cancel.
-        let tcp = stream.get_ref().get_ref();
-        let _ = tcp.set_read_timeout(Some(self.options.timeout));
-        let _ = tcp.set_write_timeout(Some(self.options.timeout));
-        session.sockets.add_data(tcp);
-        let mut progress = ProgressManager::new(data.len() as u64, Instant::now());
-        for chunk in data.chunks(CHUNK) {
-            if job.is_cancelled() {
-                session.sockets.shutdown_all();
-                drop(stream);
-                return result;
-            }
-            if let Err(e) = stream.write_all(chunk) {
-                session.sockets.shutdown_all();
-                drop(stream);
-                if job.is_cancelled() {
-                    return result;
-                }
-                return failure(&self.account, &format!("The upload failed: {e}"));
-            }
-            progress.report(job, chunk.len() as u64);
-        }
-        session.sockets.release_data();
-        if let Err(e) = stream.finish() {
-            return failure(&self.account, &describe(&self.account, &e));
+        let _stop = session.watch_cancel(job);
+        match session.store(job, &self.account, self.options.timeout, &plan.remote_path, data) {
+            Ok(()) => {}
+            Err(StoreError::Cancelled) => return UploadResult::default(),
+            Err(StoreError::Failed(e)) => return failure(&self.account, &e),
         }
         let _ = session.ftp.quit();
-        result.url = plan.url;
-        result.is_success = true;
-        result
+        UploadResult { url: plan.url, is_success: true, ..Default::default() }
     }
 }
 
-/// Stops the cancel watcher when the upload ends, however it ends.
-struct StopWatcher(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>);
+/// Stops the cancel watcher when the call ends, however it ends.
+pub(crate) struct StopWatcher(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>);
 
 impl Drop for StopWatcher {
     fn drop(&mut self) {
@@ -321,7 +347,7 @@ fn tls_message(detail: &str) -> String {
 }
 
 /// A short message for an FTP error, with no credential.
-fn describe(account: &FtpAccount, e: &FtpError) -> String {
+pub(crate) fn describe(account: &FtpAccount, e: &FtpError) -> String {
     let text = match e {
         FtpError::ConnectionError(io) if io.to_string().to_ascii_lowercase().contains("peer certificate") => tls_message(&io.to_string()),
         FtpError::ConnectionError(io) => format!("Connection error: {io}"),

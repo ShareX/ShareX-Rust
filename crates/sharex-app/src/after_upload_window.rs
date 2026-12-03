@@ -347,8 +347,8 @@ impl AfterUploadWindow {
                 .background_executor()
                 .spawn(async move {
                     let image = match initial {
-                        InitialPreview::File(path) => match image::open(&path) {
-                            Ok(i) => Some(Arc::new(i.into_rgba8())),
+                        InitialPreview::File(path) => match sharex_imaging::load_image(&path) {
+                            Ok(i) => Some(Arc::new(i)),
                             Err(e) => {
                                 log::warn!("cannot load {} for the After upload window: {e}", path.display());
                                 None

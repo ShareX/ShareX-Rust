@@ -216,6 +216,9 @@ fn main() {
         }
         match command {
             Command::ImageEditor(path) => {
+                // The caption's close button and Alt+F4 then close the editor the way GPUI does (#1067); its
+                // unsaved-changes prompt still decides, and the process ends with the last window.
+                sharex_ui::native::close_windows_through_gpui(cx);
                 sharex_ui::Theme::init(cx, ThemeKind::Dark);
                 let image = match &path {
                     Some(p) => match sharex_imaging::load_image(p) {
@@ -230,7 +233,7 @@ fn main() {
                 // Without a file the start screen opens (`ShowStartScreen`), which can download an image by URL.
                 let fetch: sharex_editor::start_screen::FetchUrl = std::sync::Arc::new(|url: &str| sharex_uploaders::http::download_bytes(&sharex_uploaders::Job::default(), url, 100 * 1024 * 1024));
                 let config = EditorConfig { show_start_screen: path.is_none(), fetch_url: Some(fetch), ..Default::default() };
-                if let Err(e) = sharex_editor::open_editor_window(image, path, EditorOptions::default(), config, cx) {
+                if let Err(e) = sharex_editor::open_editor_window(image, path, EditorOptions::default(), config, sharex_ui::window_place::pointer_screen(cx), cx) {
                     log::error!("opening the editor failed: {e:#}");
                     cx.quit();
                 }
@@ -515,6 +518,16 @@ fn attach_parent_console() {}
 
 #[cfg(test)]
 mod tests {
+
+    /// The standalone editor runs its own GPUI app, so it installs the close hook itself (#1067), before it opens a window.
+    #[test]
+    fn the_standalone_editor_installs_the_close_hook_before_opening_its_window() {
+        let source = include_str!("main.rs");
+        let arm = &source[source.find("Command::ImageEditor(path) => {").expect("the editor arm")..];
+        let hook = arm.find("close_windows_through_gpui(cx)").expect("the arm installs the close hook");
+        let open = arm.find("open_editor_window(").expect("the arm opens the editor");
+        assert!(hook < open);
+    }
 
     #[test]
     fn restart_after_is_taken_out_of_the_arguments() {

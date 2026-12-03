@@ -13,7 +13,7 @@ use sharex_core::settings::{TaskSettings, TaskSettingsCapture};
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr, Key};
 use sharex_ui::combo::{self, ComboKeys};
-use sharex_ui::form::{combo_box, combo_list, compact_button};
+use sharex_ui::form::{combo_border, combo_list, compact_button, fluent_combo_box_with};
 use sharex_ui::settings::{Card, Page, Row};
 use sharex_ui::tooltip::TooltipExt as _;
 use sharex_ui::{hsla, Theme};
@@ -488,8 +488,11 @@ fn device_combo_row(
 
         let ui_click = ui.clone();
         let dismiss_click = dismiss_key.clone();
-        let trigger = combo_box(
+        // A C# `ComboBox.form-control`, like the page's `Row::combo` boxes: Fluent's template, whose padding counts from the
+        // outer edge and whose drop-down glyph dims when the box is disabled.
+        let trigger = fluent_combo_box_with(
             SharedString::from(format!("{}-box", kind.key())),
+            None,
             current_text,
             250.0,
             is_enabled,
@@ -498,8 +501,8 @@ fn device_combo_row(
         )
         .map(|el| sharex_ui::a11y::name(el, label))
         .h(px(d.settings_control_min_height))
-        .pl(px(d.settings_control_padding.left))
-        .pr(px(d.settings_control_padding.right))
+        .pl(px(d.settings_control_padding.left - combo_border()))
+        .pr(px(d.settings_control_padding.right - combo_border()))
         .when(is_enabled, |el| {
             el.on_click(move |e, _, cx| {
                 if sharex_ui::dismiss::just_closed(&dismiss_click, e) {

@@ -90,7 +90,8 @@ fn new_frame_time(engine: &IMFMediaEngine) -> Option<i64> {
 }
 
 impl Player {
-    pub fn open(path: &Path) -> Result<Player> {
+    /// Media Foundation decodes by itself: `_ffmpeg` is for the other systems.
+    pub fn open(path: &Path, _ffmpeg: &Path) -> Result<Player> {
         anyhow::ensure!(path.is_file(), "{} does not exist", path.display());
         let (commands, rx) = channel();
         let shared = Arc::new(Mutex::new(Shared::default()));
@@ -423,7 +424,7 @@ fn run(url: &str, commands: Receiver<Command>, shared: &Arc<Mutex<Shared>>) -> R
 
 /// `NativeVideoThumbnails.CreateAsync`: a Source Reader of its own, so the filmstrip never moves the player. Each
 /// frame is the first one at or after its time, scaled by the reader's video processor to fit `max`.
-pub fn thumbnails(path: &Path, duration: f64, count: usize, max: (u32, u32), cancel: &std::sync::atomic::AtomicBool) -> Result<Vec<Frame>> {
+pub fn thumbnails(path: &Path, _ffmpeg: &Path, duration: f64, count: usize, max: (u32, u32), cancel: &std::sync::atomic::AtomicBool) -> Result<Vec<Frame>> {
     use std::sync::atomic::Ordering;
     use windows::core::HSTRING;
     use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;

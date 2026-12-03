@@ -92,7 +92,6 @@ pub struct MainWindow {
     dropping: Option<sharex_ui::drop_target::DropKind>,
     /// The thumbnail that shows the combine drop zones during the window's own file drag.
     combine: combine::CombineDrag,
-    title_icon: Option<Arc<RenderImage>>,
     topmost: bool,
     /// The window's `MinHeight`: the height that fits the navigation when it was last set ([`fitting_height`]).
     min_height: f32,
@@ -267,7 +266,6 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 dragged_files: None,
                 dropping: None,
                 combine: Default::default(),
-                title_icon: None,
                 topmost: false,
                 min_height: height,
             }
@@ -312,10 +310,10 @@ pub fn is_open(cx: &App) -> bool {
 /// A window rectangle in desktop pixels (x, y, width, height).
 pub type Rect = (i32, i32, i32, i32);
 
-/// The main window as the owner of a window shown over it, and its rectangle.
+/// The main window as the owner of a window shown over it, and its rectangle (on X11 too, from the X server).
 pub fn owner(cx: &mut App) -> Option<(crate::platform::Owner, Option<Rect>)> {
     let handle = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle)?;
-    handle.update(cx, |_, window, _| crate::platform::owner(window).map(|o| (o, crate::platform::window_rect(window)))).ok().flatten()
+    handle.update(cx, |_, window, _| crate::platform::placed_owner(window).map(|o| (o, crate::platform::placed_window_rect(window)))).ok().flatten()
 }
 
 /// Brings the main window to the front, showing it again from the tray, opening it if needed (`OpenMainWindow`).
@@ -358,6 +356,21 @@ pub fn visible_display(cx: &mut App) -> Option<gpui::DisplayId> {
     let handle = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle)?;
     handle
         .update(cx, |_, window, cx| crate::sys::is_visible(crate::platform::native_handle(window)).then(|| window.display(cx).map(|d| d.id())).flatten())
+        .ok()
+        .flatten()
+}
+
+/// [`visible_display`] with, on X11, the monitor the main window is on (`Screens.ScreenFromTopLevel(mainWindow)`):
+/// `None` while it is hidden, there also while it is minimized.
+pub fn visible_screen(cx: &mut App) -> Option<sharex_ui::window_place::TargetScreen> {
+    let handle = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle)?;
+    handle
+        .update(cx, |_, window, cx| {
+            if !crate::sys::is_visible(crate::platform::native_handle(window)) {
+                return None;
+            }
+            sharex_ui::window_place::screen_of(window, cx).filter(|s| s.display.is_some() || s.monitor.is_some())
+        })
         .ok()
         .flatten()
 }
@@ -457,12 +470,8 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn title_icon(&mut self, window: &Window) -> Option<Arc<RenderImage>> {
-        if self.title_icon.is_none() {
-            let size = (20.0 * window.scale_factor()).round() as u32;
-            self.title_icon = app_icon(size);
-        }
-        self.title_icon.clone()
+    fn title_icon(&self, window: &Window) -> Option<Arc<RenderImage>> {
+        app_icon((20.0 * window.scale_factor()).round() as u32)
     }
 
     fn title_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1088,21 +1097,72 @@ pub(crate) fn monospace_font() -> &'static str {
 /// executable embeds the same file (`crates/sharex/build.rs`).
 static APP_ICON_ICO: &[u8] = include_bytes!("../assets/ShareX.ico");
 
-/// The ShareX icon at `size` pixels, for the title bar.
-pub fn app_icon(size: u32) -> Option<Arc<RenderImage>> {
-    let image = app_icon_rgba(size)?;
-    Some(sharex_editor::surface::render_image(&image, 0, 0, size, size))
+/// The white ShareX icon (`ShareX_Icon_White.ico`, 16 to 256 pixels), shown instead when `UseWhiteShareXIcon` is on.
+static WHITE_ICON_ICO: &[u8] = include_bytes!("../assets/ShareX_White.ico");
+
+/// `ShareXResources.UseWhiteIcon`: whether the title bars, the tray and the notifications show the white icon.
+static USE_WHITE_ICON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sets `ShareXResources.UseWhiteIcon`; returns whether it changed.
+pub(crate) fn set_use_white_icon(white: bool) -> bool {
+    USE_WHITE_ICON.swap(white, std::sync::atomic::Ordering::Relaxed) != white
 }
 
-/// The ShareX icon at `size` pixels: the icon's smallest frame at least that big (its largest when none is), scaled to
-/// `size` only when no frame has that size.
+/// Whether the white icon is shown (`ShareXResources.UseWhiteIcon`).
+pub(crate) fn use_white_icon() -> bool {
+    USE_WHITE_ICON.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The ShareX icon at `size` pixels, for the title bar: made once per size and icon, so title bars can ask for it
+/// every frame and follow `UseWhiteShareXIcon` when it changes.
+pub fn app_icon(size: u32) -> Option<Arc<RenderImage>> {
+    thread_local! {
+        static CACHE: std::cell::RefCell<std::collections::HashMap<(bool, u32), Option<Arc<RenderImage>>>> = Default::default();
+    }
+    let white = use_white_icon();
+    CACHE.with_borrow_mut(|cache| {
+        cache
+            .entry((white, size))
+            .or_insert_with(|| {
+                let image = icon_rgba(white, size)?;
+                Some(sharex_editor::surface::render_image(&image, 0, 0, size, size))
+            })
+            .clone()
+    })
+}
+
+/// The ShareX icon at `size` pixels (`ShareXResources.IconBytes`: the white one when `UseWhiteShareXIcon` is on).
 pub fn app_icon_rgba(size: u32) -> Option<image::RgbaImage> {
-    let frame = ico_frame(APP_ICON_ICO, size)?;
+    icon_rgba(use_white_icon(), size)
+}
+
+/// The colour or white ShareX icon at `size` pixels: the icon's smallest frame at least that big (its largest when
+/// none is), scaled to `size` only when no frame has that size.
+fn icon_rgba(white: bool, size: u32) -> Option<image::RgbaImage> {
+    let frame = ico_frame(if white { WHITE_ICON_ICO } else { APP_ICON_ICO }, size)?;
     let image = image::load_from_memory_with_format(&frame, image::ImageFormat::Ico).ok()?.into_rgba8();
     if image.dimensions() == (size, size) {
         return Some(image);
     }
-    Some(image::imageops::resize(&image, size, size, image::imageops::FilterType::Lanczos3))
+    Some(resize_premultiplied(&image, size))
+}
+
+/// `image` scaled to `size` square with its colours weighted by alpha, so the transparent pixels around the icon (black
+/// with no alpha) do not darken its anti-aliased edge.
+fn resize_premultiplied(image: &image::RgbaImage, size: u32) -> image::RgbaImage {
+    let mut premultiplied = image::Rgba32FImage::new(image.width(), image.height());
+    for (to, from) in premultiplied.pixels_mut().zip(image.pixels()) {
+        let a = from[3] as f32 / 255.0;
+        *to = image::Rgba([from[0] as f32 / 255.0 * a, from[1] as f32 / 255.0 * a, from[2] as f32 / 255.0 * a, a]);
+    }
+    let resized = image::imageops::resize(&premultiplied, size, size, image::imageops::FilterType::Lanczos3);
+    let mut out = image::RgbaImage::new(size, size);
+    for (to, from) in out.pixels_mut().zip(resized.pixels()) {
+        let a = from[3].clamp(0.0, 1.0);
+        let channel = |c: f32| if a > 0.0 { (c / a * 255.0).round().clamp(0.0, 255.0) as u8 } else { 0 };
+        *to = image::Rgba([channel(from[0]), channel(from[1]), channel(from[2]), (a * 255.0).round() as u8]);
+    }
+    out
 }
 
 /// The frame of `ico` for `size` pixels, as an ICO of that one frame (the `image` decoder takes the largest frame).
@@ -1139,6 +1199,20 @@ mod icon_tests {
         // Between frames the next larger one is scaled down; past the largest it is scaled up.
         assert_eq!(app_icon_rgba(20).unwrap().dimensions(), (20, 20));
         assert_eq!(app_icon_rgba(300).unwrap().dimensions(), (300, 300));
+    }
+
+    #[test]
+    fn the_white_icon_has_every_tray_and_title_bar_size_and_only_white_pixels() {
+        for size in [16, 20, 32, 48, 128, 256] {
+            let image = icon_rgba(true, size).unwrap();
+            assert_eq!(image.dimensions(), (size, size));
+            // Visible pixels are white: the edges are anti-aliased through alpha, also when scaled, not grey.
+            let bad: Vec<_> = image.pixels().filter(|p| p[3] >= 32 && !(p[0] > 240 && p[1] > 240 && p[2] > 240)).take(5).collect();
+            assert!(bad.is_empty(), "{size}: {bad:?}");
+            assert!(image.pixels().any(|p| p[3] >= 128));
+        }
+        // The colour icon is not white.
+        assert!(icon_rgba(false, 32).unwrap().pixels().any(|p| p[3] >= 128 && p.0[..3].iter().any(|&c| c < 200)));
     }
 }
 

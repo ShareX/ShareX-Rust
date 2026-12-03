@@ -126,6 +126,10 @@ pub struct EditorOptions {
     pub speech_balloon_text_bold: bool,
     pub speech_balloon_text_italic: bool,
     pub speech_balloon_tail: bool,
+    /// ShareX's "Auto size to text" option. Not read: a balloon always fits its text as it is typed (D121). It stays
+    /// a field so the saved value keeps its place in `ImageEditorOptions` (through `other` it would move to the end
+    /// of the object and change the written file).
+    pub speech_balloon_auto_size: bool,
 
     // Step
     #[serde(rename = "StepBorderColorHex", with = "hex")]
@@ -257,6 +261,7 @@ impl Default for EditorOptions {
             speech_balloon_text_bold: true,
             speech_balloon_text_italic: false,
             speech_balloon_tail: true,
+            speech_balloon_auto_size: false,
             step_border_color: Rgba8::TRANSPARENT,
             step_fill_color: PRIMARY_COLOR,
             step_text_color: SECONDARY_COLOR,
@@ -649,5 +654,19 @@ mod tests {
         assert_eq!(o.arrow_style, ArrowStyle::Modern);
         assert_eq!(o.step_type, StepType::UppercaseRoman);
         assert_eq!(o.text_font_size, 48.0);
+    }
+
+    #[test]
+    fn the_saved_speech_balloon_auto_size_keeps_its_value_and_place() {
+        let json = r##"{"SpeechBalloonTail":true,"SpeechBalloonAutoSize":true,"StepBorderColorHex":"#00000000"}"##;
+        let o: EditorOptions = serde_json::from_str(json).unwrap();
+        assert!(o.speech_balloon_auto_size);
+        assert!(!o.other.contains_key("SpeechBalloonAutoSize"));
+        let text = serde_json::to_string(&o).unwrap();
+        let tail = text.find("\"SpeechBalloonTail\"").unwrap();
+        let auto_size = text.find("\"SpeechBalloonAutoSize\":true").unwrap();
+        let step = text.find("\"StepBorderColorHex\"").unwrap();
+        assert!(tail < auto_size && auto_size < step, "{text}");
+        assert!(!EditorOptions::default().speech_balloon_auto_size);
     }
 }

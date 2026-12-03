@@ -87,7 +87,6 @@ pub struct PhotoEditorWindow {
     /// Set for a window opened by an after capture task (`TaskDocument`): closing it hands the image back.
     task: Option<TaskSlot>,
     pub(crate) focus: FocusHandle,
-    title_icon: Option<(u32, Option<Arc<RenderImage>>)>,
     pub(crate) thumbnails: start_screen::Thumbnails,
     pub(crate) recent: start_screen::RecentList,
     /// The open documents (`_views`) and the active one (`_view`).
@@ -166,23 +165,20 @@ impl<E: gpui::StatefulInteractiveElement + Sized> BarTip for E {}
 /// Opens a Photo editor window where its settings say (`ApplySavedWindowState`), or centred on the host's screen.
 pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &mut App) -> anyhow::Result<WindowHandle<PhotoEditorWindow>> {
     let settings = EditorSettings::load(services.settings_file_path.as_deref());
-    let displays = cx.displays();
-    let screens: Vec<(f32, f32, f32, f32)> = displays
-        .iter()
-        .map(|d| {
-            let b = d.bounds();
-            (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
-        })
-        .collect();
-    let target = services.display.and_then(|id| displays.iter().position(|d| d.id() == id));
-    let placement = layout::saved_placement(&settings, &screens, target);
+    // GPUI's displays, or the monitors on X11, where GPUI has one display for all of them.
+    let screens = sharex_ui::window_place::placement_screens(cx);
+    let bounds: Vec<(f32, f32, f32, f32)> = screens.iter().map(|s| s.bounds).collect();
+    let target = services.screen.and_then(|t| screens.iter().position(|s| s.target.is(t)));
+    let placement = layout::saved_placement(&settings, &bounds, target);
     // GPUI checks the bounds against the display it is given (the primary without one), so the window always gets the
     // display it opens on.
-    let display_id = placement.screen.map(|i| displays[i].id());
+    let screen = placement.screen.map(|i| screens[i].target);
+    let display_id = screen.and_then(|s| s.display);
     let window_size = size(px(placement.width), px(placement.height));
-    let bounds = match placement.origin {
-        Some((x, y)) => Bounds { origin: gpui::point(px(x), px(y)), size: window_size },
-        None => sharex_ui::window_place::centered_with_own_title_bar(display_id, window_size, cx),
+    let bounds = match (placement.origin, screen) {
+        (Some((x, y)), _) => Bounds { origin: gpui::point(px(x), px(y)), size: window_size },
+        (None, Some(screen)) => sharex_ui::window_place::centered_with_own_title_bar_on_screen(screen, window_size, cx),
+        (None, None) => sharex_ui::window_place::centered_with_own_title_bar(None, window_size, cx),
     };
     let title = SharedString::from(tr(s::PhotoEditorWindow_WindowTitle));
     let options = WindowOptions {
@@ -209,7 +205,6 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             panels_hidden: false,
             task,
             focus: cx.focus_handle(),
-            title_icon: None,
             thumbnails: Default::default(),
             recent: Default::default(),
             docs: Vec::new(),
@@ -702,13 +697,11 @@ impl PhotoEditorWindow {
         }
     }
 
-    fn title_icon(&mut self, window: &Window) -> Option<Arc<RenderImage>> {
+    /// Asked of the host every frame, so the icon follows the host's setting (`UseWhiteShareXIcon`); the host keeps
+    /// one image per size.
+    fn title_icon(&self, window: &Window) -> Option<Arc<RenderImage>> {
         let px_size = (m::TITLE_ICON_SIZE * window.scale_factor()).round() as u32;
-        if self.title_icon.as_ref().is_none_or(|(s, _)| *s != px_size) {
-            let image = self.services.title_icon.as_ref().and_then(|f| f(px_size));
-            self.title_icon = Some((px_size, image));
-        }
-        self.title_icon.as_ref().and_then(|(_, i)| i.clone())
+        self.services.title_icon.as_ref().and_then(|f| f(px_size))
     }
 
     /// The main menu (`Menu > MenuItem`: 24 high, 9,3 padding, radius 3, the hover fill, which stays on the open
@@ -1137,6 +1130,7 @@ impl PhotoEditorWindow {
             .on_scroll(cx.listener(Self::on_wheel))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_pan_press))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_press))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_press))
             .on_mouse_move(cx.listener(Self::on_canvas_move))
             .when(self.pan_last.is_none(), |d| d.cursor(cursor))
             .relative()
@@ -1321,11 +1315,9 @@ impl PhotoEditorWindow {
         let alt = e.keystroke.modifiers.alt;
         let access = |v: &Self| alt && v.title_bar_shown() && !v.tools.pointer_down;
         if self.open_menu.is_some() {
-            // The open menu kept the keys it answers; Alt keys come through, to the window's own handler first.
-            if alt && !self.tools.pointer_down && self.run_shortcut(e, window, cx) {
-                self.menu_keys.keys.window_took_key();
-                cx.stop_propagation();
-            } else if access(self) && self.menu_access_key(e, window, cx) {
+            // The window's own handler had the key first ([`Self::main_menu_key`]); the open menu kept the keys it
+            // answers, and Alt keys come through to the access keys.
+            if access(self) && self.menu_access_key(e, window, cx) {
                 cx.stop_propagation();
             }
             return;
@@ -1365,6 +1357,25 @@ impl PhotoEditorWindow {
         }
     }
 
+    /// `OnKeyDownTunnel` while the main menu is open: the window's handler has the key before the menu, as the C#
+    /// window's tunnel handler has the main menu's keys, whether the menu was opened with a click or from the keyboard
+    /// (#1216: Ctrl+S saves, Ctrl+Z undoes and a tool's letter selects the tool with the File menu open, and the menu
+    /// stays open). What it leaves goes on to the menu. The menu keeps its navigation keys
+    /// ([`crate::menu_keys::key_turn`], #872). A context menu keeps its keys, as C#'s does.
+    fn main_menu_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::menu_keys::{KeyTurn, MenuInUse, key_turn};
+        if self.open_menu.is_none() || key_turn(MenuInUse::Main, false, &e.keystroke) != KeyTurn::Window {
+            return;
+        }
+        // `run_shortcut` swallows every key while slow work runs (`IsBusy`) or a press is dragged, as the tunnel does.
+        if self.run_shortcut(e, window, cx) {
+            self.menu_keys.keys.window_took_key();
+            cx.stop_propagation();
+            // A frame, in which `menu_keys::sync` closes the menu if the command opened a dialog.
+            cx.notify();
+        }
+    }
+
     /// The document point under the pointer last (`Canvas.LastDocPoint`).
     pub(crate) fn last_doc_point(&self) -> (f64, f64) {
         self.last_doc_point
@@ -1374,6 +1385,11 @@ impl PhotoEditorWindow {
     pub(crate) fn canvas_geometry(&self) -> (f32, f32) {
         let g = self.canvas.get();
         (g.x, g.y)
+    }
+
+    /// Whether the middle button, or the left with Space, pans the view now.
+    pub(crate) fn panning(&self) -> bool {
+        self.pan_last.is_some()
     }
 
     /// Whether Space is held (`SpaceHeld`).
@@ -1620,11 +1636,21 @@ impl Render for PhotoEditorWindow {
             .font_weight(FontWeight::NORMAL)
             .text_color(hsla(c::TEXT))
             .on_key_down(cx.listener(Self::on_key_down))
-            // `OnKeyDownTunnel` while `IsTextEditing`, wherever the keyboard is: Escape cancels, Ctrl+Enter commits.
+            // `OnKeyDownTunnel` while `IsTextEditing`, wherever the keyboard is: Escape cancels, Ctrl+Enter commits. With
+            // the main menu open the window's shortcuts come before the menu.
             .capture_key_down(cx.listener(|v, e: &KeyDownEvent, window, cx| {
                 // `AccessKeyHandler.OnPreviewKeyDown` hears every key the window's handler doesn't take.
                 v.menu_keys.keys.key_down();
-                if v.text_editing.is_none() || Self::dialog_open(window, cx) {
+                if Self::dialog_open(window, cx) {
+                    return;
+                }
+                if v.text_editing.is_none() {
+                    v.main_menu_key(e, window, cx);
+                    return;
+                }
+                // An open context menu or flyout keeps every key (#1216), the text box's Escape and Ctrl+Enter too: the
+                // menu handles them (Escape closes it), and the text box stays open.
+                if v.dock.menu.is_some() {
                     return;
                 }
                 let k = &e.keystroke;
@@ -1643,6 +1669,18 @@ impl Render for PhotoEditorWindow {
             // it forgets the press.
             .on_mouse_up(MouseButton::Right, cx.listener(|v, e: &gpui::MouseUpEvent, window, cx| crate::dock_view::right_release(v, e.position, window, cx)))
             .on_mouse_up_out(MouseButton::Right, cx.listener(|v, _: &gpui::MouseUpEvent, _, _| v.dock.forget_right_press()))
+            // Tab with the main menu open is the window's too (`OnKeyDownTunnel` has it before the menu, #1216): it
+            // toggles the panels and the menu stays open, but not during a stroke or slow work, which swallow it. While
+            // a type layer is edited the tunnel leaves it to the menu.
+            .capture_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
+                if v.open_menu.is_none() || v.text_editing.is_some() || Self::dialog_open(window, cx) {
+                    return;
+                }
+                if !v.tools.busy && !v.tools.pointer_down {
+                    v.toggle_panels(cx);
+                }
+                cx.stop_propagation();
+            }))
             // Tab is the window's focus action (`TogglePanels` in the reference, which takes it before focus moves).
             .on_action(cx.listener(|v, _: &sharex_ui::focus::FocusNextControl, window, cx| {
                 // No Tab while a dialog is open, a tool's slow work runs or a press is dragged.

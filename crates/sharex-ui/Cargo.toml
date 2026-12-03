@@ -38,9 +38,14 @@ windows-core = "0.62"
 # handle gives). GPUI already builds this version with `async-io`, `file_chooser` and `wayland`.
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser", "wayland"] }
 raw-window-handle = "0.6"
-# Window places, keeping on top, owners and the work area on X11 (`sys/x11.rs`): the version `sharex-capture` already
-# builds, its pure Rust connection and no extension.
-x11rb = { version = "0.13", default-features = false }
+# Window places, keeping on top, owners, the work area and the monitors on X11 (`sys/x11.rs`): the version
+# `sharex-capture` already builds, its pure Rust connection, and RandR for the monitor list (`GetMonitors`, as
+# Avalonia's X11 screens read it), which `sharex-record` already builds.
+x11rb = { version = "0.13", default-features = false, features = ["randr"] }
+# GPUI's platform is wrapped to place windows before they are mapped on X11 (`sys/linux_platform.rs`), so its trait's
+# types are named, as on Windows.
+smallvec = "1"
+serde_json.workspace = true
 # Text dropped on a window (`sys/linux_drop.rs`, #436): the external drop handler of ShareX's copy of GPUI's Linux
 # platform. Prototype: the pinned copy has no such handler yet, so it is behind the `linux-text-drop` feature.
 gpui-pre-linux = { version = "=0.3.15", default-features = false, features = ["x11"], optional = true }
