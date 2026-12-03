@@ -28,6 +28,7 @@ use crate::tooltip::TooltipExt as _;
 use crate::scroll_bar::ScrollBarExt as _;
 use crate::tool_grid::{ToolGrid, ToolGridSource};
 use crate::{controls::disabled_foreground, hsla, icon, Theme};
+use gpui::base::A11yDisabledExt as _;
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, Bounds, Context, Entity, FocusHandle, Pixels, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, WeakEntity, WeakFocusHandle,
@@ -483,6 +484,10 @@ pub struct MenuLook {
     /// The presenter's padding above and below the rows (the 4px scroller margins come on top).
     pub padding_y: f32,
     pub font_family: &'static str,
+    /// The font of the item headers where it isn't [`MenuLook::font_family`]: the headers of a text box's flyout are
+    /// content in the box's own font (Inter, as the app's default font), while its input gestures are `TextBlock`s in
+    /// the editor's.
+    pub label_font_family: Option<&'static str>,
     pub text_size: f32,
     /// The text line's height relative to its size.
     pub line_height: f32,
@@ -523,6 +528,14 @@ pub struct MenuLook {
     pub separator: Rgba8,
     pub separator_margin_x: f32,
     pub separator_margin_y: f32,
+}
+
+impl MenuLook {
+    /// The height of a menu of `items` rows without separators: the border, the presenter's padding, the scroller's 4px
+    /// margins above and below, and each row with its margins.
+    pub fn height_of(&self, items: usize) -> f32 {
+        2.0 + 2.0 * self.padding_y + 8.0 + items as f32 * (self.item_height + 2.0 * self.item_margin.1)
+    }
 }
 
 /// `OverlayCornerRadius` in Fluent 12.1.6, the corner radius of `MenuFlyoutPresenter` and of a `MenuItem`'s popup.
@@ -791,6 +804,20 @@ impl FlyoutMenu {
             }
         }));
         self.focus = Some(handle);
+    }
+
+    /// The menu won't give the focus back when it goes: it closes on a press beside it, which Avalonia's light dismiss
+    /// takes without moving the focus back to what had it (measured on the C# Photo editor: after a click outside the
+    /// canvas text box's flyout, the box stays unfocused and typing goes nowhere), where Escape and a chosen item do.
+    pub fn forget_focus_to_give_back(&self) {
+        let Some(ours) = &self.focus else { return };
+        RESTORE.with(|r| {
+            for (menu, previous) in r.borrow_mut().iter_mut() {
+                if menu == ours {
+                    *previous = None;
+                }
+            }
+        });
     }
 
     /// A key pressed while the menu has the focus ([`nav::press`]): the Alt ones but Alt+Escape go on to the window,
@@ -1444,7 +1471,7 @@ impl FlyoutMenu {
             .when(r.adorned, |d| crate::focus::adorn(d, focus_primary, focus_secondary))
             .when(r.any_toggles, |d| d.child(div().flex_none().w(px(l.check_column)).mr(px(l.check_gap)).flex().justify_center().children(mark)))
             .when(r.any_icons, |d| d.child(div().flex_none().w(px(l.icon_column)).mr(px(l.icon_gap)).flex().justify_center().children(item_icon)))
-            .child(div().flex_1().whitespace_nowrap().child(item.label.clone()))
+            .child(div().flex_1().whitespace_nowrap().when_some(l.label_font_family, |d, family| d.text_font(family)).child(item.label.clone()))
             .child(
                 div()
                     .flex_none()
@@ -1498,7 +1525,8 @@ impl FlyoutMenu {
         }
         let bounds_store = self.row_bounds.clone();
         // The item's margins keep the row (and its hover fill) in from the menu's sides.
-        let mut wrapper = div().relative().mx(px(l.item_margin.0)).my(px(l.item_margin.1)).child(row).child(
+        // A disabled item is `IsEnabled = false` to UI Automation too (Cut and Copy of a text box without a selection).
+        let mut wrapper = div().relative().mx(px(l.item_margin.0)).my(px(l.item_margin.1)).child(row.a11y_disabled(!item.enabled)).child(
             gpui::canvas(
                 move |bounds, _, _| {
                     let mut rows = bounds_store.borrow_mut();
@@ -1819,8 +1847,8 @@ fn menu_width(content: f32, sides: (f32, f32), rest: f32, scale: f32) -> f32 {
 
 /// How a look measures a line: shaped as the window shapes it (kerning included), which is how the reference measures
 /// a `TextBlock`, in the window when there is one, else before it is drawn (a submenu's size).
-fn look_text_width(text: &str, size: f32, look: &MenuLook, window: Option<&Window>, cx: &App) -> f32 {
-    let font = crate::fonts::font(look.font_family);
+fn look_text_width(text: &str, size: f32, family: &'static str, window: Option<&Window>, cx: &App) -> f32 {
+    let font = crate::fonts::font(family);
     match window {
         Some(window) => crate::fonts::line_width(window.text_system(), text, &font, size),
         None => crate::fonts::Shaper::new(cx).width(text, &font, size),
@@ -1835,7 +1863,7 @@ fn look_gesture_width(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&
             FlyoutEntry::Item(i) => i.gesture.as_ref(),
             FlyoutEntry::Separator => None,
         })
-        .map(|g| look_text_width(g, look.gesture_size, look, window, cx))
+        .map(|g| look_text_width(g, look.gesture_size, look.font_family, window, cx))
         .fold(0.0, f32::max)
 }
 
@@ -1858,7 +1886,7 @@ fn measure_look(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&Window
     let header = entries
         .iter()
         .filter_map(|e| match e {
-            FlyoutEntry::Item(i) => Some(look_text_width(&i.label, look.text_size, look, window, cx)),
+            FlyoutEntry::Item(i) => Some(look_text_width(&i.label, look.text_size, look.label_font_family.unwrap_or(look.font_family), window, cx)),
             FlyoutEntry::Separator => None,
         })
         .fold(0.0f32, f32::max);
