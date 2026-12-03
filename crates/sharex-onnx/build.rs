@@ -5,6 +5,8 @@
 //! time, so it loads on any x86-64 CPU; the prebuilt library `ort` would link statically needs AVX in its static
 //! initialisers and stopped every executable that linked it on a CPU without (#679).
 //!
+//! Each package's licence and third-party notices go in `Licenses/` beside the executables, as the C# app ships them.
+//!
 //! The packages are downloaded once into the user's cache folder and checked against their SHA-256 hash. When the
 //! download is not possible (offline, `CARGO_NET_OFFLINE`, `SHAREX_ONNXRUNTIME_SKIP_DOWNLOAD`), the build still
 //! succeeds with a warning; OCR and the Background remover then report that ONNX Runtime is missing, and
@@ -27,22 +29,27 @@ struct Package {
     id: &'static str,
     version: &'static str,
     sha256: &'static str,
+    /// The licence file at the package's root.
+    license: &'static str,
 }
 
 const ONNXRUNTIME: Package = Package {
     id: "Microsoft.ML.OnnxRuntime",
     version: "1.24.4",
     sha256: "4b978d5065b85e7004b6c6f60ca494bd978fbe6836cbf0a0b52d82b61ab99638",
+    license: "LICENSE",
 };
 const ONNXRUNTIME_DIRECTML: Package = Package {
     id: "Microsoft.ML.OnnxRuntime.DirectML",
     version: "1.24.4",
     sha256: "57e9f11b73437bef7a309496135d4c1f96b1a8e9ddba60013fa27bfc1d788681",
+    license: "LICENSE",
 };
 const DIRECTML: Package = Package {
     id: "Microsoft.AI.DirectML",
     version: "1.15.4",
     sha256: "4e7cb7ddce8cf837a7a75dc029209b520ca0101470fcdf275c1f49736a3615b9",
+    license: "LICENSE.txt",
 };
 
 fn main() {
@@ -55,8 +62,8 @@ fn main() {
     if os == "macos" {
         link_clang_rt_osx();
     }
-    // (package, file in the package) for each file that goes next to the executables.
-    let files: Vec<(&Package, String)> = match (os.as_str(), arch.as_str()) {
+    // (package, file in the package) for each library that goes next to the executables.
+    let libraries: Vec<(&Package, String)> = match (os.as_str(), arch.as_str()) {
         ("windows", "x86_64" | "aarch64") => {
             let (rid, dml) = if arch == "x86_64" { ("win-x64", "x64-win") } else { ("win-arm64", "arm64-win") };
             vec![
@@ -82,18 +89,31 @@ fn main() {
     let Some(profile_dir) = profile_dir() else {
         return;
     };
+    // The library goes next to the executables and next to the test binaries in `deps`, as `ort`'s `copy-dylibs` put
+    // `DirectML.dll`. Each package's licence and third-party notices go in `Licenses/`, which ships beside the
+    // executables as the C# app's `Licenses` folder does, named after the package as there.
+    let mut files: Vec<(&Package, String, Vec<PathBuf>)> = Vec::new();
+    for (package, entry) in libraries {
+        let name = entry.rsplit('/').next().unwrap().to_owned();
+        let targets = vec![profile_dir.join(&name), profile_dir.join("deps").join(&name), profile_dir.join("examples").join(&name)];
+        if !files.iter().any(|(p, _, _)| p.id == package.id) {
+            for (notice, suffix) in [(package.license, "license"), ("ThirdPartyNotices.txt", "ThirdPartyNotices")] {
+                let target = profile_dir.join("Licenses").join(format!("{}_{suffix}.txt", package.id));
+                files.push((package, notice.to_owned(), vec![target]));
+            }
+        }
+        files.push((package, entry, targets));
+    }
+
     let offline = std::env::var_os("CARGO_NET_OFFLINE").is_some_and(|v| v == "true")
         || std::env::var_os("SHAREX_ONNXRUNTIME_SKIP_DOWNLOAD").is_some_and(|v| !v.is_empty());
     let cache = cache_dir();
     // A package that could not be had is not tried again for its next file.
     let mut failed: Vec<(&str, String)> = Vec::new();
-    for (package, entry) in &files {
+    for (package, entry, targets) in &files {
         let name = entry.rsplit('/').next().unwrap();
-        // The library goes next to the executables and next to the test binaries in `deps`, as `ort`'s `copy-dylibs`
-        // put `DirectML.dll`. While one is missing the script runs again on every build, so it fills them in once the
-        // download works.
-        let targets = [profile_dir.join(name), profile_dir.join("deps").join(name), profile_dir.join("examples").join(name)];
-        for target in &targets {
+        // While one is missing the script runs again on every build, so it fills them in once the download works.
+        for target in targets {
             println!("cargo:rerun-if-changed={}", target.display());
         }
         let earlier = failed.iter().find(|(id, _)| *id == package.id).map(|(_, e)| e.clone());
@@ -104,11 +124,11 @@ fn main() {
         let extracted = match result {
             Ok(path) => path,
             Err(e) => {
-                println!("cargo:warning={name} could not be put next to the executables; without it OCR and the Background remover will not run: {e}");
+                println!("cargo:warning={name} of {} could not be put next to the executables; without ONNX Runtime OCR and the Background remover will not run: {e}", package.id);
                 continue;
             }
         };
-        for target in &targets {
+        for target in targets {
             if let Err(e) = copy_if_changed(&extracted, target) {
                 println!("cargo:warning={name} could not be copied: {e}");
             }
