@@ -160,17 +160,38 @@ impl Drop for Player {
     }
 }
 
-/// A child process killed and reaped when dropped, which another thread may kill early through its slot.
-type Slot = Arc<Mutex<Option<Child>>>;
+/// Where a thread keeps the FFmpeg it runs, so another thread can kill it early. Once killed, the slot stays closed:
+/// a process registered after that is killed at once, so its reader sees the end of its output.
+#[derive(Default)]
+struct SlotState {
+    child: Option<Child>,
+    closed: bool,
+}
+
+type Slot = Arc<Mutex<SlotState>>;
+
+fn slot_lock(slot: &Slot) -> std::sync::MutexGuard<'_, SlotState> {
+    slot.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn register(slot: &Slot, mut child: Child) {
+    let mut s = slot_lock(slot);
+    if s.closed {
+        let _ = child.kill();
+    }
+    s.child = Some(child);
+}
 
 fn kill(slot: &Slot) {
-    if let Some(child) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+    let mut s = slot_lock(slot);
+    s.closed = true;
+    if let Some(child) = s.child.as_mut() {
         let _ = child.kill();
     }
 }
 
 fn reap(slot: &Slot) {
-    if let Some(mut child) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+    if let Some(mut child) = slot_lock(slot).child.take() {
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -259,7 +280,7 @@ impl Source {
         let mut child = c.spawn().with_context(|| format!("running FFmpeg ({})", self.ffmpeg.display()))?;
         let mut stdout = child.stdout.take().context("FFmpeg's output")?;
         let stderr = child.stderr.take().context("FFmpeg's messages")?;
-        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+        register(slot, child);
         let (times, times_rx) = channel();
         let messages = std::thread::spawn(move || {
             let mut error = String::new();
@@ -315,19 +336,72 @@ impl Source {
         Ok(found)
     }
 
-    /// The frame shown at `t`: the last one starting at or before it (one frame back, then the first after that).
-    fn still(&self, t: f64) -> Result<Option<Frame>> {
-        let size = (self.probe.width, self.probe.height);
-        let slot = Slot::default();
-        let mut found = self.first_at(t - 1.0 / self.fps + 0.001)?;
-        if found.is_none() {
-            // Past the last frame (a seek to the end): the last frame there is.
-            self.decode(t - 2.0, None, size, &slot, |f| {
-                found = Some(f);
-                true
-            })?;
+    /// The times of the frames from `from` up to `to`, decoded but not converted or copied out.
+    fn frame_times(&self, from: f64, to: f64) -> Result<Vec<f64>> {
+        let from = from.max(0.0);
+        if to <= from {
+            return Ok(Vec::new());
         }
-        Ok(found)
+        let mut c = self.command(from, "level+info");
+        c.args(["-map", &format!("0:v:{}", self.video), "-an", "-sn", "-dn", "-t", &format!("{:.6}", to - from)]);
+        c.args(["-vf", "showinfo", "-fps_mode", "passthrough", "-f", "null", "-"]);
+        let out = c.stdout(Stdio::null()).stderr(Stdio::piped()).output().with_context(|| format!("running FFmpeg ({})", self.ffmpeg.display()))?;
+        // `showinfo` sees a frame or so past `-t` before the output stops.
+        Ok(String::from_utf8_lossy(&out.stderr).lines().filter_map(ffmpeg_info::showinfo_time).map(|t| from + t).filter(|&t| t <= to).collect())
+    }
+
+    /// The frame that starts at `p`, a time [`Self::frame_times`] gave. Its position is `p` itself: a time FFmpeg
+    /// reports against the seek can lose the half millisecond the seek starts early in a millisecond time base.
+    fn frame_at(&self, p: f64) -> Result<Option<Frame>> {
+        Ok(self.first_at(p - 0.0005)?.map(|f| Frame { position: p, ..f }))
+    }
+
+    /// The frame shown at `t`: the last one starting at or before it, found by the frames' own times (the frame rate
+    /// can vary), or the first one when none starts before `t`.
+    fn still(&self, t: f64) -> Result<Option<Frame>> {
+        let mut back = (4.0 / self.fps).max(0.5);
+        loop {
+            let from = (t - back).max(0.0);
+            if let Some(&p) = self.frame_times(from, t + 0.0005)?.last() {
+                return self.frame_at(p);
+            }
+            if from <= 0.0 {
+                return self.first_at(t);
+            }
+            back *= 4.0;
+        }
+    }
+
+    /// `steps` frames on (or back, when negative) from the frame at `shown`, by the frames' own times. `None` past the
+    /// last frame.
+    fn step(&self, shown: f64, steps: i32) -> Result<Option<Frame>> {
+        let n = steps.unsigned_abs() as usize;
+        let mut span = ((n + 2) as f64 * 2.0 / self.fps).max(0.5);
+        let target = loop {
+            if steps > 0 {
+                let times = self.frame_times(shown + 0.0005, shown + span)?;
+                if times.len() >= n {
+                    break Some(times[n - 1]);
+                }
+                if shown + span >= self.duration + 1.0 {
+                    break times.last().copied();
+                }
+            } else {
+                let from = (shown - span).max(0.0);
+                let times = self.frame_times(from, shown - 0.0005)?;
+                if times.len() >= n {
+                    break Some(times[times.len() - n]);
+                }
+                if from <= 0.0 {
+                    break times.first().copied();
+                }
+            }
+            span *= 4.0;
+        };
+        match target {
+            Some(p) => self.frame_at(p),
+            None => Ok(None),
+        }
     }
 }
 
@@ -373,7 +447,10 @@ struct Session {
     stop: Arc<AtomicBool>,
     clock: Arc<Clock>,
     slots: Vec<Slot>,
-    threads: Vec<JoinHandle<()>>,
+    video: JoinHandle<()>,
+    /// Set when the sound thread has played everything out; `None` without sound. The sound thread is not joined: a
+    /// write to a stalled server can block it, and it ends by itself once its FFmpeg is killed and the write returns.
+    sound_done: Option<Arc<AtomicBool>>,
     /// Set when the pictures ran out, with the last one's time.
     video_end: Arc<Mutex<Option<Result<f64, String>>>>,
     /// The highest position reported, so it never steps back.
@@ -394,14 +471,18 @@ impl Session {
         // Sound first, so the server is ready by the first picture. Without sound the first picture starts the clock.
         let sound = source.probe.has_audio.then(|| Output::open(RATE, CHANNELS, AUDIO_BUFFER, "Video")).flatten();
         let has_sound = sound.is_some();
-        let mut threads = Vec::new();
-        if let Some(out) = sound {
-            let (source, stop, clock, gain, slot) = (source.clone(), stop.clone(), clock.clone(), gain.clone(), audio_slot.clone());
-            threads.push(std::thread::spawn(move || play_sound(&source, at, out, &stop, &clock, &gain, &slot)));
-        }
-        {
+        let sound_done = sound.map(|out| {
+            let done = Arc::new(AtomicBool::new(false));
+            let (source, stop, clock, gain, slot, flag) = (source.clone(), stop.clone(), clock.clone(), gain.clone(), audio_slot.clone(), done.clone());
+            std::thread::spawn(move || {
+                play_sound(&source, at, out, &stop, &clock, &gain, &slot);
+                flag.store(true, Ordering::Relaxed);
+            });
+            done
+        });
+        let video = {
             let (source, stop, clock, state, slot, end) = (source.clone(), stop.clone(), clock.clone(), state.clone(), video_slot.clone(), video_end.clone());
-            threads.push(std::thread::spawn(move || {
+            std::thread::spawn(move || {
                 let size = (source.probe.width, source.probe.height);
                 let first = Instant::now();
                 let mut last = at;
@@ -431,9 +512,9 @@ impl Session {
                 if !stop.load(Ordering::Relaxed) {
                     *end.lock().unwrap_or_else(|e| e.into_inner()) = Some(result.map(|_| last).map_err(|e| format!("{e:#}")));
                 }
-            }));
-        }
-        Session { start: at, stop, clock, slots: vec![video_slot, audio_slot], threads, video_end, reported: at }
+            })
+        };
+        Session { start: at, stop, clock, slots: vec![video_slot, audio_slot], video, sound_done, video_end, reported: at }
     }
 
     fn position(&mut self, duration: f64) -> f64 {
@@ -442,10 +523,15 @@ impl Session {
         self.reported
     }
 
-    /// The pictures ran out and the last one has had its time: `Ok(())` at the end, or FFmpeg's error.
+    /// The pictures ran out, the last one has had its time and the sound has played out: `Ok(())` at the end, or
+    /// FFmpeg's error.
     fn finished(&self, fps: f64) -> Option<Result<(), String>> {
         match self.video_end.lock().unwrap_or_else(|e| e.into_inner()).clone()? {
-            Ok(last) => (self.clock.now().is_none_or(|now| now >= last + 1.0 / fps)).then_some(Ok(())),
+            Ok(last) => {
+                let pictures = self.clock.now().is_none_or(|now| now >= last + 1.0 / fps);
+                let sound = self.sound_done.as_ref().is_none_or(|d| d.load(Ordering::Relaxed));
+                (pictures && sound).then_some(Ok(()))
+            }
             Err(e) => Some(Err(e)),
         }
     }
@@ -456,21 +542,20 @@ impl Session {
         for slot in &self.slots {
             kill(slot);
         }
-        for t in self.threads {
-            let _ = t.join();
-        }
+        let _ = self.video.join();
     }
 }
 
 /// The sound thread: FFmpeg's samples, at the volume asked for, into PulseAudio; the clock follows what is heard.
 fn play_sound(source: &Source, at: f64, mut out: Output, stop: &AtomicBool, clock: &Clock, gain: &Gain, slot: &Slot) {
     let mut c = source.command(at, "error");
-    c.args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-f", "f32le", "-ac", &CHANNELS.to_string(), "-ar", &RATE.to_string(), "pipe:1"]);
+    // `first_pts=0` with `async` keeps the sound's own timeline: silence where it starts late or has gaps.
+    c.args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-af", "aresample=async=1:first_pts=0", "-f", "f32le", "-ac", &CHANNELS.to_string(), "-ar", &RATE.to_string(), "pipe:1"]);
     c.stdout(Stdio::piped()).stderr(Stdio::null());
     let mut stdout = match c.spawn() {
         Ok(mut child) => {
             let stdout = child.stdout.take();
-            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+            register(slot, child);
             stdout
         }
         Err(e) => {
@@ -614,27 +699,30 @@ fn run(path: &Path, ffmpeg: &Path, ops: &Receiver<Op>, state: &State) -> Result<
             } else {
                 show_still(t);
             }
-        } else if steps != 0 {
+        }
+        // Steps queued after a seek run from the frame it showed, as the Windows engine runs them after its seek.
+        if steps != 0 {
             stop(&mut session, &mut position);
             ended = false;
             let shown = lock(state).shown;
-            // `n` frames on is the first frame at or after half a frame before it, the same either way.
-            let target = shown + (steps as f64 - 0.5) / source.fps;
-            if let Some(f) = source.first_at(target.max(0.0)).ok().flatten() {
-                let at = f.position.clamp(0.0, duration);
-                update(state, |s| {
-                    s.shown = f.position;
-                    s.frame = Some(f);
-                });
-                position = at;
+            match source.step(shown, steps) {
+                Ok(Some(f)) => {
+                    position = f.position.clamp(0.0, duration);
+                    update(state, |s| {
+                        s.shown = f.position;
+                        s.frame = Some(f);
+                    });
+                }
+                Ok(None) => {}
+                Err(e) => log::debug!("stepping {steps} frames from {shown:.3}s failed: {e:#}"),
             }
-        } else if playing && session.is_none() {
+        } else if seek.is_none() && playing && session.is_none() {
             if ended || position >= duration - 0.001 {
                 position = 0.0;
             }
             ended = false;
             session = Some(Session::start(&source, position, &gain, state));
-        } else if !playing && session.is_some() {
+        } else if seek.is_none() && !playing && session.is_some() {
             stop(&mut session, &mut position);
         }
 
