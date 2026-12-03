@@ -178,6 +178,15 @@ impl SystemStrike {
         on_strike!(self, None, outline(glyph))
     }
 
+    /// The device matrix's linear part (`fPost2x2`: scale x, skew x, skew y, scale y) as the typeface's `onFilterRec`
+    /// leaves it: with fontconfig's synthetic oblique in front on Linux, `post` itself elsewhere.
+    pub(crate) fn filtered_post(&self, post: [f32; 4]) -> [f32; 4] {
+        #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+        return self.0.filtered_post(post);
+        #[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
+        post
+    }
+
     /// Whether [`Self::outline`] gives outlines already through the strike's matrix (FreeType loads them through
     /// `FT_Set_Transform`), so they aren't transformed by `fSkXform` again.
     pub(crate) fn outlines_transformed(&self) -> bool {

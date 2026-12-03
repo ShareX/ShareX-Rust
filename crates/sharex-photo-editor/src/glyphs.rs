@@ -295,15 +295,10 @@ fn text_matrix(font: &Font) -> Matrix {
     text_matrix_of(font.size, font.skew_x)
 }
 
-fn text_matrix_of(size: f32, skew_x: f32) -> Matrix {
+/// The text matrix (`SkFontPriv::MakeTextMatrix`): the size, with the fake italic skew in front.
+pub(crate) fn text_matrix_of(size: f32, skew_x: f32) -> Matrix {
     let m = Matrix::scale(size, size);
     if skew_x != 0.0 { Matrix::concat(&Matrix::new([1.0, skew_x, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]), &m) } else { m }
-}
-
-/// [`text_matrix_of`] for the system scaler contexts.
-#[cfg_attr(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))), allow(dead_code))]
-pub(crate) fn text_matrix_values(size: f32, skew_x: f32) -> Matrix {
-    text_matrix_of(size, skew_x)
 }
 
 /// `sk_relax`: a matrix value with ten fractional bits, as the strike key keeps the device matrix.
@@ -545,7 +540,7 @@ impl PathStrike {
         let outline = self.cached.outline(glyph)?;
         let path = outline_path(&outline, self.cached.outline_xform(self.xform), (0.0, 0.0))?;
         Some(match frame {
-            Some(width) => (embolden(&path, width), FillRule::Winding),
+            Some(width) => (stroke_frame(&self.cached.system, IDENTITY_POST, &path, width)?, FillRule::Winding),
             None => (path, if outline.1 { FillRule::EvenOdd } else { FillRule::Winding }),
         })
     }
@@ -557,10 +552,22 @@ impl PathStrike {
         let outline = self.cached.outline(glyph)?;
         let path = outline_path(&outline, self.cached.outline_xform(self.xform), (0.0, 0.0))?;
         Some(match frame {
-            Some(width) => embolden(&path, width),
+            Some(width) => stroke_frame(&self.cached.system, IDENTITY_POST, &path, width)?,
             None => path,
         })
     }
+}
+
+/// `internalGetPath`'s frame: the device path taken back through `fPost2x2` as the typeface filtered it (fontconfig's
+/// synthetic oblique included on Linux), stroked and filled by `width`, and put through it again.
+fn stroke_frame(system: &SystemStrike, post: [f32; 4], path: &tiny_skia::Path, width: f32) -> Option<tiny_skia::Path> {
+    let p = system.filtered_post(post);
+    let device = Matrix::new([p[0], p[1], 0.0, p[2], p[3], 0.0, 0.0, 0.0, 1.0]);
+    if device.is_identity() {
+        return Some(embolden(path, width));
+    }
+    let local = path.clone().transform(device.try_invert()?.to_transform()?)?;
+    embolden(&local, width).transform(device.to_transform()?)
 }
 
 /// What a strike's rec holds besides the matrices `computeMatrices` derives: the font size and fake italic skew, the
@@ -908,14 +915,7 @@ impl Strike {
         if let Some(width) = self.frame {
             // The stroke-and-fill outline winds as one shape (`SkStroke` makes a winding path).
             rule = FillRule::Winding;
-            let p = self.post;
-            let device = Matrix::new([p[0], p[1], 0.0, p[2], p[3], 0.0, 0.0, 0.0, 1.0]);
-            path = if device.is_identity() {
-                embolden(&path, width)
-            } else {
-                let local = path.transform(device.try_invert()?.to_transform()?)?;
-                embolden(&local, width).transform(device.to_transform()?)?
-            };
+            path = stroke_frame(&self.cached.system, self.post, &path, width)?;
         }
         let b = path.bounds();
         let (left, top, right, bottom) = (b.left().floor() as i32, b.top().floor() as i32, b.right().ceil() as i32, b.bottom().ceil() as i32);
@@ -958,7 +958,7 @@ fn compute_matrices(a: &[f32; 9]) -> Option<(f32, [f32; 4])> {
 }
 
 /// GA's scales: `a` with the rotation that takes its baseline back to the x axis removed (`SkComputeGivensRotation`).
-fn givens_scales(a: &[f32; 9]) -> (f32, f32) {
+pub(crate) fn givens_scales(a: &[f32; 9]) -> (f32, f32) {
     let (ha, hb) = (a[0], a[3]);
     let (s, c);
     if hb == 0.0 {
@@ -981,27 +981,6 @@ fn givens_scales(a: &[f32; 9]) -> (f32, f32) {
     let g = Matrix::new([c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0]);
     let ga = Matrix::concat(&g, &Matrix::new(*a)).values;
     (ga[0], ga[4])
-}
-
-/// `computeMatrices` with `kFull`, as FreeType's scaler context decomposes the total matrix `a`: the scale on each axis
-/// of the matrix with its baseline rotation removed, and the rest of the matrix with that scale taken out (scale x,
-/// skew x, skew y, scale y, as `SkMatrix` holds them). `None` when the matrix is degenerate.
-#[cfg_attr(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))), allow(dead_code))]
-pub(crate) fn compute_matrices_full(a: &[f32; 9]) -> Option<((f32, f32), [f32; 4])> {
-    let (sx, kx, ky, sy) = (a[0], a[1], a[3], a[4]);
-    let skewed_or_flipped = kx != 0.0 || ky != 0.0 || sx < 0.0 || sy < 0.0;
-    let (ga_sx, ga_sy) = if skewed_or_flipped { givens_scales(a) } else { (sx, sy) };
-    const NEARLY_ZERO: f32 = 1.0 / 4096.0;
-    if ga_sx.abs() <= NEARLY_ZERO || ga_sy.abs() <= NEARLY_ZERO || !a.iter().all(|v| v.is_finite()) {
-        return None;
-    }
-    let s = (ga_sx.abs(), ga_sy.abs());
-    if !skewed_or_flipped {
-        return Some((s, [1.0, 0.0, 0.0, 1.0]));
-    }
-    // `sA = A; sA.preScale(1 / s.x, 1 / s.y)`: the columns scaled.
-    let (ix, iy) = (1.0 / s.0, 1.0 / s.1);
-    Some((s, [sx * ix, kx * iy, ky * ix, sy * iy]))
 }
 
 /// Glyph outline points (font units, y up) to device pixels: scaled to the render size with y down, through

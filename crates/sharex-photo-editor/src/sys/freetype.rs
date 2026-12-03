@@ -16,7 +16,7 @@
 //!
 //! FreeType is the system's `libfreetype`, through `freetype-sys` (which GPUI's font-kit already links); SkiaSharp
 //! bundles its own build of FreeType 2.13.2, so hinting can differ where FreeType changed since. Bitmap-only fonts
-//! (colour emoji in CBDT) and colour layers aren't drawn this way yet (D124): the core fills outlines for them.
+//! (colour emoji in CBDT) and colour layers aren't drawn this way yet (#943): the core fills outlines for them.
 
 use std::ffi::{c_int, c_long, c_short, c_uchar, c_uint, c_ulong, c_ushort, c_void};
 use std::path::{Path, PathBuf};
@@ -180,6 +180,26 @@ fn concat(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [mad(a[0], b[0], a[1], b[2]), mad(a[0], b[1], a[1], b[3]), mad(a[2], b[0], a[3], b[2]), mad(a[2], b[1], a[3], b[3])]
 }
 
+/// `computeMatrices` with `kFull`, as FreeType's scaler context decomposes the total matrix `a`: the scale on each axis
+/// of the matrix with its baseline rotation removed, and the rest of the matrix with that scale taken out (scale x,
+/// skew x, skew y, scale y, as `SkMatrix` holds them). `None` when the matrix is degenerate.
+fn compute_matrices_full(a: &[f32; 9]) -> Option<((f32, f32), [f32; 4])> {
+    let (sx, kx, ky, sy) = (a[0], a[1], a[3], a[4]);
+    let skewed_or_flipped = kx != 0.0 || ky != 0.0 || sx < 0.0 || sy < 0.0;
+    let (ga_sx, ga_sy) = if skewed_or_flipped { crate::glyphs::givens_scales(a) } else { (sx, sy) };
+    const NEARLY_ZERO: f32 = 1.0 / 4096.0;
+    if ga_sx.abs() <= NEARLY_ZERO || ga_sy.abs() <= NEARLY_ZERO || !a.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let s = (ga_sx.abs(), ga_sy.abs());
+    if !skewed_or_flipped {
+        return Some((s, [1.0, 0.0, 0.0, 1.0]));
+    }
+    // `sA = A; sA.preScale(1 / s.x, 1 / s.y)`: the columns scaled.
+    let (ix, iy) = (1.0 / s.0, 1.0 / s.1);
+    Some((s, [sx * ix, kx * iy, ky * ix, sy * iy]))
+}
+
 /// A strike of Skia's FreeType scaler context: its own `FT_Size` of the face, the load flags, the size and the rest
 /// of the matrix.
 pub(crate) struct Strike {
@@ -190,6 +210,8 @@ pub(crate) struct Strike {
     subpixel: bool,
     bw: bool,
     embolden: bool,
+    /// fontconfig's synthetic oblique (`FC_MATRIX`), which `onFilterRec` puts in front of the device matrix.
+    synthetic: Option<[f32; 4]>,
     /// `fScale`.
     scale: (f32, f32),
     /// `fMatrix22Scalar` (scale x, skew x, skew y, scale y).
@@ -254,9 +276,9 @@ impl Strike {
         // Embedded bitmaps are off (SkFont's default), and advances ignore `hdmx` as fontconfig and cairo do.
         load_flags |= FT_LOAD_NO_BITMAP | FT_LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH;
         // `getSingleMatrix`: the text matrix, then the device matrix; `computeMatrices(kFull)`.
-        let text = crate::glyphs::text_matrix_values(size, spec.skew_x);
+        let text = crate::glyphs::text_matrix_of(size, spec.skew_x);
         let a = crate::geometry::Matrix::concat(&crate::geometry::Matrix::new([post[0], post[1], 0.0, post[2], post[3], 0.0, 0.0, 0.0, 1.0]), &text).values;
-        let ((sx, sy), mut remaining) = crate::glyphs::compute_matrices_full(&a)?;
+        let ((sx, sy), mut remaining) = compute_matrices_full(&a)?;
         let mut ft_size = std::ptr::null_mut();
         unsafe {
             if FT_New_Size(ft, &mut ft_size) != 0 || ft_size.is_null() {
@@ -269,9 +291,9 @@ impl Strike {
             // FreeType can't take sizes below 1: the matrix makes up for the size it chose.
             if sx < 1.0 || sy < 1.0 {
                 let upem = (*ft).units_per_EM as f32;
-                let metrics = &(*(*ft).size).metrics;
-                let x_ppem = upem * from_fixed(metrics.x_scale) / 64.0;
-                let y_ppem = upem * from_fixed(metrics.y_scale) / 64.0;
+                let size = (*ft).size;
+                let x_ppem = upem * from_fixed((*size).metrics.x_scale) / 64.0;
+                let y_ppem = upem * from_fixed((*size).metrics.y_scale) / 64.0;
                 // `preScale`: columns scaled.
                 let (kx, ky) = (sx / x_ppem, sy / y_ppem);
                 remaining = [remaining[0] * kx, remaining[1] * ky, remaining[2] * kx, remaining[3] * ky];
@@ -287,6 +309,7 @@ impl Strike {
             subpixel: spec.subpixel && !spec.aliased,
             bw: spec.aliased,
             embolden: entry.embolden,
+            synthetic: entry.matrix,
             scale: (sx, sy),
             matrix_scalar: remaining,
             matrix,
@@ -308,12 +331,20 @@ impl Strike {
         Some((state, face))
     }
 
+    /// `fPost2x2` as `onFilterRec` leaves it: fontconfig's synthetic oblique in front of `post`.
+    pub(crate) fn filtered_post(&self, post: [f32; 4]) -> [f32; 4] {
+        match self.synthetic {
+            Some(m) => concat(post, m),
+            None => post,
+        }
+    }
+
     /// `emboldenIfNeeded` for an outline: `FT_Outline_Embolden` by the size over 24.
     fn embolden_if_needed(&self, face: FT_Face) {
         if self.embolden {
             unsafe {
                 let strength = FT_MulFix((*face).units_per_EM as c_long, (*(*face).size).metrics.y_scale) / 24;
-                FT_Outline_Embolden(&mut (*(*face).glyph).outline, strength);
+                FT_Outline_Embolden(std::ptr::addr_of_mut!((*(*face).glyph).outline), strength);
             }
         }
     }
@@ -325,8 +356,8 @@ impl Strike {
     /// `generateFontMetrics` for a scalable font.
     pub(crate) fn metrics(&self) -> Option<SystemMetrics> {
         let (_state, face) = self.setup()?;
-        let f = unsafe { &*face };
-        let upem = f.units_per_EM as f32;
+        // Fields read through the pointer: a reference to the record would claim its null `generic.finalizer` valid.
+        let (upem, face_ascender, face_descender, face_height) = unsafe { ((*face).units_per_EM as f32, (*face).ascender, (*face).descender, (*face).height) };
         if upem == 0.0 {
             return None;
         }
@@ -336,7 +367,7 @@ impl Strike {
             Some(o) if o.version != 0xFFFF && o.fs_selection & USE_TYPO_METRICS != 0 => {
                 (-(o.s_typo_ascender as f32) / upem, -(o.s_typo_descender as f32) / upem, o.s_typo_line_gap as f32 / upem)
             }
-            _ => (-(f.ascender as f32) / upem, -(f.descender as f32) / upem, (f.height as i32 + (f.descender as i32 - f.ascender as i32)) as f32 / upem),
+            _ => (-(face_ascender as f32) / upem, -(face_descender as f32) / upem, (face_height as i32 + (face_descender as i32 - face_ascender as i32)) as f32 / upem),
         };
         let leading = if leading < 0.0 { 0.0 } else { leading };
         let s = self.scale.1;
@@ -354,8 +385,8 @@ impl Strike {
             if FT_Load_Glyph(face, glyph as c_uint, self.load_flags | LOAD_BITMAP_METRICS_ONLY) != 0 {
                 return Some(0.0);
             }
-            let slot = &*(*face).glyph;
-            Some(if self.linear_metrics { self.matrix_scalar[0] * from_fixed(slot.linearHoriAdvance) } else { from_fdot6(slot.advance.x) })
+            let slot = (*face).glyph;
+            Some(if self.linear_metrics { self.matrix_scalar[0] * from_fixed((*slot).linearHoriAdvance) } else { from_fdot6((*slot).advance.x) })
         }
     }
 
@@ -371,11 +402,11 @@ impl Strike {
                 return None;
             }
             self.embolden_if_needed(face);
-            decompose(&mut (*(*face).glyph).outline).map(|verbs| (verbs, false))
+            decompose(std::ptr::addr_of_mut!((*(*face).glyph).outline)).map(|verbs| (verbs, false))
         }
     }
 
-    /// No colour layers yet (D124).
+    /// No colour layers yet (#943).
     pub(crate) fn color_layers(&self, _glyph: u16) -> Option<Vec<ColorLayer>> {
         None
     }
@@ -392,12 +423,12 @@ impl Strike {
             if FT_Load_Glyph(face, glyph as c_uint, self.load_flags) != 0 {
                 return GlyphImage::Empty;
             }
-            let slot = &mut *(*face).glyph;
-            if slot.format != FT_GLYPH_FORMAT_OUTLINE {
+            let slot = (*face).glyph;
+            if (*slot).format != FT_GLYPH_FORMAT_OUTLINE {
                 return GlyphImage::Empty;
             }
             self.embolden_if_needed(face);
-            let outline: *mut FT_Outline = &mut slot.outline;
+            let outline: *mut FT_Outline = std::ptr::addr_of_mut!((*slot).outline);
             if (*outline).n_contours == 0 {
                 return GlyphImage::Empty;
             }
@@ -410,6 +441,12 @@ impl Strike {
                 return GlyphImage::Empty;
             }
             let (left, top, right, bottom) = (l.floor() as i32, t.floor() as i32, r.ceil() as i32, b.ceil() as i32);
+            // `internalMakeGlyph` empties bounds that don't fit 16 bits, and `imageSize` gives no image to a glyph
+            // 8192 or more wide (`kMaxGlyphWidth`).
+            let fits = |v: i32| i16::try_from(v).is_ok();
+            if !(fits(left) && fits(top) && fits(right) && fits(bottom)) || right - left >= 1 << 13 {
+                return GlyphImage::Empty;
+            }
             let (width, height) = ((right - left) as u32, (bottom - top) as u32);
             // `SkFixedToFDot6` of the step, y negated (FreeType's y goes up).
             let dx = ((sx * 65536.0) as c_long) >> 10;

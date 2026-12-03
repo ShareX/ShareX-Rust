@@ -544,12 +544,11 @@ fn glyphs_render_as_csharp() {
 /// [`freetype_version_tolerance`] lists. Layout (metrics and width) must match to the bit.
 #[test]
 fn glyphs_render_as_csharp_on_linux() {
-    if !cfg!(all(unix, not(target_vendor = "apple"), not(target_os = "android"))) {
-        println!("FreeType cases run on Linux only");
+    let Some(version) = Font::glyph_engine_version() else {
+        println!("FreeType draws the glyphs on Linux only");
         return;
-    }
+    };
     let goldens: HashMap<String, Golden> = read_pixels("glyphs_linux.bin").into_iter().collect();
-    let version = Font::glyph_engine_version().expect("FreeType on Linux");
     println!("FreeType {}.{}.{}", version.0, version.1, version.2);
     let mut failures = Vec::new();
     let (mut compared, mut exact) = (0, 0);
@@ -558,9 +557,21 @@ fn glyphs_render_as_csharp_on_linux() {
             continue;
         }
         let (family, revision) = case.face.clone().expect("Linux cases name their face");
+        let golden = &goldens[&format!("glyphs/{}", case.name)];
+        if family.is_empty() {
+            // C# found no face (`FromFamilyName` gave null and SkiaSharp's `SKTypeface.Default` is empty on Linux), so
+            // it drew nothing; Rust draws with fontconfig's default face instead (D126).
+            assert!(golden.rgba.iter().skip(3).step_by(4).all(|&a| a == 0), "{}: C# drew text without a face", case.name);
+            println!("{}: C# drew nothing without a face (D126), skipped", case.name);
+            continue;
+        }
         let font = case.text.font();
         let have = font.revision().map(|r| format!("{r:08x}"));
-        if family.is_empty() || !Font::family_exists(&family) || have.as_deref() != Some(revision.as_str()) {
+        // The face C# drew with, found by its family name: two families can share a revision (Liberation Sans and
+        // Liberation Serif), and the case's family can resolve to another face through fontconfig's aliases.
+        let same_face = Font::family_exists(&family)
+            && Font::new(&family, case.text.bold, case.text.italic, case.text.font_size).same_face(&font);
+        if !same_face || have.as_deref() != Some(revision.as_str()) {
             println!("{}: C# drew with {family:?} {revision}, this machine has {have:?}, skipped", case.name);
             continue;
         }
@@ -594,7 +605,6 @@ fn glyphs_render_as_csharp_on_linux() {
         }
         layers.push(Layer::text("Text", case.text.clone()));
         let actual = compositor::flatten(&doc_sized(case.width, case.height, layers));
-        let golden = &goldens[&format!("glyphs/{}", case.name)];
         let d = diff(actual.data(), &golden.rgba);
         if std::env::var("PE_GLYPH_DIFF").is_ok_and(|v| case.name.contains(&v)) {
             for (i, (a, e)) in actual.data().chunks_exact(4).zip(golden.rgba.chunks_exact(4)).enumerate() {
@@ -616,7 +626,7 @@ fn glyphs_render_as_csharp_on_linux() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Linux cases the core doesn't draw as FreeType does yet (D124): Noto Color Emoji's bitmap (CBDT) glyphs.
+/// Linux cases the core doesn't draw as FreeType does yet (#943): Noto Color Emoji's bitmap (CBDT) glyphs.
 fn linux_unported(name: &str) -> bool {
     name.starts_with("colour/")
 }
