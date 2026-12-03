@@ -13,7 +13,8 @@ fn hwnd(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
 }
 
 pub use sharex_ui::native::{
-    native_handle, owner, placed_window_rect, set_owner, set_placed_window_rect, set_topmost, set_window_rect, window_rect, Owner,
+    native_handle, owner, placed_owner, placed_window_rect, set_owner, set_placed_window_rect, set_topmost, set_window_rect, window_rect,
+    Owner,
 };
 
 /// Shows or hides a window without closing it. Returns whether the window was visible before hiding. On Windows the
@@ -229,7 +230,9 @@ pub fn active_work_area() -> Option<(i32, i32, i32, i32)> {
 }
 
 /// The usable area of the monitor that holds the desktop pixel `point`, from the monitor list and the desktop's work
-/// area where it is read ([`sharex_ui::native::work_area`], X11); the whole monitor without one.
+/// area where it is read ([`sharex_ui::native::work_area`], X11); the whole monitor without one. Off Windows only
+/// ([`active_work_area`]).
+#[cfg_attr(windows, allow(dead_code))]
 pub fn work_area_at(point: (i32, i32)) -> Option<(i32, i32, i32, i32)> {
     let monitors = sharex_capture::monitors().ok()?;
     let monitor = monitors.iter().find(|m| m.bounds.contains(point.0, point.1))?.bounds;
@@ -239,6 +242,7 @@ pub fn work_area_at(point: (i32, i32)) -> Option<(i32, i32, i32, i32)> {
 
 /// The part of `monitor` inside the desktop's work area `work` (both x, y, width, height), or the whole monitor
 /// when there is no work area or it misses the monitor.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn work_area_on(monitor: (i32, i32, i32, i32), work: Option<(i32, i32, i32, i32)>) -> (i32, i32, i32, i32) {
     let Some((wx, wy, ww, wh)) = work else { return monitor };
     let (mx, my, mw, mh) = monitor;

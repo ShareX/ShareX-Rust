@@ -323,16 +323,34 @@ pub fn wm_places_windows(window: &Window) -> bool {
 }
 
 /// The rectangle in desktop pixels of a window ShareX places itself because where it is belongs to what it does (a
-/// pinned image, and its options window over it): [`window_rect`], and on X11 too, from the X server, frame included.
-/// [`window_rect`] stays `None` on X11, so the dialogs that centre themselves with it on Windows are left where the
-/// window manager puts them: GPUI's X11 display spans every monitor, so centring on it would put a dialog across two.
-/// `None` on Wayland, which tells no client where its windows are.
+/// pinned image, and its options window over it), or that another window is centred on (an owner,
+/// [`crate::window_place::centered_on_owner`]): [`window_rect`], and on X11 too, from the X server, frame included.
+/// [`window_rect`] itself stays `None` on X11, so the code that moves windows by it on Windows (the actions toolbar,
+/// the recording bars) keeps leaving that to the window manager there. `None` on Wayland, which tells no client where
+/// its windows are.
 pub fn placed_window_rect(window: &Window) -> Option<Rect> {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     if let Some(rect) = super::x11::window_rect(window) {
         return Some(rect);
     }
     window_rect(window)
+}
+
+/// Places a window that opened centred ([`crate::window_place`]) again now that its content gave it its client size
+/// `size` (device pixels, `SizeToContent`), where the window manager places windows that ShareX centres on X11: as
+/// Avalonia's X11 backend does, its frame's top left corner goes where its client area alone is centred
+/// ([`crate::window_place::unframed_origin`]), and its client area takes `size`. Returns false elsewhere, where the
+/// caller places it itself (Windows) or can't (macOS, Wayland).
+pub fn place_unframed(window: &mut Window, startup: crate::window_place::Startup, size: (i32, i32)) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        super::x11::place_unframed(window, startup, size)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = (window, startup, size);
+        false
+    }
 }
 
 /// Moves and sizes a window that [`placed_window_rect`] gives the rectangle of: [`set_window_rect`], and on X11 the

@@ -32,8 +32,8 @@ pub fn show(options: AIOptions, owner: &mut Window, on_closed: impl Fn(Option<AI
     let dialog_size = size(px(650.0), px(590.0));
     let display = owner.display(cx).map(|d| d.id());
     let owner_bounds = owner.bounds();
-    // Centred on the owner's frame where window rectangles are known (Windows), else on its client area.
-    let bounds = match crate::platform::window_rect(owner) {
+    // Centred on the owner's frame where window rectangles are known (Windows, X11), else on its client area.
+    let bounds = match crate::platform::placed_window_rect(owner) {
         Some(rect) => sharex_ui::window_place::centered_on_owner(Some(rect), display, dialog_size, cx),
         None => Bounds::new(
             point(

@@ -33,7 +33,7 @@ impl Fit {
 }
 
 /// Resizes the window to `height` (its content's natural height). The first time, it also places the window as
-/// `placement` says; on Windows by moving it, elsewhere only its size follows.
+/// `placement` says, by moving it on Windows and X11; elsewhere only its size follows.
 pub fn fit_window(fit: &RefCell<Fit>, height: f32, placement: Placement, window: &mut Window, cx: &mut App) {
     let viewport = window.viewport_size();
     let mut fit = fit.borrow_mut();
@@ -73,6 +73,16 @@ pub fn fit_window(fit: &RefCell<Fit>, height: f32, placement: Placement, window:
                 ny = ny.min(wy + wh - new_h).max(wy);
             }
             set_window_rect(window, (nx, ny, w, new_h), cx);
+            return;
+        }
+        // X11: where Avalonia's X11 backend places it, which measures the content before it centres the window.
+        let startup = match placement {
+            Placement::CenterOwner(Some(owner)) => crate::window_place::Startup::CenterOwner(owner),
+            // `CenterOwner` without an owner is `CenterScreen` (`GetEffectiveWindowStartupLocation`).
+            Placement::CenterScreen | Placement::CenterOwner(None) => crate::window_place::Startup::CenterScreen,
+        };
+        let device = |v: f32| (v * scale).round() as i32;
+        if crate::native::place_unframed(window, startup, (device(f32::from(viewport.width)), device(height))) {
             return;
         }
     }

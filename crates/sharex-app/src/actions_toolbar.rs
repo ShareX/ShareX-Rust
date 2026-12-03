@@ -831,7 +831,7 @@ fn toolbar_menu(cx: &App) -> Vec<FlyoutEntry> {
 fn show_editor(cx: &mut App) {
     let Some(bar) = handle(cx) else { return };
     let Ok((owner, owner_rect, native)) = bar.update(cx, |_, window, _| {
-        (crate::platform::owner(window), crate::platform::window_rect(window), crate::platform::native_handle(window))
+        (crate::platform::placed_owner(window), crate::platform::placed_window_rect(window), crate::platform::native_handle(window))
     }) else {
         return;
     };
