@@ -169,6 +169,49 @@ fn seeks_and_steps_follow_the_frames_own_times() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// MPEG-TS, where a seek can land well past the time asked for: a paused seek still shows the frame at that time,
+/// and steps move one frame.
+#[test]
+fn mpeg_ts_seeks_show_the_frame_asked_for() {
+    let Some(ffmpeg) = ffmpeg() else {
+        eprintln!("no ffmpeg on PATH: skipped");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("sharex-media-test-ts-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("clip.ts");
+    let status = Command::new(&ffmpeg)
+        .args(["-nostdin", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=30:duration=8", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-f", "mpegts"])
+        .arg(&path)
+        .status()
+        .expect("running ffmpeg");
+    assert!(status.success());
+    let player = Player::open(&path, &ffmpeg).unwrap();
+    until("the clip to load", 20.0, || !matches!(player.status(), Status::Loading));
+    let Status::Ready(info) = player.status() else { panic!("{:?}", player.status()) };
+    let frame_at = |t: f64| {
+        let mut frame = None;
+        until(&format!("the frame shown at {t}"), 20.0, || {
+            frame = player.take_frame().or(frame.take());
+            frame.as_ref().is_some_and(|f| f.position <= t + 1e-6 && f.position > t - 1.0 / 30.0 - 1e-6)
+        });
+        frame.unwrap().position
+    };
+    for t in [1.6, 4.25] {
+        player.seek(t);
+        let shown = frame_at(t);
+        player.step(true);
+        until("a step forward", 20.0, || (player.position() - (shown + 1.0 / 30.0)).abs() < 0.002);
+        player.step(false);
+        until("a step back", 20.0, || (player.position() - shown).abs() < 0.002);
+    }
+    // Near the end, the last frame.
+    player.seek(info.duration - 0.01);
+    frame_at(info.duration - 0.01);
+    drop(player);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_missing_ffmpeg_or_a_non_video_fails_cleanly() {
     let dir = std::env::temp_dir().join(format!("sharex-media-test-bad-{}", std::process::id()));

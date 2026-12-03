@@ -270,7 +270,8 @@ impl Source {
     /// Decodes from the first frame at or after `start`, `limit` frames at most, scaled to `size`, and hands each
     /// to `each` with its time in the video until it answers false. The number of frames decoded, or FFmpeg's error
     /// when it gave none.
-    fn decode(&self, start: f64, limit: Option<u32>, size: (u32, u32), slot: &Slot, mut each: impl FnMut(Frame) -> bool) -> Result<usize> {
+    /// `only_from` passes on only the frames from that time, so FFmpeg converts no frame before it.
+    fn decode(&self, start: f64, only_from: Option<f64>, limit: Option<u32>, size: (u32, u32), slot: &Slot, mut each: impl FnMut(Frame) -> bool) -> Result<usize> {
         let start = start.max(0.0);
         let mut c = self.command(start, "level+info", true);
         c.args(["-map", &format!("0:v:{}", self.video), "-an", "-sn", "-dn"]);
@@ -278,7 +279,9 @@ impl Source {
             c.args(["-frames:v", &n.to_string()]);
         }
         // `showinfo` reports each frame's time; the scale is a no-op unless the size changes mid-stream.
-        c.args(["-vf", &format!("showinfo,scale={}:{}:flags=bilinear", size.0, size.1), "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"]);
+        // `select`'s `t` is the file's own time with `-copyts`.
+        let select = only_from.map(|t| format!("select=gte(t\\,{:.6}),", t + self.probe.start)).unwrap_or_default();
+        c.args(["-vf", &format!("{select}showinfo,scale={}:{}:flags=bilinear", size.0, size.1), "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "bgra", "pipe:1"]);
         c.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = c.spawn().with_context(|| format!("running FFmpeg ({})", self.ffmpeg.display()))?;
         let mut stdout = child.stdout.take().context("FFmpeg's output")?;
@@ -334,7 +337,7 @@ impl Source {
     /// The first frame at or after `t`, at the video's size.
     fn first_at(&self, t: f64) -> Result<Option<Frame>> {
         let mut found = None;
-        self.decode(t, Some(1), (self.probe.width, self.probe.height), &Slot::default(), |f| {
+        self.decode(t, None, Some(1), (self.probe.width, self.probe.height), &Slot::default(), |f| {
             found = Some(f);
             false
         })?;
@@ -368,10 +371,21 @@ impl Source {
         Ok(times)
     }
 
-    /// The frame that starts at `p`, a time [`Self::frame_times`] gave. The seek starts half a millisecond early, as
-    /// `-ss` is rounded to microseconds.
-    fn frame_at(&self, p: f64) -> Result<Option<Frame>> {
-        self.first_at(p - 0.0005)
+    /// The frame that starts at `p`, a time [`Self::frame_times`] listed from `from`. Decoding starts from the same
+    /// seek, since a seek nearer `p` can land past it (MPEG-TS); the frame is checked to be that one.
+    fn frame_at(&self, from: f64, p: f64) -> Result<Option<Frame>> {
+        let mut found = None;
+        self.decode(from, Some(p - 0.0001), Some(1), (self.probe.width, self.probe.height), &Slot::default(), |f| {
+            found = Some(f);
+            false
+        })?;
+        Ok(found.filter(|f| {
+            let right = (f.position - p).abs() < 0.0005;
+            if !right {
+                log::debug!("asked FFmpeg for the frame at {p:.6}s and got {:.6}s", f.position);
+            }
+            right
+        }))
     }
 
     /// The frame shown at `t`: the last one starting at or before it, found by the frames' own times (the frame rate
@@ -381,7 +395,7 @@ impl Source {
         loop {
             let from = (t - back).max(0.0);
             if let Some(&p) = self.frame_times(from, t + 0.000001)?.last() {
-                return self.frame_at(p);
+                return self.frame_at(from, p);
             }
             if from <= 0.0 {
                 return self.first_at(t);
@@ -395,29 +409,38 @@ impl Source {
     fn step(&self, shown: f64, steps: i32) -> Result<Option<Frame>> {
         let n = steps.unsigned_abs() as usize;
         let mut span = ((n + 2) as f64 * 2.0 / self.fps).max(0.5);
+        let mut back = span;
         let target = loop {
             if steps > 0 {
-                let times: Vec<f64> = self.frame_times(shown + 0.000001, shown + span)?.into_iter().filter(|&t| t > shown).collect();
-                if times.len() >= n {
-                    break Some(times[n - 1]);
+                // From before the frame shown: a seek can land past where it was asked to, so the list must reach back
+                // to the frame shown for the frames after it to be its neighbours.
+                let from = (shown - back).max(0.0);
+                let times = self.frame_times(from, shown + span)?;
+                if from > 0.0 && times.first().is_none_or(|&t| t > shown + 0.000001) {
+                    back *= 4.0;
+                    continue;
+                }
+                let after: Vec<f64> = times.into_iter().filter(|&t| t > shown + 0.000001).collect();
+                if after.len() >= n {
+                    break Some((from, after[n - 1]));
                 }
                 if shown + span >= self.duration + 1.0 {
-                    break times.last().copied();
+                    break after.last().map(|&p| (from, p));
                 }
             } else {
                 let from = (shown - span).max(0.0);
                 let times = self.frame_times(from, shown - 0.000001)?;
                 if times.len() >= n {
-                    break Some(times[times.len() - n]);
+                    break Some((from, times[times.len() - n]));
                 }
                 if from <= 0.0 {
-                    break times.first().copied();
+                    break times.first().map(|&p| (from, p));
                 }
             }
             span *= 4.0;
         };
         match target {
-            Some(p) => self.frame_at(p),
+            Some((from, p)) => self.frame_at(from, p),
             None => Ok(None),
         }
     }
@@ -473,6 +496,8 @@ struct Session {
     video_end: Arc<Mutex<Option<Result<f64, String>>>>,
     /// The highest position reported, so it never steps back.
     reported: f64,
+    /// Since when the pictures have ended and the sound hasn't.
+    waiting: Option<Instant>,
 }
 
 impl Session {
@@ -504,7 +529,7 @@ impl Session {
                 let size = (source.probe.width, source.probe.height);
                 let first = Instant::now();
                 let mut last = at;
-                let result = source.decode(at - 1.0 / source.fps + 0.001, None, size, &slot, |frame| {
+                let result = source.decode(at - 1.0 / source.fps + 0.001, None, None, size, &slot, |frame| {
                     let due = frame.position;
                     loop {
                         if stop.load(Ordering::Relaxed) {
@@ -532,7 +557,7 @@ impl Session {
                 }
             })
         };
-        Session { start: at, stop, clock, slots: vec![video_slot, audio_slot], video, sound_done, video_end, reported: at }
+        Session { start: at, stop, clock, slots: vec![video_slot, audio_slot], video, sound_done, video_end, reported: at, waiting: None }
     }
 
     fn position(&mut self, duration: f64) -> f64 {
@@ -544,12 +569,19 @@ impl Session {
     /// The pictures ran out, the last one has had its time and the sound has played out: `Ok(())` at the end, or
     /// FFmpeg's error.
     /// A stalled sound server can't hold the end past the video's length: the clock runs on without it.
-    fn finished(&self, fps: f64, duration: f64) -> Option<Result<(), String>> {
-        match self.video_end.lock().unwrap_or_else(|e| e.into_inner()).clone()? {
+    fn finished(&mut self, fps: f64, duration: f64) -> Option<Result<(), String>> {
+        let end = self.video_end.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        match end {
             Ok(last) => {
                 let now = self.clock.now();
                 let pictures = now.is_none_or(|now| now >= last + 1.0 / fps);
-                let sound = self.sound_done.as_ref().is_none_or(|d| d.load(Ordering::Relaxed)) || now.is_none_or(|now| now >= duration + 0.5);
+                let since = *self.waiting.get_or_insert_with(Instant::now);
+                let stalled = match now {
+                    Some(now) => now >= duration + 0.5,
+                    // The sound never started: give it a few seconds.
+                    None => since.elapsed() > Duration::from_secs(5),
+                };
+                let sound = self.sound_done.as_ref().is_none_or(|d| d.load(Ordering::Relaxed)) || stalled;
                 (pictures && sound).then_some(Ok(()))
             }
             Err(e) => Some(Err(e)),
@@ -791,7 +823,7 @@ pub fn thumbnails(path: &Path, ffmpeg: &Path, duration: f64, count: usize, max: 
                     let target = duration * i as f64 / count as f64;
                     let slot = Slot::default();
                     let mut found = None;
-                    let decoded = source.decode(target, Some(1), (tw, th), &slot, |mut f| {
+                    let decoded = source.decode(target, None, Some(1), (tw, th), &slot, |mut f| {
                         f.position = target;
                         found = Some(f);
                         false
