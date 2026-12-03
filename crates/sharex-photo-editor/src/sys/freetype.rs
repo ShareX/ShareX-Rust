@@ -560,7 +560,7 @@ impl Strike {
             let b = std::ptr::addr_of!((*slot).bitmap);
             ((*b).width, (*b).rows, (*b).pitch, (*b).buffer, (*slot).bitmap_left, (*slot).bitmap_top)
         };
-        if bw <= 0 || bh <= 0 || buffer.is_null() {
+        if bw <= 0 || bh <= 0 || buffer.is_null() || (pitch.unsigned_abs() as usize) < bw as usize * 4 {
             return GlyphImage::Empty;
         }
         let m = self.matrix_scalar;
@@ -584,8 +584,10 @@ impl Strike {
         let (width, height) = ((right - left) as u32, (bottom - top) as u32);
         // The bitmap as an N32 premultiplied image (FreeType's BGRA is premultiplied already).
         let Some(mut source) = tiny_skia::Pixmap::new(bw as u32, bh as u32) else { return GlyphImage::Empty };
+        // `copyFTBitmap`: with a negative pitch the rows run up from the end of the buffer.
+        let first = if pitch < 0 { unsafe { buffer.offset(-(pitch as isize) * (bh as isize - 1)) } } else { buffer };
         for (row, out) in source.data_mut().chunks_exact_mut(bw as usize * 4).enumerate() {
-            let line = unsafe { std::slice::from_raw_parts(buffer.offset(row as isize * pitch as isize), bw as usize * 4) };
+            let line = unsafe { std::slice::from_raw_parts(first.offset(row as isize * pitch as isize), bw as usize * 4) };
             for (px, bgra) in out.as_chunks_mut::<4>().0.iter_mut().zip(line.as_chunks::<4>().0) {
                 *px = [bgra[2], bgra[1], bgra[0], bgra[3]];
             }
