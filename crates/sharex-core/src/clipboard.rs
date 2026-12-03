@@ -6,11 +6,17 @@
 //! apps see the contents; without it they go through XWayland, which Wayland apps do not read.
 
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+/// The process's one clipboard handle, created on first use.
+fn clipboard_lock() -> MutexGuard<'static, Option<arboard::Clipboard>> {
+    static CLIPBOARD: OnceLock<Mutex<Option<arboard::Clipboard>>> = OnceLock::new();
+    CLIPBOARD.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn with_clipboard<T>(f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>) -> anyhow::Result<T> {
-    static CLIPBOARD: OnceLock<Mutex<Option<arboard::Clipboard>>> = OnceLock::new();
-    let mut guard = CLIPBOARD.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = clipboard_lock();
     if guard.is_none() {
         *guard = Some(arboard::Clipboard::new()?);
     }
@@ -25,14 +31,135 @@ fn with_clipboard<T>(f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboar
     }
 }
 
+/// `HelpersOptions.UseAlternativeClipboardCopyImage` (off by default).
+static ALTERNATIVE_COPY_IMAGE: AtomicBool = AtomicBool::new(false);
+/// `HelpersOptions.DefaultCopyImageFillBackground` (on by default).
+static COPY_IMAGE_FILL_BACKGROUND: AtomicBool = AtomicBool::new(true);
+
+/// Sets `HelpersOptions.UseAlternativeClipboardCopyImage` and `DefaultCopyImageFillBackground` from the application
+/// settings.
+pub fn set_copy_image_options(use_alternative: bool, fill_background: bool) {
+    ALTERNATIVE_COPY_IMAGE.store(use_alternative, Ordering::Relaxed);
+    COPY_IMAGE_FILL_BACKGROUND.store(fill_background, Ordering::Relaxed);
+}
+
+/// Whether `HelpersOptions.UseAlternativeClipboardCopyImage` is on, so a copied image also carries its file name.
+pub fn uses_alternative_copy_image() -> bool {
+    ALTERNATIVE_COPY_IMAGE.load(Ordering::Relaxed)
+}
+
+/// `CopyImage(img)`.
 pub fn copy_image(image: &image::RgbaImage) -> anyhow::Result<()> {
-    with_clipboard(|c| {
-        c.set_image(arboard::ImageData {
-            width: image.width() as usize,
-            height: image.height() as usize,
-            bytes: image.as_raw().into(),
+    copy_image_named(image, None)
+}
+
+/// `CopyImage(img, fileName)`. On Windows the clipboard gets a `CF_DIB` (24 bit on white, or 32 bit with alpha when
+/// the alternative copy is on and the background is not filled), the `PNG` format, and with the alternative copy an
+/// `HTML Format` `<img>` of `file_name`, as `WindowsClipboard.SetImage` does. Elsewhere the image goes through the
+/// system clipboard as an image.
+pub fn copy_image_named(image: &image::RgbaImage, file_name: Option<&str>) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    {
+        use image::ImageEncoder as _;
+        let alternative = ALTERNATIVE_COPY_IMAGE.load(Ordering::Relaxed);
+        let dib = if alternative && !COPY_IMAGE_FILL_BACKGROUND.load(Ordering::Relaxed) { alpha_dib(image) } else { opaque_dib(image) };
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png).write_image(image.as_raw(), image.width(), image.height(), image::ExtendedColorType::Rgba8)?;
+        let html = image_html(file_name, alternative);
+        // Held so this copy never runs while arboard's handle uses the clipboard.
+        let _guard = clipboard_lock();
+        crate::sys::set_clipboard_image_windows(&dib, &png, html.as_deref())?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = file_name;
+        with_clipboard(|c| {
+            c.set_image(arboard::ImageData {
+                width: image.width() as usize,
+                height: image.height() as usize,
+                bytes: image.as_raw().into(),
+            })
         })
-    })
+    }
+}
+
+/// `CreateImageHtml`: with the alternative copy, an `<img>` of the file's name in a `CF_HTML` fragment.
+pub fn image_html(file_name: Option<&str>, use_alternative: bool) -> Option<String> {
+    let name = file_name.filter(|n| use_alternative && !n.is_empty())?;
+    Some(html_fragment(&format!("<img src=\"{name}\"/>")))
+}
+
+/// `CreateDib`'s default: the image filled onto white (`FillBackground`) as an opaque 24 bpp bottom-up DIB, the
+/// BMP file `SaveBMP` writes without its 14-byte file header.
+pub fn opaque_dib(image: &image::RgbaImage) -> Vec<u8> {
+    let (w, h) = image.dimensions();
+    let stride = (w as usize * 3).div_ceil(4) * 4;
+    let mut out = dib_header(w, h, 24, 0, (stride * h as usize) as u32, 3780);
+    out.reserve(stride * h as usize);
+    let mut row = vec![0u8; stride];
+    for y in (0..h).rev() {
+        for x in 0..w {
+            let [r, g, b, a] = image.get_pixel(x, y).0;
+            let over_white = |c: u8| ((c as u32 * a as u32 + 255 * (255 - a as u32) + 127) / 255) as u8;
+            let i = x as usize * 3;
+            row[i..i + 3].copy_from_slice(&[over_white(b), over_white(g), over_white(r)]);
+        }
+        out.extend_from_slice(&row);
+    }
+    out
+}
+
+/// `ClipboardHelpersEx.ConvertToDib`: a 32 bpp `BI_BITFIELDS` bottom-up DIB of premultiplied BGRA, its header
+/// followed by the red, green and blue masks.
+pub fn alpha_dib(image: &image::RgbaImage) -> Vec<u8> {
+    let (w, h) = image.dimensions();
+    let row_bytes = w as usize * 4;
+    let mut out = dib_header(w, h, 32, 3, (row_bytes * h as usize) as u32, 0);
+    for mask in [0x00FF0000u32, 0x0000FF00, 0x000000FF] {
+        out.extend_from_slice(&mask.to_le_bytes());
+    }
+    out.reserve(row_bytes * h as usize);
+    for y in (0..h).rev() {
+        for x in 0..w {
+            let [r, g, b, a] = image.get_pixel(x, y).0;
+            let premultiply = |c: u8| ((c as u32 * a as u32 + 127) / 255) as u8;
+            out.extend_from_slice(&[premultiply(b), premultiply(g), premultiply(r), a]);
+        }
+    }
+    out
+}
+
+/// A `BITMAPINFOHEADER`.
+fn dib_header(width: u32, height: u32, bit_count: u16, compression: u32, size_image: u32, pixels_per_meter: i32) -> Vec<u8> {
+    let mut header = Vec::with_capacity(52);
+    header.extend_from_slice(&40u32.to_le_bytes());
+    header.extend_from_slice(&(width as i32).to_le_bytes());
+    header.extend_from_slice(&(height as i32).to_le_bytes());
+    header.extend_from_slice(&1u16.to_le_bytes());
+    header.extend_from_slice(&bit_count.to_le_bytes());
+    header.extend_from_slice(&compression.to_le_bytes());
+    header.extend_from_slice(&size_image.to_le_bytes());
+    header.extend_from_slice(&pixels_per_meter.to_le_bytes());
+    header.extend_from_slice(&pixels_per_meter.to_le_bytes());
+    header.extend_from_slice(&[0; 8]);
+    header
+}
+
+/// `GenerateHTMLFragment`: `html` with the `CF_HTML` header, whose offsets count bytes.
+pub fn html_fragment(html: &str) -> String {
+    let header = "Version:0.9\r\nStartHTML:<<<<<<<<<1\r\nEndHTML:<<<<<<<<<2\r\nStartFragment:<<<<<<<<<3\r\nEndFragment:<<<<<<<<<4\r\n";
+    let (start_html, start_fragment, end_fragment, end_html) = ("<html>\r\n<body>\r\n", "<!--StartFragment-->", "<!--EndFragment-->", "\r\n</body>\r\n</html>");
+    let start_html_at = header.len();
+    let start_fragment_at = start_html_at + start_html.len() + start_fragment.len();
+    let end_fragment_at = start_fragment_at + html.len();
+    let end_html_at = end_fragment_at + end_fragment.len() + end_html.len();
+    let header = header
+        .replace("<<<<<<<<<1", &format!("{start_html_at:010}"))
+        .replace("<<<<<<<<<2", &format!("{end_html_at:010}"))
+        .replace("<<<<<<<<<3", &format!("{start_fragment_at:010}"))
+        .replace("<<<<<<<<<4", &format!("{end_fragment_at:010}"));
+    format!("{header}{start_html}{start_fragment}{html}{end_fragment}{end_html}")
 }
 
 pub fn copy_text(text: &str) -> anyhow::Result<()> {
@@ -55,7 +182,8 @@ pub fn copy_file(path: &Path) -> anyhow::Result<()> {
 /// `CopyImageFromFile`: the image is loaded as `SkiaImageHelpers.LoadImage` does (turned by its EXIF orientation when
 /// that setting is on).
 pub fn copy_image_from_file(path: &Path) -> anyhow::Result<()> {
-    copy_image(&sharex_imaging::load_image(path)?)
+    let name = path.file_name().map(|n| n.to_string_lossy());
+    copy_image_named(&sharex_imaging::load_image(path)?, name.as_deref())
 }
 
 /// `CopyTextFromFile`.
@@ -89,6 +217,60 @@ pub fn read_image_by_mime() -> Option<image::RgbaImage> {
 
 #[cfg(test)]
 mod tests {
+
+    fn image() -> image::RgbaImage {
+        // Opaque red, half-transparent green, transparent, on one row of 3 (9 bytes padded to 12 in 24 bpp).
+        image::RgbaImage::from_raw(3, 1, vec![255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 0, 0]).unwrap()
+    }
+
+    #[test]
+    fn the_default_dib_is_24_bit_filled_onto_white() {
+        let dib = opaque_dib(&image());
+        assert_eq!(dib.len(), 40 + 12);
+        assert_eq!(&dib[0..4], &40u32.to_le_bytes());
+        assert_eq!(&dib[4..8], &3i32.to_le_bytes());
+        assert_eq!(&dib[8..12], &1i32.to_le_bytes());
+        assert_eq!(&dib[14..16], &24u16.to_le_bytes());
+        assert_eq!(&dib[16..20], &0u32.to_le_bytes());
+        assert_eq!(&dib[20..24], &12u32.to_le_bytes());
+        assert_eq!(&dib[24..28], &3780i32.to_le_bytes());
+        // BGR: red; green half over white; white; then the row's padding.
+        assert_eq!(&dib[40..], &[0, 0, 255, 127, 255, 127, 255, 255, 255, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_alternative_dib_is_32_bit_premultiplied_bitfields() {
+        let dib = alpha_dib(&image());
+        assert_eq!(dib.len(), 52 + 12);
+        assert_eq!(&dib[14..16], &32u16.to_le_bytes());
+        assert_eq!(&dib[16..20], &3u32.to_le_bytes());
+        assert_eq!(&dib[40..52], &[0, 0, 0xFF, 0, 0, 0xFF, 0, 0, 0xFF, 0, 0, 0]);
+        assert_eq!(&dib[52..], &[0, 0, 255, 255, 0, 128, 0, 128, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn rows_are_bottom_up() {
+        let image = image::RgbaImage::from_raw(1, 2, vec![255, 255, 255, 255, 0, 0, 0, 255]).unwrap();
+        assert_eq!(&opaque_dib(&image)[40..], &[0, 0, 0, 0, 255, 255, 255, 0]);
+        assert_eq!(&alpha_dib(&image)[52..], &[0, 0, 0, 255, 255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn html_fragment_offsets_point_at_the_markup() {
+        let html = image_html(Some("a.png"), true).unwrap();
+        let offset = |key: &str| {
+            let at = html.find(key).unwrap() + key.len();
+            html[at..at + 10].parse::<usize>().unwrap()
+        };
+        assert!(html[offset("StartHTML:")..].starts_with("<html>"));
+        assert!(html[offset("StartFragment:")..].starts_with("<img src=\"a.png\"/>"));
+        assert!(html[offset("EndFragment:")..].starts_with("<!--EndFragment-->"));
+        assert_eq!(offset("EndHTML:"), html.len());
+        assert_eq!(image_html(Some("a.png"), false), None);
+        assert_eq!(image_html(None, true), None);
+        assert_eq!(image_html(Some(""), true), None);
+    }
+
     use super::*;
 
     #[test]
