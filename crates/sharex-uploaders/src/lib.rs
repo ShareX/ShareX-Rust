@@ -31,6 +31,7 @@ pub mod oauth;
 pub mod onedrive;
 pub mod result;
 pub mod remote;
+pub mod remote_storage;
 pub mod routes;
 pub mod s3;
 pub mod services;
