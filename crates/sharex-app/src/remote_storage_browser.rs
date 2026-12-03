@@ -340,10 +340,16 @@ impl RemoteStorageBrowserWindow {
         let title = trim_ellipsis(tr(t::RemoteStorageBrowser_CreateFolder));
         let view = cx.entity().downgrade();
         let handle = window.window_handle();
+        let asked_in = self.model.current_path.clone();
         crate::upload_dialogs::show_input_box(title, tr(t::RemoteStorageBrowser_NewFolder), title, tr(t::RemoteStorageBrowser_Cancel), move |name, cx| {
             if let Some(name) = name {
                 let _ = handle.update(cx, |_, window, cx| {
-                    let _ = view.update(cx, |this, cx| this.create_folder(name.trim().to_string(), window, cx));
+                    let _ = view.update(cx, |this, cx| {
+                        // The box does not block the window: the name is for the folder it was asked in.
+                        if this.model.current_path == asked_in {
+                            this.create_folder(name.trim().to_string(), window, cx);
+                        }
+                    });
                 });
             }
         }, cx);
@@ -371,10 +377,16 @@ impl RemoteStorageBrowserWindow {
         let title = trim_ellipsis(tr(t::RemoteStorageBrowser_Rename));
         let view = cx.entity().downgrade();
         let handle = window.window_handle();
+        let asked_in = self.model.current_path.clone();
         crate::upload_dialogs::show_input_box(title, &item.name.clone(), title, tr(t::RemoteStorageBrowser_Cancel), move |name, cx| {
             if let Some(name) = name {
                 let _ = handle.update(cx, |_, window, cx| {
-                    let _ = view.update(cx, |this, cx| this.rename(item, name.trim().to_string(), window, cx));
+                    let _ = view.update(cx, |this, cx| {
+                        // The box does not block the window: the item must still be in the folder shown.
+                        if this.model.current_path == asked_in {
+                            this.rename(item, name.trim().to_string(), window, cx);
+                        }
+                    });
                 });
             }
         }, cx);
@@ -447,9 +459,7 @@ impl RemoteStorageBrowserWindow {
     fn download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.model.selected_item().cloned().filter(|_| self.commands().download) else { return };
         self.menu = None;
-        let extension = std::path::Path::new(&item.name).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
         let types = vec![sharex_ui::save_dialog::FileType::all(tr(t::RemoteStorageBrowser_SaveDownloadedFile))];
-        let _ = extension;
         let directory = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
         let picked = sharex_ui::save_dialog::prompt_for_new_path(&directory, Some(&item.name), &types, cx);
         cx.spawn_in(window, async move |this, cx| {
