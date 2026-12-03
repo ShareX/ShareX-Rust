@@ -1651,8 +1651,8 @@ impl Render for PhotoEditorWindow {
                     v.main_menu_key(e, window, cx);
                     return;
                 }
-                // An open context menu or flyout keeps every key (#1216), Escape and Ctrl+Enter too: it closes, and the
-                // text box stays open.
+                // An open context menu or flyout keeps every key (#1216), the text box's Escape and Ctrl+Enter too: the
+                // menu handles them (Escape closes it), and the text box stays open.
                 if v.dock.menu.is_some() {
                     return;
                 }
