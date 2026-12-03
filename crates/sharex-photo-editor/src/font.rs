@@ -214,6 +214,19 @@ const FALLBACK_FAMILIES: [&str; 6] = ["DejaVu Sans", "Helvetica", "Liberation Sa
 /// The C# default family.
 pub const DEFAULT_FAMILY: &str = "Segoe UI";
 
+/// How much a font's glyphs are hinted (`SKFontHinting`). Only FreeType (Linux) tells them apart: none and slight
+/// keep linear advances, slight is FreeType's light autohinter, normal and full the font's own instructions with
+/// hinted advances. DirectWrite hints every mode alike.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Hinting {
+    None,
+    Slight,
+    /// SkFont's default.
+    #[default]
+    Normal,
+    Full,
+}
+
 /// A typeface at a size with Skia's font options (`SKFont`).
 #[derive(Clone, Debug)]
 pub struct Font {
@@ -233,6 +246,8 @@ pub struct Font {
     /// Glyphs placed at quarter pixels (`SKFont.Subpixel`), as the text layers draw them; off, each glyph's origin is
     /// rounded to a whole pixel, as a plain `new SKFont(typeface, size)` draws them (the Image Editor's effects).
     pub subpixel: bool,
+    /// `SKFont.Hinting`: normal unless set, as SkFont's default is.
+    pub hinting: Hinting,
 }
 
 /// Vertical metrics in pixels (`SKFontMetrics`): `ascent` is negative, above the baseline.
@@ -364,7 +379,7 @@ impl Font {
     /// matches as it matches a style (DirectWrite's `GetFirstMatchingFont`).
     pub fn with_weight(family: &str, weight: u16, italic: bool, size: f32) -> Font {
         let (face, axes, glyphs) = face_for(family, weight, italic).map_or((None, Vec::new(), None), |(id, axes, glyphs)| (Some(id), axes, glyphs));
-        Font { face, axes, glyphs, size, embolden: false, skew_x: 0.0, aliased: false, subpixel: true }
+        Font { face, axes, glyphs, size, embolden: false, skew_x: 0.0, aliased: false, subpixel: true, hinting: Hinting::Normal }
     }
 
     /// Whether a family is installed under that name (for the system font manager where it decides, DirectWrite on
@@ -373,6 +388,18 @@ impl Font {
     /// matches, the family must also be in its list of family names.
     pub fn family_exists(family: &str) -> bool {
         resolve(family, weight(false), false).is_some() && (!sys::matches_through_aliases() || listed(family))
+    }
+
+    /// Whether two fonts draw with the same face (the same file, face in it and variable font axis values), whatever
+    /// their sizes.
+    pub fn same_face(&self, other: &Font) -> bool {
+        self.face == other.face && self.axes == other.axes
+    }
+
+    /// The version of the FreeType library glyphs are drawn with on Linux (major, minor, patch), whose hinting and
+    /// rasterising change a few pixels from one version to the next; `None` on other systems.
+    pub fn glyph_engine_version() -> Option<(u32, u32, u32)> {
+        sys::glyph_engine_version()
     }
 
     /// The revision of the font file this font draws with (`head.fontRevision`, 16.16 fixed point), to tell versions of

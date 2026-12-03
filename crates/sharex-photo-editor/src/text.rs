@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tiny_skia::{LineCap, Path, PathBuilder, Pixmap, Stroke, Transform};
 
 use crate::color::Color;
-use crate::font::{DEFAULT_FAMILY, Font};
+use crate::font::{DEFAULT_FAMILY, Font, Hinting};
 use crate::geometry::{Matrix, Point, Rect, RectI, Size};
 use crate::shape::paint;
 use crate::surface::{copy_into, new_pixmap};
@@ -261,6 +261,7 @@ impl TextContent {
         font.embolden = self.faux_bold;
         font.skew_x = if self.faux_italic { -0.25 } else { 0.0 };
         font.aliased = self.anti_alias == TextAntiAlias::None;
+        font.hinting = if matches!(self.anti_alias, TextAntiAlias::Sharp | TextAntiAlias::Crisp) { Hinting::Full } else { Hinting::Slight };
         font
     }
 
