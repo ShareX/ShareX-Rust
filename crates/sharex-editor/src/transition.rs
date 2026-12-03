@@ -14,6 +14,10 @@ pub(crate) const FLOATING_PANEL: Duration = Duration::from_millis(200);
 pub(crate) const SIDEBAR_SLIDE: f32 = 18.0;
 /// The effect browser's rise (`translateY(-24px)`).
 pub(crate) const FLOATING_RISE: f32 = 24.0;
+/// The toolbars' fade and slide when Ctrl+H hides or shows them (`Border.editor-toolbar-host`, 0.2 s).
+pub(crate) const TOOLBARS: Duration = Duration::from_millis(200);
+/// The toolbars' slide distance (`translateY(-28px)` on the top one, `translateY(28px)` on the bottom one).
+pub(crate) const TOOLBAR_SLIDE: f32 = 28.0;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Transition {
@@ -28,6 +32,11 @@ pub(crate) struct Transition {
 impl Transition {
     pub(crate) const fn new(longest: Duration) -> Self {
         Self { open: false, from: 0.0, changed: None, longest }
+    }
+
+    /// Starts open, with nothing to animate.
+    pub(crate) const fn opened(longest: Duration) -> Self {
+        Self { open: true, from: 1.0, changed: None, longest }
     }
 
     /// Follows the panel's state; call it before reading the values in a frame.
@@ -97,5 +106,16 @@ mod tests {
         t.sync_at(false, start + Duration::from_millis(100));
         let v = t.value_at(Duration::from_millis(200), start + Duration::from_millis(150));
         assert!((v - 0.375).abs() < 1e-4, "{v}");
+    }
+
+    #[test]
+    fn opened_starts_shown_and_closes_over_its_duration() {
+        let start = Instant::now();
+        let mut t = Transition::opened(TOOLBARS);
+        assert!(t.is_open());
+        assert_eq!(t.value_at(TOOLBARS, start), 1.0);
+        t.sync_at(false, start);
+        assert!((t.value_at(TOOLBARS, start + Duration::from_millis(50)) - 0.75).abs() < 1e-4);
+        assert_eq!(t.value_at(TOOLBARS, start + TOOLBARS), 0.0);
     }
 }
