@@ -8885,6 +8885,7 @@ name = "sharex-photo-editor"
 version = "0.1.0"
 dependencies = [
  "cosmic-text 0.14.2",
+ "freetype-sys",
  "image",
  "kurbo 0.13.1",
  "linesweeper",
