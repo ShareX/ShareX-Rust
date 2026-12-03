@@ -17,6 +17,46 @@ pub fn url_encode(text: &str, is_path: bool) -> String {
     out
 }
 
+/// `HelpersOptions.URLEncodeIgnoreEmoji` (on by default): whether [`url_encode_path`] keeps emoji as they are.
+static URL_ENCODE_IGNORE_EMOJI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Sets `HelpersOptions.URLEncodeIgnoreEmoji` from the application settings.
+pub fn set_url_encode_ignore_emoji(ignore: bool) {
+    URL_ENCODE_IGNORE_EMOJI.store(ignore, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `URLEncode(text, true, HelpersOptions.URLEncodeIgnoreEmoji)`: a path for a public URL (Amazon S3, Google Cloud
+/// Storage), with the emoji left as they are when `URLEncodeIgnoreEmoji` is on.
+pub fn url_encode_path(text: &str) -> String {
+    if URL_ENCODE_IGNORE_EMOJI.load(std::sync::atomic::Ordering::Relaxed) {
+        url_encode_ignore_emoji(text, true)
+    } else {
+        url_encode(text, true)
+    }
+}
+
+/// `URLEncodeIgnoreEmoji`: [`url_encode`], but the emoji of [`crate::emoji::EMOJIS`] are kept as they are. A
+/// character outside the list is encoded whole (C# encodes each half of a surrogate pair, which gives two
+/// replacement characters).
+pub fn url_encode_ignore_emoji(text: &str, is_path: bool) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let len = match crate::emoji::search_emoji(rest) {
+            0 => {
+                out.push_str(&url_encode(&rest[..c.len_utf8()], is_path));
+                c.len_utf8()
+            }
+            n => {
+                out.push_str(&rest[..n]);
+                n
+            }
+        };
+        rest = &rest[len..];
+    }
+    out
+}
+
 /// `HttpUtility.UrlEncode`: spaces as `+`, lower-case hex, `-_.!*()` kept.
 pub fn form_encode(text: &str) -> String {
     let mut out = String::new();
@@ -140,6 +180,19 @@ pub fn xml_encode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emoji_stay_whole_and_the_rest_is_encoded_as_url_encode_does() {
+        assert_eq!(url_encode_ignore_emoji("a b/😀.png", true), "a%20b/😀.png");
+        assert_eq!(url_encode_ignore_emoji("a b/😀.png", false), "a%20b%2F😀.png");
+        // The longest emoji wins: the bath with a skin tone, and the variation selector of ☺️.
+        assert_eq!(url_encode_ignore_emoji("🛀🏽☺️x", true), "🛀🏽☺️x");
+        // Not in ShareX's list (it is commented out there): encoded byte by byte, as a whole character.
+        assert_eq!(url_encode_ignore_emoji("🔏ü", true), "%F0%9F%94%8F%C3%BC");
+        assert_eq!(url_encode_ignore_emoji("", true), "");
+        assert_eq!(crate::emoji::search_emoji("😀x"), "😀".len());
+        assert_eq!(crate::emoji::search_emoji("x😀"), 0);
+    }
 
     #[test]
     fn encoding() {
