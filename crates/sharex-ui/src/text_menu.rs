@@ -919,8 +919,17 @@ fn menu_position(place: Place, slot: &Slot, text_area: Option<Bounds<Pixels>>, m
 /// click on a code menu's own box closes the menu and opens it again.
 fn menu_layer(position: Point<Pixels>, open: &OpenMenu, slot: gpui::WeakEntity<Slot>, view: gpui::EntityId, context_menu: bool, window: &Window) -> AnyElement {
     let kind = if context_menu { crate::dismiss::Kind::ContextMenu } else { crate::dismiss::Kind::Popup };
+    let menu = open.menu.clone();
     gpui::div()
-        .child(crate::dismiss::window_layer("text-box-menu-dismiss", kind, MENU_PRIORITY - 1, window.viewport_size(), move |_, cx| close(&slot, view, cx)))
+        .child(crate::dismiss::window_layer("text-box-menu-dismiss", kind, MENU_PRIORITY - 1, window.viewport_size(), move |_, cx| {
+            // A press outside the Cut, Copy and Paste flyout closes it without giving the box its keyboard back (a
+            // `MenuFlyout`'s light dismiss); Escape and an item do. A `ContextMenu` lets the press through, which
+            // focuses what it is on.
+            if !context_menu {
+                menu.read(cx).forget_focus_to_give_back();
+            }
+            close(&slot, view, cx)
+        }))
         // Flipped or pushed in where it doesn't fit, as a popup is.
         .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(open.menu.clone())).with_priority(MENU_PRIORITY))
         .into_any_element()

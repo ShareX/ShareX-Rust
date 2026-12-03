@@ -806,6 +806,20 @@ impl FlyoutMenu {
         self.focus = Some(handle);
     }
 
+    /// The menu won't give the focus back when it goes: it closes on a press beside it, which Avalonia's light dismiss
+    /// takes without moving the focus back to what had it (measured on the C# Photo editor: after a click outside the
+    /// canvas text box's flyout, the box stays unfocused and typing goes nowhere), where Escape and a chosen item do.
+    pub fn forget_focus_to_give_back(&self) {
+        let Some(ours) = &self.focus else { return };
+        RESTORE.with(|r| {
+            for (menu, previous) in r.borrow_mut().iter_mut() {
+                if menu == ours {
+                    *previous = None;
+                }
+            }
+        });
+    }
+
     /// A key pressed while the menu has the focus ([`nav::press`]): the Alt ones but Alt+Escape go on to the window,
     /// every other key stays with the menu.
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
