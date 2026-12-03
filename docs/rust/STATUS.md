@@ -38,13 +38,15 @@ you change FEATURES.md.
 
 | Platform | Verified | Built | Done | Partial | Not checked | Not started | Rows |
 |---|---|---|---|---|---|---|---|
-| Windows | 87% | 99% | 208 | 16 | 22 | 2 | 248 |
-| Linux | 13% | 97% | 17 | 29 | 193 | 8 | 247 |
-| macOS | 2% | 96% | 0 | 8 | 229 | 10 | 247 |
+| Windows | 88% | 99% | 211 | 14 | 22 | 2 | 249 |
+| Linux | 33% | 97% | 19 | 127 | 94 | 8 | 248 |
+| macOS | 2% | 96% | 0 | 8 | 230 | 10 | 248 |
 
-Counted on 2026-12-01. Linux rows are now compared with the C# app's cross-platform build (ShareX/ShareX `cross-platform`)
+Counted on 2026-12-03. Linux rows are now compared with the C# app's cross-platform build (ShareX/ShareX `cross-platform`)
 running on Linux, so far only on Hyprland (Wayland, 125%); X11, GNOME and KDE are not checked. The Image Editor is the
 first section compared. The layer-shell overlays, toast, screen recording and S3 upload were also checked by hand on
-Hyprland, but a FEATURES.md row only moves to Done once it is compared with the reference there.
+Hyprland, but a FEATURES.md row only moves to Done once it is compared with the reference there. Linux rows marked
+"works on headless sway, 3 Dec 2026; not compared with C#" were run end to end in an isolated headless sway session
+(Wayland, XWayland on) and count as Partial until compared with the C# cross-platform app.
 
 The owners here are the proposal in `AGENTS.md` §3. Change them when the team does.
