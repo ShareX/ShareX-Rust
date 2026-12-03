@@ -15,8 +15,7 @@
 use anyhow::{Context, Result, bail};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
-use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageReader, Rgba, RgbaImage};
+use image::{DynamicImage, Rgba, RgbaImage};
 use std::fs;
 use std::io::{BufWriter, Cursor, Write};
 use std::ops::DerefMut;
@@ -625,19 +624,11 @@ pub(crate) fn copy_rect(
     }
 }
 
-/// `SkiaImageHelpers.LoadImage`: decode a file, applying its EXIF orientation, as
-/// `HelpersOptions.RotateImageByExifOrientationData` (on by default) makes legacy do. Returns nothing when
-/// the file cannot be decoded, like the null of the legacy helper.
+/// `SkiaImageHelpers.LoadImage`: decode a file, applying its EXIF orientation when
+/// `HelpersOptions.RotateImageByExifOrientationData` (on by default) is on. Returns nothing when the file
+/// cannot be decoded, like the null of the legacy code.
 pub(crate) fn load_image(file_path: &Path) -> Option<RgbaImage> {
-    let reader = ImageReader::open(file_path)
-        .ok()?
-        .with_guessed_format()
-        .ok()?;
-    let mut decoder = reader.into_decoder().ok()?;
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let mut image = DynamicImage::from_decoder(decoder).ok()?;
-    image.apply_orientation(orientation);
-    Some(image.to_rgba8())
+    sharex_imaging::load_image(file_path).ok()
 }
 
 /// [`encode`] into memory, for a preview.

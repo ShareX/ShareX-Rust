@@ -36,9 +36,8 @@ use anyhow::{Context, Result, bail, ensure};
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::codecs::webp::WebPEncoder;
-use image::metadata::Orientation;
 use image::{
-    DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageReader, Rgba, RgbaImage,
+    DynamicImage, ExtendedColorType, ImageEncoder, Rgba, RgbaImage,
 };
 use std::fs;
 use std::io::{Cursor, Write};
@@ -520,19 +519,11 @@ pub fn can_convert(has_images: bool, output_folder: &Path, output_file_name: &st
     has_images && output_folder.is_dir() && !output_file_name.trim().is_empty()
 }
 
-/// `ImageConverterService.LoadImage`: decode a file, applying its EXIF orientation, as
-/// `HelpersOptions.RotateImageByExifOrientationData` (on by default) makes legacy do. Returns nothing
-/// when the file cannot be decoded, like the null of the legacy service.
+/// `ImageConverterService.LoadImage`: decode a file, applying its EXIF orientation when
+/// `HelpersOptions.RotateImageByExifOrientationData` (on by default) is on. Returns nothing when the file
+/// cannot be decoded, like the null of the legacy code.
 pub fn load_image(file_path: &Path) -> Option<RgbaImage> {
-    let reader = ImageReader::open(file_path)
-        .ok()?
-        .with_guessed_format()
-        .ok()?;
-    let mut decoder = reader.into_decoder().ok()?;
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let mut image = DynamicImage::from_decoder(decoder).ok()?;
-    image.apply_orientation(orientation);
-    Some(image.to_rgba8())
+    sharex_imaging::load_image(file_path).ok()
 }
 
 /// `ConvertImages`' name building: replace every [`FILE_NAME_TOKEN`] in the template with the source
