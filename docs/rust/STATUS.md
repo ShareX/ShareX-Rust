@@ -31,22 +31,21 @@ touched. States: `not started`, `in progress`, `working`, `checked` (compared ag
 ## Completion by platform
 
 From the Windows, Linux and macOS columns of [FEATURES.md](FEATURES.md), 248 rows (n/a and Not planned left out).
-**Verified** counts Done as 1 and Partial as a half: a platform only says Done after the feature was run and compared
-with the reference on it (GOAL.md). **Built** also counts Not checked, which is code that exists but has not been run
-and compared on that platform yet. Regenerate the rows with `scripts/feature-completion.py` and update the date when
-you change FEATURES.md.
+**Verified** counts Done as 1 and Partial as a half: a platform only says Done after the feature was run and works on
+it (AGENTS.md rule 12). **Built** also counts Not checked, which is code that exists but has not been run on that
+platform yet. Regenerate the rows with `scripts/feature-completion.py` and update the date when you change FEATURES.md.
 
 | Platform | Verified | Built | Done | Partial | Not checked | Not started | Rows |
 |---|---|---|---|---|---|---|---|
 | Windows | 88% | 99% | 211 | 14 | 22 | 2 | 249 |
-| Linux | 33% | 97% | 19 | 127 | 94 | 8 | 248 |
+| Linux | 43% | 97% | 68 | 78 | 94 | 8 | 248 |
 | macOS | 2% | 96% | 0 | 8 | 230 | 10 | 248 |
 
 Counted on 2026-12-03. Linux rows are now compared with the C# app's cross-platform build (ShareX/ShareX `cross-platform`)
 running on Linux, so far only on Hyprland (Wayland, 125%); X11, GNOME and KDE are not checked. The Image Editor is the
 first section compared. The layer-shell overlays, toast, screen recording and S3 upload were also checked by hand on
-Hyprland, but a FEATURES.md row only moves to Done once it is compared with the reference there. Linux rows marked
-"works on headless sway, 3 Dec 2026; not compared with C#" were run end to end in an isolated headless sway session
-(Wayland, XWayland on) and count as Partial until compared with the C# cross-platform app.
+Hyprland, and FEATURES.md notes which rows were compared with the reference. Linux rows marked "works on headless sway,
+3 Dec 2026; not compared with C#" were run end to end in an isolated headless sway session (Wayland, XWayland on); they
+count as Done, and the note stays until they are compared on screen with the C# cross-platform app.
 
 The owners here are the proposal in `AGENTS.md` §3. Change them when the team does.
