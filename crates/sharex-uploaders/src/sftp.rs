@@ -148,10 +148,27 @@ impl client::Handler for Client {
 
 /// Runs a future on its own runtime and polls the job's cancel flag, so a cancel ends it. `None` is a cancel.
 fn run<T>(job: &Job, fut: impl Future<Output = T>) -> Result<Option<T>, String> {
+    // Checked before the runtime is made: a runtime dropped inside another one panics.
+    refuse_inside_runtime()?;
+    run_on(&runtime()?, job, fut)
+}
+
+fn refuse_inside_runtime() -> Result<(), String> {
     if tokio::runtime::Handle::try_current().is_ok() {
         return Err("An SFTP transfer cannot run inside an async runtime: start it on its own thread.".into());
     }
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("The SFTP runtime could not start: {e}"))?;
+    Ok(())
+}
+
+/// The single-threaded runtime an SFTP call runs on.
+pub(crate) fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| format!("The SFTP runtime could not start: {e}"))
+}
+
+/// Runs a future on `rt` and polls the job's cancel flag, so a cancel ends it (the future is dropped). `None` is a
+/// cancel.
+pub(crate) fn run_on<T>(rt: &tokio::runtime::Runtime, job: &Job, fut: impl Future<Output = T>) -> Result<Option<T>, String> {
+    refuse_inside_runtime()?;
     rt.block_on(async {
         let mut fut = std::pin::pin!(fut);
         loop {
@@ -239,6 +256,31 @@ async fn connect(account: &FtpAccount, options: &TransferOptions) -> Result<Conn
         Ok(Err(e)) => Err(format!("The login failed: {e}")),
         Ok(Ok(r)) if !r.success() => Err("The server did not accept the login.".into()),
         Ok(Ok(_)) => Ok(Connected { handle, host_key }),
+    }
+}
+
+/// A logged-in SSH connection with its SFTP session.
+pub(crate) struct SftpConnection {
+    handle: Handle<Client>,
+    pub(crate) sftp: SftpSession,
+}
+
+impl SftpConnection {
+    /// Connects (the host key checked as [`connect`] does), logs in and starts the SFTP subsystem.
+    pub(crate) async fn open(account: &FtpAccount, options: &TransferOptions) -> Result<Self, String> {
+        let c = connect(account, options).await?;
+        let sftp = open_sftp(&c.handle, options.timeout).await?;
+        Ok(Self { handle: c.handle, sftp })
+    }
+
+    /// The connection has been closed (by the server, or by an inactivity timeout).
+    pub(crate) fn is_closed(&self) -> bool {
+        self.handle.is_closed()
+    }
+
+    pub(crate) async fn close(self) {
+        let _ = self.sftp.close().await;
+        let _ = self.handle.disconnect(russh::Disconnect::ByApplication, "", "en").await;
     }
 }
 

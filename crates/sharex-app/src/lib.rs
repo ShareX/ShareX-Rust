@@ -75,6 +75,7 @@ pub mod oauth_listener_window;
 pub mod ocr_window;
 pub mod pin_to_screen;
 pub mod recent_tasks;
+pub mod remote_storage_browser;
 pub mod pin_to_screen_options;
 pub mod photo_editor;
 pub mod picker_types;

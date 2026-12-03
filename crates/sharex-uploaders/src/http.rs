@@ -1070,6 +1070,53 @@ pub fn download_file(job: &Job, url: &str, path: &std::path::Path) -> anyhow::Re
     Ok(())
 }
 
+/// `SendRequestDownloadAsync`: a GET with `headers` (a signed request) whose body is written to `destination` as it
+/// arrives, without reporting progress and without a size limit, stopping when the job is cancelled. A status that is
+/// not a success is an error with the server's reply in it.
+pub fn download_to_writer(job: &Job, url: &str, headers: &[(String, String)], destination: &mut dyn std::io::Write) -> anyhow::Result<()> {
+    if job.is_cancelled() {
+        anyhow::bail!("cancelled");
+    }
+    let mut request = download_request(job, "GET", url);
+    for (k, v) in headers {
+        request = request.set(k, v);
+    }
+    let response = match request.call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, r)) => {
+            let status_text = r.status_text().to_string();
+            let mut body = String::new();
+            let _ = r.into_reader().take(64 * 1024).read_to_string(&mut body);
+            anyhow::bail!("Response status code does not indicate success: {code} ({status_text}).{}{}", if body.trim().is_empty() { "" } else { "\n" }, body.trim());
+        }
+        Err(e) => {
+            if job.is_cancelled() {
+                anyhow::bail!("cancelled");
+            }
+            return Err(e.into());
+        }
+    };
+    let mut reader = ProgressReader::new(response.into_reader(), job, (0, 0));
+    let mut buffer = vec![0u8; buffer_size()];
+    loop {
+        if job.is_cancelled() {
+            anyhow::bail!("cancelled");
+        }
+        let n = match reader.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                if job.is_cancelled() {
+                    anyhow::bail!("cancelled");
+                }
+                return Err(e.into());
+            }
+        };
+        destination.write_all(&buffer[..n])?;
+    }
+}
+
 /// What the Stack trace section of an error report holds: the error and each cause below it, one per line, innermost
 /// last. A Rust error carries no .NET stack trace, so the cause chain stands in for it (D044).
 pub fn error_chain(error: &anyhow::Error) -> String {
