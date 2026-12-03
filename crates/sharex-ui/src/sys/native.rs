@@ -353,6 +353,21 @@ pub fn place_unframed(window: &mut Window, startup: crate::window_place::Startup
     }
 }
 
+/// [`place_unframed`] for a window that sizes to its content and is no taller than its screen (`FitToWorkingArea`): on
+/// X11 a window taller than the working area of the monitor it lands on is cut to it, its top at the working area's top.
+/// Returns the client height it got (device pixels); `None` elsewhere, as [`place_unframed`] returns false.
+pub fn place_unframed_fitted(window: &mut Window, startup: crate::window_place::Startup, size: (i32, i32)) -> Option<i32> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        super::x11::place_unframed_fitted(window, startup, size)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = (window, startup, size);
+        None
+    }
+}
+
 /// Moves and sizes a window that [`placed_window_rect`] gives the rectangle of: [`set_window_rect`], and on X11 the
 /// window's frame goes to `rect` (and a window the window manager hasn't placed yet opens there; a frameless one keeps
 /// that size, as Avalonia's `CanResize="False"` asks).

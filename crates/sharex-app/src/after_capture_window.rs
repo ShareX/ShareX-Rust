@@ -449,8 +449,12 @@ pub fn show_file(
 }
 
 /// `WindowStartupLocation="CenterScreen"` on the screen under the pointer (`PlaceOnCursorScreen`): centred in that
-/// screen's work area, opened on that display so GPUI doesn't move it across monitors.
+/// screen's work area, opened on that display so GPUI doesn't move it across monitors. On X11, where GPUI has one
+/// display for every monitor, it is centred on the pointer's monitor as it opens.
 fn cursor_screen_placement(window_size: gpui::Size<Pixels>, cx: &App) -> Option<(Bounds<Pixels>, Option<gpui::DisplayId>)> {
+    if let Some(target) = sharex_ui::window_place::pointer_screen(cx) {
+        return Some((sharex_ui::window_place::centered_on_screen(target, window_size, cx), target.display));
+    }
     let screens = crate::actions_toolbar::screens();
     let cursor = sharex_capture::cursor_position()?;
     let screen = crate::actions_toolbar::screen_at(&screens, cursor)?;
