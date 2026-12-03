@@ -188,7 +188,7 @@ impl VideoPlayerWindow {
         self.loading = false;
         self.position = 0.0;
         self.playing = false;
-        self.status = tr(t::VideoTrimmer_PlaybackError).replace("{0}", &message);
+        self.status = crate::video_trimmer_window::playback_error(&message);
         cx.notify();
     }
 
