@@ -109,6 +109,14 @@ static class Part19
         yield return C("colour/mixed", t => { t.FontFamily = "Noto Color Emoji"; t.FontSize = 24; t.Text = "Ax\U0001F600 1❤#"; t.Color = new SKColor(200, 40, 40); });
         yield return C("colour/sharp", t => { t.FontFamily = "Noto Color Emoji"; t.FontSize = 20; t.Text = emoji; t.AntiAlias = TextAntiAlias.Sharp; });
         yield return C("colour/translucent", t => { t.FontFamily = "Noto Color Emoji"; t.FontSize = 26; t.Text = emoji; t.Color = new SKColor(20, 40, 200, 140); }, new SKColor(240, 225, 200));
+        // Small enough for a mipmap level, large enough for the path drawing (which hands bitmap glyphs back to the
+        // mask drawing), and through a rotation.
+        yield return C("colour/small", t => { t.FontFamily = "Noto Color Emoji"; t.FontSize = 9; t.Text = emoji; });
+        yield return C("colour/large", t => { t.FontFamily = "Noto Color Emoji"; t.FontSize = 300; t.Text = "\U0001F600"; });
+        // Glyph images wider than the 127 pixels the legacy sampler maps at once, at fractional positions.
+        yield return C("colour/wide", t => { t.FontFamily = "Noto Color Emoji"; t.FontSize = 160; t.Text = emoji; });
+        yield return C("colour/rotated", t => { t.FontFamily = "Noto Color Emoji"; t.FontSize = 32; t.Text = emoji; t.Transform = SKMatrix.CreateRotationDegrees(-20); });
+        yield return C("colour/perspective", t => { t.FontFamily = "Noto Color Emoji"; t.FontSize = 32; t.Text = emoji; t.Transform = new SKMatrix(1, 0.1f, 0, 0, 1, 0, 0.002f, 0, 1); });
     }
 
     /// <summary>Writes every case's flattened document and its line.</summary>
