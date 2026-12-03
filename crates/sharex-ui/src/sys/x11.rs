@@ -364,11 +364,13 @@ pub(crate) fn monitors() -> Option<Vec<Rect>> {
     Some(screens(x()?).iter().map(|s| s.bounds).collect())
 }
 
-/// Desktop pixels a GPUI pixel: the root window's width over that of GPUI's display, `display` (GPUI divides the X
-/// screen by its scale factor).
+/// Desktop pixels a GPUI pixel: the X screen's width over that of GPUI's display, `display` (GPUI divides the X screen
+/// by its scale factor). Both widths are the ones the X server gave as it connected (its setup): GPUI's display keeps
+/// that width when RandR resizes the screen (a monitor turned off), so the root window's width now would give another
+/// scale, and a remembered position on the monitor that went would seem to be on screen (#1243).
 pub(crate) fn desktop_scale(display: Bounds<Pixels>) -> Option<f32> {
     let x = x()?;
-    let width = x.conn.get_geometry(x.root).ok()?.reply().ok()?.width;
+    let width = x.conn.setup().roots.iter().find(|s| s.root == x.root)?.width_in_pixels;
     let logical = f32::from(display.size.width);
     (logical > 0.0 && width > 0).then(|| f32::from(width) / logical)
 }
