@@ -42,7 +42,28 @@ fn library_path() -> PathBuf {
         return std::path::absolute(&path).unwrap_or(path);
     }
     let exe = std::env::current_exe().ok();
-    exe.as_deref().and_then(Path::parent).unwrap_or(Path::new(".")).join(library_file_name())
+    let folder = exe.as_deref().and_then(Path::parent).unwrap_or(Path::new("."));
+    let beside = folder.join(library_file_name());
+    if !beside.is_file()
+        && let Some(profile) = cargo_profile_folder(folder)
+    {
+        return profile.join(library_file_name());
+    }
+    beside
+}
+
+/// `<target>/<profile>` for a test binary that Cargo's build directory layout runs from
+/// `<target>/<profile>/build/<package>/<hash>/out` (Cargo 1.100), where the build puts the library. `None` for any other
+/// folder, so a shipped ShareX only ever loads the library next to it.
+fn cargo_profile_folder(folder: &Path) -> Option<&Path> {
+    if folder.file_name()? != "out" {
+        return None;
+    }
+    let build = folder.parent()?.parent()?.parent()?;
+    if build.file_name()? != "build" {
+        return None;
+    }
+    build.parent()
 }
 
 /// `onnxruntime.dll`, `libonnxruntime.so` or `libonnxruntime.dylib`.
@@ -60,8 +81,21 @@ mod tests {
     }
 
     #[test]
+    fn a_test_binary_in_cargos_build_folder_finds_the_profile_folder() {
+        use std::path::Path;
+        let profile = Path::new("target").join("debug");
+        let out = profile.join("build").join("sharex-ocr").join("2cafef92a0a46325").join("out");
+        assert_eq!(super::cargo_profile_folder(&out), Some(profile.as_path()));
+        // The older layout's `deps`, an installed ShareX and a folder named `out` elsewhere get nothing.
+        assert_eq!(super::cargo_profile_folder(&profile.join("deps")), None);
+        assert_eq!(super::cargo_profile_folder(Path::new("ShareX")), None);
+        assert_eq!(super::cargo_profile_folder(&Path::new("a").join("b").join("c").join("out")), None);
+        assert_eq!(super::cargo_profile_folder(Path::new("out")), None);
+    }
+
+    #[test]
     fn the_library_is_next_to_the_executable() {
-        // The build copies it there, for the test binaries too.
+        // The build copies it there, for the test binaries too (or to the profile folder they are run from).
         let name = super::library_file_name();
         assert!(["onnxruntime.dll", "libonnxruntime.so", "libonnxruntime.dylib"].contains(&name.as_str()), "{name}");
         if std::env::var_os("ORT_DYLIB_PATH").is_none() {
