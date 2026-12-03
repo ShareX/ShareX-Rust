@@ -58,6 +58,13 @@ pub fn centered_on_owner(owner: Option<(i32, i32, i32, i32)>, display_id: Option
     }
 }
 
+/// `bounds` that the caller worked out itself for a window centred on `owner` (its window rectangle in desktop pixels),
+/// noted so the window is centred on it as it opens where that is done then ([`Startup::CenterOwner`], X11). Returns
+/// `bounds`; nothing changes on the other platforms.
+pub fn opens_centered_on(bounds: Bounds<Pixels>, owner: (i32, i32, i32, i32)) -> Bounds<Pixels> {
+    startup(bounds, Startup::CenterOwner(owner))
+}
+
 /// Where a window is placed as it opens (Avalonia's `WindowStartupLocation`), for the platforms where that is done
 /// after GPUI has made the window ([`crate::sys::note_startup`], X11).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

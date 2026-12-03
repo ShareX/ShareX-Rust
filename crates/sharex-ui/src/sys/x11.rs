@@ -215,9 +215,10 @@ fn take_pending(bounds: Bounds<Pixels>) -> Option<Pending> {
 
 /// The monitors as Avalonia's X11 backend lists them (`X11Screens`): RandR 1.5's active monitors, each with the part of
 /// the desktop's work area on it as its working area (the whole monitor when that part is empty); the root window as
-/// one monitor where RandR 1.5 isn't there.
+/// one monitor where RandR 1.5 isn't there. The work area is the first desktop's, as Avalonia reads only the first four
+/// values of `_NET_WORKAREA`.
 fn screens(x: &X) -> Vec<Screen> {
-    let work = work_area();
+    let work = desktop_work_area(x, 0);
     let screen = |bounds: Rect, primary: bool| Screen { bounds, working_area: working_area(bounds, work), primary };
     let monitors = || -> Option<Vec<Screen>> {
         let version = x.conn.randr_query_version(1, 5).ok()?.reply().ok()?;
@@ -599,6 +600,11 @@ pub fn work_area() -> Option<Rect> {
         .and_then(|c| c.reply().ok())
         .and_then(|r| r.value32().and_then(|mut v| v.next()))
         .unwrap_or(0) as usize;
+    desktop_work_area(x, desktop)
+}
+
+/// `_NET_WORKAREA` of the desktop `desktop`, else of the first one.
+fn desktop_work_area(x: &X, desktop: usize) -> Option<Rect> {
     let reply = x.conn.get_property(false, x.root, x.atoms._NET_WORKAREA, AtomEnum::CARDINAL, 0, 4096).ok()?.reply().ok()?;
     let areas: Vec<u32> = reply.value32()?.collect();
     let (areas, _) = areas.as_chunks::<4>();
