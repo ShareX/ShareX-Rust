@@ -61,6 +61,7 @@ raw-window-handle = "0.6"
 # SIGINT, SIGTERM and SIGHUP as a stream, so a stopped ShareX can save and quit. Already in the build through
 # async-process.
 async-signal = "0.2"
+futures-lite = "2"
 
 [target.'cfg(windows)'.dependencies]
 # Display diagnostics also reads monitors, DPI, the display configuration, taskbars and the registry (Devices_Display,

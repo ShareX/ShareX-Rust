@@ -764,6 +764,7 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
     // `RecentManager.InitItems`, before the main window lists its tasks.
     recent_tasks::init(cx);
     hotkeys::init(cx);
+    quit_on_stop_signals(cx);
     tray::init(cx);
     // Without a tray icon a silent start would leave no way to reach ShareX.
     if (!silent || !tray::is_active(cx))
@@ -855,6 +856,21 @@ pub fn exit(cx: &mut App) {
     AppState::get_mut(cx).save();
     cx.quit();
 }
+
+/// A stop signal quits as Exit does: the settings are saved and the global hotkeys removed.
+#[cfg(unix)]
+fn quit_on_stop_signals(cx: &mut App) {
+    let Some(stop) = sys::quit_signals::watch() else { return };
+    cx.spawn(async move |cx| {
+        if stop.recv().await.is_ok() {
+            cx.update(exit);
+        }
+    })
+    .detach();
+}
+
+#[cfg(not(unix))]
+fn quit_on_stop_signals(_: &mut App) {}
 
 /// The RESX culture of a `SupportedLanguage` (`LanguageHelper.GetCultureName`).
 pub(crate) fn language_code(language: sharex_core::SupportedLanguage) -> String {

@@ -110,6 +110,20 @@ pub(crate) fn compositor_active_window() -> Option<Option<crate::WindowInfo>> {
 #[cfg(target_os = "linux")]
 pub(crate) use linux::compositor_active_window;
 
+/// [`linux::compositor_all_windows`] and [`linux::compositor_activate`]; macOS has no compositor of its own to ask.
+#[cfg(target_os = "macos")]
+pub(crate) fn compositor_all_windows() -> Option<Vec<crate::WindowInfo>> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn compositor_activate(_handle: u64) -> Option<bool> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::{compositor_activate, compositor_all_windows};
+
 /// [`linux::xcap_unsupported`]; on the other systems xcap's monitor calls cannot panic.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn xcap_unsupported() -> Option<String> {

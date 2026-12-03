@@ -241,6 +241,12 @@ pub fn windows() -> Vec<WindowInfo> {
     }
 }
 
+/// Every window, minimized or on another workspace too: Hyprland's own list there, else xcap's.
+#[cfg(not(target_os = "windows"))]
+fn all_windows() -> Vec<WindowInfo> {
+    sys::compositor_all_windows().unwrap_or_else(xcap_windows)
+}
+
 #[cfg(not(target_os = "windows"))]
 fn xcap_windows() -> Vec<WindowInfo> {
     let max_scale = if cfg!(target_os = "macos") {
@@ -527,7 +533,7 @@ pub fn visible_windows() -> Vec<WindowInfo> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        xcap_windows().into_iter().filter(|w| !w.title.trim().is_empty()).collect()
+        all_windows().into_iter().filter(|w| !w.title.trim().is_empty()).collect()
     }
 }
 
@@ -539,7 +545,7 @@ pub fn window_by_handle(handle: u64) -> Option<(WindowInfo, PixelRect)> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        xcap_windows().into_iter().find(|w| w.handle == handle).map(|w| {
+        all_windows().into_iter().find(|w| w.handle == handle).map(|w| {
             let bounds = w.bounds;
             (w, bounds)
         })
@@ -555,7 +561,7 @@ pub fn find_window(title: &str) -> Option<u64> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let list = xcap_windows();
+        let list = all_windows();
         let needle = title.to_lowercase();
         list.iter().find(|w| w.title == title).or_else(|| list.iter().find(|w| !w.title.is_empty() && w.title.to_lowercase().contains(&needle))).map(|w| w.handle)
     }
@@ -597,8 +603,8 @@ pub fn restore_and_activate_window(handle: u64) -> (bool, bool) {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = handle;
-        (false, true)
+        // Hyprland: focus it, which also shows its workspace. Elsewhere there is nothing to do.
+        (false, sys::compositor_activate(handle).unwrap_or(true))
     }
 }
 
