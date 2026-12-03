@@ -141,7 +141,7 @@ fn resolve_owner(owner: Option<AnyWindowHandle>, cx: &mut App) -> Option<OwnerIn
     handle
         .update(cx, |_, window, cx| OwnerInfo {
             platform: sharex_ui::native::owner(window),
-            rect: sharex_ui::native::window_rect(window),
+            rect: sharex_ui::native::placed_window_rect(window),
             display: window.display(cx).map(|d| d.id()),
         })
         .ok()

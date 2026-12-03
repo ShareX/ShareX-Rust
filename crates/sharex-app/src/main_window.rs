@@ -310,10 +310,10 @@ pub fn is_open(cx: &App) -> bool {
 /// A window rectangle in desktop pixels (x, y, width, height).
 pub type Rect = (i32, i32, i32, i32);
 
-/// The main window as the owner of a window shown over it, and its rectangle.
+/// The main window as the owner of a window shown over it, and its rectangle (on X11 too, from the X server).
 pub fn owner(cx: &mut App) -> Option<(crate::platform::Owner, Option<Rect>)> {
     let handle = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle)?;
-    handle.update(cx, |_, window, _| crate::platform::owner(window).map(|o| (o, crate::platform::window_rect(window)))).ok().flatten()
+    handle.update(cx, |_, window, _| crate::platform::placed_owner(window).map(|o| (o, crate::platform::placed_window_rect(window)))).ok().flatten()
 }
 
 /// Brings the main window to the front, showing it again from the tray, opening it if needed (`OpenMainWindow`).

@@ -69,10 +69,16 @@ thread_local! {
 }
 
 /// Grows the window by `grow` pixels (shrinks it when negative) and centres it in its display's work area again
-/// (`PixelRect.CenterRect`), in desktop pixels. Windows only: elsewhere there are no window rectangles, and this
-/// returns false.
+/// (`PixelRect.CenterRect`), in desktop pixels. Windows and X11 (as Avalonia's X11 backend centres it,
+/// [`crate::native::place_unframed`]): elsewhere there are no window rectangles, and this returns false.
 fn recentre(window: &mut Window, grow: f32, cx: &mut App) -> bool {
-    let Some((_, _, w, h)) = crate::native::window_rect(window) else { return false };
+    let Some((_, _, w, h)) = crate::native::window_rect(window) else {
+        let scale = window.scale_factor();
+        let viewport = window.viewport_size();
+        let device = |v: f32| (v * scale).round() as i32;
+        let size = (device(f32::from(viewport.width)), device(f32::from(viewport.height) + grow));
+        return crate::native::place_unframed(window, crate::window_place::Startup::CenterScreen, size);
+    };
     let Some(work) = window.display(cx).map(|d| d.visible_bounds()) else { return false };
     let scale = window.scale_factor();
     // The work area in desktop pixels: GPUI gives it in the display's logical pixels.

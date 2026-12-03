@@ -149,14 +149,6 @@ pub fn placement_name(p: ContentAlignment) -> &'static str {
 
 type OnSave = Rc<dyn Fn(PinToScreenOptions, &mut App)>;
 
-/// `CenterOwner`: where a window of `size` goes centred on `owner` (`PixelRect.CenterRect`), moved inside `area` (the
-/// work area of the owner's monitor) where it fits there. All in desktop pixels.
-pub fn centred_on(owner: (i32, i32, i32, i32), size: (i32, i32), area: Option<(i32, i32, i32, i32)>) -> (i32, i32) {
-    let (x, y) = sharex_ui::window_place::center_rect(owner, size);
-    let Some((ax, ay, aw, ah)) = area else { return (x, y) };
-    (x.min(ax + aw - size.0).max(ax), y.min(ay + ah - size.1).max(ay))
-}
-
 /// Opens the options window for `options`, above `owner` (the pinned image, which may be always on top) and centred on
 /// it (`CenterOwner`; `owner_rect` in desktop pixels, on the display `display`); Save hands the changed options to
 /// `on_save`. Returns the window, once open.
@@ -168,7 +160,8 @@ pub fn show(
     on_save: impl Fn(PinToScreenOptions, &mut App) + 'static,
     cx: &mut App,
 ) -> Option<gpui::AnyWindowHandle> {
-    // 760x560, MinWidth 700, MinHeight 520, CenterOwner.
+    // 760x560, MinWidth 700, MinHeight 520, CenterOwner: on X11 too, where it is placed before it is mapped, as Avalonia
+    // places it there (#1168, #1223).
     let bounds = sharex_ui::window_place::centered_on_owner(owner_rect, display, size(px(760.0), px(560.0)), cx);
     let title = SharedString::from(tr(t::PinToScreenOptionsWindow_ShareX_Pin_to_Screen_options));
     let window_options = gpui::WindowOptions {
@@ -188,15 +181,6 @@ pub fn show(
         window.set_window_title(&title);
         if let Some(owner) = owner {
             crate::platform::set_owner(window, owner);
-        }
-        // Where the window manager places new windows (X11), it is centred on the pin now, as `centered_on_owner` does
-        // elsewhere before it opens, kept on the work area of the pin's monitor (#1168).
-        if let Some(owner_rect) = owner_rect.filter(|_| sharex_ui::native::wm_places_windows(window))
-            && let Some((_, _, w, h)) = crate::platform::placed_window_rect(window)
-        {
-            let centre = (owner_rect.0 + owner_rect.2 / 2, owner_rect.1 + owner_rect.3 / 2);
-            let (x, y) = centred_on(owner_rect, (w, h), crate::platform::work_area_at(centre));
-            crate::platform::set_placed_window_rect(window, (x, y, w, h), cx);
         }
         cx.new(|cx| OptionsWindow::new(options, on_save, window, cx))
     });
@@ -548,19 +532,6 @@ impl Render for OptionsWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn options_open_centred_on_the_pin_inside_the_work_area() {
-        let area = Some((0, 0, 1920, 1040));
-        // A 400x300 pin in the middle: centred on it.
-        assert_eq!(centred_on((760, 370, 400, 300), (762, 583), area), (579, 229));
-        // A pin in the bottom right corner (Default position): moved in, as far as the work area's edges.
-        assert_eq!(centred_on((1490, 710, 420, 320), (762, 583), area), (1158, 457));
-        // Without a work area it stays centred, off the screen or not.
-        assert_eq!(centred_on((1490, 710, 420, 320), (762, 583), None), (1319, 579));
-        // A window bigger than the work area keeps its top left on it.
-        assert_eq!(centred_on((0, 0, 100, 100), (2000, 1200), area), (0, 0));
-    }
 
     #[test]
     fn color_picker_has_alpha_and_no_eyedropper() {
