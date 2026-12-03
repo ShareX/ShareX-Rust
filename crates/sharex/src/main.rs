@@ -216,6 +216,9 @@ fn main() {
         }
         match command {
             Command::ImageEditor(path) => {
+                // The caption's close button and Alt+F4 then close the editor the way GPUI does (#1067); its
+                // unsaved-changes prompt still decides, and the process ends with the last window.
+                sharex_ui::native::close_windows_through_gpui(cx);
                 sharex_ui::Theme::init(cx, ThemeKind::Dark);
                 let image = match &path {
                     Some(p) => match sharex_imaging::load_image(p) {
@@ -515,6 +518,16 @@ fn attach_parent_console() {}
 
 #[cfg(test)]
 mod tests {
+
+    /// The standalone editor runs its own GPUI app, so it installs the close hook itself (#1067), before it opens a window.
+    #[test]
+    fn the_standalone_editor_installs_the_close_hook_before_opening_its_window() {
+        let source = include_str!("main.rs");
+        let arm = &source[source.find("Command::ImageEditor(path) => {").expect("the editor arm")..];
+        let hook = arm.find("close_windows_through_gpui(cx)").expect("the arm installs the close hook");
+        let open = arm.find("open_editor_window(").expect("the arm opens the editor");
+        assert!(hook < open);
+    }
 
     #[test]
     fn restart_after_is_taken_out_of_the_arguments() {
