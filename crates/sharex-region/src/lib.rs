@@ -278,8 +278,9 @@ pub struct RegionCapture {
     freehand_straight: bool,
     moving_during_creation: bool,
     control_held_during_creation: bool,
-    suppress_right_release: bool,
-    annotation_right_pressed: bool,
+    /// The right button was pressed on the capture surface, so its release runs the right click action. A press on
+    /// the toolbar never reaches the surface, so releasing it there does nothing.
+    right_pressed: bool,
     magnifier_hidden_by_wheel: bool,
     /// Keys are ignored for `RegionCaptureOptions.InputDelay` after opening, so the hotkey that started the capture
     /// does not act on it.
@@ -694,6 +695,9 @@ impl RegionCapture {
         }
         let Some(p) = self.to_image(window, e.position) else { return };
         self.last_pointer = p;
+        if e.button == MouseButton::Right {
+            self.right_pressed = false;
+        }
 
         if let Some(pick) = self.color_pick {
             match e.button {
@@ -713,7 +717,6 @@ impl RegionCapture {
 
         // `TryCancelRegionCreation`: a right press while drawing cancels the region, and its release does nothing.
         if e.button == MouseButton::Right && matches!(self.interaction, Interaction::Creating | Interaction::PendingHover) {
-            self.suppress_right_release = true;
             self.clear_selection();
             cx.notify();
             return;
@@ -724,7 +727,10 @@ impl RegionCapture {
             MouseButton::Middle => return self.run_action(self.options.action_middle_click, window, cx),
             MouseButton::Navigate(NavigationDirection::Back) => return self.run_action(self.options.action_x1_click, window, cx),
             MouseButton::Navigate(NavigationDirection::Forward) => return self.run_action(self.options.action_x2_click, window, cx),
-            MouseButton::Right => return,
+            MouseButton::Right => {
+                self.right_pressed = true;
+                return;
+            }
         }
 
         if e.click_count >= 2 && !self.ruler && self.is_point_in_any_region(p) {
@@ -821,7 +827,7 @@ impl RegionCapture {
                     let c = self.editor.cancel_interaction();
                     self.apply(c, window, cx);
                 } else {
-                    self.annotation_right_pressed = true;
+                    self.right_pressed = true;
                 }
             }
             MouseButton::Middle => self.run_annotation_action(self.options.action_middle_click, p, window, cx),
@@ -1002,8 +1008,8 @@ impl RegionCapture {
                     // A new text or speech balloon opens its text box in this window.
                     sharex_editor::text_box::sync_text_box(self, window, cx);
                 }
-                MouseButton::Right if self.annotation_right_pressed => {
-                    self.annotation_right_pressed = false;
+                MouseButton::Right if self.right_pressed => {
+                    self.right_pressed = false;
                     self.run_annotation_action(self.options.action_right_click, p, window, cx);
                 }
                 _ => {}
@@ -1011,11 +1017,10 @@ impl RegionCapture {
             return;
         }
 
-        // `TryHandleRightButtonRelease`.
+        // `TryHandleRightButtonRelease`: only a right press on the surface runs the action; one that cancelled the
+        // region being drawn, or one on the toolbar, does nothing.
         if e.button == MouseButton::Right {
-            if self.suppress_right_release {
-                self.suppress_right_release = false;
-            } else {
+            if std::mem::take(&mut self.right_pressed) {
                 self.run_action(self.options.action_right_click, window, cx);
             }
             return;
@@ -2078,8 +2083,7 @@ fn start_with(
             freehand_straight: false,
             moving_during_creation: false,
             control_held_during_creation: false,
-            suppress_right_release: false,
-            annotation_right_pressed: false,
+            right_pressed: false,
             magnifier_hidden_by_wheel: false,
             keyboard_enabled: false,
             toolbar_hidden: false,
