@@ -432,9 +432,9 @@ impl EditorView {
                     self.editor.pending_crop = None;
                     Changes::CONTENT
                 } else if self.editor.options.right_click_deletes_shape {
-                    // Shapes of other tools are ignored, like empty space.
+                    // Shapes of other tools are ignored, like empty space; the Select tool deletes any shape.
                     let p = self.placement.to_image(e.position);
-                    match self.editor.hit_test(p, Some(self.editor.tool)) {
+                    match self.editor.hit_test_active_tool(p) {
                         Some(id) => {
                             self.editor.select(Some(id));
                             self.editor.delete_selected()

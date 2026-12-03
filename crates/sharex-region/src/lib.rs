@@ -645,7 +645,8 @@ impl RegionCapture {
     }
 
     fn delete_annotation_at(&mut self, p: PointD, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(id) = self.editor.hit_test(sharex_annotate::Point::new(p.0 as f32, p.1 as f32), None) else { return false };
+        // Only a shape of the active tool (any shape with Select), like `DeleteWorkspaceAnnotationAt`.
+        let Some(id) = self.editor.hit_test_active_tool(sharex_annotate::Point::new(p.0 as f32, p.1 as f32)) else { return false };
         self.editor.select(Some(id));
         let c = self.editor.delete_selected();
         self.apply(c, window, cx);

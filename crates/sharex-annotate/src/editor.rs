@@ -369,6 +369,16 @@ impl Editor {
             .map(|a| a.id)
     }
 
+    /// The topmost annotation under `p` that the active tool acts on (`HitTestActiveToolShape`): any annotation with
+    /// the Select tool, none with Crop and Cut out, otherwise only the active tool's own.
+    pub fn hit_test_active_tool(&self, p: Point) -> Option<Uuid> {
+        match self.tool {
+            EditorTool::Select => self.hit_test(p, None),
+            EditorTool::Crop | EditorTool::CutOut => None,
+            t => self.hit_test(p, Some(t)),
+        }
+    }
+
     /// The handles of the selected annotation, in image pixels.
     pub fn handles(&self) -> Vec<(Handle, Point)> {
         let Some(a) = self.selected() else { return Vec::new() };
@@ -1365,6 +1375,29 @@ mod tests {
         draw(&mut e, Point::new(70.0, 50.0), Point::new(75.0, 55.0));
         assert_eq!(e.document.annotations.len(), 2);
         assert_eq!(e.document.find(spot).unwrap().start, Point::new(35.0, 25.0));
+    }
+
+    #[test]
+    fn active_tool_hit_test_finds_only_that_tools_shapes() {
+        let mut e = editor();
+        e.set_tool(EditorTool::Ellipse);
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(50.0, 40.0));
+        let ellipse = e.document.annotations[0].id;
+        e.set_tool(EditorTool::Rectangle);
+        draw(&mut e, Point::new(100.0, 10.0), Point::new(150.0, 40.0));
+        let rect = e.document.annotations[1].id;
+        let on_ellipse = Point::new(10.0, 25.0);
+        let on_rect = Point::new(100.0, 25.0);
+        assert_eq!(e.hit_test_active_tool(on_ellipse), None);
+        assert_eq!(e.hit_test_active_tool(on_rect), Some(rect));
+        e.set_tool(EditorTool::Ellipse);
+        assert_eq!(e.hit_test_active_tool(on_ellipse), Some(ellipse));
+        assert_eq!(e.hit_test_active_tool(on_rect), None);
+        e.set_tool(EditorTool::Select);
+        assert_eq!(e.hit_test_active_tool(on_ellipse), Some(ellipse));
+        assert_eq!(e.hit_test_active_tool(on_rect), Some(rect));
+        e.set_tool(EditorTool::Crop);
+        assert_eq!(e.hit_test_active_tool(on_rect), None);
     }
 
     #[test]
