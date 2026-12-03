@@ -172,6 +172,8 @@ enum Interaction {
     Region { tool: EditorTool, origin: Point, rect: Rect, vertical: Option<bool> },
     /// A handle of the pending crop, or its inside, dragged from `start`; `original` is the crop before the drag.
     CropDrag { handle: CropHandle, start: Point, original: Rect },
+    /// The Text or Speech balloon tool pressed: nothing is drawn, and the text box opens where the button is released.
+    PlacingText,
 }
 
 /// Something views must react to after an editor call.
@@ -724,6 +726,11 @@ impl Editor {
         } else {
             p
         };
+        if matches!(self.tool, EditorTool::Text | EditorTool::SpeechBalloon) {
+            self.selected = None;
+            self.interaction = Interaction::PlacingText;
+            return PressResult::Drawing;
+        }
         let Some(annotation) = self.create_annotation(p) else {
             return PressResult::None;
         };
@@ -760,7 +767,7 @@ impl Editor {
     pub fn drag(&mut self, p: Point, mods: Modifiers) -> Changes {
         let image_rect = self.document.image_rect();
         match self.interaction.clone() {
-            Interaction::Idle => Changes::NONE,
+            Interaction::Idle | Interaction::PlacingText => Changes::NONE,
             Interaction::CropDrag { handle, start, original } => {
                 self.pending_crop = Some(crate::crop::resize_bounds(handle, start, p, original, image_rect.width(), image_rect.height()));
                 Changes::CONTENT
@@ -814,8 +821,7 @@ impl Editor {
                             let end = if mods.shift { snap_45(origin, p) } else { p };
                             a.set_segment_ends(origin, end);
                         }
-                        // A speech balloon starts where it was clicked and fits its text, as a text does.
-                        Kind::Step { .. } | Kind::SpeechBalloon { .. } => {}
+                        Kind::Step { .. } => {}
                         // The cursor follows the pointer at its own size.
                         Kind::Image { .. } if tool == EditorTool::Cursor => {
                             let (w, h) = (a.end.x - a.start.x, a.end.y - a.start.y);
@@ -848,6 +854,18 @@ impl Editor {
         match std::mem::replace(&mut self.interaction, Interaction::Idle) {
             Interaction::Idle => Changes::NONE,
             Interaction::CropDrag { .. } => Changes::CONTENT,
+            // A new text or speech balloon starts where the button is released and is edited first; it enters the
+            // history when its text is committed.
+            Interaction::PlacingText => {
+                let Some(mut a) = self.create_annotation(p) else { return Changes::NONE };
+                if matches!(a.kind, Kind::SpeechBalloon { tail_enabled: true, .. }) {
+                    a.ensure_balloon_tail();
+                }
+                let (id, before) = (a.id, self.snapshot());
+                self.document.annotations.push(a);
+                self.start_text_edit(id, before);
+                Changes::SELECTION
+            }
             Interaction::Region { tool: EditorTool::Crop, rect, .. } => {
                 if rect.width() >= MIN_SHAPE_SIZE && rect.height() >= MIN_SHAPE_SIZE {
                     if self.options.quick_crop {
@@ -883,7 +901,7 @@ impl Editor {
             }
             Interaction::Drawing { id, origin, .. } => {
                 let tool = self.tool;
-                let size_based = !matches!(tool, EditorTool::Step | EditorTool::Freehand | EditorTool::Text | EditorTool::SpeechBalloon | EditorTool::Cursor);
+                let size_based = !matches!(tool, EditorTool::Step | EditorTool::Freehand | EditorTool::Cursor);
                 let too_small = size_based && (p.x - origin.x).abs() < MIN_SHAPE_SIZE && (p.y - origin.y).abs() < MIN_SHAPE_SIZE;
                 let freehand_empty = matches!(self.document.find(id).map(|a| &a.kind), Some(Kind::Freehand { points, .. }) if points.len() < 2);
                 if too_small || freehand_empty {
@@ -901,18 +919,6 @@ impl Editor {
                 if let Some(Kind::Step { .. }) = self.document.find(id).map(|a| &a.kind) {
                     self.next_step_number += 1;
                 }
-                // A new text box or speech balloon is edited first; it enters the history when the text is committed.
-                if matches!(tool, EditorTool::Text | EditorTool::SpeechBalloon) {
-                    if let Some(a) = self.document.find_mut(id) {
-                        if matches!(a.kind, Kind::SpeechBalloon { tail_enabled: true, .. }) {
-                            a.ensure_balloon_tail();
-                        }
-                    }
-                    if let Some(before) = self.history.undo.pop() {
-                        self.start_text_edit(id, before);
-                    }
-                    return Changes::SELECTION;
-                }
                 // Freehand paths are not resizable with handles, so they are not left selected.
                 if tool == EditorTool::Freehand {
                     self.selected = None;
@@ -925,7 +931,7 @@ impl Editor {
     /// Cancels the interaction in progress (right click or Escape while drawing).
     pub fn cancel_interaction(&mut self) -> Changes {
         match std::mem::replace(&mut self.interaction, Interaction::Idle) {
-            Interaction::Idle => Changes::NONE,
+            Interaction::Idle | Interaction::PlacingText => Changes::NONE,
             Interaction::Drawing { id, .. } => {
                 self.document.annotations.retain(|a| a.id != id);
                 self.selected = None;
@@ -1445,17 +1451,18 @@ mod tests {
     fn a_text_grows_with_its_text_while_typed() {
         let mut e = editor();
         e.set_tool(EditorTool::Text);
-        draw(&mut e, Point::new(50.0, 40.0), Point::new(20.0, 30.0));
+        // It starts where the button is released, not where it was pressed.
+        draw(&mut e, Point::new(50.0, 40.0), Point::new(80.0, 90.0));
         let id = e.creating_text().unwrap();
         e.set_editing_text("Hi");
         assert!(e.size_editing_text((60.0, 50.0)).content);
-        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(20.0, 30.0, 80.0, 80.0));
+        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(80.0, 90.0, 140.0, 140.0));
         assert!(!e.size_editing_text((60.0, 50.0)).any());
         // An existing text being edited grows too, as its commit sizes it.
         e.finish_text_edit("Hi", |_| (60.0, 50.0));
         e.begin_text_edit(id);
         assert!(e.size_editing_text((90.0, 50.0)).content);
-        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(20.0, 30.0, 110.0, 80.0));
+        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(80.0, 90.0, 170.0, 140.0));
         // Not when nothing is edited.
         e.finish_text_edit("Hi there", |_| (90.0, 50.0));
         assert!(!e.size_editing_text((10.0, 10.0)).any());
@@ -1465,8 +1472,12 @@ mod tests {
     fn a_speech_balloon_fits_its_text_while_typed_and_keeps_a_later_resize() {
         let mut e = editor();
         e.set_tool(EditorTool::SpeechBalloon);
-        // A drag draws no box: the balloon starts where it was pressed, as a text does, fitting one empty line.
-        draw(&mut e, Point::new(10.0, 10.0), Point::new(310.0, 210.0));
+        // A drag draws nothing: the balloon starts where the button is released, as a text does, fitting one empty
+        // line.
+        e.press(Point::new(310.0, 210.0), Modifiers::default());
+        e.drag(Point::new(200.0, 150.0), Modifiers::default());
+        assert!(e.document.annotations.is_empty());
+        e.release(Point::new(10.0, 10.0), Modifiers::default());
         let id = e.editing_text().unwrap();
         let (w, h) = e.font_fit_for_test("", id);
         assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(10.0, 10.0, 10.0 + w, 10.0 + h));
