@@ -13,7 +13,8 @@
 //! - The system scaler context is DirectWrite on Windows and FreeType on Linux (`crate::sys`). FreeType's grey masks
 //!   get the same pre-blend (SkiaSharp builds Skia with `SK_GAMMA_APPLY_TO_A8`), and its outlines come through the
 //!   strike's whole matrix, hinted as its masks are. A bitmap-only font's colour glyphs (CBDT emoji) are ARGB images,
-//!   drawn as sprites with the text colour's alpha as colour glyphs are.
+//!   drawn as sprites with the text colour's alpha as colour glyphs are; under perspective, from a strike scaled to
+//!   the matrix's largest scale and drawn back through the matrix, bilinear (`drawBitmap`).
 //! - Where there is no system scaler context (macOS for now, and faces the system font manager didn't give), the glyph
 //!   outlines are filled directly.
 
@@ -32,10 +33,15 @@ use crate::sys::{self, ColorLayer, GlyphFace, GlyphImage, OutlineVerb, StrikeSpe
 /// draws it; with `tracking`, a character at a time as C#'s `DrawRun` draws it, each `tracking` after the last.
 pub(crate) fn draw_run(target: &mut PixmapMut<'_>, font: &Font, text: &str, origin: Point, tracking: Option<f32>, color: Color, ctm: &Matrix) {
     let paths = (ctm.has_perspective() || should_draw_as_path(font, ctm)).then(|| path_strike(font));
-    // A bitmap-only face's glyphs have no paths: the path drawing rejects them to the mask drawing below.
-    let bitmaps = !ctm.has_perspective() && matches!(&paths, Some(Some(p)) if p.cached.system.bitmap_glyphs());
+    // A bitmap-only face's glyphs have no paths: the path drawing rejects them to the mask drawing below, or under
+    // perspective to the scaled bitmaps of `draw_bitmap_run_in_perspective`.
+    let bitmap_face = matches!(&paths, Some(Some(p)) if p.cached.system.bitmap_glyphs());
+    if bitmap_face && ctm.has_perspective() {
+        draw_bitmap_run_in_perspective(target, font, text, origin, tracking, color, ctm);
+        return;
+    }
     if let Some(paths) = paths
-        && !bitmaps
+        && !bitmap_face
     {
         if let Some(paths) = paths
             && draw_run_from_paths(target, font, &paths, text, origin, tracking, color, ctm)
@@ -171,6 +177,75 @@ fn draw_run_from_paths(target: &mut PixmapMut<'_>, font: &Font, paths: &PathStri
         }
     }
     true
+}
+
+/// The last stage of `drawForBitmapDevice`, for the glyphs neither the path nor the drawable drawing took under a
+/// perspective matrix: a bitmap-only face's colour glyphs (#1236). For each `DrawText` call (each character of a
+/// tracked run is one), Skia finds the largest scale any edge of a glyph's rectangle (from the strike without a device
+/// matrix, its offset left out as Skia leaves it) gets through the matrix, capped at 256 px over the size; makes the
+/// glyphs in a strike scaled by it (`MakeMask(Scale(maxScale))`), positioned as the direct mask drawing positions
+/// them through the perspective matrix; and draws each one's ARGB image with `drawBitmap` at its source position plus
+/// its offset over the scale, scaled back by `1 / maxScale`, bilinear, with the text paint.
+#[allow(clippy::too_many_arguments)]
+fn draw_bitmap_run_in_perspective(target: &mut PixmapMut<'_>, font: &Font, text: &str, origin: Point, tracking: Option<f32>, color: Color, ctm: &Matrix) {
+    let Some(face) = font.glyphs else { return };
+    let Some(unscaled) = Strike::find(face, font, &Matrix::IDENTITY) else { return };
+    let (tw, th) = (target.width(), target.height());
+    font.with_face(|ttf| {
+        let run = font.glyph_run(ttf, text, origin, tracking);
+        // C# draws a tracked run a character at a time.
+        let calls: Vec<&[_]> = if tracking.is_some() { run.chunks(1).collect() } else { vec![&run[..]] };
+        for call in calls {
+            let Some(&(_, draw_origin, _)) = call.first() else { continue };
+            // `positionMatrix.preTranslate(drawOrigin)`, which concatenates under perspective.
+            let position = Matrix::concat(ctm, &Matrix::translation(draw_origin.x, draw_origin.y));
+            // The path and drawable drawing pass on only glyphs at finite positions.
+            let source: Vec<_> = call.iter().filter(|(_, _, pos)| pos.x.is_finite() && pos.y.is_finite()).map(|&(g, _, pos)| (g.0, pos)).collect();
+            let mut max_scale = f32::MIN;
+            for &(glyph, _) in &source {
+                // `glyph->rect()`; `rect.makeOffset(srcPos)` returns a new rectangle Skia doesn't keep.
+                let r = unscaled.bitmap_image(glyph, (0, 0)).map_or(crate::geometry::Rect::EMPTY, |i| {
+                    crate::geometry::Rect::from_xywh(i.left as f32, i.top as f32, i.width as f32, i.height as f32)
+                });
+                let q = [(r.left, r.top), (r.right, r.top), (r.right, r.bottom), (r.left, r.bottom)].map(|(x, y)| position.map_point(Point::new(x, y)));
+                let (w, h) = (r.width(), r.height());
+                // `std::max` keeps the running value when the scale is NaN (an empty glyph), as `f32::max` does.
+                for (a, b, side) in [(0, 1, w), (1, 2, h), (2, 3, w), (3, 0, h)] {
+                    max_scale = max_scale.max((q[b] - q[a]).length() / side);
+                }
+            }
+            if max_scale <= 0.0 {
+                continue;
+            }
+            if max_scale * font.size > 256.0 {
+                max_scale = 256.0 / font.size;
+            }
+            let Some(strike) = Strike::find(face, font, &Matrix::scale(max_scale, max_scale)) else { continue };
+            // `prepare_for_direct_mask_drawing`: the subpixel steps from the positions through the perspective matrix,
+            // `postTranslate(halfAxisSampleFreq)` concatenating as well.
+            let rounding = Matrix::concat(&Matrix::translation(strike.rounding.half.0, strike.rounding.half.1), &position);
+            let accepted = source.iter().filter_map(|&(glyph, pos)| strike.bitmap_image(glyph, strike.sub_steps(rounding.map_point(pos))));
+            // Skia pairs the accepted glyphs with every source position in order, so a glyph without an image (dropped)
+            // moves the ones after it onto the positions before theirs.
+            let inv = 1.0 / max_scale;
+            for (image, &(_, pos)) in accepted.zip(&source) {
+                let src_pos = pos + draw_origin;
+                let real = Point::new(src_pos.x + image.left as f32 * inv, src_pos.y + image.top as f32 * inv);
+                let matrix = Matrix::concat(ctm, &Matrix::new([inv, 0.0, real.x, 0.0, inv, real.y, 0.0, 0.0, 1.0]));
+                crate::resample::draw_image_bilerp_8888(
+                    target.data_mut(),
+                    tw,
+                    th,
+                    image.pixels.as_flattened(),
+                    image.width,
+                    image.height,
+                    &matrix,
+                    color.a,
+                    !font.aliased,
+                );
+            }
+        }
+    });
 }
 
 /// A glyph of a run drawn from paths: a path filled with the text colour, or a colour glyph's layer.
@@ -780,10 +855,14 @@ impl Strike {
         } else {
             (pos.x * m[0] + pos.y * m[1] + m[2], pos.x * m[3] + pos.y * m[4] + m[5])
         };
-        // `SkPackedGlyphID::PackIDSkPoint`.
+        ((x.floor() as i32, y.floor() as i32), self.sub_steps(Point::new(x, y)))
+    }
+
+    /// The quarter-pixel steps of a device position (half the sample step added) on each axis the strike positions in
+    /// subpixels (`SkPackedGlyphID::PackIDSkPoint`).
+    fn sub_steps(&self, p: Point) -> (u8, u8) {
         let field = |v: f32| ((((v - v.floor()) + 1.0) * 4.0) as i32 & 3) as u8;
-        let sub = (if self.rounding.sub_x { field(x) } else { 0 }, if self.rounding.sub_y { field(y) } else { 0 });
-        ((x.floor() as i32, y.floor() as i32), sub)
+        (if self.rounding.sub_x { field(p.x) } else { 0 }, if self.rounding.sub_y { field(p.y) } else { 0 })
     }
 
     /// A colour glyph's image at a subpixel step (`generateColorMetrics` and `generateColorImage`), cached by glyph,
