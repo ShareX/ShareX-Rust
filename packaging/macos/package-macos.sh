@@ -93,7 +93,7 @@ chmod +x "$app/Contents/MacOS/sharex" "$app/Contents/MacOS/sharex-native-messagi
 # signed with the other Mach-O files below. Microsoft ships none for Intel macOS, where OCR reports it missing.
 # Its licence and notices go in Contents/Resources/Licenses.
 if [ "$arch" = arm64 ]; then
-  for file in libonnxruntime.dylib Licenses/Microsoft.ML.OnnxRuntime_license.txt; do
+  for file in libonnxruntime.dylib Licenses/Microsoft.ML.OnnxRuntime_license.txt Licenses/Microsoft.ML.OnnxRuntime_ThirdPartyNotices.txt; do
     [ -f "$build_out/$file" ] || { echo "Missing $build_out/$file (sharex-onnx's build script copies it there; see its build warnings)" >&2; exit 1; }
   done
   cp -a "$build_out/libonnxruntime.dylib" "$app/Contents/MacOS/libonnxruntime.dylib"
@@ -236,7 +236,10 @@ if ! command -v codesign >/dev/null; then
 elif [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
   entitlements="$repo/packaging/macos/ShareX.entitlements"
   find "$app/Contents/MacOS" -type f ! -path "$app/Contents/MacOS/sharex" -print0 | while IFS= read -r -d '' file; do
-    if file -b "$file" | grep -q '^Mach-O'; then
+    if file -b "$file" | grep -q '^Mach-O.*dynamically linked shared library'; then
+      # A library gets no entitlements: they belong to executables, and Apple warns they can stop library code loading.
+      codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" "$file"
+    elif file -b "$file" | grep -q '^Mach-O'; then
       codesign --force --timestamp --options runtime --entitlements "$entitlements" --sign "$MACOS_SIGN_IDENTITY" "$file"
     else
       codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" "$file"

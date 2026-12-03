@@ -50,7 +50,7 @@ foreach ($requiredExe in @("sharex.exe", "sharex-native-messaging-host.exe")) {
 # ONNX Runtime for OCR and the Background remover, put next to the executables by sharex-onnx's build script and
 # copied below with the other DLLs. Without it the release would start but OCR would report ONNX Runtime missing.
 # Their licences and notices are in Licenses\.
-foreach ($requiredFile in @("onnxruntime.dll", "onnxruntime_providers_shared.dll", "DirectML.dll", "Licenses\Microsoft.ML.OnnxRuntime.DirectML_license.txt", "Licenses\Microsoft.AI.DirectML_license.txt")) {
+foreach ($requiredFile in @("onnxruntime.dll", "onnxruntime_providers_shared.dll", "DirectML.dll", "Licenses\Microsoft.ML.OnnxRuntime.DirectML_license.txt", "Licenses\Microsoft.ML.OnnxRuntime.DirectML_ThirdPartyNotices.txt", "Licenses\Microsoft.AI.DirectML_license.txt", "Licenses\Microsoft.AI.DirectML_ThirdPartyNotices.txt")) {
     $filePath = Join-Path $resolvedPrebuilt $requiredFile
     if (-not (Test-Path -LiteralPath $filePath -PathType Leaf)) {
         throw "Missing $filePath (sharex-onnx's build script copies it there; see its build warnings)"

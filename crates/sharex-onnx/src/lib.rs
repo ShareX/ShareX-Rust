@@ -59,7 +59,12 @@ fn cargo_profile_folder(folder: &Path) -> Option<&Path> {
     if folder.file_name()? != "out" {
         return None;
     }
-    let build = folder.parent()?.parent()?.parent()?;
+    let hash = folder.parent()?;
+    let hash_name = hash.file_name()?.to_str()?;
+    if hash_name.len() != 16 || !hash_name.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let build = hash.parent()?.parent()?;
     if build.file_name()? != "build" {
         return None;
     }
@@ -91,6 +96,8 @@ mod tests {
         assert_eq!(super::cargo_profile_folder(Path::new("ShareX")), None);
         assert_eq!(super::cargo_profile_folder(&Path::new("a").join("b").join("c").join("out")), None);
         assert_eq!(super::cargo_profile_folder(Path::new("out")), None);
+        // Only Cargo's 16 hex digit hash folder, not any folder there.
+        assert_eq!(super::cargo_profile_folder(&profile.join("build").join("sharex").join("app").join("out")), None);
     }
 
     #[test]
