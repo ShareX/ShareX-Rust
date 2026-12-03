@@ -575,7 +575,13 @@ fn open_dock_menu<V: DockHost>(v: &mut V, group: usize, id: String, at: Point<Pi
 pub fn dock_menu_layer<V: DockHost>(v: &mut V, cx: &mut Context<V>) -> Option<AnyElement> {
     let (at, menu) = v.dock_ref().menu.clone()?;
     let view = cx.entity().downgrade();
-    let kind = if v.dock_ref().menu_is_flyout { sharex_ui::dismiss::Kind::Popup } else { sharex_ui::dismiss::Kind::ContextMenu };
+    let flyout = v.dock_ref().menu_is_flyout;
+    let kind = if flyout { sharex_ui::dismiss::Kind::Popup } else { sharex_ui::dismiss::Kind::ContextMenu };
+    // A context menu opens with its top left at the pointer and, where that runs past the window's right or bottom
+    // edge, on the other side of the pointer (Avalonia's `PlacementMode.Pointer` flips it), sliding in only when
+    // neither side fits. A button's flyout stays in the window, 4 from its edges.
+    let anchored = gpui::anchored().position(at);
+    let anchored = if flyout { anchored.snap_to_window_with_margin(px(4.0)) } else { anchored };
     Some(
         div()
             .absolute()
@@ -586,7 +592,7 @@ pub fn dock_menu_layer<V: DockHost>(v: &mut V, cx: &mut Context<V>) -> Option<An
                     cx.notify();
                 });
             }))
-            .child(gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4))
+            .child(gpui::deferred(anchored.child(menu)).with_priority(4))
             .into_any_element(),
     )
 }
