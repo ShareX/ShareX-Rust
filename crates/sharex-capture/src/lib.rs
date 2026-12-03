@@ -279,7 +279,9 @@ fn xcap_windows() -> Vec<WindowInfo> {
 /// Captures every monitor and composes the virtual screen.
 pub fn capture_all() -> Result<Screenshot> {
     profile::mark("capture: start");
-    let windows = windows();
+    // Hyprland lists its own windows (xcap sees none of the native Wayland ones); elsewhere they are listed first.
+    let compositor_windows = sys::spawn_window_list();
+    let early = compositor_windows.is_none().then(windows);
     let list = xcap_monitors()?;
     let mut infos = monitor_infos(&list)?;
     profile::mark("capture: windows and monitors listed");
@@ -301,6 +303,7 @@ pub fn capture_all() -> Result<Screenshot> {
         }
     }
     let bounds = infos.iter().map(|m| m.bounds).reduce(|a, b| a.union(&b)).context("no monitors")?;
+    let windows = early.unwrap_or_else(|| compositor_windows.and_then(|l| l.collect(&infos)).unwrap_or_else(windows));
     let image = compose(bounds, &infos, shots);
     profile::mark("capture: composed");
     Ok(Screenshot { image, origin: (bounds.x, bounds.y), monitors: infos, windows, pointer })

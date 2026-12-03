@@ -8710,6 +8710,7 @@ dependencies = [
  "log",
  "objc2-app-kit 0.3.2",
  "objc2-core-graphics",
+ "serde_json",
  "wayland-client",
  "windows 0.62.2",
  "windows-core 0.62.2",

@@ -82,6 +82,25 @@ pub(crate) fn direct_capture(_monitors: &[crate::MonitorInfo]) -> Option<crate::
 #[cfg(target_os = "linux")]
 pub(crate) use linux::direct_capture;
 
+/// [`linux::spawn_window_list`]; the other systems list windows through [`crate::windows`] only.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn spawn_window_list() -> Option<NoWindowList> {
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) enum NoWindowList {}
+
+#[cfg(not(target_os = "linux"))]
+impl NoWindowList {
+    pub(crate) fn collect(self, _monitors: &[crate::MonitorInfo]) -> Option<Vec<crate::WindowInfo>> {
+        match self {}
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::spawn_window_list;
+
 /// [`linux::xcap_unsupported`]; on the other systems xcap's monitor calls cannot panic.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn xcap_unsupported() -> Option<String> {
