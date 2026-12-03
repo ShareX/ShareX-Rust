@@ -227,6 +227,8 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
     };
     cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        // Its text boxes' Cut, Copy and Paste flyout is `PhotoEditorTheme`'s, as the Photo editor's.
+        sharex_ui::text_menu::set_flyout_look(window, cx, false, sharex_photo_editor_ui::chrome::text_box_flyout_look);
         let SettingsFile { editor: settings, window_state } = file;
         let editor_settings_panels = settings.panels.clone();
         let recovery = crate::recovery::Recovery::new(services.settings_file_path.as_deref());
