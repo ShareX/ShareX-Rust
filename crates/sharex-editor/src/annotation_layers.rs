@@ -418,8 +418,7 @@ impl AnnotationLayers {
             Some(Layer { image, bounds: target.bounds(r) })
         };
 
-        // A shape only pressed, not yet moved or resized, stays as drawn at rest: an effect drawn from the whole-image
-        // copy would look different (a pixelate's cells start at the image's corner, not the shape's).
+        // A shape only pressed, not yet moved or resized, stays as drawn at rest, so a click redraws nothing.
         // A text being typed is drawn on its own too, so each key draws only that text.
         let dragged = editor.interacting_id().filter(|id| editor.document.find(*id).is_some() && editor.interaction_changed());
         let Some(id) = dragged.or_else(|| editor.editing_text().filter(|id| editor.document.find(*id).is_some())) else {

@@ -408,17 +408,43 @@ fn bilinear(src: &Pixmap, x: f32, y: f32) -> [f32; 4] {
     out
 }
 
-/// `PixelateAnnotation.UpdateEffect`: a linear downscale to blocks of `pixel_size`, then a nearest upscale.
+/// The whole pixels of a pixelate's cell edge for `pixel_size`.
+fn pixel_cell(pixel_size: f32) -> u32 {
+    pixel_size.max(1.0) as u32
+}
+
+/// `bounds` grown out to whole pixelate cells of `pixel_size`, which start at image pixel (0, 0). Pixelating that area
+/// of the image gives the same cells, pixel for pixel, as pixelating the whole image, so a pixelate shows the same
+/// blocks at rest as while it is dragged over the whole-image copy.
+pub fn pixelate_bounds(bounds: IntRect, pixel_size: f32) -> IntRect {
+    let size = pixel_cell(pixel_size) as i64;
+    let down = |v: i32| (v as i64).div_euclid(size) * size;
+    let up = |v: i32| -(-(v as i64)).div_euclid(size) * size;
+    let pin = |v: i64| v.clamp(i32::MIN as i64, i32::MAX as i64);
+    let (x, y) = (pin(down(bounds.x)), pin(down(bounds.y)));
+    let (r, b) = (pin(up(bounds.right())), pin(up(bounds.bottom())));
+    IntRect { x: x as i32, y: y as i32, width: (r - x).min(u32::MAX as i64) as u32, height: (b - y).min(u32::MAX as i64) as u32 }
+}
+
+/// `PixelateAnnotation.UpdateEffect`: each cell of `pixel_size` pixels, from the pixmap's top left corner, filled with
+/// the color at its centre (a linear downscale, then a nearest upscale). A cell cut by the right or bottom edge is
+/// sampled at the centre of what is left of it. A cell's color reads only its own pixels, so a crop on cell edges
+/// ([`pixelate_bounds`]) pixelates to the same cells as the whole image.
 pub fn pixelate(src: &Pixmap, pixel_size: f32) -> Pixmap {
-    let size = pixel_size.max(1.0) as u32;
+    let size = pixel_cell(pixel_size);
     let (w, h) = (src.width(), src.height());
-    let sw = (w / size).max(1);
-    let sh = (h / size).max(1);
-    let (sx, sy) = (w as f32 / sw as f32, h as f32 / sh as f32);
+    let sw = w.div_ceil(size);
+    let sh = h.div_ceil(size);
+    // The centre of cell `i` of `n` pixels' worth of cells: the middle of its pixels, the last one cut to the edge.
+    let centre = |i: u32, n: u32| {
+        let start = i * size;
+        let end = (start + size).min(n);
+        (start + end) as f32 / 2.0 - 0.5
+    };
     let mut small = Vec::with_capacity((sw * sh) as usize);
     for y in 0..sh {
         for x in 0..sw {
-            let c = bilinear(src, (x as f32 + 0.5) * sx - 0.5, (y as f32 + 0.5) * sy - 0.5);
+            let c = bilinear(src, centre(x, w), centre(y, h));
             let a = c[3].round().clamp(0.0, 255.0) as u8;
             let ch = |v: f32| (v.round().clamp(0.0, 255.0) as u8).min(a);
             small.push(PremultipliedColorU8::from_rgba(ch(c[0]), ch(c[1]), ch(c[2]), a).unwrap_or(PremultipliedColorU8::TRANSPARENT));
@@ -426,11 +452,11 @@ pub fn pixelate(src: &Pixmap, pixel_size: f32) -> Pixmap {
     }
     let mut out = Pixmap::new(w, h).unwrap();
     // The block column of each pixel column, worked out once rather than for every row.
-    let columns: Vec<u32> = (0..w).map(|x| (((x as f32 + 0.5) * sw as f32 / w as f32) as u32).min(sw - 1)).collect();
+    let columns: Vec<u32> = (0..w).map(|x| x / size).collect();
     par_rows(out.pixels_mut(), w as usize, h as usize, |y0, rows| {
         for (k, row) in rows.chunks_exact_mut(w as usize).enumerate() {
             let y = (y0 + k) as u32;
-            let ty = (((y as f32 + 0.5) * sh as f32 / h as f32) as u32).min(sh - 1);
+            let ty = y / size;
             let blocks = &small[(ty * sw) as usize..][..sw as usize];
             for (p, &tx) in row.iter_mut().zip(&columns) {
                 *p = blocks[tx as usize];
