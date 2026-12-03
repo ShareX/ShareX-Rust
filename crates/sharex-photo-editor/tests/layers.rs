@@ -626,9 +626,9 @@ fn glyphs_render_as_csharp_on_linux() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Linux cases the core doesn't draw as FreeType does yet.
-fn linux_unported(_name: &str) -> bool {
-    false
+/// Linux cases the core doesn't draw as C# does yet: colour bitmap glyphs under perspective (#1236).
+fn linux_unported(name: &str) -> bool {
+    name == "colour/perspective"
 }
 
 /// The largest channel difference and the most channels that may differ on Linux (measured), or `None` for a case not

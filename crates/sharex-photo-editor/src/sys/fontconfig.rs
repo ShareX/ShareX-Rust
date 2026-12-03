@@ -271,9 +271,10 @@ fn system_face(font: *mut FcPattern) -> Option<SystemFace> {
     let instance = (index >> 16) as usize;
     let axes = if instance > 0 { named_instance(&path, face, instance - 1).unwrap_or_default() } else { Vec::new() };
     // `onFilterRec` takes the matrix of outline fonts only: for a bitmap font it is `10-scale-bitmap-fonts.conf`'s
-    // inverse pixel size (12.5 / 109 for Noto Color Emoji), which Skia leaves out.
+    // inverse pixel size (12.5 / 109 for Noto Color Emoji), which Skia leaves out. A pattern without `FC_OUTLINE`
+    // counts as an outline font.
     let mut outline = 0;
-    let outline = unsafe { FcPatternGetBool(font, FC_OUTLINE.as_ptr(), 0, &mut outline) } == FcResultMatch && outline != 0;
+    let outline = unsafe { FcPatternGetBool(font, FC_OUTLINE.as_ptr(), 0, &mut outline) } != FcResultMatch || outline != 0;
     let mut matrix = std::ptr::null_mut();
     let matrix = (outline && unsafe { FcPatternGetMatrix(font, FC_MATRIX.as_ptr(), 0, &mut matrix) } == FcResultMatch && !matrix.is_null())
         .then(|| unsafe { [(*matrix).xx, (*matrix).xy, (*matrix).yx, (*matrix).yy] });

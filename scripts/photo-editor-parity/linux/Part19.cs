@@ -114,6 +114,7 @@ static class Part19
         yield return C("colour/small", t => { t.FontFamily = "Noto Color Emoji"; t.FontSize = 9; t.Text = emoji; });
         yield return C("colour/large", t => { t.FontFamily = "Noto Color Emoji"; t.FontSize = 300; t.Text = "\U0001F600"; });
         yield return C("colour/rotated", t => { t.FontFamily = "Noto Color Emoji"; t.FontSize = 32; t.Text = emoji; t.Transform = SKMatrix.CreateRotationDegrees(-20); });
+        yield return C("colour/perspective", t => { t.FontFamily = "Noto Color Emoji"; t.FontSize = 32; t.Text = emoji; t.Transform = new SKMatrix(1, 0.1f, 0, 0, 1, 0, 0.002f, 0, 1); });
     }
 
     /// <summary>Writes every case's flattened document and its line.</summary>
