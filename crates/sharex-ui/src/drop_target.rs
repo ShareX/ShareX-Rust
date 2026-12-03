@@ -9,8 +9,13 @@
 //!   files), the bitmap (`image/png`, `PNG`, `CF_DIB`, `CF_DIBV5` or `CF_BITMAP`) and the text (`CF_UNICODETEXT`) of
 //!   the drag, the formats Avalonia reads, and takes it as a copy when it has files or text. GPUI's own file drop
 //!   events then no longer come for that window.
-//! - macOS, X11 and Wayland: GPUI reads the drag in its own event loop (the `NSView`, XDND and the Wayland data device)
-//!   and offers files only, so [`register`] returns `false` there and the window keeps GPUI's file drops (#436).
+//! - X11 and Wayland: GPUI reads the drag in its own event loop (XDND and the Wayland data device) and reports files
+//!   only. ShareX's copy of GPUI's Linux platform hands a drag with no local files to `sys/linux_drop.rs` when it offers
+//!   text (`text/plain;charset=utf-8`, `UTF8_STRING` or `text/plain`), which reports it here; files still come as GPUI's
+//!   file drops, so the window keeps `on_drop::<ExternalPaths>` as well. No bitmap is read. Prototype behind the
+//!   `linux-text-drop` feature until that copy has the patch (#436).
+//! - macOS: GPUI's `NSView` takes file URLs only, so [`register`] returns `false` there and the window keeps GPUI's
+//!   file drops (#436).
 
 use gpui::{Pixels, Point};
 use std::cell::Cell;

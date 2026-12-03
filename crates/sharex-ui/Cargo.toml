@@ -41,6 +41,13 @@ raw-window-handle = "0.6"
 # Window places, keeping on top, owners and the work area on X11 (`sys/x11.rs`): the version `sharex-capture` already
 # builds, its pure Rust connection and no extension.
 x11rb = { version = "0.13", default-features = false }
+# Text dropped on a window (`sys/linux_drop.rs`, #436): the external drop handler of ShareX's copy of GPUI's Linux
+# platform. Prototype: the pinned copy has no such handler yet, so it is behind the `linux-text-drop` feature.
+gpui-pre-linux = { version = "=0.3.15", default-features = false, features = ["x11"], optional = true }
+
+[features]
+# Prototype for #436 until the `gpui-pre-linux` patch is on its `sharex` branch: text drops on X11 and Wayland.
+linux-text-drop = ["dep:gpui-pre-linux"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Open and save dialogs with C# titles, start folders, and file types (`open_dialog`, `save_dialog`, #852, #1046):

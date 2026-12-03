@@ -1,0 +1,28 @@
+From 807a2b3bbb0032691cd176ddd5b5ae791f9f437a Mon Sep 17 00:00:00 2001
+From: Michael Burr <cubity@cubityfir.st>
+Date: Thu, 3 Dec 2026 14:46:59 +0000
+Subject: [PATCH 2/3] Ignore a late file-list answer once an X11 drag goes to
+ the drop handler (ShareX-Rust #436)
+
+---
+ src/linux/x11/client.rs | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/src/linux/x11/client.rs b/src/linux/x11/client.rs
+index 3d82fd1..9ba48d7 100644
+--- a/src/linux/x11/client.rs
++++ b/src/linux/x11/client.rs
+@@ -1045,6 +1045,10 @@ impl X11Client {
+                 // The data of a drag for the external drop handler. // ShareX patch: #436
+                 if self.0.borrow().xdnd_state.external { // ShareX patch: #436
+                     let mut state = self.0.borrow_mut(); // ShareX patch: #436
++                    // A late answer to an earlier request for the file list. // ShareX patch: #436
++                    if event.target != state.xdnd_state.drag_type { // ShareX patch: #436
++                        return Some(()); // ShareX patch: #436
++                    } // ShareX patch: #436
+                     let data = xdnd_read_data(&state.xcb_connection, &state.atoms, event.requestor); // ShareX patch: #436
+                     let position = state.xdnd_state.position; // ShareX patch: #436
+                     let mime_type = state.xdnd_state.wanted.clone().map(|w| w.1).unwrap_or_default(); // ShareX patch: #436
+-- 
+2.54.0.windows.1
+
