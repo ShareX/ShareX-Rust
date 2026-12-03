@@ -204,12 +204,15 @@ fn draw_bitmap_run_in_perspective(target: &mut PixmapMut<'_>, font: &Font, text:
             let source: Vec<_> = call
                 .iter()
                 .filter(|(_, _, pos)| pos.x.is_finite() && pos.y.is_finite())
-                .filter_map(|&(g, _, pos)| unscaled.bitmap_image(g.0, (0, 0)).map(|image| (g.0, pos, image)))
+                .filter_map(|&(g, _, pos)| {
+                    // `glyph->rect()`, kept without the image (one too large for the cache is made again each time).
+                    let i = unscaled.bitmap_image(g.0, (0, 0))?;
+                    Some((g.0, pos, crate::geometry::Rect::from_xywh(i.left as f32, i.top as f32, i.width as f32, i.height as f32)))
+                })
                 .collect();
             let mut max_scale = f32::MIN;
-            for (_, _, i) in &source {
-                // `glyph->rect()`; `rect.makeOffset(srcPos)` returns a new rectangle Skia doesn't keep.
-                let r = crate::geometry::Rect::from_xywh(i.left as f32, i.top as f32, i.width as f32, i.height as f32);
+            for &(_, _, r) in &source {
+                // `rect.makeOffset(srcPos)` returns a new rectangle Skia doesn't keep.
                 let q = [(r.left, r.top), (r.right, r.top), (r.right, r.bottom), (r.left, r.bottom)].map(|(x, y)| position.map_point(Point::new(x, y)));
                 let (w, h) = (r.width(), r.height());
                 for (a, b, side) in [(0, 1, w), (1, 2, h), (2, 3, w), (3, 0, h)] {
