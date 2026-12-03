@@ -81,6 +81,11 @@ impl WindowList {
     pub(crate) fn collect(self, monitors: &[MonitorInfo]) -> Option<Vec<WindowInfo>> {
         let own = std::process::id();
         let windows = self.0.join().ok()??;
+        // Names that match no monitor (the two lists disagree) must not read as "no windows".
+        if !windows.is_empty() && !windows.iter().any(|w| monitors.iter().any(|m| m.name == w.monitor)) {
+            log::warn!("Hyprland's monitor names match none of the monitors; its window list is not used");
+            return None;
+        }
         Some(
             windows
                 .into_iter()
