@@ -831,7 +831,8 @@ impl Editor {
                             let end = if mods.shift { snap_45(origin, p) } else { p };
                             a.set_segment_ends(origin, end);
                         }
-                        Kind::Step { .. } => {}
+                        // The step follows the pointer until the button is released.
+                        Kind::Step { .. } => a.move_by(p.x - last.x, p.y - last.y),
                         // The cursor follows the pointer at its own size.
                         Kind::Image { .. } if tool == EditorTool::Cursor => {
                             let (w, h) = (a.end.x - a.start.x, a.end.y - a.start.y);
@@ -1667,6 +1668,20 @@ mod tests {
             })
             .collect();
         assert_eq!(numbers, vec![1, 2]);
+    }
+
+    #[test]
+    fn step_follows_the_pointer_until_release() {
+        let mut e = editor();
+        e.set_tool(EditorTool::Step);
+        e.press(Point::new(20.0, 20.0), Modifiers::default());
+        e.drag(Point::new(50.0, 40.0), Modifiers::default());
+        e.drag(Point::new(70.0, 45.0), Modifiers::default());
+        e.release(Point::new(70.0, 45.0), Modifiers::default());
+        assert_eq!(e.document.annotations.len(), 1);
+        assert_eq!(e.document.annotations[0].start, Point::new(70.0, 45.0));
+        e.undo();
+        assert!(e.document.annotations.is_empty());
     }
 }
 
