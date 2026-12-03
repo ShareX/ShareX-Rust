@@ -240,6 +240,8 @@ struct Slot {
     /// The dim over ellipse and freehand regions: its key, image and bounds in image pixels.
     dim: Option<(u64, Arc<RenderImage>, RectD)>,
     stale: Vec<Arc<RenderImage>>,
+    /// The magnifier drawn in this window; the images it replaces go to `stale`.
+    magnifier: magnifier::Magnifier,
     /// Where the main toolbar was laid out in this window, while it is shown.
     toolbar_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Counts this window's frames while `ShowFPS` is on.
@@ -304,7 +306,6 @@ pub struct RegionCapture {
     completion: Option<Completion>,
     /// Cancels the capture when a compositor closes one overlay by itself.
     close_watch: Option<gpui::Subscription>,
-    magnifier: magnifier::Magnifier,
     toolbar_layout: ToolbarLayout,
     color_picker: Option<toolbar::OpenColorPicker>,
     font_picker: Option<toolbar::OpenFontPicker>,
@@ -1794,7 +1795,11 @@ impl RegionCapture {
         let show_magnifier = self.magnifier_shown() || self.color_pick.is_some();
         if show_magnifier {
             if let Some(c) = cursor.map(|c| self.pixel(c)) {
-                if let Some((image, sz)) = self.magnifier.render(&self.editor.document.image, c, &self.options, p.accent_start, s) {
+                let id = window.window_handle().window_id();
+                let rendered = self.slots.get_mut(&id).and_then(|slot| {
+                    slot.magnifier.render(&self.editor.document.image, c, &self.options, p.accent_start, s, &mut slot.stale)
+                });
+                if let Some((image, sz)) = rendered {
                     w = f32::from(sz.width);
                     h += f32::from(sz.height);
                     col = col.child(
@@ -2098,7 +2103,6 @@ fn start_with(
             popup: None,
             completion: Some(Box::new(done)),
             close_watch: None,
-            magnifier: magnifier::Magnifier::default(),
             toolbar_layout,
             color_picker: None,
             font_picker: None,
@@ -2185,7 +2189,7 @@ fn start_with(
         };
         let any: AnyWindowHandle = handle.into();
         state.update(cx, |s, _| {
-            s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layers: AnnotationLayers::default(), layer_dirty: true, dim: None, stale: Vec::new(), toolbar_bounds: Default::default(), fps: Default::default(), profiled: false });
+            s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layers: AnnotationLayers::default(), layer_dirty: true, dim: None, stale: Vec::new(), magnifier: Default::default(), toolbar_bounds: Default::default(), fps: Default::default(), profiled: false });
         });
         sharex_capture::profile::mark_with(|| format!("region: overlay {index} opened"));
     }
