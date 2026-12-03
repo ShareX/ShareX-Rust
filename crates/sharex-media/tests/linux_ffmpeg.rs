@@ -134,6 +134,37 @@ fn seeks_and_steps_follow_the_frames_own_times() {
     player.step(true);
     shown(1.6);
     until("the position after seek and step", 20.0, || (player.position() - 1.6).abs() < 0.005);
+    // Seek, step and play in one go: the seek and the step happen, then it plays.
+    player.seek(0.2);
+    player.step(true);
+    player.play();
+    until("playback after seek, step and play", 20.0, || player.is_playing());
+    drop(player);
+
+    // A millisecond time base at 30 fps (frames at 0, 33, 67, 100 ms): each step is the next frame.
+    let path = dir.join("ms.mkv");
+    let status = Command::new(&ffmpeg)
+        .args(["-nostdin", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=30:duration=1", "-g", "1", "-pix_fmt", "yuv420p"])
+        .arg(&path)
+        .status()
+        .expect("running ffmpeg");
+    assert!(status.success());
+    let player = Player::open(&path, &ffmpeg).unwrap();
+    until("the clip to load", 20.0, || !matches!(player.status(), Status::Loading));
+    for want in [0.033, 0.067, 0.1] {
+        player.step(true);
+        until(&format!("the step to {want}"), 20.0, || (player.position() - want).abs() < 0.0001);
+    }
+    player.step(false);
+    until("the step back to 0.067", 20.0, || (player.position() - 0.067).abs() < 0.0001);
+    // A seek just before a frame's start shows the frame before it.
+    player.seek(0.0328);
+    until("the seek to 32.8 ms", 20.0, || player.position() == 0.0328);
+    let mut frame = None;
+    until("the frame at 0", 20.0, || {
+        frame = player.take_frame().or(frame.take());
+        frame.as_ref().is_some_and(|f| f.position.abs() < 0.0001)
+    });
     drop(player);
     let _ = std::fs::remove_dir_all(&dir);
 }

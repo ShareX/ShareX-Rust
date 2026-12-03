@@ -6,6 +6,9 @@
 pub(crate) struct Probe {
     /// Seconds; `None` when FFmpeg says `N/A`.
     pub duration: Option<f64>,
+    /// When the file's timeline starts (`start:`): frame times FFmpeg keeps with `-copyts` count from here, and `-ss`
+    /// counts from it.
+    pub start: f64,
     /// Which video stream to play (`-map 0:v:<index>`): the first that is not cover art.
     pub video: Option<usize>,
     /// The picture's size as shown, after the rotation FFmpeg applies itself.
@@ -33,6 +36,7 @@ pub(crate) fn parse(stderr: &str) -> Option<Probe> {
         if let Some(rest) = text.strip_prefix("Duration:") {
             let value = rest.split(',').next().unwrap_or("").trim();
             probe.duration = parse_clock(value);
+            probe.start = rest.split(", ").find_map(|p| p.trim().strip_prefix("start:")).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0);
         } else if text.starts_with("Stream #0:") {
             in_chosen = false;
             if let Some(i) = text.find(": Video:") {
@@ -100,13 +104,34 @@ fn rate(details: &str, unit: &str) -> Option<f64> {
     })
 }
 
-/// The `pts_time:` of a `showinfo` filter line, if the line is one.
-pub(crate) fn showinfo_time(line: &str) -> Option<f64> {
-    if !line.contains("Parsed_showinfo") {
-        return None;
+/// Reads a `showinfo` filter's lines: each frame's time, exact from its `pts:` and the filter's input time base
+/// (`pts_time:` is rounded to six digits), or from `pts_time:` before the time base is known.
+#[derive(Default)]
+pub(crate) struct ShowInfo {
+    time_base: Option<(i64, i64)>,
+}
+
+impl ShowInfo {
+    /// The frame's time when `line` reports a frame.
+    pub(crate) fn line(&mut self, line: &str) -> Option<f64> {
+        if !line.contains("Parsed_showinfo") {
+            return None;
+        }
+        if let Some(i) = line.find("config in time_base:") {
+            let base = line[i + "config in time_base:".len()..].split([',', ' ']).find(|s| !s.is_empty())?;
+            let (num, den) = base.split_once('/')?;
+            let (num, den) = (num.parse::<i64>().ok()?, den.parse::<i64>().ok()?);
+            self.time_base = (num > 0 && den > 0).then_some((num, den));
+            return None;
+        }
+        let time = &line[line.find("pts_time:")? + "pts_time:".len()..];
+        let time = time.split_whitespace().next()?.parse::<f64>().ok().filter(|t| t.is_finite())?;
+        let pts = line[line.find("pts:")? + "pts:".len()..].split_whitespace().next().and_then(|p| p.parse::<i64>().ok());
+        match (pts, self.time_base) {
+            (Some(pts), Some((num, den))) => Some(pts as f64 * num as f64 / den as f64),
+            _ => Some(time),
+        }
     }
-    let rest = &line[line.find("pts_time:")? + "pts_time:".len()..];
-    rest.split_whitespace().next()?.parse::<f64>().ok().filter(|t| t.is_finite())
 }
 
 #[cfg(test)]
@@ -127,7 +152,7 @@ At least one output file must be specified
     #[test]
     fn reads_an_mp4() {
         let p = parse(MP4).unwrap();
-        assert_eq!(p, Probe { duration: Some(6.0), video: Some(0), width: 640, height: 360, fps: 30.0, has_audio: true });
+        assert_eq!(p, Probe { duration: Some(6.0), start: 0.0, video: Some(0), width: 640, height: 360, fps: 30.0, has_audio: true });
     }
 
     #[test]
@@ -138,7 +163,7 @@ At least one output file must be specified
   Stream #0:1: Audio: opus, 48000 Hz, mono, fltp, start -0.007000
 ";
         let p = parse(text).unwrap();
-        assert_eq!((p.duration, p.width, p.height, p.fps, p.has_audio), (Some(4.01), 320, 240, 25.0, true));
+        assert_eq!((p.duration, p.start, p.width, p.height, p.fps, p.has_audio), (Some(4.01), -0.007, 320, 240, 25.0, true));
     }
 
     #[test]
@@ -190,9 +215,17 @@ At least one output file must be specified
 
     #[test]
     fn showinfo_lines() {
-        let line = "[Parsed_showinfo_0 @ 0x5581] n:   1 pts:    512 pts_time:0.0333333 duration:    512 duration_time:0.0333333 fmt:yuv420p";
-        assert_eq!(showinfo_time(line), Some(0.0333333));
-        assert_eq!(showinfo_time("[Parsed_showinfo_0 @ 0x1] config in time_base: 1/15360, frame_rate: 30/1"), None);
-        assert_eq!(showinfo_time("frame=  1 fps=0.0 pts_time:1"), None);
+        let frame = "[Parsed_showinfo_0 @ 0x5581] [info] n:   1 pts:    512 pts_time:0.0333333 duration:    512 duration_time:0.0333333 fmt:yuv420p";
+        let mut info = ShowInfo::default();
+        // Before the time base, the rounded time.
+        assert_eq!(info.line(frame), Some(0.0333333));
+        assert_eq!(info.line("[Parsed_showinfo_0 @ 0x1] [info] config in time_base: 1/15360, frame_rate: 30/1"), None);
+        assert_eq!(info.line("[Parsed_showinfo_0 @ 0x1] [info] config out time_base: 0/0, frame_rate: 0/0"), None);
+        assert_eq!(info.line(frame), Some(512.0 / 15360.0));
+        assert_eq!(info.line("frame=  1 fps=0.0 pts_time:1"), None);
+        let negative = "[Parsed_showinfo_0 @ 0x1] [info] n:   0 pts:     -7 pts_time:-0.007 duration: 40";
+        let mut ms = ShowInfo::default();
+        ms.line("[Parsed_showinfo_0 @ 0x1] config in time_base: 1/1000, frame_rate: 25/1");
+        assert_eq!(ms.line(negative), Some(-0.007));
     }
 }

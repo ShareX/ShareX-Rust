@@ -255,12 +255,15 @@ impl Source {
     }
 
     /// `ffmpeg` started at `start` seconds (an accurate seek: decoding begins at the key frame before and frames before
-    /// `start` are dropped).
-    fn command(&self, start: f64, loglevel: &str) -> Command {
+    /// `start` are dropped). `copyts` keeps the file's own frame times, so `showinfo` reports them exactly rather than
+    /// against the seek.
+    fn command(&self, start: f64, loglevel: &str, copyts: bool) -> Command {
         let mut c = Command::new(&self.ffmpeg);
-        c.args(["-nostdin", "-hide_banner", "-nostats", "-loglevel", loglevel, "-ss", &format!("{:.6}", start.max(0.0)), "-i"])
-            .arg(&self.input)
-            .stdin(Stdio::null());
+        c.args(["-nostdin", "-hide_banner", "-nostats", "-loglevel", loglevel, "-ss", &format!("{:.6}", start.max(0.0))]);
+        if copyts {
+            c.arg("-copyts");
+        }
+        c.arg("-i").arg(&self.input).stdin(Stdio::null());
         c
     }
 
@@ -269,7 +272,7 @@ impl Source {
     /// when it gave none.
     fn decode(&self, start: f64, limit: Option<u32>, size: (u32, u32), slot: &Slot, mut each: impl FnMut(Frame) -> bool) -> Result<usize> {
         let start = start.max(0.0);
-        let mut c = self.command(start, "level+info");
+        let mut c = self.command(start, "level+info", true);
         c.args(["-map", &format!("0:v:{}", self.video), "-an", "-sn", "-dn"]);
         if let Some(n) = limit {
             c.args(["-frames:v", &n.to_string()]);
@@ -282,11 +285,13 @@ impl Source {
         let stderr = child.stderr.take().context("FFmpeg's messages")?;
         register(slot, child);
         let (times, times_rx) = channel();
+        let origin = self.probe.start;
         let messages = std::thread::spawn(move || {
             let mut error = String::new();
+            let mut info = ffmpeg_info::ShowInfo::default();
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if let Some(t) = ffmpeg_info::showinfo_time(&line) {
-                    let _ = times.send(t);
+                if let Some(t) = info.line(&line) {
+                    let _ = times.send(t - origin);
                 } else if let Some(i) = line.find("[error] ").or_else(|| line.find("[fatal] ")) {
                     error = line[i + 8..].trim().to_owned();
                 }
@@ -313,7 +318,7 @@ impl Source {
                 return Ok(count);
             }
             // `showinfo` prints before the frame is written, so its time is there already or about to be.
-            let position = times.recv_timeout(Duration::from_secs(2)).map(|t| start + t).unwrap_or(last + 1.0 / self.fps);
+            let position = times.recv_timeout(Duration::from_secs(2)).unwrap_or(last + 1.0 / self.fps);
             last = position;
             // Video is opaque, as on Windows.
             for px in bgra.as_chunks_mut::<4>().0 {
@@ -342,18 +347,31 @@ impl Source {
         if to <= from {
             return Ok(Vec::new());
         }
-        let mut c = self.command(from, "level+info");
-        c.args(["-map", &format!("0:v:{}", self.video), "-an", "-sn", "-dn", "-t", &format!("{:.6}", to - from)]);
-        c.args(["-vf", "showinfo", "-fps_mode", "passthrough", "-f", "null", "-"]);
-        let out = c.stdout(Stdio::null()).stderr(Stdio::piped()).output().with_context(|| format!("running FFmpeg ({})", self.ffmpeg.display()))?;
-        // `showinfo` sees a frame or so past `-t` before the output stops.
-        Ok(String::from_utf8_lossy(&out.stderr).lines().filter_map(ffmpeg_info::showinfo_time).map(|t| from + t).filter(|&t| t <= to).collect())
+        let mut c = self.command(from, "level+info", true);
+        c.args(["-map", &format!("0:v:{}", self.video), "-an", "-sn", "-dn", "-vf", "showinfo", "-fps_mode", "passthrough", "-f", "null", "-"]);
+        let mut child = c.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().with_context(|| format!("running FFmpeg ({})", self.ffmpeg.display()))?;
+        let stderr = child.stderr.take().context("FFmpeg's messages")?;
+        let slot = Slot::default();
+        register(&slot, child);
+        // Read until the first frame past `to`, then stop FFmpeg (`-t` counts differently with `-copyts`).
+        let mut info = ffmpeg_info::ShowInfo::default();
+        let mut times = Vec::new();
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if let Some(t) = info.line(&line).map(|t| t - self.probe.start) {
+                if t > to {
+                    break;
+                }
+                times.push(t);
+            }
+        }
+        reap(&slot);
+        Ok(times)
     }
 
-    /// The frame that starts at `p`, a time [`Self::frame_times`] gave. Its position is `p` itself: a time FFmpeg
-    /// reports against the seek can lose the half millisecond the seek starts early in a millisecond time base.
+    /// The frame that starts at `p`, a time [`Self::frame_times`] gave. The seek starts half a millisecond early, as
+    /// `-ss` is rounded to microseconds.
     fn frame_at(&self, p: f64) -> Result<Option<Frame>> {
-        Ok(self.first_at(p - 0.0005)?.map(|f| Frame { position: p, ..f }))
+        self.first_at(p - 0.0005)
     }
 
     /// The frame shown at `t`: the last one starting at or before it, found by the frames' own times (the frame rate
@@ -362,7 +380,7 @@ impl Source {
         let mut back = (4.0 / self.fps).max(0.5);
         loop {
             let from = (t - back).max(0.0);
-            if let Some(&p) = self.frame_times(from, t + 0.0005)?.last() {
+            if let Some(&p) = self.frame_times(from, t + 0.000001)?.last() {
                 return self.frame_at(p);
             }
             if from <= 0.0 {
@@ -379,7 +397,7 @@ impl Source {
         let mut span = ((n + 2) as f64 * 2.0 / self.fps).max(0.5);
         let target = loop {
             if steps > 0 {
-                let times = self.frame_times(shown + 0.0005, shown + span)?;
+                let times: Vec<f64> = self.frame_times(shown + 0.000001, shown + span)?.into_iter().filter(|&t| t > shown).collect();
                 if times.len() >= n {
                     break Some(times[n - 1]);
                 }
@@ -388,7 +406,7 @@ impl Source {
                 }
             } else {
                 let from = (shown - span).max(0.0);
-                let times = self.frame_times(from, shown - 0.0005)?;
+                let times = self.frame_times(from, shown - 0.000001)?;
                 if times.len() >= n {
                     break Some(times[times.len() - n]);
                 }
@@ -525,11 +543,13 @@ impl Session {
 
     /// The pictures ran out, the last one has had its time and the sound has played out: `Ok(())` at the end, or
     /// FFmpeg's error.
-    fn finished(&self, fps: f64) -> Option<Result<(), String>> {
+    /// A stalled sound server can't hold the end past the video's length: the clock runs on without it.
+    fn finished(&self, fps: f64, duration: f64) -> Option<Result<(), String>> {
         match self.video_end.lock().unwrap_or_else(|e| e.into_inner()).clone()? {
             Ok(last) => {
-                let pictures = self.clock.now().is_none_or(|now| now >= last + 1.0 / fps);
-                let sound = self.sound_done.as_ref().is_none_or(|d| d.load(Ordering::Relaxed));
+                let now = self.clock.now();
+                let pictures = now.is_none_or(|now| now >= last + 1.0 / fps);
+                let sound = self.sound_done.as_ref().is_none_or(|d| d.load(Ordering::Relaxed)) || now.is_none_or(|now| now >= duration + 0.5);
                 (pictures && sound).then_some(Ok(()))
             }
             Err(e) => Some(Err(e)),
@@ -548,7 +568,7 @@ impl Session {
 
 /// The sound thread: FFmpeg's samples, at the volume asked for, into PulseAudio; the clock follows what is heard.
 fn play_sound(source: &Source, at: f64, mut out: Output, stop: &AtomicBool, clock: &Clock, gain: &Gain, slot: &Slot) {
-    let mut c = source.command(at, "error");
+    let mut c = source.command(at, "error", false);
     // `first_pts=0` with `async` keeps the sound's own timeline: silence where it starts late or has gaps.
     c.args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-af", "aresample=async=1:first_pts=0", "-f", "f32le", "-ac", &CHANNELS.to_string(), "-ar", &RATE.to_string(), "pipe:1"]);
     c.stdout(Stdio::piped()).stderr(Stdio::null());
@@ -694,7 +714,7 @@ fn run(path: &Path, ffmpeg: &Path, ops: &Receiver<Op>, state: &State) -> Result<
             stop(&mut session, &mut position);
             position = t;
             ended = false;
-            if playing {
+            if playing && steps == 0 {
                 session = Some(Session::start(&source, t, &gain, state));
             } else {
                 show_still(t);
@@ -716,19 +736,21 @@ fn run(path: &Path, ffmpeg: &Path, ops: &Receiver<Op>, state: &State) -> Result<
                 Ok(None) => {}
                 Err(e) => log::debug!("stepping {steps} frames from {shown:.3}s failed: {e:#}"),
             }
-        } else if seek.is_none() && playing && session.is_none() {
+        }
+        // Then the batch's last word on playing.
+        if playing && session.is_none() {
             if ended || position >= duration - 0.001 {
                 position = 0.0;
             }
             ended = false;
             session = Some(Session::start(&source, position, &gain, state));
-        } else if seek.is_none() && !playing && session.is_some() {
+        } else if !playing && session.is_some() {
             stop(&mut session, &mut position);
         }
 
         if let Some(s) = session.as_mut() {
             position = s.position(duration);
-            if let Some(done) = s.finished(source.fps) {
+            if let Some(done) = s.finished(source.fps, duration) {
                 stop(&mut session, &mut position);
                 if let Err(e) = done {
                     bail!("{e}");
