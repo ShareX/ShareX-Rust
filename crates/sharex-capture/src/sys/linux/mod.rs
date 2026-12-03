@@ -67,6 +67,22 @@ pub(crate) fn direct_capture(monitors: &[MonitorInfo]) -> Option<DirectCapture> 
     Some(DirectCapture { images: frames.images, pointer })
 }
 
+/// The focused window from Hyprland: `Some(None)` when there is none, `None` outside Hyprland or when it does not
+/// answer, for the caller to ask xcap.
+pub(crate) fn compositor_active_window() -> Option<Option<WindowInfo>> {
+    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
+    let Some(window) = wayland::hyprland_ipc::active_window()? else { return Some(None) };
+    let monitors = crate::monitors().ok()?;
+    Some(Some(window_info(window, &monitors)?))
+}
+
+/// `window` in the desktop pixels of `monitors`; `None` when its monitor is not among them.
+fn window_info(w: wayland::hyprland_ipc::Window, monitors: &[MonitorInfo]) -> Option<WindowInfo> {
+    let m = monitors.iter().find(|m| m.name == w.monitor)?.bounds;
+    let (x, y, width, height) = wayland::hyprland_ipc::to_desktop(&w, (m.x, m.y, m.width, m.height));
+    Some(WindowInfo { title: w.title, app_name: w.class, pid: w.pid, bounds: PixelRect { x, y, width, height }, handle: w.handle })
+}
+
 /// Hyprland's window list, read on a thread so it overlaps the grab. `None` outside Hyprland.
 pub(crate) fn spawn_window_list() -> Option<WindowList> {
     std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
@@ -90,12 +106,7 @@ impl WindowList {
             windows
                 .into_iter()
                 .filter(|w| w.pid != own)
-                .filter_map(|w| {
-                    let m = monitors.iter().find(|m| m.name == w.monitor)?.bounds;
-                    let (x, y, width, height) = wayland::hyprland_ipc::to_desktop(&w, (m.x, m.y, m.width, m.height));
-                    let bounds = PixelRect { x, y, width, height };
-                    Some(WindowInfo { title: w.title, app_name: w.class, pid: w.pid, bounds, handle: w.handle })
-                })
+                .filter_map(|w| window_info(w, monitors))
                 .collect(),
         )
     }
