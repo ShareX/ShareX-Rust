@@ -360,6 +360,21 @@ pub fn visible_display(cx: &mut App) -> Option<gpui::DisplayId> {
         .flatten()
 }
 
+/// [`visible_display`] with, on X11, the monitor the main window is on (`Screens.ScreenFromTopLevel(mainWindow)`):
+/// `None` while it is hidden, there also while it is minimized.
+pub fn visible_screen(cx: &mut App) -> Option<sharex_ui::window_place::TargetScreen> {
+    let handle = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle)?;
+    handle
+        .update(cx, |_, window, cx| {
+            if !crate::sys::is_visible(crate::platform::native_handle(window)) {
+                return None;
+            }
+            sharex_ui::window_place::screen_of(window, cx).filter(|s| s.display.is_some() || s.monitor.is_some())
+        })
+        .ok()
+        .flatten()
+}
+
 /// The main window, while it is open (even hidden in the tray), as the owner of a window shown over it.
 pub fn handle(cx: &App) -> Option<gpui::AnyWindowHandle> {
     cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle).map(Into::into)

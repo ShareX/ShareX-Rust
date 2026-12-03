@@ -202,21 +202,18 @@ impl Tracked {
 /// Opens a Pixel editor window where its settings say (`ApplySavedWindowState`), or centred on the host's screen.
 pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Result<WindowHandle<PixelEditorWindow>> {
     let file = SettingsFile::load(services.settings_file_path.as_deref());
-    let displays = cx.displays();
-    let screens: Vec<(f32, f32, f32, f32)> = displays
-        .iter()
-        .map(|d| {
-            let b = d.bounds();
-            (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
-        })
-        .collect();
-    let target = services.display.and_then(|id| displays.iter().position(|d| d.id() == id));
-    let place = placement::placement(file.editor.remember_window_state, &file.window_state, (pm::WINDOW_WIDTH, pm::WINDOW_HEIGHT), &screens, target);
-    let display_id = place.screen.map(|i| displays[i].id());
+    // GPUI's displays, or the monitors on X11, where GPUI has one display for all of them.
+    let screens = sharex_ui::window_place::placement_screens(cx);
+    let bounds: Vec<(f32, f32, f32, f32)> = screens.iter().map(|s| s.bounds).collect();
+    let target = services.screen.and_then(|t| screens.iter().position(|s| s.target.is(t)));
+    let place = placement::placement(file.editor.remember_window_state, &file.window_state, (pm::WINDOW_WIDTH, pm::WINDOW_HEIGHT), &bounds, target);
+    let screen = place.screen.map(|i| screens[i].target);
+    let display_id = screen.and_then(|s| s.display);
     let window_size = size(px(place.width), px(place.height));
-    let bounds = match place.origin {
-        Some((x, y)) => Bounds { origin: gpui::point(px(x), px(y)), size: window_size },
-        None => sharex_ui::window_place::centered_with_own_title_bar(display_id, window_size, cx),
+    let bounds = match (place.origin, screen) {
+        (Some((x, y)), _) => Bounds { origin: gpui::point(px(x), px(y)), size: window_size },
+        (None, Some(screen)) => sharex_ui::window_place::centered_with_own_title_bar_on_screen(screen, window_size, cx),
+        (None, None) => sharex_ui::window_place::centered_with_own_title_bar(None, window_size, cx),
     };
     let title = SharedString::from(tr(s::Window_Title));
     let options = WindowOptions {

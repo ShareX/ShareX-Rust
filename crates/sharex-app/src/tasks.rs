@@ -206,7 +206,7 @@ fn open_task_editor(image: image::RgbaImage, task: &TaskSettings, background: bo
         open_background_panel: background,
         ..Default::default()
     };
-    if let Err(e) = sharex_editor::open_editor_task(image, options, config, cx, done) {
+    if let Err(e) = sharex_editor::open_editor_task(image, options, config, crate::photo_editor::target_screen(cx), cx, done) {
         log::error!("opening the editor failed: {e:#}");
     }
 }

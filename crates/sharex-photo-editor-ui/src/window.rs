@@ -165,23 +165,20 @@ impl<E: gpui::StatefulInteractiveElement + Sized> BarTip for E {}
 /// Opens a Photo editor window where its settings say (`ApplySavedWindowState`), or centred on the host's screen.
 pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &mut App) -> anyhow::Result<WindowHandle<PhotoEditorWindow>> {
     let settings = EditorSettings::load(services.settings_file_path.as_deref());
-    let displays = cx.displays();
-    let screens: Vec<(f32, f32, f32, f32)> = displays
-        .iter()
-        .map(|d| {
-            let b = d.bounds();
-            (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
-        })
-        .collect();
-    let target = services.display.and_then(|id| displays.iter().position(|d| d.id() == id));
-    let placement = layout::saved_placement(&settings, &screens, target);
+    // GPUI's displays, or the monitors on X11, where GPUI has one display for all of them.
+    let screens = sharex_ui::window_place::placement_screens(cx);
+    let bounds: Vec<(f32, f32, f32, f32)> = screens.iter().map(|s| s.bounds).collect();
+    let target = services.screen.and_then(|t| screens.iter().position(|s| s.target.is(t)));
+    let placement = layout::saved_placement(&settings, &bounds, target);
     // GPUI checks the bounds against the display it is given (the primary without one), so the window always gets the
     // display it opens on.
-    let display_id = placement.screen.map(|i| displays[i].id());
+    let screen = placement.screen.map(|i| screens[i].target);
+    let display_id = screen.and_then(|s| s.display);
     let window_size = size(px(placement.width), px(placement.height));
-    let bounds = match placement.origin {
-        Some((x, y)) => Bounds { origin: gpui::point(px(x), px(y)), size: window_size },
-        None => sharex_ui::window_place::centered_with_own_title_bar(display_id, window_size, cx),
+    let bounds = match (placement.origin, screen) {
+        (Some((x, y)), _) => Bounds { origin: gpui::point(px(x), px(y)), size: window_size },
+        (None, Some(screen)) => sharex_ui::window_place::centered_with_own_title_bar_on_screen(screen, window_size, cx),
+        (None, None) => sharex_ui::window_place::centered_with_own_title_bar(None, window_size, cx),
     };
     let title = SharedString::from(tr(s::PhotoEditorWindow_WindowTitle));
     let options = WindowOptions {
