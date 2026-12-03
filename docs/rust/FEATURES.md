@@ -1,6 +1,7 @@
 # Feature parity checklist
 
-The Rust port is complete when every item here is **Done** on every platform. A feature is not done because a placeholder exists.
+The Rust port is complete when every item here is **Done** on every platform and matches the Avalonia reference
+([GOAL.md](GOAL.md)). A feature is not done because a placeholder exists.
 
 Status, per platform (the **Windows**, **Linux** and **macOS** columns): **Done** (run end to end on that platform
 and works as the Notes describe) · **Partial** (what is missing is listed) · **Not started** · **Not checked**
