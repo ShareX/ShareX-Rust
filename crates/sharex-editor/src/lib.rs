@@ -42,9 +42,10 @@ pub fn blank_image() -> image::RgbaImage {
 
 /// The window options the editor opens with: maximized (`WindowState="Maximized"`) on `screen`
 /// (`DesktopServices.PlaceOnMainWindowScreen`: the main window's screen while it is shown, else the pointer's), with its
-/// restore bounds centred there as `CenterScreen` centres them. On Windows and macOS that is the screen's display, which
-/// GPUI opens the window on (it checks the bounds against that display, the primary without one); on X11 it is the
-/// monitor, which the window manager then maximizes it on. Without a screen, the primary display, as before.
+/// restore bounds centred there as `CenterScreen` centres them. On Windows and macOS the window opens on the screen's
+/// display (GPUI on Windows keeps the bounds only when they are on that display, which is the primary without one); on
+/// X11 the window is placed on the screen's monitor before it is mapped (not yet maximized there, #1248). Without a
+/// screen, the primary display, as before.
 fn editor_window_options(screen: Option<TargetScreen>, cx: &App) -> WindowOptions {
     let restored = size(px(1280.0), px(720.0));
     let bounds = match screen {
