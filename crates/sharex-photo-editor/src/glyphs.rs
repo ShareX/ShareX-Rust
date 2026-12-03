@@ -31,8 +31,13 @@ use crate::sys::{self, ColorLayer, GlyphFace, GlyphImage, OutlineVerb, StrikeSpe
 /// Draws a run of `text` with its baseline origin at `origin` (in the matrix's source space), as `canvas.DrawText`
 /// draws it; with `tracking`, a character at a time as C#'s `DrawRun` draws it, each `tracking` after the last.
 pub(crate) fn draw_run(target: &mut PixmapMut<'_>, font: &Font, text: &str, origin: Point, tracking: Option<f32>, color: Color, ctm: &Matrix) {
-    if ctm.has_perspective() || should_draw_as_path(font, ctm) {
-        if let Some(paths) = path_strike(font)
+    let paths = (ctm.has_perspective() || should_draw_as_path(font, ctm)).then(|| path_strike(font));
+    // A bitmap-only face's glyphs have no paths: the path drawing rejects them to the mask drawing below.
+    let bitmaps = !ctm.has_perspective() && matches!(&paths, Some(Some(p)) if p.cached.system.bitmap_glyphs());
+    if let Some(paths) = paths
+        && !bitmaps
+    {
+        if let Some(paths) = paths
             && draw_run_from_paths(target, font, &paths, text, origin, tracking, color, ctm)
         {
             return;
