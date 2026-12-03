@@ -135,6 +135,14 @@ fn set_icon(rgba: Option<(Vec<u8>, u32, u32)>, cx: &mut App) {
     }
 }
 
+/// Shows the ShareX icon again after `UseWhiteShareXIcon` changed (`MainForm.UpdateTrayIcon`); an upload
+/// percentage keeps showing until the uploads end.
+pub fn refresh_icon(cx: &mut App) {
+    if cx.try_global::<Tray>().is_some_and(|t| t.progress < 0) {
+        set_icon(icon_rgba(), cx);
+    }
+}
+
 /// Sets the tray icon's tooltip, which follows the main window's title (`MainWindowIntegration.SetTitle` sets
 /// `ToolTipText`). On Linux that is the StatusNotifierItem's title and tooltip.
 pub fn set_tooltip(text: &str, cx: &mut App) {

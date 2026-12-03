@@ -755,6 +755,7 @@ pub fn show_forwarded_startup_errors(startup: sharex_core::paths::PersonalPathSt
 fn start(options: StartOptions, silent: bool, cx: &mut App) {
     bind_recent_colors(cx);
     bind_browser_path(cx);
+    bind_white_icon(cx);
     // `RecentManager.InitItems`, before the main window lists its tasks.
     recent_tasks::init(cx);
     hotkeys::init(cx);
@@ -937,6 +938,20 @@ fn bind_browser_path(cx: &mut App) {
     sharex_core::shell::set_browser_path(AppState::get(cx).config.browser_path.as_deref().unwrap_or(""));
     cx.observe_global::<AppState>(|cx| sharex_core::shell::set_browser_path(AppState::get(cx).config.browser_path.as_deref().unwrap_or("")))
         .detach();
+}
+
+/// `ShareXResources.UseWhiteIcon = settings.UseWhiteShareXIcon` (`MainForm.ApplyIconSetting`): the title bars, the
+/// tray and the notifications show the white icon, from now on and whenever the setting changes
+/// (`ApplicationSettingsRuntime.UpdateTrayIcon`).
+fn bind_white_icon(cx: &mut App) {
+    main_window::set_use_white_icon(AppState::get(cx).config.use_white_share_x_icon);
+    cx.observe_global::<AppState>(|cx| {
+        if main_window::set_use_white_icon(AppState::get(cx).config.use_white_share_x_icon) {
+            tray::refresh_icon(cx);
+            cx.refresh_windows();
+        }
+    })
+    .detach();
 }
 
 /// Shares `ApplicationConfig.RecentColors` with the color pickers, and lets their screen color picker button pick
