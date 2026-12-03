@@ -112,6 +112,21 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
     tests rather than rewriting working code to copy C# serialization quirks. Do not revert or reshape working Rust code
     just to match older planning notes in `sharex-planning`; ask first when planning conflicts with working code. Getting
     the feature working cleanly and tested on `rust` counts as done.
+13. **Leave a fresh debug build when you finish** (Jaex, 3 Dec 2026). Before you end any task, however small, build the
+    debug build (`cargo build`, which builds `sharex`) so the person can test your change with it straight away. Do not
+    start it; leave that to them (rule 11 still applies when you run ShareX yourself).
+    - A running debug build locks its executable, so stop it first. Find it by its path, not its name: on Windows the C#
+      Avalonia app is `ShareX.exe`, and process names ignore case, so `Get-Process sharex` matches it too. Stop only
+      processes running from this checkout's `target\debug\`:
+      ```powershell
+      Get-Process sharex, sharex-native-messaging-host -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -like "$PWD\target\debug\*" } | Stop-Process
+      ```
+      On Linux and macOS: `pkill -f "^$PWD/target/debug/sharex"`.
+    - Never close the C# Avalonia ShareX, or a ShareX running from anywhere else (the deployed copy of rule 11, a
+      release build). If one is running, that is expected: leave it alone.
+    - The build must succeed. If it fails, fix it and build again; do not finish on a broken build.
+    - Say in your reply that the debug build is up to date, with its path (`target\debug\sharex.exe` on Windows).
 
 ## 3. Areas of specialty
 
