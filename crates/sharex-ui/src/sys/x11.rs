@@ -195,7 +195,7 @@ static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
 pub(crate) fn note_startup(bounds: Bounds<Pixels>, startup: Startup) {
     let owner = match startup {
         Startup::CenterOwner(rect) => window_at(rect),
-        Startup::CenterScreen => None,
+        Startup::CenterScreen | Startup::CenterScreenOn(_) => None,
     };
     let Ok(mut pending) = PENDING.lock() else { return };
     pending.retain(|p| p.noted.elapsed() < Duration::from_secs(10));
@@ -301,6 +301,53 @@ pub fn place_unframed(window: &Window, startup: Startup, size: (i32, i32)) -> bo
     let Some((left, top)) = crate::window_place::unframed_origin(startup, &screens(x), size) else { return false };
     let (l, r, t, b) = frame_extents(x, id);
     set_window_rect(window, (left, top, size.0 + l + r, size.1 + t + b))
+}
+
+/// [`place_unframed`] for a window that sizes to its content and fits its screen (the start screen's
+/// `FitToWorkingArea`, which runs once Avalonia has placed it): on the screen with the largest part of it, a window
+/// taller than the working area is cut to it and its top goes to the working area's top
+/// ([`crate::window_place::fit_to_working_area`]). Returns the client height it got (device pixels), `None` where it
+/// isn't an X window or there was no screen to place it on.
+pub fn place_unframed_fitted(window: &Window, startup: Startup, size: (i32, i32)) -> Option<i32> {
+    let (x, id) = target(window)?;
+    let screens = screens(x);
+    let origin = crate::window_place::unframed_origin(startup, &screens, size)?;
+    let (l, r, t, b) = frame_extents(x, id);
+    let (origin, height) = crate::window_place::fit_to_working_area(&screens, origin, size, (l + r, t + b)).unwrap_or((origin, size.1));
+    set_window_rect(window, (origin.0, origin.1, size.0 + l + r, height + t + b)).then_some(height)
+}
+
+/// The monitors' bounds in desktop pixels, as [`screens`] lists them, on X11.
+pub(crate) fn monitors() -> Option<Vec<Rect>> {
+    if !x11_session() {
+        return None;
+    }
+    Some(screens(x()?).iter().map(|s| s.bounds).collect())
+}
+
+/// Desktop pixels a GPUI pixel: the root window's width over that of GPUI's display, `display` (GPUI divides the X
+/// screen by its scale factor).
+pub(crate) fn desktop_scale(display: Bounds<Pixels>) -> Option<f32> {
+    let x = x()?;
+    let width = x.conn.get_geometry(x.root).ok()?.reply().ok()?.width;
+    let logical = f32::from(display.size.width);
+    (logical > 0.0 && width > 0).then(|| f32::from(width) / logical)
+}
+
+/// The bounds of the monitor under the pointer (`ScreenFromPoint`), on X11.
+pub(crate) fn monitor_at_pointer() -> Option<Rect> {
+    let (at, _) = pointer()?;
+    crate::window_place::screen_from_point(&screens(x()?), at).map(|s| s.bounds)
+}
+
+/// The monitor a window is on (`ScreenFromWindow`: the one with the largest part of its frame): `None` when it isn't an X
+/// window, `Some(None)` when it isn't on screen (unmapped or minimized) or on no monitor.
+pub(crate) fn monitor_of(window: &Window) -> Option<Option<Rect>> {
+    let (x, id) = target(window)?;
+    if !viewable(x, id) {
+        return Some(None);
+    }
+    Some(rect_of(x, id).and_then(|rect| crate::window_place::screen_from_rect(&screens(x), rect).map(|s| s.bounds)))
 }
 
 fn rect_of(x: &X, id: u32) -> Option<Rect> {

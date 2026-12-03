@@ -33,16 +33,27 @@ fn services(task: &TaskSettings, cx: &mut App) -> PhotoEditorServices {
         capture_region: Some(Rc::new(move |done, cx| crate::jobs::capture_region_image(&region_task, done, cx))),
         capture_fullscreen: Some(Rc::new(move |done, cx| crate::jobs::capture_fullscreen_image(&fullscreen_task, done, cx))),
         title_icon: Some(Rc::new(crate::main_window::app_icon)),
-        display: target_display(cx),
+        screen: target_screen(cx),
     }
 }
 
-/// `PlaceOnMainWindowScreen`: the main window's display while it is shown, else the one under the pointer.
-pub(crate) fn target_display(cx: &mut App) -> Option<gpui::DisplayId> {
-    crate::main_window::visible_display(cx).or_else(|| {
+/// `PlaceOnMainWindowScreen`: the main window's screen while it is shown, else the one under the pointer (on X11 its
+/// monitor, where GPUI has one display for all of them). The Photo, Pixel and Image editors open there.
+pub(crate) fn target_screen(cx: &mut App) -> Option<sharex_ui::window_place::TargetScreen> {
+    crate::main_window::visible_screen(cx).or_else(|| sharex_ui::window_place::pointer_screen(cx)).or_else(|| {
         let cursor = sharex_capture::cursor_position()?;
-        crate::actions_toolbar::placement(cursor, gpui::size(gpui::px(1.0), gpui::px(1.0)), cx).and_then(|(_, display)| display)
+        let display = crate::actions_toolbar::placement(cursor, gpui::size(gpui::px(1.0), gpui::px(1.0)), cx).and_then(|(_, display)| display)?;
+        Some(sharex_ui::window_place::TargetScreen { display: Some(display), monitor: None })
     })
+}
+
+/// Runs `open` with [`target_screen`] once the current update returns: the Tools menu, the task list, the thumbnails
+/// and their shortcuts run inside the main window's update, where its screen can't be read.
+pub(crate) fn on_target_screen(cx: &mut App, open: impl FnOnce(Option<sharex_ui::window_place::TargetScreen>, &mut App) + 'static) {
+    cx.defer(move |cx| {
+        let screen = target_screen(cx);
+        open(screen, cx);
+    });
 }
 
 /// `TaskHelpers.OpenPhotoEditor(filePaths, image, taskSettings)`: the editor with the files (and the image, titled

@@ -8,7 +8,8 @@
 //!   (`SkBitmapProcState`, in 32.32 fixed point).
 //! - Other nearest-neighbour draws, and bilinear draws by whole pixels, run in the 8-bit raster pipeline.
 //! - Bilinear with the nearest mipmap level through scale and translate on a colour image also uses the legacy
-//!   sampler, with its 4-bit weights; elsewhere it runs in the float pipeline on that level.
+//!   sampler, with its 4-bit weights; elsewhere it runs in the 8-bit pipeline's `bilerp_clamp_8888` on that level, as
+//!   colour images drawn bilinear under perspective do ([`draw_image_bilerp_8888`]).
 //! - Bilinear (with mipmaps, built as `SkMipmap` builds them) and the cubics run in the float pipeline.
 //!
 //! The pixels drawn are Skia's too: for a rectangle, edges rounded half up without antialiasing and `antifillrect`'s
@@ -322,6 +323,10 @@ fn draw(dst: &mut Dst, src: Src, m: &Matrix, sampling: Sampling, aa: bool, mipma
     if nearest {
         return for_each(dst, &cov, |x, y| lowp_nearest(src, &inv, x, y), store_lowp);
     }
+    // `bilerp_clamp_8888` on the chosen level, in the 8-bit pipeline.
+    if dst.ch == 4 && src.ch == 4 && sampling == Sampling::LinearMipmapNearest {
+        return for_each(dst, &cov, |x, y| lowp_bilerp(src, &inv, x, y), store_lowp);
+    }
     match sampling {
         Sampling::Cubic { b, c } => {
             let rows = cubic_rows(b, c);
@@ -448,6 +453,61 @@ fn gather(src: Src, x: f32, y: f32) -> [f32; 4] {
 fn lowp_nearest(src: Src, inv: &Matrix, x: i32, y: i32) -> [u8; 4] {
     let (sx, sy) = map(inv, x as f32 + 0.5, y as f32 + 0.5);
     src.texel(clamp_index(sx, src.w, true), clamp_index(sy, src.h, true))
+}
+
+/// The 8-bit pipeline's `bilerp_clamp_8888` at a target pixel: its centre through the matrix stage, quantized to 16.16
+/// fixed point less half a texel; the four texels around it clamped into the image; each pair lerped across, then down,
+/// with Q15 weights (`scaled_mult`, which is `mulhrs` on x86) and the sums `lerpX` and `lerpY` round.
+fn lowp_bilerp(src: Src, inv: &Matrix, x: i32, y: i32) -> [u8; 4] {
+    let (sx, sy) = map(inv, x as f32 + 0.5, y as f32 + 0.5);
+    // `cast<I32>` truncates, giving `i32::MIN` (x86's integer indefinite) out of range.
+    let fixed = |v: f32| {
+        let v = (65536.0 * v + 0.5).floor();
+        (if (-2_147_483_648.0..2_147_483_648.0).contains(&v) { v as i32 } else { i32::MIN }).wrapping_sub(32768)
+    };
+    let (qx, qy) = (fixed(sx), fixed(sy));
+    let (ix, iy) = (qx >> 16, qy >> 16);
+    let (tx, ty) = ((qx ^ 0x8000) as i16, (qy ^ 0x8000) as i16);
+    let scaled_mult = |a: i16, b: i16| ((a as i32 * b as i32 + (1 << 14)) >> 15) as i16;
+    let lerp_x = |l: u16, r: u16| {
+        let width = (r.wrapping_sub(l) as i16).wrapping_shl(7);
+        let middle = r.wrapping_add(l).wrapping_shl(7);
+        (scaled_mult(tx, width) as u16).wrapping_add(middle).wrapping_add(1) >> 1
+    };
+    let lerp_y = |top: u16, bottom: u16| {
+        let width = (bottom as i16).wrapping_sub(top as i16);
+        let middle = bottom.wrapping_add(top);
+        (scaled_mult(ty, width) as u16).wrapping_add(middle).wrapping_add(0x80) >> 8
+    };
+    let texel = |x: i32, y: i32| src.texel(x.clamp(0, src.w - 1), y.clamp(0, src.h - 1)).map(u16::from);
+    let (tl, tr) = (texel(ix, iy), texel(ix.wrapping_add(1), iy));
+    let (bl, br) = (texel(ix, iy.wrapping_add(1)), texel(ix.wrapping_add(1), iy.wrapping_add(1)));
+    std::array::from_fn(|k| lerp_y(lerp_x(tl[k], tr[k]), lerp_x(bl[k], br[k])) as u8)
+}
+
+/// Draws a premultiplied 32-bit image (`image`, `image_width` x `image_height`) through `matrix` onto a premultiplied
+/// 32-bit target with Source Over, as `SkDraw::drawBitmap` draws it with `SkFilterMode::kLinear`, no mipmaps and a
+/// paint of `alpha`, under a perspective matrix (which takes neither the sprite blitter nor the legacy sampler): the
+/// image rectangle filled as a path, antialiased with `anti_alias`, through the 8-bit pipeline's `bilerp_clamp_8888`,
+/// then `scale_1_float` by the paint's alpha. The glyph painter draws colour glyphs this way under perspective (#1236).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_image_bilerp_8888(target: &mut [u8], width: u32, height: u32, image: &[u8], image_width: u32, image_height: u32, matrix: &Matrix, alpha: u8, anti_alias: bool) {
+    let src = Src { w: image_width as i32, h: image_height as i32, ch: 4, data: image };
+    if src.w <= 0 || src.h <= 0 || alpha == 0 || image.len() < (image_width * image_height * 4) as usize {
+        return;
+    }
+    let c = (alpha as f32 * (1.0 / 255.0) * 255.0 + 0.5) as u32;
+    for_each_tile(target, width as i32, height as i32, 4, matrix, src.w, src.h, |dst, m| {
+        if !m.values.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        let Some(inv) = m.try_invert() else { return };
+        let Some(cov) = coverage(m, src.w, src.h, dst.w, dst.h, anti_alias) else { return };
+        for_each(dst, &cov, |x, y| {
+            let s = lowp_bilerp(src, &inv, x, y);
+            if c < 255 { s.map(|v| skia::div255(v as u32 * c) as u8) } else { s }
+        }, store_lowp);
+    });
 }
 
 /// The float pipeline's bilinear stages: four texels at half a pixel each way, weighted by area.
@@ -1105,6 +1165,37 @@ mod tests {
         let r = f();
         SERIAL.with(|s| s.set(false));
         r
+    }
+
+    #[test]
+    fn lowp_bilerp_rounds_as_skia_fixed_point_does() {
+        // Two texels, transparent then white: a pixel centre on a texel gives it, and one 129/256 of the way gives 129
+        // through the 16-bit lerps, where the float pipeline's 128.496 rounds to 128.
+        let data = [0u8, 0, 0, 0, 255, 255, 255, 255];
+        let src = Src { w: 2, h: 1, ch: 4, data: &data };
+        assert_eq!(lowp_bilerp(src, &Matrix::IDENTITY, 0, 0), [0; 4]);
+        assert_eq!(lowp_bilerp(src, &Matrix::IDENTITY, 1, 0), [255; 4]);
+        assert_eq!(lowp_bilerp(src, &Matrix::translation(0.5 + 1.0 / 256.0, 0.0), 0, 0), [129; 4]);
+        assert_eq!(bilinear(src, 1.0 + 1.0 / 256.0, 0.5).map(|v| (v * 255.0).round_ties_even() as u8), [128; 4]);
+        // Past the edges the texels clamp.
+        assert_eq!(lowp_bilerp(src, &Matrix::translation(-10.0, 0.0), 0, 0), [0; 4]);
+        assert_eq!(lowp_bilerp(src, &Matrix::translation(10.0, 3.0), 0, 0), [255; 4]);
+    }
+
+    #[test]
+    fn bilerp_8888_draws_through_perspective_with_the_paint_alpha() {
+        // A white 4 x 4 image through a mild perspective: the inside is white at full alpha, scaled by the paint's.
+        let image = [255u8; 4 * 4 * 4];
+        let m = Matrix::new([2.0, 0.0, 2.0, 0.0, 2.0, 2.0, 0.002, 0.0, 1.0]);
+        let mut opaque = vec![0u8; 16 * 16 * 4];
+        draw_image_bilerp_8888(&mut opaque, 16, 16, &image, 4, 4, &m, 255, true);
+        let at = |d: &[u8], x: usize, y: usize| d[(y * 16 + x) * 4..][..4].to_vec();
+        assert_eq!(at(&opaque, 5, 5), vec![255; 4]);
+        assert_eq!(at(&opaque, 0, 0), vec![0; 4]);
+        let mut half = vec![0u8; 16 * 16 * 4];
+        draw_image_bilerp_8888(&mut half, 16, 16, &image, 4, 4, &m, 128, true);
+        // `scale_1_float`: (255 * 128 + 255) >> 8.
+        assert_eq!(at(&half, 5, 5), vec![128; 4]);
     }
 
     #[test]

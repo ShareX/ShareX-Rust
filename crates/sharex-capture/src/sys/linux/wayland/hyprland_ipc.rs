@@ -87,6 +87,33 @@ fn parse_windows(monitors: &str, clients: &str) -> Option<Vec<Window>> {
     Some(found.into_iter().map(|(_, w)| w).collect())
 }
 
+/// Every mapped window, whole, on any workspace, most recently focused first: `ParseHyprlandClients` without a
+/// workspace filter, which the C# app uses for its Window menu. `None` outside Hyprland or without an answer.
+pub(crate) fn all_windows() -> Option<Vec<Window>> {
+    parse_all_windows(&request("j/monitors")?, &request("j/clients")?)
+}
+
+fn parse_all_windows(monitors: &str, clients: &str) -> Option<Vec<Window>> {
+    let monitors: Value = serde_json::from_str(monitors).ok()?;
+    let clients: Value = serde_json::from_str(clients).ok()?;
+    let monitors = monitors.as_array()?;
+    let mut found: Vec<(i64, Window)> = clients
+        .as_array()?
+        .iter()
+        .filter(|c| c["mapped"].as_bool() != Some(false))
+        .filter_map(|c| Some((c["focusHistoryID"].as_i64().unwrap_or(i64::MAX), on_monitor(c, monitors, false)?)))
+        .collect();
+    found.sort_by_key(|(focus, _)| *focus);
+    Some(found.into_iter().map(|(_, w)| w).collect())
+}
+
+/// Focuses a window by its address, switching to its workspace (`HyprlandDispatcher.Focus`): a Lua configuration
+/// takes an `hl.dsp` expression, a classic one the `focuswindow` dispatcher.
+pub(crate) fn focus(address: u64) -> bool {
+    let ok = |command: String| request(&command).is_some_and(|r| r.trim() == "ok");
+    ok(format!("/eval hl.dispatch(hl.dsp.focus({{ window = \"address:0x{address:x}\" }}))")) || ok(format!("/dispatch focuswindow address:0x{address:x}"))
+}
+
 /// A client of `j/clients` or `j/activewindow`, with `clip` cut to its monitor; `None` when nothing is left.
 fn on_monitor(c: &Value, monitors: &[Value], clip: bool) -> Option<Window> {
     let m = monitors.iter().find(|m| m["id"].as_i64().is_some() && m["id"].as_i64() == c["monitor"].as_i64())?;
@@ -295,5 +322,18 @@ mod tests {
         assert_eq!(to_desktop(&window, (0, 0, 3840, 2160)), (-125, 38, 5000, 125));
         assert_eq!(parse_active_window(MONITORS, "{}"), Some(None));
         assert_eq!(parse_active_window(MONITORS, "unknown request"), None);
+    }
+
+    #[test]
+    fn lists_every_mapped_window_for_the_window_menu() {
+        let clients = format!(
+            "[{},{},{}]",
+            client(r#"{"name":"s22:1"}"#, (-50, 0), (100, 100), 2, ""),
+            client(r#"{"name":"s4:4"}"#, (0, 0), (10, 10), 1, ""),
+            client(r#"{"name":"s4:4"}"#, (0, 0), (10, 10), 0, "").replace(r#""mapped":true"#, r#""mapped":false"#),
+        );
+        let found = parse_all_windows(MONITORS, &clients).unwrap();
+        assert_eq!(found.iter().map(|w| w.title.as_str()).collect::<Vec<_>>(), ["t1", "t2"]);
+        assert_eq!(found[1].rect, (-50.0, 0.0, 100.0, 100.0));
     }
 }

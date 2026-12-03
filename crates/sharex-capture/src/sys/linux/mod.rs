@@ -76,6 +76,26 @@ pub(crate) fn compositor_active_window() -> Option<Option<WindowInfo>> {
     Some(Some(window_info(window, &monitors)?))
 }
 
+/// Every window from Hyprland, without ShareX's own. `None` outside Hyprland or when it does not answer, for the
+/// caller to ask xcap.
+pub(crate) fn compositor_all_windows() -> Option<Vec<WindowInfo>> {
+    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
+    let windows = wayland::hyprland_ipc::all_windows()?;
+    let monitors = crate::monitors().ok()?;
+    let own = std::process::id();
+    Some(windows.into_iter().filter(|w| w.pid != own).filter_map(|w| window_info(w, &monitors)).collect())
+}
+
+/// Focuses a Hyprland window unless it already is. `None` outside Hyprland, else whether it already was focused.
+pub(crate) fn compositor_activate(handle: u64) -> Option<bool> {
+    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
+    let active = wayland::hyprland_ipc::active_window()?;
+    if active.is_some_and(|w| w.handle == handle) {
+        return Some(true);
+    }
+    wayland::hyprland_ipc::focus(handle).then_some(false)
+}
+
 /// `window` in the desktop pixels of `monitors`; `None` when its monitor is not among them.
 fn window_info(w: wayland::hyprland_ipc::Window, monitors: &[MonitorInfo]) -> Option<WindowInfo> {
     let m = monitors.iter().find(|m| m.name == w.monitor)?.bounds;
