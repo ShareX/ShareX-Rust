@@ -1738,7 +1738,7 @@ mod caret_tests {
         let mut a = Annotation::new(EditorTool::SpeechBalloon, Kind::SpeechBalloon {
             text: "aaaaaaaaaaaaaaaa".into(),
             style: TextStyle { color: Rgba8::WHITE, font_family: "Segoe UI".into(), font_size: 30.0, bold: false, italic: false, alignment: TextAlignment::Left },
-            corner_radius: 0.0, tail: None, tail_placed: false, tail_enabled: false, auto_size: false,
+            corner_radius: 0.0, tail: None, tail_placed: false, tail_enabled: false,
         }, Point::new(0.0, 0.0));
         a.end = Point::new(120.0, 300.0);
         let caret = text_caret(&a).unwrap();

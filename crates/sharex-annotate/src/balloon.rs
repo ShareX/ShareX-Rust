@@ -172,8 +172,8 @@ impl Annotation {
         self.set_balloon_tail_from_world(world);
     }
 
-    /// Sizes the body to `size`, keeping its top-left corner where it is on screen, rotated or not, and pinning the
-    /// tail first so it keeps pointing at the same spot (`FitToText`).
+    /// Sizes the body to `size`, keeping its top-left corner where it is on screen, rotated or not (`FitToText`). The
+    /// tail moves as for a resize: one the user never placed stays under the body, a placed one stays on the canvas.
     pub fn fit_balloon_to_text(&mut self, (w, h): (f32, f32)) {
         let b = self.rect();
         let (mut left, mut top) = (b.left, b.top);
@@ -185,11 +185,9 @@ impl Annotation {
             left = c.x + hx * cos - hy * sin - w / 2.0;
             top = c.y + hx * sin + hy * cos - h / 2.0;
         }
-        if matches!(self.kind, Kind::SpeechBalloon { tail_enabled: true, .. }) {
-            self.ensure_balloon_tail();
-        }
         self.start = Point::new(left, top);
         self.end = Point::new(left + w, top + h);
+        self.resize_balloon_tail(b);
     }
 }
 
@@ -200,7 +198,7 @@ mod tests {
 
     fn balloon(tail: Option<Point>, placed: bool) -> Annotation {
         let style = TextStyle { color: crate::Rgba8::BLACK, font_family: "Segoe UI".into(), font_size: 20.0, bold: false, italic: false, alignment: TextAlignment::Center };
-        let kind = Kind::SpeechBalloon { text: String::new(), style, corner_radius: 10.0, tail, tail_placed: placed, tail_enabled: true, auto_size: false };
+        let kind = Kind::SpeechBalloon { text: String::new(), style, corner_radius: 10.0, tail, tail_placed: placed, tail_enabled: true };
         let mut a = Annotation::new(EditorTool::SpeechBalloon, kind, Point::new(0.0, 0.0));
         a.end = Point::new(100.0, 60.0);
         a
@@ -254,10 +252,15 @@ mod tests {
     }
 
     #[test]
-    fn fit_keeps_the_top_left_and_pins_the_tail() {
+    fn fit_keeps_the_top_left_and_moves_the_tail_as_a_resize_does() {
         let mut a = balloon(None, false);
         a.fit_balloon_to_text(text_fit_size(50.0, 26.6, 2.0));
         assert_eq!(a.rect(), Rect::new(0.0, 0.0, 77.0, 53.0));
-        assert_eq!(a.balloon_tail(), Some(Point::new(50.0, 90.0)));
+        // A tail the user never placed stays under the middle of the body.
+        assert_eq!(a.balloon_tail(), Some(Point::new(38.5, 83.0)));
+        // A placed one stays where it points.
+        let mut b = balloon(Some(Point::new(150.0, 150.0)), true);
+        b.fit_balloon_to_text((300.0, 40.0));
+        assert_eq!(b.balloon_tail(), Some(Point::new(150.0, 150.0)));
     }
 }

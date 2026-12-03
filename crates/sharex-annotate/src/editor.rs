@@ -995,7 +995,6 @@ impl Editor {
                 tail: None,
                 tail_placed: false,
                 tail_enabled: o.speech_balloon_tail,
-                auto_size: o.speech_balloon_auto_size,
             },
             EditorTool::Step => Kind::Step {
                 number: self.next_step_number,
@@ -1408,10 +1407,11 @@ mod tests {
         e.options.speech_balloon_fill_color = Rgba8::TRANSPARENT;
         draw(&mut e, Point::new(10.0, 10.0), Point::new(30.0, 25.0));
         let id = e.editing_text().expect("the new balloon is edited");
+        let (w, h) = e.font_fit_for_test("", id);
         let a = e.document.find(id).unwrap();
-        // Too small for its text box: grown to 200 x 100, the tail under the new body.
-        assert_eq!(a.rect(), Rect::new(10.0, 10.0, 210.0, 110.0));
-        assert_eq!(a.balloon_tail(), Some(Point::new(110.0, 140.0)));
+        // Too small for its text box: fitted to one empty line, the tail under the new body.
+        assert_eq!(a.rect(), Rect::new(10.0, 10.0, 10.0 + w, 10.0 + h));
+        assert_eq!(a.balloon_tail(), Some(Point::new(10.0 + w / 2.0, 10.0 + h + crate::balloon::DEFAULT_TAIL_OFFSET)));
         // A transparent fill becomes white against a dark (here transparent) border.
         assert_eq!(a.fill_color, Rgba8::WHITE);
         e.set_editing_text("Hi");
@@ -1461,15 +1461,27 @@ mod tests {
     }
 
     #[test]
-    fn empty_speech_balloon_stays_and_auto_size_fits_the_text() {
+    fn a_speech_balloon_fits_its_text_while_typed_and_keeps_a_later_resize() {
         let mut e = editor();
         e.set_tool(EditorTool::SpeechBalloon);
-        e.options.speech_balloon_auto_size = true;
-        draw(&mut e, Point::new(10.0, 10.0), Point::new(30.0, 25.0));
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(310.0, 210.0));
         let id = e.editing_text().unwrap();
-        e.set_editing_text("abcd");
-        let size = e.font_fit_for_test("abcd", id);
-        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(10.0, 10.0, 10.0 + size.0, 10.0 + size.1));
+        // A balloon drawn big enough keeps its size until something is typed.
+        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(10.0, 10.0, 310.0, 210.0));
+        assert!(e.set_editing_text("abcd").content);
+        let (w, h) = e.font_fit_for_test("abcd", id);
+        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(10.0, 10.0, 10.0 + w, 10.0 + h));
+        e.finish_text_edit("abcd", |_| (0.0, 0.0));
+        // Resized by the user, it keeps that size, also while its text box is open and nothing is typed.
+        e.document.find_mut(id).unwrap().end = Point::new(200.0, 150.0);
+        e.begin_text_edit(id);
+        assert!(!e.set_editing_text("abcd").any());
+        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(10.0, 10.0, 200.0, 150.0));
+        // Typing fits it to the text again.
+        e.set_editing_text("abcd efgh");
+        let (w, h) = e.font_fit_for_test("abcd efgh", id);
+        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(10.0, 10.0, 10.0 + w, 10.0 + h));
+        // An empty balloon stays.
         e.finish_text_edit("", |_| (0.0, 0.0));
         assert_eq!(e.document.annotations.len(), 1);
     }
@@ -1634,22 +1646,12 @@ impl Editor {
         Changes::SELECTION
     }
 
-    /// Opens the text box. A speech balloon too small for one (a short drag) first grows to at least 200 x 100,
-    /// unless it sizes itself to its text (`ShowSpeechBalloonTextEditor`).
+    /// Opens the text box. A speech balloon too small for one (a click or a short drag) first fits its text, so it
+    /// is ready to grow as it is typed ([`Self::set_editing_text`]).
     fn start_text_edit(&mut self, id: Uuid, before: Snapshot) {
-        if let Some(a) = self.document.find_mut(id) {
-            let r = a.rect();
-            if matches!(a.kind, Kind::SpeechBalloon { auto_size: false, .. }) && (r.width() < 50.0 || r.height() < 30.0) {
-                let start = a.start;
-                a.end = Point::new(start.x + r.width().max(200.0), start.y + r.height().max(100.0));
-                a.resize_balloon_tail(r);
-                let default = crate::balloon::default_tail(a.rect());
-                if let Kind::SpeechBalloon { tail, tail_placed: false, tail_enabled: true, .. } = &mut a.kind {
-                    if tail.is_none_or(|t| (t.x - start.x).abs() < 1.0 && (t.y - start.y).abs() < 1.0) {
-                        *tail = Some(default);
-                    }
-                }
-            }
+        let small = |a: &Annotation| matches!(a.kind, Kind::SpeechBalloon { .. }) && (a.rect().width() < 50.0 || a.rect().height() < 30.0);
+        if self.document.find(id).is_some_and(small) {
+            self.fit_balloon(id);
         }
         self.selected = Some(id);
         self.text_edit = Some((id, before));
@@ -1676,10 +1678,12 @@ impl Editor {
         self.balloon_fit_size(&a).unwrap()
     }
 
-    /// Sizes the selected speech balloon to its text (turning auto size on, `FitSelectedSpeechBalloonToText`).
-    pub fn fit_selected_balloon(&mut self) -> Changes {
-        let Some(size) = self.selected().and_then(|a| self.balloon_fit_size(a)) else { return Changes::NONE };
-        self.modify_selected(|a| a.fit_balloon_to_text(size))
+    /// Sizes a speech balloon's body to its text.
+    fn fit_balloon(&mut self, id: Uuid) {
+        let Some(size) = self.document.find(id).and_then(|a| self.balloon_fit_size(a)) else { return };
+        if let Some(a) = self.document.find_mut(id) {
+            a.fit_balloon_to_text(size);
+        }
     }
 
     /// Commits the edited text. `natural_size` is the text box size for the text (`MeasureNaturalSize`). Empty
@@ -1748,20 +1752,14 @@ impl Editor {
                 *t = text.to_string();
                 Changes::CONTENT
             }
-            // An auto-sized balloon fits the text as it is typed.
-            Kind::SpeechBalloon { text: t, auto_size, .. } => {
+            // A balloon fits its text as it is typed, as a text does; resized afterwards, it keeps that size until
+            // its text is typed again.
+            Kind::SpeechBalloon { text: t, .. } => {
                 if t == text {
                     return Changes::NONE;
                 }
                 *t = text.to_string();
-                if *auto_size {
-                    let a = self.document.find(id).cloned();
-                    if let Some(size) = a.and_then(|a| self.balloon_fit_size(&a)) {
-                        if let Some(a) = self.document.find_mut(id) {
-                            a.fit_balloon_to_text(size);
-                        }
-                    }
-                }
+                self.fit_balloon(id);
                 Changes::CONTENT
             }
             _ => Changes::NONE,
