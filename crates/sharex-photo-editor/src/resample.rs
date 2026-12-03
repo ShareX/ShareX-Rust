@@ -1169,13 +1169,14 @@ mod tests {
 
     #[test]
     fn lowp_bilerp_rounds_as_skia_fixed_point_does() {
-        // Two texels, transparent then white: a pixel centre on a texel gives it, and one halfway gives 128, the
-        // 16-bit lerps rounding up where the float pipeline's 127.5 would round to even.
+        // Two texels, transparent then white: a pixel centre on a texel gives it, and one 129/256 of the way gives 129
+        // through the 16-bit lerps, where the float pipeline's 128.496 rounds to 128.
         let data = [0u8, 0, 0, 0, 255, 255, 255, 255];
         let src = Src { w: 2, h: 1, ch: 4, data: &data };
         assert_eq!(lowp_bilerp(src, &Matrix::IDENTITY, 0, 0), [0; 4]);
         assert_eq!(lowp_bilerp(src, &Matrix::IDENTITY, 1, 0), [255; 4]);
-        assert_eq!(lowp_bilerp(src, &Matrix::translation(0.5, 0.0), 0, 0), [128; 4]);
+        assert_eq!(lowp_bilerp(src, &Matrix::translation(0.5 + 1.0 / 256.0, 0.0), 0, 0), [129; 4]);
+        assert_eq!(bilinear(src, 1.0 + 1.0 / 256.0, 0.5).map(|v| (v * 255.0).round_ties_even() as u8), [128; 4]);
         // Past the edges the texels clamp.
         assert_eq!(lowp_bilerp(src, &Matrix::translation(-10.0, 0.0), 0, 0), [0; 4]);
         assert_eq!(lowp_bilerp(src, &Matrix::translation(10.0, 3.0), 0, 0), [255; 4]);

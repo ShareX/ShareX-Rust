@@ -199,17 +199,19 @@ fn draw_bitmap_run_in_perspective(target: &mut PixmapMut<'_>, font: &Font, text:
             let Some(&(_, draw_origin, _)) = call.first() else { continue };
             // `positionMatrix.preTranslate(drawOrigin)`, which concatenates under perspective.
             let position = Matrix::concat(ctm, &Matrix::translation(draw_origin.x, draw_origin.y));
-            // The path and drawable drawing pass on only glyphs at finite positions.
-            let source: Vec<_> = call.iter().filter(|(_, _, pos)| pos.x.is_finite() && pos.y.is_finite()).map(|&(g, _, pos)| (g.0, pos)).collect();
+            // The path and drawable drawing pass on only glyphs at finite positions, and drop empty ones (a space): a
+            // bitmap glyph is empty when it has no image.
+            let source: Vec<_> = call
+                .iter()
+                .filter(|(_, _, pos)| pos.x.is_finite() && pos.y.is_finite())
+                .filter_map(|&(g, _, pos)| unscaled.bitmap_image(g.0, (0, 0)).map(|image| (g.0, pos, image)))
+                .collect();
             let mut max_scale = f32::MIN;
-            for &(glyph, _) in &source {
+            for (_, _, i) in &source {
                 // `glyph->rect()`; `rect.makeOffset(srcPos)` returns a new rectangle Skia doesn't keep.
-                let r = unscaled.bitmap_image(glyph, (0, 0)).map_or(crate::geometry::Rect::EMPTY, |i| {
-                    crate::geometry::Rect::from_xywh(i.left as f32, i.top as f32, i.width as f32, i.height as f32)
-                });
+                let r = crate::geometry::Rect::from_xywh(i.left as f32, i.top as f32, i.width as f32, i.height as f32);
                 let q = [(r.left, r.top), (r.right, r.top), (r.right, r.bottom), (r.left, r.bottom)].map(|(x, y)| position.map_point(Point::new(x, y)));
                 let (w, h) = (r.width(), r.height());
-                // `std::max` keeps the running value when the scale is NaN (an empty glyph), as `f32::max` does.
                 for (a, b, side) in [(0, 1, w), (1, 2, h), (2, 3, w), (3, 0, h)] {
                     max_scale = max_scale.max((q[b] - q[a]).length() / side);
                 }
@@ -224,11 +226,11 @@ fn draw_bitmap_run_in_perspective(target: &mut PixmapMut<'_>, font: &Font, text:
             // `prepare_for_direct_mask_drawing`: the subpixel steps from the positions through the perspective matrix,
             // `postTranslate(halfAxisSampleFreq)` concatenating as well.
             let rounding = Matrix::concat(&Matrix::translation(strike.rounding.half.0, strike.rounding.half.1), &position);
-            let accepted = source.iter().filter_map(|&(glyph, pos)| strike.bitmap_image(glyph, strike.sub_steps(rounding.map_point(pos))));
-            // Skia pairs the accepted glyphs with every source position in order, so a glyph without an image (dropped)
-            // moves the ones after it onto the positions before theirs.
+            let accepted = source.iter().filter_map(|&(glyph, pos, _)| strike.bitmap_image(glyph, strike.sub_steps(rounding.map_point(pos))));
+            // Skia pairs the accepted glyphs with every source position in order, so a glyph the scaled strike gives no
+            // image moves the ones after it onto the positions before theirs.
             let inv = 1.0 / max_scale;
-            for (image, &(_, pos)) in accepted.zip(&source) {
+            for (image, &(_, pos, _)) in accepted.zip(&source) {
                 let src_pos = pos + draw_origin;
                 let real = Point::new(src_pos.x + image.left as f32 * inv, src_pos.y + image.top as f32 * inv);
                 let matrix = Matrix::concat(ctm, &Matrix::new([inv, 0.0, real.x, 0.0, inv, real.y, 0.0, 0.0, 1.0]));

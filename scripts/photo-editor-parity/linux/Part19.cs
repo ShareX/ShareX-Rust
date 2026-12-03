@@ -117,6 +117,10 @@ static class Part19
         yield return C("colour/wide", t => { t.FontFamily = "Noto Color Emoji"; t.FontSize = 160; t.Text = emoji; });
         yield return C("colour/rotated", t => { t.FontFamily = "Noto Color Emoji"; t.FontSize = 32; t.Text = emoji; t.Transform = SKMatrix.CreateRotationDegrees(-20); });
         yield return C("colour/perspective", t => { t.FontFamily = "Noto Color Emoji"; t.FontSize = 32; t.Text = emoji; t.Transform = new SKMatrix(1, 0.1f, 0, 0, 1, 0, 0.002f, 0, 1); });
+        // Under perspective a space is dropped before the scaled bitmaps are paired with their positions (#1236); a
+        // tracked run is one DrawText call a character, each with its own scale; the paint's alpha scales the bitmaps.
+        yield return C("colour/perspective_spaced", t => { t.FontFamily = "Noto Color Emoji"; t.FontSize = 28; t.Text = "😀 🔥  ❤"; t.Transform = new SKMatrix(1, 0.1f, 0, 0, 1, 0, 0.002f, 0, 1); });
+        yield return C("colour/perspective_tracked", t => { t.FontFamily = "Noto Color Emoji"; t.FontSize = 24; t.Text = "❤ ⭐❤"; t.Tracking = 200; t.Color = new SKColor(20, 40, 200, 140); t.Transform = new SKMatrix(0.9f, -0.2f, 10, 0.15f, 1, 0, -0.0015f, 0.001f, 1); }, new SKColor(240, 225, 200));
     }
 
     /// <summary>Writes every case's flattened document and its line.</summary>
