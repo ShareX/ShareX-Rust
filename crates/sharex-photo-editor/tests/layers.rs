@@ -640,6 +640,11 @@ fn freetype_version_tolerance(name: &str, version: (u32, u32, u32)) -> Option<(u
     if name == "faux/bold_sharp/40" {
         return Some((25, 1));
     }
+    // A colour bitmap scaled through a rotation runs in the float pipeline, a step off in a few channels (FreeType
+    // only loads the bitmap, so this doesn't change with its version).
+    if name == "colour/rotated" {
+        return Some((1, 17));
+    }
     match (version.0, version.1) {
         // 2.13's mono rasteriser keeps or drops a dropout pixel here and there at 24 px and above.
         (2, 13) if name.contains("/None/") || name.contains("aliased") => Some((255, 20)),
