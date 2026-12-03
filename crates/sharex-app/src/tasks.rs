@@ -490,7 +490,6 @@ fn dialog_settled(item: &mut TaskItem, chosen: Option<PathBuf>, saved_path: Opti
 /// The rest of the after capture tasks, once the file path is final: the thumbnail, the file jobs (`DoFileJobs`),
 /// then the upload, or the history and the notification when nothing is uploaded. `delete_path` is the file the
 /// `DeleteFile` task may remove after the upload: the one the task saved itself, never one saved in the dialog.
-#[allow(clippy::too_many_arguments)]
 fn finish_capture_task(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
     let jobs = task.after_capture_job;
     let image = item.image.clone().filter(|_| encoded.is_some() && jobs.contains(AfterCaptureTasks::SaveThumbnailImageToFile));
@@ -533,7 +532,6 @@ fn finish_capture_task(mut item: TaskItem, encoded: Option<sharex_imaging::Encod
 /// `DoFileJobs`' Perform actions: the task's active actions run on its file off the UI thread while it is listed as
 /// working; a changed file becomes the task's file (and what it uploads), and a result file that doesn't exist stops
 /// the task. Then the rest of the file jobs ([`after_actions`]).
-#[allow(clippy::too_many_arguments)]
 fn after_thumbnail(item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
     let actions: Vec<sharex_core::external_program::ExternalProgram> = task.external_programs.clone().unwrap_or_default().into_iter().filter(|a| a.is_active).collect();
     let input = item.file_path.clone().filter(|p| p.is_file());
@@ -711,7 +709,6 @@ fn install_shrunk(tasks: &mut [TaskItem], id: u64, original: &std::sync::Weak<im
 
 /// The rest of the file jobs (`DoFileJobs`), then the upload, or the history and the notification when nothing is
 /// uploaded.
-#[allow(clippy::too_many_arguments)]
 fn after_actions(item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
     if let Some(path) = item.file_path.clone() {
         file_side_jobs(&path, &task, true, cx);
@@ -734,7 +731,6 @@ fn after_actions(item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delet
 }
 
 /// The upload, or the history and the notification when nothing is uploaded.
-#[allow(clippy::too_many_arguments)]
 fn after_ocr(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
     let jobs = task.after_capture_job;
     let uploads = jobs.contains(AfterCaptureTasks::UploadImageToHost);

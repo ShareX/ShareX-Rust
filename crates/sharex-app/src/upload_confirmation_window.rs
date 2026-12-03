@@ -376,13 +376,13 @@ mod tests {
     #[test]
     fn fifo_queue_serializes_concurrent_confirmations() {
         let mut queue = FifoQueue::default();
-        assert_eq!(queue.enqueue((Kind::MultiUpload(12), Some("main"))), Some((Kind::MultiUpload(12), Some("main"))));
-        assert_eq!(queue.enqueue((Kind::LargeFile, Some("drop_target"))), None);
-        assert_eq!(queue.enqueue((Kind::MultiUpload(15), None)), None);
+        assert_eq!(queue.enqueue(Kind::MultiUpload(12)), Some(Kind::MultiUpload(12)));
+        assert_eq!(queue.enqueue(Kind::LargeFile), None);
+        assert_eq!(queue.enqueue(Kind::MultiUpload(15)), None);
 
-        assert_eq!(queue.finish_current(), Some((Kind::LargeFile, Some("drop_target"))));
-        assert_eq!(queue.finish_current(), Some((Kind::MultiUpload(15), None)));
+        assert_eq!(queue.finish_current(), Some(Kind::LargeFile));
+        assert_eq!(queue.finish_current(), Some(Kind::MultiUpload(15)));
         assert_eq!(queue.finish_current(), None);
-        assert_eq!(queue.enqueue((Kind::LargeFile, None)), Some((Kind::LargeFile, None)));
+        assert_eq!(queue.enqueue(Kind::LargeFile), Some(Kind::LargeFile));
     }
 }
