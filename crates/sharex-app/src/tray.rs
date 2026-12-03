@@ -757,7 +757,12 @@ mod linux {
             while let Ok(message) = rx.try_recv() {
                 let _ = cx.update(|cx| match message {
                     TrayMessage::Refresh(reply) => {
-                        let _ = reply.send(build_menu(cx));
+                        let (generation, nodes) = build_menu(cx);
+                        // The tray gave up waiting: nothing shows this menu, so its actions must not push out the
+                        // ones of the menu that is shown.
+                        if reply.send((generation, nodes)).is_err() {
+                            cx.global_mut::<Actions>().0.retain(|(g, _)| *g != generation);
+                        }
                     }
                     TrayMessage::Activate => left_click_counting(cx),
                     TrayMessage::SecondaryActivate => {
