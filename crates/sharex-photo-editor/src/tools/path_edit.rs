@@ -843,4 +843,29 @@ mod tests {
         assert!(!combined.contains(Point::new(10.0, 10.0)), "the hole");
         assert!(combined.contains(Point::new(35.0, 5.0)));
     }
+
+    /// Where a hole touches the outline at a point, linesweeper splits the result into notched contours that meet
+    /// there, where PathOps (with the first operand clockwise on screen) keeps an outline and a hole. One operation
+    /// fills the same area either way, but combining the contours again leaves the hole empty, where C# fills it
+    /// back in (DIFFERENCES.md D123, #869). The shapes are `tools 116`'s rectangle and triangle.
+    #[test]
+    fn a_hole_touching_the_outline_splits_into_notched_contours() {
+        let mut rect = kurbo::BezPath::new();
+        square(&mut rect, 2.0, 2.0, 16.0, 14.0);
+        let mut tri = kurbo::BezPath::new();
+        tri.move_to((10.0, 8.0));
+        tri.line_to((28.0, 8.0));
+        tri.line_to((28.0, 20.0));
+        tri.close_path();
+        let xor = from_bez(&path_op(&rect, &tri, PathOp::Xor).unwrap(), FillType::EvenOdd);
+        let hole = Point::new(14.0, 9.5);
+        assert!(!xor.contains(hole));
+        assert!(xor.contains(Point::new(4.0, 4.0)) && xor.contains(Point::new(24.0, 12.0)));
+        // Combine: each sub-path filled on its own, folded with a union.
+        assert_eq!(xor.sub_paths.len(), 2);
+        let pieces: Vec<_> = xor.sub_paths.iter().map(super::to_bez).collect();
+        let combined = from_bez(&path_op(&pieces[0], &pieces[1], PathOp::Union).unwrap(), FillType::EvenOdd);
+        assert!(!combined.contains(hole), "C#'s PathOps fills the hole back in here");
+        assert!(combined.contains(Point::new(4.0, 4.0)) && combined.contains(Point::new(24.0, 12.0)));
+    }
 }

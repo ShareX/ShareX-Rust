@@ -1153,8 +1153,8 @@ fn mask_tolerance(name: &str) -> (u8, usize) {
         return (2, 200);
     }
     // A second Combine over an Exclude result whose hole touches its outline at a point: C#'s PathOps keeps the hole
-    // as a contour, which the Combine fills back in; linesweeper splits it into two notched contours (#869).
-    // Measured: the 16 pixels of the hole.
+    // as a contour, which the Combine fills back in; linesweeper splits it into two notched contours. A deliberate
+    // difference: DIFFERENCES.md D123 (#869). Measured: the 16 pixels of the hole.
     if name.starts_with("combine/") && name.ends_with(".21") && in_scenario_with(name, "option exclude 3 click; dumpcombine; option combine 0 click; dumpcombine") {
         return (255, 16);
     }
