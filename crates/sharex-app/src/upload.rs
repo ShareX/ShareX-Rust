@@ -408,7 +408,7 @@ fn before_upload(item_id: u64, payload: Payload, job: TaskJob, task: TaskSetting
     // `Info.Metadata.Image`, else the task's image file (`LoadImage(FilePath)`).
     let image = image.or_else(|| {
         let path = file_path.as_ref().filter(|p| sharex_core::files::is_image_file(p))?;
-        image::open(path).ok().map(|i| Arc::new(i.to_rgba8()))
+        sharex_imaging::load_image(path).ok().map(Arc::new)
     });
     let answer = window::ask(window::Info { data, file_name, image }, task.clone(), cx);
     cx.spawn(async move |cx| {
