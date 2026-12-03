@@ -6,7 +6,7 @@ use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::keys::PrivateKey;
 use russh::server::{Auth, ChannelOpenHandle, Msg, Server as _, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId};
-use russh_sftp::protocol::{Attrs, File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, SftpString, Status, StatusCode};
+use russh_sftp::protocol::{Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, SftpHandle, SftpString, Status, StatusCode};
 use sharex_uploaders::ftp::{FtpAccount, FtpProtocol};
 use sharex_uploaders::http::Job;
 use sharex_uploaders::remote::{test_connection, upload, TransferOptions};
@@ -22,6 +22,8 @@ const PASSWORD: &str = "sftp-secret-4321";
 struct Fs {
     files: BTreeMap<String, Vec<u8>>,
     dirs: BTreeSet<String>,
+    /// SSH connections accepted.
+    connections: usize,
 }
 
 #[derive(Clone)]
@@ -37,6 +39,7 @@ struct Ssh {
 impl russh::server::Server for Fake {
     type Handler = Ssh;
     fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Ssh {
+        self.fs.lock().unwrap().connections += 1;
         Ssh { fs: self.fs.clone(), channels: Default::default() }
     }
 }
@@ -62,7 +65,7 @@ impl russh::server::Handler for Ssh {
         if name == "sftp" {
             let channel = self.channels.lock().await.remove(&id).unwrap();
             session.channel_success(id)?;
-            russh_sftp::server::run(channel.into_stream(), Files { fs: self.fs.clone() }).await;
+            russh_sftp::server::run(channel.into_stream(), Files { fs: self.fs.clone(), listed: Default::default() }).await;
         } else {
             session.channel_failure(id)?;
         }
@@ -72,6 +75,8 @@ impl russh::server::Handler for Ssh {
 
 struct Files {
     fs: Arc<Mutex<Fs>>,
+    /// Directory handles whose entries were sent.
+    listed: BTreeSet<String>,
 }
 
 fn ok(id: u32) -> Status {
@@ -89,9 +94,13 @@ impl russh_sftp::server::Handler for Files {
         StatusCode::OpUnsupported
     }
 
-    async fn open(&mut self, id: u32, filename: SftpString, _: OpenFlags, _: FileAttributes) -> Result<Handle, Self::Error> {
+    async fn open(&mut self, id: u32, filename: SftpString, flags: OpenFlags, _: FileAttributes) -> Result<Handle, Self::Error> {
         let path = text(&filename);
         let mut fs = self.fs.lock().unwrap();
+        if !flags.intersects(OpenFlags::CREATE | OpenFlags::TRUNCATE) {
+            // Opened to read: the file must be there.
+            return if fs.files.contains_key(&path) { Ok(Handle { id, handle: filename.into() }) } else { Err(StatusCode::NoSuchFile) };
+        }
         if let Some((dir, _)) = path.rsplit_once('/')
             && !dir.is_empty()
             && !fs.dirs.contains(dir)
@@ -114,12 +123,88 @@ impl russh_sftp::server::Handler for Files {
         Ok(ok(id))
     }
 
-    async fn close(&mut self, id: u32, _: SftpHandle) -> Result<Status, Self::Error> {
+    async fn close(&mut self, id: u32, handle: SftpHandle) -> Result<Status, Self::Error> {
+        self.listed.remove(&String::from_utf8_lossy(handle.as_bytes()).into_owned());
         Ok(ok(id))
     }
 
     async fn mkdir(&mut self, id: u32, path: SftpString, _: FileAttributes) -> Result<Status, Self::Error> {
-        self.fs.lock().unwrap().dirs.insert(text(&path));
+        if self.fs.lock().unwrap().dirs.insert(fs_key(&text(&path))) { Ok(ok(id)) } else { Err(StatusCode::Failure) }
+    }
+
+    async fn read(&mut self, id: u32, handle: SftpHandle, offset: u64, len: u32) -> Result<Data, Self::Error> {
+        let path = String::from_utf8_lossy(handle.as_bytes()).into_owned();
+        let fs = self.fs.lock().unwrap();
+        let file = fs.files.get(&path).ok_or(StatusCode::NoSuchFile)?;
+        let start = offset as usize;
+        if start >= file.len() {
+            return Err(StatusCode::Eof);
+        }
+        let end = (start + len as usize).min(file.len());
+        Ok(Data { id, data: file[start..end].to_vec() })
+    }
+
+    async fn opendir(&mut self, id: u32, path: SftpString) -> Result<Handle, Self::Error> {
+        let dir = fs_key(&text(&path));
+        if !dir.is_empty() && !self.fs.lock().unwrap().dirs.contains(&dir) {
+            return Err(StatusCode::NoSuchFile);
+        }
+        Ok(Handle { id, handle: format!("dir:{dir}").into() })
+    }
+
+    async fn readdir(&mut self, id: u32, handle: SftpHandle) -> Result<Name, Self::Error> {
+        let handle = String::from_utf8_lossy(handle.as_bytes()).into_owned();
+        if !self.listed.insert(handle.clone()) {
+            return Err(StatusCode::Eof);
+        }
+        let dir = handle.strip_prefix("dir:").unwrap_or("");
+        let fs = self.fs.lock().unwrap();
+        let attrs = |is_dir: bool, size: u64| {
+            let mut a = FileAttributes { size: Some(size), mtime: Some(1_767_225_600), permissions: Some(0o644), ..Default::default() };
+            if is_dir { a.set_dir(true) } else { a.set_regular(true) }
+            a
+        };
+        let mut files = vec![File::new(".", attrs(true, 0)), File::new("..", attrs(true, 0))];
+        for d in fs.dirs.iter().filter(|d| fs_parent(d) == dir) {
+            files.push(File::new(d.rsplit('/').next().unwrap(), attrs(true, 4096)));
+        }
+        for (f, body) in fs.files.iter().filter(|(f, _)| fs_parent(f) == dir) {
+            files.push(File::new(f.rsplit('/').next().unwrap(), attrs(false, body.len() as u64)));
+        }
+        Ok(Name { id, files })
+    }
+
+    async fn remove(&mut self, id: u32, filename: SftpString) -> Result<Status, Self::Error> {
+        match self.fs.lock().unwrap().files.remove(&fs_key(&text(&filename))) {
+            Some(_) => Ok(ok(id)),
+            None => Err(StatusCode::NoSuchFile),
+        }
+    }
+
+    async fn rmdir(&mut self, id: u32, path: SftpString) -> Result<Status, Self::Error> {
+        let dir = fs_key(&text(&path));
+        let mut fs = self.fs.lock().unwrap();
+        let inside = format!("{dir}/");
+        if !fs.dirs.contains(&dir) {
+            return Err(StatusCode::NoSuchFile);
+        }
+        if fs.files.keys().chain(fs.dirs.iter()).any(|k| k.starts_with(&inside)) {
+            return Err(StatusCode::Failure);
+        }
+        fs.dirs.remove(&dir);
+        Ok(ok(id))
+    }
+
+    async fn rename(&mut self, id: u32, oldpath: SftpString, newpath: SftpString) -> Result<Status, Self::Error> {
+        let (from, to) = (fs_key(&text(&oldpath)), fs_key(&text(&newpath)));
+        let mut fs = self.fs.lock().unwrap();
+        if !fs.files.contains_key(&from) && !fs.dirs.contains(&from) {
+            return Err(StatusCode::NoSuchFile);
+        }
+        let inside = format!("{from}/");
+        let moved = |k: &String| if *k == from { Some(to.clone()) } else { k.strip_prefix(&inside).map(|rest| format!("{to}/{rest}")) };
+        fs.files = std::mem::take(&mut fs.files).into_iter().map(|(k, v)| (moved(&k).unwrap_or(k), v)).collect();
+        fs.dirs = std::mem::take(&mut fs.dirs).into_iter().map(|k| moved(&k).unwrap_or(k)).collect();
         Ok(ok(id))
     }
 
@@ -339,4 +424,123 @@ fn an_sftp_transfer_inside_an_async_runtime_is_an_error_not_a_panic() {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let t = rt.block_on(async { test_connection(&Job::default(), &account(1), &TransferOptions { known_hosts: Some(known_hosts("rt")), ..Default::default() }) });
     assert!(!t.ok && t.message.contains("async runtime"), "{}", t.message);
+}
+
+/// A path as the fake keeps it: relative to the login folder, `.` (the root) as empty.
+fn fs_key(path: &str) -> String {
+    let p = path.trim_matches('/');
+    if p == "." { String::new() } else { p.to_string() }
+}
+
+fn fs_parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(p, _)| p)
+}
+
+/// The Remote storage browser's SFTP storage against the fake server.
+mod remote_storage {
+    use super::*;
+    use sharex_uploaders::remote_storage::{ftp_provider, RemoteStorageError, RemoteStorageItem};
+
+    fn folder(path: &str) -> RemoteStorageItem {
+        RemoteStorageItem { name: path.rsplit('/').next().unwrap().into(), path: path.into(), is_folder: true, size: None, modified: None }
+    }
+
+    fn file(path: &str) -> RemoteStorageItem {
+        RemoteStorageItem { is_folder: false, ..folder(path) }
+    }
+
+    fn names(items: &[RemoteStorageItem]) -> Vec<(&str, &str, bool)> {
+        items.iter().map(|i| (i.name.as_str(), i.path.as_str(), i.is_folder)).collect()
+    }
+
+    fn seeded(seed: u8) -> Server {
+        let s = start(seed);
+        {
+            let mut fs = s.fs.lock().unwrap();
+            fs.dirs.extend(["pics".to_string(), "pics/old".to_string(), "Docs".to_string()]);
+            fs.files.insert("pics/a.png".into(), (0..=255u8).cycle().take(100_000).collect());
+            fs.files.insert("pics/old/b.png".into(), b"old".to_vec());
+            fs.files.insert("root.txt".into(), b"hello".to_vec());
+        }
+        s
+    }
+
+    #[test]
+    fn lists_downloads_uploads_renames_and_deletes_on_one_connection() {
+        let hosts = known_hosts("storage");
+        let s = seeded(11);
+        let p = ftp_provider(account(s.port), opts(&hosts), true);
+        assert_eq!(p.display_name(), format!("SFTP - Fake (127.0.0.1:{})", s.port));
+        let job = Job::default();
+
+        let root = p.items(&job, "").unwrap();
+        assert_eq!(names(&root), [("Docs", "Docs", true), ("pics", "pics", true), ("root.txt", "root.txt", false)]);
+        assert_eq!(root[2].size, Some(5));
+        assert!(root[0].size.is_none());
+        assert_eq!(root[2].modified.unwrap().to_rfc3339(), "2026-01-01T00:00:00+00:00");
+        let pics = p.items(&job, "/pics/").unwrap();
+        assert_eq!(names(&pics), [("old", "pics/old", true), ("a.png", "pics/a.png", false)]);
+
+        assert!(p.has_children(&job, &folder("pics")).unwrap());
+        assert!(!p.has_children(&job, &folder("Docs")).unwrap());
+
+        let mut out = Vec::new();
+        p.download(&job, &pics[1], &mut out).unwrap();
+        assert_eq!(&out, s.fs.lock().unwrap().files.get("pics/a.png").unwrap());
+        assert!(matches!(p.download(&job, &file("missing.png"), &mut Vec::new()), Err(RemoteStorageError::Failed(_))));
+
+        p.upload(&job, "Docs", "new.bin", b"\x00\xffdata").unwrap();
+        p.upload(&job, "Docs", "new.bin", b"over").unwrap();
+        assert_eq!(s.fs.lock().unwrap().files.get("Docs/new.bin").unwrap(), b"over", "an existing file is replaced");
+
+        p.create_folder(&job, "Docs", "Sub").unwrap();
+        assert!(s.fs.lock().unwrap().dirs.contains("Docs/Sub"));
+        assert!(matches!(p.create_folder(&job, "Docs", "Sub"), Err(RemoteStorageError::Failed(_))));
+
+        p.rename(&job, &file("Docs/new.bin"), "renamed.bin").unwrap();
+        p.rename(&job, &folder("pics"), "photos").unwrap();
+        {
+            let fs = s.fs.lock().unwrap();
+            assert!(fs.files.contains_key("Docs/renamed.bin") && fs.files.contains_key("photos/old/b.png"), "{:?}", fs.files.keys());
+        }
+
+        p.delete(&job, &folder("photos")).unwrap();
+        p.delete(&job, &file("root.txt")).unwrap();
+        {
+            let fs = s.fs.lock().unwrap();
+            assert!(!fs.dirs.iter().any(|d| d.starts_with("photos")) && !fs.files.keys().any(|f| f.starts_with("photos/")), "{:?}", fs.dirs);
+            assert!(!fs.files.contains_key("root.txt"));
+        }
+        assert_eq!(names(&p.items(&job, "").unwrap()), [("Docs", "Docs", true)]);
+        assert_eq!(s.fs.lock().unwrap().connections, 1, "the connection is kept between calls");
+
+        assert_eq!(p.url(&file("Docs/renamed.bin")).as_deref(), Some("http://files.example.com/Docs/renamed.bin"));
+        assert_eq!(p.url(&folder("Docs")), None);
+        assert_eq!(p.display_path("Docs/Sub"), format!("sftp://127.0.0.1:{}/Docs/Sub", s.port));
+        let _ = std::fs::remove_file(hosts);
+    }
+
+    #[test]
+    fn a_cancelled_job_connects_to_nothing_and_uploads_can_be_turned_off() {
+        let hosts = known_hosts("storage-off");
+        let s = seeded(12);
+        let p = ftp_provider(account(s.port), opts(&hosts), false);
+        assert!(!p.capabilities().upload);
+        assert_eq!(p.upload(&Job::default(), "", "a.txt", b"x"), Err(RemoteStorageError::Invalid("Uploading is disabled.".into())));
+        let job = Job::default();
+        job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(p.items(&job, ""), Err(RemoteStorageError::Cancelled));
+        assert_eq!(s.fs.lock().unwrap().connections, 0);
+        let _ = std::fs::remove_file(hosts);
+    }
+
+    #[test]
+    fn without_a_known_hosts_file_the_storage_refuses_to_connect() {
+        let s = seeded(13);
+        let p = ftp_provider(account(s.port), TransferOptions::default(), true);
+        match p.items(&Job::default(), "") {
+            Err(RemoteStorageError::Failed(m)) => assert!(m.contains("known hosts"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+    }
 }

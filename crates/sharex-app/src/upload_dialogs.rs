@@ -698,6 +698,23 @@ impl Render for UploadDialog {
     }
 }
 
+/// `InputBoxWindowIntegration.Show(title, inputText, okText, cancelText)` from the UI thread: the input box, then
+/// `done` with the text on OK, or `None` on Cancel, on closing it, or when it could not open.
+pub fn show_input_box(title: &str, default: &str, ok_text: &'static str, cancel_text: &'static str, done: impl FnOnce(Option<String>, &mut App) + 'static, cx: &mut App) {
+    let (reply, answer) = mpsc::sync_channel(1);
+    let buttons = Some((ok_text, cancel_text));
+    open_prompt(PromptRequest::InputBox { title: title.to_string(), default: default.to_string(), buttons, reply }, cx);
+    let wait = cx.background_executor().spawn(async move { answer.recv() });
+    cx.spawn(async move |cx| {
+        let value = match wait.await {
+            Ok(PromptOutcome::Resolved(value)) => value,
+            Ok(PromptOutcome::Unavailable) | Err(_) => None,
+        };
+        let _ = cx.update(|cx| done(value, cx));
+    })
+    .detach();
+}
+
 /// Result of a prompt request handled by the foreground UI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PromptOutcome<T> {
@@ -711,6 +728,8 @@ enum PromptRequest {
     InputBox {
         title: String,
         default: String,
+        /// The OK and Cancel buttons' text when not OK and Cancel (`InputBoxWindowIntegration.Show(okText, cancelText)`).
+        buttons: Option<(&'static str, &'static str)>,
         reply: SyncSender<PromptOutcome<Option<String>>>,
     },
     Select {
@@ -767,11 +786,12 @@ fn output_box_window_title(title: &str) -> String {
 struct InputPromptState {
     title: String,
     default_value: String,
+    buttons: Option<(&'static str, &'static str)>,
 }
 
 impl InputPromptState {
     fn new(title: &str, default: &str) -> Self {
-        Self { title: title.to_string(), default_value: default.to_string() }
+        Self { title: title.to_string(), default_value: default.to_string(), buttons: None }
     }
 
     fn display_title(&self) -> &str {
@@ -993,7 +1013,7 @@ impl Interaction for AppInteraction {
             return InputPromptState::fallback(default);
         };
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-        let req = PromptRequest::InputBox { title: title.to_string(), default: default.to_string(), reply: reply_tx };
+        let req = PromptRequest::InputBox { title: title.to_string(), default: default.to_string(), buttons: None, reply: reply_tx };
         if sender.try_send(req).is_err() {
             return InputPromptState::fallback(default);
         }
@@ -1260,8 +1280,8 @@ impl PromptDialog {
         let mut subs = Vec::new();
         let focus = cx.focus_handle();
         let body = match req {
-            PromptRequest::InputBox { title, default, .. } => {
-                let state = InputPromptState::new(&title, &default);
+            PromptRequest::InputBox { title, default, buttons, .. } => {
+                let state = InputPromptState { buttons, ..InputPromptState::new(&title, &default) };
                 let input = cx.new(|cx| InputState::new(window, cx).default_value(default));
                 subs.push(cx.subscribe_in(&input, window, |this: &mut Self, _, e: &InputEvent, window, cx| match e {
                     InputEvent::Change => cx.notify(),
@@ -1786,11 +1806,12 @@ impl PromptDialog {
     fn footer(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let mut row = div().flex_none().px(px(18.0)).pb(px(18.0)).flex().items_center().gap(px(7.0));
         match &self.body {
-            PromptBody::InputBox { .. } => {
+            PromptBody::InputBox { state, .. } => {
+                let (ok, cancel) = state.buttons.unwrap_or((tr(h::MyMessageBox_MyMessageBox_OK), tr(h::MyMessageBox_MyMessageBox_Cancel)));
                 row = row
                     .child(div().flex_1())
-                    .child(content_text(dialog_button("cancel", tr(h::MyMessageBox_MyMessageBox_Cancel), 96.0, false, true, p)).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))))
-                    .child(content_text(dialog_button("ok", tr(h::MyMessageBox_MyMessageBox_OK), 96.0, true, true, p)).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))));
+                    .child(content_text(dialog_button("cancel", cancel, 96.0, false, true, p)).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))))
+                    .child(content_text(dialog_button("ok", ok, 96.0, true, true, p)).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))));
             }
             // Not drawn: `ParserSelectWindow` has no button row.
             PromptBody::Select(_) => {}
@@ -2158,7 +2179,7 @@ mod tests {
 
         // 1. InputBox OK
         match rx.recv_blocking().unwrap() {
-            PromptRequest::InputBox { title, default, reply } => {
+            PromptRequest::InputBox { title, default, reply, .. } => {
                 assert_eq!(title, "Key");
                 assert_eq!(default, "def");
                 reply.send(PromptOutcome::Resolved(Some("custom".into()))).unwrap();

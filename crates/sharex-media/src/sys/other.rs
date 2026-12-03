@@ -1,4 +1,4 @@
-//! No playback backend yet on macOS (AVFoundation is planned) and Linux.
+//! No playback backend yet on macOS (AVFoundation is planned, or the Linux FFmpeg backend with a Core Audio output).
 
 use crate::{Frame, Status};
 use anyhow::{bail, Result};
@@ -9,7 +9,7 @@ pub const SUPPORTED: bool = false;
 pub struct Player;
 
 impl Player {
-    pub fn open(_path: &Path) -> Result<Player> {
+    pub fn open(_path: &Path, _ffmpeg: &Path) -> Result<Player> {
         bail!("video playback is not available on this system yet")
     }
 
@@ -46,6 +46,6 @@ impl Player {
     }
 }
 
-pub fn thumbnails(_path: &Path, _duration: f64, _count: usize, _max: (u32, u32), _cancel: &std::sync::atomic::AtomicBool) -> Result<Vec<Frame>> {
+pub fn thumbnails(_path: &Path, _ffmpeg: &Path, _duration: f64, _count: usize, _max: (u32, u32), _cancel: &std::sync::atomic::AtomicBool) -> Result<Vec<Frame>> {
     bail!("video thumbnails are not available on this system yet")
 }

@@ -1053,7 +1053,8 @@ pub fn open(cx: &mut App) {
         ..Default::default()
     };
     pages::clamp_selections(&mut AppState::get_mut(cx).uploaders);
-    let ui = cx.new(|_| DestinationUiState::default());
+    // `DestinationSettingsIntegration.Show(..., OpenRemoteStorageBrowser)`.
+    let ui = cx.new(|_| DestinationUiState { open_remote_storage_browser: Some(Rc::new(|_, _, cx| crate::remote_storage_browser::open(cx))), ..Default::default() });
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         let view = cx.new(|cx| {
