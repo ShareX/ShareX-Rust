@@ -211,13 +211,14 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
     let display_id = screen.and_then(|s| s.display);
     let window_size = size(px(place.width), px(place.height));
     let bounds = match (place.origin, screen) {
-        (Some((x, y)), _) => Bounds { origin: gpui::point(px(x), px(y)), size: window_size },
+        // `WindowStartupLocation.Manual` at the remembered position: put there before the map on X11.
+        (Some((x, y)), _) => sharex_ui::window_place::opens_at_saved_position(Bounds { origin: gpui::point(px(x), px(y)), size: window_size }, cx),
         (None, Some(screen)) => sharex_ui::window_place::centered_with_own_title_bar_on_screen(screen, window_size, cx),
         (None, None) => sharex_ui::window_place::centered_with_own_title_bar(None, window_size, cx),
     };
     let title = SharedString::from(tr(s::Window_Title));
     let options = WindowOptions {
-        window_bounds: Some(if place.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
+        window_bounds: Some(if place.maximized { sharex_ui::window_place::maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
         titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: true, traffic_light_position: None }),
         window_min_size: Some(size(px(pm::WINDOW_MIN_WIDTH), px(pm::WINDOW_MIN_HEIGHT))),
         app_id: Some("ShareX".into()),
@@ -440,7 +441,12 @@ impl PixelEditorWindow {
     }
 
     pub(crate) fn track_placement(&mut self, window: &Window) {
-        let rect = |b: Bounds<gpui::Pixels>| (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
+        // `Position` is the frame's top left corner; GPUI's origin is the client area's on X11 (#1243).
+        let frame = sharex_ui::window_place::remembered_position(window);
+        let rect = |b: Bounds<gpui::Pixels>| {
+            let (x, y) = frame.unwrap_or((f32::from(b.origin.x), f32::from(b.origin.y)));
+            (x, y, f32::from(b.size.width), f32::from(b.size.height))
+        };
         let bounds = match window.window_bounds() {
             WindowBounds::Windowed(b) => ReportedBounds::Windowed(rect(b)),
             WindowBounds::Maximized(b) => ReportedBounds::Maximized(rect(b)),

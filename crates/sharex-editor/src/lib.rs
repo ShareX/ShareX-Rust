@@ -61,7 +61,7 @@ pub fn open_editor_window(
 ) -> anyhow::Result<()> {
     let bounds = editor_bounds(screen, cx);
     let window_options = WindowOptions {
-        window_bounds: Some(WindowBounds::Maximized(bounds)),
+        window_bounds: Some(sharex_ui::window_place::maximized(bounds)),
         titlebar: Some(TitlebarOptions { title: None, appears_transparent: false, traffic_light_position: None }),
         window_min_size: Some(size(px(640.0), px(360.0))),
         ..Default::default()
@@ -104,7 +104,7 @@ pub fn open_editor_task(
 ) -> anyhow::Result<()> {
     let bounds = editor_bounds(screen, cx);
     let window_options = WindowOptions {
-        window_bounds: Some(WindowBounds::Maximized(bounds)),
+        window_bounds: Some(sharex_ui::window_place::maximized(bounds)),
         titlebar: Some(TitlebarOptions { title: None, appears_transparent: false, traffic_light_position: None }),
         window_min_size: Some(size(px(640.0), px(360.0))),
         ..Default::default()
