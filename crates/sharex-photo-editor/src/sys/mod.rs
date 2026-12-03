@@ -65,6 +65,9 @@ pub(crate) enum GlyphImage {
     Outline,
     /// A colour glyph (COLR, SVG or bitmap), which Skia draws in colour; drawn from the outline here.
     Color,
+    /// A colour bitmap glyph's ARGB image (premultiplied red, green, blue, alpha), drawn as a sprite.
+    #[cfg_attr(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))), allow(dead_code))]
+    Bitmap { left: i32, top: i32, width: u32, height: u32, pixels: Vec<[u8; 4]> },
     /// Nothing to draw.
     Empty,
 }
@@ -185,6 +188,15 @@ impl SystemStrike {
         return self.0.filtered_post(post);
         #[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
         post
+    }
+
+    /// Whether the strike draws a bitmap-only face's bitmaps, which [`Self::image`] gives as colour images
+    /// ([`GlyphImage::Bitmap`]) rather than masks.
+    pub(crate) fn bitmap_glyphs(&self) -> bool {
+        #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+        return self.0.bitmap_glyphs();
+        #[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
+        false
     }
 
     /// Whether [`Self::outline`] gives outlines already through the strike's matrix (FreeType loads them through

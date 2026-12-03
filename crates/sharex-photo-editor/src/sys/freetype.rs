@@ -12,11 +12,15 @@
 //! - the size from `computeMatrices(kFull)` with the rest of the matrix through `FT_Set_Transform`, in 16.16;
 //! - masks from `FT_Outline_Get_Bitmap` over the outline moved by the subpixel step, pre-blended afterwards as
 //!   DirectWrite's are (SkiaSharp defines `SK_GAMMA_APPLY_TO_A8`, so `onFilterRec` keeps the pre-blend);
-//! - font metrics from the face's ascender and descender, or the OS/2 typographic ones with `USE_TYPO_METRICS`.
+//! - font metrics from the face's ascender and descender, or the OS/2 typographic ones with `USE_TYPO_METRICS`;
+//! - a bitmap-only font (colour emoji in CBDT) at the bitmap strike `chooseBitmapStrike` picks, its matrix scaled by
+//!   the size over the strike's, with the strike's line metrics; a colour (BGRA) glyph is scaled into an ARGB image
+//!   as `generateGlyphImage` draws it (bilinear, nearest mipmap level).
 //!
 //! FreeType is the system's `libfreetype`, through `freetype-sys` (which GPUI's font-kit already links); SkiaSharp
-//! bundles its own build of FreeType 2.13.2, so hinting can differ where FreeType changed since. Bitmap-only fonts
-//! (colour emoji in CBDT) and colour layers aren't drawn this way yet (#943): the core fills outlines for them.
+//! bundles its own build of FreeType 2.13.2, so hinting can differ where FreeType changed since. COLR colour layers,
+//! and grey or mono bitmap fonts, aren't drawn this way yet: the core fills outlines for the first and draws nothing
+//! for the second.
 
 use std::ffi::{c_int, c_long, c_short, c_uchar, c_uint, c_ulong, c_ushort, c_void};
 use std::path::{Path, PathBuf};
@@ -26,8 +30,9 @@ use freetype_sys::{
     FT_BBox, FT_Bitmap, FT_Done_Face, FT_Face, FT_Fixed, FT_Get_Char_Index, FT_Get_Sfnt_Table, FT_Init_FreeType,
     FT_Library, FT_Load_Glyph, FT_Matrix, FT_MulFix, FT_New_Face, FT_Outline, FT_Outline_Decompose, FT_Outline_Embolden, FT_Outline_Funcs,
     FT_Outline_Get_Bitmap, FT_Outline_Get_CBox, FT_Outline_Translate, FT_Select_Charmap, FT_Set_Char_Size, FT_Set_Transform, FT_Set_Var_Design_Coordinates,
-    FT_Size, FT_Vector, FT_ENCODING_MS_SYMBOL, FT_FACE_FLAG_MULTIPLE_MASTERS, FT_FACE_FLAG_SCALABLE, FT_GLYPH_FORMAT_OUTLINE, FT_LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH,
-    FT_LOAD_NO_BITMAP, FT_LOAD_NO_HINTING, FT_LOAD_TARGET_LIGHT, FT_LOAD_TARGET_MONO, FT_LOAD_TARGET_NORMAL, FT_PIXEL_MODE_GRAY, FT_PIXEL_MODE_MONO,
+    FT_Select_Size, FT_Size, FT_Vector, FT_ENCODING_MS_SYMBOL, FT_FACE_FLAG_FIXED_SIZES, FT_FACE_FLAG_MULTIPLE_MASTERS, FT_FACE_FLAG_SCALABLE,
+    FT_GLYPH_FORMAT_BITMAP, FT_GLYPH_FORMAT_OUTLINE, FT_LOAD_COLOR, FT_LOAD_IGNORE_GLOBAL_ADVANCE_WIDTH, FT_LOAD_NO_BITMAP, FT_LOAD_NO_HINTING,
+    FT_LOAD_TARGET_LIGHT, FT_LOAD_TARGET_MONO, FT_LOAD_TARGET_NORMAL, FT_PIXEL_MODE_BGRA, FT_PIXEL_MODE_GRAY, FT_PIXEL_MODE_MONO,
 };
 
 use super::{ColorLayer, GlyphFace, GlyphImage, OutlineVerb, StrikeSpec, SystemMetrics};
@@ -114,7 +119,7 @@ fn state() -> Option<MutexGuard<'static, State>> {
 
 /// The face of a fontconfig match for drawing glyphs: the file opened at fontconfig's index (`FC_INDEX`, a variable
 /// font's named instance in its high 16 bits), with fontconfig's synthetic oblique matrix (`xx`, `xy`, `yx`, `yy`, y
-/// up) and bold. `None` when FreeType can't open it or it has no outlines (a bitmap-only font).
+/// up) and bold. `None` when FreeType can't open it, or it has neither outlines nor bitmap strikes.
 pub(crate) fn register(path: &Path, index: i64, matrix: Option<[f64; 4]>, embolden: bool) -> Option<GlyphFace> {
     let mut state = state()?;
     let key: FaceKey = (path.to_path_buf(), index, matrix.map(|m| m.map(f64::to_bits)), embolden);
@@ -127,7 +132,7 @@ pub(crate) fn register(path: &Path, index: i64, matrix: Option<[f64; 4]>, embold
         return None;
     }
     unsafe {
-        if (*face).face_flags & FT_FACE_FLAG_SCALABLE == 0 {
+        if (*face).face_flags & (FT_FACE_FLAG_SCALABLE | FT_FACE_FLAG_FIXED_SIZES) == 0 {
             FT_Done_Face(face);
             return None;
         }
@@ -200,6 +205,28 @@ fn compute_matrices_full(a: &[f32; 9]) -> Option<((f32, f32), [f32; 4])> {
     Some((s, [sx * ix, kx * iy, ky * ix, sy * iy]))
 }
 
+/// `chooseBitmapStrike`: the strike of the size asked for (`y_ppem`, 26.6), else the smallest larger one, else the
+/// largest.
+unsafe fn choose_bitmap_strike(face: FT_Face, requested: c_long) -> Option<c_int> {
+    let (count, sizes) = unsafe { ((*face).num_fixed_sizes, (*face).available_sizes) };
+    if sizes.is_null() {
+        return None;
+    }
+    let (mut chosen, mut chosen_ppem): (Option<c_int>, c_long) = (None, 0);
+    for index in 0..count {
+        let ppem = unsafe { (*sizes.add(index as usize)).y_ppem };
+        if ppem == requested {
+            return Some(index);
+        }
+        let better = if chosen_ppem < requested { chosen_ppem < ppem } else { requested < ppem && ppem < chosen_ppem };
+        if better {
+            chosen = Some(index);
+            chosen_ppem = ppem;
+        }
+    }
+    chosen
+}
+
 /// A strike of Skia's FreeType scaler context: its own `FT_Size` of the face, the load flags, the size and the rest
 /// of the matrix.
 pub(crate) struct Strike {
@@ -218,6 +245,8 @@ pub(crate) struct Strike {
     matrix_scalar: [f32; 4],
     matrix: FT_Matrix,
     glyph_count: u32,
+    /// A bitmap-only face at one of its bitmap strikes (`fStrikeIndex`).
+    bitmaps: bool,
 }
 
 // SAFETY: the size is only used while the state's lock is held.
@@ -280,16 +309,36 @@ impl Strike {
         let a = crate::geometry::Matrix::concat(&crate::geometry::Matrix::new([post[0], post[1], 0.0, post[2], post[3], 0.0, 0.0, 0.0, 1.0]), &text).values;
         let ((sx, sy), mut remaining) = compute_matrices_full(&a)?;
         let mut ft_size = std::ptr::null_mut();
+        let bitmaps = unsafe { (*ft).face_flags } & FT_FACE_FLAG_SCALABLE == 0;
         unsafe {
             if FT_New_Size(ft, &mut ft_size) != 0 || ft_size.is_null() {
                 return None;
             }
-            if FT_Activate_Size(ft_size) != 0 || FT_Set_Char_Size(ft, to_fdot6(sx), to_fdot6(sy), 72, 72) != 0 {
+            if FT_Activate_Size(ft_size) != 0 {
                 FT_Done_Size(ft_size);
                 return None;
             }
-            // FreeType can't take sizes below 1: the matrix makes up for the size it chose.
-            if sx < 1.0 || sy < 1.0 {
+            if bitmaps {
+                // A bitmap-only face: the strike nearest the size, the matrix scaled by the size over the strike's
+                // (`preScale`), no linear metrics, and its bitmaps loaded (with their colour).
+                let Some(index) = choose_bitmap_strike(ft, to_fdot6(sy)) else {
+                    FT_Done_Size(ft_size);
+                    return None;
+                };
+                if FT_Select_Size(ft, index) != 0 {
+                    FT_Done_Size(ft_size);
+                    return None;
+                }
+                let size = (*ft).size;
+                let (kx, ky) = (sx / (*size).metrics.x_ppem as f32, sy / (*size).metrics.y_ppem as f32);
+                remaining = [remaining[0] * kx, remaining[1] * ky, remaining[2] * kx, remaining[3] * ky];
+                linear_metrics = false;
+                load_flags = (load_flags & !FT_LOAD_NO_BITMAP) | FT_LOAD_COLOR;
+            } else if FT_Set_Char_Size(ft, to_fdot6(sx), to_fdot6(sy), 72, 72) != 0 {
+                FT_Done_Size(ft_size);
+                return None;
+            } else if sx < 1.0 || sy < 1.0 {
+                // FreeType can't take sizes below 1: the matrix makes up for the size it chose.
                 let upem = (*ft).units_per_EM as f32;
                 let size = (*ft).size;
                 let x_ppem = upem * from_fixed((*size).metrics.x_scale) / 64.0;
@@ -314,7 +363,13 @@ impl Strike {
             matrix_scalar: remaining,
             matrix,
             glyph_count,
+            bitmaps,
         })
+    }
+
+    /// Whether the strike's glyphs are a bitmap-only face's bitmaps, which [`Self::image`] gives as colour images.
+    pub(crate) fn bitmap_glyphs(&self) -> bool {
+        self.bitmaps
     }
 
     /// `setupSize`: the strike's size made the face's and its matrix the face's transform, under the lock.
@@ -353,9 +408,23 @@ impl Strike {
         self.scale.1
     }
 
-    /// `generateFontMetrics` for a scalable font.
+    /// `generateFontMetrics`: from the face's units for a scalable font, from the bitmap strike's line metrics for a
+    /// bitmap-only one.
     pub(crate) fn metrics(&self) -> Option<SystemMetrics> {
         let (_state, face) = self.setup()?;
+        if self.bitmaps {
+            let size = unsafe { (*face).size };
+            let (ppem, ascender, descender, height) = unsafe { ((*size).metrics.y_ppem as f32, (*size).metrics.ascender, (*size).metrics.descender, (*size).metrics.height) };
+            if ppem == 0.0 {
+                return None;
+            }
+            let ascent = -(ascender as f32) / (ppem * 64.0);
+            let descent = -(descender as f32) / (ppem * 64.0);
+            let leading = (height as f32) / (ppem * 64.0) + ascent - descent;
+            let leading = if leading < 0.0 { 0.0 } else { leading };
+            let s = self.scale.1;
+            return Some(SystemMetrics { ascent: ascent * s, descent: descent * s, leading: leading * s });
+        }
         // Fields read through the pointer: a reference to the record would claim its null `generic.finalizer` valid.
         let (upem, face_ascender, face_descender, face_height) = unsafe { ((*face).units_per_EM as f32, (*face).ascender, (*face).descender, (*face).height) };
         if upem == 0.0 {
@@ -424,6 +493,9 @@ impl Strike {
                 return GlyphImage::Empty;
             }
             let slot = (*face).glyph;
+            if (*slot).format == FT_GLYPH_FORMAT_BITMAP && (*slot).bitmap.pixel_mode as u8 == FT_PIXEL_MODE_BGRA as u8 {
+                return self.color_bitmap(slot, sub_x, sub_y);
+            }
             if (*slot).format != FT_GLYPH_FORMAT_OUTLINE {
                 return GlyphImage::Empty;
             }
@@ -477,6 +549,63 @@ impl Strike {
             };
             GlyphImage::Mask { left, top, width, height, bw: self.bw, coverage }
         }
+    }
+
+    /// `generateMetrics` and `generateGlyphImage` for a colour bitmap glyph: the bitmap's rectangle through
+    /// `fMatrix22Scalar`, moved by the subpixel step (`shouldSubpixelBitmap`, always for a bitmap-only face), rounded
+    /// out; then the premultiplied BGRA bitmap drawn on a transparent canvas translated to those bounds, through the
+    /// matrix and the step and moved to the bitmap's origin, bilinear with the nearest mipmap level.
+    unsafe fn color_bitmap(&self, slot: freetype_sys::FT_GlyphSlot, sub_x: f32, sub_y: f32) -> GlyphImage {
+        let (bw, bh, pitch, buffer, bl, bt) = unsafe {
+            let b = std::ptr::addr_of!((*slot).bitmap);
+            ((*b).width, (*b).rows, (*b).pitch, (*b).buffer, (*slot).bitmap_left, (*slot).bitmap_top)
+        };
+        if bw <= 0 || bh <= 0 || buffer.is_null() {
+            return GlyphImage::Empty;
+        }
+        let m = self.matrix_scalar;
+        let (dx, dy) = if self.subpixel && (sub_x != 0.0 || sub_y != 0.0) { (sub_x, sub_y) } else { (0.0, 0.0) };
+        // `mapRect` of the bitmap's rectangle (y down), then `offset` by the step and `roundOut`.
+        let (x0, y0, x1, y1) = (bl as f32, -bt as f32, (bl + bw) as f32, (bh - bt) as f32);
+        let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| (m[0] * x + m[1] * y, m[2] * x + m[3] * y));
+        let (mut l, mut t, mut r, mut b) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        for (x, y) in corners {
+            (l, t, r, b) = (l.min(x), t.min(y), r.max(x), b.max(y));
+        }
+        let (l, t, r, b) = (l + dx, t + dy, r + dx, b + dy);
+        if !(l < r && t < b) {
+            return GlyphImage::Empty;
+        }
+        let (left, top, right, bottom) = (l.floor() as i32, t.floor() as i32, r.ceil() as i32, b.ceil() as i32);
+        let fits = |v: i32| i16::try_from(v).is_ok();
+        if !(fits(left) && fits(top) && fits(right) && fits(bottom)) || right - left >= 1 << 13 {
+            return GlyphImage::Empty;
+        }
+        let (width, height) = ((right - left) as u32, (bottom - top) as u32);
+        // The bitmap as an N32 premultiplied image (FreeType's BGRA is premultiplied already).
+        let Some(mut source) = tiny_skia::Pixmap::new(bw as u32, bh as u32) else { return GlyphImage::Empty };
+        for (row, out) in source.data_mut().chunks_exact_mut(bw as usize * 4).enumerate() {
+            let line = unsafe { std::slice::from_raw_parts(buffer.offset(row as isize * pitch as isize), bw as usize * 4) };
+            for (px, bgra) in out.chunks_exact_mut(4).zip(line.chunks_exact(4)) {
+                px.copy_from_slice(&[bgra[2], bgra[1], bgra[0], bgra[3]]);
+            }
+        }
+        let Some(mut target) = tiny_skia::Pixmap::new(width, height) else { return GlyphImage::Empty };
+        // `canvas.translate(-left, -top)`, `concat(bitmapMatrix)` (the matrix with the step after it), then
+        // `translate(bitmap_left, -bitmap_top)`, as `SkMatrix` concatenates them.
+        let bitmap_matrix = crate::geometry::Matrix::new([m[0], m[1], dx, m[2], m[3], dy, 0.0, 0.0, 1.0]);
+        let matrix = if m[1] == 0.0 && m[2] == 0.0 {
+            let tx = 1.0 * dx + -left as f32;
+            let ty = 1.0 * dy + -top as f32;
+            crate::geometry::Matrix::new([m[0], 0.0, tx + m[0] * bl as f32, 0.0, m[3], ty + m[3] * -bt as f32, 0.0, 0.0, 1.0])
+        } else {
+            let to_bounds = crate::geometry::Matrix::translation(-left as f32, -top as f32);
+            let to_origin = crate::geometry::Matrix::translation(bl as f32, -bt as f32);
+            crate::geometry::Matrix::concat(&crate::geometry::Matrix::concat(&to_bounds, &bitmap_matrix), &to_origin)
+        };
+        crate::resample::draw_image(&mut target, &source, &matrix, crate::resample::Sampling::LinearMipmapNearest, false);
+        let pixels = target.data().chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect();
+        GlyphImage::Bitmap { left, top, width, height, pixels }
     }
 }
 

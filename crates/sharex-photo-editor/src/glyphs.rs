@@ -12,7 +12,8 @@
 //!   by the text colour's luminance), and are blitted as the legacy ARGB32 blitters blit them.
 //! - The system scaler context is DirectWrite on Windows and FreeType on Linux (`crate::sys`). FreeType's grey masks
 //!   get the same pre-blend (SkiaSharp builds Skia with `SK_GAMMA_APPLY_TO_A8`), and its outlines come through the
-//!   strike's whole matrix, hinted as its masks are.
+//!   strike's whole matrix, hinted as its masks are. A bitmap-only font's colour glyphs (CBDT emoji) are ARGB images,
+//!   drawn as sprites with the text colour's alpha as colour glyphs are.
 //! - Where there is no system scaler context (macOS for now, and faces the system font manager didn't give), the glyph
 //!   outlines are filled directly.
 
@@ -53,6 +54,15 @@ pub(crate) fn draw_run(target: &mut PixmapMut<'_>, font: &Font, text: &str, orig
                     (glyph, glyph_origin, sub)
                 })
                 .collect();
+            // A bitmap-only face's glyphs are ARGB images (`paintMasks` draws them with `drawSprite`).
+            if strike.cached.system.bitmap_glyphs() {
+                for (glyph, glyph_origin, sub) in placed {
+                    if let Some(image) = strike.bitmap_image(glyph.0, sub) {
+                        blit_sprite(target, glyph_origin.0 + image.left, glyph_origin.1 + image.top, &image, color.a);
+                    }
+                }
+                return;
+            }
             let colors_map = strike.cached.resolve_color_layers(placed.iter().map(|(g, _, _)| g.0));
             let images_map = strike.resolve_images(
                 face,
@@ -813,6 +823,24 @@ impl Strike {
         made
     }
 
+    /// A bitmap-only face's glyph image at a subpixel step, cached by glyph and step; `None` when it has none.
+    fn bitmap_image(&self, glyph: u16, sub: (u8, u8)) -> Option<Arc<ColorImage>> {
+        let key = (glyph, sub.0, sub.1, 0);
+        if let Some(found) = self.cached.color_images.lock().unwrap().get(&key) {
+            return found.clone();
+        }
+        let made = match self.cached.system.image(glyph, sub.0 as f32 / 4.0, sub.1 as f32 / 4.0) {
+            GlyphImage::Bitmap { left, top, width, height, pixels } => Some(Arc::new(ColorImage { left, top, width, height, pixels })),
+            _ => None,
+        };
+        let mut images = self.cached.color_images.lock().unwrap();
+        if images.len() >= MAX_GLYPHS_PER_STRIKE {
+            images.clear();
+        }
+        images.insert(key, made.clone());
+        made
+    }
+
     fn resolve_images(&self, face: &Face, keys: impl Iterator<Item = (GlyphId, (u8, u8))>) -> HashMap<(u16, u8, u8), Option<Arc<GlyphMask>>> {
         let mut out = HashMap::new();
         let mut misses = Vec::new();
@@ -844,7 +872,7 @@ impl Strike {
                         match self.cached.system.image(glyph.0, sx, sy) {
                             GlyphImage::Mask { left, top, width, height, bw, coverage } => Some(GlyphMask { left, top, width, height, bw, coverage }),
                             GlyphImage::Outline | GlyphImage::Color => self.outline_mask(face, glyph, (sx, sy)),
-                            GlyphImage::Empty => None,
+                            GlyphImage::Bitmap { .. } | GlyphImage::Empty => None,
                         }
                     };
                     ((glyph.0, sub.0, sub.1), full_key, made.map(Arc::new))
@@ -879,7 +907,7 @@ impl Strike {
             match self.cached.system.image(glyph.0, sx, sy) {
                 GlyphImage::Mask { left, top, width, height, bw, coverage } => Some(GlyphMask { left, top, width, height, bw, coverage }),
                 GlyphImage::Outline | GlyphImage::Color => self.outline_mask(face, glyph, (sx, sy)),
-                GlyphImage::Empty => None,
+                GlyphImage::Bitmap { .. } | GlyphImage::Empty => None,
             }
         };
         let made = made.map(Arc::new);
