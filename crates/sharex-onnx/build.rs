@@ -1,15 +1,258 @@
-//! Links Apple Clang's `clang_rt.osx` static runtime on macOS so `ort-sys` CoreML objects
-//! referencing `___isPlatformVersionAtLeast` link cleanly.
+//! Puts Microsoft's ONNX Runtime shared library next to the executables, where `sharex_onnx::environment` loads it
+//! the first time a model runs. These are the files of the NuGet packages the C# app ships
+//! (`Microsoft.ML.OnnxRuntime.DirectML` on Windows, with `Microsoft.AI.DirectML`), and `Microsoft.ML.OnnxRuntime` on
+//! Linux and macOS, all at the version the C# app uses. Microsoft's build picks its AVX2 and AVX-512 kernels at run
+//! time, so it loads on any x86-64 CPU; the prebuilt library `ort` would link statically needs AVX in its static
+//! initialisers and stopped every executable that linked it on a CPU without (#679).
+//!
+//! Each package's licence and third-party notices go in `Licenses/` beside the executables, as the C# app ships them.
+//!
+//! The packages are downloaded once into the user's cache folder and checked against their SHA-256 hash. When the
+//! download is not possible (offline, `CARGO_NET_OFFLINE`, `SHAREX_ONNXRUNTIME_SKIP_DOWNLOAD`), the build still
+//! succeeds with a warning; OCR and the Background remover then report that ONNX Runtime is missing, and
+//! `ORT_DYLIB_PATH` can point at a library instead.
+//!
+//! On macOS it also links Apple Clang's `clang_rt.osx` static runtime, which the statically linked `ort-sys` CoreML
+//! objects needed for `___isPlatformVersionAtLeast`. Nothing links ONNX Runtime statically any more, so nothing should
+//! reference it now and the linker takes nothing from the archive; it stays until a macOS release build has run
+//! without it.
 
+use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
+
+use sha2::{Digest, Sha256};
+
+struct Package {
+    id: &'static str,
+    version: &'static str,
+    sha256: &'static str,
+    /// The licence file at the package's root.
+    license: &'static str,
+}
+
+const ONNXRUNTIME: Package = Package {
+    id: "Microsoft.ML.OnnxRuntime",
+    version: "1.24.4",
+    sha256: "4b978d5065b85e7004b6c6f60ca494bd978fbe6836cbf0a0b52d82b61ab99638",
+    license: "LICENSE",
+};
+const ONNXRUNTIME_DIRECTML: Package = Package {
+    id: "Microsoft.ML.OnnxRuntime.DirectML",
+    version: "1.24.4",
+    sha256: "57e9f11b73437bef7a309496135d4c1f96b1a8e9ddba60013fa27bfc1d788681",
+    license: "LICENSE",
+};
+const DIRECTML: Package = Package {
+    id: "Microsoft.AI.DirectML",
+    version: "1.15.4",
+    sha256: "4e7cb7ddce8cf837a7a75dc029209b520ca0101470fcdf275c1f49736a3615b9",
+    license: "LICENSE.txt",
+};
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+    println!("cargo:rerun-if-changed=build.rs");
+    for var in ["CARGO_NET_OFFLINE", "SHAREX_ONNXRUNTIME_SKIP_DOWNLOAD"] {
+        println!("cargo:rerun-if-env-changed={var}");
+    }
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    if os == "macos" {
+        link_clang_rt_osx();
+    }
+    // (package, file in the package) for each library that goes next to the executables.
+    let libraries: Vec<(&Package, String)> = match (os.as_str(), arch.as_str()) {
+        ("windows", "x86_64" | "aarch64") => {
+            let (rid, dml) = if arch == "x86_64" { ("win-x64", "x64-win") } else { ("win-arm64", "arm64-win") };
+            vec![
+                (&ONNXRUNTIME_DIRECTML, format!("runtimes/{rid}/native/onnxruntime.dll")),
+                (&ONNXRUNTIME_DIRECTML, format!("runtimes/{rid}/native/onnxruntime_providers_shared.dll")),
+                (&DIRECTML, format!("bin/{dml}/DirectML.dll")),
+            ]
+        }
+        ("linux", "x86_64" | "aarch64") => {
+            let rid = if arch == "x86_64" { "linux-x64" } else { "linux-arm64" };
+            vec![
+                (&ONNXRUNTIME, format!("runtimes/{rid}/native/libonnxruntime.so")),
+                (&ONNXRUNTIME, format!("runtimes/{rid}/native/libonnxruntime_providers_shared.so")),
+            ]
+        }
+        ("macos", "aarch64") => vec![(&ONNXRUNTIME, "runtimes/osx-arm64/native/libonnxruntime.dylib".to_owned())],
+        _ => {
+            println!("cargo:warning=Microsoft ships no ONNX Runtime for {arch} {os}: OCR and the Background remover will not run there.");
+            return;
+        }
+    };
+
+    let Some(profile_dir) = profile_dir() else {
         return;
+    };
+    // The library goes next to the executables and next to the test binaries in `deps`, as `ort`'s `copy-dylibs` put
+    // `DirectML.dll`. Each package's licence and third-party notices go in `Licenses/`, which ships beside the
+    // executables as the C# app's `Licenses` folder does, named after the package as there.
+    let mut files: Vec<(&Package, String, Vec<PathBuf>)> = Vec::new();
+    for (package, entry) in libraries {
+        let name = entry.rsplit('/').next().unwrap().to_owned();
+        let targets = vec![profile_dir.join(&name), profile_dir.join("deps").join(&name), profile_dir.join("examples").join(&name)];
+        if !files.iter().any(|(p, _, _)| p.id == package.id) {
+            for (notice, suffix) in [(package.license, "license"), ("ThirdPartyNotices.txt", "ThirdPartyNotices")] {
+                let target = profile_dir.join("Licenses").join(format!("{}_{suffix}.txt", package.id));
+                files.push((package, notice.to_owned(), vec![target]));
+            }
+        }
+        files.push((package, entry, targets));
     }
 
+    let offline = std::env::var_os("CARGO_NET_OFFLINE").is_some_and(|v| v == "true")
+        || std::env::var_os("SHAREX_ONNXRUNTIME_SKIP_DOWNLOAD").is_some_and(|v| !v.is_empty());
+    let cache = cache_dir();
+    // A package that could not be had is not tried again for its next file.
+    let mut failed: Vec<(&str, String)> = Vec::new();
+    for (package, entry, targets) in &files {
+        let name = entry.rsplit('/').next().unwrap();
+        // While one is missing the script runs again on every build, so it fills them in once the download works.
+        for target in targets {
+            println!("cargo:rerun-if-changed={}", target.display());
+        }
+        let earlier = failed.iter().find(|(id, _)| *id == package.id).map(|(_, e)| e.clone());
+        let result = match earlier {
+            Some(e) => Err(e),
+            None => extracted_file(&cache, package, entry, offline).inspect_err(|e| failed.push((package.id, e.clone()))),
+        };
+        let extracted = match result {
+            Ok(path) => path,
+            Err(e) => {
+                println!("cargo:warning={name} of {} could not be put next to the executables; without ONNX Runtime OCR and the Background remover will not run: {e}", package.id);
+                continue;
+            }
+        };
+        for target in targets {
+            if let Err(e) = copy_if_changed(&extracted, target) {
+                println!("cargo:warning={name} could not be copied: {e}");
+            }
+        }
+    }
+}
+
+/// `<target>/<profile>`. OUT_DIR is `<target>/<profile>/build/<pkg>-<hash>/out`, or
+/// `<target>/<profile>/build/<pkg>/<hash>/out` with Cargo's newer build directory layout.
+fn profile_dir() -> Option<PathBuf> {
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR")?);
+    out_dir.ancestors().find(|a| a.file_name().is_some_and(|n| n == "build")).and_then(Path::parent).map(Path::to_path_buf)
+}
+
+/// One cache for every checkout, as `ort-sys` kept its downloads, so another checkout doesn't download the packages again
+/// (214 MB for Windows, 125 MB for Linux and macOS).
+fn cache_dir() -> PathBuf {
+    // The build script runs on the host, so these are the host's conventions.
+    let home = |var: &str| std::env::var_os(var).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let base = home("SHAREX_ONNXRUNTIME_CACHE")
+        .or_else(|| if cfg!(windows) { home("LOCALAPPDATA") } else { None })
+        .or_else(|| home("XDG_CACHE_HOME"))
+        .or_else(|| {
+            let home = home("HOME")?;
+            Some(if cfg!(target_os = "macos") { home.join("Library/Caches") } else { home.join(".cache") })
+        })
+        // No per-user folder: this build's own folder, never the shared temp folder, where another user could put a library.
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("OUT_DIR").unwrap()));
+    println!("cargo:rerun-if-env-changed=SHAREX_ONNXRUNTIME_CACHE");
+    base.join("sharex-build").join("onnxruntime")
+}
+
+/// The package's file, extracted once into the cache next to the checked package.
+fn extracted_file(cache: &Path, package: &Package, entry: &str, offline: bool) -> Result<PathBuf, String> {
+    let folder = cache.join(format!("{}.{}", package.id.to_lowercase(), package.version));
+    let extracted = folder.join(entry);
+    if extracted.is_file() {
+        return Ok(extracted);
+    }
+    let nupkg = folder.join(format!("{}.{}.nupkg", package.id.to_lowercase(), package.version));
+    if !sha256(&nupkg).is_ok_and(|hash| hash == package.sha256) {
+        if offline {
+            return Err(format!("{} {} is not in {} and downloads are off", package.id, package.version, folder.display()));
+        }
+        download(package, &nupkg)?;
+    }
+    let file = fs::File::open(&nupkg).map_err(|e| e.to_string())?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("{}: {e}", nupkg.display()))?;
+    let mut source = archive.by_name(entry).map_err(|e| format!("{entry} in {}: {e}", nupkg.display()))?;
+    let mut bytes = Vec::new();
+    source.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    // An extracted file only ever lands whole, from a checked package, so one another build put there first is good.
+    if let Err(e) = write_atomically(&extracted, &bytes)
+        && !extracted.is_file()
+    {
+        return Err(e);
+    }
+    Ok(extracted)
+}
+
+fn download(package: &Package, to: &Path) -> Result<(), String> {
+    let url = format!("https://www.nuget.org/api/v2/package/{}/{}", package.id, package.version);
+    println!("cargo:warning=Downloading {} {} (once, into {})", package.id, package.version, to.parent().unwrap().display());
+    // A stalled download ends in the warning instead of hanging the build.
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(30))
+        .timeout_read(Duration::from_secs(120))
+        .try_proxy_from_env(true)
+        .build();
+    let response = agent.get(&url).call().map_err(|e| format!("{url}: {e}"))?;
+    let mut bytes = Vec::new();
+    response.into_reader().take(1 << 30).read_to_end(&mut bytes).map_err(|e| format!("{url}: {e}"))?;
+    let hash = hex(&Sha256::digest(&bytes));
+    if hash != package.sha256 {
+        return Err(format!("{url} has SHA-256 {hash}, expected {}", package.sha256));
+    }
+    match write_atomically(to, &bytes) {
+        // Another build may have put the checked package there first and be reading it.
+        Err(_) if sha256(to).is_ok_and(|hash| hash == package.sha256) => Ok(()),
+        result => result,
+    }
+}
+
+/// Written beside the target and renamed, so a build never sees half a file and a running process keeps the library
+/// it has open (Linux and macOS; on Windows the rename fails while it is loaded).
+fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    replace_atomically(path, |temp| fs::File::create(temp).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all())))
+}
+
+fn replace_atomically(path: &Path, write: impl FnOnce(&Path) -> std::io::Result<()>) -> Result<(), String> {
+    let folder = path.parent().unwrap();
+    fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let temp = folder.join(format!(".{}.{}.tmp", path.file_name().unwrap().to_string_lossy(), std::process::id()));
+    write(&temp).and_then(|()| fs::rename(&temp, path)).map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        format!("{}: {e}", path.display())
+    })
+}
+
+fn sha256(path: &Path) -> std::io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher)?;
+    Ok(hex(&hasher.finalize()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// The libraries are large, so a copy that already has the same size and is not older is kept. A running ShareX or
+// test binary holds the library open on Windows; the copy then fails with a warning and the old one stays.
+fn copy_if_changed(from: &Path, to: &Path) -> Result<(), String> {
+    if let (Ok(a), Ok(b)) = (fs::metadata(from), fs::metadata(to))
+        && a.len() == b.len()
+        && matches!((a.modified(), b.modified()), (Ok(x), Ok(y)) if y >= x)
+    {
+        return Ok(());
+    }
+    replace_atomically(to, |temp| fs::copy(from, temp).map(|_| ()))
+}
+
+fn link_clang_rt_osx() {
+    println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
     if let Some(dir) = find_clang_rt_osx_dir() {
         println!("cargo:rustc-link-search=native={}", dir.display());
         println!("cargo:rustc-link-lib=static=clang_rt.osx");
@@ -44,10 +287,10 @@ fn find_clang_rt_osx_dir() -> Option<PathBuf> {
             }
         } else {
             let path = Path::new(&stdout);
-            if path.is_file() {
-                if let Some(parent) = path.parent() {
-                    return Some(parent.to_path_buf());
-                }
+            if path.is_file()
+                && let Some(parent) = path.parent()
+            {
+                return Some(parent.to_path_buf());
             }
         }
     }

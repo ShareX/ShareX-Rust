@@ -103,12 +103,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cache/ort.pyke.io
-            ~/Library/Caches/ort.pyke.io
-            ~/AppData/Local/ort.pyke.io
-          key: ort-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+            ~/.cache/sharex-build/onnxruntime
+            ~/Library/Caches/sharex-build/onnxruntime
+            ~/AppData/Local/sharex-build/onnxruntime
+          key: onnxruntime-${{ runner.os }}-${{ hashFiles('crates/sharex-onnx/build.rs') }}
           restore-keys: |
-            ort-${{ runner.os }}-
+            onnxruntime-${{ runner.os }}-
 
       # Only pushes to rust save the cache; pull requests restore it. A new prefix starts a cache for the updated ci profile.
       - uses: Swatinem/rust-cache@v2
