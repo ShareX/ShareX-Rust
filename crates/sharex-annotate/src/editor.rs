@@ -481,6 +481,7 @@ impl Editor {
         self.coalesce = None;
         self.interaction = Interaction::Idle;
         self.pending_crop = None;
+        self.renumber_steps();
         Changes { content: true, selection: true, image: image_changed }
     }
 
@@ -550,8 +551,8 @@ impl Editor {
         let before = self.snapshot();
         self.document.annotations.clear();
         self.selected = None;
-        self.next_step_number = 1;
         self.push_undo(before);
+        self.renumber_steps();
         Changes::SELECTION
     }
 
@@ -617,7 +618,14 @@ impl Editor {
         self.document.annotations.clear();
         self.selected = None;
         self.push_undo(before);
+        self.renumber_steps();
         Changes::ALL
+    }
+
+    /// The starting number picker (`OnStepStartNumberChanged`).
+    pub fn set_step_start_number(&mut self, number: i32) {
+        self.step_start_number = number.clamp(1, 10);
+        self.renumber_steps();
     }
 
     fn renumber_steps(&mut self) {
@@ -630,7 +638,8 @@ impl Editor {
                 _ => None,
             })
             .max();
-        self.next_step_number = max.map_or(1, |m| m + 1);
+        // `RecalculateNumberCounter`: after the highest number in use, and never below the chosen start number.
+        self.next_step_number = max.map_or(1, |m| m + 1).max(self.step_start_number);
     }
 
     // ----- crop -----
@@ -1668,6 +1677,71 @@ mod tests {
             })
             .collect();
         assert_eq!(numbers, vec![1, 2]);
+    }
+
+    fn click_step(e: &mut Editor, x: f32) {
+        e.set_tool(EditorTool::Step);
+        e.press(Point::new(x, 20.0), Modifiers::default());
+        e.release(Point::new(x, 20.0), Modifiers::default());
+    }
+
+    fn step_numbers(e: &Editor) -> Vec<i32> {
+        e.document
+            .annotations
+            .iter()
+            .filter_map(|a| match a.kind {
+                Kind::Step { number, .. } => Some(number),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn step_start_number_stays_after_deleting_steps() {
+        let mut e = editor();
+        e.set_step_start_number(3);
+        click_step(&mut e, 20.0);
+        click_step(&mut e, 80.0);
+        assert_eq!(step_numbers(&e), vec![3, 4]);
+
+        // Delete the selected step: the next one follows the highest left.
+        e.delete_selected();
+        assert_eq!(e.next_step_number, 4);
+        // Delete the last one too: back to the start number, not 1 (#V3 anomaly).
+        e.set_tool(EditorTool::Select);
+        e.press(Point::new(20.0, 20.0), Modifiers::default());
+        e.release(Point::new(20.0, 20.0), Modifiers::default());
+        e.delete_selected();
+        assert!(e.document.annotations.is_empty());
+        assert_eq!(e.next_step_number, 3);
+
+        click_step(&mut e, 20.0);
+        e.clear_annotations();
+        click_step(&mut e, 20.0);
+        assert_eq!(step_numbers(&e), vec![3]);
+    }
+
+    #[test]
+    fn step_start_number_counts_after_undo_and_redo() {
+        let mut e = editor();
+        e.set_step_start_number(5);
+        click_step(&mut e, 20.0);
+        e.undo();
+        assert_eq!(e.next_step_number, 5);
+        e.redo();
+        assert_eq!(e.next_step_number, 6);
+    }
+
+    /// `RecalculateNumberCounter`: choosing a start number below the numbers in use goes on after them.
+    #[test]
+    fn a_lower_step_start_number_does_not_repeat_numbers() {
+        let mut e = editor();
+        click_step(&mut e, 20.0);
+        click_step(&mut e, 80.0);
+        e.set_step_start_number(1);
+        assert_eq!(e.next_step_number, 3);
+        e.set_step_start_number(7);
+        assert_eq!(e.next_step_number, 7);
     }
 
     #[test]
