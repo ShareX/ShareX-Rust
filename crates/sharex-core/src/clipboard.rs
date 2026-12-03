@@ -52,9 +52,10 @@ pub fn copy_file(path: &Path) -> anyhow::Result<()> {
     copy_files(&[path])
 }
 
-/// `CopyImageFromFile`.
+/// `CopyImageFromFile`: the image is loaded as `SkiaImageHelpers.LoadImage` does (turned by its EXIF orientation when
+/// that setting is on).
 pub fn copy_image_from_file(path: &Path) -> anyhow::Result<()> {
-    copy_image(&image::open(path)?.to_rgba8())
+    copy_image(&sharex_imaging::load_image(path)?)
 }
 
 /// `CopyTextFromFile`.

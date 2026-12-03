@@ -8733,6 +8733,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sharex-annotate",
+ "sharex-imaging",
  "sharex-l10n",
  "uuid",
  "windows-sys 0.61.2",
