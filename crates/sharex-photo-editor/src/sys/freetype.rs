@@ -586,8 +586,8 @@ impl Strike {
         let Some(mut source) = tiny_skia::Pixmap::new(bw as u32, bh as u32) else { return GlyphImage::Empty };
         for (row, out) in source.data_mut().chunks_exact_mut(bw as usize * 4).enumerate() {
             let line = unsafe { std::slice::from_raw_parts(buffer.offset(row as isize * pitch as isize), bw as usize * 4) };
-            for (px, bgra) in out.chunks_exact_mut(4).zip(line.chunks_exact(4)) {
-                px.copy_from_slice(&[bgra[2], bgra[1], bgra[0], bgra[3]]);
+            for (px, bgra) in out.as_chunks_mut::<4>().0.iter_mut().zip(line.as_chunks::<4>().0) {
+                *px = [bgra[2], bgra[1], bgra[0], bgra[3]];
             }
         }
         let Some(mut target) = tiny_skia::Pixmap::new(width, height) else { return GlyphImage::Empty };
@@ -604,7 +604,7 @@ impl Strike {
             crate::geometry::Matrix::concat(&crate::geometry::Matrix::concat(&to_bounds, &bitmap_matrix), &to_origin)
         };
         crate::resample::draw_image(&mut target, &source, &matrix, crate::resample::Sampling::LinearMipmapNearest, false);
-        let pixels = target.data().chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect();
+        let pixels = target.data().as_chunks::<4>().0.to_vec();
         GlyphImage::Bitmap { left, top, width, height, pixels }
     }
 }
