@@ -3,6 +3,9 @@
 //! in for: DirectWrite on Windows and fontconfig on Linux (the family list, the face a family name and style give, and
 //! the default face for a family that isn't installed). Elsewhere, and when these aren't there, `crate::font` uses
 //! the font database alone. macOS, where C# uses CoreText's names, keeps the font database's (#878).
+//!
+//! Glyph masks, outlines, advances and font metrics come from the scaler context Skia draws text with there:
+//! DirectWrite on Windows (#700), FreeType on Linux (#943). macOS (CoreText) still fills outlines (#1178).
 
 use std::path::PathBuf;
 
@@ -12,6 +15,8 @@ mod directwrite;
 mod wic;
 #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
 mod fontconfig;
+#[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+mod freetype;
 #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
 mod icu;
 
@@ -26,19 +31,28 @@ pub(crate) struct SystemFace {
     pub glyphs: Option<GlyphFace>,
 }
 
-/// A system font face Skia's scaler context draws glyph masks with (an `IDWriteFontFace` on Windows), by number.
+/// A system font face Skia's scaler context draws glyph masks with (an `IDWriteFontFace` on Windows, an `FT_Face` on
+/// Linux), by number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct GlyphFace(pub(crate) u32);
 
-/// What the system scaler context needs to know about a strike (`SkScalerContextRec` after `computeMatrices` with
-/// `kVertical`): the text size on the device, the rest of the matrix with that size taken out (`fSkXform`: scale x,
-/// skew y, skew x, scale y, as `DWRITE_MATRIX` holds them), and whether the mask is BW (aliased) or A8.
+/// What the system scaler context needs to know about a strike (`SkScalerContextRec`): the text size on the device
+/// and the rest of the matrix with that size taken out, as `computeMatrices` with `kVertical` gives them (`fSkXform`:
+/// scale x, skew y, skew x, scale y, as `DWRITE_MATRIX` holds them); whether the mask is BW (aliased) or A8; and the
+/// rec's own parts, which FreeType's scaler context decomposes with `kFull` after its typeface filters the rec: the
+/// font size and fake italic skew, the device matrix's linear part (`fPost2x2`: scale x, skew x, skew y, scale y),
+/// the hinting the font asks for and whether glyphs are positioned in subpixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct StrikeSpec {
     pub real_size: f32,
     pub xform: [f32; 4],
     pub aliased: bool,
+    pub size: f32,
+    pub skew_x: f32,
+    pub post: [f32; 4],
+    pub hinting: crate::font::Hinting,
+    pub subpixel: bool,
 }
 
 /// A glyph's image from the system scaler context, with its bounds relative to the glyph's whole-pixel origin.
@@ -56,23 +70,36 @@ pub(crate) enum GlyphImage {
 }
 
 /// A character's glyph as the system font manager maps it (`GetGlyphIndices` on Windows, which maps a symbol font's
-/// characters onto its symbol range); `None` where the core reads the font's own `cmap`.
+/// characters onto its symbol range; `FT_Get_Char_Index` on Linux); `None` where the core reads the font's own `cmap`.
 pub(crate) fn glyph_index(face: GlyphFace, c: char) -> Option<u16> {
     #[cfg(windows)]
     return directwrite::glyph_index(face, c);
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    return freetype::glyph_index(face, c);
+    #[cfg(not(any(windows, all(unix, not(target_vendor = "apple"), not(target_os = "android")))))]
     {
         let _ = (face, c);
         None
     }
 }
 
+/// The version of the system's glyph rasteriser where it has one that changes the glyphs from one version to the next
+/// (FreeType on Linux); `None` elsewhere.
+pub(crate) fn glyph_engine_version() -> Option<(u32, u32, u32)> {
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    return freetype::version();
+    #[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
+    None
+}
+
 /// The system scaler context for a strike, where Skia draws glyph masks through the system (`SkScalerContext_DW` on
-/// Windows); `None` elsewhere, where the core fills the outlines.
+/// Windows, `SkScalerContext_FreeType` on Linux); `None` elsewhere, where the core fills the outlines.
 pub(crate) fn strike(face: GlyphFace, spec: &StrikeSpec) -> Option<SystemStrike> {
     #[cfg(windows)]
     return directwrite::Strike::new(face, spec).map(SystemStrike);
-    #[cfg(not(windows))]
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+    return freetype::Strike::new(face, spec).map(SystemStrike);
+    #[cfg(not(any(windows, all(unix, not(target_vendor = "apple"), not(target_os = "android")))))]
     {
         let _ = (face, spec);
         None
@@ -108,69 +135,72 @@ pub(crate) struct SystemMetrics {
 }
 
 /// A strike of the system scaler context.
-pub(crate) struct SystemStrike(#[cfg(windows)] directwrite::Strike, #[cfg(not(windows))] ());
+pub(crate) struct SystemStrike(
+    #[cfg(windows)] directwrite::Strike,
+    #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))] freetype::Strike,
+    #[cfg(not(any(windows, all(unix, not(target_vendor = "apple"), not(target_os = "android")))))] (),
+);
+
+/// Calls a method of the platform's strike, or gives `$none` where there is none.
+macro_rules! on_strike {
+    ($self:ident, $none:expr, $call:ident($($arg:expr),*)) => {{
+        #[cfg(any(windows, all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
+        return $self.0.$call($($arg),*);
+        #[cfg(not(any(windows, all(unix, not(target_vendor = "apple"), not(target_os = "android")))))]
+        {
+            let _ = ($($arg,)*);
+            $none
+        }
+    }};
+}
 
 impl SystemStrike {
     /// The size the glyphs are drawn at (`fTextSizeRender`), which their outlines are built at too.
     pub(crate) fn render_size(&self) -> f32 {
-        #[cfg(windows)]
-        return self.0.render_size();
-        #[cfg(not(windows))]
-        0.0
+        on_strike!(self, 0.0, render_size())
     }
 
     /// The font's metrics in this strike (`generateFontMetrics`).
     pub(crate) fn metrics(&self) -> Option<SystemMetrics> {
-        #[cfg(windows)]
-        return self.0.metrics();
-        #[cfg(not(windows))]
-        None
+        on_strike!(self, None, metrics())
     }
 
     /// A glyph's advance in this strike (`setAdvance`); `None` for a glyph the font doesn't have.
     pub(crate) fn advance(&self, glyph: u16) -> Option<f32> {
-        #[cfg(windows)]
-        return self.0.advance(glyph);
-        #[cfg(not(windows))]
-        {
-            let _ = glyph;
-            None
-        }
+        on_strike!(self, None, advance(glyph))
     }
 
-    /// A glyph's outline at the render size, y down, as the system scaler context builds it (`generatePath` before
-    /// `fSkXform`), and whether it fills even-odd; `None` for a glyph the font doesn't have, or where the core reads
-    /// outlines from the font.
+    /// A glyph's outline as the system scaler context builds it (`generatePath`), y down, and whether it fills
+    /// even-odd: at the render size before `fSkXform` with DirectWrite, through the whole matrix with FreeType (see
+    /// [`Self::outlines_transformed`]); `None` for a glyph the font doesn't have, or where the core reads outlines from
+    /// the font.
     pub(crate) fn outline(&self, glyph: u16) -> Option<(Vec<OutlineVerb>, bool)> {
-        #[cfg(windows)]
-        return self.0.outline(glyph);
-        #[cfg(not(windows))]
-        {
-            let _ = glyph;
-            None
-        }
+        on_strike!(self, None, outline(glyph))
+    }
+
+    /// The device matrix's linear part (`fPost2x2`: scale x, skew x, skew y, scale y) as the typeface's `onFilterRec`
+    /// leaves it: with fontconfig's synthetic oblique in front on Linux, `post` itself elsewhere.
+    pub(crate) fn filtered_post(&self, post: [f32; 4]) -> [f32; 4] {
+        #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+        return self.0.filtered_post(post);
+        #[cfg(not(all(unix, not(target_vendor = "apple"), not(target_os = "android"))))]
+        post
+    }
+
+    /// Whether [`Self::outline`] gives outlines already through the strike's matrix (FreeType loads them through
+    /// `FT_Set_Transform`), so they aren't transformed by `fSkXform` again.
+    pub(crate) fn outlines_transformed(&self) -> bool {
+        cfg!(all(unix, not(target_vendor = "apple"), not(target_os = "android")))
     }
 
     /// A colour glyph's COLR layers (`TranslateColorGlyphRun`), or `None` when it has none.
     pub(crate) fn color_layers(&self, glyph: u16) -> Option<Vec<ColorLayer>> {
-        #[cfg(windows)]
-        return self.0.color_layers(glyph);
-        #[cfg(not(windows))]
-        {
-            let _ = glyph;
-            None
-        }
+        on_strike!(self, None, color_layers(glyph))
     }
 
     /// A glyph's image at a subpixel offset (quarters of a pixel).
     pub(crate) fn image(&self, glyph: u16, sub_x: f32, sub_y: f32) -> GlyphImage {
-        #[cfg(windows)]
-        return self.0.image(glyph, sub_x, sub_y);
-        #[cfg(not(windows))]
-        {
-            let _ = (glyph, sub_x, sub_y);
-            GlyphImage::Outline
-        }
+        on_strike!(self, GlyphImage::Outline, image(glyph, sub_x, sub_y))
     }
 }
 
