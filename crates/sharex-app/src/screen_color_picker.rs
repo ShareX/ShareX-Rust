@@ -109,12 +109,14 @@ impl ScreenColorPicker {
         let handles: Vec<AnyWindowHandle> = self.slots.values().map(|(_, h)| *h).collect();
         let done = self.done.take();
         cx.defer(move |cx| {
-            for h in handles {
-                let _ = h.update(cx, |_, window, _| window.remove_window());
-            }
             cx.default_global::<PickerOpen>().0 = false;
+            // Deliver the result before closing the overlays: GPUI's Wayland `write_to_clipboard` needs one of the
+            // app's windows focused, and closing the overlays first drops that focus before `done` copies.
             if let Some(done) = done {
                 done(result, cx);
+            }
+            for h in handles {
+                let _ = h.update(cx, |_, window, _| window.remove_window());
             }
         });
     }
@@ -513,5 +515,51 @@ mod tests {
         let middle = (MAGNIFIER_PIXEL_COUNT / 2) as f32 * MAGNIFIER_CELL;
         assert_eq!(middle, CENTER_FRAME_AT + 1.0);
         assert_eq!(middle + MAGNIFIER_CELL, CENTER_FRAME_AT + CENTER_FRAME - 1.0);
+    }
+
+    #[test]
+    fn complete_delivers_result_once_and_clears_picker_open() {
+        for incoming in [
+            Some(PickResult { color: [1, 2, 3], position: (10, 20), control: true }),
+            None,
+        ] {
+            let (platform, _) = crate::sys::test_platform::SilentStartupPlatform::new();
+            let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            let calls_run = calls.clone();
+
+            gpui::Application::with_platform(platform).run(move |cx| {
+                cx.spawn(async move |cx| {
+                    cx.update(|cx| {
+                        cx.default_global::<PickerOpen>().0 = true;
+                        let calls_done = calls_run.clone();
+                        let picker = cx.new(|cx| ScreenColorPicker {
+                            screen: FrozenScreen::new(image::RgbaImage::new(1, 1), (0, 0)),
+                            options: ScreenColorPickerOptions::default(),
+                            monitors: Vec::new(),
+                            slots: HashMap::new(),
+                            focus: cx.focus_handle(),
+                            pointer: None,
+                            color: None,
+                            magnifier: Vec::new(),
+                            action: PointerAction::None,
+                            done: Some(Box::new(move |result, cx| {
+                                let open = cx.default_global::<PickerOpen>().0;
+                                calls_done.borrow_mut().push((result, open));
+                            })),
+                            closing: false,
+                            close_watch: None,
+                            layer: false,
+                        });
+                        picker.update(cx, |this, cx| {
+                            this.complete(incoming, cx);
+                            this.complete(None, cx);
+                        });
+                    });
+                })
+                .detach();
+            });
+
+            assert_eq!(calls.borrow().as_slice(), &[(incoming, false)]);
+        }
     }
 }
