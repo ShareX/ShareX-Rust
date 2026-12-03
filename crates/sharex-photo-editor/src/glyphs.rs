@@ -732,14 +732,16 @@ impl Strike {
         let rec = Rec { size: font.size, skew_x: font.skew_x, post, hinting: font.hinting, subpixel: font.subpixel, aliased: font.aliased };
         let cached = cached_strike(face, real_size, xform, rec)?;
         // `computeAxisAlignmentForHText`, with `baselineSnap` on (SkFont's default): a baseline the device keeps
-        // horizontal positions in subpixels along x, one it turns vertical along y, any other along both.
+        // horizontal positions in subpixels along x, one it turns vertical along y, any other along both. It reads
+        // `fPost2x2` as the typeface filtered it (with fontconfig's synthetic oblique on Linux).
+        let axes = cached.system.filtered_post(post);
         const ROUND: f32 = 1.0 / 8.0;
         // Without subpixel positioning, glyphs are rounded to whole pixels on both axes (`SkGlyphPositionRoundingSpec`).
         let rounding = if font.aliased || !font.subpixel {
             Rounding { half: (0.5, 0.5), sub_x: false, sub_y: false }
-        } else if post[2] == 0.0 {
+        } else if axes[2] == 0.0 {
             Rounding { half: (ROUND, 0.5), sub_x: true, sub_y: false }
-        } else if post[0] == 0.0 {
+        } else if axes[0] == 0.0 {
             Rounding { half: (0.5, ROUND), sub_x: false, sub_y: true }
         } else {
             Rounding { half: (ROUND, ROUND), sub_x: true, sub_y: true }
@@ -948,6 +950,12 @@ impl Strike {
         let b = path.bounds();
         let (left, top, right, bottom) = (b.left().floor() as i32, b.top().floor() as i32, b.right().ceil() as i32, b.bottom().ceil() as i32);
         if right <= left || bottom <= top {
+            return None;
+        }
+        // `internalMakeGlyph` empties bounds that don't fit 16 bits, and `imageSize` gives no image to a glyph 8192 or
+        // more wide (`kMaxGlyphWidth`).
+        let fits = |v: i32| i16::try_from(v).is_ok();
+        if !(fits(left) && fits(top) && fits(right) && fits(bottom)) || right - left >= 1 << 13 {
             return None;
         }
         let (width, height) = ((right - left) as u32, (bottom - top) as u32);

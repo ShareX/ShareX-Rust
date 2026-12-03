@@ -189,8 +189,8 @@ pub fn show_tool(path: Option<PathBuf>, task: Option<TaskSettings>, cx: &mut App
 }
 
 fn open_file(path: &Path, task: Option<TaskSettings>, cx: &mut App) {
-    let img = match image::open(path) {
-        Ok(img) => img.into_rgba8(),
+    let img = match sharex_imaging::load_image(path) {
+        Ok(img) => img,
         Err(e) => {
             log::warn!("failed to open {} for image effects: {e}", path.display());
             return;
@@ -662,8 +662,8 @@ impl ImageEffectsWindow {
 
     /// `LoadImageFile`: an image file that can't be read leaves the image as it is.
     fn load_image_file(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        if let Ok(img) = image::open(path) {
-            self.replace_source(img.into_rgba8(), path.to_string_lossy().into_owned(), window, cx);
+        if let Ok(img) = sharex_imaging::load_image(path) {
+            self.replace_source(img, path.to_string_lossy().into_owned(), window, cx);
         }
     }
 
