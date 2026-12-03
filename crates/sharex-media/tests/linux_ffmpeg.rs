@@ -1,0 +1,113 @@
+//! The Linux backend end to end on a clip FFmpeg makes: open, length and size, the first frame, the filmstrip, play,
+//! seek, frame steps and the end. Skipped when there is no `ffmpeg` on `PATH`. The clip has no sound, so no audio
+//! device is ever opened.
+#![cfg(target_os = "linux")]
+
+use sharex_media::{Player, Status};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+fn ffmpeg() -> Option<PathBuf> {
+    let ok = Command::new("ffmpeg").arg("-version").output().is_ok_and(|o| o.status.success());
+    ok.then(|| PathBuf::from("ffmpeg"))
+}
+
+/// 2 s of 30 fps 64 x 48 test picture, every frame a key frame so seeks are cheap.
+fn clip(dir: &Path, ffmpeg: &Path) -> PathBuf {
+    let path = dir.join("clip: with colon.mp4");
+    let status = Command::new(ffmpeg)
+        .args(["-nostdin", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=30:duration=2", "-g", "1", "-pix_fmt", "yuv420p"])
+        .arg(&path)
+        .status()
+        .expect("running ffmpeg");
+    assert!(status.success());
+    path
+}
+
+fn until(what: &str, secs: f64, mut f: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !f() {
+        assert!(start.elapsed().as_secs_f64() < secs, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn plays_a_clip_through_ffmpeg() {
+    let Some(ffmpeg) = ffmpeg() else {
+        eprintln!("no ffmpeg on PATH: skipped");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("sharex-media-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = clip(&dir, &ffmpeg);
+    assert!(Player::supported());
+
+    let player = Player::open(&path, &ffmpeg).unwrap();
+    until("the clip to load", 20.0, || !matches!(player.status(), Status::Loading));
+    let Status::Ready(info) = player.status() else { panic!("{:?}", player.status()) };
+    assert!((info.duration - 2.0).abs() < 0.05, "{info:?}");
+    assert_eq!((info.width, info.height), (64, 48));
+
+    // Paused at the start with the first frame.
+    let first = player.take_frame().expect("the first frame");
+    assert_eq!((first.width, first.height, first.bgra.len()), (64, 48, 64 * 48 * 4));
+    assert!(first.position.abs() < 0.001);
+    assert!(first.bgra.chunks(4).all(|p| p[3] == 255));
+
+    let thumbs = sharex_media::thumbnails(&path, &ffmpeg, info.duration, 4, (32, 32), &Default::default()).unwrap();
+    assert_eq!(thumbs.iter().map(|f| f.position).collect::<Vec<_>>(), vec![0.0, 0.5, 1.0, 1.5]);
+    assert!(thumbs.iter().all(|f| (f.width, f.height) == (32, 24)));
+
+    // A paused seek shows the frame there; steps move one frame each way.
+    player.seek(1.0);
+    until("the seek", 20.0, || player.position() == 1.0);
+    let mut frame = None;
+    until("the frame at 1 s", 20.0, || {
+        frame = player.take_frame().or(frame.take());
+        frame.as_ref().is_some_and(|f| (f.position - 1.0).abs() < 0.01)
+    });
+    player.step(true);
+    until("a step forward", 20.0, || (player.position() - (1.0 + 1.0 / 30.0)).abs() < 0.005);
+    player.step(false);
+    player.step(false);
+    until("two steps back", 20.0, || (player.position() - (1.0 - 1.0 / 30.0)).abs() < 0.005);
+
+    // Playing moves on and reaches the end.
+    player.play();
+    until("playback", 20.0, || player.is_playing());
+    let from = player.position();
+    until("time to pass", 20.0, || player.position() > from + 0.3);
+    until("the end", 20.0, || player.is_ended());
+    assert!(!player.is_playing());
+    assert_eq!(player.position(), info.duration);
+
+    // Play again starts over.
+    player.play();
+    until("playing from the start", 20.0, || player.is_playing() && player.position() < 1.0);
+    player.pause();
+    until("the pause", 20.0, || !player.is_playing());
+    drop(player);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_missing_ffmpeg_or_a_non_video_fails_cleanly() {
+    let dir = std::env::temp_dir().join(format!("sharex-media-test-bad-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = dir.join("notes.txt");
+    std::fs::write(&text, "not a video").unwrap();
+
+    let player = Player::open(&text, Path::new("/nonexistent/ffmpeg")).unwrap();
+    until("the failure", 20.0, || !matches!(player.status(), Status::Loading));
+    let Status::Failed(message) = player.status() else { panic!("{:?}", player.status()) };
+    assert!(message.contains("FFmpeg was not found"), "{message}");
+
+    if let Some(ffmpeg) = ffmpeg() {
+        let player = Player::open(&text, &ffmpeg).unwrap();
+        until("the failure", 20.0, || !matches!(player.status(), Status::Loading));
+        assert!(matches!(player.status(), Status::Failed(_) | Status::Invalid), "{:?}", player.status());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

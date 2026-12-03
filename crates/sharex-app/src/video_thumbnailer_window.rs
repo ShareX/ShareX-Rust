@@ -27,11 +27,16 @@ use sharex_ui::{dialog, fields, hsla, Theme};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-/// `CheckFFmpeg`: the FFmpeg executable the task uses, or a message saying it is missing.
-pub(crate) fn check_ffmpeg(task: &TaskSettings, cx: &mut App) -> Option<PathBuf> {
+/// The FFmpeg executable the task uses, found or not.
+pub(crate) fn ffmpeg_path(task: &TaskSettings, cx: &App) -> PathBuf {
     let state = AppState::get(cx);
     let app = sharex_core::paths::application_folder();
-    let path = sharex_record::ffmpeg::resolve_ffmpeg_path(&task.capture().ffmpeg_options, Some(&state.paths.personal_folder), Some(&app));
+    sharex_record::ffmpeg::resolve_ffmpeg_path(&task.capture().ffmpeg_options, Some(&state.paths.personal_folder), Some(&app))
+}
+
+/// `CheckFFmpeg`: the FFmpeg executable the task uses, or a message saying it is missing.
+pub(crate) fn check_ffmpeg(task: &TaskSettings, cx: &mut App) -> Option<PathBuf> {
+    let path = ffmpeg_path(task, cx);
     if path.is_file() {
         return Some(path);
     }
