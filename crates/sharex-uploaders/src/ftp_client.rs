@@ -25,7 +25,6 @@ use std::time::{Duration, Instant};
 use suppaftp::types::FileType;
 use suppaftp::{FtpError, Mode, RustlsConnector, RustlsFtpStream, Status, TlsConnector};
 
-const CHUNK: usize = 32 * 1024;
 
 pub struct FtpTransfer {
     account: FtpAccount,
@@ -273,7 +272,7 @@ impl RemoteTransfer for FtpTransfer {
         let _ = tcp.set_write_timeout(Some(self.options.timeout));
         session.sockets.add_data(tcp);
         let mut progress = ProgressManager::new(data.len() as u64, Instant::now());
-        for chunk in data.chunks(CHUNK) {
+        for chunk in data.chunks(crate::http::buffer_size()) {
             if job.is_cancelled() {
                 session.sockets.shutdown_all();
                 drop(stream);
