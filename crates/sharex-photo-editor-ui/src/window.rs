@@ -191,6 +191,8 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
     };
     cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        // Its text boxes' Cut, Copy and Paste flyout is `PhotoEditorTheme`'s, not Fluent's.
+        sharex_ui::text_menu::set_flyout_look(window, cx, true, crate::menu_bar::text_box_flyout_look);
         let settings_panels = settings.panels.clone();
         let (settings_foreground, settings_background) = (settings.foreground.clone(), settings.background.clone());
         // `Settings.Swatches.AddRange(DefaultSwatches)` when the window opens with none.
@@ -257,11 +259,20 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
         // `ApplyVisibility` refreshes the start screen as it first shows.
         view.update(cx, |v, _| v.refresh_start_screen());
         // When the control with the keyboard goes (a flyout or the bar closing round it), the window takes the
-        // keyboard back, so its keys reach the editor again.
+        // keyboard back, so its keys reach the editor again. A flyout that closes gives it back to what it took it from
+        // ([`sharex_ui::flyout::focus_to_give_back`]): the text box a Cut, Copy and Paste flyout opened on keeps its
+        // keyboard, as in C# (#1241).
         view.update(cx, |_, cx| {
             cx.on_focus_lost(window, |v, window, cx| {
                 let root = v.focus.clone();
-                window.focus(&root, cx);
+                match sharex_ui::flyout::focus_to_give_back(window, cx).filter(|f| root.contains(f, window)) {
+                    Some(target) => {
+                        window.focus(&target, cx);
+                        // GPUI draws no frame for a focus moved here, and only a frame gives the box its text input back.
+                        window.defer(cx, |window, _| window.refresh());
+                    }
+                    None => window.focus(&root, cx),
+                }
             })
             .detach();
         });
@@ -1649,8 +1660,9 @@ impl Render for PhotoEditorWindow {
                     return;
                 }
                 // An open context menu or flyout keeps every key (#1216), the text box's Escape and Ctrl+Enter too: the
-                // menu handles them (Escape closes it), and the text box stays open.
-                if v.dock.menu.is_some() {
+                // menu handles them (Escape closes it), and the text box stays open. The text box's own Cut, Copy and
+                // Paste flyout is one too (#1241).
+                if v.dock.menu.is_some() || sharex_ui::flyout::has_focus(window) {
                     return;
                 }
                 let k = &e.keystroke;
