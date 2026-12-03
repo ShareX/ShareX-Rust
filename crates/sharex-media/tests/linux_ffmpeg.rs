@@ -170,7 +170,7 @@ fn seeks_and_steps_follow_the_frames_own_times() {
 }
 
 /// MPEG-TS, where a seek can land well past the time asked for: a paused seek still shows the frame at that time,
-/// and steps move one frame.
+/// steps move one frame, and playing after a seek, or seeking while playing, starts from that frame.
 #[test]
 fn mpeg_ts_seeks_show_the_frame_asked_for() {
     let Some(ffmpeg) = ffmpeg() else {
@@ -205,6 +205,30 @@ fn mpeg_ts_seeks_show_the_frame_asked_for() {
         player.step(false);
         until("a step back", 20.0, || (player.position() - shown).abs() < 0.002);
     }
+    // Playing after a paused seek starts with the frame shown there, and plays on.
+    let playing_from = |t: f64| {
+        let mut first = None;
+        until(&format!("frames playing from {t}"), 20.0, || {
+            // A frame from before a seek while playing is from much later in this clip: not this play's.
+            if let Some(f) = player.take_frame().filter(|f| f.position < t + 0.5) {
+                first.get_or_insert(f.position);
+            }
+            // The position can still be the one before the seek for a moment.
+            first.is_some() && player.is_playing() && (t + 0.3..t + 2.0).contains(&player.position())
+        });
+        assert!(!player.is_ended());
+        let first = first.expect("a frame while playing");
+        assert!(first <= t + 1.0 / 30.0 + 1e-6 && first > t - 1.0 / 30.0 - 1e-6, "the first frame from {t} was at {first}");
+    };
+    player.seek(4.25);
+    frame_at(4.25);
+    player.play();
+    playing_from(4.25);
+    // A seek while playing goes on playing from there.
+    player.seek(1.6);
+    playing_from(1.6);
+    player.pause();
+    until("the pause", 20.0, || !player.is_playing());
     // Near the end, the last frame.
     player.seek(info.duration - 0.01);
     frame_at(info.duration - 0.01);

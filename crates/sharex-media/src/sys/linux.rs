@@ -344,8 +344,8 @@ impl Source {
         Ok(found)
     }
 
-    /// The times of the frames from `from` up to `to`, decoded but not converted or copied out.
-    fn frame_times(&self, from: f64, to: f64) -> Result<Vec<f64>> {
+    /// The times of the frames from `from` up to `to`, decoded but not converted or copied out. Killing `slot` stops it.
+    fn frame_times(&self, from: f64, to: f64, slot: &Slot) -> Result<Vec<f64>> {
         let from = from.max(0.0);
         if to <= from {
             return Ok(Vec::new());
@@ -354,8 +354,7 @@ impl Source {
         c.args(["-map", &format!("0:v:{}", self.video), "-an", "-sn", "-dn", "-vf", "showinfo", "-fps_mode", "passthrough", "-f", "null", "-"]);
         let mut child = c.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().with_context(|| format!("running FFmpeg ({})", self.ffmpeg.display()))?;
         let stderr = child.stderr.take().context("FFmpeg's messages")?;
-        let slot = Slot::default();
-        register(&slot, child);
+        register(slot, child);
         // Read until the first frame past `to`, then stop FFmpeg (`-t` counts differently with `-copyts`).
         let mut info = ffmpeg_info::ShowInfo::default();
         let mut times = Vec::new();
@@ -367,7 +366,7 @@ impl Source {
                 times.push(t);
             }
         }
-        reap(&slot);
+        reap(slot);
         Ok(times)
     }
 
@@ -388,19 +387,29 @@ impl Source {
         }))
     }
 
-    /// The frame shown at `t`: the last one starting at or before it, found by the frames' own times (the frame rate
-    /// can vary), or the first one when none starts before `t`.
-    fn still(&self, t: f64) -> Result<Option<Frame>> {
+    /// Where to decode from to show the frame at `t` first, and that frame's time: the last frame starting at or
+    /// before `t`, found by the frames' own times (the frame rate can vary), or `None` when none starts by `t`. The
+    /// seek point reaches back far enough that decoding from it lists that frame, since a seek nearer `t` can land past
+    /// it (MPEG-TS).
+    fn start_point(&self, t: f64, slot: &Slot) -> Result<(f64, Option<f64>)> {
         let mut back = (4.0 / self.fps).max(0.5);
         loop {
             let from = (t - back).max(0.0);
-            if let Some(&p) = self.frame_times(from, t + 0.000001)?.last() {
-                return self.frame_at(from, p);
+            if let Some(&p) = self.frame_times(from, t + 0.000001, slot)?.last() {
+                return Ok((from, Some(p)));
             }
             if from <= 0.0 {
-                return self.first_at(t);
+                return Ok((0.0, None));
             }
             back *= 4.0;
+        }
+    }
+
+    /// The frame shown at `t`, or the first one when none starts before `t`.
+    fn still(&self, t: f64) -> Result<Option<Frame>> {
+        match self.start_point(t, &Slot::default())? {
+            (from, Some(p)) => self.frame_at(from, p),
+            (_, None) => self.first_at(t),
         }
     }
 
@@ -415,7 +424,7 @@ impl Source {
                 // From before the frame shown: a seek can land past where it was asked to, so the list must reach back
                 // to the frame shown for the frames after it to be its neighbours.
                 let from = (shown - back).max(0.0);
-                let times = self.frame_times(from, shown + span)?;
+                let times = self.frame_times(from, shown + span, &Slot::default())?;
                 if from > 0.0 && times.first().is_none_or(|&t| t > shown + 0.000001) {
                     back *= 4.0;
                     continue;
@@ -429,7 +438,7 @@ impl Source {
                 }
             } else {
                 let from = (shown - span).max(0.0);
-                let times = self.frame_times(from, shown - 0.000001)?;
+                let times = self.frame_times(from, shown - 0.000001, &Slot::default())?;
                 if times.len() >= n {
                     break Some((from, times[times.len() - n]));
                 }
@@ -529,7 +538,10 @@ impl Session {
                 let size = (source.probe.width, source.probe.height);
                 let first = Instant::now();
                 let mut last = at;
-                let result = source.decode(at - 1.0 / source.fps + 0.001, None, None, size, &slot, |frame| {
+                // From the seek point that reaches the frame shown at `at` (a direct seek can land past it), passing
+                // on frames from that one.
+                let start = source.start_point(at, &slot);
+                let result = start.and_then(|(from, p)| source.decode(from, Some(p.unwrap_or(at) - 0.0001), None, size, &slot, |frame| {
                     let due = frame.position;
                     loop {
                         if stop.load(Ordering::Relaxed) {
@@ -551,7 +563,7 @@ impl Session {
                     s.frame = Some(frame);
                     s.version += 1;
                     true
-                });
+                }));
                 if !stop.load(Ordering::Relaxed) {
                     *end.lock().unwrap_or_else(|e| e.into_inner()) = Some(result.map(|_| last).map_err(|e| format!("{e:#}")));
                 }
