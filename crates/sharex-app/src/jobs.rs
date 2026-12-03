@@ -730,9 +730,14 @@ fn open_editor_on_file(path: &std::path::Path, task: Option<TaskSettings>, optio
                 open_background_panel: background,
                 ..Default::default()
             };
-            if let Err(e) = sharex_editor::open_editor_window(image, Some(path.to_path_buf()), options, config, crate::photo_editor::target_screen(cx), cx) {
-                log::error!("{e:#}");
-            }
+            // Deferred: the task list, thumbnails and Ctrl+E call this inside the main window's update, where
+            // `target_screen` can't read the main window's monitor.
+            let path = path.to_path_buf();
+            cx.defer(move |cx| {
+                if let Err(e) = sharex_editor::open_editor_window(image, Some(path), options, config, crate::photo_editor::target_screen(cx), cx) {
+                    log::error!("{e:#}");
+                }
+            });
         }
         Err(e) => log::error!("{e:#}"),
     }
