@@ -560,9 +560,9 @@ fn glyphs_render_as_csharp_on_linux() {
         let golden = &goldens[&format!("glyphs/{}", case.name)];
         if family.is_empty() {
             // C# found no face (`FromFamilyName` gave null and SkiaSharp's `SKTypeface.Default` is empty on Linux), so
-            // it drew nothing; Rust draws with fontconfig's default face instead (D128).
+            // it drew nothing; Rust draws with fontconfig's default face instead (D129).
             assert!(golden.rgba.iter().skip(3).step_by(4).all(|&a| a == 0), "{}: C# drew text without a face", case.name);
-            println!("{}: C# drew nothing without a face (D128), skipped", case.name);
+            println!("{}: C# drew nothing without a face (D129), skipped", case.name);
             continue;
         }
         let font = case.text.font();

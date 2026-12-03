@@ -293,7 +293,7 @@ impl VideoTrimmerWindow {
         if !path.is_file() {
             return self.fail(tr(t::VideoTrimmer_InvalidVideo).to_owned(), window, cx);
         }
-        match Player::open(&path) {
+        match Player::open(&path, &crate::video_thumbnailer_window::ffmpeg_path(&self.task, cx)) {
             Ok(player) => self.player = Some(player),
             Err(e) => self.fail(e.to_string(), window, cx),
         }
@@ -372,7 +372,8 @@ impl VideoTrimmerWindow {
         self.load_cancel = Some(cancel.clone());
         let duration = self.duration;
         let worker = cancel.clone();
-        let work = cx.background_executor().spawn(async move { sharex_media::thumbnails(&path, duration, CELLS, (160, 90), &worker) });
+        let ffmpeg = crate::video_thumbnailer_window::ffmpeg_path(&self.task, cx);
+        let work = cx.background_executor().spawn(async move { sharex_media::thumbnails(&path, &ffmpeg, duration, CELLS, (160, 90), &worker) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
