@@ -814,7 +814,8 @@ impl Editor {
                             let end = if mods.shift { snap_45(origin, p) } else { p };
                             a.set_segment_ends(origin, end);
                         }
-                        Kind::Step { .. } => {}
+                        // A speech balloon starts where it was clicked and fits its text, as a text does.
+                        Kind::Step { .. } | Kind::SpeechBalloon { .. } => {}
                         // The cursor follows the pointer at its own size.
                         Kind::Image { .. } if tool == EditorTool::Cursor => {
                             let (w, h) = (a.end.x - a.start.x, a.end.y - a.start.y);
@@ -882,7 +883,7 @@ impl Editor {
             }
             Interaction::Drawing { id, origin, .. } => {
                 let tool = self.tool;
-                let size_based = !matches!(tool, EditorTool::Step | EditorTool::Freehand | EditorTool::Text | EditorTool::Cursor);
+                let size_based = !matches!(tool, EditorTool::Step | EditorTool::Freehand | EditorTool::Text | EditorTool::SpeechBalloon | EditorTool::Cursor);
                 let too_small = size_based && (p.x - origin.x).abs() < MIN_SHAPE_SIZE && (p.y - origin.y).abs() < MIN_SHAPE_SIZE;
                 let freehand_empty = matches!(self.document.find(id).map(|a| &a.kind), Some(Kind::Freehand { points, .. }) if points.len() < 2);
                 if too_small || freehand_empty {
@@ -1401,15 +1402,15 @@ mod tests {
         assert_eq!((e.document.width(), e.document.height()), (180, 60));
     }
     #[test]
-    fn speech_balloon_is_drawn_then_edited_and_undoes_as_one_step() {
+    fn speech_balloon_starts_on_a_click_then_is_edited_and_undoes_as_one_step() {
         let mut e = editor();
         e.set_tool(EditorTool::SpeechBalloon);
         e.options.speech_balloon_fill_color = Rgba8::TRANSPARENT;
-        draw(&mut e, Point::new(10.0, 10.0), Point::new(30.0, 25.0));
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(10.0, 10.0));
         let id = e.editing_text().expect("the new balloon is edited");
         let (w, h) = e.font_fit_for_test("", id);
         let a = e.document.find(id).unwrap();
-        // Too small for its text box: fitted to one empty line, the tail under the new body.
+        // Fitted to one empty line, the tail under the body.
         assert_eq!(a.rect(), Rect::new(10.0, 10.0, 10.0 + w, 10.0 + h));
         assert_eq!(a.balloon_tail(), Some(Point::new(10.0 + w / 2.0, 10.0 + h + crate::balloon::DEFAULT_TAIL_OFFSET)));
         // A transparent fill becomes white against a dark (here transparent) border.
@@ -1464,10 +1465,11 @@ mod tests {
     fn a_speech_balloon_fits_its_text_while_typed_and_keeps_a_later_resize() {
         let mut e = editor();
         e.set_tool(EditorTool::SpeechBalloon);
+        // A drag draws no box: the balloon starts where it was pressed, as a text does, fitting one empty line.
         draw(&mut e, Point::new(10.0, 10.0), Point::new(310.0, 210.0));
         let id = e.editing_text().unwrap();
-        // A balloon drawn big enough keeps its size until something is typed.
-        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(10.0, 10.0, 310.0, 210.0));
+        let (w, h) = e.font_fit_for_test("", id);
+        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(10.0, 10.0, 10.0 + w, 10.0 + h));
         assert!(e.set_editing_text("abcd").content);
         let (w, h) = e.font_fit_for_test("abcd", id);
         assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(10.0, 10.0, 10.0 + w, 10.0 + h));
@@ -1490,10 +1492,11 @@ mod tests {
     fn balloon_tail_handle_places_the_tail() {
         let mut e = editor();
         e.set_tool(EditorTool::SpeechBalloon);
-        draw(&mut e, Point::new(10.0, 10.0), Point::new(110.0, 70.0));
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(10.0, 10.0));
         e.finish_text_edit("", |_| (0.0, 0.0));
         let tail = e.handles().into_iter().find(|(h, _)| *h == Handle::BalloonTail).unwrap().1;
-        assert_eq!(tail, Point::new(60.0, 100.0));
+        let body = e.selected().unwrap().rect();
+        assert_eq!(tail, Point::new(body.center().x, body.bottom + crate::balloon::DEFAULT_TAIL_OFFSET));
         e.press_handle(Handle::BalloonTail, tail);
         e.drag(Point::new(150.0, 90.0), Modifiers::default());
         e.release(Point::new(150.0, 90.0), Modifiers::default());
