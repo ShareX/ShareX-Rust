@@ -403,9 +403,17 @@ mod linux {
         }
     }
 
-    /// The actions of the newest menu, and its generation.
-    struct Actions(u64, Vec<sharex_ui::flyout::Action>);
+    /// The actions of the newest few menus, by generation: the host may still show an older one when a refresh came
+    /// too late for the tray thread.
+    #[derive(Default)]
+    pub(super) struct Actions(pub(super) std::collections::VecDeque<(u64, Vec<sharex_ui::flyout::Action>)>);
     impl Global for Actions {}
+
+    impl Actions {
+        pub(super) fn get(&self, generation: u64, id: usize) -> Option<sharex_ui::flyout::Action> {
+            self.0.iter().find(|(g, _)| *g == generation)?.1.get(id).cloned()
+        }
+    }
 
     fn convert(entries: Vec<FlyoutEntry>, actions: &mut Vec<sharex_ui::flyout::Action>, cx: &App) -> Vec<Node> {
         entries
@@ -531,15 +539,19 @@ mod linux {
         }
     }
 
-    /// Builds the menu and keeps its actions under a new generation, which the menu carries: an item chosen from
-    /// an older menu (the tray thread kept it when the main thread did not answer in time) runs nothing.
+    /// Builds the menu and keeps its actions under a new generation, which the menu carries, so an item runs the
+    /// action of the menu it was chosen from.
     fn build_menu(cx: &mut App) -> (u64, Vec<Node>) {
         static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let mut actions = Vec::new();
         let entries = crate::menus::tray_menu(cx);
         let nodes = convert(entries, &mut actions, cx);
-        cx.set_global(Actions(generation, actions));
+        let kept = &mut cx.default_global::<Actions>().0;
+        kept.push_back((generation, actions));
+        if kept.len() > 4 {
+            kept.pop_front();
+        }
         (generation, nodes)
     }
 
@@ -753,7 +765,7 @@ mod linux {
                         crate::jobs::execute_job(job, None, cx);
                     }
                     TrayMessage::Menu(generation, id) => {
-                        let action = cx.try_global::<Actions>().filter(|a| a.0 == generation).and_then(|a| a.1.get(id).cloned());
+                        let action = cx.try_global::<Actions>().and_then(|a| a.get(generation, id));
                         if let Some(action) = action {
                             cx.defer(move |cx| action(cx));
                         }
@@ -912,6 +924,17 @@ mod tests {
         assert!(completes_double_click(true, HotkeyType::OpenMainWindow));
         assert!(!completes_double_click(false, HotkeyType::OpenMainWindow));
         assert!(!completes_double_click(true, HotkeyType::None));
+    }
+
+    /// An item runs the action of the menu it came from, also when a newer menu has been built since.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn a_menu_item_finds_the_actions_of_its_own_generation() {
+        let action: sharex_ui::flyout::Action = std::rc::Rc::new(|_| {});
+        let actions = linux::Actions([(1, vec![action.clone()]), (2, Vec::new())].into());
+        assert!(actions.get(1, 0).is_some());
+        assert!(actions.get(2, 0).is_none());
+        assert!(actions.get(3, 0).is_none());
     }
 
     /// Closing the main window hides it into the tray only while a StatusNotifierWatcher shows the icon.
