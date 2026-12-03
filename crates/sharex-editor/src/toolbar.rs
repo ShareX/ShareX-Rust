@@ -943,34 +943,6 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, viewport: gpui::Size<gpui::Pixe
                 })),
         );
     }
-    if vis.speech_balloon_auto_size {
-        let on = selected
-            .and_then(|a| match a.kind {
-                Kind::SpeechBalloon { auto_size, .. } => Some(auto_size),
-                _ => None,
-            })
-            .unwrap_or(o.speech_balloon_auto_size);
-        row = row.child(
-            metrics().icon_button(IconButton::new("auto-size", sharex_icons::app::SHRINK))
-                .active(on)
-                .tooltip(tr(s::AnnotationToolbar_Autosizetotext))
-                .on_click(cx.listener(move |host: &mut H, _, window, cx| {
-                    let e = host.editor_mut();
-                    e.options.speech_balloon_auto_size = !on;
-                    let mut changes = e.modify_selected(|a| {
-                        if let Kind::SpeechBalloon { auto_size, .. } = &mut a.kind {
-                            *auto_size = !on;
-                        }
-                    });
-                    // Turning it on fits the balloon to its text right away.
-                    if !on {
-                        changes |= e.fit_selected_balloon();
-                    }
-                    changes |= Changes::SELECTION;
-                    host.apply(changes, window, cx);
-                })),
-        );
-    }
     if vis.shadow {
         let on = selected.map(|a| a.shadow.is_some()).unwrap_or(o.shadow);
         let entity = cx.entity();
