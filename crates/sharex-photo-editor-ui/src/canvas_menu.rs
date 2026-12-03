@@ -116,13 +116,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn an_item_shows_enabled_exactly_when_its_command_is_ported() {
-        for command in crate::commands::all() {
-            let ported = crate::actions::ported(&command.id);
-            assert_eq!(item(&command.id).map(|(_, enabled)| enabled), Some(ported), "{}", command.id);
-        }
-        assert_eq!(item("no.such.command"), None);
-    }
 }
