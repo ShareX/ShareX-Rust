@@ -505,6 +505,13 @@ pub fn active_window() -> Option<(WindowInfo, PixelRect)> {
     }
     #[cfg(not(target_os = "windows"))]
     {
+        if let Some(window) = sys::compositor_active_window() {
+            // Hyprland only reports the whole window.
+            return window.map(|w| {
+                let bounds = w.bounds;
+                (w, bounds)
+            });
+        }
         let w = xcap::Window::all().ok()?.into_iter().find(|w| w.is_focused().unwrap_or(false))?;
         let bounds = PixelRect { x: w.x().ok()?, y: w.y().ok()?, width: w.width().ok()?, height: w.height().ok()? };
         Some((WindowInfo { title: w.title().unwrap_or_default(), app_name: w.app_name().unwrap_or_default(), pid: w.pid().unwrap_or(0), bounds, handle: w.id().map(u64::from).unwrap_or(0) }, bounds))

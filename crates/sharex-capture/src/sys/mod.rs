@@ -101,6 +101,15 @@ impl NoWindowList {
 #[cfg(target_os = "linux")]
 pub(crate) use linux::spawn_window_list;
 
+/// [`linux::compositor_active_window`]; the other systems ask the system or xcap in [`crate::active_window`].
+#[cfg(target_os = "macos")]
+pub(crate) fn compositor_active_window() -> Option<Option<crate::WindowInfo>> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::compositor_active_window;
+
 /// [`linux::xcap_unsupported`]; on the other systems xcap's monitor calls cannot panic.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn xcap_unsupported() -> Option<String> {
