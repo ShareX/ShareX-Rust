@@ -69,6 +69,33 @@ windows = { version = "0.62", features = ["UI_ViewManagement", "Win32_Storage_Fi
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.27", default-features = false }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The system accent color (`NSColor.controlAccentColor` in sRGB under `NSApp.effectiveAppearance`) and its change
+# notification (`NSSystemColorsDidChangeNotification`), as Avalonia's native platform settings read them (#301). The
+# versions `sharex-ui` and `sharex-record` use; GPUI's macOS build already turns on every feature listed here.
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "alloc",
+    "block2",
+    "objc2-core-foundation",
+    "NSAppearance",
+    "NSApplication",
+    "NSColor",
+    "NSColorSpace",
+    "NSResponder",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "alloc",
+    "block2",
+    "NSNotification",
+    "NSObject",
+    "NSOperation",
+    "NSString",
+] }
+
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 # The system accent color (`org.freedesktop.appearance` `accent-color`) and Wayland global hotkeys
