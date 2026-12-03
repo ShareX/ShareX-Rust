@@ -384,7 +384,17 @@ fn sync_registered_state(
             }
         };
         let modmask = hypr_modmask(&spec.info);
-        match classify_hypr_key(&known_binds, modmask, key, &target) {
+        let desc = sanitize_hypr_description(&spec.description);
+        let mut state = classify_hypr_key(&known_binds, modmask, key, &target, &desc);
+        if state == HyprKeyState::LeftBehind {
+            let chord = hypr_lua_chord(&spec.info).unwrap_or_else(|| key.to_string());
+            h.remove_left_behind(&hypr_mods_string(&spec.info), key, &chord);
+            known_binds.retain(|b| !(b.modmask == modmask && b.key.eq_ignore_ascii_case(key)));
+            state = HyprKeyState::Free;
+        }
+        match state {
+            // Replaced above.
+            HyprKeyState::LeftBehind => {}
             HyprKeyState::AlreadyBoundToUs => {
                 registered.push(spec.info);
             }
@@ -398,13 +408,13 @@ fn sync_registered_state(
             HyprKeyState::Free => {
                 let mods = hypr_mods_string(&spec.info);
                 let chord = hypr_lua_chord(&spec.info).unwrap_or_else(|| key.to_string());
-                let desc = sanitize_hypr_description(&spec.description);
                 if h.bind_global(&mods, key, &chord, &desc, &target) {
                     known_binds.push(HyprBind {
                         modmask,
                         key: key.to_string(),
                         dispatcher: "global".to_string(),
                         arg: target,
+                        description: desc,
                     });
                     registered.push(spec.info);
                 }
@@ -504,6 +514,19 @@ impl HyprIpc {
             }
             None => false,
         }
+    }
+
+    /// Unbinds what an earlier ShareX left on a chord, with whichever API the configuration accepts.
+    fn remove_left_behind(&mut self, mods: &str, key: &str, chord: &str) {
+        log::info!("removing a Hyprland shortcut an earlier ShareX left on {chord}");
+        let keyword = self.send(&hypr_keyword_unbind_request(mods, key));
+        if keyword.is_none_or(|r| r.trim() != "ok") {
+            let _ = self.send(&hypr_lua_unbind_request(chord));
+        }
+        self.owned_binds.retain(|b| match b {
+            OwnedHyprBind::Keyword { mods: m, key: k } => !(m == mods && k == key),
+            OwnedHyprBind::Lua { chord: c } => c != chord,
+        });
     }
 
     fn unbind_all(&mut self) {
