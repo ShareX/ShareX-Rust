@@ -20,7 +20,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
-const CHUNK: usize = 32 * 1024;
 
 pub struct SftpTransfer {
     account: FtpAccount,
@@ -289,7 +288,7 @@ impl SftpTransfer {
             Err(e) => return Err(format!("The file could not be created: {e}")),
         };
         let mut progress = ProgressManager::new(data.len() as u64, Instant::now());
-        for chunk in data.chunks(CHUNK) {
+        for chunk in data.chunks(crate::http::buffer_size()) {
             if job.is_cancelled() {
                 return Ok(());
             }

@@ -265,6 +265,26 @@ impl ProgressManager {
     }
 }
 
+/// `Uploader.BufferSize`: how many bytes an upload writes at a time, so how often it reports progress and checks for a
+/// cancel. The app sets it from `BufferSizePower` (`2^power` KiB, 32 KiB by default).
+static UPLOAD_BUFFER_SIZE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(32 * 1024);
+
+/// `uploader.BufferSize = (int)Math.Pow(2, BufferSizePower) * 1024` (`WorkerTask.UploadData`); the power is kept to
+/// the settings page's 0 to 13 (1 KiB to 8 MiB).
+pub fn set_buffer_size_power(power: i32) {
+    UPLOAD_BUFFER_SIZE.store(buffer_size_for_power(power), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The upload buffer size for `BufferSizePower`.
+pub fn buffer_size_for_power(power: i32) -> usize {
+    1024usize << power.clamp(0, 13)
+}
+
+/// The upload buffer size ([`set_buffer_size_power`]).
+pub fn buffer_size() -> usize {
+    UPLOAD_BUFFER_SIZE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A reader that reports progress and stops when the job is cancelled. The bytes of a read count when the next read
 /// is asked for, ending with the read at the end of the body: the request has written them by then, as `TransferData`
 /// counts a chunk after writing it.
@@ -305,7 +325,9 @@ impl<R: Read> Read for ProgressReader<R> {
                 f(self.progress.progress(now));
             }
         }
-        let n = self.inner.read(buf)?;
+        // At most a buffer's worth, as `ProgressStreamContent` copies `BufferSize` bytes at a time.
+        let limit = buf.len().min(buffer_size());
+        let n = self.inner.read(&mut buf[..limit])?;
         let start = self.position;
         self.position += n as u64;
         let (from, to) = self.counted;
@@ -1531,6 +1553,25 @@ mod tests {
         assert_eq!(*reports.lock().unwrap(), vec![4]);
         assert_eq!(reader.read(&mut buf).unwrap(), 0);
         assert_eq!(*reports.lock().unwrap(), vec![4]);
+    }
+
+    #[test]
+    fn buffer_size_is_two_to_the_power_kib_within_the_settings_range() {
+        assert_eq!(buffer_size_for_power(5), 32 * 1024);
+        assert_eq!(buffer_size_for_power(0), 1024);
+        assert_eq!(buffer_size_for_power(13), 8 * 1024 * 1024);
+        assert_eq!(buffer_size_for_power(-1), 1024);
+        assert_eq!(buffer_size_for_power(40), 8 * 1024 * 1024);
+    }
+
+    #[test]
+    fn progress_reader_reads_a_buffer_at_a_time() {
+        let job = Job::default();
+        let data = vec![7u8; buffer_size() + 10];
+        let mut reader = ProgressReader::new(Cursor::new(data.clone()).take(data.len() as u64), &job, (0, data.len() as u64));
+        let mut buf = vec![0u8; data.len() * 2];
+        assert_eq!(reader.read(&mut buf).unwrap(), buffer_size());
+        assert_eq!(reader.read(&mut buf).unwrap(), 10);
     }
 
     #[test]

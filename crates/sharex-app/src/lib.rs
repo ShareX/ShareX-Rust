@@ -758,6 +758,7 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
     bind_url_encode_ignore_emoji(cx);
     bind_rotate_by_exif_orientation(cx);
     bind_clipboard_copy_image(cx);
+    bind_upload_buffer_size(cx);
     bind_white_icon(cx);
     // `RecentManager.InitItems`, before the main window lists its tasks.
     recent_tasks::init(cx);
@@ -971,6 +972,14 @@ fn bind_clipboard_copy_image(cx: &mut App) {
             config.other_bool("DefaultClipboardCopyImageFillBackground", true),
         );
     };
+    apply(cx);
+    cx.observe_global::<AppState>(move |cx| apply(cx)).detach();
+}
+
+/// `uploader.BufferSize = 2^BufferSizePower KiB` (`WorkerTask.UploadData`): how much an upload writes at a time, from
+/// now on and whenever the setting changes.
+fn bind_upload_buffer_size(cx: &mut App) {
+    let apply = |cx: &App| sharex_uploaders::http::set_buffer_size_power(AppState::get(cx).config.buffer_size_power);
     apply(cx);
     cx.observe_global::<AppState>(move |cx| apply(cx)).detach();
 }
