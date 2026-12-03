@@ -368,15 +368,18 @@ mod linux {
         title: String,
         icon: Option<ksni::Icon>,
         menu: Vec<Node>,
+        /// The generation of `menu` ([`build_menu`]).
+        menu_generation: u64,
         events: mpsc::Sender<TrayMessage>,
     }
 
     pub enum TrayMessage {
         Activate,
         SecondaryActivate,
-        Menu(usize),
+        /// An item of the menu of that generation was chosen.
+        Menu(u64, usize),
         /// The host is about to show the menu: build it now and send it back (`NativeMenu.Opening`).
-        Refresh(mpsc::Sender<Vec<Node>>),
+        Refresh(mpsc::Sender<(u64, Vec<Node>)>),
     }
 
     /// Whether a StatusNotifierWatcher is there to show the icons. `ksni` tells us when it goes and comes back.
@@ -400,7 +403,8 @@ mod linux {
         }
     }
 
-    struct Actions(Vec<sharex_ui::flyout::Action>);
+    /// The actions of the newest menu, and its generation.
+    struct Actions(u64, Vec<sharex_ui::flyout::Action>);
     impl Global for Actions {}
 
     fn convert(entries: Vec<FlyoutEntry>, actions: &mut Vec<sharex_ui::flyout::Action>, cx: &App) -> Vec<Node> {
@@ -437,7 +441,7 @@ mod linux {
 
     impl MenuSink for ShareXTray {
         fn menu_chosen(&mut self, id: usize) {
-            let _ = self.events.send(TrayMessage::Menu(id));
+            let _ = self.events.send(TrayMessage::Menu(self.menu_generation, id));
         }
     }
 
@@ -510,9 +514,10 @@ mod linux {
         fn menu_about_to_show(&mut self) {
             let (reply, nodes) = mpsc::channel();
             if self.events.send(TrayMessage::Refresh(reply)).is_ok()
-                && let Ok(nodes) = nodes.recv_timeout(Duration::from_millis(400))
+                && let Ok((generation, nodes)) = nodes.recv_timeout(Duration::from_millis(400))
             {
                 self.menu = nodes;
+                self.menu_generation = generation;
             }
         }
 
@@ -526,12 +531,16 @@ mod linux {
         }
     }
 
-    fn build_menu(cx: &mut App) -> Vec<Node> {
+    /// Builds the menu and keeps its actions under a new generation, which the menu carries: an item chosen from
+    /// an older menu (the tray thread kept it when the main thread did not answer in time) runs nothing.
+    fn build_menu(cx: &mut App) -> (u64, Vec<Node>) {
+        static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let mut actions = Vec::new();
         let entries = crate::menus::tray_menu(cx);
         let nodes = convert(entries, &mut actions, cx);
-        cx.set_global(Actions(actions));
-        nodes
+        cx.set_global(Actions(generation, actions));
+        (generation, nodes)
     }
 
     /// An RGBA image as a StatusNotifierItem pixmap: ARGB32 in network byte order.
@@ -561,23 +570,6 @@ mod linux {
         cx.background_executor()
             .spawn(async move {
                 handle.update(|t: &mut ShareXTray| t.title = LATEST.lock().unwrap_or_else(|e| e.into_inner()).clone());
-            })
-            .detach();
-    }
-
-    /// Rebuilds the menu after an action ran, off the main thread, the newest winning, as [`set_icon`] does. (The
-    /// tray thread may be waiting on the main thread in `menu_about_to_show`, so the main thread never blocks on it.)
-    fn refresh_menu(cx: &mut App) {
-        static LATEST: std::sync::Mutex<Option<Vec<Node>>> = std::sync::Mutex::new(None);
-        let Some(handle) = cx.try_global::<Tray>().map(|t| t.handle.clone()) else { return };
-        *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(build_menu(cx));
-        cx.background_executor()
-            .spawn(async move {
-                handle.update(|t: &mut ShareXTray| {
-                    if let Some(nodes) = LATEST.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-                        t.menu = nodes;
-                    }
-                });
             })
             .detach();
     }
@@ -736,8 +728,8 @@ mod linux {
         use ksni::blocking::TrayMethods;
         let icon = icon_rgba().map(|(rgba, w, h)| ksni_icon(&rgba, w, h));
         let (tx, rx) = mpsc::channel();
-        let menu = build_menu(cx);
-        let tray = ShareXTray { title, icon, menu, events: tx };
+        let (menu_generation, menu) = build_menu(cx);
+        let tray = ShareXTray { title, icon, menu, menu_generation, events: tx };
         // With no StatusNotifierWatcher yet (a panel that starts after ShareX does at login) the icon waits for one
         // instead of never appearing.
         let handle = match tray.assume_sni_available(true).spawn() {
@@ -751,26 +743,21 @@ mod linux {
         cx.spawn(async move |cx| loop {
             cx.background_executor().timer(Duration::from_millis(30)).await;
             while let Ok(message) = rx.try_recv() {
-                let _ = cx.update(|cx| {
-                    match message {
-                        TrayMessage::Refresh(reply) => {
-                            let _ = reply.send(build_menu(cx));
-                            return;
-                        }
-                        TrayMessage::Activate => left_click_counting(cx),
-                        TrayMessage::SecondaryActivate => {
-                            let job = AppState::get(cx).config.tray_middle_click_action;
-                            crate::jobs::execute_job(job, None, cx);
-                        }
-                        TrayMessage::Menu(id) => {
-                            let action = cx.try_global::<Actions>().and_then(|a| a.0.get(id).cloned());
-                            if let Some(action) = action {
-                                cx.defer(move |cx| action(cx));
-                            }
+                let _ = cx.update(|cx| match message {
+                    TrayMessage::Refresh(reply) => {
+                        let _ = reply.send(build_menu(cx));
+                    }
+                    TrayMessage::Activate => left_click_counting(cx),
+                    TrayMessage::SecondaryActivate => {
+                        let job = AppState::get(cx).config.tray_middle_click_action;
+                        crate::jobs::execute_job(job, None, cx);
+                    }
+                    TrayMessage::Menu(generation, id) => {
+                        let action = cx.try_global::<Actions>().filter(|a| a.0 == generation).and_then(|a| a.1.get(id).cloned());
+                        if let Some(action) = action {
+                            cx.defer(move |cx| action(cx));
                         }
                     }
-                    // Rebuild the menu after the action ran, for hosts that show the last one they read.
-                    cx.defer(refresh_menu);
                 });
             }
         })
