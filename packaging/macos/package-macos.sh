@@ -89,6 +89,17 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp -a "$build_out/sharex" "$app/Contents/MacOS/sharex"
 cp -a "$build_out/sharex-native-messaging-host" "$app/Contents/MacOS/sharex-native-messaging-host"
 chmod +x "$app/Contents/MacOS/sharex" "$app/Contents/MacOS/sharex-native-messaging-host"
+# ONNX Runtime for OCR and the Background remover, put next to the executables by sharex-onnx's build script. It is
+# signed with the other Mach-O files below. Microsoft ships none for Intel macOS, where OCR reports it missing.
+# Its licence and notices go in Contents/Resources/Licenses.
+if [ "$arch" = arm64 ]; then
+  for file in libonnxruntime.dylib Licenses/Microsoft.ML.OnnxRuntime_license.txt; do
+    [ -f "$build_out/$file" ] || { echo "Missing $build_out/$file (sharex-onnx's build script copies it there; see its build warnings)" >&2; exit 1; }
+  done
+  cp -a "$build_out/libonnxruntime.dylib" "$app/Contents/MacOS/libonnxruntime.dylib"
+  mkdir -p "$app/Contents/Resources"
+  cp -a "$build_out/Licenses" "$app/Contents/Resources/Licenses"
+fi
 
 if [ -d "$build_out/Models" ]; then
   cp -a "$build_out/Models" "$app/Contents/MacOS/Models"

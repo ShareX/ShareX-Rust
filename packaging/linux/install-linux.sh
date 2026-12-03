@@ -200,6 +200,13 @@ else
   chmod +x "$staging/app/sharex" "$staging/app/sharex-native-messaging-host"
   cp -a "$repo/crates/sharex-native-messaging-host/assets/host-manifest-chrome.json" "$staging/app/host-manifest-chrome.json"
   cp -a "$repo/crates/sharex-native-messaging-host/assets/host-manifest-firefox.json" "$staging/app/host-manifest-firefox.json"
+  # ONNX Runtime for OCR and the Background remover, put next to the executables by sharex-onnx's build script.
+  # Their licence and notices are in Licenses/.
+  for file in libonnxruntime.so libonnxruntime_providers_shared.so Licenses/Microsoft.ML.OnnxRuntime_license.txt; do
+    [ -f "$build_out/$file" ] || { echo "Missing $build_out/$file (sharex-onnx's build script copies it there; see its build warnings)" >&2; exit 1; }
+  done
+  cp -a "$build_out/libonnxruntime.so" "$build_out/libonnxruntime_providers_shared.so" "$staging/app/"
+  cp -a "$build_out/Licenses" "$staging/app/Licenses"
 
   if [ -d "$build_out/Models" ]; then
     cp -a "$build_out/Models" "$staging/app/Models"

@@ -68,6 +68,7 @@ Source: "{#MyAppReleaseDirectory}\host-manifest-firefox.json"; DestDir: {app}; F
 Source: "{#MyAppReleaseDirectory}\ShareX_File_Icon.ico"; DestDir: {app}; Flags: ignoreversion
 Source: "{#MyAppReleaseDirectory}\Models\*"; DestDir: {app}\Models; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#MyAppRootDirectory}\LICENSE.txt"; DestDir: {app}; Flags: ignoreversion
+Source: "{#MyAppReleaseDirectory}\Licenses\*.txt"; DestDir: {app}\Licenses; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppFileName}"; WorkingDir: "{app}"

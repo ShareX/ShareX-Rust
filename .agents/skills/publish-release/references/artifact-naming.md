@@ -29,7 +29,7 @@ Optional store/dev channel assets (matching `ShareX/ShareX` `build.yml`):
 | `ShareX-X.Y.Z-macos-arm64.dmg` | macOS Apple Silicon disk image |
 | `ShareX-X.Y.Z-macos-arm64.zip` | macOS Apple Silicon `.app` archive |
 
-Intel macOS (`ShareX-X.Y.Z-macos-x64.dmg` / `.zip`) is deferred until `ort-sys` / dynamic ONNX Runtime supports `x86_64-apple-darwin`.
+Intel macOS (`ShareX-X.Y.Z-macos-x64.dmg` / `.zip`) is deferred: Microsoft's ONNX Runtime NuGet package, which `sharex-onnx`'s build ships next to the executables, has no Intel macOS library.
 
 ### Linux
 

@@ -47,6 +47,15 @@ foreach ($requiredExe in @("sharex.exe", "sharex-native-messaging-host.exe")) {
         throw "Missing prebuilt Windows binary: $exePath"
     }
 }
+# ONNX Runtime for OCR and the Background remover, put next to the executables by sharex-onnx's build script and
+# copied below with the other DLLs. Without it the release would start but OCR would report ONNX Runtime missing.
+# Their licences and notices are in Licenses\.
+foreach ($requiredFile in @("onnxruntime.dll", "onnxruntime_providers_shared.dll", "DirectML.dll", "Licenses\Microsoft.ML.OnnxRuntime.DirectML_license.txt", "Licenses\Microsoft.AI.DirectML_license.txt")) {
+    $filePath = Join-Path $resolvedPrebuilt $requiredFile
+    if (-not (Test-Path -LiteralPath $filePath -PathType Leaf)) {
+        throw "Missing $filePath (sharex-onnx's build script copies it there; see its build warnings)"
+    }
+}
 
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 $resolvedOutput = (Resolve-Path $OutputDir).Path
@@ -62,6 +71,7 @@ try {
     Get-ChildItem -Path $resolvedPrebuilt -Filter "*.dll" -File | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $stageDir $_.Name) -Force
     }
+    Copy-Item -LiteralPath (Join-Path $resolvedPrebuilt "Licenses") -Destination (Join-Path $stageDir "Licenses") -Recurse -Force
 
     foreach ($manifest in @("host-manifest-chrome.json", "host-manifest-firefox.json")) {
         $fromPrebuilt = Join-Path $resolvedPrebuilt $manifest
