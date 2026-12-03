@@ -3,8 +3,8 @@
 //! The system's light or dark preference comes from GPUI on every system (`App::window_appearance`): `UISettings` on
 //! Windows, `NSApp.effectiveAppearance` on macOS, and the XDG desktop portal's `color-scheme` on Linux X11 and
 //! Wayland. This module adds what GPUI does not report: the system accent color and the event that reports accent
-//! changes (Windows' `UISettings`, the XDG desktop portal on Linux X11 and Wayland), and the upload progress on the
-//! main window's taskbar button.
+//! changes (Windows' `UISettings`, AppKit's `controlAccentColor` and `NSSystemColorsDidChangeNotification` on macOS,
+//! the XDG desktop portal on Linux X11 and Wayland), and the upload progress on the main window's taskbar button.
 
 #[cfg(test)]
 pub(crate) mod test_platform;
@@ -18,6 +18,9 @@ pub use windows::*;
 mod other;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod xdg_desktop_portal;
+// Built for tests everywhere, so its color conversion is tested on every system.
+#[cfg(any(target_os = "macos", test))]
+mod appkit;
 #[cfg(not(windows))]
 pub use other::*;
 
