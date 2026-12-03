@@ -43,11 +43,6 @@ mod imp {
     use sharex_theme::Rgba8;
     use std::cell::Cell;
     use std::ptr::NonNull;
-    use std::sync::Mutex;
-
-    /// The accent as last read on the main thread, for a caller on another thread (AppKit's `NSApp` is main-thread
-    /// only); `None` until it is read, or when it read as none.
-    static LAST_READ: Mutex<Option<Rgba8>> = Mutex::new(None);
 
     /// `controlAccentColor` resolved under the app's effective appearance and converted to sRGB; `None` when it cannot
     /// be converted.
@@ -69,6 +64,7 @@ mod imp {
                 NSAppearance::setCurrentAppearance(Some(&appearance))
             };
             let color = srgb();
+            // SAFETY: as above; `None` is valid, as AppKit declares `currentAppearance` `null_resettable`.
             #[allow(deprecated)]
             unsafe {
                 NSAppearance::setCurrentAppearance(previous.as_deref())
@@ -80,17 +76,9 @@ mod imp {
     }
 
     /// The system accent color: `controlAccentColor` in sRGB, or Avalonia's default accent when it reads as none.
-    /// Off the main thread, the color as last read on it.
+    /// `None` off the main thread, where AppKit's `NSApp` cannot be read (the theme is applied on the main thread).
     pub fn system_accent_color() -> Option<Rgba8> {
-        let native = match MainThreadMarker::new() {
-            Some(mtm) => {
-                let native = read(mtm);
-                *LAST_READ.lock().unwrap_or_else(|e| e.into_inner()) = native;
-                native
-            }
-            None => *LAST_READ.lock().unwrap_or_else(|e| e.into_inner()),
-        };
-        Some(reported_accent(native))
+        Some(reported_accent(read(MainThreadMarker::new()?)))
     }
 
     /// Keeps the notification observer alive; dropping it removes the observer.
