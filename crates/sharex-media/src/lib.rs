@@ -1,14 +1,17 @@
 //! Video playback for the Video player and the Video trimmer (`ShareX.Tools/Controls/Media/WindowsMediaPlayer.cs`).
 //!
 //! A [`Player`] opens a file, plays and pauses it, seeks, steps a frame, sets the volume and mutes, and hands the newest
-//! decoded frame to whoever draws it ([`Player::take_frame`]). The platform decodes and plays the sound itself:
-//! Media Foundation's media engine on Windows, as ShareX does. macOS and Linux do not have a backend yet.
+//! decoded frame to whoever draws it ([`Player::take_frame`]). Media Foundation's media engine decodes and plays the
+//! sound on Windows, as ShareX does. On Linux, where ShareX has no player, the FFmpeg executable ShareX already needs
+//! decodes and PulseAudio (or PipeWire's PulseAudio server) plays the sound. macOS does not have a backend yet.
 //!
 //! Every call returns at once; the engine works on a thread of its own, so nothing here blocks the UI.
 
 use anyhow::Result;
 use std::path::Path;
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod ffmpeg_info;
 mod sys;
 
 /// A decoded video frame: BGRA pixels, top row first, `width * 4` bytes a row.
@@ -44,9 +47,9 @@ pub enum Status {
 /// `count` frames spread evenly over the video, the `i`th at `duration * i / count` seconds, each scaled down to fit
 /// `max` (`NativeVideoThumbnails`: the Video trimmer's filmstrip). Decodes on the calling thread with a reader of its
 /// own, so call it off the UI thread; it stops early when `cancel` is set. Fewer frames come back when the video ends
-/// before a time.
-pub fn thumbnails(path: &Path, duration: f64, count: usize, max: (u32, u32), cancel: &std::sync::atomic::AtomicBool) -> Result<Vec<Frame>> {
-    sys::thumbnails(path, duration, count, max, cancel)
+/// before a time. `ffmpeg` is the FFmpeg executable, which decodes where the system cannot (Linux).
+pub fn thumbnails(path: &Path, ffmpeg: &Path, duration: f64, count: usize, max: (u32, u32), cancel: &std::sync::atomic::AtomicBool) -> Result<Vec<Frame>> {
+    sys::thumbnails(path, ffmpeg, duration, count, max, cancel)
 }
 
 /// A video being played.
@@ -55,9 +58,10 @@ pub struct Player {
 }
 
 impl Player {
-    /// Opens `path` and starts loading it, paused at the start.
-    pub fn open(path: &Path) -> Result<Player> {
-        Ok(Player { inner: sys::Player::open(path)? })
+    /// Opens `path` and starts loading it, paused at the start. `ffmpeg` is the FFmpeg executable, which decodes
+    /// where the system cannot (Linux); Windows does not use it.
+    pub fn open(path: &Path, ffmpeg: &Path) -> Result<Player> {
+        Ok(Player { inner: sys::Player::open(path, ffmpeg)? })
     }
 
     /// Whether this platform can play video.
