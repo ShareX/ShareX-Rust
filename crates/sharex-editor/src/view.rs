@@ -106,12 +106,19 @@ pub(crate) struct PanelTransitions {
     pub(crate) background: crate::transition::Transition,
     pub(crate) effect_panel: crate::transition::Transition,
     pub(crate) browser: crate::transition::Transition,
+    /// The top and bottom toolbars hidden and shown by Ctrl+H.
+    pub(crate) toolbars: crate::transition::Transition,
 }
 
 impl Default for PanelTransitions {
     fn default() -> Self {
-        use crate::transition::{Transition, FLOATING_PANEL, SIDEBAR_MOVE};
-        Self { background: Transition::new(SIDEBAR_MOVE), effect_panel: Transition::new(SIDEBAR_MOVE), browser: Transition::new(FLOATING_PANEL) }
+        use crate::transition::{Transition, FLOATING_PANEL, SIDEBAR_MOVE, TOOLBARS};
+        Self {
+            background: Transition::new(SIDEBAR_MOVE),
+            effect_panel: Transition::new(SIDEBAR_MOVE),
+            browser: Transition::new(FLOATING_PANEL),
+            toolbars: Transition::opened(TOOLBARS),
+        }
     }
 }
 
@@ -1821,7 +1828,8 @@ impl Render for EditorView {
         self.anim.background.sync(self.background.open);
         self.anim.effect_panel.sync(self.effect_panel_open());
         self.anim.browser.sync(self.effects.browser_open);
-        if self.anim.background.animating() || self.anim.effect_panel.animating() || self.anim.browser.animating() {
+        self.anim.toolbars.sync(!self.toolbars_hidden);
+        if self.anim.background.animating() || self.anim.effect_panel.animating() || self.anim.browser.animating() || self.anim.toolbars.animating() {
             window.request_animation_frame();
         }
         let pl = self.layout(window);
@@ -1871,7 +1879,10 @@ impl Render for EditorView {
         .absolute()
         .inset_0();
 
-        let show_toolbars = !self.toolbars_hidden;
+        // Hidden, the toolbars fade out and slide off their edge (`.top.hidden` and `.bottom.hidden`).
+        let show_toolbars = self.anim.toolbars.visible();
+        let toolbars_shown = self.anim.toolbars.value(crate::transition::TOOLBARS);
+        let toolbar_slide = crate::transition::TOOLBAR_SLIDE * (1.0 - toolbars_shown);
         let options = toolbar::options_toolbar(self, window.viewport_size(), cx);
         let handle = crate::top_toolbar::drag_handle(&p, |this: &mut Self, e, _, cx| {
             if this.top_toolbar.mouse_down(e) {
@@ -1914,20 +1925,25 @@ impl Render for EditorView {
                     // Moved by the drag handle's offset; the toolbars' bounds are measured without it to keep them in view.
                     div()
                         .absolute()
-                        .top(px(drawn.y))
+                        .top(px(drawn.y - toolbar_slide))
                         .left(px(drawn.x))
                         .right(px(-1.0 - drawn.x))
                         .flex()
                         .flex_col()
                         .items_center()
+                        .opacity(toolbars_shown)
                         .on_children_prepainted(move |children, _, _| {
                             let union = children.iter().copied().reduce(|a, b| a.union(&b));
-                            measured.set(union.map(|b| Bounds::new(gpui::point(b.origin.x - px(drawn.x), b.origin.y - px(drawn.y)), b.size)));
+                            measured.set(union.map(|b| {
+                                Bounds::new(gpui::point(b.origin.x - px(drawn.x), b.origin.y - px(drawn.y - toolbar_slide)), b.size)
+                            }));
                         })
                         .child(main)
                         .children(options),
                 )
-                .children(bottom.map(|b| div().absolute().bottom_0().left_0().right(px(-1.0)).flex().justify_center().child(b)))
+                .children(bottom.map(|b| {
+                    div().absolute().bottom(px(-toolbar_slide)).left_0().right(px(-1.0)).flex().justify_center().opacity(toolbars_shown).child(b)
+                }))
             })
             .children(self.effect_browser(&p, window, cx))
             .children(self.notification_element(&p, cx))
