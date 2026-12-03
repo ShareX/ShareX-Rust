@@ -166,7 +166,7 @@ pub fn generate_url(settings: &AmazonS3Settings, upload_path: &str) -> String {
     if endpoint.is_empty() || bucket.is_empty() {
         return String::new();
     }
-    let encoded_path = url::url_encode(upload_path, true);
+    let encoded_path = url::url_encode_path(upload_path);
     let base = if settings.use_custom_cname {
         if let Some(domain) = settings.custom_domain.as_deref().filter(|d| !d.is_empty()) {
             url::fix_prefix(domain)
