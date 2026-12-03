@@ -109,6 +109,7 @@ pub struct PhotoEditorServices {
     /// The host's screenshots folder, where the file dialogs start.
     pub default_folder: Option<PathBuf>,
     /// The ShareX icon at a size in device pixels, for the title bar (the C# window loads `ShareXResources.IconBytes`).
+    /// Called every frame, so it should keep its images.
     pub title_icon: Option<Rc<dyn Fn(u32) -> Option<Arc<RenderImage>>>>,
     /// The display the window opens on (`DesktopServices.PlaceOnMainWindowScreen`: the main window's while it is
     /// visible, else the one under the pointer); `None` leaves it to the saved position or the system.

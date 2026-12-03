@@ -87,7 +87,6 @@ pub struct PhotoEditorWindow {
     /// Set for a window opened by an after capture task (`TaskDocument`): closing it hands the image back.
     task: Option<TaskSlot>,
     pub(crate) focus: FocusHandle,
-    title_icon: Option<(u32, Option<Arc<RenderImage>>)>,
     pub(crate) thumbnails: start_screen::Thumbnails,
     pub(crate) recent: start_screen::RecentList,
     /// The open documents (`_views`) and the active one (`_view`).
@@ -209,7 +208,6 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             panels_hidden: false,
             task,
             focus: cx.focus_handle(),
-            title_icon: None,
             thumbnails: Default::default(),
             recent: Default::default(),
             docs: Vec::new(),
@@ -702,13 +700,11 @@ impl PhotoEditorWindow {
         }
     }
 
-    fn title_icon(&mut self, window: &Window) -> Option<Arc<RenderImage>> {
+    /// Asked of the host every frame, so the icon follows the host's setting (`UseWhiteShareXIcon`); the host keeps
+    /// one image per size.
+    fn title_icon(&self, window: &Window) -> Option<Arc<RenderImage>> {
         let px_size = (m::TITLE_ICON_SIZE * window.scale_factor()).round() as u32;
-        if self.title_icon.as_ref().is_none_or(|(s, _)| *s != px_size) {
-            let image = self.services.title_icon.as_ref().and_then(|f| f(px_size));
-            self.title_icon = Some((px_size, image));
-        }
-        self.title_icon.as_ref().and_then(|(_, i)| i.clone())
+        self.services.title_icon.as_ref().and_then(|f| f(px_size))
     }
 
     /// The main menu (`Menu > MenuItem`: 24 high, 9,3 padding, radius 3, the hover fill, which stays on the open
