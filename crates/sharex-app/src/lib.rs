@@ -755,6 +755,7 @@ pub fn show_forwarded_startup_errors(startup: sharex_core::paths::PersonalPathSt
 fn start(options: StartOptions, silent: bool, cx: &mut App) {
     bind_recent_colors(cx);
     bind_browser_path(cx);
+    bind_url_encode_ignore_emoji(cx);
     bind_white_icon(cx);
     // `RecentManager.InitItems`, before the main window lists its tasks.
     recent_tasks::init(cx);
@@ -938,6 +939,14 @@ fn bind_browser_path(cx: &mut App) {
     sharex_core::shell::set_browser_path(AppState::get(cx).config.browser_path.as_deref().unwrap_or(""));
     cx.observe_global::<AppState>(|cx| sharex_core::shell::set_browser_path(AppState::get(cx).config.browser_path.as_deref().unwrap_or("")))
         .detach();
+}
+
+/// `HelpersOptions.URLEncodeIgnoreEmoji = settings.URLEncodeIgnoreEmoji` (`ApplicationSettingsRuntime.ApplyCore`):
+/// the Amazon S3 and Google Cloud Storage URLs keep emoji as they are, from now on and whenever the setting changes.
+fn bind_url_encode_ignore_emoji(cx: &mut App) {
+    let apply = |cx: &App| sharex_uploaders::url::set_url_encode_ignore_emoji(AppState::get(cx).config.other_bool("URLEncodeIgnoreEmoji", true));
+    apply(cx);
+    cx.observe_global::<AppState>(move |cx| apply(cx)).detach();
 }
 
 /// `ShareXResources.UseWhiteIcon = settings.UseWhiteShareXIcon` (`MainForm.ApplyIconSetting`): the title bars, the
