@@ -1377,6 +1377,8 @@ impl PhotoEditorWindow {
         if self.run_shortcut(e, window, cx) {
             self.menu_keys.keys.window_took_key();
             cx.stop_propagation();
+            // A frame, in which `menu_keys::sync` closes the menu if the command opened a dialog.
+            cx.notify();
         }
     }
 

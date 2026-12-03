@@ -527,6 +527,8 @@ pub struct MenuBarKeyboard {
     restore: Option<WeakFocusHandle>,
     modifiers: Modifiers,
     active: bool,
+    /// [`crate::dialogs::opened`] when last seen.
+    dialogs: u64,
 }
 
 /// A change of modifiers, as the separate key events C# gets.
@@ -557,7 +559,7 @@ impl ModifierChange {
 
 impl MenuBarKeyboard {
     pub fn new<T>(headers: usize, cx: &mut Context<T>) -> Self {
-        Self { keys: MenuKeys::new(headers), focus: cx.focus_handle(), restore: None, modifiers: Modifiers::default(), active: true }
+        Self { keys: MenuKeys::new(headers), focus: cx.focus_handle(), restore: None, modifiers: Modifiers::default(), active: true, dialogs: crate::dialogs::opened() }
     }
 
     /// The modifiers now: what changed since the last time.
@@ -573,6 +575,14 @@ impl MenuBarKeyboard {
         let lost = self.active && !active;
         self.active = active;
         lost
+    }
+
+    /// Whether an editor dialog or a system file dialog opened since the last call ([`crate::dialogs::opened`]).
+    pub fn dialog_opened(&mut self) -> bool {
+        let opened = crate::dialogs::opened();
+        let changed = opened != self.dialogs;
+        self.dialogs = opened;
+        changed
     }
 }
 
@@ -619,7 +629,10 @@ pub fn apply<H: MenuBarHost>(host: &mut H, requests: Vec<Request>, window: &mut 
 /// press on a text box, a dialog), or the window was deactivated.
 pub fn sync<H: MenuBarHost>(host: &mut H, window: &mut Window, cx: &mut Context<H>) {
     let kb = host.menu_bar_keyboard();
-    if kb.deactivated(window) {
+    // A dialog that opens over the window closes the menu as deactivation does: the C# menu closes when Ctrl+N,
+    // Ctrl+O or Ctrl+Shift+S open their dialog with it open (#1216), and a system dialog doesn't take the activation
+    // from the window every time here (not on a desktop without a foreground window).
+    if kb.deactivated(window) | kb.dialog_opened() {
         let requests = kb.keys.deactivated();
         apply(host, requests, window, cx);
     }

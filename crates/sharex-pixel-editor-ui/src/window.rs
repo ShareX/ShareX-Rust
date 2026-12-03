@@ -752,6 +752,8 @@ impl PixelEditorWindow {
         };
         if taken {
             cx.stop_propagation();
+            // A frame, in which `menu_keys::sync` closes an open menu if the key opened a dialog.
+            cx.notify();
         }
     }
 
