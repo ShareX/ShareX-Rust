@@ -78,7 +78,7 @@ pub fn generate_url(bucket: &str, domain: &str, upload_path: &str) -> String {
     } else {
         domain.to_string()
     };
-    let encoded_path = url::url_encode(upload_path, true);
+    let encoded_path = url::url_encode_path(upload_path);
     let combined = url::combine(&base, &encoded_path);
     url::fix_prefix(&combined)
 }
