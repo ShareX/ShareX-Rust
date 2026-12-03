@@ -4,10 +4,18 @@
 mod unix;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod windows_clipboard;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod wayland_clipboard;
 
 use std::path::Path;
+
+/// `WindowsClipboard.SetImage`: puts `dib` (`CF_DIB`), `png` and `html` (`HTML Format`) on the Windows clipboard.
+#[cfg(windows)]
+pub fn set_clipboard_image_windows(dib: &[u8], png: &[u8], html: Option<&str>) -> std::io::Result<()> {
+    windows_clipboard::set_image(dib, png, html)
+}
 
 /// Restricts `path` to owner-only read/write permissions (`0600`) on Unix, so another user of the computer cannot
 /// read a file that holds a password or a token. Nothing on Windows, where the permissions of a file come from the

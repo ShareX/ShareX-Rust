@@ -295,7 +295,10 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
     };
     let metadata = TaskMetadata { image_size: Some((image.width(), image.height())), ..metadata };
 
-    if jobs.contains(AfterCaptureTasks::CopyImageToClipboard) {
+    // `CopyImage(Image, Info.FileName)`: right away, unless the alternative copy needs the file name for its HTML,
+    // which is known once the image is encoded (C# names the image `.bmp` until then).
+    let copy_with_name = jobs.contains(AfterCaptureTasks::CopyImageToClipboard) && sharex_core::clipboard::uses_alternative_copy_image();
+    if jobs.contains(AfterCaptureTasks::CopyImageToClipboard) && !copy_with_name {
         if let Err(e) = copy_image(&image) {
             log::error!("copying the image failed: {e:#}");
         }
@@ -326,6 +329,9 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         Some(name) => crate::after_capture_window::file_name_with_extension(&name, extension),
         None => task_helpers::get_file_name(&mut state.config, &task, Some(extension), &metadata),
     };
+    if copy_with_name && let Err(e) = sharex_core::clipboard::copy_image_named(&image, Some(&item.file_name)) {
+        log::error!("copying the image failed: {e:#}");
+    }
 
     let target = (encoded.is_some() && saves_to_screenshots_folder(jobs)).then(|| {
         let folder = task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &metadata);
