@@ -1232,6 +1232,7 @@ mod tests {
             radius: 5.0,
             padding_y: 0.0,
             font_family: "Segoe UI",
+            label_font_family: None,
             text_size: 12.0,
             line_height: 1.2,
             item_height: 34.0,

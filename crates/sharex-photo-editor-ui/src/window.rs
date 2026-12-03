@@ -1654,8 +1654,9 @@ impl Render for PhotoEditorWindow {
                     return;
                 }
                 // An open context menu or flyout keeps every key (#1216), the text box's Escape and Ctrl+Enter too: the
-                // menu handles them (Escape closes it), and the text box stays open.
-                if v.dock.menu.is_some() {
+                // menu handles them (Escape closes it), and the text box stays open. The text box's own Cut, Copy and
+                // Paste flyout is one too (#1241).
+                if v.dock.menu.is_some() || sharex_ui::flyout::has_focus(window) {
                     return;
                 }
                 let k = &e.keystroke;

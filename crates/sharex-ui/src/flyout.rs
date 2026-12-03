@@ -484,6 +484,10 @@ pub struct MenuLook {
     /// The presenter's padding above and below the rows (the 4px scroller margins come on top).
     pub padding_y: f32,
     pub font_family: &'static str,
+    /// The font of the item headers where it isn't [`MenuLook::font_family`]: the headers of a text box's flyout are
+    /// content in the box's own font (Inter, as the app's default font), while its input gestures are `TextBlock`s in
+    /// the editor's.
+    pub label_font_family: Option<&'static str>,
     pub text_size: f32,
     /// The text line's height relative to its size.
     pub line_height: f32,
@@ -1453,7 +1457,7 @@ impl FlyoutMenu {
             .when(r.adorned, |d| crate::focus::adorn(d, focus_primary, focus_secondary))
             .when(r.any_toggles, |d| d.child(div().flex_none().w(px(l.check_column)).mr(px(l.check_gap)).flex().justify_center().children(mark)))
             .when(r.any_icons, |d| d.child(div().flex_none().w(px(l.icon_column)).mr(px(l.icon_gap)).flex().justify_center().children(item_icon)))
-            .child(div().flex_1().whitespace_nowrap().child(item.label.clone()))
+            .child(div().flex_1().whitespace_nowrap().when_some(l.label_font_family, |d, family| d.text_font(family)).child(item.label.clone()))
             .child(
                 div()
                     .flex_none()
@@ -1829,8 +1833,8 @@ fn menu_width(content: f32, sides: (f32, f32), rest: f32, scale: f32) -> f32 {
 
 /// How a look measures a line: shaped as the window shapes it (kerning included), which is how the reference measures
 /// a `TextBlock`, in the window when there is one, else before it is drawn (a submenu's size).
-fn look_text_width(text: &str, size: f32, look: &MenuLook, window: Option<&Window>, cx: &App) -> f32 {
-    let font = crate::fonts::font(look.font_family);
+fn look_text_width(text: &str, size: f32, family: &'static str, window: Option<&Window>, cx: &App) -> f32 {
+    let font = crate::fonts::font(family);
     match window {
         Some(window) => crate::fonts::line_width(window.text_system(), text, &font, size),
         None => crate::fonts::Shaper::new(cx).width(text, &font, size),
@@ -1845,7 +1849,7 @@ fn look_gesture_width(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&
             FlyoutEntry::Item(i) => i.gesture.as_ref(),
             FlyoutEntry::Separator => None,
         })
-        .map(|g| look_text_width(g, look.gesture_size, look, window, cx))
+        .map(|g| look_text_width(g, look.gesture_size, look.font_family, window, cx))
         .fold(0.0, f32::max)
 }
 
@@ -1868,7 +1872,7 @@ fn measure_look(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&Window
     let header = entries
         .iter()
         .filter_map(|e| match e {
-            FlyoutEntry::Item(i) => Some(look_text_width(&i.label, look.text_size, look, window, cx)),
+            FlyoutEntry::Item(i) => Some(look_text_width(&i.label, look.text_size, look.label_font_family.unwrap_or(look.font_family), window, cx)),
             FlyoutEntry::Separator => None,
         })
         .fold(0.0f32, f32::max);

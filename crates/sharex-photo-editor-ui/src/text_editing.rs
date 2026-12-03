@@ -145,18 +145,14 @@ impl PhotoEditorWindow {
             (sx as f32, sy as f32)
         }, zoom);
         let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
-        let (color, bold, italic, family, align) = (text.color, text.bold || text.faux_bold, text.italic || text.faux_italic, text.font_family.clone(), text.alignment);
+        let (bold, italic, family, align) = (text.bold || text.faux_bold, text.italic || text.faux_italic, text.font_family.clone(), text.alignment);
         // With the keyboard, the box takes the theme's focused `TextBox` look over its own (measured on the reference:
-        // the field fill, a 2px accent border, the text colour); without it, its own: transparent inline (the layer's
-        // colour) or dark below the text (white), a 1px accent border.
+        // the field fill, a 2px accent border); without it, its own: transparent inline or dark below the text, a 1px
+        // accent border. The text is the theme's text colour either way: `PhotoEditorTheme` sets the `TextPresenter`'s
+        // foreground, so the `Foreground` the editor gives the `TextBox` (the layer's colour, white below the text)
+        // reaches only its caret (#1241, measured with a red layer: light grey focused and unfocused).
         let focused = gpui::Focusable::focus_handle(input.read(cx), cx).is_focused(window);
-        let foreground = if focused {
-            sharex_theme::photo_editor::colors::TEXT
-        } else if place.inline {
-            sharex_theme::Rgba8 { r: color.r, g: color.g, b: color.b, a: color.a }
-        } else {
-            sharex_theme::Rgba8::rgb(0xFFFFFF)
-        };
+        let foreground = sharex_theme::photo_editor::colors::TEXT;
         let mut boxed = div()
             .absolute()
             .left(px(place.left))
