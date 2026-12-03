@@ -37,11 +37,11 @@ platform yet. Regenerate the rows with `scripts/feature-completion.py` and updat
 
 | Platform | Verified | Built | Done | Partial | Not checked | Not started | Rows |
 |---|---|---|---|---|---|---|---|
-| Windows | 88% | 99% | 211 | 14 | 22 | 2 | 249 |
-| Linux | 43% | 97% | 68 | 78 | 94 | 8 | 248 |
-| macOS | 2% | 96% | 0 | 8 | 230 | 10 | 248 |
+| Windows | 88% | 100% | 211 | 15 | 22 | 1 | 249 |
+| Linux | 59% | 98% | 94 | 105 | 43 | 6 | 248 |
+| macOS | 2% | 96% | 0 | 9 | 230 | 9 | 248 |
 
-Counted on 2026-12-03. Linux rows are now compared with the C# app's cross-platform build (ShareX/ShareX `cross-platform`)
+Counted on 2026-12-04. Linux rows are now compared with the C# app's cross-platform build (ShareX/ShareX `cross-platform`)
 running on Linux, so far only on Hyprland (Wayland, 125%); X11, GNOME and KDE are not checked. The Image Editor is the
 first section compared. The layer-shell overlays, toast, screen recording and S3 upload were also checked by hand on
 Hyprland, and FEATURES.md notes which rows were compared with the reference. Linux rows marked "works on headless sway,
