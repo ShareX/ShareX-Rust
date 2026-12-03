@@ -16,7 +16,7 @@ pub mod sk_stroke;
 mod sys;
 pub mod text;
 
-use effects::{blur_reach, crop, gaussian_blur, highlight, pixelate, pixmap_from_rgba, radius_to_sigma};
+use effects::{blur_reach, crop, gaussian_blur, highlight, pixelate, pixelate_bounds, pixmap_from_rgba, radius_to_sigma};
 use image::RgbaImage;
 use sharex_annotate::{Annotation, Document, IntRect, Kind, Point, Rect, Rgba8, TextMeasure};
 use shapes::{outline, region_path, step_path, Figure};
@@ -452,7 +452,10 @@ impl Renderer {
             }
             Kind::Pixelate { amount, ellipse } => {
                 let amount = *amount;
-                if let Some(region) = self.region(a, source, rect.round_out(), |p| pixelate(p, amount)) {
+                // The cells sit on the image's grid, not the shape's, so they are the ones the whole-image copy shows
+                // while the shape is dragged, and stay put when it is moved.
+                let area = pixelate_bounds(rotated_bounds(rect, a.rotation).round_out(), amount);
+                if let Some(region) = self.region(a, source, area, |p| pixelate(p, amount)) {
                     if let Some(path) = region_path(rect, *ellipse) {
                         let offset = view.transform.pre_translate(region.1.x as f32, region.1.y as f32);
                         fill_image(target, &path, transform, &region.0, FilterQuality::Nearest, offset, self.exact);
@@ -1762,5 +1765,49 @@ mod caret_tests {
         let caret = text_caret(&a).unwrap();
         let (x, y) = caret.to_layout(caret.to_image(12.0, 7.0));
         assert!((x - 12.0).abs() < 1e-3 && (y - 7.0).abs() < 1e-3);
+    }
+}
+
+#[cfg(test)]
+mod pixelate_tests {
+    use super::*;
+    use sharex_annotate::EditorTool;
+
+    /// A pixelate shows the same cells at rest as while it is dragged over the whole-image copy, wherever it is: its
+    /// cells sit on the image's grid, so moving it doesn't change the blocks under it.
+    #[test]
+    fn a_pixelate_at_rest_matches_the_dragged_one() {
+        let noise = RgbaImage::from_fn(230, 170, |x, y| {
+            let v = x.wrapping_mul(2654435761).wrapping_add(y.wrapping_mul(40503)).wrapping_mul(97);
+            image::Rgba([(v >> 3) as u8, (v >> 11) as u8, (v >> 19) as u8, 255])
+        });
+        let document = Document::new(noise);
+        let rects = [(10.0, 12.0, 90.0, 70.0), (13.5, 7.25, 101.0, 66.75), (150.0, 100.0, 230.0, 170.0), (-20.0, -5.0, 47.0, 33.0), (3.0, 4.0, 5.0, 6.0)];
+        for amount in [1.0, 4.0, 7.0, 10.0, 15.5] {
+            for (l, t, r, b) in rects {
+                for (ellipse, rotation) in [(false, 0.0), (true, 0.0), (false, 30.0)] {
+                    let mut a = Annotation::new(EditorTool::Pixelate, Kind::Pixelate { amount, ellipse }, Point::new(l, t));
+                    a.end = Point::new(r, b);
+                    a.rotation = rotation;
+                    let mut rest = Pixmap::new(230, 170).unwrap();
+                    let mut dragged = rest.clone();
+                    let mut renderer = Renderer::new();
+                    renderer.draw(&mut rest, &document, [&a], View::identity(), &|_| 0.0);
+                    renderer.set_interacting(Some(a.id));
+                    renderer.draw(&mut dragged, &document, [&a], View::identity(), &|_| 0.0);
+                    let differ = rest.pixels().iter().zip(dragged.pixels()).filter(|(x, y)| x != y).count();
+                    assert_eq!(differ, 0, "amount {amount}, {:?}, ellipse {ellipse}, rotated {rotation}", (l, t, r, b));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pixelate_bounds_grow_out_to_whole_cells() {
+        let r = |x, y, width, height| IntRect { x, y, width, height };
+        assert_eq!(pixelate_bounds(r(13, 7, 88, 60), 10.0), r(10, 0, 100, 70));
+        assert_eq!(pixelate_bounds(r(-3, -12, 5, 4), 10.0), r(-10, -20, 20, 20));
+        assert_eq!(pixelate_bounds(r(20, 30, 40, 10), 10.0), r(20, 30, 40, 10));
+        assert_eq!(pixelate_bounds(r(5, 6, 7, 8), 1.0), r(5, 6, 7, 8));
     }
 }
