@@ -4,7 +4,10 @@
 //! Every call blocks until the server answers, so the window runs them off the UI thread. A call made after the
 //! job's cancel was set, or that sees it while it works, fails with [`RemoteStorageError::Cancelled`].
 
+use crate::config::AmazonS3Settings;
+use crate::ftp::{FtpAccount, FtpProtocol};
 use crate::http::Job;
+use crate::remote::TransferOptions;
 use std::cmp::Ordering;
 
 /// `RemoteStorageProviderCapabilities`.
@@ -92,6 +95,20 @@ pub trait RemoteStorageProvider: Send + Sync {
     fn delete(&self, job: &Job, item: &RemoteStorageItem) -> Result<()>;
     /// The item's public URL, for a file whose URL can be built.
     fn url(&self, item: &RemoteStorageItem) -> Option<String>;
+}
+
+/// The storage of an FTP, FTPS or SFTP account, by its protocol (`FTPRemoteStorageProvider` or
+/// `SFTPRemoteStorageProvider`). `options` carries the timeouts and, for SFTP, the known hosts file.
+pub fn ftp_provider(account: FtpAccount, options: TransferOptions, allow_upload: bool) -> Box<dyn RemoteStorageProvider> {
+    match account.protocol {
+        FtpProtocol::FTP | FtpProtocol::FTPS => Box::new(crate::remote_storage_ftp::FtpStorage::new(account, options, allow_upload)),
+        FtpProtocol::SFTP => Box::new(crate::remote_storage_sftp::SftpStorage::new(account, options, allow_upload)),
+    }
+}
+
+/// The storage of the Amazon S3 bucket (`AmazonS3RemoteStorageProvider`).
+pub fn s3_provider(settings: AmazonS3Settings, allow_upload: bool) -> Box<dyn RemoteStorageProvider> {
+    Box::new(crate::remote_storage_s3::S3Storage::new(settings, allow_upload))
 }
 
 /// `NormalizePath`: `\` as `/`, without a leading or trailing `/`.
