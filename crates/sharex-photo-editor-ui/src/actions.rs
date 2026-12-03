@@ -172,6 +172,16 @@ fn channel(id: &str) -> Option<ChannelView> {
     })
 }
 
+/// Whether the command has a port that runs it (whether it can run now is [`PhotoEditorWindow::can_execute`]).
+pub(crate) fn ported(id: &str) -> bool {
+    PORTED.contains(&id)
+        || crate::doc_commands::ports(id)
+        || id.starts_with("window.panel.")
+        || crate::adjustment_editor::dialog_kind(id).is_some()
+        || id.starts_with("filter.")
+        || id == "image.adjust.shadowsHighlights"
+}
+
 impl PhotoEditorWindow {
     /// `CanExecute`: whether the command runs now. A command whose part isn't ported yet never does.
     pub(crate) fn can_execute(&self, id: &str) -> bool {
@@ -271,7 +281,7 @@ impl PhotoEditorWindow {
 
     fn execute_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_execute(id) {
-            if !PORTED.contains(&id) && !crate::doc_commands::ports(id) && !id.starts_with("window.panel.") && crate::adjustment_editor::dialog_kind(id).is_none() && !id.starts_with("filter.") && id != "image.adjust.shadowsHighlights" {
+            if !ported(id) {
                 log::warn!("Photo editor: the {id} command is not ported yet");
             }
             return;

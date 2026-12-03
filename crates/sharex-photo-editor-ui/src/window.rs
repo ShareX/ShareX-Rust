@@ -1130,6 +1130,7 @@ impl PhotoEditorWindow {
             .on_scroll(cx.listener(Self::on_wheel))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_pan_press))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_press))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_press))
             .on_mouse_move(cx.listener(Self::on_canvas_move))
             .when(self.pan_last.is_none(), |d| d.cursor(cursor))
             .relative()
@@ -1386,6 +1387,11 @@ impl PhotoEditorWindow {
         (g.x, g.y)
     }
 
+    /// Whether the middle button, or the left with Space, pans the view now.
+    pub(crate) fn panning(&self) -> bool {
+        self.pan_last.is_some()
+    }
+
     /// Whether Space is held (`SpaceHeld`).
     pub(crate) fn space_held(&self) -> bool {
         self.space_held
@@ -1640,6 +1646,11 @@ impl Render for PhotoEditorWindow {
                 }
                 if v.text_editing.is_none() {
                     v.main_menu_key(e, window, cx);
+                    return;
+                }
+                // An open context menu or flyout keeps every key (#1216), the text box's Escape and Ctrl+Enter too: the
+                // menu handles them (Escape closes it), and the text box stays open.
+                if v.dock.menu.is_some() {
                     return;
                 }
                 let k = &e.keystroke;

@@ -58,6 +58,7 @@ mod brush_picker;
 mod brushes_panel;
 mod brush_tip;
 mod canvas;
+mod canvas_menu;
 mod menu_bar;
 pub mod menu_keys;
 mod start_screen;
