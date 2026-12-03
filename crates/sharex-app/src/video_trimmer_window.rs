@@ -78,7 +78,7 @@ pub(crate) fn clamp_end(value: f64, start: f64, duration: f64) -> f64 {
 
 /// `VideoTrimmer_PlaybackError` with the player's reason, shared with the Video player. The reference text names
 /// Windows and its media components, which is right on Windows only: Linux plays through FFmpeg, and elsewhere there is
-/// no player yet (D128).
+/// no player yet (D129).
 pub(crate) fn playback_error(message: &str) -> String {
     let text = match std::env::consts::OS {
         "windows" => tr(t::VideoTrimmer_PlaybackError),
