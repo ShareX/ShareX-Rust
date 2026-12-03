@@ -9,7 +9,7 @@
 //! | [`x11`] | `xshm` (plus the EWMH window list), `xgetimage` | X11 |
 //! | [`wayland::ext_copy`] | `ext-image-copy-capture-v1` | any compositor that offers it |
 //! | [`wayland::wlr_screencopy`] | `wlr-screencopy-unstable-v1` | Sway, Hyprland, river, labwc, Wayfire |
-//! | [`wayland::hyprland_ipc`] | Hyprland's IPC socket, for the pointer position only | Hyprland |
+//! | [`wayland::hyprland_ipc`] | Hyprland's IPC socket, for the pointer position and the window list | Hyprland |
 //! | [`wayland::kwin`] | `org.kde.KWin.ScreenShot2` | KDE Plasma, outside a sandbox |
 //! | [`wayland::xdg_output`] | the registry check that keeps xcap's libwayshot from panicking | Wayland |
 //! | [`wayland::portal`] | xdg-desktop-portal ScreenCast and Screenshot | every desktop, the universal fallback |
@@ -23,7 +23,7 @@
 pub(crate) mod wayland;
 pub(crate) mod x11;
 
-use crate::{DirectCapture, MonitorInfo};
+use crate::{DirectCapture, MonitorInfo, PixelRect, WindowInfo};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -65,6 +65,40 @@ pub(crate) fn direct_capture(monitors: &[MonitorInfo]) -> Option<DirectCapture> 
     let bounds: Vec<(i32, i32, u32, u32)> = monitors.iter().zip(&frames.images).map(|(m, i)| (m.bounds.x, m.bounds.y, i.width(), i.height())).collect();
     let pointer = pointer.and_then(|h| h.join().ok()).flatten().and_then(|p| wayland::hyprland_ipc::logical_to_desktop(p, &frames.logical, &bounds));
     Some(DirectCapture { images: frames.images, pointer })
+}
+
+/// Hyprland's window list, read on a thread so it overlaps the grab. `None` outside Hyprland.
+pub(crate) fn spawn_window_list() -> Option<WindowList> {
+    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
+    let thread = std::thread::Builder::new().name("hyprland-clients".into()).spawn(wayland::hyprland_ipc::windows).ok()?;
+    Some(WindowList(thread))
+}
+
+pub(crate) struct WindowList(std::thread::JoinHandle<Option<Vec<wayland::hyprland_ipc::Window>>>);
+
+impl WindowList {
+    /// The windows in the desktop pixels of `monitors`, without ShareX's own. `None` when Hyprland did not answer.
+    pub(crate) fn collect(self, monitors: &[MonitorInfo]) -> Option<Vec<WindowInfo>> {
+        let own = std::process::id();
+        let windows = self.0.join().ok()??;
+        // Names that match no monitor (the two lists disagree) must not read as "no windows".
+        if !windows.is_empty() && !windows.iter().any(|w| monitors.iter().any(|m| m.name == w.monitor)) {
+            log::warn!("Hyprland's monitor names match none of the monitors; its window list is not used");
+            return None;
+        }
+        Some(
+            windows
+                .into_iter()
+                .filter(|w| w.pid != own)
+                .filter_map(|w| {
+                    let m = monitors.iter().find(|m| m.name == w.monitor)?.bounds;
+                    let (x, y, width, height) = wayland::hyprland_ipc::to_desktop(&w, (m.x, m.y, m.width, m.height));
+                    let bounds = PixelRect { x, y, width, height };
+                    Some(WindowInfo { title: w.title, app_name: w.class, pid: w.pid, bounds, handle: w.handle })
+                })
+                .collect(),
+        )
+    }
 }
 
 /// How long the direct grab may take before xcap is used instead. libwayshot waits for the compositor without a

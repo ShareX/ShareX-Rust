@@ -15,6 +15,8 @@ log.workspace = true
 # Direct wlr-screencopy grab of each output on Wayland (the version xcap already builds), and the registry check that
 # keeps libwayshot from panicking on compositors without xdg-output.
 libwayshot-xcap = "0.3.3"
+# Hyprland's window list.
+serde_json.workspace = true
 wayland-client = "0.31"
 # Scrolling capture's input on X11 sessions: XTest's fake key presses and wheel buttons, and the EWMH
 # `_NET_ACTIVE_WINDOW` request (pure Rust connection, the version `sharex-record` already builds).
