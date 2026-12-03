@@ -151,8 +151,13 @@ pub fn set_tooltip(text: &str, cx: &mut App) {
     }
 }
 
-/// Whether the tray icon is shown (closing the main window then hides it instead of exiting).
+/// Whether the tray icon is shown (closing the main window then hides it instead of exiting). On Linux that needs a
+/// StatusNotifierWatcher too: without one nobody could bring the hidden window back.
 pub fn is_active(cx: &App) -> bool {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if !linux::online() {
+        return false;
+    }
     cx.has_global::<Tray>()
 }
 
@@ -281,6 +286,27 @@ fn left_click(cx: &mut App) {
     }
 }
 
+/// Whether a left click is the second of a double click: one is waiting for it and there is a double click action.
+#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+fn completes_double_click(first_click_waiting: bool, double_click_action: HotkeyType) -> bool {
+    first_click_waiting && double_click_action != HotkeyType::None
+}
+
+/// A left click from a host that reports no double clicks (a StatusNotifierItem only says "activated"): the second one
+/// within the double click time is the double click, as `DesktopTrayIconService.OnMouseUp` counts them.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn left_click_counting(cx: &mut App) {
+    let job = AppState::get(cx).config.tray_left_double_click_action;
+    let waiting = cx.has_global::<Tray>() && cx.global::<Tray>().pending_click.is_some();
+    if completes_double_click(waiting, job) {
+        cx.global_mut::<Tray>().pending_click = None;
+        crate::jobs::execute_job(job, None, cx);
+    } else {
+        left_click(cx);
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 fn left_double_click(cx: &mut App) {
     if cx.has_global::<Tray>() {
         let tray = cx.global_mut::<Tray>();
@@ -349,6 +375,29 @@ mod linux {
         Activate,
         SecondaryActivate,
         Menu(usize),
+        /// The host is about to show the menu: build it now and send it back (`NativeMenu.Opening`).
+        Refresh(mpsc::Sender<Vec<Node>>),
+    }
+
+    /// Whether a StatusNotifierWatcher is there to show the icons. `ksni` tells us when it goes and comes back.
+    static WATCHER_ONLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+    /// Whether a tray host is showing the icon; with none (no panel, or one that has not started yet) closing the
+    /// window must not hide ShareX into a tray nobody can see.
+    pub fn online() -> bool {
+        WATCHER_ONLINE.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(super) fn watcher_gone(reason: &ksni::OfflineReason) {
+        if WATCHER_ONLINE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            log::warn!("no StatusNotifierWatcher ({reason:?}): the tray icon shows up when a tray host starts");
+        }
+    }
+
+    pub(super) fn watcher_back() {
+        if !WATCHER_ONLINE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            log::info!("a StatusNotifierWatcher is there: the tray icon is shown");
+        }
     }
 
     struct Actions(Vec<sharex_ui::flyout::Action>);
@@ -454,6 +503,27 @@ mod linux {
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             to_ksni(&self.menu)
         }
+
+        /// C# builds the native menu when it opens (`Menu.Opening`), so the window list, the check marks and the
+        /// "Disable hotkeys" label are current. The main thread builds it; if it does not answer in time the
+        /// menu the host has already stays.
+        fn menu_about_to_show(&mut self) {
+            let (reply, nodes) = mpsc::channel();
+            if self.events.send(TrayMessage::Refresh(reply)).is_ok()
+                && let Ok(nodes) = nodes.recv_timeout(Duration::from_millis(400))
+            {
+                self.menu = nodes;
+            }
+        }
+
+        fn watcher_online(&self) {
+            watcher_back();
+        }
+
+        fn watcher_offline(&self, reason: ksni::OfflineReason) -> bool {
+            watcher_gone(&reason);
+            true
+        }
     }
 
     fn build_menu(cx: &mut App) -> Vec<Node> {
@@ -491,6 +561,23 @@ mod linux {
         cx.background_executor()
             .spawn(async move {
                 handle.update(|t: &mut ShareXTray| t.title = LATEST.lock().unwrap_or_else(|e| e.into_inner()).clone());
+            })
+            .detach();
+    }
+
+    /// Rebuilds the menu after an action ran, off the main thread, the newest winning, as [`set_icon`] does. (The
+    /// tray thread may be waiting on the main thread in `menu_about_to_show`, so the main thread never blocks on it.)
+    fn refresh_menu(cx: &mut App) {
+        static LATEST: std::sync::Mutex<Option<Vec<Node>>> = std::sync::Mutex::new(None);
+        let Some(handle) = cx.try_global::<Tray>().map(|t| t.handle.clone()) else { return };
+        *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(build_menu(cx));
+        cx.background_executor()
+            .spawn(async move {
+                handle.update(|t: &mut ShareXTray| {
+                    if let Some(nodes) = LATEST.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                        t.menu = nodes;
+                    }
+                });
             })
             .detach();
     }
@@ -616,6 +703,7 @@ mod linux {
         let (tx, rx) = mpsc::channel();
         let shown = ToolTrayLatest { title, icon, menu };
         let latest = std::sync::Arc::new(std::sync::Mutex::new(shown.clone()));
+        // Without a watcher this fails, so the caller keeps its window (Auto capture hides it only into a visible icon).
         let handle = ToolTray { id, shown, events: tx }.spawn().map_err(|e| log::error!("creating the {id} tray icon failed: {e}")).ok()?;
         let alive = handle.clone();
         cx.spawn(async move |cx| loop {
@@ -650,7 +738,9 @@ mod linux {
         let (tx, rx) = mpsc::channel();
         let menu = build_menu(cx);
         let tray = ShareXTray { title, icon, menu, events: tx };
-        let handle = match tray.spawn() {
+        // With no StatusNotifierWatcher yet (a panel that starts after ShareX does at login) the icon waits for one
+        // instead of never appearing.
+        let handle = match tray.assume_sni_available(true).spawn() {
             Ok(h) => h,
             Err(e) => {
                 log::error!("creating the tray icon failed: {e}");
@@ -663,7 +753,11 @@ mod linux {
             while let Ok(message) = rx.try_recv() {
                 let _ = cx.update(|cx| {
                     match message {
-                        TrayMessage::Activate => left_click(cx),
+                        TrayMessage::Refresh(reply) => {
+                            let _ = reply.send(build_menu(cx));
+                            return;
+                        }
+                        TrayMessage::Activate => left_click_counting(cx),
                         TrayMessage::SecondaryActivate => {
                             let job = AppState::get(cx).config.tray_middle_click_action;
                             crate::jobs::execute_job(job, None, cx);
@@ -675,9 +769,8 @@ mod linux {
                             }
                         }
                     }
-                    // Rebuild the menu so check marks and names follow the settings.
-                    let nodes = build_menu(cx);
-                    handle.update(move |t: &mut ShareXTray| t.menu = nodes);
+                    // Rebuild the menu after the action ran, for hosts that show the last one they read.
+                    cx.defer(refresh_menu);
                 });
             }
         })
@@ -826,6 +919,24 @@ impl ToolTrayIcon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_click_is_a_double_click_only_with_a_double_click_action() {
+        assert!(completes_double_click(true, HotkeyType::OpenMainWindow));
+        assert!(!completes_double_click(false, HotkeyType::OpenMainWindow));
+        assert!(!completes_double_click(true, HotkeyType::None));
+    }
+
+    /// Closing the main window hides it into the tray only while a StatusNotifierWatcher shows the icon.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn the_tray_counts_as_shown_only_while_a_watcher_is_there() {
+        assert!(linux::online());
+        linux::watcher_gone(&ksni::OfflineReason::No);
+        assert!(!linux::online());
+        linux::watcher_back();
+        assert!(linux::online());
+    }
 
     #[test]
     fn progress_icon_fills_from_the_bottom() {
