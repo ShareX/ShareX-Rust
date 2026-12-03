@@ -32,7 +32,8 @@ fn request(command: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&reply).into_owned())
 }
 
-/// A window on screen, clipped to its monitor, in that monitor's logical coordinates.
+/// A window on screen, in its monitor's logical coordinates: clipped to the monitor in the window list, whole for the
+/// active window.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Window {
     pub title: String,
@@ -79,15 +80,15 @@ fn parse_windows(monitors: &str, clients: &str) -> Option<Vec<Window>> {
             if !pinned && !workspace_key(&c["workspace"]).is_some_and(|w| visible.contains(&w)) {
                 return None;
             }
-            Some((c["focusHistoryID"].as_i64().unwrap_or(i64::MAX), on_monitor(c, monitors)?))
+            Some((c["focusHistoryID"].as_i64().unwrap_or(i64::MAX), on_monitor(c, monitors, true)?))
         })
         .collect();
     found.sort_by_key(|(focus, _)| *focus);
     Some(found.into_iter().map(|(_, w)| w).collect())
 }
 
-/// A client of `j/clients` or `j/activewindow`, clipped to its monitor; `None` when none of it is on one.
-fn on_monitor(c: &Value, monitors: &[Value]) -> Option<Window> {
+/// A client of `j/clients` or `j/activewindow`, with `clip` cut to its monitor; `None` when nothing is left.
+fn on_monitor(c: &Value, monitors: &[Value], clip: bool) -> Option<Window> {
     let m = monitors.iter().find(|m| m["id"].as_i64().is_some() && m["id"].as_i64() == c["monitor"].as_i64())?;
     let scale = m["scale"].as_f64().filter(|s| *s > 0.0)?;
     let (mut w, mut h) = (m["width"].as_f64()? / scale, m["height"].as_f64()? / scale);
@@ -95,8 +96,10 @@ fn on_monitor(c: &Value, monitors: &[Value]) -> Option<Window> {
         std::mem::swap(&mut w, &mut h);
     }
     let (x, y) = (c["at"][0].as_f64()? - m["x"].as_f64()?, c["at"][1].as_f64()? - m["y"].as_f64()?);
-    let (left, top) = (x.max(0.0), y.max(0.0));
-    let (right, bottom) = ((x + c["size"][0].as_f64()?).min(w), (y + c["size"][1].as_f64()?).min(h));
+    let (mut left, mut top, mut right, mut bottom) = (x, y, x + c["size"][0].as_f64()?, y + c["size"][1].as_f64()?);
+    if clip {
+        (left, top, right, bottom) = (left.max(0.0), top.max(0.0), right.min(w), bottom.min(h));
+    }
     if right <= left || bottom <= top {
         return None;
     }
@@ -121,7 +124,8 @@ fn parse_active_window(monitors: &str, window: &str) -> Option<Option<Window>> {
     let monitors: Value = serde_json::from_str(monitors).ok()?;
     let window: Value = serde_json::from_str(window).ok()?;
     // With nothing focused the reply is `{}`.
-    Some(on_monitor(window.as_object().map(|_| &window)?, monitors.as_array()?))
+    // Whole, as C# captures it, even where it reaches onto another monitor.
+    Some(on_monitor(window.as_object().map(|_| &window)?, monitors.as_array()?, false))
 }
 
 /// `window` in desktop pixels, `monitor` being its monitor's `(x, y, width, height)` there. Edges are converted, not
@@ -130,7 +134,7 @@ pub(crate) fn to_desktop(window: &Window, monitor: (i32, i32, u32, u32)) -> (i32
     let (kx, ky) = (monitor.2 as f64 / window.monitor_size.0, monitor.3 as f64 / window.monitor_size.1);
     let (x, y, w, h) = window.rect;
     let (left, top) = ((x * kx).round(), (y * ky).round());
-    let (right, bottom) = (((x + w) * kx).round().min(monitor.2 as f64), ((y + h) * ky).round().min(monitor.3 as f64));
+    let (right, bottom) = (((x + w) * kx).round(), ((y + h) * ky).round());
     (monitor.0 + left as i32, monitor.1 + top as i32, (right - left) as u32, (bottom - top) as u32)
 }
 
@@ -286,6 +290,9 @@ mod tests {
         let reply = client(r#"{"name":"s4:4"}"#, (170, 30), (1137, 1342), 0, "");
         let window = parse_active_window(MONITORS, &reply).unwrap().unwrap();
         assert_eq!((window.title.as_str(), to_desktop(&window, (0, 0, 3840, 2160))), ("t0", (213, 38, 1421, 1677)));
+        let wide = client(r#"{"name":"s4:4"}"#, (-100, 30), (4000, 100), 0, "");
+        let window = parse_active_window(MONITORS, &wide).unwrap().unwrap();
+        assert_eq!(to_desktop(&window, (0, 0, 3840, 2160)), (-125, 38, 5000, 125));
         assert_eq!(parse_active_window(MONITORS, "{}"), Some(None));
         assert_eq!(parse_active_window(MONITORS, "unknown request"), None);
     }
