@@ -626,9 +626,9 @@ fn glyphs_render_as_csharp_on_linux() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Linux cases the core doesn't draw as FreeType does yet (#943): Noto Color Emoji's bitmap (CBDT) glyphs.
+/// Linux cases the core doesn't draw as C# does yet: colour bitmap glyphs under perspective (#1236).
 fn linux_unported(name: &str) -> bool {
-    name.starts_with("colour/")
+    name == "colour/perspective"
 }
 
 /// The largest channel difference and the most channels that may differ on Linux (measured), or `None` for a case not
@@ -639,6 +639,12 @@ fn freetype_version_tolerance(name: &str, version: (u32, u32, u32)) -> Option<(u
     // One edge pixel of a fake bold glyph drawn from its hinted outline differs on every version (not found yet).
     if name == "faux/bold_sharp/40" {
         return Some((25, 1));
+    }
+    // A colour bitmap scaled through a rotation runs in the float pipeline, a step off in a few channels (FreeType
+    // only loads the bitmap, so this doesn't change with its version). Measured on x86-64: on ARM64 Skia has a legacy
+    // affine filter (NEON) that C# would take instead.
+    if name == "colour/rotated" {
+        return Some((1, 17));
     }
     match (version.0, version.1) {
         // 2.13's mono rasteriser keeps or drops a dropout pixel here and there at 24 px and above.
