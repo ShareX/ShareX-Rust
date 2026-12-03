@@ -863,7 +863,7 @@ fn quit_on_stop_signals(cx: &mut App) {
     let Some(stop) = sys::quit_signals::watch() else { return };
     cx.spawn(async move |cx| {
         if stop.recv().await.is_ok() {
-            let _ = cx.update(exit);
+            cx.update(exit);
         }
     })
     .detach();
