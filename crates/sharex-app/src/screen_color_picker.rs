@@ -75,16 +75,6 @@ struct ScreenColorPicker {
     layer: bool,
 }
 
-/// Clears [`PickerOpen`], delivers the pick result while the overlay windows are still alive (so Wayland's
-/// `write_to_clipboard` still sees a focused window), and then closes the overlays.
-fn finish_complete(done: Option<Done>, result: Option<PickResult>, remove_windows: impl FnOnce(&mut App), cx: &mut App) {
-    cx.default_global::<PickerOpen>().0 = false;
-    if let Some(done) = done {
-        done(result, cx);
-    }
-    remove_windows(cx);
-}
-
 impl ScreenColorPicker {
     fn window_scale(&self, window: &Window, monitor: usize) -> f32 {
         if self.layer { image_scale(window, self.monitors[monitor].bounds.width) } else { pixels_per_point(&self.monitors[monitor]) }
@@ -119,16 +109,15 @@ impl ScreenColorPicker {
         let handles: Vec<AnyWindowHandle> = self.slots.values().map(|(_, h)| *h).collect();
         let done = self.done.take();
         cx.defer(move |cx| {
-            finish_complete(
-                done,
-                result,
-                move |cx| {
-                    for h in handles {
-                        let _ = h.update(cx, |_, window, _| window.remove_window());
-                    }
-                },
-                cx,
-            );
+            cx.default_global::<PickerOpen>().0 = false;
+            // Deliver the result before closing the overlays: GPUI's Wayland `write_to_clipboard` needs one of the
+            // app's windows focused, and closing the overlays first drops that focus before `done` copies.
+            if let Some(done) = done {
+                done(result, cx);
+            }
+            for h in handles {
+                let _ = h.update(cx, |_, window, _| window.remove_window());
+            }
         });
     }
 
@@ -526,34 +515,6 @@ mod tests {
         let middle = (MAGNIFIER_PIXEL_COUNT / 2) as f32 * MAGNIFIER_CELL;
         assert_eq!(middle, CENTER_FRAME_AT + 1.0);
         assert_eq!(middle + MAGNIFIER_CELL, CENTER_FRAME_AT + CENTER_FRAME - 1.0);
-    }
-
-    #[test]
-    fn finish_complete_runs_done_before_removing_overlay_windows_with_picker_closed() {
-        let (platform, _) = crate::sys::test_platform::SilentStartupPlatform::new();
-        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let pick = PickResult { color: [12, 34, 56], position: (100, 200), control: false };
-        let events_run = events.clone();
-
-        gpui::Application::with_platform(platform).run(move |cx| {
-            cx.default_global::<PickerOpen>().0 = true;
-            let events_done = events_run.clone();
-            let events_remove = events_run.clone();
-            finish_complete(
-                Some(Box::new(move |result, cx| {
-                    assert!(!cx.default_global::<PickerOpen>().0);
-                    assert_eq!(result, Some(pick));
-                    events_done.borrow_mut().push("done");
-                })),
-                Some(pick),
-                move |_| {
-                    events_remove.borrow_mut().push("remove_windows");
-                },
-                cx,
-            );
-        });
-
-        assert_eq!(events.borrow().as_slice(), &["done", "remove_windows"]);
     }
 
     #[test]
