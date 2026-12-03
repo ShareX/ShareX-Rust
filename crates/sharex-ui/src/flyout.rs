@@ -28,6 +28,7 @@ use crate::tooltip::TooltipExt as _;
 use crate::scroll_bar::ScrollBarExt as _;
 use crate::tool_grid::{ToolGrid, ToolGridSource};
 use crate::{controls::disabled_foreground, hsla, icon, Theme};
+use gpui::base::A11yDisabledExt as _;
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, Bounds, Context, Entity, FocusHandle, Pixels, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, WeakEntity, WeakFocusHandle,
@@ -523,6 +524,14 @@ pub struct MenuLook {
     pub separator: Rgba8,
     pub separator_margin_x: f32,
     pub separator_margin_y: f32,
+}
+
+impl MenuLook {
+    /// The height of a menu of `items` rows without separators: the border, the presenter's padding, the scroller's 4px
+    /// margins above and below, and each row with its margins.
+    pub fn height_of(&self, items: usize) -> f32 {
+        2.0 + 2.0 * self.padding_y + 8.0 + items as f32 * (self.item_height + 2.0 * self.item_margin.1)
+    }
 }
 
 /// `OverlayCornerRadius` in Fluent 12.1.6, the corner radius of `MenuFlyoutPresenter` and of a `MenuItem`'s popup.
@@ -1498,7 +1507,8 @@ impl FlyoutMenu {
         }
         let bounds_store = self.row_bounds.clone();
         // The item's margins keep the row (and its hover fill) in from the menu's sides.
-        let mut wrapper = div().relative().mx(px(l.item_margin.0)).my(px(l.item_margin.1)).child(row).child(
+        // A disabled item is `IsEnabled = false` to UI Automation too (Cut and Copy of a text box without a selection).
+        let mut wrapper = div().relative().mx(px(l.item_margin.0)).my(px(l.item_margin.1)).child(row.a11y_disabled(!item.enabled)).child(
             gpui::canvas(
                 move |bounds, _, _| {
                     let mut rows = bounds_store.borrow_mut();

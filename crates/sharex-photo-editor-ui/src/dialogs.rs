@@ -451,6 +451,8 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
     owner.draw(cx).clear(cx);
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&caption);
+        // `DialogBuilder` applies `PhotoEditorTheme` to the dialog: its text boxes' flyout is the editor's.
+        sharex_ui::text_menu::set_flyout_look(window, cx, crate::menu_bar::text_box_flyout_look);
         // `ShowInTaskbar = false`, owned by the editor.
         if let Some(platform) = platform {
             native::set_owner(window, platform);

@@ -60,6 +60,17 @@ pub fn menu_look(cx: &App) -> Rc<MenuLook> {
     })
 }
 
+/// The look of a text box's Cut, Copy and Paste flyout in the editors (Avalonia's `DefaultTextBoxContextFlyout`, a
+/// `MenuFlyout`, under `PhotoEditorTheme`): [`menu_look`] with a `MenuFlyout`'s 6,2 item margins and no presenter
+/// padding of its own, so the rows start after the 4px scroller margin. Measured on the C# Photo editor's canvas text
+/// box and hex box: 122 by 94, the items 108 by 24 at 7px from the border and 4px apart (#1241).
+pub fn text_box_flyout_look(cx: &App) -> Rc<MenuLook> {
+    let mut look = (*menu_look(cx)).clone();
+    look.item_margin = (6.0, 2.0);
+    look.padding_y = 0.0;
+    Rc::new(look)
+}
+
 /// Runs a command in the editor window after the menu's own update.
 fn run(view: &WeakEntity<PhotoEditorWindow>, window: AnyWindowHandle, id: String) -> impl Fn(&mut App) + 'static {
     let view = view.clone();
@@ -305,6 +316,21 @@ pub fn keystroke_matches(g: &commands::Gesture, keystroke: &gpui::Keystroke, cx:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn the_text_box_flyout_is_122_by_94_for_cut_copy_and_paste(cx: &mut gpui::TestAppContext) {
+        // Measured on the C# Photo editor's canvas text box and hex box (#1241): items 108 by 24, 7px from the
+        // border and 4px apart, so 2 + 8 + 3 * (24 + 4) = 94 high, in the editor's menu colours.
+        cx.update(|cx| {
+            sharex_ui::Theme::init(cx, sharex_ui::ThemeKind::Dark);
+            let (flyout, menu) = (text_box_flyout_look(cx), menu_look(cx));
+            assert_eq!((flyout.item_height, flyout.item_margin, flyout.padding_y), (24.0, (6.0, 2.0), 0.0));
+            assert_eq!(flyout.height_of(3), 94.0);
+            assert_eq!((flyout.background, flyout.gesture_margin, flyout.gesture_size), (menu.background, 28.0, 11.0));
+            // The menu bar's own menus keep their 4px padding and no item margins.
+            assert_eq!((menu.padding_y, menu.item_margin), (4.0, (0.0, 0.0)));
+        });
+    }
 
     #[test]
     fn access_keys_open_their_menus() {
