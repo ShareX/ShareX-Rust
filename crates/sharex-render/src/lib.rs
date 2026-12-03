@@ -1350,9 +1350,14 @@ mod tests {
         e.options.shadow = false;
         e.set_tool(EditorTool::SpeechBalloon);
         e.press(Point::new(20.0, 20.0), Modifiers::default());
-        e.drag(Point::new(120.0, 80.0), Modifiers::default());
-        e.release(Point::new(120.0, 80.0), Modifiers::default());
+        e.release(Point::new(20.0, 20.0), Modifiers::default());
         e.finish_text_edit("", |_| (0.0, 0.0));
+        // Resized to 100 x 60, as with its handles; the tail stays under the body.
+        let id = e.selected().unwrap().id;
+        let a = e.document.find_mut(id).unwrap();
+        let previous = a.rect();
+        a.end = Point::new(120.0, 80.0);
+        a.resize_balloon_tail(previous);
         let mut r = Renderer::new();
         let out = r.flatten(&e.document, &|a| e.step_radius(a));
         let green = [0, 255, 0, 255];
