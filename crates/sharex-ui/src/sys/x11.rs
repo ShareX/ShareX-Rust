@@ -4,12 +4,15 @@
 //! every X11 window manager reads. Each one takes a GPUI window on X11 only: a Wayland window has no X window, so they
 //! answer `None` or do nothing there.
 
-use gpui::Window;
+use crate::window_place::{Screen, Startup};
+use gpui::{Bounds, Pixels, Window};
+use raw_window_handle::HasWindowHandle;
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection as _;
 use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
+use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, Gravity, MapState, PropMode,
     UnmapNotifyEvent, UNMAP_NOTIFY_EVENT,
@@ -32,6 +35,8 @@ x11rb::atom_manager! {
         _NET_WM_STATE_SKIP_PAGER,
         _NET_WORKAREA,
         _NET_CURRENT_DESKTOP,
+        _NET_WM_WINDOW_TYPE,
+        _NET_WM_WINDOW_TYPE_NORMAL,
         _MOTIF_WM_HINTS,
         WM_STATE,
     }
@@ -80,9 +85,9 @@ fn is_x11_session(display: Option<&std::ffi::OsStr>, wayland_display: Option<&st
     set(display) && !set(wayland_display)
 }
 
-/// The X window of a GPUI window, when it is one.
-fn window_id(window: &Window) -> Option<u32> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+/// The X window of a GPUI window (or of GPUI's platform window), when it is one.
+fn window_id(window: &(impl HasWindowHandle + ?Sized)) -> Option<u32> {
+    use raw_window_handle::RawWindowHandle;
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Xlib(h) => u32::try_from(h.window).ok(),
         RawWindowHandle::Xcb(h) => Some(h.window.get()),
@@ -149,7 +154,152 @@ pub(crate) fn client_request(outer: Rect, (left, right, top, bottom): (i32, i32,
 /// The window's rectangle in desktop pixels, its frame included (as `GetWindowRect` gives it on Windows).
 pub fn window_rect(window: &Window) -> Option<Rect> {
     let (x, id) = target(window)?;
-    rect_of(x, id)
+    let rect = rect_of(x, id)?;
+    remember_rect(rect, id);
+    Some(rect)
+}
+
+/// The windows whose rectangles [`window_rect`] read last, newest last: a window centred on its owner is given only
+/// the owner's rectangle ([`crate::window_place::centered_on_owner`]), which names the owner here.
+static RECTS: Mutex<Vec<(Rect, u32)>> = Mutex::new(Vec::new());
+
+fn remember_rect(rect: Rect, id: u32) {
+    if let Ok(mut rects) = RECTS.lock() {
+        rects.retain(|&(_, w)| w != id);
+        rects.push((rect, id));
+        if rects.len() > 16 {
+            rects.remove(0);
+        }
+    }
+}
+
+/// The window whose rectangle [`window_rect`] last read as `rect`.
+fn window_at(rect: Rect) -> Option<u32> {
+    RECTS.lock().ok()?.iter().rev().find(|&&(r, _)| r == rect).map(|&(_, id)| id)
+}
+
+/// A window about to open that [`crate::window_place`] placed ([`note_startup`]).
+struct Pending {
+    /// The bounds it asked GPUI to open the window with, which name the window when it opens.
+    bounds: Bounds<Pixels>,
+    startup: Startup,
+    /// The owner it is centred on, when known.
+    owner: Option<u32>,
+    noted: Instant,
+}
+
+static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
+
+/// Notes that the window about to open with `bounds` is placed as `startup` says ([`place_before_map`]). A note that no
+/// window took within 10 s is dropped (a window that wasn't opened, or opened with other bounds).
+pub(crate) fn note_startup(bounds: Bounds<Pixels>, startup: Startup) {
+    let owner = match startup {
+        Startup::CenterOwner(rect) => window_at(rect),
+        Startup::CenterScreen => None,
+    };
+    let Ok(mut pending) = PENDING.lock() else { return };
+    pending.retain(|p| p.noted.elapsed() < Duration::from_secs(10));
+    pending.push(Pending { bounds, startup, owner, noted: Instant::now() });
+    if pending.len() > 16 {
+        pending.remove(0);
+    }
+}
+
+/// The newest note for a window opening with `bounds`, taken.
+fn take_pending(bounds: Bounds<Pixels>) -> Option<Pending> {
+    let mut pending = PENDING.lock().ok()?;
+    pending.retain(|p| p.noted.elapsed() < Duration::from_secs(10));
+    let at = pending.iter().rposition(|p| p.bounds == bounds)?;
+    Some(pending.remove(at))
+}
+
+/// The monitors as Avalonia's X11 backend lists them (`X11Screens`): RandR 1.5's active monitors, each with the part of
+/// the desktop's work area on it as its working area (the whole monitor when that part is empty); the root window as
+/// one monitor where RandR 1.5 isn't there.
+fn screens(x: &X) -> Vec<Screen> {
+    let work = work_area();
+    let screen = |bounds: Rect, primary: bool| Screen { bounds, working_area: working_area(bounds, work), primary };
+    let monitors = || -> Option<Vec<Screen>> {
+        let version = x.conn.randr_query_version(1, 5).ok()?.reply().ok()?;
+        if (version.major_version, version.minor_version) < (1, 5) {
+            return None;
+        }
+        let reply = x.conn.randr_get_monitors(x.root, true).ok()?.reply().ok()?;
+        Some(reply.monitors.iter().map(|m| screen((m.x.into(), m.y.into(), m.width.into(), m.height.into()), m.primary)).collect())
+    };
+    monitors().unwrap_or_else(|| {
+        let root = x.conn.get_geometry(x.root).ok().and_then(|c| c.reply().ok());
+        // Avalonia's fallback screen is the primary one.
+        root.map(|g| vec![screen((0, 0, g.width.into(), g.height.into()), true)]).unwrap_or_default()
+    })
+}
+
+/// A monitor's working area: the part of the desktop's work area `work` on it (`PixelRect.Intersect`), or the whole
+/// monitor when that is empty or there is no work area (`X11Screen.UpdateWorkArea`).
+pub(crate) fn working_area(monitor: Rect, work: Option<Rect>) -> Rect {
+    let Some((wx, wy, ww, wh)) = work else { return monitor };
+    let (mx, my, mw, mh) = monitor;
+    let (left, top) = (mx.max(wx), my.max(wy));
+    let (right, bottom) = ((mx + mw).min(wx + ww), (my + mh).min(wy + wh));
+    if right > left && bottom > top { (left, top, right - left, bottom - top) } else { monitor }
+}
+
+/// Puts a window GPUI has just made, and not mapped yet, where [`crate::window_place`] noted it goes
+/// ([`note_startup`]), as Avalonia's X11 backend places a window before it maps it: it works out the top left corner
+/// ([`crate::window_place::unframed_origin`]), says in the size hints that the program asked for that place and size
+/// (`PPosition`, `PSize`), and moves the window there (`XConfigureWindow`); the window manager then puts the frame's top
+/// left corner there as it maps it. A window centred on its owner belongs to it (`WM_TRANSIENT_FOR`, as Avalonia's
+/// `SetParent`) of the normal type (Avalonia gives every window `_NET_WM_WINDOW_TYPE_NORMAL`), unless GPUI gave it a
+/// type of its own: a tiling window manager floats a window that has an owner, as it floats C#'s dialogs. An owner that
+/// isn't on screen is left out, as [`set_owner`] does. A window that wasn't noted is left to the window manager.
+pub(crate) fn place_before_map(window: &dyn gpui::PlatformWindow, bounds: Bounds<Pixels>) {
+    let Some(id) = window_id(window) else { return };
+    let Some(pending) = take_pending(bounds) else { return };
+    let Some(x) = x() else { return };
+    let Some(geometry) = x.conn.get_geometry(id).ok().and_then(|c| c.reply().ok()) else { return };
+    let size = (i32::from(geometry.width), i32::from(geometry.height));
+    let screens = screens(x);
+    let Some((left, top)) = crate::window_place::unframed_origin(pending.startup, &screens, size) else {
+        log::debug!("no screen to place X window {id:#x} on ({:?}); the window manager places it", pending.startup);
+        return;
+    };
+    let mut hints = WmSizeHints::get_normal_hints(&x.conn, id).ok().and_then(|c| c.reply().ok()).flatten().unwrap_or_default();
+    hints.position = Some((WmSizeHintsSpecification::ProgramSpecified, left, top));
+    hints.size = Some((WmSizeHintsSpecification::ProgramSpecified, size.0, size.1));
+    let placed = hints.set_normal_hints(&x.conn, id).is_ok() && x.conn.configure_window(id, &ConfigureWindowAux::new().x(left).y(top)).is_ok();
+    let owner = pending.owner.filter(|&owner| owner != id && viewable(x, owner));
+    if let Some(owner) = owner {
+        let _ = x.conn.change_property32(PropMode::REPLACE, id, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[owner]);
+        let typed = x.conn.get_property(false, id, x.atoms._NET_WM_WINDOW_TYPE, AtomEnum::ATOM, 0, 1).ok().and_then(|c| c.reply().ok()).is_some_and(|r| r.value_len > 0);
+        if !typed {
+            let _ = x.conn.change_property32(PropMode::REPLACE, id, x.atoms._NET_WM_WINDOW_TYPE, AtomEnum::ATOM, &[x.atoms._NET_WM_WINDOW_TYPE_NORMAL]);
+        }
+        // An owner kept above the others puts the window in that layer too, as on Windows ([`set_owner`]).
+        if has_state(x, owner, x.atoms._NET_WM_STATE_ABOVE) {
+            change_state(x, id, true, [x.atoms._NET_WM_STATE_ABOVE, 0]);
+        }
+    }
+    if !placed || x.conn.flush().is_err() {
+        log::warn!("placing X window {id:#x} failed");
+        return;
+    }
+    log::debug!("X window {id:#x} ({}x{}) placed at {left},{top} ({:?}, owner {owner:#x?}) before its map", size.0, size.1, pending.startup);
+}
+
+/// Whether the window is on screen (mapped, and its parents too).
+fn viewable(x: &X, id: u32) -> bool {
+    x.conn.get_window_attributes(id).ok().and_then(|c| c.reply().ok()).is_some_and(|a| a.map_state == MapState::VIEWABLE)
+}
+
+/// Puts a mapped window that [`crate::window_place`] placed as it opened where Avalonia's X11 backend would have put it
+/// at its client size `size` (device pixels), now that the window knows that size (`SizeToContent`): the window's
+/// frame's top left corner at [`crate::window_place::unframed_origin`], its client area `size`. Returns whether the
+/// window is an X window and there was a screen to place it on.
+pub fn place_unframed(window: &Window, startup: Startup, size: (i32, i32)) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    let Some((left, top)) = crate::window_place::unframed_origin(startup, &screens(x), size) else { return false };
+    let (l, r, t, b) = frame_extents(x, id);
+    set_window_rect(window, (left, top, size.0 + l + r, size.1 + t + b))
 }
 
 fn rect_of(x: &X, id: u32) -> Option<Rect> {
@@ -398,8 +548,7 @@ pub fn owner(window: &Window) -> Option<u32> {
 /// how ShareX hides a window on Linux) is left out: window managers minimize a window with its owner, and would hide it.
 pub fn set_owner(window: &Window, owner: u32) {
     let Some((x, id)) = target(window) else { return };
-    let shown = x.conn.get_window_attributes(owner).ok().and_then(|c| c.reply().ok()).is_some_and(|a| a.map_state == MapState::VIEWABLE);
-    if !shown {
+    if !viewable(x, owner) {
         return;
     }
     let _ = x.conn.change_property32(PropMode::REPLACE, id, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[owner]);
@@ -492,6 +641,17 @@ mod tests {
         assert!(!is_x11_session(Some(OsStr::new(":0")), Some(OsStr::new("wayland-0"))));
         assert!(!is_x11_session(None, None));
         assert!(!is_x11_session(Some(OsStr::new("")), None));
+    }
+
+    #[test]
+    fn a_monitors_working_area_is_the_part_of_the_work_area_on_it() {
+        // openbox's margins (40 px top, 25 px bottom) over two 1920x1080 monitors: one work area across both.
+        let work = Some((0, 40, 3840, 1015));
+        assert_eq!(working_area((0, 0, 1920, 1080), work), (0, 40, 1920, 1015));
+        assert_eq!(working_area((1920, 0, 1920, 1080), work), (1920, 40, 1920, 1015));
+        // A work area that misses the monitor, or none: the whole monitor.
+        assert_eq!(working_area((3840, 0, 1280, 1024), work), (3840, 0, 1280, 1024));
+        assert_eq!(working_area((0, 0, 1920, 1080), None), (0, 0, 1920, 1080));
     }
 
     #[test]

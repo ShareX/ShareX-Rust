@@ -430,7 +430,7 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
     let owner_handle = owner.window_handle();
     let platform = native::owner(owner);
     let owner_native = native::native_handle(owner);
-    let owner_rect = native::window_rect(owner);
+    let owner_rect = native::placed_window_rect(owner);
     let display = owner.display(cx).map(|d| d.id());
     let bounds = sharex_ui::window_place::centered_on_owner(owner_rect, display, gpui::size(px(width), px(140.0)), cx);
     let caption = SharedString::from(title);
