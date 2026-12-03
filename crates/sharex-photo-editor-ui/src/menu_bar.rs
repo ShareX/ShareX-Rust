@@ -326,7 +326,7 @@ mod tests {
         // Measured on the C# Photo editor's canvas text box and hex box (#1241): items 108 by 24, 7px from the
         // border and 4px apart, so 2 + 8 + 3 * (24 + 4) = 94 high, in the editor's menu colours.
         cx.update(|cx| {
-            sharex_ui::Theme::init(cx, sharex_ui::ThemeKind::Dark);
+            sharex_ui::Theme::init(cx, sharex_theme::ThemeKind::Dark);
             let (flyout, menu) = (text_box_flyout_look(cx), menu_look(cx));
             assert_eq!((flyout.item_height, flyout.item_margin, flyout.padding_y), (24.0, (6.0, 2.0), 0.0));
             assert_eq!(flyout.height_of(3), 94.0);
