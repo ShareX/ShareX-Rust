@@ -322,6 +322,55 @@ pub(crate) fn note_startup(bounds: gpui::Bounds<gpui::Pixels>, startup: crate::w
     let _ = (bounds, startup);
 }
 
+/// The monitors' bounds in desktop pixels where GPUI's displays don't tell them apart: X11, where GPUI has one display
+/// for the whole X screen. `None` elsewhere, where GPUI's displays are the monitors.
+pub(crate) fn monitors() -> Option<Vec<crate::native::Rect>> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        x11::monitors()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        None
+    }
+}
+
+/// Desktop pixels a GPUI pixel on the display with `bounds`, where [`monitors`] gives monitors (X11); 1 elsewhere.
+pub(crate) fn desktop_scale(bounds: gpui::Bounds<gpui::Pixels>) -> f32 {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if let Some(scale) = x11::desktop_scale(bounds) {
+        return scale;
+    }
+    let _ = bounds;
+    1.0
+}
+
+/// The bounds of the monitor under the pointer, where [`monitors`] gives monitors (X11). `None` elsewhere.
+pub(crate) fn monitor_at_pointer() -> Option<crate::native::Rect> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        x11::monitor_at_pointer()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        None
+    }
+}
+
+/// The monitor a window is on, where [`monitors`] gives monitors (X11): `Some(None)` when the window isn't on screen or
+/// on no monitor. `None` elsewhere.
+pub(crate) fn monitor_of(window: &gpui::Window) -> Option<Option<crate::native::Rect>> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        x11::monitor_of(window)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = window;
+        None
+    }
+}
+
 /// The system crosshair (`StandardCursorType.Cross`), for the views that do not use ShareX's: the Ruler and the
 /// Inspect window picker.
 pub fn system_crosshair() -> gpui::CursorStyle {

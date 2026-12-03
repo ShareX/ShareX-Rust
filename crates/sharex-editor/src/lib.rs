@@ -30,6 +30,7 @@ pub use view::{CaptureRequest, EditorConfig, EditorView, HostServices, ImageActi
 
 use gpui::{px, size, App, AppContext, Bounds, Focusable, TitlebarOptions, WindowBounds, WindowOptions};
 use sharex_annotate::EditorOptions;
+use sharex_ui::window_place::TargetScreen;
 use std::path::PathBuf;
 
 /// Opens an Image Editor window, maximized like `EditorWindow` (`WindowState="Maximized"`).
@@ -39,8 +40,26 @@ pub fn blank_image() -> image::RgbaImage {
     image::RgbaImage::from_pixel(800, 600, image::Rgba([0x27, 0x27, 0x27, 255]))
 }
 
-pub fn open_editor_window(image: image::RgbaImage, path: Option<PathBuf>, options: EditorOptions, config: EditorConfig, cx: &mut App) -> anyhow::Result<()> {
-    let bounds = Bounds::centered(None, size(px(1280.0), px(720.0)), cx);
+/// The bounds the editor is maximized from (`DesktopServices.PlaceOnMainWindowScreen`, then `CenterScreen`): on X11,
+/// centred on the monitor of `screen` (the main window's while it is shown, else the pointer's), which the window
+/// manager then maximizes it on. Elsewhere centred on the primary display, as before.
+fn editor_bounds(screen: Option<TargetScreen>, cx: &App) -> Bounds<gpui::Pixels> {
+    let size = size(px(1280.0), px(720.0));
+    match screen {
+        Some(target) if target.monitor.is_some() => sharex_ui::window_place::centered_on_screen(target, size, cx),
+        _ => Bounds::centered(None, size, cx),
+    }
+}
+
+pub fn open_editor_window(
+    image: image::RgbaImage,
+    path: Option<PathBuf>,
+    options: EditorOptions,
+    config: EditorConfig,
+    screen: Option<TargetScreen>,
+    cx: &mut App,
+) -> anyhow::Result<()> {
+    let bounds = editor_bounds(screen, cx);
     let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Maximized(bounds)),
         titlebar: Some(TitlebarOptions { title: None, appears_transparent: false, traffic_light_position: None }),
@@ -79,10 +98,11 @@ pub fn open_editor_task(
     image: image::RgbaImage,
     options: EditorOptions,
     config: EditorConfig,
+    screen: Option<TargetScreen>,
     cx: &mut App,
     done: impl FnOnce(Option<image::RgbaImage>, &mut App) + 'static,
 ) -> anyhow::Result<()> {
-    let bounds = Bounds::centered(None, size(px(1280.0), px(720.0)), cx);
+    let bounds = editor_bounds(screen, cx);
     let window_options = WindowOptions {
         window_bounds: Some(WindowBounds::Maximized(bounds)),
         titlebar: Some(TitlebarOptions { title: None, appears_transparent: false, traffic_light_position: None }),
