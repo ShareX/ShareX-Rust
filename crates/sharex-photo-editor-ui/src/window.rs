@@ -192,7 +192,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
     cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         // Its text boxes' Cut, Copy and Paste flyout is `PhotoEditorTheme`'s, not Fluent's.
-        sharex_ui::text_menu::set_flyout_look(window, cx, crate::menu_bar::text_box_flyout_look);
+        sharex_ui::text_menu::set_flyout_look(window, cx, true, crate::menu_bar::text_box_flyout_look);
         let settings_panels = settings.panels.clone();
         let (settings_foreground, settings_background) = (settings.foreground.clone(), settings.background.clone());
         // `Settings.Swatches.AddRange(DefaultSwatches)` when the window opens with none.

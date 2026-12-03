@@ -78,24 +78,33 @@ type FlyoutLook = Rc<dyn Fn(&App) -> Rc<MenuLook>>;
 
 thread_local! {
     /// The windows that draw the text box flyout in a look of their own ([`set_flyout_look`]).
-    static FLYOUT_LOOKS: RefCell<Vec<(gpui::WindowId, FlyoutLook)>> = const { RefCell::new(Vec::new()) };
+    static FLYOUT_LOOKS: RefCell<Vec<(gpui::WindowId, FlyoutLook, bool)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Makes the Cut, Copy and Paste flyout of every text box in `window` use `look`, built when the flyout opens (the
 /// theme may have changed since). For a window whose C# theme restyles `MenuFlyoutPresenter` and its `MenuItem`s, as the
 /// editors' `PhotoEditorTheme` does; call it where the window is made. Windows that are gone are forgotten.
-pub fn set_flyout_look(window: &Window, cx: &App, look: impl Fn(&App) -> Rc<MenuLook> + 'static) {
+///
+/// `outside_press_drops_focus` is for a window that, like C#'s, leaves the box unfocused when a press outside closes
+/// the flyout (Escape and an item still give the box its keyboard back); the window then has to take the keyboard
+/// itself. Otherwise the box gets it back whichever way the flyout closes.
+pub fn set_flyout_look(window: &Window, cx: &App, outside_press_drops_focus: bool, look: impl Fn(&App) -> Rc<MenuLook> + 'static) {
     let id = window.window_handle().window_id();
     let open: Vec<gpui::WindowId> = cx.windows().iter().map(|w| w.window_id()).collect();
     FLYOUT_LOOKS.with_borrow_mut(|looks| {
-        looks.retain(|(w, _)| *w != id && open.contains(w));
-        looks.push((id, Rc::new(look)));
+        looks.retain(|(w, ..)| *w != id && open.contains(w));
+        looks.push((id, Rc::new(look), outside_press_drops_focus));
     });
+}
+
+/// Whether a press outside `window`'s flyout leaves its box unfocused ([`set_flyout_look`]).
+fn outside_press_drops_focus(window: gpui::WindowId) -> bool {
+    FLYOUT_LOOKS.with_borrow(|looks| looks.iter().any(|(w, _, drops)| *w == window && *drops))
 }
 
 /// The look the flyouts of `window`'s text boxes are drawn in, if it has one ([`set_flyout_look`]).
 fn flyout_look(window: gpui::WindowId, cx: &App) -> Option<Rc<MenuLook>> {
-    let build = FLYOUT_LOOKS.with_borrow(|looks| looks.iter().find(|(w, _)| *w == window).map(|(_, build)| build.clone()))?;
+    let build = FLYOUT_LOOKS.with_borrow(|looks| looks.iter().find(|(w, ..)| *w == window).map(|(_, build, _)| build.clone()))?;
     Some(build(cx))
 }
 
@@ -920,12 +929,13 @@ fn menu_position(place: Place, slot: &Slot, text_area: Option<Bounds<Pixels>>, m
 fn menu_layer(position: Point<Pixels>, open: &OpenMenu, slot: gpui::WeakEntity<Slot>, view: gpui::EntityId, context_menu: bool, window: &Window) -> AnyElement {
     let kind = if context_menu { crate::dismiss::Kind::ContextMenu } else { crate::dismiss::Kind::Popup };
     let menu = open.menu.clone();
+    let drops_focus = !context_menu && outside_press_drops_focus(window.window_handle().window_id());
     gpui::div()
         .child(crate::dismiss::window_layer("text-box-menu-dismiss", kind, MENU_PRIORITY - 1, window.viewport_size(), move |_, cx| {
-            // A press outside the Cut, Copy and Paste flyout closes it without giving the box its keyboard back (a
-            // `MenuFlyout`'s light dismiss); Escape and an item do. A `ContextMenu` lets the press through, which
-            // focuses what it is on.
-            if !context_menu {
+            // In a window that asked for it ([`set_flyout_look`]) a press outside the Cut, Copy and Paste flyout
+            // closes it without giving the box its keyboard back (a `MenuFlyout`'s light dismiss); Escape and an
+            // item do. A `ContextMenu` lets the press through, which focuses what it is on.
+            if drops_focus {
                 menu.read(cx).forget_focus_to_give_back();
             }
             close(&slot, view, cx)
@@ -1217,16 +1227,22 @@ mod tests {
             look.item_height = 24.0;
             Rc::new(look)
         };
-        let (first, second) = cx.update(|cx| {
+        let (first, second, third) = cx.update(|cx| {
             let a = cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty)).unwrap();
             let b = cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty)).unwrap();
-            a.update(cx, |_, window, cx| set_flyout_look(window, cx, look)).unwrap();
-            (a.window_id(), b.window_id())
+            a.update(cx, |_, window, cx| set_flyout_look(window, cx, false, look)).unwrap();
+            b.update(cx, |_, window, cx| set_flyout_look(window, cx, true, look)).unwrap();
+            let c = cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty)).unwrap();
+            (a.window_id(), b.window_id(), c.window_id())
         });
         cx.update(|cx| {
             assert_eq!(flyout_look(first, cx).map(|l| l.item_height), Some(24.0));
-            // Another window keeps Fluent's flyout.
-            assert!(flyout_look(second, cx).is_none());
+            // A window that asked for it leaves its box unfocused after a press outside the flyout; the other doesn't.
+            assert!(!outside_press_drops_focus(first));
+            assert!(outside_press_drops_focus(second));
+            // A window with no registration keeps Fluent's flyout and its focus give-back.
+            assert!(flyout_look(third, cx).is_none());
+            assert!(!outside_press_drops_focus(third));
         });
     }
 
