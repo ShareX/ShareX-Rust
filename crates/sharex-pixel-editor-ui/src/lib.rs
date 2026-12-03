@@ -79,6 +79,7 @@ pub struct PixelEditorServices {
     /// The host's screenshots folder, where the file dialogs start.
     pub default_folder: Option<PathBuf>,
     /// The ShareX icon at a size in device pixels, for the title bar (the C# window loads `ShareXResources.IconBytes`).
+    /// Called every frame, so it should keep its images.
     pub title_icon: Option<TitleIcon>,
     /// The display the host's main window is on (`DesktopServices.PlaceOnMainWindowScreen`).
     pub display: Option<gpui::DisplayId>,
