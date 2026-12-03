@@ -54,7 +54,6 @@ pub struct PixelEditorWindow {
     /// The title last given to the system's window (`UpdateTitle`).
     native_title: String,
     pub(crate) focus: FocusHandle,
-    title_icon: Option<(u32, Option<Arc<RenderImage>>)>,
     pub(crate) start: start_screen::StartState,
     /// Whether the start screen showed in the last frame: `ApplyVisibility` reads the recent files again each time it
     /// comes back.
@@ -243,7 +242,6 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             placement: Tracked::default(),
             native_title: title.to_string(),
             focus: cx.focus_handle(),
-            title_icon: None,
             start: Default::default(),
             start_shown: false,
             canvas: Default::default(),
@@ -515,13 +513,11 @@ impl PixelEditorWindow {
         }
     }
 
-    fn title_icon(&mut self, window: &Window) -> Option<Arc<RenderImage>> {
+    /// Asked of the host every frame, so the icon follows the host's setting (`UseWhiteShareXIcon`); the host keeps
+    /// one image per size.
+    fn title_icon(&self, window: &Window) -> Option<Arc<RenderImage>> {
         let px_size = (m::TITLE_ICON_SIZE * window.scale_factor()).round() as u32;
-        if self.title_icon.as_ref().is_none_or(|(s, _)| *s != px_size) {
-            let image = self.services.title_icon.as_ref().and_then(|f| f(px_size));
-            self.title_icon = Some((px_size, image));
-        }
-        self.title_icon.as_ref().and_then(|(_, i)| i.clone())
+        self.services.title_icon.as_ref().and_then(|f| f(px_size))
     }
 
     /// The title bar's text: the sprite's name (with ` *` while unsaved), or "Pixel Editor" (`UpdateTitle`).

@@ -755,6 +755,10 @@ pub fn show_forwarded_startup_errors(startup: sharex_core::paths::PersonalPathSt
 fn start(options: StartOptions, silent: bool, cx: &mut App) {
     bind_recent_colors(cx);
     bind_browser_path(cx);
+    bind_url_encode_ignore_emoji(cx);
+    bind_rotate_by_exif_orientation(cx);
+    bind_clipboard_copy_image(cx);
+    bind_white_icon(cx);
     // `RecentManager.InitItems`, before the main window lists its tasks.
     recent_tasks::init(cx);
     hotkeys::init(cx);
@@ -937,6 +941,52 @@ fn bind_browser_path(cx: &mut App) {
     sharex_core::shell::set_browser_path(AppState::get(cx).config.browser_path.as_deref().unwrap_or(""));
     cx.observe_global::<AppState>(|cx| sharex_core::shell::set_browser_path(AppState::get(cx).config.browser_path.as_deref().unwrap_or("")))
         .detach();
+}
+
+/// `HelpersOptions.URLEncodeIgnoreEmoji = settings.URLEncodeIgnoreEmoji` (`ApplicationSettingsRuntime.ApplyCore`):
+/// the Amazon S3 and Google Cloud Storage URLs keep emoji as they are, from now on and whenever the setting changes.
+fn bind_url_encode_ignore_emoji(cx: &mut App) {
+    let apply = |cx: &App| sharex_uploaders::url::set_url_encode_ignore_emoji(AppState::get(cx).config.other_bool("URLEncodeIgnoreEmoji", true));
+    apply(cx);
+    cx.observe_global::<AppState>(move |cx| apply(cx)).detach();
+}
+
+/// `HelpersOptions.RotateImageByExifOrientationData = settings.RotateImageByExifOrientationData`
+/// (`ApplicationSettingsRuntime.ApplyCore`): loaded images are turned as their EXIF orientation says, from now on and
+/// whenever the setting changes.
+fn bind_rotate_by_exif_orientation(cx: &mut App) {
+    let apply = |cx: &App| sharex_imaging::set_rotate_by_exif_orientation(AppState::get(cx).config.other_bool("RotateImageByExifOrientationData", true));
+    apply(cx);
+    cx.observe_global::<AppState>(move |cx| apply(cx)).detach();
+}
+
+/// `HelpersOptions.UseAlternativeClipboardCopyImage` and `DefaultCopyImageFillBackground`
+/// (`ApplicationSettingsRuntime.ApplyCore`): how a copied image goes on the clipboard, from now on and whenever the
+/// settings change.
+fn bind_clipboard_copy_image(cx: &mut App) {
+    let apply = |cx: &App| {
+        let config = &AppState::get(cx).config;
+        sharex_core::clipboard::set_copy_image_options(
+            config.other_bool("UseAlternativeClipboardCopyImage", false),
+            config.other_bool("DefaultClipboardCopyImageFillBackground", true),
+        );
+    };
+    apply(cx);
+    cx.observe_global::<AppState>(move |cx| apply(cx)).detach();
+}
+
+/// `ShareXResources.UseWhiteIcon = settings.UseWhiteShareXIcon` (`MainForm.ApplyIconSetting`): the title bars, the
+/// tray and the notifications show the white icon, from now on and whenever the setting changes
+/// (`ApplicationSettingsRuntime.UpdateTrayIcon`).
+fn bind_white_icon(cx: &mut App) {
+    main_window::set_use_white_icon(AppState::get(cx).config.use_white_share_x_icon);
+    cx.observe_global::<AppState>(|cx| {
+        if main_window::set_use_white_icon(AppState::get(cx).config.use_white_share_x_icon) {
+            tray::refresh_icon(cx);
+            cx.refresh_windows();
+        }
+    })
+    .detach();
 }
 
 /// Shares `ApplicationConfig.RecentColors` with the color pickers, and lets their screen color picker button pick
