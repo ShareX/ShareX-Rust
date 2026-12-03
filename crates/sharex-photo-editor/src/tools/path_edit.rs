@@ -844,12 +844,13 @@ mod tests {
         assert!(combined.contains(Point::new(35.0, 5.0)));
     }
 
-    /// Where a hole touches the outline at a point, linesweeper splits the result into notched contours that meet
-    /// there, where PathOps (with the first operand clockwise on screen) keeps an outline and a hole. One operation
-    /// fills the same area either way, but combining the contours again leaves the hole empty, where C# fills it
-    /// back in (DIFFERENCES.md D123, #869). The shapes are `tools 116`'s rectangle and triangle.
+    /// Where a hole touches the outline at two points, linesweeper splits the result into two notched contours that
+    /// meet there, where PathOps (with the first operand clockwise on screen) keeps an outline and a hole. One
+    /// operation fills the same area either way, but combining the contours again leaves the hole empty, where C#
+    /// fills it back in (DIFFERENCES.md D123, #869). The shapes are `tools 116`'s rectangle and triangle: the
+    /// overlap touches the outline at (16, 8) and (16, 12).
     #[test]
-    fn a_hole_touching_the_outline_splits_into_notched_contours() {
+    fn a_hole_touching_the_outline_twice_splits_into_notched_contours() {
         let mut rect = kurbo::BezPath::new();
         square(&mut rect, 2.0, 2.0, 16.0, 14.0);
         let mut tri = kurbo::BezPath::new();
