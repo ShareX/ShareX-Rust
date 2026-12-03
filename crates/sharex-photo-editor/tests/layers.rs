@@ -406,7 +406,8 @@ fn text_renders_close_to_csharp() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// A case of `Part16`'s glyph cases: the document size, background, text layer, and C#'s metrics and width.
+/// A case of `Part16`'s (or on Linux `Part19`'s) glyph cases: the document size, background, text layer, C#'s
+/// metrics and width, and on Linux the family and `head` revision of the face C# drew with.
 struct GlyphCase {
     name: String,
     width: i32,
@@ -416,20 +417,25 @@ struct GlyphCase {
     ascent: u32,
     descent: u32,
     measure: u32,
+    face: Option<(String, String)>,
 }
 
 fn glyph_cases() -> Vec<GlyphCase> {
+    glyph_cases_from("glyphs_cases.txt")
+}
+
+fn glyph_cases_from(file: &str) -> Vec<GlyphCase> {
     let bits = |s: &str| f32::from_bits(u32::from_str_radix(s, 16).expect("float bits"));
     let argb = |s: &str| {
         let v = u32::from_str_radix(s, 16).expect("colour");
         Color::rgba((v >> 16) as u8, (v >> 8) as u8, v as u8, (v >> 24) as u8)
     };
-    read_text("glyphs_cases.txt")
+    read_text(file)
         .lines()
         .filter(|l| !l.is_empty())
         .map(|line| {
             let f: Vec<&str> = line.split('\t').collect();
-            assert_eq!(f.len(), 21, "fields in {line}");
+            assert!(f.len() == 21 || f.len() == 23, "fields in {line}");
             let values: Vec<f32> = f[14].split(',').map(bits).collect();
             let text = TextContent {
                 text: f[20].replace("\\n", "\n").replace("\\\\", "\\"),
@@ -457,6 +463,7 @@ fn glyph_cases() -> Vec<GlyphCase> {
                 ascent: hex(f[17]),
                 descent: hex(f[18]),
                 measure: hex(f[19]),
+                face: (f.len() == 23).then(|| (f[21].to_string(), f[22].to_string())),
             }
         })
         .collect()
@@ -527,6 +534,129 @@ fn glyphs_render_as_csharp() {
     }
     println!("{compared} cases compared");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Glyphs drawn as C# draws them on Linux through Skia's FreeType backend (#943): `Part19`'s cases (built by
+/// `scripts/photo-editor-parity/linux`), each mode's hinting and advances, the 256 px path threshold, colours, tracking,
+/// vertical text, transforms that turn hinting off, faux styles and the families an Ubuntu desktop has. Compared on
+/// Linux only, for the cases whose face this machine matches to the same family and `head` revision C#'s did; C#
+/// bundles FreeType 2.13.2 and the core uses the system's, so cases may differ by the amounts
+/// [`freetype_version_tolerance`] lists. Layout (metrics and width) must match to the bit.
+#[test]
+fn glyphs_render_as_csharp_on_linux() {
+    let Some(version) = Font::glyph_engine_version() else {
+        println!("FreeType draws the glyphs on Linux only");
+        return;
+    };
+    let goldens: HashMap<String, Golden> = read_pixels("glyphs_linux.bin").into_iter().collect();
+    println!("FreeType {}.{}.{}", version.0, version.1, version.2);
+    let mut failures = Vec::new();
+    let (mut compared, mut exact) = (0, 0);
+    for case in glyph_cases_from("glyphs_linux_cases.txt") {
+        if std::env::var("PE_GLYPH_DIFF").is_ok_and(|v| !case.name.contains(&v)) {
+            continue;
+        }
+        let (family, revision) = case.face.clone().expect("Linux cases name their face");
+        let golden = &goldens[&format!("glyphs/{}", case.name)];
+        if family.is_empty() {
+            // C# found no face (`FromFamilyName` gave null and SkiaSharp's `SKTypeface.Default` is empty on Linux), so
+            // it drew nothing; Rust draws with fontconfig's default face instead (D130).
+            assert!(golden.rgba.iter().skip(3).step_by(4).all(|&a| a == 0), "{}: C# drew text without a face", case.name);
+            println!("{}: C# drew nothing without a face (D130), skipped", case.name);
+            continue;
+        }
+        let font = case.text.font();
+        let have = font.revision().map(|r| format!("{r:08x}"));
+        // The face C# drew with, found by its family name: two families can share a revision (Liberation Sans and
+        // Liberation Serif), and the case's family can resolve to another face through fontconfig's aliases.
+        let same_face = Font::family_exists(&family)
+            && Font::new(&family, case.text.bold, case.text.italic, case.text.font_size).same_face(&font);
+        if !same_face || have.as_deref() != Some(revision.as_str()) {
+            println!("{}: C# drew with {family:?} {revision}, this machine has {have:?}, skipped", case.name);
+            continue;
+        }
+        if linux_unported(&case.name) {
+            println!("{}: not drawn as FreeType draws it yet, skipped", case.name);
+            continue;
+        }
+        let Some(allowed) = freetype_version_tolerance(&case.name, version) else {
+            println!("{}: FreeType {version:?} hints it differently, skipped", case.name);
+            continue;
+        };
+        let m = font.metrics();
+        let measure = font.measure_text(&case.text.text);
+        // A version the cases weren't measured with is drawn but not compared.
+        let measured = allowed != (u8::MAX, usize::MAX);
+        if measured && (m.ascent.to_bits(), m.descent.to_bits(), measure.to_bits()) != (case.ascent, case.descent, case.measure) {
+            failures.push(format!(
+                "{}: metrics {},{} width {}, C# {},{} {}",
+                case.name,
+                m.ascent,
+                m.descent,
+                measure,
+                f32::from_bits(case.ascent),
+                f32::from_bits(case.descent),
+                f32::from_bits(case.measure)
+            ));
+        }
+        let mut layers = Vec::new();
+        if let Some(bg) = case.background {
+            layers.push(Layer::raster("Background", Surface::filled(case.width, case.height, bg), PointI::new(0, 0)));
+        }
+        layers.push(Layer::text("Text", case.text.clone()));
+        let actual = compositor::flatten(&doc_sized(case.width, case.height, layers));
+        let d = diff(actual.data(), &golden.rgba);
+        if std::env::var("PE_GLYPH_DIFF").is_ok_and(|v| case.name.contains(&v)) {
+            for (i, (a, e)) in actual.data().chunks_exact(4).zip(golden.rgba.chunks_exact(4)).enumerate() {
+                if a != e {
+                    println!("  ({}, {}): rust {a:?} c# {e:?}", i as i32 % case.width, i as i32 / case.width);
+                }
+            }
+        }
+        compared += 1;
+        if d.channels == 0 {
+            exact += 1;
+        }
+        println!("{}: max {} in {} channels", case.name, d.max, d.channels);
+        if d.max > allowed.0 || d.channels > allowed.1 {
+            failures.push(format!("{}: max {} in {} channels, allowed {} in {}", case.name, d.max, d.channels, allowed.0, allowed.1));
+        }
+    }
+    println!("{compared} cases compared, {exact} exact");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Linux cases the core doesn't draw as FreeType does yet (#943): Noto Color Emoji's bitmap (CBDT) glyphs.
+fn linux_unported(name: &str) -> bool {
+    name.starts_with("colour/")
+}
+
+/// The largest channel difference and the most channels that may differ on Linux (measured), or `None` for a case not
+/// to compare: where the system's FreeType hints or rasterises a glyph differently from the one SkiaSharp 3.119
+/// bundles, which hints as 2.13.2 does and drops out BW pixels as 2.14 does. Measured with FreeType 2.13.2 (Ubuntu
+/// 24.04, CI) and 2.14.2 (Ubuntu 26.04). Other versions are only drawn, not compared.
+fn freetype_version_tolerance(name: &str, version: (u32, u32, u32)) -> Option<(u8, usize)> {
+    // One edge pixel of a fake bold glyph drawn from its hinted outline differs on every version (not found yet).
+    if name == "faux/bold_sharp/40" {
+        return Some((25, 1));
+    }
+    match (version.0, version.1) {
+        // 2.13's mono rasteriser keeps or drops a dropout pixel here and there at 24 px and above.
+        (2, 13) if name.contains("/None/") || name.contains("aliased") => Some((255, 20)),
+        (2, 13) => Some((0, 0)),
+        // 2.14 hints variable TrueType fonts' advances differently (a pixel wider), and its light autohinter and
+        // TrueType interpreter move a few edge pixels.
+        (2, 14) if name.contains("family/Ubuntu") && name.ends_with("/sharp") => None,
+        (2, 14) => Some(match name {
+            "mode/DejaVu Sans/Strong/9" | "mode/DejaVu Sans/Smooth/9" => (1, 2),
+            "mode/Liberation Sans/Strong/13" | "mode/Liberation Sans/Smooth/13" | "family/Arial/13" => (16, 4),
+            "size/smooth/12.7" => (11, 4),
+            "family/Liberation Serif/13" => (44, 4),
+            "family/Liberation Mono/13" => (38, 6),
+            _ => (0, 0),
+        }),
+        _ => Some((u8::MAX, usize::MAX)),
+    }
 }
 
 /// Whether this system draws glyph masks as C#'s Skia does (DirectWrite on Windows).
