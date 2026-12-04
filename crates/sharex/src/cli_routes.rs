@@ -461,6 +461,12 @@ fn run_upload(args: &[String], paths: &AppPaths, app_config: &ApplicationConfig,
         return explain_file(&file_str, as_file, explicit.as_ref(), app_config, uploaders, store);
     }
 
+    // This command uploads on its own, without a task, so it asks `IsUploadAllowed` itself, before reading the file.
+    if let Some(message) = sharex_app::upload::disabled_upload_message(app_config.disable_upload) {
+        eprintln!("{message}");
+        return 1;
+    }
+
     let path = Path::new(&file_str);
     let data = match std::fs::read(path) {
         Ok(d) => Arc::<[u8]>::from(d),

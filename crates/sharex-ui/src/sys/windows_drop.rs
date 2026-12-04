@@ -16,14 +16,13 @@
 use crate::drop_target::{own_drag_accepted, text_from_utf16, virtual_file_count, BitmapFormat, DropBitmap, DropData, DropEvent, DropKind};
 use gpui::{point, px, AnyWindowHandle, App, AppContext, AsyncApp, Pixels, Point, Window, WindowId};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use super::drop_queue::Queue;
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::OnceLock;
-use std::task::{Poll, Waker};
 use windows::core::{implement, w, Ref, PCWSTR};
 use windows::Win32::Foundation::{HGLOBAL, HWND, POINTL, S_OK};
 use windows::Win32::Graphics::Gdi::{GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP, HGDIOBJ};
@@ -36,45 +35,6 @@ use windows::Win32::System::Ole::{
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
-
-/// The events a drop target has seen and its window has not handled yet. Only the UI thread uses it.
-#[derive(Default)]
-struct Queue {
-    events: RefCell<VecDeque<DropEvent>>,
-    waker: Cell<Option<Waker>>,
-    closed: Cell<bool>,
-}
-
-impl Queue {
-    fn push(&self, event: DropEvent) {
-        self.events.borrow_mut().push_back(event);
-        if let Some(w) = self.waker.take() {
-            w.wake();
-        }
-    }
-
-    fn close(&self) {
-        self.closed.set(true);
-        if let Some(w) = self.waker.take() {
-            w.wake();
-        }
-    }
-
-    /// The next event, or `None` once the target is gone and every event was handled.
-    async fn next(&self) -> Option<DropEvent> {
-        std::future::poll_fn(|cx| {
-            if let Some(e) = self.events.borrow_mut().pop_front() {
-                return Poll::Ready(Some(e));
-            }
-            if self.closed.get() {
-                return Poll::Ready(None);
-            }
-            self.waker.set(Some(cx.waker().clone()));
-            Poll::Pending
-        })
-        .await
-    }
-}
 
 /// A window's drop event handler.
 type Handler = Rc<dyn Fn(DropEvent, &mut App)>;
