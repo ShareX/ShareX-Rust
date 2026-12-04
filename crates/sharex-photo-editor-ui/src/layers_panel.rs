@@ -106,20 +106,23 @@ impl LayersPanel {
             .into_iter()
             .map(|(state, which)| {
                 cx.subscribe_in(&state, window, move |v, state, e: &InputEvent, window, cx| match e {
-                    // `NumericUpDown`: text that is a number in the range is the value at once.
-                    InputEvent::Change => {
-                        // Only a box with no text at all has no value: blanks are text that isn't a number.
+                    // `NumericUpDown`: text that is a number in the range is the value at once. Enter commits the text
+                    // again (`OnKeyDown`: `CommitInput()`), as it may differ from the value after the layer's commit set
+                    // the box to the layer's rounded value (50.5 typed: the box's value is 50, #1297).
+                    InputEvent::Change | InputEvent::PressEnter { .. } => {
                         let text = state.read(cx).value().to_string();
-                        if text.is_empty() {
-                            // `ValueChanged` with no value: the handler does nothing.
-                            v.layers.header.set_value(which, None);
-                        } else if let Some(n) = box_value(&text) {
-                            v.set_layer_percent(which, n, decimal_key(&text), window, cx);
-                        }
+                        v.commit_box_text(which, &text, window, cx);
                     }
-                    // `OnLostFocus` shows the box's own value again (`FormatString = "0"`), or nothing when it has none:
-                    // an emptied box stays empty until the header is set again (#1295).
+                    // `OnLostFocus`: `CommitInput(forceTextUpdate: true)`, the text committed again, then the box shows its
+                    // own value (`FormatString = "0"`), or nothing when it has none: an emptied box stays empty until the
+                    // header is set again (#1295). GPUI also blurs when the window is deactivated, where Avalonia keeps
+                    // the focus: the box is left as it is then.
                     InputEvent::Blur => {
+                        if state.read(cx).focus_handle(cx).is_focused(window) {
+                            return;
+                        }
+                        let text = state.read(cx).value().to_string();
+                        v.commit_box_text(which, &text, window, cx);
                         let text = v.layers.header.blur_text(which);
                         if state.read(cx).value() != text.as_str() {
                             state.update(cx, |s, cx| s.set_value(text, window, cx));
@@ -216,6 +219,21 @@ impl Header {
         }
         *slot = value;
         true
+    }
+
+    /// What box `which` makes of its `text` (`SyncTextAndValueProperties` from the text, as each change typed and
+    /// `CommitInput` run it): `Some(None)` empties it, `Some(Some((value, key)))` is a number in the range (a change only
+    /// if it isn't the box's value, [`Self::set_value`]), and `None` leaves the value as it is: text that isn't a number in
+    /// the range, or that reads as the value formatted (`ConvertTextToValue`: "50" in a box whose value is 50.4).
+    pub fn parse_text(&self, which: Percent, text: &str) -> Option<Option<(f64, String)>> {
+        // Only a box with no text at all has no value: blanks are text that isn't a number.
+        if text.is_empty() {
+            return Some(None);
+        }
+        if self.values[which as usize].is_some() && self.blur_text(which) == text {
+            return None;
+        }
+        box_value(text).map(|n| Some((n, decimal_key(text))))
     }
 
     /// The text a box shows once it loses the keyboard: its value as `FormatString = "0"` gives it (halves away from
@@ -439,6 +457,18 @@ impl PhotoEditorWindow {
     }
 
     /// The opacity or fill box changed to `value` percent.
+    /// Box `which`'s `text` taken as its value ([`Header::parse_text`]): emptied, or set (on the layer too).
+    fn commit_box_text(&mut self, which: Percent, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.layers.header.parse_text(which, text) {
+            // `ValueChanged` with no value: the handler does nothing.
+            Some(None) => {
+                self.layers.header.set_value(which, None);
+            }
+            Some(Some((n, key))) => self.set_layer_percent(which, n, key, window, cx),
+            None => {}
+        }
+    }
+
     fn set_layer_percent(&mut self, which: Percent, value: f64, key: String, window: &mut Window, cx: &mut Context<Self>) {
         // `ValueChanged` fires when the box's value changes (from empty too), and sets the active layer's, which may not
         // be the layer the box was set for while a new type layer's text is edited; with no active layer the box keeps
@@ -1323,6 +1353,36 @@ mod tests {
         assert_eq!(h.blur_text(Percent::Fill), "48");
         h.set_value(Percent::Fill, Some(decimal_key("47.4")));
         assert_eq!(h.blur_text(Percent::Fill), "47");
+    }
+
+    #[test]
+    fn a_box_commits_its_text_again_where_it_differs_from_its_value() {
+        // #1297. 50.5 typed in Opacity: the value 50.5 goes to the layer, whose commit sets the box to 50 (`Math.Round`,
+        // halves to even) and keeps the text, so the blur or Enter takes 50.5 again: another change.
+        let o = Percent::Opacity;
+        let mut h = Header::default();
+        h.reset(Some((LayerBlendMode::Normal, 1.0, 1.0)));
+        let typed = h.parse_text(o, "50.5");
+        assert_eq!(typed, Some(Some((50.5, "50.5".to_string()))));
+        assert!(h.set_value(o, Some("50.5".to_string())));
+        assert_eq!(h.reset(Some((LayerBlendMode::Normal, 50.5f32 / 100.0, 1.0))).unwrap()[0], "50");
+        let again = h.parse_text(o, "50.5").flatten().unwrap();
+        assert!(h.set_value(o, Some(again.1)), "the text read again is a change");
+        // A whole number typed is the value the commit sets: nothing more.
+        h.reset(Some((LayerBlendMode::Normal, 0.47, 1.0)));
+        assert_eq!(h.parse_text(o, "47"), None);
+        assert!(!h.set_value(o, Some(h.parse_text(o, "47.0").flatten().unwrap().1)));
+        // Text that reads as the value formatted keeps the value (`ConvertTextToValue`), as with no layer to round it.
+        h.set_value(o, Some("50.4".to_string()));
+        assert_eq!(h.parse_text(o, "50"), None);
+        assert_eq!(h.parse_text(o, "050"), Some(Some((50.0, "50".to_string()))));
+        // Empty is no value; text that isn't a number in the range leaves the value.
+        assert_eq!(h.parse_text(o, ""), Some(None));
+        assert_eq!(h.parse_text(o, "abc"), None);
+        assert_eq!(h.parse_text(o, "101"), None);
+        // An empty box: any number is its value.
+        h.set_value(o, None);
+        assert_eq!(h.parse_text(o, "0"), Some(Some((0.0, "0".to_string()))));
     }
 
     #[test]
