@@ -472,8 +472,11 @@ fn editor_overlay(t: Target, state: &Entity<ActionsState>, window: &mut Window, 
                 ),
         );
     let (hidden_state, delete_state) = (state.clone(), state.clone());
+    // The two check boxes wrap onto their own rows when the form is too narrow for both labels, so one never sits over
+    // the other.
     let checks = div()
         .flex()
+        .flex_wrap()
         .gap(px(18.0))
         .child(check_box("task-action-hidden", tr(m::TaskSettingsWindow_HiddenWindow), hidden_window, true, &p, move |on, _, cx| {
             hidden_state.update(cx, |s, cx| {
