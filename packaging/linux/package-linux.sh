@@ -55,6 +55,8 @@ mkdir -p "$out"
 tar -C "$staging" -xzf "$tarball"
 
 DESTDIR="$staging/root" PREFIX=/usr "$staging/$name/install.sh" >/dev/null
+# Under a strict umask the extraction and install.sh leave folders and files only their owner can read.
+chmod -R u+rwX,go+rX "$staging/root"
 
 license_entry=""
 if [ -f "$staging/root/usr/share/licenses/sharex/LICENSE.txt" ]; then
@@ -86,6 +88,9 @@ contents:
     type: tree
   - src: /usr/lib/sharex/app/sharex
     dst: /usr/bin/sharex
+    type: symlink
+  - src: /usr/lib/sharex/app/sharex-trigger
+    dst: /usr/bin/sharex-trigger
     type: symlink
   - src: $staging/root/usr/share/applications/sharex.desktop
     dst: /usr/share/applications/sharex.desktop
@@ -149,9 +154,10 @@ fi
 appdir="$staging/ShareX.AppDir"
 mkdir -p "$appdir"
 cp -a "$staging/root/usr" "$appdir/usr"
-rm -f "$appdir/usr/bin/sharex"
+rm -f "$appdir/usr/bin/sharex" "$appdir/usr/bin/sharex-trigger"
 rm -rf "$appdir/usr/lib/mozilla"
 ln -s ../lib/sharex/app/sharex "$appdir/usr/bin/sharex"
+ln -s ../lib/sharex/app/sharex-trigger "$appdir/usr/bin/sharex-trigger"
 sed 's|/usr/bin/sharex|sharex|' "$staging/root/usr/share/applications/sharex.desktop" >"$appdir/sharex.desktop"
 cp -a "$staging/root/usr/share/icons/hicolor/256x256/apps/sharex.png" "$appdir/sharex.png"
 ln -s sharex.png "$appdir/.DirIcon"
@@ -162,9 +168,14 @@ if [ "${1:-}" = "--browser-host" ]; then
   shift
   exec "$here/usr/lib/sharex/app/sharex-native-messaging-host" "$@"
 fi
+if [ "${1:-}" = "--trigger" ]; then
+  shift
+  exec "$here/usr/lib/sharex/app/sharex-trigger" "$@"
+fi
 exec "$here/usr/lib/sharex/app/sharex" "$@"
 APPRUN
 chmod +x "$appdir/AppRun"
+chmod -R u+rwX,go+rX "$appdir"
 
 if [ -n "$stage_only_dir" ]; then
   mkdir -p "$stage_only_dir"
