@@ -708,6 +708,7 @@ pub fn run_detected(options: StartOptions, startup: sharex_core::paths::Personal
         }
     }
     startup_log::write(&paths, startup.detection_method.as_ref().map(ToString::to_string));
+    startup_log::write_flags(&options, &paths);
     // Linux and macOS: the passwords and tokens C# saves encrypted go to the system's secret store, not the file
     // (#1282). Asked for at the first save, so it costs the start nothing.
     if !paths.sandbox {
