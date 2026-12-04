@@ -37,6 +37,10 @@ pub use other::*;
 
 pub mod startup;
 
+/// Whether GPUI's display ids are the ids capture gives monitors (`sharex_capture::MonitorInfo::id`): on macOS both
+/// are the `CGDirectDisplayID`. Elsewhere they are unrelated numbers.
+pub const DISPLAY_IDS_ARE_CAPTURE_IDS: bool = cfg!(target_os = "macos");
+
 #[cfg(unix)]
 pub mod quit_signals;
 

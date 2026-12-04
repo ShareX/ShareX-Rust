@@ -280,7 +280,7 @@ fn gather(window: &Window, cx: &App) -> (dd::AppInfo, crate::sys::display::Input
         height: f32::from(b.size.height),
     };
     let gpui_displays: Vec<GpuiDisplay> =
-        displays.iter().map(|d| GpuiDisplay { bounds: logical(d.bounds()), working_area: logical(d.visible_bounds()) }).collect();
+        displays.iter().map(|d| GpuiDisplay { id: u64::from(d.id()), bounds: logical(d.bounds()), working_area: logical(d.visible_bounds()) }).collect();
     let gpui_primary = displays.iter().position(|d| Some(d.id()) == primary);
 
     let captured = sharex_capture::monitors().unwrap_or_else(|e| {
@@ -328,7 +328,9 @@ pub fn other_monitors(monitors: &[sharex_capture::MonitorInfo], displays: &[Gpui
         .iter()
         .map(|m| {
             let rect = Rect::new(m.bounds.x, m.bounds.y, m.bounds.width as i32, m.bounds.height as i32);
-            let working_area = crate::notification::match_display(m.logical, &bounds)
+            let ids: Vec<u64> = displays.iter().map(|d| d.id).collect();
+            let working_area = crate::notification::display_by_id(m.id, &ids, crate::sys::DISPLAY_IDS_ARE_CAPTURE_IDS)
+                .or_else(|| crate::notification::match_display(m.logical, &bounds))
                 .map(|i| &displays[i])
                 .filter(|d| d.bounds.width > 0.0 && d.bounds.height > 0.0)
                 .map_or(rect, |d| {
@@ -800,14 +802,14 @@ mod tests {
 
     #[test]
     fn captured_monitors_take_the_working_area_of_their_display() {
-        let info = |x: i32, w: u32, scale: f32| sharex_capture::MonitorInfo {
+        let info = |x: i32, w: u32, scale: f32| sharex_capture::MonitorInfo { id: 0,
             name: format!("M{x}"),
             primary: x == 0,
             bounds: sharex_capture::PixelRect { x, y: 0, width: w, height: 1440 },
             scale_factor: scale,
             logical: (x as f32 / scale, 0.0, w as f32 / scale, 1440.0 / scale),
         };
-        let display = |x: f32, w: f32, h: f32, top: f32| GpuiDisplay {
+        let display = |x: f32, w: f32, h: f32, top: f32| GpuiDisplay { id: 0,
             bounds: LogicalRect { x, y: 0.0, width: w, height: h },
             working_area: LogicalRect { x, y: top, width: w, height: h - top },
         };
