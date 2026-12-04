@@ -1302,6 +1302,17 @@ impl Default for UploadersConfig {
 }
 
 impl UploadersConfig {
+    /// `UploadersConfigBackwardCompatibilityTasks`: the custom uploaders an older ShareX saved move to the current
+    /// syntax ([`CustomUploaderItem::check_backward_compatibility`]). One too old to read, or with no version, is left
+    /// as it is; ShareX ignores it silently, so it is only a debug line here, not a warning at every start.
+    pub fn backward_compatibility(&mut self) {
+        for item in &mut self.custom_uploaders_list {
+            if let Err(e) = item.check_backward_compatibility() {
+                log::debug!("{e}");
+            }
+        }
+    }
+
     /// Loads `UploadersConfig.json` (with the fallbacks of `SettingsBase`), reading the values legacy ShareX saved
     /// encrypted ([`crate::legacy_secrets`]).
     pub fn load(path: &std::path::Path, backup_folder: Option<&std::path::Path>) -> Self {

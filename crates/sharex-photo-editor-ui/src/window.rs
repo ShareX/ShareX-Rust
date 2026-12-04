@@ -927,8 +927,12 @@ impl PhotoEditorWindow {
 impl PhotoEditorWindow {
     /// `_busy`: over the whole window (it takes every press), black at 120 of 255, with the message (white, 14px) 10
     /// above a 260 wide progress bar, centred. Fluent's `ProgressBar`: 4 high, the track base-low (white at 0x33),
-    /// the done part the accent, the control corner radius.
-    fn busy_overlay(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// the done part the accent, the control corner radius. The block (19 + 10 + 4 high) is centred down the window as
+    /// Avalonia places it, an exact half pixel rounded to even (`layout_round::center`), where GPUI's flex centring
+    /// would put it a pixel lower.
+    fn busy_overlay(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scale = window.scale_factor();
+        let top = sharex_ui::layout_round::center(f32::from(window.viewport_size().height), 33.0, scale);
         let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent;
         let progress = f32::from_bits(self.tools.busy_progress.load(std::sync::atomic::Ordering::Relaxed)).clamp(0.0, 1.0);
         div()
@@ -938,8 +942,9 @@ impl PhotoEditorWindow {
             .occlude()
             .bg(gpui::rgba(0x0000_0078))
             .flex()
-            .items_center()
+            .items_start()
             .justify_center()
+            .pt(px(top))
             .child(
                 div()
                     .flex()
@@ -1749,7 +1754,7 @@ impl Render for PhotoEditorWindow {
                 // While a type layer is edited, Tab is the keyboard's, not `TogglePanels` (the tunnel returns first).
                 if v.text_editing.is_some() || v.layers.typing(window, cx) || v.colors.typing(window, cx) || v.options_box_focused(window, cx) || v.properties_text_focused(window, cx) || v.properties_form_focused(window, cx) {
                     window.focus_next(cx);
-                    sharex_ui::focus::moved_by_keyboard(window, cx);
+                    sharex_ui::focus::tabbed(window, cx);
                 } else if v.open_menu.is_none() {
                     v.toggle_panels(cx);
                 }
@@ -1760,7 +1765,7 @@ impl Render for PhotoEditorWindow {
                     return;
                 }
                 window.focus_prev(cx);
-                sharex_ui::focus::moved_by_keyboard(window, cx);
+                sharex_ui::focus::tabbed(window, cx);
             }))
             // A pan holds the pointer until the button comes up, wherever it goes (`Pointer.Capture`). The platform
             // captures the mouse while a button is down, but an element only hears moves over it, so while a pan is on
@@ -1851,7 +1856,7 @@ impl Render for PhotoEditorWindow {
             // While a dialog is open, a press anywhere brings it to the front.
             // `RunBusyAsync`'s overlay takes every press while slow work runs (its look and progress come with the
             // busy overlay, #122 part 7c): nothing may change the document under the work.
-            .when(self.tools.busy, |d| d.child(self.busy_overlay(cx)))
+            .when(self.tools.busy, |d| d.child(self.busy_overlay(window, cx)))
             .children(crate::dialogs::owner_blocker(window.window_handle(), cx))
             .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx))
     }

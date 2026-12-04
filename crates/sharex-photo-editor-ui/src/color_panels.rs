@@ -1,6 +1,6 @@
 //! The Color, Swatches, Adjustments and Brushes panels (`UI/Panels/ColorPanel.cs`, `SwatchesPanel.cs`,
-//! `AdjustmentsPanel.cs`, `BrushesPanel.cs`). The Brushes panel's form edits the active painting tool's tip, which
-//! comes with the toolbar (#122 part 6); until then it shows what the reference shows with no painting tool active.
+//! `AdjustmentsPanel.cs`, `BrushesPanel.cs`). With no painting tool active the Brushes panel shows what the reference
+//! shows then; with one, `brushes_panel.rs` edits its tip.
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
@@ -23,6 +23,7 @@ use sharex_ui::hsla;
 use sharex_ui::scroll_bar::ScrollBarExt as _;
 use std::cell::Cell;
 use std::rc::Rc;
+use sharex_ui::text_undo::SetText as _;
 
 /// `SwatchesPanel.DefaultSwatches`.
 pub const DEFAULT_SWATCHES: [&str; 45] = [
@@ -264,13 +265,13 @@ impl PhotoEditorWindow {
         self.refresh_hsv(color);
         for (state, value) in self.colors.boxes.clone().iter().zip([color.r, color.g, color.b]) {
             if !state.read(cx).focus_handle(cx).is_focused(window) && state.read(cx).value().trim() != value.to_string() {
-                state.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+                state.set_text(value.to_string(), window, cx);
             }
         }
         let hex = color_math::to_hex(color, false);
         let state = self.colors.hex.clone();
         if self.colors.hex_edit.resync(state.read(cx).focus_handle(cx).is_focused(window)) && state.read(cx).value() != hex {
-            state.update(cx, |s, cx| s.set_value(hex, window, cx));
+            state.set_text(hex, window, cx);
         }
     }
 

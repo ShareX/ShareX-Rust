@@ -36,6 +36,7 @@ use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form, hsla, icon, Theme};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use sharex_ui::text_undo::SetText as _;
 
 /// The key of the indexer settings in `TaskSettingsTools` (`ToolsSettings.IndexerSettings`).
 const SETTINGS_KEY: &str = "IndexerSettings";
@@ -435,7 +436,7 @@ impl DirectoryIndexerWindow {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = self.settings.max_depth_level.to_string();
                 if state.read(cx).value() != value.as_str() {
-                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                    state.set_text(value, window, cx);
                 }
             }
             _ => {}
@@ -447,7 +448,7 @@ impl DirectoryIndexerWindow {
         let v = self.settings.max_depth_level.saturating_add(delta).clamp(0, MAX_DEPTH);
         self.settings.max_depth_level = v;
         self.persist(cx);
-        self.depth_input.update(cx, |s, cx| s.set_value(v.to_string(), window, cx));
+        self.depth_input.set_text(v.to_string(), window, cx);
         cx.notify();
     }
 
@@ -457,7 +458,7 @@ impl DirectoryIndexerWindow {
 
     fn set_source(&mut self, source: String, window: &mut Window, cx: &mut Context<Self>) {
         let shown = if self.preview_shows(&source) { source.clone() } else { String::new() };
-        self.output_view.update(cx, |s, cx| s.set_value(shown, window, cx));
+        self.output_view.set_text(shown, window, cx);
         self.source = source;
     }
 
@@ -504,7 +505,7 @@ impl DirectoryIndexerWindow {
                     // `set_value` sends no change event, so the setting is stored here.
                     this.settings.custom_css_file_path = path.clone();
                     this.persist(cx);
-                    this.css_input.update(cx, |s, cx| s.set_value(path, window, cx));
+                    this.css_input.set_text(path, window, cx);
                     cx.notify();
                 });
             }

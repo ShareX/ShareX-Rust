@@ -15,6 +15,7 @@ use gpui::{
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
 use sharex_theme::Palette;
+use sharex_ui::text_undo::SetText as _;
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -96,10 +97,8 @@ impl DisplayDiagnosticsWindow {
         });
         let report = self.report.text.clone();
         // `CaretIndex = 0`.
-        self.text.update(cx, |state, cx| {
-            state.set_value(report, window, cx);
-            state.set_cursor_position(Position::new(0, 0), window, cx);
-        });
+        self.text.set_text(report, window, cx);
+        self.text.update(cx, |state, cx| state.set_cursor_position(Position::new(0, 0), window, cx));
         cx.notify();
     }
 
@@ -263,8 +262,8 @@ fn gather(window: &Window, cx: &App) -> (dd::AppInfo, crate::sys::display::Input
     let state = AppState::get(cx);
     let task = state.default_task_settings();
     let app = dd::AppInfo {
-        version: dd::version_text(&crate::main_window::title(cx)),
-        build: if cfg!(debug_assertions) { "Debug" } else { "Release" }.into(),
+        version: dd::version_text(&crate::main_window::title_for(state.paths.portable)),
+        build: crate::main_window::build_name().into(),
         elevated: crate::sys::display::is_elevated(),
         gpui_kit: dd::GPUI_KIT_VERSION.into(),
         process_architecture: dd::architecture_name(std::env::consts::ARCH),
@@ -301,7 +300,12 @@ fn gather(window: &Window, cx: &App) -> (dd::AppInfo, crate::sys::display::Input
         detect_controls: capture.region_capture_options.detect_controls,
         show_magnifier: capture.region_capture_options.show_magnifier,
         screen_record_use_native: capture.screen_record_use_native,
-        ffmpeg_video_source: capture.ffmpeg_options.video_source.clone(),
+        // The source a recording uses here: the default config's gdigrab is x11grab on X11, for example.
+        ffmpeg_video_source: sharex_record::ffmpeg::effective_video_source(
+            sharex_record::ffmpeg::CapturePlatform::current(),
+            &capture.ffmpeg_options.video_source,
+        )
+        .to_string(),
         toast_monitor: general.toast_window_monitor.name().to_string(),
         toast_monitor_device_name: general.toast_window_monitor_device_name.clone(),
     };

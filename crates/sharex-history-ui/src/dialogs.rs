@@ -13,6 +13,7 @@ use gpui::{div, prelude::FluentBuilder, px, AnyElement, AppContext, Context, Ent
 use sharex_history::{History, HistoryItem};
 use sharex_l10n::{history as s, tr};
 use sharex_ui::form::{check_box, toggle_switch};
+use sharex_ui::text_undo::SetText as _;
 
 /// The frame padding of a `TextBox.dialog-multiline` (the global `TextBox` padding 8,6) around a textarea sized
 /// `Size::Size(16)`, whose own editor padding is 8,2 around 14px text.
@@ -77,7 +78,7 @@ impl HistoryView {
         let target = state.clone();
         cx.spawn(async move |_, cx| {
             let text = task.await;
-            let _ = cx.update(|cx| handle.update(cx, |_, window, cx| target.update(cx, |s, cx| s.set_value(text, window, cx))));
+            let _ = cx.update(|cx| handle.update(cx, |_, window, cx| target.set_text(text, window, cx)));
         })
         .detach();
         self.show_modal(Modal::Stats(state), cx);

@@ -986,17 +986,17 @@ pub fn run_action(action: ToastClickAction, config: &NotificationConfig, cx: &mu
         }
         ToastClickAction::OpenFile => {
             if let Some(path) = file {
-                sharex_core::shell::open_path(&path);
+                crate::tasks::open_file(&path, cx);
             }
         }
         ToastClickAction::OpenFolder => {
             if let Some(path) = file {
-                sharex_core::shell::show_in_explorer(&path);
+                crate::tasks::open_folder_with_file(&path, cx);
             }
         }
         ToastClickAction::OpenUrl => match (config.url.as_deref().filter(|u| !u.trim().is_empty()), file) {
             (Some(url), _) => sharex_core::shell::open_url(url),
-            (None, Some(path)) => sharex_core::shell::open_path(&path),
+            (None, Some(path)) => crate::tasks::open_file(&path, cx),
             _ => {}
         },
         ToastClickAction::Upload => {

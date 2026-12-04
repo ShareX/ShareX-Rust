@@ -29,6 +29,7 @@ use sharex_uploaders::Job;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use sharex_ui::text_undo::SetText as _;
 
 type Provider = Arc<dyn RemoteStorageProvider>;
 
@@ -45,8 +46,10 @@ fn trim_ellipsis(text: &str) -> &str {
 /// `TaskHelpers.OpenRemoteStorageBrowser`: a provider for the Amazon S3 settings when they are valid, and one per
 /// valid FTP account, upload allowed unless uploads are disabled; with none, a box says so.
 pub fn open(cx: &mut App) {
+    // This window uploads without a task, so it checks both flags itself (DIFFERENCES.md).
+    let (system_disabled, setting_disabled) = crate::upload::disable_upload_flags(cx);
+    let allow_upload = crate::upload::upload_offered(system_disabled, setting_disabled);
     let state = AppState::get(cx);
-    let allow_upload = !state.config.disable_upload;
     let config = &state.uploaders;
     let options = sharex_uploaders::remote::TransferOptions { known_hosts: state.paths.sftp_known_hosts_file(), ..Default::default() };
     let mut providers: Vec<Provider> = Vec::new();
@@ -175,13 +178,13 @@ impl RemoteStorageBrowserWindow {
     /// `UpdateLocation`.
     fn update_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.provider().display_path(&self.model.current_path);
-        self.location.update(cx, |s, cx| s.set_value(text, window, cx));
+        self.location.set_text(text, window, cx);
     }
 
     fn set_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.read(cx).value() != text {
             let text = text.to_string();
-            self.search.update(cx, |s, cx| s.set_value(text, window, cx));
+            self.search.set_text(text, window, cx);
         }
     }
 

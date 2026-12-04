@@ -33,6 +33,7 @@ use sharex_ui::{hsla, icon, Theme};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use sharex_ui::text_undo::SetText as _;
 
 const MIN_MARGIN: i32 = 0;
 const MAX_MARGIN: i32 = 1000;
@@ -241,6 +242,7 @@ impl PrintWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let margin = cx.new(|cx| InputState::new(window, cx).default_value(settings.margin.to_string()));
+        sharex_ui::text_undo::number_box(&margin, cx);
         let subscription = cx.subscribe_in(&margin, window, |this: &mut Self, input, e: &InputEvent, window, cx| match e {
             // `OnMarginChanged`: a valid number takes effect as it is typed.
             InputEvent::Change => {
@@ -252,7 +254,7 @@ impl PrintWindow {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = this.settings.margin.to_string();
                 if input.read(cx).value() != value.as_str() {
-                    input.update(cx, |s, cx| s.set_value(value, window, cx));
+                    input.set_text(value, window, cx);
                 }
             }
             _ => {}
@@ -267,7 +269,7 @@ impl PrintWindow {
     fn step_margin(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
         let v = (self.settings.margin + delta).clamp(MIN_MARGIN, MAX_MARGIN);
         self.settings.margin = v;
-        self.margin.update(cx, |s, cx| s.set_value(v.to_string(), window, cx));
+        self.margin.set_text(v.to_string(), window, cx);
         self.store(cx);
         cx.notify();
     }

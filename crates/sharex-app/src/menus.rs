@@ -46,7 +46,7 @@ fn not_ported(name: &'static str) -> impl Fn(&mut App) + 'static {
 
 /// `BuildNavigation`. Separators go before items 4, 7, 12 and 16.
 pub fn navigation(cx: &App) -> Vec<NavSection> {
-    let uploads = !AppState::get(cx).config.disable_upload;
+    let uploads = !crate::upload::upload_menus_hidden(cx);
     let mut v = vec![
         menu(tr(m::MainMenuBuilder_Capture), i::CAMERA, |cx| capture_menu(cx, true)),
     ];
@@ -509,7 +509,7 @@ pub(crate) fn after_capture_icon(t: AfterCaptureTasks) -> &'static str {
 fn after_capture_menu(cx: &App) -> Vec<FlyoutEntry> {
     let state = AppState::get(cx);
     let value = state.config.default_task_settings.after_capture_job;
-    let uploads = !state.config.disable_upload;
+    let uploads = !crate::upload::upload_menus_hidden(cx);
     AfterCaptureTasks::ALL
         .iter()
         .filter(|(f, _)| uploads || !(*f == AfterCaptureTasks::ShowBeforeUploadWindow || *f == AfterCaptureTasks::UploadImageToHost))
@@ -745,7 +745,7 @@ fn set_file_destination(kind: DestinationSectionKind, task: &mut TaskSettings, v
 }
 
 fn debug_menu(cx: &App) -> Vec<FlyoutEntry> {
-    let uploads = !AppState::get(cx).config.disable_upload;
+    let uploads = !crate::upload::upload_menus_hidden(cx);
     let mut v = vec![
         FlyoutEntry::item(tr(m::MainMenuBuilder_ShowDebugLog), i::FILE_TEXT, crate::debug_log_window::show),
         FlyoutEntry::item(tr(m::MainMenuBuilder_DisplayDiagnostics), i::MONITOR, crate::display_diagnostics_window::show),
@@ -792,7 +792,7 @@ fn test_image_upload(as_file: bool, cx: &mut App) {
 /// `BuildTrayMenu`.
 pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
     let state = AppState::get(cx);
-    let uploads = !state.config.disable_upload;
+    let uploads = !crate::upload::upload_menus_hidden(cx);
     let hotkeys_disabled = state.config.disable_hotkeys;
     let mut v = vec![FlyoutEntry::parent(tr(m::MainMenuBuilder_Capture), i::CAMERA, |cx| capture_menu(cx, false))];
     if uploads {

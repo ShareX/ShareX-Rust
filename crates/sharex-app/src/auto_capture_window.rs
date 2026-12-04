@@ -23,6 +23,7 @@ use sharex_ui::controls::{button_icon, button_text, ButtonContent};
 use sharex_ui::form::{check_box, radio_button, RadioContent};
 use sharex_ui::{dialog, fields, hsla, icon, Theme};
 use std::time::{Duration, Instant};
+use sharex_ui::text_undo::SetText as _;
 
 const DODGER_BLUE: Rgba8 = Rgba8::rgb(0x1E90FF);
 const GRAY: Rgba8 = Rgba8::rgb(0x808080);
@@ -427,7 +428,7 @@ impl AutoCaptureWindow {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = format_repeat(AppState::get(cx).config.auto_capture_repeat_time.clamp(MIN_REPEAT, MAX_REPEAT));
                 if state.read(cx).value() != value.as_str() {
-                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                    state.set_text(value, window, cx);
                 }
             }
             _ => {}
@@ -440,7 +441,7 @@ impl AutoCaptureWindow {
         let value = ((current + if up { 0.1 } else { -0.1 }) * 10.0).round() / 10.0;
         let value = value.clamp(MIN_REPEAT, MAX_REPEAT);
         AppState::get_mut(cx).config.auto_capture_repeat_time = value;
-        self.repeat_input.update(cx, |s, cx| s.set_value(format_repeat(value), window, cx));
+        self.repeat_input.set_text(format_repeat(value), window, cx);
         cx.notify();
     }
 

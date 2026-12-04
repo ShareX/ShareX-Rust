@@ -52,6 +52,7 @@ Optional when RPM signing is enabled:
 Per `docs/rust/DEVELOPMENT.md`, a packaged Rust release folder ships:
 
 - `sharex` (`sharex.exe` on Windows)
+- `sharex-trigger` (`sharex-trigger.exe` on Windows)
 - `sharex-native-messaging-host` (`sharex-native-messaging-host.exe` on Windows)
 - `host-manifest-chrome.json` and `host-manifest-firefox.json` (copied by `sharex-native-messaging-host/build.rs` on Windows)
 - `ShareX_File_Icon.ico` (copied by `sharex/build.rs` on Windows)
@@ -88,7 +89,8 @@ if ($LASTEXITCODE -eq 0) { throw "Tag vX.Y.Z already exists on origin." }
 
 # 3. After updating ../sharex.github.io/changelog.md and Cargo.toml + Cargo.lock:
 cargo test --workspace --lib --tests --bins --locked --profile ci
-cargo check --release -p sharex -p sharex-native-messaging-host --locked
+cargo check --release -p sharex -p sharex-trigger -p sharex-native-messaging-host --locked
+python3 scripts/third-party-notices.py --check
 git add Cargo.toml Cargo.lock
 git commit -m "chore(release): vX.Y.Z"
 git push origin HEAD

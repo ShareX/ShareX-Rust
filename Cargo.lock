@@ -3752,7 +3752,7 @@ dependencies = [
 [[package]]
 name = "gpui-pre-linux"
 version = "0.3.15+sharex.4"
-source = "git+https://github.com/ShareX/gpui-pre-linux?rev=ddf60b50260f868f86a4dfccf1a7a9f284f9da21#ddf60b50260f868f86a4dfccf1a7a9f284f9da21"
+source = "git+https://github.com/ShareX/gpui-pre-linux?rev=7250b638f090beafb9d9652aa0bb9bf38627f51e#7250b638f090beafb9d9652aa0bb9bf38627f51e"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_unix 0.24.1",
@@ -9084,6 +9084,7 @@ dependencies = [
  "tiny-skia 0.11.4",
  "webp",
  "windows-sys 0.61.2",
+ "x11rb",
 ]
 
 [[package]]

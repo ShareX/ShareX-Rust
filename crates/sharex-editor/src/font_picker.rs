@@ -9,6 +9,7 @@ use gpui::{
 };
 use sharex_l10n::{image_editor as s, tr};
 use sharex_ui::{hsla, Theme};
+use sharex_ui::text_undo::SetText as _;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FontPickerEvent {
@@ -75,7 +76,7 @@ impl FontFamilyPicker {
                 if self.search.read(cx).value().is_empty() {
                     cx.emit(FontPickerEvent::Close);
                 } else {
-                    self.search.update(cx, |s, cx| s.set_value("", window, cx));
+                    self.search.set_text("", window, cx);
                 }
                 cx.stop_propagation();
             }
@@ -193,10 +194,8 @@ impl FontSizePicker {
                 None => {
                     // Not a size: back to the current one, selected.
                     let text = format!("{}", this.selected);
-                    input.update(cx, |s, cx| {
-                        s.set_value(text, window, cx);
-                        s.select_all(window, cx);
-                    });
+                    input.set_text(text, window, cx);
+                    input.update(cx, |s, cx| s.select_all(window, cx));
                 }
             },
             InputEvent::Change => cx.notify(),
