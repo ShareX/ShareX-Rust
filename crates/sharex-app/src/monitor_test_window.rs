@@ -83,13 +83,15 @@ pub fn show(cx: &mut App) {
         }
         None => cx.primary_display(),
     };
+    let wayland = session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref());
     // On X11 the display is the whole X screen; the window still takes the monitor's own rect (#1432).
+    let x_screens = sharex_region::overlay::displays_are_x_screens(std::env::consts::OS, wayland);
     let bounds = match (&display, monitor) {
-        (_, Some(m)) => sharex_region::overlay::overlay_bounds(m.logical, display.as_ref().map(|d| d.bounds())),
+        (_, Some(m)) => sharex_region::overlay::overlay_bounds(m.logical, display.as_ref().map(|d| d.bounds()), x_screens),
         (Some(d), None) => d.bounds(),
         (None, None) => Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(720.0))),
     };
-    let style = overlay_style(std::env::consts::OS, session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref()));
+    let style = overlay_style(std::env::consts::OS, wayland);
     // A layer surface covers the output's logical size (never 0x0). Without a monitor the display's own bounds stand in.
     let layer_bounds = monitor.map_or(bounds, |m| {
         let (x, y, w, h) = m.logical;
