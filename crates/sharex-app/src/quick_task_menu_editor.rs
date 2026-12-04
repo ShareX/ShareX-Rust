@@ -499,9 +499,9 @@ impl QuickTaskMenuEditor {
         let (confirm, cancel) = (cx.entity(), cx.entity());
         let panel = div()
             .track_focus(&self.reset_focus)
-            // The panel is tracked only to find a focused button in it: a press on its text or padding leaves the
-            // focus where it is, as in the C# app. This runs before the panel's own focus-on-press listener.
-            .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
+            // The panel is tracked only to find a focused button in it: a press of any button on its text or padding
+            // leaves the focus where it is, as in the C# app. This runs before the panel's own focus-on-press listener.
+            .on_any_mouse_down(|_, window, _| window.prevent_default())
             .w(px(420.0))
             .p(px(18.0))
             .bg(hsla(p.background_panel))
