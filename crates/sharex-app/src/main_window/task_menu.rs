@@ -806,6 +806,14 @@ impl MainWindow {
     /// A key the window gets (`OnWindowKeyDown`), as [`route_key`] sends it.
     pub(super) fn window_key_down(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
+        // The tray and Actions toolbar menu opens in a window of its own, which may leave the keyboard focus here (an
+        // XWayland session, #1280): Escape closes that menu, not this window. Closing it clears the flag, so a menu
+        // window that went away some other way costs one Escape at most.
+        if k.key == "escape" && crate::tray_menu::is_open(cx) {
+            crate::tray_menu::close(cx);
+            cx.stop_propagation();
+            return;
+        }
         let menu_open = self.task_area_menu.is_some() || self.flyout.is_some();
         let dialog_open = window.has_active_prompt() || crate::message_box::blocks(window.window_handle(), cx);
         match route_key(&k.key, k.modifiers.control || k.modifiers.platform, k.modifiers.shift, k.modifiers.alt, menu_open, dialog_open) {
