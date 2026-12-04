@@ -878,10 +878,35 @@ pub fn take_restart_request() -> Option<bool> {
 }
 
 pub fn exit(cx: &mut App) {
+    // `ApplicationLifecycle.OnHotkeyHostClosed` and `CloseSequence`.
+    log::info!("ShareX closing.");
     hotkeys::shutdown(cx);
     mouse_highlighter::stop(cx);
+    upload::stop_all(cx);
     AppState::get_mut(cx).save();
+    // `main` writes "ShareX closed." once the app has stopped.
     cx.quit();
+}
+
+/// `ApplicationLifecycle.ForceClose`: Exit from the menus, the Exit ShareX hotkey and closing the main window with no
+/// tray icon. While a screen recording is active ShareX stays open and asks whether to abort the recording instead.
+pub fn force_close(cx: &mut App) {
+    if screen_recording::manager::is_recording_active(cx) {
+        message_box::show(recording_active_box(), None, |result, _, cx| {
+            if result == message_box::DialogResult::Yes {
+                screen_recording::manager::abort_recording(cx);
+            }
+        }, cx);
+        return;
+    }
+    exit(cx);
+}
+
+/// The question [`force_close`] asks while a screen recording is active.
+fn recording_active_box() -> message_box::MessageBox {
+    use message_box::{Buttons, Icon, MessageBox};
+    use sharex_l10n::{main as m, tr};
+    MessageBox::new(tr(m::ShareXCannotBeClosedWhileScreenRecordingIsActive), "ShareX", Buttons::YesNo).icon(Icon::Warning)
 }
 
 /// A stop signal quits as Exit does: the settings are saved and the global hotkeys removed.
@@ -1078,6 +1103,15 @@ pub fn apply_theme(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exit_during_a_recording_asks_whether_to_abort_it() {
+        let mb = recording_active_box();
+        assert_eq!(mb.text, "ShareX cannot be closed while screen recording is active.
+
+Do you want to abort the active screen recording?");
+        assert_eq!((mb.caption.as_str(), mb.buttons, mb.icon), ("ShareX", message_box::Buttons::YesNo, message_box::Icon::Warning));
+    }
     use sharex_core::input_key::InputKey;
     use sharex_core::settings::HotkeySettings;
     use std::sync::atomic::{AtomicU64, Ordering};

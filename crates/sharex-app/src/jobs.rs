@@ -214,7 +214,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
             let text = if disabled { m::TaskHelpers_ToggleHotkeys_Hotkeys_disabled_ } else { m::TaskHelpers_ToggleHotkeys_Hotkeys_enabled_ };
             crate::notification::show_task_tip(&task.general(), tr(text), "ShareX", None, cx);
         }
-        HotkeyType::ExitShareX => crate::exit(cx),
+        HotkeyType::ExitShareX => crate::force_close(cx),
         HotkeyType::ToggleActionsToolbar => crate::actions_toolbar::toggle(cx),
         HotkeyType::ToggleTrayMenu => {
             let p = sharex_capture::cursor_position().unwrap_or((0, 0));
