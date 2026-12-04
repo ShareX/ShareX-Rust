@@ -382,20 +382,19 @@ pub mod file_manager {
         fm::set(data_home, exe, &labels(), action, on, detect)
     }
 
-    /// The executable the entries start: `$APPIMAGE` when set (the mounted executable of an AppImage is gone when it
-    /// exits), else the running one. In a Flatpak sandbox there is nothing to write (the file managers are outside).
-    pub fn resolve_exe(appimage: Option<std::ffi::OsString>, flatpak: bool, current: std::io::Result<std::path::PathBuf>) -> Result<std::path::PathBuf, String> {
+    /// The executable the entries start: this copy's AppImage file when it runs from one (the mounted executable of an
+    /// AppImage is gone when it exits), else the running one ([`crate::sys::startup::own_launch_path`]). In a Flatpak
+    /// sandbox there is nothing to write (the file managers are outside).
+    pub fn resolve_exe(appimage: Option<std::ffi::OsString>, appdir: Option<std::ffi::OsString>, flatpak: bool, current: std::io::Result<std::path::PathBuf>) -> Result<std::path::PathBuf, String> {
         if flatpak {
             return Err("File manager entries are not available in a Flatpak sandbox.".into());
         }
-        match appimage.map(std::path::PathBuf::from).filter(|p| p.is_absolute()) {
-            Some(p) => Ok(p),
-            None => current.map_err(|e| e.to_string()),
-        }
+        crate::sys::startup::own_launch_path(appimage, appdir, current).map_err(|e| e.to_string())
     }
 
     fn current_exe() -> Result<std::path::PathBuf, String> {
-        resolve_exe(std::env::var_os("APPIMAGE"), std::env::var_os("FLATPAK_ID").is_some(), std::env::current_exe())
+        let (appimage, appdir) = crate::sys::startup::appimage_variables();
+        resolve_exe(appimage, appdir, std::env::var_os("FLATPAK_ID").is_some(), std::env::current_exe())
     }
 
     /// Whether the option is on for this executable.
@@ -443,14 +442,14 @@ pub mod file_manager {
         }
 
         #[test]
-        fn an_appimage_starts_its_own_path_and_a_flatpak_gets_nothing() {
-            let current = || Ok(std::path::PathBuf::from("/tmp/.mount_x/usr/bin/sharex"));
-            assert_eq!(resolve_exe(Some("/home/me/ShareX.AppImage".into()), false, current()).unwrap(), Path::new("/home/me/ShareX.AppImage"));
-            assert_eq!(resolve_exe(None, false, current()).unwrap(), Path::new("/tmp/.mount_x/usr/bin/sharex"));
-            // A relative or empty value is not used.
-            assert_eq!(resolve_exe(Some("rel.AppImage".into()), false, current()).unwrap(), Path::new("/tmp/.mount_x/usr/bin/sharex"));
-            assert_eq!(resolve_exe(Some("".into()), false, current()).unwrap(), Path::new("/tmp/.mount_x/usr/bin/sharex"));
-            assert!(resolve_exe(Some("/home/me/ShareX.AppImage".into()), true, current()).unwrap_err().contains("Flatpak"));
+        fn an_inherited_appimage_is_not_started_and_a_flatpak_gets_nothing() {
+            let current = || Ok(std::path::PathBuf::from("/opt/ShareX/sharex"));
+            // `sys::startup` tests the decision itself; here another program's variables, as inherited.
+            let other = || (Some("/home/me/Other.AppImage".into()), Some("/tmp/.mount_Other".into()));
+            let (appimage, appdir) = other();
+            assert_eq!(resolve_exe(appimage, appdir, false, current()).unwrap(), Path::new("/opt/ShareX/sharex"));
+            let (appimage, appdir) = other();
+            assert!(resolve_exe(appimage, appdir, true, current()).unwrap_err().contains("Flatpak"));
         }
     }
 }

@@ -19,6 +19,7 @@ pub mod windows;
 #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
 pub mod xdg;
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// The argument every startup entry passes (`ShortcutHelpers.SetShortcut(..., "-silent")`).
@@ -56,15 +57,45 @@ impl StartupTarget {
     }
 
     /// This executable (`Environment.ProcessPath`). An AppImage runs from a mount that changes on every start, so
-    /// there the entry starts the AppImage file itself (`$APPIMAGE`).
+    /// there the entry starts the AppImage file itself ([`own_launch_path`]).
     pub fn current() -> std::io::Result<Self> {
-        let appimage = cfg!(all(unix, not(target_os = "macos"))).then(|| std::env::var_os("APPIMAGE")).flatten().filter(|p| !p.is_empty());
-        let path = match appimage {
-            Some(path) => PathBuf::from(path),
-            None => std::env::current_exe()?,
-        };
+        let (appimage, appdir) = appimage_variables();
+        let path = own_launch_path(appimage, appdir, std::env::current_exe())?;
         Ok(StartupTarget { path, case_insensitive: cfg!(windows) })
     }
+}
+
+/// `$APPIMAGE` and `$APPDIR`, where AppImages exist (Linux and BSD).
+pub fn appimage_variables() -> (Option<OsString>, Option<OsString>) {
+    if cfg!(all(unix, not(target_os = "macos"))) {
+        (std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR"))
+    } else {
+        (None, None)
+    }
+}
+
+/// The AppImage file `exe` runs from: `appimage` (`$APPIMAGE`), only when `exe` lies in that AppImage's mount
+/// (`appdir`, `$APPDIR`) and the file is there. Child processes inherit both variables, so another AppImage that
+/// started ShareX leaves its own behind, and an entry written from them would start that program at login or from
+/// the file manager. Anything unset, relative or unreadable means no AppImage.
+pub fn own_appimage(appimage: Option<OsString>, appdir: Option<OsString>, exe: &Path) -> Option<PathBuf> {
+    let appimage = PathBuf::from(appimage?);
+    let appdir = PathBuf::from(appdir?);
+    if !appimage.is_absolute() || !appdir.is_absolute() {
+        return None;
+    }
+    let appdir = appdir.canonicalize().ok()?;
+    // The root holds every file, so it says nothing about where `exe` runs from.
+    appdir.parent()?;
+    let inside = exe.canonicalize().ok()?.starts_with(&appdir);
+    (inside && appimage.metadata().ok()?.is_file()).then_some(appimage)
+}
+
+/// The program that startup and file manager entries start: this copy's AppImage file ([`own_appimage`]), else the
+/// running executable `current`.
+pub fn own_launch_path(appimage: Option<OsString>, appdir: Option<OsString>, current: std::io::Result<PathBuf>) -> std::io::Result<PathBuf> {
+    let exe = current?;
+    Ok(own_appimage(appimage, appdir, &exe).unwrap_or(exe))
 }
 
 /// Inside a Flatpak or Snap sandbox, where the autostart folder ShareX sees is not the desktop's.
@@ -140,5 +171,50 @@ mod tests {
         assert!(unix.matches(Path::new("/opt/ShareX/sharex")));
         assert!(!unix.matches(Path::new("/opt/sharex/sharex")));
         assert_eq!(StartupTarget::current().unwrap().case_insensitive, cfg!(windows));
+    }
+
+    /// A mounted AppImage (`mount/usr/bin/sharex`), its file and another program's AppImage and mount.
+    #[cfg(unix)]
+    #[test]
+    fn only_the_appimage_sharex_runs_from_is_started() {
+        let root = std::env::temp_dir().join(format!("sharex own appimage {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mount = root.join(".mount_ShareX");
+        let other_mount = root.join(".mount_Other");
+        std::fs::create_dir_all(mount.join("usr/bin")).unwrap();
+        std::fs::create_dir_all(&other_mount).unwrap();
+        let exe = mount.join("usr/bin/sharex");
+        let ours = root.join("ShareX.AppImage");
+        let other = root.join("Other.AppImage");
+        for file in [&exe, &ours, &other] {
+            std::fs::write(file, "").unwrap();
+        }
+        let launch = |appimage: Option<&Path>, appdir: Option<&Path>| {
+            own_launch_path(appimage.map(|p| p.into()), appdir.map(|p| p.into()), Ok(exe.clone())).unwrap()
+        };
+
+        // Set and matching.
+        assert_eq!(launch(Some(&ours), Some(&mount)), ours);
+        // Unset, one or both.
+        assert_eq!(launch(None, None), exe);
+        assert_eq!(launch(Some(&ours), None), exe);
+        assert_eq!(launch(None, Some(&mount)), exe);
+        // Another AppImage's variables, inherited.
+        assert_eq!(launch(Some(&other), Some(&other_mount)), exe);
+        // A path with no file, or with a folder.
+        assert_eq!(launch(Some(&root.join("Gone.AppImage")), Some(&mount)), exe);
+        assert_eq!(launch(Some(&other_mount), Some(&mount)), exe);
+        // Empty, relative, a mount that is gone, and the root, which holds everything.
+        assert_eq!(launch(Some(Path::new("")), Some(&mount)), exe);
+        assert_eq!(launch(Some(&ours), Some(Path::new(""))), exe);
+        assert_eq!(launch(Some(Path::new("ShareX.AppImage")), Some(&mount)), exe);
+        assert_eq!(launch(Some(&ours), Some(&root.join(".mount_gone"))), exe);
+        assert_eq!(launch(Some(&other), Some(Path::new("/"))), exe);
+        // A link out of the mount is judged by where it leads.
+        std::os::unix::fs::symlink(&other, mount.join("usr/bin/link")).unwrap();
+        assert_eq!(own_appimage(Some(ours.clone().into()), Some(mount.clone().into()), &mount.join("usr/bin/link")), None);
+        // Without the running executable there is nothing to start.
+        assert!(own_launch_path(Some(ours.into()), Some(mount.into()), Err(std::io::Error::other("no exe"))).is_err());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
