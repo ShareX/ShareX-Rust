@@ -192,10 +192,20 @@ impl QuickTaskMenuEditor {
         }
     }
 
-    fn confirm_reset(&mut self, cx: &mut Context<Self>) {
-        self.confirm_reset = false;
+    fn confirm_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_reset_question(window, cx);
         self.selected = reset(&mut AppState::get_mut(cx).config.quick_task_presets);
         self.changed(cx);
+    }
+
+    /// The question's buttons hide it (`ResetConfirmationOverlay.IsVisible = false`) and the clicked button goes with
+    /// it. Avalonia then gives the keyboard to the window, whose `KeyDown` still takes Escape and Delete. GPUI sends
+    /// keys for a focused element that is gone to the window's root, past this view's key handler, so the view's own
+    /// focus takes the keyboard here.
+    fn close_reset_question(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_reset = false;
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     /// `ShowItemEditor`: the preset's values (or a new preset's), with the menu text focused and selected.
@@ -502,13 +512,11 @@ impl QuickTaskMenuEditor {
                     .flex()
                     .justify_end()
                     .gap(px(8.0))
-                    .child(dialog_button("quick-task-reset-confirm", tr(m::QuickTaskMenuEditorWindow_ResetAction), p).on_click(move |_, _, cx| confirm.update(cx, |v, cx| v.confirm_reset(cx))))
-                    .child(dialog_button("quick-task-reset-cancel", tr(m::QuickTaskMenuEditorWindow_Cancel), p).on_click(move |_, _, cx| {
-                        cancel.update(cx, |v, cx| {
-                            v.confirm_reset = false;
-                            cx.notify();
-                        })
-                    })),
+                    .child(dialog_button("quick-task-reset-confirm", tr(m::QuickTaskMenuEditorWindow_ResetAction), p).on_click(move |_, window, cx| confirm.update(cx, |v, cx| v.confirm_reset(window, cx))))
+                    .child(
+                        dialog_button("quick-task-reset-cancel", tr(m::QuickTaskMenuEditorWindow_Cancel), p)
+                            .on_click(move |_, window, cx| cancel.update(cx, |v, cx| v.close_reset_question(window, cx))),
+                    ),
             );
         sharex_ui::dialog::modal(panel, p, |_, _| {}).into_any_element()
     }
