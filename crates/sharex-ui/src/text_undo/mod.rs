@@ -158,6 +158,7 @@ impl BoxRef {
 /// The two kinds of box.
 trait UndoBox: Sized + 'static + gpui::EventEmitter<InputEvent> {
     fn box_now(&self) -> BoxNow;
+    fn caret(&self) -> usize;
     fn text_is(&self, text: &str) -> bool;
     fn focus(&self, cx: &App) -> FocusHandle;
     fn reference(this: WeakEntity<Self>) -> BoxRef;
@@ -171,8 +172,25 @@ macro_rules! undo_box {
                 BoxNow { now: Snapshot::new(self.value().to_string(), self.cursor()), editable: self.is_editable(), multi_line: self.is_multi_line() }
             }
 
+            fn caret(&self) -> usize {
+                self.cursor()
+            }
+
+            /// Compared chunk by chunk, with no copy: this runs on every notification (a caret blink too).
             fn text_is(&self, text: &str) -> bool {
-                self.text().len() == text.len() && self.value().as_ref() == text
+                let rope = self.text();
+                if rope.len() != text.len() {
+                    return false;
+                }
+                let mut rest = text.as_bytes();
+                for chunk in rope.chunks() {
+                    let Some((head, tail)) = rest.split_at_checked(chunk.len()) else { return false };
+                    if head != chunk.as_bytes() {
+                        return false;
+                    }
+                    rest = tail;
+                }
+                rest.is_empty()
             }
 
             fn focus(&self, cx: &App) -> FocusHandle {
@@ -270,9 +288,12 @@ fn changed(id: EntityId, now: Snapshot, cx: &mut App) {
 fn observed<S: UndoBox>(id: EntityId, s: &S, cx: &mut App) {
     let Some(entry) = entries(cx).and_then(|b| b.entries.get_mut(&id)) else { return };
     if s.text_is(&entry.last.text) {
-        let now = s.box_now().now;
-        entry.stack.caret_moved(&now);
-        entry.last.caret = now.caret;
+        let caret = s.caret();
+        if caret != entry.last.caret {
+            entry.last.caret = caret;
+            let now = entry.last.clone();
+            entry.stack.caret_moved(&now);
+        }
         return;
     }
     cx.defer(move |cx| sync(id, cx));
