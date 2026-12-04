@@ -327,6 +327,10 @@ pub fn backup_files(backup_folder: &Path, reason: &str, files: &[&Path]) -> std:
         folder = backup_folder.join(format!("{reason}-{stamp}-{n}"));
     }
     crate::sys::create_dir_all_owner_only(&folder)?;
+    // A Backup folder an earlier build made may still be open to other users.
+    if let Err(e) = crate::sys::set_owner_only_dir_permissions(backup_folder) {
+        log::warn!("setting permissions on {}: {e}", backup_folder.display());
+    }
     for file in existing {
         let Some(name) = file.file_name() else { continue };
         let bytes = std::fs::read(file)?;

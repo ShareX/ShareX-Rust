@@ -147,8 +147,44 @@ fn save_with<T: Serialize>(
     }
     if let Some(folder) = backup_folder {
         backup_weekly(path, folder, owner_only)?;
+        if owner_only {
+            tighten_backups(path, folder);
+        }
     }
     Ok(())
+}
+
+/// Restricts a Backup folder an earlier build made, and the weekly backups of `path` in it, to their owner
+/// (`create_dir_all_owner_only` only sets the mode of a folder it creates). A failure is logged, not an error: the
+/// settings are saved by now.
+fn tighten_backups(path: &Path, folder: &Path) {
+    let (Some(stem), Some(ext)) = (path.file_stem(), path.extension()) else {
+        return;
+    };
+    if !folder.is_dir() {
+        return;
+    }
+    if let Err(e) = crate::sys::set_owner_only_dir_permissions(folder) {
+        log::warn!("setting permissions on {}: {e}", folder.display());
+    }
+    let prefix = format!("{}-", stem.to_string_lossy());
+    let suffix = format!(".{}", ext.to_string_lossy());
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(e) => return log::warn!("reading {}: {e}", folder.display()),
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        // `file_type` does not follow links, so a link's target keeps its mode.
+        if name.starts_with(&prefix)
+            && name.ends_with(&suffix)
+            && entry.file_type().is_ok_and(|t| t.is_file())
+            && let Err(e) = crate::sys::set_owner_only_permissions(&entry.path())
+        {
+            log::warn!("setting permissions on {}: {e}", entry.path().display());
+        }
+    }
 }
 
 /// Copies `src` onto `dst` atomically through a fresh owner-only sibling `.temp` file, so an existing world-readable
@@ -348,6 +384,44 @@ mod tests {
             .collect();
         assert_eq!(weekly.len(), 1, "the weekly backup is missing");
         assert_eq!(mode(&weekly[0].path()), 0o600);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod backup_permission_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn an_existing_backup_folder_and_its_old_weekly_backups_are_tightened() {
+        let dir = std::env::temp_dir().join(format!("sharex-core-tighten-{}-{}", std::process::id(), fastrand::u64(..)));
+        let backup = dir.join("Backup");
+        std::fs::create_dir_all(&backup).unwrap();
+        set_mode(&backup, 0o755);
+        let old = backup.join("UploadersConfig-2026-01-W03.json");
+        let other = backup.join("History-2026-01-W03.json");
+        let target = dir.join("elsewhere.json");
+        for file in [&old, &other, &target] {
+            std::fs::write(file, "{}").unwrap();
+            set_mode(file, 0o644);
+        }
+        std::os::unix::fs::symlink(&target, backup.join("UploadersConfig-link.json")).unwrap();
+
+        save_private(&serde_json::json!({}), &dir.join("UploadersConfig.json"), Some(&backup)).unwrap();
+
+        assert_eq!(mode(&backup), 0o700);
+        assert_eq!(mode(&old), 0o600);
+        assert_eq!(mode(&other), 0o644, "another file's backups are tightened when it is saved");
+        assert_eq!(mode(&target), 0o644, "links are not followed");
         let _ = std::fs::remove_dir_all(dir);
     }
 }
