@@ -6,7 +6,7 @@
 
 use crate::PixelRect;
 use crate::sys::linux::pixel::{
-    FrameFormat, blit_desktop_source_to_bgra, convert_and_crop_to_bgra, fill_opaque_black,
+    FrameFormat, blit_desktop_source_to_bgra, blit_scaled_to_bgra, convert_and_crop_to_bgra, fill_opaque_black,
 };
 use anyhow::{Context, Result, bail};
 use memmap2::MmapMut;
@@ -82,10 +82,27 @@ struct OutputInfo {
     mode_w: u32,
     mode_h: u32,
     scale: i32,
+    /// The largest scale of all outputs, whose pixel grid the desktop is on (`sharex-capture` lays the monitors out the
+    /// same way); 0.0 until [`set_grid_scale`] ran.
+    grid_scale: f64,
 }
 
 impl OutputInfo {
+    /// The output's own pixels per logical unit, 0.0 when unknown.
+    fn own_scale(&self) -> f64 {
+        if self.has_logical { pixels_per_unit(self.logical_h, self.mode_h) } else { 0.0 }
+    }
+
+    /// Whether the output has fewer pixels than its place on the desktop, so its frames are resized into it.
+    fn resampled(&self) -> bool {
+        below_grid(self.own_scale(), self.grid_scale)
+    }
+
+    /// Where the output is on the desktop's pixel grid.
     fn physical_rect(&self) -> PixelRect {
+        if self.resampled() {
+            return grid_rect((self.logical_x, self.logical_y, self.logical_w, self.logical_h), (self.mode_w, self.mode_h), self.grid_scale);
+        }
         let w = if self.mode_w > 0 {
             self.mode_w
         } else {
@@ -342,6 +359,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WaylandState {
                         mode_w: 0,
                         mode_h: 0,
                         scale: 1,
+                        grid_scale: 0.0,
                     });
                 }
                 "zxdg_output_manager_v1" => {
@@ -683,6 +701,7 @@ impl WaylandScreencopyCapturer {
         if state.shm.is_none() {
             bail!("Wayland compositor did not advertise wl_shm.");
         }
+        set_grid_scale(&mut state.outputs);
         if state.outputs.is_empty() {
             bail!("Wayland compositor advertised no wl_output objects.");
         }
@@ -794,7 +813,8 @@ impl WaylandScreencopyCapturer {
         }
 
         for sess_idx in intersecting {
-            let out_rect = self.state.outputs[self.ext_sessions[sess_idx].output_idx].physical_rect();
+            let output = &self.state.outputs[self.ext_sessions[sess_idx].output_idx];
+            let (out_rect, resampled) = (output.physical_rect(), output.resampled());
 
             for _attempt in 0..2 {
                 let s_state = &self.state.ext_sessions[sess_idx];
@@ -885,7 +905,12 @@ impl WaylandScreencopyCapturer {
             {
                 let (w, h, stride) = ext_sess.last_dims;
                 let pixels = &buf.mmap[..];
-                if self.state.outputs.len() == 1 || dst_rect_inside(dst_rect, out_rect) {
+                if resampled {
+                    if self.state.outputs.len() == 1 || dst_rect_inside(dst_rect, out_rect) {
+                        fill_opaque_black(dst_bgra);
+                    }
+                    blit_scaled_to_bgra(pixels, w, h, stride, frame_fmt, false, out_rect, dst_rect, dst_bgra);
+                } else if self.state.outputs.len() == 1 || dst_rect_inside(dst_rect, out_rect) {
                     convert_and_crop_to_bgra(
                         pixels,
                         w,
@@ -949,7 +974,9 @@ impl WaylandScreencopyCapturer {
         if intersecting.len() == 1 {
             let out = &self.state.outputs[intersecting[0]];
             let out_rect = out.physical_rect();
-            let region_req = out.logical_region_for_physical(dst_rect);
+            let resampled = out.resampled();
+            // A resampled output's region isn't its pixels: take the whole output and resize from it.
+            let region_req = if resampled { None } else { out.logical_region_for_physical(dst_rect) };
             let wl_output = out.wl_output.clone();
 
             self.state.wlr_frame = WlrFrameResult::default();
@@ -974,6 +1001,11 @@ impl WaylandScreencopyCapturer {
             let (fmt, w, h, stride, y_invert) = copy_res?;
 
             let buf = self.wlr_shm_buf.as_ref().unwrap();
+            if resampled {
+                fill_opaque_black(dst_bgra);
+                blit_scaled_to_bgra(&buf.mmap[..], w, h, stride as usize, fmt, y_invert, out_rect, dst_rect, dst_bgra);
+                return Ok(());
+            }
             let (crop_x, crop_y) = if let Some((_, _, _, _, cx, cy)) = region_req {
                 (cx.max(0), cy.max(0))
             } else {
@@ -999,7 +1031,7 @@ impl WaylandScreencopyCapturer {
         fill_opaque_black(dst_bgra);
         for out_idx in intersecting {
             let out = &self.state.outputs[out_idx];
-            let out_rect = out.physical_rect();
+            let (out_rect, resampled) = (out.physical_rect(), out.resampled());
             let wl_output = out.wl_output.clone();
 
             self.state.wlr_frame = WlrFrameResult::default();
@@ -1010,6 +1042,10 @@ impl WaylandScreencopyCapturer {
             let (fmt, w, h, stride, y_invert) = copy_res?;
 
             let buf = self.wlr_shm_buf.as_ref().unwrap();
+            if resampled {
+                blit_scaled_to_bgra(&buf.mmap[..], w, h, stride as usize, fmt, y_invert, out_rect, dst_rect, dst_bgra);
+                continue;
+            }
             blit_desktop_source_to_bgra(
                 &buf.mmap[..],
                 out_rect.x,
@@ -1123,6 +1159,30 @@ fn dispatch_with_timeout(
     Ok(())
 }
 
+fn pixels_per_unit(logical_h: i32, mode_h: u32) -> f64 {
+    if logical_h > 0 && mode_h > 0 { mode_h as f64 / logical_h as f64 } else { 0.0 }
+}
+
+fn below_grid(own: f64, grid: f64) -> bool {
+    own > 0.0 && grid - own >= 0.01
+}
+
+/// An output's place on the grid at `scale`: its own pixels at that scale, else its logical rectangle times it.
+fn grid_rect(logical: (i32, i32, i32, i32), mode: (u32, u32), scale: f64) -> PixelRect {
+    let grid = |v: i32| (v as f64 * scale).round();
+    let (x, y, w, h) = logical;
+    let (width, height) = if below_grid(pixels_per_unit(h, mode.1), scale) { (grid(w) as u32, grid(h) as u32) } else { mode };
+    PixelRect::new(grid(x) as i32, grid(y) as i32, width, height)
+}
+
+/// Puts every output on the pixel grid of the largest scale.
+fn set_grid_scale(outputs: &mut [OutputInfo]) {
+    let max = outputs.iter().map(OutputInfo::own_scale).fold(0.0f64, f64::max);
+    for out in outputs {
+        out.grid_scale = max;
+    }
+}
+
 fn intersecting_output_indices(outputs: &[OutputInfo], region: PixelRect) -> Vec<usize> {
     let mut hits = Vec::new();
     for (idx, out) in outputs.iter().enumerate() {
@@ -1170,5 +1230,12 @@ mod tests {
         assert_eq!(wl_shm_to_frame_format(wl_shm::Format::Xrgb8888), Some(FrameFormat::Bgrx8));
         assert_eq!(wl_shm_to_frame_format(wl_shm::Format::Abgr8888), Some(FrameFormat::Rgba8));
         assert_eq!(wl_shm_to_frame_format(wl_shm::Format::Xbgr8888), Some(FrameFormat::Rgbx8));
+    }
+
+    #[test]
+    fn outputs_below_the_largest_scale_are_placed_on_its_grid() {
+        assert_eq!(grid_rect((2048, 0, 1920, 1080), (1920, 1080), 1.25), PixelRect::new(2560, 0, 2400, 1350));
+        assert_eq!(grid_rect((0, 0, 2048, 1152), (2560, 1440), 1.25), PixelRect::new(0, 0, 2560, 1440));
+        assert_eq!(grid_rect((0, 0, 1707, 960), (2560, 1440), 1.5), PixelRect::new(0, 0, 2560, 1440));
     }
 }

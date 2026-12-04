@@ -153,6 +153,20 @@ pub(crate) fn fallback_monitors() -> Option<anyhow::Result<Vec<crate::MonitorInf
 #[cfg(target_os = "linux")]
 pub(crate) use linux::fallback_monitors;
 
+/// [`linux::correct_monitors`]; the other systems' xcap geometry is used as it is.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn correct_monitors(_: &mut [crate::MonitorInfo]) {}
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::correct_monitors;
+
+/// [`linux::window_rects`]; the other systems' xcap window rectangles need no mapping.
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub(crate) fn window_rects(_: &mut [&mut crate::PixelRect]) {}
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::window_rects;
+
 /// [`windows::grab_monitors`]; elsewhere xcap grabs one monitor after another.
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn grab_monitors(list: &[xcap::Monitor], infos: &[crate::MonitorInfo]) -> anyhow::Result<Vec<image::RgbaImage>> {

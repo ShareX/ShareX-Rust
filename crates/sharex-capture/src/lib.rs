@@ -136,7 +136,7 @@ impl Screenshot {
 /// Converts xcap monitor coordinates `(x, y, width, height)` and `scale` into `(bounds, logical)`:
 /// - Windows: xcap returns physical pixels; `logical` divides by `scale`.
 /// - macOS: xcap returns logical points; `bounds` scales by `max_scale` so every monitor shares one pixel grid.
-/// - Linux: xcap divides XRandR physical pixels by `scale` in `Monitor::{x,y,width,height}` while `capture_image`
+/// - Linux (corrected afterwards, `sys::linux::geometry`): xcap divides XRandR physical pixels by `scale` in `Monitor::{x,y,width,height}` while `capture_image`
 ///   captures the undivided physical pixels, so `bounds` multiplies back by `scale` and `logical` keeps xcap's
 ///   logical coordinates instead of dividing by `scale` a second time.
 fn monitor_geometry(os: &str, raw: (i32, i32, u32, u32), scale: f32, max_scale: f32) -> (PixelRect, (f32, f32, f32, f32)) {
@@ -243,6 +243,10 @@ fn monitor_infos(list: &[xcap::Monitor]) -> Result<Vec<MonitorInfo>> {
         let (bounds, logical) = monitor_geometry(std::env::consts::OS, raw, scale, max_scale);
         out.push(MonitorInfo { id: m.id().unwrap_or(0), name: m.name().unwrap_or_default(), primary: m.is_primary().unwrap_or(false), bounds, scale_factor: scale, logical });
     }
+    sys::correct_monitors(&mut out);
+    if std::env::consts::OS == "linux" {
+        close_monitor_gaps(&mut out);
+    }
     Ok(out)
 }
 
@@ -298,7 +302,7 @@ fn xcap_windows() -> Vec<WindowInfo> {
     };
     let Ok(list) = xcap::Window::all() else { return Vec::new() };
     let own_pid = std::process::id();
-    list.into_iter()
+    let mut windows: Vec<WindowInfo> = list.into_iter()
         .filter_map(|w| {
             if w.is_minimized().unwrap_or(true) || w.pid().ok() == Some(own_pid) {
                 return None;
@@ -321,7 +325,9 @@ fn xcap_windows() -> Vec<WindowInfo> {
                 },
             })
         })
-        .collect()
+        .collect();
+    sys::window_rects(&mut windows.iter_mut().map(|w| &mut w.bounds).collect::<Vec<_>>());
+    windows
 }
 
 /// Captures every monitor and composes the virtual screen.
@@ -597,7 +603,8 @@ pub fn active_window() -> Option<(WindowInfo, PixelRect)> {
             });
         }
         let w = xcap::Window::all().ok()?.into_iter().find(|w| w.is_focused().unwrap_or(false))?;
-        let bounds = PixelRect { x: w.x().ok()?, y: w.y().ok()?, width: w.width().ok()?, height: w.height().ok()? };
+        let mut bounds = PixelRect { x: w.x().ok()?, y: w.y().ok()?, width: w.width().ok()?, height: w.height().ok()? };
+        sys::window_rects(&mut [&mut bounds]);
         Some((WindowInfo { title: w.title().unwrap_or_default(), app_name: w.app_name().unwrap_or_default(), pid: w.pid().unwrap_or(0), bounds, handle: w.id().map(u64::from).unwrap_or(0) }, bounds))
     }
 }

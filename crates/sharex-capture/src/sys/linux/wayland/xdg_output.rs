@@ -66,6 +66,13 @@ fn status() -> XdgOutputStatus {
     *STATUS.get_or_init(|| detected)
 }
 
+/// Whether xcap treats this session as Wayland.
+pub(crate) fn session_uses_wayland() -> bool {
+    let session_type = std::env::var_os("XDG_SESSION_TYPE");
+    let wayland_display = std::env::var_os("WAYLAND_DISPLAY");
+    xcap_uses_wayland(session_type.as_deref().map(|v| v.to_string_lossy()).as_deref(), wayland_display.as_deref().map(|v| v.to_string_lossy()).as_deref())
+}
+
 /// xcap's own `wayland_detect`: the session type says Wayland, or the display name contains "wayland".
 fn xcap_uses_wayland(session_type: Option<&str>, wayland_display: Option<&str>) -> bool {
     session_type == Some("wayland") || wayland_display.is_some_and(|d| d.to_lowercase().contains("wayland"))
