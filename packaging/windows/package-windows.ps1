@@ -56,6 +56,11 @@ foreach ($requiredFile in @("onnxruntime.dll", "onnxruntime_providers_shared.dll
         throw "Missing $filePath (sharex-onnx's build script copies it there; see its build warnings)"
     }
 }
+# The Independent JPEG Group's acknowledgement for the JPEG writer, written by sharex-tools' build script.
+$ijgNotice = Join-Path $resolvedPrebuilt "Licenses\libjpeg-turbo_license.txt"
+if (-not (Test-Path -LiteralPath $ijgNotice -PathType Leaf)) {
+    throw "Missing $ijgNotice (sharex-tools' build script writes it; see its build warnings)"
+}
 
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 $resolvedOutput = (Resolve-Path $OutputDir).Path
