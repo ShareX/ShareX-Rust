@@ -863,12 +863,13 @@ pub fn focus_override_redirect(window: &Window) -> bool {
     x.conn.get_input_focus().ok().and_then(|c| c.reply().ok()).is_some_and(|f| f.focus == id)
 }
 
-/// Moves an override-redirect window (GPUI's popups) so its top left corner is at `(left, top)` (desktop pixels). No
-/// window manager places one, and GPUI opens it 2 pixels right of where it was asked. Returns whether the window is an
-/// X window.
-pub fn place_override_redirect(window: &Window, (left, top): (i32, i32)) -> bool {
+/// Puts an override-redirect window (GPUI's popups) exactly over `rect` (desktop pixels). No window manager places one,
+/// GPUI opens it 2 pixels right of where it was asked, and its size is its logical size at GPUI's scale, which can miss
+/// a monitor's by a pixel at a fractional scale. Returns whether the window is an X window.
+pub fn place_override_redirect(window: &Window, (left, top, width, height): Rect) -> bool {
     let Some((x, id)) = target(window) else { return false };
-    if x.conn.configure_window(id, &ConfigureWindowAux::new().x(left).y(top)).is_err() || x.conn.flush().is_err() {
+    let aux = ConfigureWindowAux::new().x(left).y(top).width(width.max(1) as u32).height(height.max(1) as u32);
+    if x.conn.configure_window(id, &aux).is_err() || x.conn.flush().is_err() {
         log::warn!("placing X window {id:#x} failed");
     }
     true

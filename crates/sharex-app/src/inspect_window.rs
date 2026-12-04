@@ -28,7 +28,7 @@ use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::fields::{by_value, combo, toolbar_button};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{hsla, icon, Theme};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -121,10 +121,9 @@ pub fn show(cx: &mut App) {
                 lists_windows: lists_windows(),
                 windows: Vec::new(),
                 list_load: None,
-                info_load: None,
-                change: None,
-                opacity_next: None,
-                opacity_busy: false,
+                jobs: VecDeque::new(),
+                working: false,
+                selected: None,
                 list_open: false,
                 shown: None,
                 target: None,
@@ -176,14 +175,11 @@ pub struct InspectWindow {
     windows: Vec<ListItem>,
     /// Reads the list in the background; dropped (cancelled) when a new read starts.
     list_load: Option<Task<()>>,
-    /// Reads the selected window's details in the background; dropped (cancelled) when another read starts.
-    info_load: Option<Task<()>>,
-    /// Changes the selected window's always-on-top state in the background, then reads it again.
-    change: Option<Task<()>>,
-    /// The opacity to set next, and whether a background write is running: a slider drag asks for values faster
-    /// than the X server answers, so they are written one at a time, the latest one next.
-    opacity_next: Option<(Handle, u8)>,
-    opacity_busy: bool,
+    /// The reads and changes of windows still to run in the background ([`queue_job`]), and whether one is running.
+    jobs: VecDeque<Job>,
+    working: bool,
+    /// The window the last read was asked for: a read of another window that ends later isn't shown.
+    selected: Option<Handle>,
     list_open: bool,
     /// The row of the list the shown window was picked from: the list shows it while closed. C#'s `SelectWindow` clears
     /// `SelectedListItem` inside its own change, which the `ComboBox` ignores, so it keeps showing the row until the
@@ -260,11 +256,53 @@ impl InspectWindow {
     /// `UpdateWindowInfo`: reads the window again and shows it. The window is read in the background: on X11 every
     /// property is a round trip to the X server, and the icon can be megabytes.
     fn update_window_info(&mut self, handle: Handle, is_top_level: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let read = cx.background_executor().spawn(async move { (iw::details(handle), iw::icon(handle)) });
-        self.info_load = Some(cx.spawn_in(window, async move |this, cx| {
-            let (d, icon) = read.await;
-            let _ = this.update_in(cx, |this, window, cx| this.show_window_info(handle, is_top_level, &d, icon, window, cx));
-        }));
+        self.selected = Some(handle);
+        self.run(Job::Read { handle, is_top_level }, window, cx);
+    }
+
+    /// Queues `job` and starts the background worker that runs the queue in order, unless it is running.
+    fn run(&mut self, job: Job, window: &mut Window, cx: &mut Context<Self>) {
+        queue_job(&mut self.jobs, job);
+        if self.working {
+            return;
+        }
+        self.working = true;
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(Some(job)) = this.update(cx, |this, _| {
+                let job = this.jobs.pop_front();
+                this.working = job.is_some();
+                job
+            }) {
+                match job {
+                    Job::Read { handle, is_top_level } => {
+                        let (d, icon) = cx.background_executor().spawn(async move { (iw::details(handle), iw::icon(handle)) }).await;
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            if this.selected == Some(handle) {
+                                this.show_window_info(handle, is_top_level, &d, icon, window, cx);
+                            }
+                        });
+                    }
+                    Job::TopMost(handle, value) => {
+                        if let Err(e) = cx.background_executor().spawn(async move { iw::set_top_most(handle, value) }).await {
+                            log::warn!("Failed to change window topmost state: {e:#}");
+                        }
+                        // ShareX ignores what `SetWindowPos` returns and shows the window's state either way.
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            if this.selected == Some(handle) {
+                                this.refresh(window, cx);
+                            }
+                        });
+                    }
+                    Job::Opacity(handle, percent) => {
+                        let alpha = iw::opacity_alpha(percent);
+                        if let Err(e) = cx.background_executor().spawn(async move { iw::set_opacity(handle, alpha) }).await {
+                            log::warn!("Failed to change window opacity: {e:#}");
+                        }
+                    }
+                }
+            }
+        })
+        .detach();
     }
 
     fn show_window_info(
@@ -279,6 +317,7 @@ impl InspectWindow {
         if let Some(old) = self.target.take().and_then(|t| t.icon) {
             let _ = window.drop_image(old);
         }
+        let (top_most, opacity) = waiting_changes(&self.jobs, handle);
         let properties = properties(d)
             .into_iter()
             .map(|property| {
@@ -294,8 +333,9 @@ impl InspectWindow {
             subtitle: selected_subtitle(d),
             icon: icon.as_ref().map(render_image),
             properties,
-            is_top_most: d.top_most,
-            opacity: iw::opacity_percent(d.opacity),
+            // A change still waiting shows as asked: it lands after this read.
+            is_top_most: top_most.unwrap_or(d.top_most),
+            opacity: opacity.unwrap_or_else(|| iw::opacity_percent(d.opacity)),
         });
         cx.notify();
     }
@@ -313,43 +353,17 @@ impl InspectWindow {
         let Some(t) = self.target.as_mut().filter(|t| t.is_top_level) else { return };
         t.is_top_most = value;
         let handle = t.handle;
-        let set = cx.background_executor().spawn(async move { iw::set_top_most(handle, value) });
-        self.change = Some(cx.spawn_in(window, async move |this, cx| {
-            if let Err(e) = set.await {
-                log::warn!("Failed to change window topmost state: {e:#}");
-            }
-            // ShareX ignores what `SetWindowPos` returns and shows the window's state either way.
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.target.as_ref().is_some_and(|t| t.handle == handle) {
-                    this.refresh(window, cx);
-                }
-            });
-        }));
+        self.run(Job::TopMost(handle, value), window, cx);
         cx.notify();
     }
 
-    /// `OnOpacityChanged`.
-    fn set_opacity(&mut self, value: f32, cx: &mut Context<Self>) {
+    /// `OnOpacityChanged`, in the background.
+    fn set_opacity(&mut self, value: f32, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.target.as_mut().filter(|t| t.is_top_level) else { return };
         t.opacity = value;
-        self.opacity_next = Some((t.handle, iw::opacity_alpha(value)));
+        let handle = t.handle;
+        self.run(Job::Opacity(handle, value), window, cx);
         cx.notify();
-        if self.opacity_busy {
-            return;
-        }
-        self.opacity_busy = true;
-        cx.spawn(async move |this, cx| {
-            while let Ok(Some((handle, alpha))) = this.update(cx, |this, _| {
-                let next = this.opacity_next.take();
-                this.opacity_busy = next.is_some();
-                next
-            }) {
-                if let Err(e) = cx.background_executor().spawn(async move { iw::set_opacity(handle, alpha) }).await {
-                    log::warn!("Failed to change window opacity: {e:#}");
-                }
-            }
-        })
-        .detach();
     }
 
     fn copy_all(&self) {
@@ -393,15 +407,18 @@ impl InspectWindow {
         // Without a compositor the pickers' shade would hide the screen (their transparent pixels are drawn opaque), so
         // they draw a capture of it under the shade. The capture waits for the windows the Inspect window covered to
         // draw themselves again: without a compositor the X server keeps no copy of them.
-        let backdrop = !sharex_ui::native::transparent_windows();
+        if sharex_ui::native::transparent_windows() {
+            cx.defer(move |cx| pick_point(instruction, None, cx, done));
+            return;
+        }
         cx.spawn(async move |_, cx| {
-            let screen = if backdrop {
-                cx.background_executor().timer(BACKDROP_DELAY).await;
-                cx.background_executor().spawn(async { capture_desktop() }).await
-            } else {
-                None
-            };
-            cx.update(|cx| pick_point(instruction, screen, cx, done));
+            cx.background_executor().timer(BACKDROP_DELAY).await;
+            let screens = cx.background_executor().spawn(async { backdrop_screens() }).await;
+            // No pickers for an Inspect window closed meanwhile (a window manager that doesn't minimize it leaves it
+            // on screen, where it can be closed).
+            if cx.update(|cx| own.update(cx, |_, _, _| ()).is_ok()) {
+                cx.update(|cx| pick_point(instruction, Some(screens), cx, done));
+            }
         })
         .detach();
     }
@@ -602,7 +619,7 @@ impl InspectWindow {
     fn settings(&self, p: &Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let t = self.target.as_ref().filter(|t| t.is_top_level && iw::can_change_windows())?;
         let (top_most, opacity) = (t.is_top_most, t.opacity);
-        let on_opacity = sharex_ui::fields::by_value(cx, |this: &mut Self, v: f32, _, cx| this.set_opacity(v, cx));
+        let on_opacity = sharex_ui::fields::by_value(cx, |this: &mut Self, v: f32, window, cx| this.set_opacity(v, window, cx));
         Some(
             panel(p)
                 .p(px(16.0))
@@ -854,17 +871,90 @@ fn lists_windows_with(first: Option<Backend>) -> bool {
 /// again before the screen is captured for their backdrop (estimated: a redraw after an expose takes a frame or two).
 const BACKDROP_DELAY: Duration = Duration::from_millis(150);
 
-/// The whole desktop, as the pickers' backdrop: the monitors' bounding rectangle and its capture.
-fn capture_desktop() -> Option<(PixelRect, image::RgbaImage)> {
-    let monitors = sharex_capture::monitors().ok()?;
-    let rect = bounding_rect(monitors.iter().map(|m| m.bounds))?;
-    match sharex_capture::capture_rect(rect) {
+/// A read or a change of a window, which the Inspect window runs in the background one at a time, in order: a change
+/// lands before a later read, and two changes land in the order they were asked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Job {
+    Read { handle: Handle, is_top_level: bool },
+    TopMost(Handle, bool),
+    /// The opacity in percent.
+    Opacity(Handle, f32),
+}
+
+/// Adds `job` to the waiting `jobs`. A read replaces any read still waiting and goes last, after every change asked
+/// before it. A change replaces the same change of the same window still waiting, where that one is, so a slider drag
+/// writes only its latest value and keeps its place before a read asked after it.
+fn queue_job(jobs: &mut VecDeque<Job>, job: Job) {
+    let same = |j: &Job| match (j, &job) {
+        (Job::Read { .. }, Job::Read { .. }) => true,
+        (Job::TopMost(a, _), Job::TopMost(b, _)) | (Job::Opacity(a, _), Job::Opacity(b, _)) => a == b,
+        _ => false,
+    };
+    match job {
+        Job::Read { .. } => {
+            jobs.retain(|j| !same(j));
+            jobs.push_back(job);
+        }
+        Job::TopMost(..) | Job::Opacity(..) => match jobs.iter_mut().find(|j| same(j)) {
+            Some(waiting) => *waiting = job,
+            None => jobs.push_back(job),
+        },
+    }
+}
+
+/// The always-on-top state and opacity still waiting to be written to `handle`, which a read shows in place of what
+/// it read.
+fn waiting_changes(jobs: &VecDeque<Job>, handle: Handle) -> (Option<bool>, Option<f32>) {
+    let mut changes = (None, None);
+    for job in jobs {
+        match *job {
+            Job::TopMost(h, value) if h == handle => changes.0 = Some(value),
+            Job::Opacity(h, percent) if h == handle => changes.1 = Some(percent),
+            _ => {}
+        }
+    }
+    changes
+}
+
+/// The monitors and each one's capture, for pickers that draw the screen under their shade, read and converted in
+/// the background.
+type PickerScreens = anyhow::Result<(Vec<MonitorInfo>, Vec<Option<Arc<RenderImage>>>)>;
+
+/// [`PickerScreens`]: the monitors at the system's own bounds, and the desktop captured once and cut per monitor.
+fn backdrop_screens() -> PickerScreens {
+    let monitors = picker_monitors()?;
+    let screen = bounding_rect(monitors.iter().map(|m| m.bounds)).and_then(|rect| match sharex_capture::capture_rect(rect) {
         Ok(image) => Some((rect, image)),
         Err(e) => {
             log::warn!("capturing the screen for the window picker failed: {e:#}");
             None
         }
+    });
+    let backdrops = monitors.iter().map(|m| screen.as_ref().and_then(|s| crop_monitor(s, m.bounds)).as_ref().map(render_image)).collect();
+    Ok((monitors, backdrops))
+}
+
+/// The monitors the pickers cover, at the system's own bounds where it has them apart from the capture crate's (X11's
+/// RandR), so a picker covers its whole monitor and its backdrop starts at the monitor's first column.
+fn picker_monitors() -> anyhow::Result<Vec<MonitorInfo>> {
+    let mut monitors = sharex_capture::monitors()?;
+    if let Some(exact) = sharex_ui::native::exact_monitor_rects() {
+        for m in &mut monitors {
+            m.bounds = snap_to_exact(m.bounds, &exact);
+        }
     }
+    Ok(monitors)
+}
+
+/// `bounds` replaced by the system's rectangle for the same monitor (x, y, width, height), where one is within the few
+/// pixels the capture crate's rounding through a fractional scale can be off by.
+fn snap_to_exact(bounds: PixelRect, exact: &[(i32, i32, i32, i32)]) -> PixelRect {
+    const SLACK: i32 = 3;
+    let near = |a: i32, b: i32| (a - b).abs() <= SLACK;
+    exact
+        .iter()
+        .find(|&&(x, y, w, h)| near(x, bounds.x) && near(y, bounds.y) && near(w, bounds.width as i32) && near(h, bounds.height as i32))
+        .map_or(bounds, |&(x, y, w, h)| PixelRect { x, y, width: w.max(0) as u32, height: h.max(0) as u32 })
 }
 
 /// The smallest rectangle around every one of `rects`.
@@ -1007,17 +1097,21 @@ impl Render for Picker {
 }
 
 /// Covers every screen with a picker and calls `done` with the clicked desktop pixel, or `None` when cancelled,
-/// once the pickers are hidden. When the pickers cannot be opened, `done` gets `None` right away. `screen` is a capture
-/// of the desktop (its rectangle and image) for the pickers to draw under their shade, where windows can't be
-/// transparent.
+/// once the pickers are hidden. When the pickers cannot be opened, `done` gets `None` right away. `screens` are the
+/// monitors with a capture of each for the pickers to draw under their shade, where windows can't be transparent;
+/// without them the monitors are read here.
 fn pick_point(
     instruction: &'static str,
-    screen: Option<(PixelRect, image::RgbaImage)>,
+    screens: Option<PickerScreens>,
     cx: &mut App,
     done: impl FnOnce(Option<(i32, i32)>, &mut App) + 'static,
 ) {
-    let monitors = match sharex_capture::monitors() {
-        Ok(m) if !m.is_empty() => m,
+    let screens = screens.unwrap_or_else(|| picker_monitors().map(|m| {
+        let none = vec![None; m.len()];
+        (m, none)
+    }));
+    let (monitors, backdrops) = match screens {
+        Ok((m, b)) if !m.is_empty() => (m, b),
         Ok(_) => return done(None, cx),
         Err(e) => {
             log::error!("opening the window picker failed: {e:#}");
@@ -1026,7 +1120,6 @@ fn pick_point(
     };
     let pointer = sharex_capture::cursor_position();
     let focused = pointer.and_then(|(x, y)| monitors.iter().position(|m| m.bounds.contains(x, y))).unwrap_or(0);
-    let backdrops = monitors.iter().map(|m| screen.as_ref().and_then(|s| crop_monitor(s, m.bounds)).as_ref().map(render_image)).collect();
     let state = cx.new(|cx| Picker {
         monitors: monitors.clone(),
         slots: HashMap::new(),
@@ -1061,7 +1154,7 @@ fn pick_point(
         let opened: anyhow::Result<WindowHandle<Picker>> = cx.open_window(options, move |window, cx| {
             let rect = monitor_rect(&s, index, cx);
             platform::make_menu_popup(window, index == focused, Some(rect), cx);
-            sharex_ui::native::place_popup_exactly(window, (rect.0, rect.1));
+            sharex_ui::native::place_popup_exactly(window, rect);
             if index == focused {
                 let focus = s.read(cx).focus.clone();
                 window.focus(&focus, cx);
@@ -1252,5 +1345,39 @@ mod tests {
         assert_eq!((r.width(), r.height(), r.get_pixel(0, 0).0), (2560, 1440, [4, 5, 6, 255]));
         // A monitor the capture doesn't cover has no backdrop.
         assert_eq!(crop_monitor(&screen, PixelRect { x: 2560, y: 0, width: 100, height: 100 }), None);
+    }
+
+    #[test]
+    fn runs_changes_in_order_before_later_reads() {
+        let (a, b) = (0xA, 0xB);
+        let read = |handle| Job::Read { handle, is_top_level: true };
+        let mut jobs = VecDeque::new();
+        // On, then off before the first ran: one change, the last one, where the first was.
+        queue_job(&mut jobs, Job::TopMost(a, true));
+        queue_job(&mut jobs, read(a));
+        queue_job(&mut jobs, Job::TopMost(a, false));
+        assert_eq!(jobs, [Job::TopMost(a, false), read(a)]);
+        // A slider drag writes its latest value; another window's opacity keeps its own place.
+        queue_job(&mut jobs, Job::Opacity(a, 80.0));
+        queue_job(&mut jobs, Job::Opacity(b, 40.0));
+        queue_job(&mut jobs, Job::Opacity(a, 60.0));
+        assert_eq!(jobs, [Job::TopMost(a, false), read(a), Job::Opacity(a, 60.0), Job::Opacity(b, 40.0)]);
+        // A new read replaces the waiting one and runs after every change asked before it.
+        queue_job(&mut jobs, read(b));
+        assert_eq!(jobs, [Job::TopMost(a, false), Job::Opacity(a, 60.0), Job::Opacity(b, 40.0), read(b)]);
+        // What a read shows for `a` while its changes still wait.
+        assert_eq!(waiting_changes(&jobs, a), (Some(false), Some(60.0)));
+        assert_eq!(waiting_changes(&jobs, 0xC), (None, None));
+    }
+
+    #[test]
+    fn snaps_monitors_to_the_systems_bounds() {
+        // Two 2560px monitors at 150%: the capture crate gets 2559 for the second's x and width.
+        let exact = [(0, 0, 2560, 1440), (2560, 0, 2560, 1440)];
+        let second = PixelRect { x: 2559, y: 0, width: 2559, height: 1440 };
+        assert_eq!(snap_to_exact(second, &exact), PixelRect { x: 2560, y: 0, width: 2560, height: 1440 });
+        // A monitor the system doesn't list nearby keeps its bounds.
+        let other = PixelRect { x: 5120, y: 0, width: 1920, height: 1080 };
+        assert_eq!(snap_to_exact(other, &exact), other);
     }
 }

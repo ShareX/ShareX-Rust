@@ -100,8 +100,9 @@ pub fn visible_windows(ignored: Handle) -> Vec<ListedWindow> {
     crate::sys::inspect_window::visible_windows(ignored)
 }
 
-/// The window or control under a desktop pixel; with `top_level` its top-level window (`GetWindowAtPoint`). `ignored`
-/// (the Inspect window) is never found: Windows hides it while picking, but a window manager may not minimize it.
+/// The window or control under a desktop pixel; with `top_level` its top-level window (`GetWindowAtPoint`). A point on
+/// `ignored` (the Inspect window) finds nothing: Windows hides it while picking, but a window manager may not minimize
+/// it (i3), and then the user clicked the Inspect window they see, not what is behind it.
 pub fn window_at_point(x: i32, y: i32, top_level: bool, ignored: Handle) -> Handle {
     crate::sys::inspect_window::window_at_point(x, y, top_level, ignored)
 }

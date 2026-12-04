@@ -46,8 +46,8 @@ fn listed(windows: Vec<WindowInfo>, ignored: Handle) -> Vec<ListedWindow> {
 
 /// The frontmost window under a desktop pixel; there are no controls to pick, so `top_level` changes nothing.
 pub fn window_at_point(x: i32, y: i32, _top_level: bool, ignored: Handle) -> Handle {
-    let windows: Vec<WindowInfo> = all().into_iter().filter(|w| handle_of(w) != ignored).collect();
-    at_point(&windows, x, y)
+    let found = at_point(&all(), x, y);
+    if found == ignored { 0 } else { found }
 }
 
 fn at_point(windows: &[WindowInfo], x: i32, y: i32) -> Handle {

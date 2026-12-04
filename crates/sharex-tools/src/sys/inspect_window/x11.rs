@@ -201,13 +201,13 @@ pub fn visible_windows(ignored: Handle) -> Vec<ListedWindow> {
     out
 }
 
-/// The frontmost shown window whose frame holds a root window pixel, other than `ignored` (the Inspect window, which a
-/// window manager that won't minimize windows, i3, leaves on screen while picking). The pickers are override-redirect
-/// windows, which the window manager doesn't list.
+/// The frontmost shown window whose frame holds a root window pixel; none where that is `ignored` (the Inspect window,
+/// which a window manager that won't minimize windows, i3, leaves on screen while picking). The pickers are
+/// override-redirect windows, which the window manager doesn't list.
 pub fn window_at_point(px: i32, py: i32, _top_level: bool, ignored: Handle) -> Handle {
     let Some(x) = X::connect() else { return 0 };
-    let clients: Vec<Window> = x.clients().into_iter().filter(|&w| handle_of(w) != ignored).collect();
-    x.shown_frames(&clients).into_iter().find(|(_, frame)| contains(*frame, px, py)).map_or(0, |(w, _)| handle_of(w))
+    let found = x.shown_frames(&x.clients()).into_iter().find(|(_, frame)| contains(*frame, px, py)).map_or(0, |(w, _)| handle_of(w));
+    if found == ignored { 0 } else { found }
 }
 
 /// What X11 has of a window: title, `WM_CLASS`, its process, its frame and client rectangles, and its type and state

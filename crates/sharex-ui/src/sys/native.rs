@@ -404,15 +404,30 @@ pub fn focus_popup(window: &Window) {
     let _ = window;
 }
 
-/// Puts a popup's top left corner exactly at `(x, y)` (desktop pixels) on X11, where GPUI opens it 2 pixels to the
-/// right of where it was asked. Elsewhere GPUI or the app's `make_menu_popup` already places it, so this does nothing.
-pub fn place_popup_exactly(window: &Window, at: (i32, i32)) {
+/// Puts a popup exactly over `rect` (desktop pixels: x, y, width, height) on X11, where GPUI opens it 2 pixels to the
+/// right of where it was asked, at its logical size times GPUI's scale. Elsewhere GPUI or the app's `make_menu_popup`
+/// already places it, so this does nothing.
+pub fn place_popup_exactly(window: &Window, rect: (i32, i32, i32, i32)) {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     if super::x11::x11_session() {
-        super::x11::place_override_redirect(window, at);
+        super::x11::place_override_redirect(window, rect);
     }
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    let _ = (window, at);
+    let _ = (window, rect);
+}
+
+/// The monitors' bounds in desktop pixels as the system has them (x, y, width, height), where they can differ from the
+/// capture crate's: X11 (RandR), whose monitors the capture crate rounds through a logical size at a fractional
+/// scale. `None` elsewhere.
+pub fn exact_monitor_rects() -> Option<Vec<(i32, i32, i32, i32)>> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        super::x11::monitors()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        None
+    }
 }
 
 /// The desktop pixel at the top left corner of a window's client area, as the X server has it now: X11. `None`
