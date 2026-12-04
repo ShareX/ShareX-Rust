@@ -847,6 +847,8 @@ fn number_box(index: usize, number: &Number, window: &mut Window, cx: &mut Conte
         .flex_none()
         .w(controls::up(number.width))
         .h(controls::up(22.0))
+        // The text 6 from the outer edge as `NumericUpDown` rounds it: 8 device pixels at 125%.
+        .pl(controls::text_inset(6.0))
         .overflow_hidden()
         // Up and Down spin before the input's own keys; Enter over text that isn't a value puts the value back and goes
         // no further, as `NumericUpDown` handles it when its commit fails, so the dialog's OK doesn't take it.
