@@ -95,16 +95,6 @@ pub fn selected_subtitle(d: &WindowDetails) -> String {
     }
 }
 
-/// This window's handle as `sharex_tools::inspect_window` knows windows: the `HWND`, or the X11 window id.
-fn own_handle(window: &Window) -> Handle {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    match HasWindowHandle::window_handle(window).ok().map(|h| h.as_raw()) {
-        Some(RawWindowHandle::Xlib(h)) => h.window as Handle,
-        Some(RawWindowHandle::Xcb(h)) => h.window.get() as Handle,
-        _ => platform::native_handle(window),
-    }
-}
-
 /// Opens an Inspect window.
 pub fn show(cx: &mut App) {
     // 940x650, MinWidth 800, MinHeight 540, CenterScreen.
@@ -124,7 +114,7 @@ pub fn show(cx: &mut App) {
         window.focus(&focus, cx);
         cx.new(|cx| {
             let mut this = InspectWindow {
-                own_handle: own_handle(window),
+                own_handle: platform::system_handle(window),
                 windows: Vec::new(),
                 list_load: None,
                 list_open: false,
@@ -314,11 +304,12 @@ impl InspectWindow {
         self.list_open = false;
         let this = cx.entity().downgrade();
         let own = window.window_handle();
+        let ignored = self.own_handle;
         platform::set_window_visible(window, false, cx);
         let instruction = tr(if top_level { t::InspectWindowPickerOverlay_Click_window } else { t::InspectWindowPickerOverlay_Click_control });
         // `CompletePicking` and `CancelPicking`: the pickers are hidden by then, so the point finds the window below.
         let done = move |point: Option<(i32, i32)>, cx: &mut App| {
-            let handle = point.map_or(0, |(x, y)| iw::window_at_point(x, y, top_level));
+            let handle = point.map_or(0, |(x, y)| iw::window_at_point(x, y, top_level, ignored));
             let _ = own.update(cx, |_, window, cx| {
                 platform::set_window_visible(window, true, cx);
                 window.activate_window();
@@ -780,8 +771,12 @@ struct Picker {
 const SHADE_ALPHA: u8 = 48;
 
 impl Picker {
-    /// The desktop pixel under a point of one of the overlays.
+    /// The desktop pixel under a point of one of the overlays. On X11 that is where the X server has the pointer: GPUI
+    /// opens a window 2 pixels right of where it was asked, so the overlay's origin isn't its monitor's.
     fn to_screen(&self, window: &Window, p: gpui::Point<gpui::Pixels>) -> Option<(i32, i32)> {
+        if let Some(pointer) = sharex_ui::native::pointer_position() {
+            return Some(pointer);
+        }
         let (monitor, _) = self.slots.get(&window.window_handle().window_id())?;
         let m = self.monitors[*monitor].bounds;
         let s = window.scale_factor();

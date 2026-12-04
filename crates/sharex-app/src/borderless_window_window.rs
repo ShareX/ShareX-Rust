@@ -42,7 +42,7 @@ pub fn show(task: &TaskSettings, cx: &mut App) {
     };
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
-        let own: Handle = crate::platform::native_handle(window);
+        let own: Handle = crate::platform::system_handle(window);
         cx.new(|cx| {
             let text = if settings.remember_window_title { settings.window_title.clone() } else { String::new() };
             let title_box = cx.new(|cx| InputState::new(window, cx).default_value(text));

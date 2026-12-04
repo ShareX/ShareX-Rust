@@ -76,8 +76,9 @@ impl X {
         self.property(window, property, max_values.saturating_mul(4)).and_then(|r| r.value32().map(|v| v.collect())).unwrap_or_default()
     }
 
-    /// The managed top-level windows, front first (`_NET_CLIENT_LIST_STACKING` is bottom first; `_NET_CLIENT_LIST`,
-    /// in the order they were mapped, where the window manager has no stacking list).
+    /// The managed top-level windows, front first (`_NET_CLIENT_LIST_STACKING` is bottom first). A window manager
+    /// without a stacking list gives `_NET_CLIENT_LIST`, in the order the windows were mapped, so there the newest
+    /// window counts as the front one; every EWMH window manager ShareX is tested on has the stacking list.
     fn clients(&self) -> Vec<Window> {
         let mut list = self.property32(self.root, self.atoms._NET_CLIENT_LIST_STACKING, 4096);
         if list.is_empty() {
@@ -110,12 +111,10 @@ impl X {
         machine.is_empty() || machine.eq_ignore_ascii_case(host.trim())
     }
 
-    /// The atoms of an atom-list property, by name.
+    /// The atoms of an atom-list property, by name, asked for together (one round trip).
     fn atom_names(&self, window: Window, property: Atom) -> Vec<String> {
-        self.property32(window, property, 64)
-            .into_iter()
-            .filter_map(|atom| Some(String::from_utf8_lossy(&self.conn.get_atom_name(atom).ok()?.reply().ok()?.name).into_owned()))
-            .collect()
+        let cookies: Vec<_> = self.property32(window, property, 64).into_iter().filter_map(|atom| self.conn.get_atom_name(atom).ok()).collect();
+        cookies.into_iter().filter_map(|c| Some(String::from_utf8_lossy(&c.reply().ok()?.name).into_owned())).collect()
     }
 
     /// The client area in root window pixels.
@@ -130,13 +129,37 @@ impl X {
         frame_rect(client, &self.property32(window, self.atoms._NET_FRAME_EXTENTS, 4))
     }
 
-    fn is_viewable(&self, window: Window) -> bool {
-        self.conn.get_window_attributes(window).ok().and_then(|c| c.reply().ok()).is_some_and(|a| a.map_state == MapState::VIEWABLE)
+    /// The frames of the shown windows among `windows`, in their order: every request is sent before any reply is
+    /// read, so the whole list takes about one round trip (this runs on the UI thread when Pick window clicks).
+    fn shown_frames(&self, windows: &[Window]) -> Vec<(Window, Rect)> {
+        let c = &self.conn;
+        let cookies: Vec<_> = windows
+            .iter()
+            .map(|&w| {
+                (
+                    w,
+                    c.get_window_attributes(w).ok(),
+                    c.get_geometry(w).ok(),
+                    c.translate_coordinates(w, self.root, 0, 0).ok(),
+                    c.get_property(false, w, self.atoms._NET_FRAME_EXTENTS, AtomEnum::CARDINAL, 0, 4).ok(),
+                )
+            })
+            .collect();
+        cookies
+            .into_iter()
+            .filter_map(|(w, attributes, geometry, origin, extents)| {
+                let viewable = attributes?.reply().ok()?.map_state == MapState::VIEWABLE;
+                let (g, t) = (geometry?.reply().ok()?, origin?.reply().ok()?);
+                let extents: Vec<u32> = extents.and_then(|e| e.reply().ok()).and_then(|r| r.value32().map(|v| v.collect())).unwrap_or_default();
+                let client = Rect { x: t.dst_x as i32, y: t.dst_y as i32, width: g.width as i32, height: g.height as i32 };
+                viewable.then(|| (w, frame_rect(client, &extents)))
+            })
+            .collect()
     }
 
     fn icon(&self, window: Window) -> Option<RgbaImage> {
-        // 16 MB: a few sizes up to 512x512, the largest icons applications set.
-        let values = self.property32(window, self.atoms._NET_WM_ICON, 4 << 20);
+        // 4 MB: every size up to 512x512 (an application that sets 16 to 256 sends about 350 KB).
+        let values = self.property32(window, self.atoms._NET_WM_ICON, 1 << 20);
         best_icon(&values)
     }
 }
@@ -177,14 +200,13 @@ pub fn visible_windows(ignored: Handle) -> Vec<ListedWindow> {
     out
 }
 
-/// The frontmost shown window whose frame holds a root window pixel. The pickers are override-redirect windows, which
-/// the window manager doesn't list, and the Inspect window is minimized meanwhile, so neither is found.
-pub fn window_at_point(px: i32, py: i32, _top_level: bool) -> Handle {
+/// The frontmost shown window whose frame holds a root window pixel, other than `ignored` (the Inspect window, which a
+/// window manager that won't minimize windows, i3, leaves on screen while picking). The pickers are override-redirect
+/// windows, which the window manager doesn't list.
+pub fn window_at_point(px: i32, py: i32, _top_level: bool, ignored: Handle) -> Handle {
     let Some(x) = X::connect() else { return 0 };
-    x.clients()
-        .into_iter()
-        .find(|&w| x.is_viewable(w) && x.client_rect(w).is_some_and(|client| contains(x.frame_rect(w, client), px, py)))
-        .map_or(0, handle_of)
+    let clients: Vec<Window> = x.clients().into_iter().filter(|&w| handle_of(w) != ignored).collect();
+    x.shown_frames(&clients).into_iter().find(|(_, frame)| contains(*frame, px, py)).map_or(0, |(w, _)| handle_of(w))
 }
 
 /// What X11 has of a window: title, `WM_CLASS`, its process, its frame and client rectangles, and its type and state
@@ -227,11 +249,10 @@ pub fn set_top_most(handle: Handle, top_most: bool) -> anyhow::Result<()> {
     let window = window_of(handle).ok_or_else(|| anyhow::anyhow!("no window"))?;
     // _NET_WM_STATE_REMOVE 0, _NET_WM_STATE_ADD 1; source indication 2, a pager or tool acting for the user.
     let event = ClientMessageEvent::new(32, window, x.atoms._NET_WM_STATE, [u32::from(top_most), x.atoms._NET_WM_STATE_ABOVE, 0, 2, 0]);
-    x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event)?;
-    x.conn.flush()?;
+    x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event)?.check()?;
     // The window manager changes the state after this returns; Refresh, right after, reads it, so wait for it
-    // (a few milliseconds), at most 100 ms.
-    for _ in 0..10 {
+    // (a few milliseconds), at most 50 ms where the window manager ignores the request.
+    for _ in 0..5 {
         if x.property32(window, x.atoms._NET_WM_STATE, 64).contains(&x.atoms._NET_WM_STATE_ABOVE) == top_most {
             break;
         }
@@ -244,12 +265,12 @@ pub fn set_top_most(handle: Handle, top_most: bool) -> anyhow::Result<()> {
 pub fn set_opacity(handle: Handle, alpha: u8) -> anyhow::Result<()> {
     let x = X::connect().ok_or_else(|| anyhow::anyhow!("no X11 display"))?;
     let window = window_of(handle).ok_or_else(|| anyhow::anyhow!("no window"))?;
+    // `check` waits for the server, so a window that closed meanwhile (BadWindow) is an error, not a silent success.
     if alpha == 255 {
-        x.conn.delete_property(window, x.atoms._NET_WM_WINDOW_OPACITY)?;
+        x.conn.delete_property(window, x.atoms._NET_WM_WINDOW_OPACITY)?.check()?;
     } else {
-        x.conn.change_property32(PropMode::REPLACE, window, x.atoms._NET_WM_WINDOW_OPACITY, AtomEnum::CARDINAL, &[opacity_property(alpha)])?;
+        x.conn.change_property32(PropMode::REPLACE, window, x.atoms._NET_WM_WINDOW_OPACITY, AtomEnum::CARDINAL, &[opacity_property(alpha)])?.check()?;
     }
-    x.conn.flush()?;
     Ok(())
 }
 

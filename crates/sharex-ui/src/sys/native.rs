@@ -30,6 +30,18 @@ pub fn native_handle(window: &Window) -> isize {
     }
 }
 
+/// The id other applications know this window by: the `HWND` on Windows, the X window on X11; 0 elsewhere (macOS,
+/// Wayland), where no other application's window list names it.
+pub fn system_handle(window: &Window) -> isize {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok().map(|h| h.as_raw()) {
+        Some(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        Some(RawWindowHandle::Xlib(h)) => h.window as isize,
+        Some(RawWindowHandle::Xcb(h)) => h.window.get() as isize,
+        _ => 0,
+    }
+}
+
 /// Makes a window the system closes (its caption's close button, Alt+F4, the taskbar) go the way GPUI closes one
 /// itself, for every window of the app from now on (#1039). On Windows GPUI lets the system destroy the native window
 /// first and keeps using its handle until it removes the window, which logs "Invalid window handle". Elsewhere this

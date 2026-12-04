@@ -43,7 +43,7 @@ mod other {
         Vec::new()
     }
 
-    pub fn window_at_point(_x: i32, _y: i32, _top_level: bool) -> Handle {
+    pub fn window_at_point(_x: i32, _y: i32, _top_level: bool, _ignored: Handle) -> Handle {
         0
     }
 
