@@ -15,6 +15,7 @@
 //! opens are not hidden under it; while its editor is open the bar leaves the top too and takes no input, as the
 //! editor is its modal dialog (`ShowDialog(this)`). See [`TopmostChange`].
 
+use crate::platform::{pointer_over, Pointer};
 use crate::state::AppState;
 use sharex_ui::fonts::TextFont as _;
 use gpui::{
@@ -242,6 +243,28 @@ pub fn tooltip_origin(anchor: (f32, f32, f32, f32), size: (f32, f32), area: (f32
     }
     let x = (ax + (aw - w) / 2.0).min(x1 - w).max(x0);
     (x, y.min(y1 - h).max(y0))
+}
+
+/// Whether the tooltip window is kept, hidden, for the next tooltip: only Windows can hide a window and move it.
+/// Elsewhere hiding does nothing, so each tooltip gets its own window, removed when it goes.
+fn keeps_tooltip_window(os: &str) -> bool {
+    os == "windows"
+}
+
+/// A Wayland window is told neither where it is nor where to open another, so the tooltip there is a popup of the
+/// bar's own, which the compositor places: `size` is anchored to the item's column of the whole bar, above the bar
+/// and clear of it so it never covers the buttons, or below where there is no room.
+fn tooltip_popup(parent: gpui::AnyWindowHandle, anchor_x: f32, anchor_w: f32, bar_height: f32) -> gpui::popup::PopupOptions {
+    use gpui::popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions};
+    PopupOptions {
+        parent,
+        anchor_rect: Bounds::new(point(px(anchor_x), px(0.0)), size(px(anchor_w), px(bar_height))),
+        anchor: PopupAnchor::Top,
+        gravity: PopupGravity::Top,
+        constraint_adjustment: PopupConstraintAdjustment::FLIP_Y | PopupConstraintAdjustment::SLIDE_X,
+        offset: point(px(0.0), px(-TOOLTIP_OFFSET)),
+        grab: false,
+    }
 }
 
 /// The toolbar's tooltip style: the theme's, SemiBold for the title handle (see `sharex_ui::tooltip`).
@@ -594,9 +617,9 @@ impl ActionsToolbarWindow {
         let Some(t) = cx.default_global::<OpenToolbar>().tooltip else { return };
         let kept = t
             .update(cx, |view, window, cx| {
-                // Windows keeps the window for the next tooltip; elsewhere a window cannot be moved, so each tooltip
-                // gets its own. It draws one empty frame before it is hidden, so it never shows the old text again.
-                if crate::platform::window_rect(window).is_some() {
+                // Windows keeps the window for the next tooltip ([`keeps_tooltip_window`]). It draws one empty frame
+                // before it is hidden, so it never shows the old text again.
+                if keeps_tooltip_window(std::env::consts::OS) && crate::platform::window_rect(window).is_some() {
                     view.content = None;
                     cx.notify();
                     crate::platform::hide_window_now(window);
@@ -697,13 +720,20 @@ impl ActionsToolbarWindow {
             }
             cx.default_global::<OpenToolbar>().tooltip = None;
         }
+        let wayland = cfg!(target_os = "linux")
+            && sharex_region::overlay::session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref());
+        let kind = if wayland && physical.is_none() {
+            let bar_height = f32::from(window.viewport_size().height);
+            WindowKind::AnchoredPopup(tooltip_popup(window.window_handle(), anchor_x, anchor_w, bar_height))
+        } else {
+            WindowKind::PopUp
+        };
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id,
             titlebar: None,
             focus: false,
-
-            kind: WindowKind::PopUp,
+            kind,
             is_movable: false,
             is_resizable: false,
             is_minimizable: false,
@@ -925,6 +955,10 @@ impl Render for ActionsToolbarWindow {
         // device pixel spacing at 125% on its own, a pixel off by the third item.
         let place = |d: gpui::Stateful<gpui::Div>, at: usize, width: f32| d.absolute().left(px(bar.positions[at] / scale)).top_0().w(px(width / scale)).h(px(bar.button()));
 
+        // Linux paints a hover where the pointer last was ([`crate::platform::paint_hover_is_stale`]): the highlight
+        // shows only while the window has the pointer, and the tooltips follow its moves.
+        let stale = crate::platform::paint_hover_is_stale();
+        let highlights = !stale || window.is_window_hovered();
         let hover = hsla(p.control_background_hover);
         let pressed = hsla(p.control_background);
         let title_anchor_w = bar.title / scale;
@@ -938,11 +972,18 @@ impl Render for ActionsToolbarWindow {
             .items_center()
             .child(div().text_size(px(TITLE_FONT)).font_weight(FontWeight::SEMIBOLD).child(TITLE))
             .when(!modal, |d| {
-                d.hover(move |s| s.bg(hover))
+                d.when(highlights, |d| d.hover(move |s| s.bg(hover)))
                     .when(!locked, |d| d.window_control_area(WindowControlArea::Drag).cursor(sharex_ui::cursor::size_all()))
                     .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
-                        this.on_hover(TITLE_KEY, *hovered, tr(m::ActionsToolbarWindow_Tip).into(), title_anchor_x, title_anchor_w, window, cx)
+                        if let Some(over) = pointer_over(Pointer::Hover(*hovered), stale) {
+                            this.on_hover(TITLE_KEY, over, tr(m::ActionsToolbarWindow_Tip).into(), title_anchor_x, title_anchor_w, window, cx)
+                        }
                     }))
+                    .when(stale, |d| {
+                        d.on_mouse_move(cx.listener(move |this, _, window, cx| {
+                            this.on_hover(TITLE_KEY, true, tr(m::ActionsToolbarWindow_Tip).into(), title_anchor_x, title_anchor_w, window, cx)
+                        }))
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
@@ -987,9 +1028,17 @@ impl Render for ActionsToolbarWindow {
                     // Icons sit on the toolbar surface, so they use the accent icon color.
                     .child(icon(crate::menus::job_icon(job), ICON, p.accent_icon))
                     .when(!modal, |d| {
-                        d.hover(move |s| s.bg(hover))
+                        let moved_tip = tip.clone();
+                        d.when(highlights, |d| d.hover(move |s| s.bg(hover)))
                             .active(move |s| s.bg(pressed))
-                            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| this.on_hover(index, *hovered, tip.clone(), x, item_height, window, cx)))
+                            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                                if let Some(over) = pointer_over(Pointer::Hover(*hovered), stale) {
+                                    this.on_hover(index, over, tip.clone(), x, item_height, window, cx)
+                                }
+                            }))
+                            .when(stale, |d| {
+                                d.on_mouse_move(cx.listener(move |this, _, window, cx| this.on_hover(index, true, moved_tip.clone(), x, item_height, window, cx)))
+                            })
                             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.dismiss_tooltip(cx)))
                             .on_click(move |_, _, cx| run(job, cx))
                     })
@@ -1252,6 +1301,27 @@ mod tests {
         let (done, wait) = crate::jobs::JobDone::new();
         drop(done);
         assert!(wait.is_done());
+    }
+
+    #[test]
+    fn the_wayland_tooltip_stays_clear_of_the_bar() {
+        use gpui::popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity};
+        let parent: gpui::AnyWindowHandle = gpui::WindowHandle::<TooltipWindow>::new(gpui::WindowId::from(1u64)).into();
+        let popup = tooltip_popup(parent, 60.0, 34.0, 40.0);
+        // The anchor is the item's column over the bar's whole height, so neither above nor below overlaps a button.
+        assert_eq!(popup.anchor_rect, Bounds::new(point(px(60.0), px(0.0)), size(px(34.0), px(40.0))));
+        assert_eq!((popup.anchor, popup.gravity), (PopupAnchor::Top, PopupGravity::Top));
+        assert_eq!(popup.offset, point(px(0.0), px(-TOOLTIP_OFFSET)));
+        assert!(popup.constraint_adjustment.contains(PopupConstraintAdjustment::FLIP_Y));
+        // It takes neither the keyboard nor the pointer from the bar.
+        assert!(!popup.grab);
+    }
+
+    #[test]
+    fn only_windows_keeps_the_tooltip_window() {
+        assert!(keeps_tooltip_window("windows"));
+        assert!(!keeps_tooltip_window("linux"));
+        assert!(!keeps_tooltip_window("macos"));
     }
 
     #[test]
