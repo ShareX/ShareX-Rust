@@ -2,9 +2,8 @@
 //! `scripts/pixel-editor-parity/ExportScenarios.cs` wrote (`tests/golden/export.json` and the files in
 //! `tests/golden/export`).
 //!
-//! GIFs match C#'s bytes exactly. APNGs match chunk for chunk, with the zlib data compared once inflated (the two
-//! zlib libraries compress differently). JPEGs are lossy and come from different encoders, so they are compared within
-//! a tolerance; WebP is written lossless here (`DIFFERENCES.md` D065), so it is compared with the frame itself.
+//! GIFs, JPEGs and WebPs match C#'s bytes exactly. APNGs match chunk for chunk, with the zlib data compared once
+//! inflated (the two zlib libraries compress differently).
 
 mod common;
 
@@ -14,7 +13,7 @@ use std::path::{Path, PathBuf};
 use common::{GoldenFile, Rng, buffer, rect};
 use serde_json::{Map, Value, json};
 use sharex_pixel_editor::export::{self, ExportOptions, SheetLayout};
-use sharex_pixel_editor::{Layer, PixelBuffer, Sprite, argb, codec, project};
+use sharex_pixel_editor::{Layer, PixelBuffer, Sprite, codec, project};
 
 fn golden_dir(sub: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("golden").join(sub)
@@ -249,51 +248,47 @@ fn rgba(bytes: &[u8]) -> image::RgbaImage {
     image::load_from_memory(bytes).expect("image").to_rgba8()
 }
 
-/// The frame flattened on white as straight 8-bit RGB, what both JPEG encoders are given.
-fn on_white(frame: &PixelBuffer) -> Vec<u8> {
-    frame
-        .pixels()
-        .iter()
-        .flat_map(|&p| {
-            let a = argb::a(p);
-            let over = |c: i32| ((c * a + 127) / 255 + 255 - a) as u8;
-            [over(argb::r(p)), over(argb::g(p)), over(argb::b(p))]
-        })
-        .collect()
-}
-
-/// Each channel's mean over the image.
-fn means(rgb: &[u8]) -> [f64; 3] {
-    let mut sums = [0f64; 3];
-    for pixel in rgb.chunks_exact(3) {
-        for (sum, &c) in sums.iter_mut().zip(pixel) {
-            *sum += f64::from(c);
-        }
-    }
-    sums.map(|s| s / (rgb.len() / 3) as f64)
-}
-
 #[test]
 fn jpeg_and_webp_frames_match_csharp() {
     for (name, sprite) in sprites() {
         let frame = export::render_frame(&sprite, 0, &ExportOptions::default()).unwrap();
-        // JPEG, quality 95, flattened on white. C#'s encoder subsamples the colour 4:2:0 and this one keeps it whole
-        // (D065), so on these noisy frames single pixels differ a lot; each stays close to the frame here, and the
-        // colours average out the same as C#'s.
-        let decode = |bytes: &[u8]| image::load_from_memory(bytes).expect("jpeg").to_rgb8();
-        let ours = decode(&export::encode_image(&frame, ".jpg", 95).expect("jpeg"));
-        let theirs = decode(&read_golden(&format!("{name}.jpg")));
-        assert_eq!(ours.dimensions(), theirs.dimensions(), "{name}.jpg size");
-        let source = on_white(&frame);
-        let off = ours.as_raw().iter().zip(&source).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
-        assert!(off <= 16, "{name}.jpg: a channel is {off} away from the frame");
-        for (channel, (a, b)) in means(ours.as_raw()).iter().zip(means(theirs.as_raw())).enumerate() {
-            assert!((a - b).abs() <= 3.0, "{name}.jpg: channel {channel} averages {a:.2} here and {b:.2} in C#");
+        // JPEG at quality 95, flattened on white, 4:2:0; WebP lossy at quality 95 through libwebp: C#'s bytes, both.
+        for extension in ["jpg", "webp"] {
+            let ours = export::encode_image(&frame, &format!(".{extension}"), 95).expect(extension);
+            assert!(ours == read_golden(&format!("{name}.{extension}")), "{name}.{extension}: the bytes differ from C#'s");
         }
-        // WebP: lossless here, so it decodes to the frame exactly.
-        let webp = rgba(&export::encode_image(&frame, ".webp", 95).expect("webp"));
-        assert_eq!(codec::from_rgba(webp.width(), webp.height(), webp.as_raw()), frame, "{name}.webp");
     }
+}
+
+#[test]
+fn lossy_sequences_and_sheets_match_csharp() {
+    let sprite = sprites().into_iter().find(|(n, _)| *n == "layers").unwrap().1;
+    let frames = all_frames(&sprite);
+    let folder = std::env::temp_dir().join(format!("sharex-pixel-editor-lossy-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let sequence = ExportOptions { frames: &frames, scale: 3, ..ExportOptions::default() };
+    let sheet = ExportOptions {
+        frames: &frames,
+        layout: SheetLayout::Grid,
+        columns: 2,
+        padding: 1,
+        spacing: 1,
+        scale: 2,
+        write_metadata: false,
+        ..ExportOptions::default()
+    };
+    for extension in ["jpg", "webp"] {
+        let files = export::export_sequence(&sprite, &folder.join(format!("layers.{extension}")), &sequence).unwrap();
+        assert_eq!(files.len(), frames.len());
+        for file in files {
+            let name = file.file_name().unwrap().to_str().unwrap().to_owned();
+            assert!(std::fs::read(&file).unwrap() == read_golden(&format!("lossy/{name}")), "{name}: the bytes differ from C#'s");
+        }
+        let name = format!("layers-sheet.{extension}");
+        export::export_sheet(&sprite, &folder.join(&name), &sheet).unwrap();
+        assert!(std::fs::read(folder.join(&name)).unwrap() == read_golden(&format!("lossy/{name}")), "{name}: the bytes differ from C#'s");
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]

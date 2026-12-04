@@ -14,7 +14,7 @@ fixed inputs and writes what it produces to `crates/sharex-pixel-editor/tests/go
   each project again with the Rust crate (`examples/resave_projects.rs`) and has the C# core open those
   (`PixelEditorRef verify-projects`), so files go both ways.
 - `ExportScenarios.cs` covers exporting: rendered frames, sprite sheet plans and their JSON, sequence names, and the
-  GIF, APNG, JPEG and WebP files in `tests/golden/export`. It exports some of the golden projects, so it runs after
+  GIF, APNG, JPEG and WebP files in `tests/golden/export` (JPEG and WebP image sequences and sheets in `export/lossy`). It exports some of the golden projects, so it runs after
   `FileScenarios.cs`. Its twin is `tests/export_parity.rs`.
 - `ImportScenarios.cs` covers opening images and cutting sheets into frames. It writes its input files (still images
   with every EXIF orientation, a cut-short PNG, animated GIF and WebP with every disposal and blend) into
@@ -33,7 +33,7 @@ fixed inputs and writes what it produces to `crates/sharex-pixel-editor/tests/go
   `DOTNET_SYSTEM_GLOBALIZATION_USENLS=1 target/pixel-editor-ref/bin/PixelEditorRef ordinal-casing crates/sharex-pixel-editor/src/ordinal_casing.rs`.
 - Values compare exactly: pixels as `AARRGGBB` hex (large images as their size and an FNV-1a hash), floats as the hex
   of their bits, palette indices and history state as they are, and GIFs byte for byte. The exceptions are measured and
-  stated in the tests: the smooth resize, APNG's zlib data (compared once inflated) and JPEG (a different encoder).
+  stated in the tests: the smooth resize and APNG's zlib data (compared once inflated). JPEG and WebP files compare byte for byte.
 
 ## Running it
 

@@ -7,9 +7,9 @@ license.workspace = true
 
 [dependencies]
 image.workspace = true
-# Image converter and capture saving: lossy WebP and subsampled JPEG, as Skia's encoders write them in C#.
+# Image converter and capture saving: lossy WebP, as Skia's encoder writes it in C#. JPEG has its own writer
+# (`image_converter::jpeg`), libjpeg-turbo's steps in Rust.
 webp.workspace = true
-jpeg-encoder.workspace = true
 anyhow.workspace = true
 md-5.workspace = true
 sha1.workspace = true

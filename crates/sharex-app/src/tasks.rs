@@ -663,9 +663,24 @@ fn is_busy(status: TaskStatus) -> bool {
     matches!(status, TaskStatus::InQueue | TaskStatus::Preparing | TaskStatus::Working | TaskStatus::Stopping)
 }
 
-/// `TaskManager.Task_TaskCompleted`: with `SaveSettingsAfterTaskCompleted`, the settings are saved once a task ends
-/// and no other task is queued or running (`!IsBusy`).
+/// `StartupOptions.AutoClose`, from the command line ShareX started with.
+static AUTO_CLOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sets `-AutoClose` for this run ([`task_completed`]).
+pub fn set_auto_close(on: bool) {
+    AUTO_CLOSE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `TaskManager.Task_TaskCompleted`: once a task ends and no other task is queued or running (`!IsBusy`), ShareX exits
+/// when it was started with `-AutoClose`; otherwise the next queued task starts, and with
+/// `SaveSettingsAfterTaskCompleted` the settings are saved.
 pub fn task_completed(cx: &mut App) {
+    let idle = !AppState::get(cx).tasks.iter().any(|t| is_busy(t.status));
+    if idle && AUTO_CLOSE.load(std::sync::atomic::Ordering::Relaxed) {
+        // After the caller is done with the task (its history entry, its notification).
+        cx.defer(crate::exit);
+        return;
+    }
     // `StartTasks`: a freed slot starts the next queued task.
     crate::upload::start_queued(cx);
     let state = AppState::get(cx);

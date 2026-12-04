@@ -97,9 +97,11 @@ if [ "$arch" = arm64 ]; then
     [ -f "$build_out/$file" ] || { echo "Missing $build_out/$file (sharex-onnx's build script copies it there; see its build warnings)" >&2; exit 1; }
   done
   cp -a "$build_out/libonnxruntime.dylib" "$app/Contents/MacOS/libonnxruntime.dylib"
-  mkdir -p "$app/Contents/Resources"
-  cp -a "$build_out/Licenses" "$app/Contents/Resources/Licenses"
 fi
+# Licences and notices: ONNX Runtime's on Apple silicon, and on both the Independent JPEG Group's acknowledgement for
+# the JPEG writer, written by sharex-tools' build script.
+[ -f "$build_out/Licenses/libjpeg-turbo_license.txt" ] || { echo "Missing $build_out/Licenses/libjpeg-turbo_license.txt (sharex-tools' build script writes it)" >&2; exit 1; }
+cp -a "$build_out/Licenses" "$app/Contents/Resources/Licenses"
 
 if [ -d "$build_out/Models" ]; then
   cp -a "$build_out/Models" "$app/Contents/MacOS/Models"

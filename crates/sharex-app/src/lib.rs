@@ -149,6 +149,9 @@ pub struct StartOptions {
     pub silent: bool,
     /// `-NoHotkeys` (`StartupOptions.IgnoreHotkeyWarning`): no message about hotkeys that could not be registered.
     pub ignore_hotkey_warning: bool,
+    /// `-AutoClose` (`StartupOptions.AutoClose`): ShareX exits once a task ends and none is queued or running. Only
+    /// the first launch's.
+    pub auto_close: bool,
     /// `-task <name>`: workflow name whose `TaskSettings` is used for positional uploads.
     pub task: Option<String>,
     /// `-workflow <name>`: workflow name(s) to execute.
@@ -307,6 +310,8 @@ impl StartOptions {
                     o.silent = true;
                 } else if cmd.check_command("NoHotkeys") {
                     o.ignore_hotkey_warning = true;
+                } else if cmd.check_command("AutoClose") {
+                    o.auto_close = true;
                 } else if cmd.check_command("task") {
                     if let Some(name) = cmd.parameter.as_deref().filter(|s| !s.is_empty())
                         && o.task.is_none()
@@ -783,6 +788,7 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
     // `UpdateHotkeys(..., !StartupOptions.IgnoreHotkeyWarning)`.
     hotkeys::set_warn_on_failure(!options.ignore_hotkey_warning);
     hotkeys::show_failed(cx);
+    tasks::set_auto_close(options.auto_close);
     quit_on_stop_signals(cx);
     tray::init(cx);
     // Without a tray icon a silent start would leave no way to reach ShareX.
@@ -1123,6 +1129,10 @@ mod tests {
         assert!(!slash.ignore_hotkey_warning);
         assert!(StartOptions::parse(vec!["-NoHotkeys".into()]).ignore_hotkey_warning);
         assert!(StartOptions::parse(vec!["/nohotkeys".into()]).ignore_hotkey_warning);
+        // `-AutoClose`, which takes the argument after it as its parameter, as `CLIManager.ParseCommands` does.
+        let auto_close = StartOptions::parse(vec!["-AutoClose".into(), "-PrintScreen".into()]);
+        assert!(auto_close.auto_close && auto_close.job == Some(HotkeyType::PrintScreen));
+        assert!(!slash.auto_close);
 
         let double_dash = StartOptions::parse(vec![
             "--silent".into(),
