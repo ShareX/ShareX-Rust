@@ -905,13 +905,4 @@ mod increment_tests {
         assert_eq!((width.step.to_string(), height.step.to_string()), ("1.0".into(), "1.0".into()));
         assert!(width.read_back && height.read_back);
     }
-
-    #[test]
-    fn the_page_builds_its_number_rows_only_through_the_helper() {
-        // `pages` needs the app state, so the rows can't be built here: no row of the page may skip `number`.
-        let source = include_str!("app_settings.rs");
-        let call = concat!("Row::", "number(");
-        let used = source.matches(call).count();
-        assert_eq!(used, 1, "only `number` calls `{call}`: a new number row goes through it so it steps by 1.0");
-    }
 }

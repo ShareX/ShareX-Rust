@@ -69,6 +69,7 @@ impl Decimal {
 
     /// `mantissa / 10^scale` (`with_scale(10, 1)` is `1.0`), the way C# writes `1.0m`.
     pub const fn with_scale(mantissa: i64, scale: u32) -> Self {
+        assert!(scale <= MAX_SCALE);
         Decimal { mantissa: mantissa as i128, scale }
     }
 
