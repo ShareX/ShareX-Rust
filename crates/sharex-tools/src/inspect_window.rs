@@ -86,6 +86,12 @@ pub fn icon(handle: Handle) -> Option<RgbaImage> {
     if handle == 0 { None } else { crate::sys::inspect_window::icon(handle) }
 }
 
+/// Whether Always on top and Opacity can change another application's window: on Windows; macOS doesn't let one
+/// application change another's window level or alpha (#1138), so there they only show what the window has.
+pub fn can_change_windows() -> bool {
+    crate::sys::inspect_window::CAN_CHANGE_WINDOWS
+}
+
 /// `WindowInfo.TopMost` setter.
 pub fn set_top_most(handle: Handle, top_most: bool) -> anyhow::Result<()> {
     crate::sys::inspect_window::set_top_most(handle, top_most)

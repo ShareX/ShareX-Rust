@@ -699,6 +699,11 @@ pub fn run_detected(options: StartOptions, startup: sharex_core::paths::Personal
         }
     }
     startup_log::write(&paths, startup.detection_method.as_ref().map(ToString::to_string));
+    // Linux and macOS: the passwords and tokens C# saves encrypted go to the system's secret store, not the file
+    // (#1282). Asked for at the first save, so it costs the start nothing.
+    if !paths.sandbox {
+        sharex_uploaders::legacy_secrets::enable_os_secret_store();
+    }
     let state = AppState::load(paths);
     state.paths.create_folders(&state.screenshots_folder());
     integration::register_missing_file_types(state.paths.portable, state.paths.sandbox);

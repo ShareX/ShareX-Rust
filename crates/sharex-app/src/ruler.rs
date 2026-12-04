@@ -604,7 +604,7 @@ mod tests {
 
     #[test]
     fn pixels_per_point_follows_the_capture() {
-        let monitor = |width: u32, logical_width: f32, scale_factor: f32| MonitorInfo {
+        let monitor = |width: u32, logical_width: f32, scale_factor: f32| MonitorInfo { id: 0,
             name: String::new(),
             primary: false,
             bounds: sharex_capture::PixelRect { x: 0, y: 0, width, height: 100 },
@@ -618,11 +618,11 @@ mod tests {
 
     #[test]
     fn layer_bounds_use_logical_size_and_never_empty() {
-        let m = MonitorInfo { name: String::new(), primary: true, bounds: sharex_capture::PixelRect { x: 0, y: 0, width: 3840, height: 2160 }, scale_factor: 1.25, logical: (0.0, 0.0, 3072.0, 1728.0) };
+        let m = MonitorInfo { id: 0, name: String::new(), primary: true, bounds: sharex_capture::PixelRect { x: 0, y: 0, width: 3840, height: 2160 }, scale_factor: 1.25, logical: (0.0, 0.0, 3072.0, 1728.0) };
         assert_eq!(pixels_per_point(&m), 1.25);
         let b = layer_bounds(&m);
         assert_eq!((f32::from(b.size.width), f32::from(b.size.height)), (3072.0, 1728.0));
-        let empty = MonitorInfo { logical: (0.0, 0.0, 0.0, 0.0), ..m };
+        let empty = MonitorInfo { id: 0, logical: (0.0, 0.0, 0.0, 0.0), ..m };
         let b = layer_bounds(&empty);
         assert_eq!((f32::from(b.size.width), f32::from(b.size.height)), (1.0, 1.0));
     }
