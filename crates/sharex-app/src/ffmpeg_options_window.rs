@@ -54,6 +54,17 @@ pub const VORBIS_QUALITIES: [i32; 11] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 /// MP3 quality scale choices (`Enumerable.Range(0, 10).Reverse()`).
 pub const MP3_QUALITIES: [i32; 10] = [9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
 
+/// Whether the FFmpeg options wording is the Windows one. Its strings name `ffmpeg.exe` and DirectShow, which only
+/// Windows has; elsewhere the `..._Unix` strings (`resx/screen_capture`, Rust only) name the binary and the devices plainly.
+fn windows_wording(platform: CapturePlatform) -> bool {
+    platform == CapturePlatform::Windows
+}
+
+/// The FFmpeg options text for `platform`: `windows` on Windows, `unix` elsewhere.
+fn ffmpeg_text(platform: CapturePlatform, windows: sharex_l10n::Key, unix: sharex_l10n::Key) -> &'static str {
+    tr(if windows_wording(platform) { windows } else { unix })
+}
+
 /// Section navigation tab of `FFmpegOptionsWindow`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OptionsTab {
@@ -375,11 +386,15 @@ impl FfmpegOptionsModel {
                 self.video_sources = video_sources;
                 self.audio_sources = audio_sources;
                 self.ensure_selected_sources_present();
+                let windows = windows_wording(self.platform);
                 self.device_status = match extra_count {
-                    0 => tr(sc::FFmpegOptionsWindow_No_devices_found).to_string(),
-                    1 => tr(sc::FFmpegOptionsWindow_One_device_found).replace("{0}", "1"),
-                    n => tr(sc::FFmpegOptionsWindow_Multiple_devices_found)
+                    0 if windows => tr(sc::FFmpegOptionsWindow_No_devices_found).to_string(),
+                    0 => tr(sc::FFmpegOptionsWindow_No_devices_found_Unix).to_string(),
+                    1 if windows => tr(sc::FFmpegOptionsWindow_One_device_found).replace("{0}", "1"),
+                    1 => tr(sc::FFmpegOptionsWindow_One_device_found_Unix).replace("{0}", "1"),
+                    n if windows => tr(sc::FFmpegOptionsWindow_Multiple_devices_found)
                         .replace("{0}", &n.to_string()),
+                    n => tr(sc::FFmpegOptionsWindow_Multiple_devices_found_Unix).replace("{0}", &n.to_string()),
                 };
             }
             Err(err) => {
@@ -397,10 +412,12 @@ impl FfmpegOptionsModel {
                     self.device_status = tr(sc::FFmpegOptionsWindow_FFmpeg_not_found)
                         .replace("{0}", &ffmpeg_path.display().to_string());
                 } else {
-                    self.device_status = format!(
-                        "{} ({err})",
+                    let failed = if windows_wording(self.platform) {
                         tr(sc::FFmpegOptionsWindow_Device_enumeration_failed)
-                    );
+                    } else {
+                        tr(sc::FFmpegOptionsWindow_Device_enumeration_failed_Unix)
+                    };
+                    self.device_status = format!("{failed} ({err})");
                 }
             }
         }
@@ -1012,7 +1029,7 @@ impl FfmpegOptionsWindow {
             sharex_ui::open_dialog::OpenOptions::file()
                 .file_types(crate::picker_types::ffmpeg_types())
                 .start_folder_opt(start)
-                .title(tr(sc::FFmpegOptionsWindow_Browse_for_ffmpeg)),
+                .title(ffmpeg_text(self.model.platform, sc::FFmpegOptionsWindow_Browse_for_ffmpeg, sc::FFmpegOptionsWindow_Browse_for_ffmpeg_Unix)),
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
@@ -1304,7 +1321,8 @@ impl FfmpegOptionsWindow {
 
     fn render_sources_tab(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let override_cli = self.model.options.override_cli_path;
-        let browse_tip = tr(sc::FFmpegOptionsWindow_Browse_for_ffmpeg);
+        let browse_tip = ffmpeg_text(self.model.platform, sc::FFmpegOptionsWindow_Browse_for_ffmpeg, sc::FFmpegOptionsWindow_Browse_for_ffmpeg_Unix);
+        let path_label = ffmpeg_text(self.model.platform, sc::FFmpegOptionsWindow_Path_to_ffmpeg, sc::FFmpegOptionsWindow_Path_to_ffmpeg_Unix);
         let cli_focus = self.cli_path_input.read(cx).focus_handle(cx);
         sharex_ui::focus::skip_input(&self.cli_path_input, !override_cli, cx);
 
@@ -1339,14 +1357,14 @@ impl FfmpegOptionsWindow {
                                                 Input::new(&self.cli_path_input)
                                                     .appearance(false)
                                                     .px_0(),
-                                                tr(sc::FFmpegOptionsWindow_Path_to_ffmpeg),
+                                                path_label,
                                             )
                                             .readonly(!override_cli),
                                             &self.cli_path_input,
                                         ),
                                     ),
                                 )
-                                .children(fields::watermark(&self.cli_path_input, tr(sc::FFmpegOptionsWindow_Path_to_ffmpeg), 8.0, cx))
+                                .children(fields::watermark(&self.cli_path_input, path_label, 8.0, cx))
                                 .when(!override_cli, |d| d.child(fields::disabled_input_cover())),
                         ),
                     )
