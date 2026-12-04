@@ -11,8 +11,9 @@
 //!   events then no longer come for that window.
 //! - X11 and Wayland: GPUI reads the drag in its own event loop (XDND and the Wayland data device) and reports files
 //!   only. ShareX's copy of GPUI's Linux platform hands a drag with no local files to `sys/linux_drop.rs` when it offers
-//!   text (`text/plain;charset=utf-8`, `UTF8_STRING` or `text/plain`), which reports it here; files still come as GPUI's
-//!   file drops, so the window keeps `on_drop::<ExternalPaths>` as well (#436). No bitmap is read yet (#1255).
+//!   text (`text/plain;charset=utf-8`, `UTF8_STRING` or `text/plain`), which reports it here with the image it carries
+//!   as well (`image/png`, then `image/jpeg`, as Avalonia reads it on X11, #1255); files still come as GPUI's file
+//!   drops, so the window keeps `on_drop::<ExternalPaths>` as well (#436).
 //! - macOS: GPUI's `NSView` takes file URLs only, so [`register`] returns `false` there and the window keeps GPUI's
 //!   file drops (#436).
 
