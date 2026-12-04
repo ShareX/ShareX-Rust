@@ -27,7 +27,8 @@ pub fn has_right_to_left(text: &str) -> bool {
 /// `width` by `measure` (the width of the bytes in a range, shaped as one line); `None` when no paragraph (a piece
 /// between line feeds) has right-to-left text, so GPUI wraps it as it does. Each such paragraph breaks greedily at
 /// spaces, as Avalonia's `TextLayout` does: a line takes the most words that fit, not counting the space it breaks
-/// at, and a word wider than `width` keeps a line to itself (GPUI then wraps that line as it can).
+/// at, and a word wider than `width` keeps a line to itself (GPUI then wraps that line as it can). Spaces at the end of
+/// a paragraph don't count either.
 pub fn break_lines(text: &str, width: f32, mut measure: impl FnMut(Range<usize>) -> f32) -> Option<String> {
     if !has_right_to_left(text) {
         return None;
@@ -35,9 +36,10 @@ pub fn break_lines(text: &str, width: f32, mut measure: impl FnMut(Range<usize>)
     let mut bytes = text.as_bytes().to_vec();
     let mut paragraph_start = 0;
     for paragraph in text.split('\n') {
-        let paragraph_end = paragraph_start + paragraph.len();
-        if has_right_to_left(paragraph) {
-            let spaces = paragraph.match_indices(' ').map(|(i, _)| paragraph_start + i);
+        let next_paragraph = paragraph_start + paragraph.len() + 1;
+        let paragraph_end = paragraph_start + paragraph.trim_end_matches(' ').len();
+        if has_right_to_left(paragraph) && measure(paragraph_start..paragraph_end) > width {
+            let spaces = text[paragraph_start..paragraph_end].match_indices(' ').map(|(i, _)| paragraph_start + i);
             let mut line_start = paragraph_start;
             // Where the longest line that fits so far ends (at a space).
             let mut fits: Option<usize> = None;
@@ -61,7 +63,7 @@ pub fn break_lines(text: &str, width: f32, mut measure: impl FnMut(Range<usize>)
                 }
             }
         }
-        paragraph_start = paragraph_end + 1;
+        paragraph_start = next_paragraph;
     }
     // Only ASCII spaces became ASCII line feeds.
     Some(String::from_utf8(bytes).expect("still UTF-8"))
@@ -124,6 +126,19 @@ mod tests {
         // "نتایج" is 5 units, "به‌صورت" 7, "تصویر" 5.
         assert_eq!(wrap(text, 9.0).unwrap(), "نتایج\nبه\u{200C}صورت\nتصویر");
         assert_eq!(wrap(text, 13.0).unwrap(), "نتایج به\u{200C}صورت\nتصویر");
+    }
+
+    /// A paragraph that fits is measured once, and spaces at its end neither count nor break it onto an empty row.
+    #[test]
+    fn a_paragraph_that_fits_stays_one_line() {
+        let text = "اا بب  \nتت";
+        let mut measured = 0;
+        let wrapped = break_lines(text, 5.0, |range| {
+            measured += 1;
+            text[range].chars().count() as f32
+        });
+        assert_eq!(wrapped.unwrap(), text);
+        assert_eq!(measured, 2, "each paragraph once");
     }
 
     #[test]
