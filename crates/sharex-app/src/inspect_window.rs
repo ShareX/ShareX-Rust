@@ -349,9 +349,15 @@ impl InspectWindow {
         }
     }
 
+    /// Whether `target` is the window selected last (its read has ended).
+    fn shows_selected(&self, target: &Target) -> bool {
+        self.selected == Some((target.handle, target.is_top_level))
+    }
+
     /// `OnIsTopMostChanged`, in the background: on X11 the window manager takes a moment to change the state.
     fn set_top_most(&mut self, value: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(t) = self.target.as_mut().filter(|t| t.is_top_level) else { return };
+        let selected = self.selected;
+        let Some(t) = self.target.as_mut().filter(|t| t.is_top_level && selected == Some((t.handle, t.is_top_level))) else { return };
         t.is_top_most = value;
         let handle = t.handle;
         self.run(Job::TopMost(handle, value), window, cx);
@@ -360,7 +366,8 @@ impl InspectWindow {
 
     /// `OnOpacityChanged`, in the background.
     fn set_opacity(&mut self, value: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(t) = self.target.as_mut().filter(|t| t.is_top_level) else { return };
+        let selected = self.selected;
+        let Some(t) = self.target.as_mut().filter(|t| t.is_top_level && selected == Some((t.handle, t.is_top_level))) else { return };
         t.opacity = value;
         let handle = t.handle;
         self.run(Job::Opacity(handle, value), window, cx);
@@ -618,7 +625,8 @@ impl InspectWindow {
     /// Window settings, for a top-level window: Always on top and Opacity. Not where they can't change another
     /// application's window (macOS, #1138).
     fn settings(&self, p: &Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let t = self.target.as_ref().filter(|t| t.is_top_level && iw::can_change_windows())?;
+        // Not while another window's read is waiting: the settings would change the window shown, not the one selected.
+        let t = self.target.as_ref().filter(|t| t.is_top_level && iw::can_change_windows() && self.shows_selected(t))?;
         let (top_most, opacity) = (t.is_top_most, t.opacity);
         let on_opacity = sharex_ui::fields::by_value(cx, |this: &mut Self, v: f32, window, cx| this.set_opacity(v, window, cx));
         Some(
