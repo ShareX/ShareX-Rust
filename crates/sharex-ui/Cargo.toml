@@ -49,6 +49,11 @@ x11rb = { version = "0.13", default-features = false, features = ["randr"] }
 # types are named, as on Windows.
 smallvec = "1"
 serde_json.workspace = true
+# Text dropped on a window (`sys/linux_drop.rs`, #436): the external drop handler of ShareX's copy of GPUI's Linux
+# platform (`external_drop`; the copy is pinned in the root `Cargo.toml`). The version GPUI builds, so nothing new is
+# built; move it with GPUI, as another version would be a second copy that GPUI's platform never calls
+# (`startup_log`'s test fails then).
+gpui-pre-linux = { version = "=0.3.15", default-features = false, features = ["x11"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Open and save dialogs with C# titles, start folders, and file types (`open_dialog`, `save_dialog`, #852, #1046):

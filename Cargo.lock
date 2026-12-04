@@ -9103,6 +9103,7 @@ dependencies = [
  "block2 0.6.2",
  "futures-channel",
  "gpui-kit",
+ "gpui-pre-linux",
  "image",
  "log",
  "objc2 0.6.5",
