@@ -1196,7 +1196,10 @@ impl SettingsView {
                     .my(px(self.compact_margin))
                     .into_any_element()
                 });
-                labeled(&Some(label.clone()), size_controls(width, height, reset, &p), false)
+                let theme = Theme::get(cx);
+                let cross = crate::fonts::line_width(window.text_system(), CROSS, &gpui::Font { weight: FontWeight::SEMIBOLD, ..crate::fonts::font(theme.font_family) }, theme.font_size);
+                let tracks = size_tracks(label_width, cross, window.scale_factor());
+                labeled_row(label.clone(), tracks.label, hsla(p.text), size_controls(width, height, reset, tracks, &p), false)
             }
             Row::Buttons { buttons, enabled } => {
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
@@ -1475,17 +1478,45 @@ fn with_suffix(number_box: AnyElement, suffix: Option<SharedString>, p: &sharex_
     div().flex().items_center().gap(px(5.0)).child(number_box).children(suffix.map(|s| hint(s, p).flex_none().whitespace_nowrap()))
 }
 
-/// The controls of a [`Row::Size`]: C#'s `Grid ColumnDefinitions="180,130,Auto,130,Auto" ColumnSpacing="8"` after its
-/// label, so the width box, a `×`, the height box and the button, 8 apart and centred on the row. The `×` is a
-/// `TextBlock` with no style of its own, so the global one: SemiBold in `Text.Secondary`.
-fn size_controls(width: AnyElement, height: AnyElement, button: Option<AnyElement>, p: &sharex_theme::Palette) -> AnyElement {
+/// The sign between a [`Row::Size`]'s boxes.
+const CROSS: &str = "×";
+
+/// The columns of a [`Row::Size`]'s `Grid` (`ColumnDefinitions="180,130,Auto,130,Auto"`) as Avalonia arranges them, in
+/// logical pixels: the label's, each box's and the `×`'s.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SizeTracks {
+    label: f32,
+    number: f32,
+    cross: f32,
+}
+
+/// [`SizeTracks`] for a label column `label_width` wide and a `×` `cross` wide as shaped, at `scale`. The `Grid` has no
+/// star column and stretches across the card, so it is arranged wider than its columns, and with layout rounding
+/// Avalonia hands the rest out a device pixel per column ([`crate::layout_round::grid_tracks`]): measured at 100%, the
+/// label column is 181, each box's 131 (the 130 box at its left) and the `×`'s 11 (its 9.03 rounded up, and one), so
+/// the first box is a pixel right of a combo box's in the rows above and the second three pixels right of where the
+/// columns' own widths put it. The button's column comes last, so its pixel moves nothing. The card is always far wider
+/// than the row, which every column's pixel needs.
+fn size_tracks(label_width: f32, cross: f32, scale: f32) -> SizeTracks {
+    let cross = crate::layout_round::round_up(cross, scale);
+    match crate::layout_round::grid_tracks(&[label_width, 130.0, cross, 130.0], f32::INFINITY, scale)[..] {
+        [label, number, cross, _] => SizeTracks { label, number, cross },
+        _ => unreachable!("four tracks"),
+    }
+}
+
+/// The controls of a [`Row::Size`] after its label, in the `Grid`'s columns ([`SizeTracks`]): the width box, a `×`, the
+/// height box and the button, 8 apart (`ColumnSpacing`) and centred on the row, each at the left of its column. The `×`
+/// is a `TextBlock` with no style of its own, so the global one: SemiBold in `Text.Secondary`.
+fn size_controls(width: AnyElement, height: AnyElement, button: Option<AnyElement>, tracks: SizeTracks, p: &sharex_theme::Palette) -> AnyElement {
+    let column = |w: f32| div().w(px(w)).flex_none().flex().items_center();
     div()
         .flex()
         .items_center()
         .gap(px(8.0))
-        .child(width)
-        .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text_secondary)).child("×"))
-        .child(height)
+        .child(column(tracks.number).child(width))
+        .child(column(tracks.cross).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text_secondary)).whitespace_nowrap().child(CROSS))
+        .child(column(tracks.number).child(height))
         .children(button)
         .into_any_element()
 }
@@ -2309,7 +2340,8 @@ mod tests {
             let number_box = || div().w(px(130.0)).h(px(40.0)).flex_none().into_any_element();
             let button = self.0.then(|| div().w(px(60.0)).h(px(32.0)).flex_none().into_any_element());
             let p = sharex_theme::Palette::dark();
-            div().w(px(600.0)).flex().items_start().child(div().debug_selector(|| "sized".into()).child(size_controls(number_box(), number_box(), button, &p)))
+            let tracks = SizeTracks { label: 181.0, number: 131.0, cross: 11.0 };
+            div().w(px(600.0)).flex().items_start().child(div().debug_selector(|| "sized".into()).child(size_controls(number_box(), number_box(), button, tracks, &p)))
         }
     }
 
@@ -2323,12 +2355,23 @@ mod tests {
     fn a_size_rows_boxes_cross_and_button_are_on_one_line(cx: &mut gpui::TestAppContext) {
         // Application settings > Thumbnail size (#1357): `Grid ColumnDefinitions="180,130,Auto,130,Auto"
         // ColumnSpacing="8"` after the label, all as tall as the boxes.
+        // Each box's column is 131 and the ×'s 11 (`size_tracks`), 8 apart.
         let plain = sized_size(false, cx);
-        assert_eq!(plain.height, px(40.0), "one line");
-        let cross = plain.width - px(130.0 * 2.0 + 8.0 * 2.0);
-        assert!(cross > px(0.0) && cross < px(20.0), "the × is measured: {cross:?}");
+        assert_eq!(plain, gpui::size(px(131.0 + 8.0 + 11.0 + 8.0 + 131.0), px(40.0)), "one line");
         let with_button = sized_size(true, cx);
-        assert_eq!(with_button, gpui::size(plain.width + px(8.0 + 60.0), px(40.0)), "the button follows 8 after the height box");
+        assert_eq!(with_button, gpui::size(plain.width + px(8.0 + 60.0), px(40.0)), "the button follows 8 after the height box's column");
+    }
+
+    #[test]
+    fn a_size_rows_columns_each_get_a_device_pixel_as_avalonias_stretched_grid_gives_them() {
+        // Measured on the C# Thumbnail size row at 100% (#1357): label 181, boxes 131, the × (Segoe UI SemiBold 13px,
+        // 9.03 wide) 11.
+        assert_eq!(size_tracks(180.0, 9.03, 1.0), SizeTracks { label: 181.0, number: 131.0, cross: 11.0 });
+        // At 125%: 225 + 1, 162.5 (to even 162) + 1 and 11.29 (up to 12) + 1 device pixels.
+        let t = size_tracks(180.0, 9.03, 1.25);
+        for (got, device) in [(t.label, 226.0), (t.number, 163.0), (t.cross, 13.0)] {
+            assert!((got * 1.25 - device).abs() < 1e-3, "{t:?}");
+        }
     }
 
     #[gpui::test]
