@@ -322,6 +322,8 @@ fn reload(cx: &mut App) {
     crate::apply_language(cx);
     crate::apply_theme(cx);
     crate::hotkeys::register_all(cx);
+    // `ReloadCoreAsync` runs `UpdateHotkeysAsync`, which warns about the hotkeys that failed again.
+    crate::hotkeys::show_failed(cx);
     crate::main_window::refresh(cx);
     super::set_personal_path_text(sharex_core::paths::read_personal_path_config(&sharex_core::paths::personal_path_config_file()), cx);
     super::select_first_page(cx);
