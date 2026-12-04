@@ -327,13 +327,15 @@ impl PhotoEditorWindow {
             Percent::Opacity => &mut layer.opacity,
             Percent::Fill => &mut layer.fill_opacity,
         };
-        *field = (value / 100.0) as f32;
+        // `(float)v / 100`: the value made a float first.
+        *field = value as f32 / 100.0;
+        let stored = *field;
         self.commit_layers(if which == Percent::Opacity { s::LayersPanel_OpacityChange } else { s::LayersPanel_FillOpacityChange }, cx);
         // The box now shows the layer it changed: its typed text stays while it has the keyboard (the commit may show
         // another layer in the header, `PanelFreeze`), and its value is the layer's rounded (halves to even), as
         // `RefreshHeader` sets it.
         self.layers.shown_for = self.active.and_then(|i| self.docs[i].doc.active_layer.map(|l| (self.docs[i].id, l)));
-        self.layers.values[which as usize] = Some(f64::from((value / 100.0) as f32 * 100.0).round_ties_even());
+        self.layers.values[which as usize] = Some(f64::from(stored * 100.0).round_ties_even());
     }
 
     /// Up and Down in a number box: the value by 1 within 0 to 100 (`Increment`).
