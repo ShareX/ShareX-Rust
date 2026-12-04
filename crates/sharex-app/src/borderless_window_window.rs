@@ -405,7 +405,7 @@ impl Render for BorderlessWindow {
                                     .text_color(hsla(p.text_secondary))
                                     .child(tr(t::BorderlessWindowWindow_Toggle_again_to_restore_the_original_border_and_window_size)),
                             )
-                            .child(toggle.flex_none()),
+                            .child(toggle),
                     )
                     .child(dialog::size_to_content()),
             )

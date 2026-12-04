@@ -487,18 +487,22 @@ impl Render for AutoCaptureWindow {
         let radio = |id: &'static str, text: &'static str, fullscreen: bool, cx: &mut Context<Self>| {
             let view = cx.entity().downgrade();
             // A `*` column: a label longer than the column (German "Benutzerdefinierter Bereich") is cut at its edge on
-            // one line, as Avalonia clips the RadioButton, instead of running into the next one.
-            div().flex_1().min_w_0().overflow_hidden().flex().child(radio_button(
-                id,
-                text,
-                RadioContent::Text,
-                div().text_font(sharex_ui::fonts::INTER).text_size(px(14.0)).font_weight(FontWeight::NORMAL).whitespace_nowrap().child(text),
-                self.fullscreen == fullscreen,
-                &p,
-                move |_, cx| {
-                    let _ = view.update(cx, |this, cx| this.set_fullscreen(fullscreen, cx));
-                },
-            ))
+            // one line, as Avalonia clips the RadioButton, instead of running into the next one. The radio itself is no
+            // wider than the column, so its focus outline stays inside the clip.
+            div().flex_1().min_w_0().overflow_hidden().flex().child(
+                radio_button(
+                    id,
+                    text,
+                    RadioContent::Text,
+                    div().text_font(sharex_ui::fonts::INTER).text_size(px(14.0)).font_weight(FontWeight::NORMAL).whitespace_nowrap().child(text),
+                    self.fullscreen == fullscreen,
+                    &p,
+                    move |_, cx| {
+                        let _ = view.update(cx, |this, cx| this.set_fullscreen(fullscreen, cx));
+                    },
+                )
+                .max_w_full(),
+            )
         };
         let region_text = if has_region {
             tr(m::AutoCaptureWindow_Region)
