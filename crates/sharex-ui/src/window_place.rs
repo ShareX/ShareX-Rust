@@ -171,6 +171,13 @@ pub fn remembered_position(window: &gpui::Window) -> Option<(f32, f32)> {
     (scale > 0.0).then(|| (x as f32 / scale, y as f32 / scale))
 }
 
+/// Whether the window is maximized, for remembering its normal placement: on X11 as the window manager has it now
+/// (GPUI's own state can lag the maximized geometry it has already reported, which would be taken for the normal
+/// placement), elsewhere as GPUI says.
+pub fn is_maximized(window: &gpui::Window) -> bool {
+    crate::sys::wm_maximized(window).unwrap_or_else(|| window.is_maximized())
+}
+
 /// `WindowBounds::Maximized(bounds)` for a window that opens maximized (`WindowState.Maximized`), restoring to
 /// `bounds`. On X11 the window's `_NET_WM_STATE` says so before it is mapped, as Avalonia's X11 backend does (the EWMH
 /// has a client set the property on a window that isn't mapped yet): GPUI asks the window manager to maximize it with

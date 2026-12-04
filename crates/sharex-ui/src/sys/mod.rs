@@ -348,6 +348,20 @@ pub(crate) fn frame_rect(window: &gpui::Window) -> Option<crate::native::Rect> {
     }
 }
 
+/// Whether the window manager has the window maximized now, where GPUI may not have read that yet: X11, where GPUI takes
+/// the state from a `PropertyNotify` that can come after the maximized geometry. `None` elsewhere.
+pub(crate) fn wm_maximized(window: &gpui::Window) -> Option<bool> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        x11::is_maximized(window)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = window;
+        None
+    }
+}
+
 /// The monitors' bounds in desktop pixels where GPUI's displays don't tell them apart: X11, where GPUI has one display
 /// for the whole X screen. `None` elsewhere, where GPUI's displays are the monitors.
 pub(crate) fn monitors() -> Option<Vec<crate::native::Rect>> {

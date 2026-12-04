@@ -657,7 +657,7 @@ impl PhotoEditorWindow {
     /// frame's position.
     fn track_normal_placement(&mut self, window: &Window) {
         if let Some(origin) = sharex_ui::window_place::remembered_position(window)
-            && !window.is_maximized()
+            && !sharex_ui::window_place::is_maximized(window)
             && !window.is_fullscreen()
         {
             let b = window.bounds();

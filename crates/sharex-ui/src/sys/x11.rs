@@ -603,6 +603,14 @@ fn has_state(x: &X, id: u32, state: u32) -> bool {
         .is_some_and(|r| r.value32().is_some_and(|mut v| v.any(|s| s == state)))
 }
 
+/// Whether the window manager has the window maximized now (both `_NET_WM_STATE_MAXIMIZED_VERT` and `_HORZ` in its
+/// `_NET_WM_STATE`, as GPUI reads them), read from the server rather than from the state GPUI last saw. `None` when it
+/// isn't an X window.
+pub fn is_maximized(window: &Window) -> Option<bool> {
+    let (x, id) = target(window)?;
+    Some(has_state(x, id, x.atoms._NET_WM_STATE_MAXIMIZED_VERT) && has_state(x, id, x.atoms._NET_WM_STATE_MAXIMIZED_HORZ))
+}
+
 /// Keeps the window above the others (`_NET_WM_STATE_ABOVE`) or not. Returns whether the window is an X window.
 pub fn set_topmost(window: &Window, topmost: bool) -> bool {
     let Some((x, id)) = target(window) else { return false };
