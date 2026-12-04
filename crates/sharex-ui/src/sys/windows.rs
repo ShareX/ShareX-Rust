@@ -587,9 +587,6 @@ struct BidiTextSystem {
 impl PlatformTextSystem for BidiTextSystem {
     fn layout_line(&self, text: &str, font_size: gpui::Pixels, runs: &[gpui::FontRun]) -> gpui::LineLayout {
         let layout = self.inner.layout_line(text, font_size, runs);
-        if !super::bidi_layout::has_right_to_left(text) {
-            return layout;
-        }
         let units_per_em = RefCell::new(HashMap::new());
         super::bidi_layout::reorder(text, layout, |font_id, glyph_id| {
             let units = *units_per_em

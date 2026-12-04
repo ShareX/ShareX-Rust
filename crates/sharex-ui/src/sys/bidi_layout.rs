@@ -17,7 +17,13 @@
 //! glyph after the first gets its design advance (0 for a mark) and the first one the rest; the cluster is mirrored
 //! with those, so a mark DirectWrite offset over its base stays over it. An invisible format character (a zero width
 //! non-joiner in Persian, a bidi mark) has no advance but DirectWrite gives its glyph an offset, so its cluster takes no
-//! width and the cluster before it ends where the next visible one starts.
+//! width and the cluster before it ends where the next visible one starts. Where the positions don't add up that way
+//! (a cluster would end before it starts, as an emoji sequence's layered glyphs inside right-to-left text do), the
+//! line keeps GPUI's layout rather than a wrong one.
+//!
+//! The order comes from the characters, not the glyphs, so a character DirectWrite draws as nothing (a left-to-right
+//! mark between two Hebrew letters) still separates what it separates. GPUI lays out each piece of a line between line
+//! or paragraph separators (U+2028, U+2029) on its own, one after the other, and so does this.
 
 use gpui::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun, point, px};
 use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
@@ -34,6 +40,8 @@ pub fn has_right_to_left(text: &str) -> bool {
 /// One text position's glyphs as GPUI placed them.
 struct Cluster {
     index: usize,
+    /// Where its first character stands in visual order.
+    rank: usize,
     width: f32,
     level: Level,
     /// A default ignorable character: no advance, and its glyph's position isn't where the next cluster starts.
@@ -48,7 +56,7 @@ pub fn reorder(text: &str, layout: LineLayout, design_advance: impl Fn(FontId, G
     if !has_right_to_left(text) {
         return layout;
     }
-    let levels = levels(text);
+    let (levels, ranks) = visual_ranks(text);
 
     let mut clusters: Vec<Cluster> = Vec::new();
     let mut starts: Vec<f32> = Vec::new();
@@ -63,6 +71,7 @@ pub fn reorder(text: &str, layout: LineLayout, design_advance: impl Fn(FontId, G
                 _ => {
                     clusters.push(Cluster {
                         index: glyph.index,
+                        rank: ranks.get(glyph.index).copied().unwrap_or(usize::MAX),
                         width: 0.0,
                         level: levels.get(glyph.index).copied().unwrap_or_else(Level::ltr),
                         ignorable: text.get(glyph.index..).and_then(|t| t.chars().next()).is_some_and(default_ignorable),
@@ -82,19 +91,17 @@ pub fn reorder(text: &str, layout: LineLayout, design_advance: impl Fn(FontId, G
         if cluster.ignorable {
             continue;
         }
+        if end < start - 0.01 {
+            return layout;
+        }
         cluster.width = (end - start).max(0.0);
         end = start;
     }
-    // DirectWrite draws the runs in logical order; keep it so if that ever changes.
-    clusters.sort_by_key(|c| c.index);
-
-    let cluster_levels: Vec<Level> = clusters.iter().map(|c| c.level).collect();
-    let visual = BidiInfo::reorder_visual(&cluster_levels);
+    clusters.sort_by_key(|c| c.rank);
 
     let mut runs: Vec<ShapedRun> = Vec::new();
     let mut x = 0.0f32;
-    for &logical in &visual {
-        let cluster = &clusters[logical];
+    for cluster in &clusters {
         let rtl = cluster.level.is_rtl();
         // Advances inside a right-to-left cluster: the design advance after the first glyph, the rest for the first.
         let rest: f32 = if rtl {
@@ -145,17 +152,31 @@ fn default_ignorable(c: char) -> bool {
     )
 }
 
-/// Each byte's level after rules L1 (trailing white space and separators to the paragraph's level), with a
-/// left-to-right paragraph.
-fn levels(text: &str) -> Vec<Level> {
-    let info = BidiInfo::new(text, Some(Level::ltr()));
-    let mut levels = info.levels.clone();
-    for paragraph in &info.paragraphs {
-        let range = paragraph.range.clone();
-        let line = info.reordered_levels(paragraph, range.clone());
-        levels[range.clone()].copy_from_slice(&line[range]);
+/// Each byte's level after rule L1 (trailing white space and separators to the paragraph's level), with a
+/// left-to-right paragraph, and the place of the character starting at each byte in visual order (rule L2). Each piece
+/// up to one of GPUI's line separators is a paragraph of its own and comes after the one before it, as DirectWrite
+/// lays them out.
+fn visual_ranks(text: &str) -> (Vec<Level>, Vec<usize>) {
+    let mut levels = vec![Level::ltr(); text.len()];
+    let mut ranks = vec![usize::MAX; text.len()];
+    let mut placed = 0;
+    let mut offset = 0;
+    for segment in text.split_inclusive(['\u{2028}', '\u{2029}']) {
+        let info = BidiInfo::new(segment, Some(Level::ltr()));
+        for paragraph in &info.paragraphs {
+            let range = paragraph.range.clone();
+            let line = info.reordered_levels(paragraph, range.clone());
+            levels[offset + range.start..offset + range.end].copy_from_slice(&line[range]);
+        }
+        let starts: Vec<usize> = segment.char_indices().map(|(i, _)| offset + i).collect();
+        let char_levels: Vec<Level> = starts.iter().map(|&i| levels[i]).collect();
+        for (rank, logical) in BidiInfo::reorder_visual(&char_levels).into_iter().enumerate() {
+            ranks[starts[logical]] = placed + rank;
+        }
+        placed += starts.len();
+        offset += segment.len();
     }
-    levels
+    (levels, ranks)
 }
 
 #[cfg(test)]
@@ -315,6 +336,34 @@ mod tests {
             placed(&reorder(text, original, no_marks)),
             vec![(13, 0.0, 0.0), (11, 18.37, 0.0), (9, 25.05, 0.0), (7, 35.06, 0.0), (4, 55.1, 0.0), (2, 55.1, 0.0), (0, 65.12, 0.0)]
         );
+    }
+
+    /// A left-to-right mark has no glyph, but it still keeps the Hebrew letters on its two sides apart: "א" stays left,
+    /// where DirectWrite puts it.
+    #[test]
+    fn a_mark_without_a_glyph_still_separates() {
+        let text = "א\u{200E}ב";
+        let original = layout(&[(0, 2920, 0.0, 0.0), (5, 2921, 12.73, 0.0)], 24.14);
+        assert_eq!(placed(&reorder(text, original, no_marks)), vec![(0, 0.0, 0.0), (5, 12.73, 0.0)]);
+    }
+
+    /// GPUI lays out the pieces around a line separator one after the other; nothing moves across it.
+    #[test]
+    fn nothing_moves_across_a_line_separator() {
+        let text = "ب\u{2028}ت ث";
+        let original = layout(&[(0, 1, 0.0, 0.0), (5, 2, 10.0, 0.0), (7, 3, 20.0, 0.0), (8, 4, 25.0, 0.0)], 35.0);
+        let order: Vec<usize> = placed(&reorder(text, original, no_marks)).iter().map(|g| g.0).collect();
+        assert_eq!(order, vec![0, 8, 7, 5]);
+    }
+
+    /// Positions that don't add up (an emoji sequence's layered glyphs moved back by their offsets inside Hebrew) leave
+    /// the line as GPUI laid it out.
+    #[test]
+    fn positions_that_dont_add_up_keep_the_layout() {
+        let text = "א\u{1F469}\u{200D}\u{2764}\u{FE0F}\u{200D}\u{1F469}ב";
+        let glyphs = [(0, 2920, 0.0, 0.0), (2, 2013, -14.73, 0.0), (9, 4132, -14.73, 0.0), (9, 2014, 12.73, 0.0), (22, 2921, 40.2, 0.0)];
+        let original = || layout(&glyphs, 51.6);
+        assert_eq!(placed(&reorder(text, original(), no_marks)), placed(&original()));
     }
 
     /// A cluster with two glyphs that both advance keeps them side by side, mirrored.
