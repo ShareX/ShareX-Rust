@@ -10,6 +10,7 @@ const CRED_TYPE_GENERIC: u32 = 1;
 const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
 const CRED_MAX_CREDENTIAL_BLOB_SIZE: usize = 2560;
 const ERROR_NOT_FOUND: u32 = 1168;
+const ERROR_INVALID_PARAMETER: u32 = 87;
 
 #[repr(C)]
 struct FileTime {
@@ -112,32 +113,58 @@ fn take_blob(out: DataBlob) -> Vec<u8> {
 /// (current user or local machine) is recorded in the blob, so it needs no flag here. `None` when DPAPI refuses it
 /// (another user or computer, or not a DPAPI blob).
 pub fn dpapi_unprotect(blob: &[u8]) -> Option<Vec<u8>> {
-    let size = u32::try_from(blob.len()).ok()?;
-    let input = DataBlob { size, data: blob.as_ptr().cast_mut() };
+    unprotect(blob, None).ok()
+}
+
+/// [`dpapi_unprotect`] for a blob made with `entropy`; the error is the Win32 error code.
+pub fn dpapi_unprotect_with_entropy(blob: &[u8], entropy: &[u8]) -> Result<Vec<u8>, u32> {
+    unprotect(blob, Some(entropy))
+}
+
+fn blob_of(data: &[u8]) -> Result<DataBlob, u32> {
+    let size = u32::try_from(data.len()).map_err(|_| ERROR_INVALID_PARAMETER)?;
+    Ok(DataBlob { size, data: data.as_ptr().cast_mut() })
+}
+
+fn unprotect(blob: &[u8], entropy: Option<&[u8]>) -> Result<Vec<u8>, u32> {
+    let input = blob_of(blob)?;
+    let entropy = entropy.map(blob_of).transpose()?;
+    let entropy = entropy.as_ref().map_or(ptr::null(), ptr::from_ref);
     let mut out = DataBlob { size: 0, data: ptr::null_mut() };
     let ok = unsafe {
-        CryptUnprotectData(&input, ptr::null_mut(), ptr::null(), ptr::null_mut(), ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+        CryptUnprotectData(&input, ptr::null_mut(), entropy, ptr::null_mut(), ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
     };
     if ok == 0 {
-        return None;
+        return Err(unsafe { GetLastError() });
     }
-    Some(take_blob(out))
+    Ok(take_blob(out))
 }
 
 /// `ProtectedData.Protect(data, null, DataProtectionScope.CurrentUser)`, as ShareX's `DPAPI.Encrypt` calls it: no
 /// entropy, the current user. The port saves the values C# marks `[JsonEncrypt]` this way, so C# ShareX can read the
 /// file. `None` when DPAPI refuses it.
 pub fn dpapi_protect(data: &[u8]) -> Option<Vec<u8>> {
-    let size = u32::try_from(data.len()).ok()?;
-    let input = DataBlob { size, data: data.as_ptr().cast_mut() };
+    protect(data, None).ok()
+}
+
+/// [`dpapi_protect`] with `entropy`, so the blob is not opened by the no-entropy call that reads `[JsonEncrypt]`
+/// values. The error is the Win32 error code.
+pub fn dpapi_protect_with_entropy(data: &[u8], entropy: &[u8]) -> Result<Vec<u8>, u32> {
+    protect(data, Some(entropy))
+}
+
+fn protect(data: &[u8], entropy: Option<&[u8]>) -> Result<Vec<u8>, u32> {
+    let input = blob_of(data)?;
+    let entropy = entropy.map(blob_of).transpose()?;
+    let entropy = entropy.as_ref().map_or(ptr::null(), ptr::from_ref);
     let mut out = DataBlob { size: 0, data: ptr::null_mut() };
     let ok = unsafe {
-        CryptProtectData(&input, ptr::null(), ptr::null(), ptr::null_mut(), ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+        CryptProtectData(&input, ptr::null(), entropy, ptr::null_mut(), ptr::null(), CRYPTPROTECT_UI_FORBIDDEN, &mut out)
     };
     if ok == 0 {
-        return None;
+        return Err(unsafe { GetLastError() });
     }
-    Some(take_blob(out))
+    Ok(take_blob(out))
 }
 
 pub fn os_random(buf: &mut [u8]) -> std::io::Result<()> {
@@ -197,8 +224,7 @@ pub fn secret_get(service: &str, account: &str) -> Result<Option<String>, OsSecr
 
 pub fn secret_set(service: &str, account: &str, secret: &str) -> Result<(), OsSecretError> {
     if secret.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE {
-        // Remove any earlier smaller credential so `PlatformSecretStore::get` reads the fallback store instead of stale data.
-        let _ = secret_delete(service, account);
+        // An earlier smaller credential stays until `PlatformSecretStore` has written the new value to its file.
         return Err(OsSecretError::Unavailable(format!(
             "secret exceeds Credential Manager limit ({} > {CRED_MAX_CREDENTIAL_BLOB_SIZE} bytes)",
             secret.len()
