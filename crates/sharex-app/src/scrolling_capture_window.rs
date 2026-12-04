@@ -35,6 +35,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use sharex_ui::text_undo::SetText as _;
 
 /// `Links.DocsScrollingScreenshot`.
 const HELP_URL: &str = "https://getsharex.com/docs/scrolling-screenshot";
@@ -540,7 +541,7 @@ impl ScrollingCaptureWindow {
         self.draft = self.options.clone();
         for (n, input) in Number::ALL.iter().zip(self.inputs.clone()) {
             let value = n.clamp(n.get(&self.draft)).to_string();
-            input.update(cx, |s, cx| s.set_value(value, window, cx));
+            input.set_text(value, window, cx);
         }
         self.options_open = true;
         self.method_open = false;
@@ -570,7 +571,7 @@ impl ScrollingCaptureWindow {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = number.clamp(number.get(&self.draft)).to_string();
                 if state.read(cx).value() != value.as_str() {
-                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                    state.set_text(value, window, cx);
                 }
             }
             _ => {}
@@ -582,7 +583,7 @@ impl ScrollingCaptureWindow {
         let value = number.clamp(number.get(&self.draft).saturating_add(if up { step } else { -step }));
         number.set(&mut self.draft, value);
         let index = Number::ALL.iter().position(|n| *n == number).unwrap_or(0);
-        self.inputs[index].update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+        self.inputs[index].set_text(value.to_string(), window, cx);
         cx.notify();
     }
 

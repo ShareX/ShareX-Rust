@@ -28,6 +28,7 @@ use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{dialog, fields, hsla, icon, slider::Slider, Theme};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use sharex_ui::text_undo::SetText as _;
 
 /// `ToolsIntegration.ShowImageThumbnailerWindow`: opens a new, empty window.
 pub fn show(cx: &mut App) {
@@ -282,7 +283,7 @@ impl ImageThumbnailerWindow {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = (if is_width { self.width } else { self.height }).to_string();
                 if state.read(cx).value() != value.as_str() {
-                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                    state.set_text(value, window, cx);
                 }
             }
             _ => {}
@@ -295,7 +296,7 @@ impl ImageThumbnailerWindow {
         let current = if is_width { self.width } else { self.height };
         let value = stepped_dimension(current, delta);
         let state = if is_width { self.width_input.clone() } else { self.height_input.clone() };
-        state.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+        state.set_text(value.to_string(), window, cx);
         if value != current {
             if is_width { self.width = value } else { self.height = value }
             self.state_changed(cx);

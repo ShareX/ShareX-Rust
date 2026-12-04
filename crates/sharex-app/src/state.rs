@@ -61,12 +61,16 @@ impl AppState {
         let backup = paths.backup_folder();
         // `HelpersOptions.ShareXSpecialFolders`: `%ShareXImageEffects%` in image effect paths.
         sharex_core::paths::set_sharex_special_folders(vec![("ShareXImageEffects".into(), paths.image_effects_folder())]);
-        let config: ApplicationConfig = settings::load(&paths.application_config_file(), Some(&backup));
+        let upload_disabled = sharex_core::sys::disable_upload_policy();
+        let mut config: ApplicationConfig = settings::load(&paths.application_config_file(), Some(&backup));
+        settings::compat::application_config(&mut config, upload_disabled);
         let hotkeys_path = paths.hotkeys_config_file(config.custom_hotkeys_config_path.as_deref().unwrap_or(""));
-        let hotkeys: HotkeysConfig = settings::load(&hotkeys_path, Some(&backup));
+        let mut hotkeys: HotkeysConfig = settings::load(&hotkeys_path, Some(&backup));
+        settings::compat::hotkeys_config(&mut hotkeys, &config.application_version, upload_disabled);
         let custom_uploaders_dir = config.custom_uploaders_config_path.as_deref().unwrap_or("");
         let uploaders_path = paths.uploaders_config_file_for(&config);
-        let uploaders = sharex_uploaders::UploadersConfig::load(&uploaders_path, Some(&backup));
+        let mut uploaders = sharex_uploaders::UploadersConfig::load(&uploaders_path, Some(&backup));
+        uploaders.backward_compatibility();
         let routes_path = paths.file_type_routes_file(custom_uploaders_dir);
         let routes = sharex_uploaders::RouteStore::load(routes_path, paths.sandbox);
         let secrets = std::sync::Arc::new(sharex_uploaders::oauth::secrets::PlatformSecretStore::for_personal_folder(&paths.personal_folder));
@@ -188,6 +192,27 @@ mod tests {
         let hk_mode = std::fs::metadata(&hk_cfg).unwrap().permissions().mode() & 0o777;
         assert_eq!(app_mode, 0o600, "ApplicationConfig.json must be owner-only");
         assert_eq!(hk_mode, 0o600, "HotkeysConfig.json must be owner-only");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loading_settings_an_older_sharex_saved_upgrades_them() {
+        let dir = std::env::temp_dir().join(format!("sharex-app-state-upgrade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = AppPaths { personal_folder: dir.clone(), portable: false, sandbox: true };
+        std::fs::write(paths.application_config_file(), r#"{"ApplicationVersion":"16.0.0","CheckPreReleaseUpdates":true}"#).unwrap();
+        std::fs::write(
+            paths.uploaders_config_file("", false),
+            r#"{"CustomUploadersList":[{"Version":"13.0.0","Name":"Old","DestinationType":"ImageUploader","RequestURL":"https://example.com/up?key=1","URL":"$json:url$"}]}"#,
+        )
+        .unwrap();
+
+        let state = AppState::load(paths);
+        assert_eq!(state.config.update_channel, sharex_core::enums::UpdateChannel::PreRelease);
+        let item = &state.uploaders.custom_uploaders_list[0];
+        assert_eq!(item.request_url, "https://example.com/up");
+        assert_eq!(item.url, "{json:url}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

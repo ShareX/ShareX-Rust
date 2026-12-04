@@ -23,6 +23,7 @@ use sharex_theme::photo_editor::colors as c;
 use sharex_ui::{hsla, icon};
 
 use crate::controls;
+use sharex_ui::text_undo::SetText as _;
 
 /// The grid's column and row spacing (`ColumnSpacing = 10`, `RowSpacing = 8`).
 const COLUMN_GAP: f32 = 10.0;
@@ -208,7 +209,7 @@ impl FormView {
                 if let Some(number) = form.number_at(index) {
                     let shown = number.value.text();
                     if input.read(cx).value().trim() != shown {
-                        input.update(cx, |s, cx| s.set_value(shown, window, cx));
+                        input.set_text(shown, window, cx);
                     }
                 }
                 cx.notify();
@@ -394,7 +395,7 @@ impl FormView {
     /// Sets text row `row`'s box (`box.Text = text`) without a change event; the caller keeps its own copy.
     pub fn set_text(&mut self, row: usize, text: String, window: &mut Window, cx: &mut Context<FormView>) {
         if let Some(Control::Text { input, .. }) = self.rows.get(row).map(|r| &r.control) {
-            input.update(cx, |s, cx| s.set_value(text, window, cx));
+            input.set_text(text, window, cx);
             cx.notify();
         }
     }
@@ -556,7 +557,7 @@ impl FormView {
         number.value.set(value);
         if show {
             let (input, text) = (number.input.clone(), number.value.text());
-            input.update(cx, |s, cx| s.set_value(text, window, cx));
+            input.set_text(text, window, cx);
         }
         if changed {
             self.changed_row(row, window, cx);
@@ -733,8 +734,9 @@ impl FormView {
                     .flex()
                     .items_center()
                     .map(|d| if focused { d.scaled_border(2.0).border_color(hsla(accent)).px(px(4.0)).py(px(1.0)) } else { d.scaled_border(1.0).border_color(hsla(c::FIELD_BORDER)).px(px(5.0)).py(px(2.0)) })
+                    // The font's own line spacing (Segoe UI 12: 15.96), where GPUI Kit's text area spaces lines 20 apart.
                     .child(div().w_full().child(sharex_ui::text_menu::textarea(
-                        gpui::component::Sizable::with_size(Textarea::new(state).appearance(false), gpui::component::Size::XSmall).w_full(),
+                        gpui::component::Sizable::with_size(Textarea::new(state).appearance(false), gpui::component::Size::XSmall).w_full().line_height(gpui::relative(sharex_ui::Theme::get(cx).line_height)),
                         state,
                     )))
                     .into_any_element()
@@ -841,7 +843,7 @@ fn number_box(index: usize, number: &Number, window: &mut Window, cx: &mut Conte
                     let shown = number.value.text();
                     if form.parse_number(index, input.read(cx).value().trim()).is_none() {
                         cx.stop_propagation();
-                        input.update(cx, |s, cx| s.set_value(shown, window, cx));
+                        input.set_text(shown, window, cx);
                     }
                     return;
                 }

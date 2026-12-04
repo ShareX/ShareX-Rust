@@ -4,6 +4,7 @@
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui::{div, AppContext as _, Context, Entity, EntityInputHandler as _, IntoElement, ParentElement as _, Render, VisualTestContext, Window};
 use sharex_theme::ThemeKind;
+use sharex_ui::text_undo::SetText as _;
 use sharex_ui::{text_undo, Theme};
 use std::{cell::RefCell, rc::Rc};
 
@@ -119,6 +120,39 @@ fn text_set_from_code_starts_the_steps_again(cx: &mut gpui::TestAppContext) {
     assert_eq!(press(&["secondary-z", "secondary-z"], &input, cx), ["xyz", "xyz"]);
 }
 
+/// Text set from code with `set_text` clears the steps even when it is the box's text already (`CoerceText`), in a
+/// text box and a text area; the kit's own `set_value` with the same text can't be seen, and keeps them (#1303).
+#[gpui::test]
+fn the_same_text_set_from_code_starts_the_steps_again(cx: &mut gpui::TestAppContext) {
+    let (input, area, cx) = open(cx, "abc", false);
+    cx.simulate_input("de");
+    cx.run_until_parked();
+    cx.update(|window, cx| input.set_text("abcde", window, cx));
+    cx.run_until_parked();
+    assert!(!cx.update(|_, cx| text_undo::can_undo(&input, cx)));
+    assert_eq!(press(&["secondary-z"], &input, cx), ["abcde"]);
+    cx.simulate_input("f");
+    cx.run_until_parked();
+    assert_eq!(press(&["secondary-z", "secondary-z"], &input, cx), ["abcde", "abcde"]);
+
+    cx.update(|window, cx| input.set_text("q", window, cx));
+    cx.simulate_input("r");
+    cx.run_until_parked();
+    cx.update(|window, cx| input.update(cx, |s, cx| s.set_value("qr", window, cx)));
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| text_undo::can_undo(&input, cx)));
+
+    cx.update(|window, cx| area.update(cx, |s, cx| s.focus(window, cx)));
+    cx.simulate_input("xy");
+    cx.run_until_parked();
+    cx.update(|window, cx| area.set_text("xy", window, cx));
+    cx.run_until_parked();
+    let undo = keys("secondary-z", cx);
+    cx.simulate_keystrokes(&undo);
+    cx.run_until_parked();
+    assert_eq!(area.read_with(cx, |s, _| s.value().to_string()), "xy");
+}
+
 /// A number box writes its text back when it is left, which clears its steps even when the text stays the same: an
 /// emptied box left and typed in again undoes no further than empty (`NumericUpDown.OnLostFocus`).
 #[gpui::test]
@@ -168,6 +202,25 @@ fn an_ime_composition_takes_one_step_when_committed(cx: &mut gpui::TestAppContex
     cx.run_until_parked();
     assert_eq!(text(&input, cx), "ab\u{304B}");
     assert_eq!(press(&["secondary-z", "secondary-z", "secondary-z", "secondary-z"], &input, cx), ["ab", "a", "", ""]);
+}
+
+/// An IME composition that replaced a selection and was cancelled (the preedit set to empty) leaves the box without
+/// the selection and sends no `Change`. That is no text set from code: the steps before it stay, and Ctrl+Z brings
+/// back what the composition replaced (#1303).
+#[gpui::test]
+fn a_cancelled_ime_composition_keeps_the_steps(cx: &mut gpui::TestAppContext) {
+    let (input, _, cx) = open(cx, "", false);
+    cx.simulate_input("abc");
+    cx.run_until_parked();
+    cx.update(|_, cx| input.update(cx, |s, cx| s.set_selected_range(1..3, cx)));
+    cx.run_until_parked();
+    for marked in ["k", ""] {
+        cx.update(|window, cx| input.update(cx, |s, cx| s.replace_and_mark_text_in_range(None, marked, None, window, cx)));
+        cx.run_until_parked();
+    }
+    assert_eq!(text(&input, cx), "a");
+    assert!(cx.update(|_, cx| text_undo::can_undo(&input, cx)));
+    assert_eq!(press(&["secondary-z"; 5], &input, cx), ["abc", "ab", "a", "", ""]);
 }
 
 /// A text area takes the same steps, with Enter taking one before the line break it types.

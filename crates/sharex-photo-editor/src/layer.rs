@@ -424,6 +424,20 @@ impl Layer {
         }
     }
 
+    /// The pixels (width times height) of the surfaces and masks this layer and its descendants hold:
+    /// `Surfaces.Sum(s => s.Width * s.Height)`, which decides whether a whole-document edit runs in the background.
+    pub fn surface_pixels(&self) -> u64 {
+        let area = |w: i32, h: i32| w.max(0) as u64 * h.max(0) as u64;
+        let own = self.mask.as_ref().map_or(0, |m| area(m.width(), m.height()));
+        own + match &self.content {
+            LayerContent::Raster(r) => area(r.surface.width(), r.surface.height()),
+            LayerContent::Group(g) => g.children.iter().map(Layer::surface_pixels).sum(),
+            LayerContent::Frame(FrameContent { content: Some(c), .. }) => area(c.width(), c.height()),
+            LayerContent::SmartObject(s) => area(s.source.width(), s.source.height()),
+            _ => 0,
+        }
+    }
+
     /// This layer's descendants, depth first, each before its own children (`GroupLayer.Descendants`).
     pub fn descendants(&self) -> Vec<&Layer> {
         let mut out = Vec::new();

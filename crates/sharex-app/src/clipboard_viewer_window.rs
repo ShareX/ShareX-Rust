@@ -26,6 +26,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::comparison_slider::ComparisonSlider;
+use sharex_ui::text_undo::SetText as _;
 
 /// `TextBox.preview-text`: Consolas at the `TextBox`'s 14px. Its lines are the font's 16.4px apart (measured on the
 /// reference: eleven lines span 180px).
@@ -407,7 +408,7 @@ impl ClipboardViewerWindow {
         self.shown = Shown::None;
         let mut shown_image = None;
         self.details = tr(t::ClipboardViewerViewModel_Select_format).to_string();
-        self.text.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        self.text.set_text(String::new(), window, cx);
         if let (Some(format), Some(snapshot)) = (format, &self.snapshot) {
             self.empty_message = tr(t::ClipboardViewerViewModel_No_previewable_content).to_string();
             match snapshot.preview(format) {
@@ -424,7 +425,7 @@ impl ClipboardViewerWindow {
                     if !text.is_empty() {
                         self.shown = Shown::Text;
                     }
-                    self.text.update(cx, |s, cx| s.set_value(text, window, cx));
+                    self.text.set_text(text, window, cx);
                 }
             }
         }

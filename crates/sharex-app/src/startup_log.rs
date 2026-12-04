@@ -11,6 +11,9 @@ pub const RUST_VERSION: &str = env!("SHAREX_RUSTC_VERSION");
 /// GPUI itself: the `gpui-pre` version in `Cargo.lock`.
 pub const GPUI_VERSION: &str = "0.3.15";
 
+/// ShareX's patched copy of GPUI's Linux platform (`[patch.crates-io]`), named in the log on Linux.
+pub const GPUI_LINUX_VERSION: &str = "0.3.15+sharex.2";
+
 /// What the lines say about this run.
 struct Startup {
     version: String,
@@ -38,6 +41,11 @@ fn lines(s: &Startup) -> Vec<String> {
         format!("Rust version: {RUST_VERSION}"),
         format!("GPUI Kit: {GPUI_KIT_VERSION}"),
         format!("GPUI (gpui-pre): {GPUI_VERSION}"),
+    ]);
+    if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+        lines.push(format!("GPUI Linux (ShareX copy): {GPUI_LINUX_VERSION}"));
+    }
+    lines.extend([
         // `bool.ToString()`.
         format!("Running as elevated process: {}", if s.elevated { "True" } else { "False" }),
     ]);
@@ -111,6 +119,59 @@ pub(crate) fn command_line(args: impl IntoIterator<Item = OsString>) -> String {
         .join(" ")
 }
 
+/// What `ApplicationDiagnostics.WriteStartupFlags` lists, each `true` when it applies to this run.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct StartupFlags {
+    /// `ApplicationInfo.Dev`: always, as the version says `Dev`.
+    pub dev: bool,
+    /// `-multi` or `-m`.
+    pub multi_instance: bool,
+    pub portable: bool,
+    /// `-silent` or `-s` (not the Minimize to tray on start setting).
+    pub silent_run: bool,
+    pub sandbox: bool,
+    /// `-NoHotkeys`.
+    pub ignore_hotkey_warning: bool,
+    pub disable_update_check: bool,
+    pub disable_upload: bool,
+    pub disable_logging: bool,
+}
+
+/// `WriteStartupFlags`: `Flags: Dev, Portable, ...` in that order, or nothing when none applies.
+pub(crate) fn flags_line(f: StartupFlags) -> Option<String> {
+    let names = [
+        (f.dev, "Dev"),
+        (f.multi_instance, "MultiInstance"),
+        (f.portable, "Portable"),
+        (f.silent_run, "SilentRun"),
+        (f.sandbox, "Sandbox"),
+        (f.ignore_hotkey_warning, "IgnoreHotkeyWarning"),
+        (f.disable_update_check, "DisableUpdateCheck"),
+        (f.disable_upload, "DisableUpload"),
+        (f.disable_logging, "DisableLogging"),
+    ];
+    let set: Vec<&str> = names.iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect();
+    (!set.is_empty()).then(|| format!("Flags: {}", set.join(", ")))
+}
+
+/// Writes the `Flags:` line for this run (`Program.Run` writes it after creating the application folders).
+pub(crate) fn write_flags(options: &crate::StartOptions, paths: &AppPaths) {
+    let flags = StartupFlags {
+        dev: true,
+        multi_instance: options.commands.iter().any(|c| c.is_command && (c.check_command("multi") || c.check_command("m"))),
+        portable: paths.portable,
+        silent_run: options.silent,
+        sandbox: paths.sandbox,
+        ignore_hotkey_warning: options.ignore_hotkey_warning,
+        disable_update_check: sharex_core::sys::disable_update_check_policy(),
+        disable_upload: sharex_core::sys::disable_upload_policy(),
+        disable_logging: sharex_core::sys::disable_logging_policy(),
+    };
+    if let Some(line) = flags_line(flags) {
+        log::info!("{line}");
+    }
+}
+
 /// Writes the lines for a run that uses `paths`.
 pub(crate) fn write(paths: &AppPaths, detection_method: Option<String>) {
     let startup = Startup {
@@ -133,6 +194,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_flags_line_lists_what_applies_in_the_csharp_order() {
+        assert_eq!(flags_line(StartupFlags::default()), None);
+        let flags = StartupFlags { dev: true, portable: true, silent_run: true, disable_upload: true, disable_logging: true, ..Default::default() };
+        assert_eq!(flags_line(flags).as_deref(), Some("Flags: Dev, Portable, SilentRun, DisableUpload, DisableLogging"));
+        let all = StartupFlags { dev: true, multi_instance: true, portable: true, silent_run: true, sandbox: true, ignore_hotkey_warning: true, disable_update_check: true, disable_upload: true, disable_logging: true };
+        assert_eq!(
+            flags_line(all).as_deref(),
+            Some("Flags: Dev, MultiInstance, Portable, SilentRun, Sandbox, IgnoreHotkeyWarning, DisableUpdateCheck, DisableUpload, DisableLogging")
+        );
+    }
+
+    #[test]
     fn the_startup_lines_name_the_rust_and_gpui_versions() {
         let startup = Startup {
             version: "22.4 Dev".into(),
@@ -143,9 +216,7 @@ mod tests {
             operating_system: "Omarchy (64-bit)".into(),
             elevated: false,
         };
-        assert_eq!(
-            lines(&startup),
-            [
+        let mut expected = vec![
                 "ShareX starting.".to_string(),
                 "Version: 22.4 Dev".into(),
                 "Build: Release".into(),
@@ -156,8 +227,11 @@ mod tests {
                 format!("GPUI Kit: {GPUI_KIT_VERSION}"),
                 format!("GPUI (gpui-pre): {GPUI_VERSION}"),
                 "Running as elevated process: False".into(),
-            ]
-        );
+        ];
+        if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+            expected.insert(expected.len() - 1, format!("GPUI Linux (ShareX copy): {GPUI_LINUX_VERSION}"));
+        }
+        assert_eq!(lines(&startup), expected);
         assert!(RUST_VERSION.starts_with(|c: char| c.is_ascii_digit()), "{RUST_VERSION}");
     }
 
@@ -216,6 +290,7 @@ mod tests {
             .split("\n[[package]]\n")
             .filter(|pkg| pkg.lines().any(|l| l == "name = \"gpui-pre-linux\""))
             .collect();
+        assert!(lock.contains(&format!("name = \"gpui-pre-linux\"\nversion = \"{GPUI_LINUX_VERSION}\"\n")), "update GPUI_LINUX_VERSION");
         assert!(!linux_pkgs.is_empty(), "gpui-pre-linux missing from Cargo.lock");
         for pkg in linux_pkgs {
             // Our copy carries build metadata (`0.3.15+sharex.1`); the version before it is GPUI's.

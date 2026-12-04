@@ -18,6 +18,7 @@ use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::settings::{Card, Page, Row};
 use sharex_ui::{accent_gradient, dialog, hsla, icon, Theme};
 use std::rc::Rc;
+use sharex_ui::text_undo::SetText as _;
 
 /// The page's own state: the selected folder and the open editor.
 #[derive(Default)]
@@ -132,7 +133,7 @@ fn browse(state: &Entity<WatchFoldersState>, window: &mut Window, cx: &mut App) 
             && let Some(path) = paths.into_iter().next()
         {
             let _ = handle.update(cx, |_, window, cx| {
-                path_input.update(cx, |s, cx| s.set_value(path.to_string_lossy().into_owned(), window, cx));
+                path_input.set_text(path.to_string_lossy().into_owned(), window, cx);
                 cx.refresh_windows();
             });
         }
@@ -350,6 +351,9 @@ fn editor_overlay(t: Target, state: &Entity<WatchFoldersState>, window: &mut Win
     let panel = div()
         .id("task-watch-folder-editor")
         .track_focus(&focus)
+        // Drawn deferred, as the action editor's panel is: without a size here its check box labels paint at the
+        // default 16 instead of the page's 13.
+        .text_size(px(13.0))
         .w(px(600.0))
         .max_h(px(480.0))
         .p(px(16.0))

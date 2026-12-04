@@ -15,6 +15,7 @@ use sharex_core::ContentAlignment;
 use sharex_l10n::{tools as t, tr};
 use sharex_theme::Palette;
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+use sharex_ui::text_undo::SetText as _;
 
 /// The border and background colors' picker: a bare `ColorView` in a `Button.Flyout`
 /// (`PinToScreenOptionsWindow.axaml:82`, `:89`). `ColorView` has alpha and no eyedropper.
@@ -234,7 +235,7 @@ impl OptionsWindow {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let text = field.format(field.get(&self.options));
                 if state.read(cx).value() != text.as_str() {
-                    state.update(cx, |s, cx| s.set_value(text, window, cx));
+                    state.set_text(text, window, cx);
                 }
             }
             _ => {}
@@ -246,7 +247,7 @@ impl OptionsWindow {
         let v = (field.get(&self.options) + delta).clamp(min, max);
         field.set(&mut self.options, v);
         let text = field.format(v);
-        self.input(field).clone().update(cx, |s, cx| s.set_value(text, window, cx));
+        self.input(field).clone().set_text(text, window, cx);
         cx.notify();
     }
 

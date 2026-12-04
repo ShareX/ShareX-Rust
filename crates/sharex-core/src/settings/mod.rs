@@ -3,6 +3,7 @@
 //! to the temp file, the backup and the latest weekly backup.
 
 pub mod application;
+pub mod compat;
 pub mod history;
 pub mod hotkeys;
 pub mod task;
