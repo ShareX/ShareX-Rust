@@ -33,6 +33,7 @@ pub mod hairline;
 pub mod layout_round;
 pub mod line_text;
 pub mod icon;
+pub mod launch;
 pub mod menu;
 pub mod message_box;
 pub mod rounded_text;
@@ -52,6 +53,7 @@ mod sys;
 pub use sys::{application, file_thumbnail, native, set_min_size, FILE_THUMBNAILS};
 
 pub use icon::{icon, Icon};
+pub use launch::run;
 
 use gpui::{App, Global, Hsla, Rgba};
 use sharex_icons::IconPack;

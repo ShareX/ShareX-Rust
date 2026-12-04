@@ -294,6 +294,8 @@ fn opaque_rgba(mut bgra: Vec<u8>, width: u32, height: u32) -> Option<image::Rgba
 ///
 /// On Linux its platform places the windows [`crate::window_place`] centres before GPUI maps them, on X11
 /// (`linux_platform`).
+///
+/// Start it with [`crate::run`], which flushes what the launch callback queued before it returns (#1277).
 pub fn application() -> gpui::Application {
     #[cfg(windows)]
     {
