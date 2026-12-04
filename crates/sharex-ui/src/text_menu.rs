@@ -726,6 +726,7 @@ impl RenderOnce for WatermarkedInput {
         if input.style().text.color.is_none() {
             input = input.text_color(window.text_style().color);
         }
+        input = password_mask(input, self.state.read(cx));
         let watermark = crate::a11y::take_watermark(self.state.entity_id()).filter(|w| !w.is_empty() && self.state.read(cx).value().is_empty());
         // The `Input` is rendered here whether or not there is a watermark: as a component of its own it would add its
         // own id scope, and the editor's node would change identity when the box empties or fills.
@@ -737,6 +738,18 @@ impl RenderOnce for WatermarkedInput {
             self.state.update(cx, |s, cx| s.set_placeholder(SharedString::default(), window, cx));
         }
         element
+    }
+}
+
+/// A password box with text draws its mask in [`crate::fonts::PASSWORD_MASK`], so each character shows as C#'s `●`
+/// where GPUI Kit's masked input draws `•` (#698). Only the font changes: the kit still draws the mask, never the
+/// text, and keeps the value from the clipboard and from assistive technology. An empty box keeps its font for the
+/// placeholder.
+fn password_mask(input: Input, state: &InputState) -> Input {
+    if state.presentation().is_masked() && !state.value().is_empty() {
+        crate::fonts::TextFont::text_font(input, crate::fonts::PASSWORD_MASK)
+    } else {
+        input
     }
 }
 
@@ -1322,6 +1335,29 @@ mod tests {
             assert!(flyout_look(third, cx).is_none());
             assert!(!outside_press_drops_focus(third));
         });
+    }
+
+    /// A password box with text draws its dots in the mask font (C#'s `●`, #698); an empty one keeps its font for the
+    /// placeholder, and a box that isn't a password never gets it.
+    #[gpui::test]
+    fn a_password_box_with_text_draws_its_mask_in_the_mask_font(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui::init(cx);
+            crate::Theme::init(cx, sharex_theme::ThemeKind::Dark);
+        });
+        let window = cx.update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty)).unwrap());
+        window
+            .update(cx, |_, window, cx| {
+                let family = |masked: bool, text: &str, window: &mut Window, cx: &mut App| {
+                    let state = cx.new(|cx| InputState::new(window, cx).masked(masked).default_value(text.to_string()));
+                    let mut input = password_mask(Input::new(&state), state.read(cx));
+                    input.style().text.font_family.clone()
+                };
+                assert_eq!(family(true, "secret", window, cx), Some(crate::fonts::PASSWORD_MASK.into()));
+                assert_eq!(family(true, "", window, cx), None);
+                assert_eq!(family(false, "secret", window, cx), None);
+            })
+            .unwrap();
     }
 
     /// Any look: the test only checks which window gets it.
