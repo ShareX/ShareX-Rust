@@ -23,7 +23,13 @@ fn main() {
     if fs::read_to_string(&target).ok().as_deref() == Some(notice.as_str()) {
         return;
     }
-    if let Err(e) = fs::create_dir_all(profile_dir.join("Licenses")).and_then(|()| fs::write(&target, notice)) {
+    // Written in OUT_DIR (under the same target folder) and moved into place, so a failed write never leaves a cut-short
+    // notice beside binaries from an earlier build.
+    let staged = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("libjpeg-turbo_license.txt");
+    if let Err(e) = fs::write(&staged, notice)
+        .and_then(|()| fs::create_dir_all(profile_dir.join("Licenses")))
+        .and_then(|()| fs::rename(&staged, &target))
+    {
         panic!("could not write {}: {e}", target.display());
     }
 }
