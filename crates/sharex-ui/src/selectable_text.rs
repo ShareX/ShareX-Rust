@@ -485,17 +485,37 @@ fn selection_rects(layout: &LineTextLayout, range: Range<usize>, height: f32) ->
                 let unwrapped = &line.unwrapped_layout;
                 let mut rows = vec![0];
                 rows.extend(line.wrap_boundaries.iter().map(|b| unwrapped.runs[b.run_ix].glyphs[b.glyph_ix].index));
+                // Each row's glyphs as they are painted: byte index and x.
+                let glyphs: Vec<(usize, f32)> =
+                    unwrapped.runs.iter().flat_map(|run| run.glyphs.iter()).map(|g| (g.index, f32::from(g.position.x))).collect();
+                let row_firsts: Vec<usize> = std::iter::once(0)
+                    .chain(line.wrap_boundaries.iter().map(|b| {
+                        unwrapped.runs[..b.run_ix].iter().map(|run| run.glyphs.len()).sum::<usize>() + b.glyph_ix
+                    }))
+                    .collect();
                 for (r, &row_start) in rows.iter().enumerate() {
                     let row_end = rows.get(r + 1).copied().unwrap_or(line.len());
                     let start = range.start.max(line_start + row_start);
                     let end = range.end.min(line_start + row_end);
                     if start < end {
-                        let origin = unwrapped.x_for_index(row_start);
-                        let left = bounds.left() + unwrapped.x_for_index(start - line_start) - origin;
-                        let right = bounds.left() + unwrapped.x_for_index(end - line_start) - origin;
                         let y = top + px(crate::line_text::row_top(r, f32::from(line_height)));
-                        let (l, t, r, b) = outward(f32::from(left), f32::from(y), f32::from(right), f32::from(y) + height);
-                        rects.push(Bounds::from_corners(point(px(l), px(t)), point(px(r), px(b))));
+                        let row_glyphs = &glyphs[row_firsts[r]..row_firsts.get(r + 1).copied().unwrap_or(glyphs.len())];
+                        let row_end_x = glyphs.get(row_firsts.get(r + 1).copied().unwrap_or(usize::MAX)).map_or(f32::from(unwrapped.width), |g| g.1);
+                        let ordered = row_glyphs.windows(2).all(|w| w[0].0 <= w[1].0);
+                        let x = |i: usize| f32::from(unwrapped.x_for_index(i));
+                        let origin = if ordered { x(row_start) } else { row_glyphs.first().map_or(0.0, |g| g.1) };
+                        let spans = if ordered {
+                            vec![(x(start - line_start), x(end - line_start))]
+                        } else {
+                            // Right-to-left text: the glyphs are in visual order, not byte order.
+                            visual_spans(row_glyphs, row_end_x, start - line_start..end - line_start)
+                        };
+                        for (left, right) in spans {
+                            let left = f32::from(bounds.left()) + left - origin;
+                            let right = f32::from(bounds.left()) + right - origin;
+                            let (l, t, r, b) = outward(left, f32::from(y), right, f32::from(y) + height);
+                            rects.push(Bounds::from_corners(point(px(l), px(t)), point(px(r), px(b))));
+                        }
                     }
                 }
                 top += line.size(line_height).height;
@@ -504,6 +524,29 @@ fn selection_rects(layout: &LineTextLayout, range: Range<usize>, height: f32) ->
             rects
         })
         .unwrap_or_default()
+}
+
+/// The x spans the selected bytes `range` cover in a row whose glyphs (byte index and x, in the order they are painted)
+/// aren't in byte order, as right-to-left text's are: each character's glyphs reach to the next character's, the last
+/// to `row_end_x`, and neighbouring selected characters make one span.
+fn visual_spans(glyphs: &[(usize, f32)], row_end_x: f32, range: Range<usize>) -> Vec<(f32, f32)> {
+    let mut spans: Vec<(f32, f32)> = Vec::new();
+    let mut previous: Option<usize> = None;
+    for (i, &(index, x)) in glyphs.iter().enumerate() {
+        if previous == Some(index) {
+            continue;
+        }
+        previous = Some(index);
+        let next_x = glyphs[i + 1..].iter().find(|g| g.0 != index).map_or(row_end_x, |g| g.1).max(x);
+        if !range.contains(&index) {
+            continue;
+        }
+        match spans.last_mut() {
+            Some(span) if (span.1 - x).abs() < 0.01 => span.1 = next_x,
+            _ => spans.push((x, next_x)),
+        }
+    }
+    spans
 }
 
 /// The byte index of the character boundary nearest to `position` (`TextLayout.HitTestPoint`): on the line under it,
@@ -744,6 +787,19 @@ fn build(id: SharedString, text: SharedString, on_click: Option<ClickAction>, ex
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// "שלום" painted right to left (ם, ו, ל, ש from the left): its first letter is the rightmost glyph, so selecting it
+    /// highlights that glyph, and "ab שלום" selected from "b" to "ל" is two pieces.
+    #[test]
+    fn right_to_left_selection_covers_the_selected_glyphs() {
+        let shalom = [(6, 0.0), (4, 13.88), (2, 19.24), (0, 30.26)];
+        assert_eq!(visual_spans(&shalom, 45.95, 0..2), vec![(30.26, 45.95)]);
+        assert_eq!(visual_spans(&shalom, 45.95, 0..4), vec![(19.24, 45.95)]);
+        // A mark keeps its letter's span.
+        assert_eq!(visual_spans(&[(2, 0.0), (0, 6.0), (0, 6.4)], 12.0, 0..1), vec![(6.0, 12.0)]);
+        let mixed = [(0, 0.0), (1, 10.0), (2, 20.0), (9, 25.0), (7, 35.0), (5, 40.0), (3, 50.0)];
+        assert_eq!(visual_spans(&mixed, 60.0, 1..7), vec![(10.0, 25.0), (40.0, 60.0)]);
+    }
 
     #[test]
     fn the_copy_flyout_is_a_menu_flyout() {
