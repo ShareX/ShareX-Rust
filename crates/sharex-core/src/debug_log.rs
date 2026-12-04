@@ -105,6 +105,53 @@ pub fn write_line(message: &str) {
     get().write_line(Local::now(), message);
 }
 
+/// How many panics get a full backtrace. Some code catches panics it expects (image effects, path operations), so
+/// the count keeps a run that hits many of them from slowing down; later ones get one when `RUST_BACKTRACE` asks.
+const PANIC_BACKTRACES: usize = 5;
+
+/// `ApplicationDiagnostics.Initialize` (`AppDomain.UnhandledException`, `DebugHelper.WriteException`): every panic
+/// is written to the debug log, with where it happened and a backtrace, so a log attached to a bug report shows it.
+/// The previous hook still runs (it prints to the console). Call it once, early.
+pub fn log_panics() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let backtrace = if COUNT.fetch_add(1, Ordering::Relaxed) < PANIC_BACKTRACES {
+            std::backtrace::Backtrace::force_capture()
+        } else {
+            std::backtrace::Backtrace::capture()
+        };
+        let thread = std::thread::current();
+        let text = panic_message(thread.name(), info.payload_as_str().unwrap_or("Box<dyn Any>"), info.location(), &backtrace.to_string());
+        // A panic while the log is locked (inside a listener or the file write) must not wait for that lock.
+        match LOG.try_lock() {
+            Ok(mut log) => log.write_line(Local::now(), &text),
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().write_line(Local::now(), &text),
+            Err(std::sync::TryLockError::WouldBlock) => eprintln!("{text}"),
+        }
+        previous(info);
+    }));
+}
+
+/// The log message for a panic: `ERROR: Unhandled exception:`, as an error that reaches `DebugHelper.WriteException`
+/// is written, then the thread, the message, where it happened and the backtrace when there is one.
+fn panic_message(thread: Option<&str>, message: &str, location: Option<&std::panic::Location>, backtrace: &str) -> String {
+    let mut text = format!("ERROR: Unhandled exception:
+thread '{}' panicked", thread.unwrap_or("<unnamed>"));
+    if let Some(l) = location {
+        text.push_str(&format!(" at {}:{}:{}", l.file(), l.line(), l.column()));
+    }
+    text.push_str(&format!(":
+{message}"));
+    let backtrace = backtrace.trim_end();
+    if !backtrace.is_empty() && backtrace != "disabled backtrace" && backtrace != "unsupported backtrace" {
+        text.push_str(&format!("
+{backtrace}"));
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,6 +160,30 @@ mod tests {
 
     fn time() -> DateTime<Local> {
         Local.with_ymd_and_hms(2026, 11, 23, 9, 5, 7).unwrap() + chrono::Duration::milliseconds(42)
+    }
+
+    #[test]
+    fn a_panic_is_written_as_an_unhandled_exception() {
+        let location = std::panic::Location::caller();
+        let text = panic_message(Some("main"), "index out of bounds", Some(location), "disabled backtrace");
+        assert_eq!(text, format!("ERROR: Unhandled exception:
+thread 'main' panicked at {}:{}:{}:
+index out of bounds", location.file(), location.line(), location.column()));
+        let text = panic_message(None, "boom", None, "   0: sharex::main
+");
+        assert_eq!(text, "ERROR: Unhandled exception:
+thread '<unnamed>' panicked:
+boom
+   0: sharex::main");
+    }
+
+    #[test]
+    fn a_panic_on_another_thread_reaches_the_log() {
+        log_panics();
+        let _ = std::thread::Builder::new().name("panic-log-test".into()).spawn(|| panic!("panic-log-test marker")).unwrap().join();
+        let text = get().text().to_string();
+        assert!(text.contains("thread 'panic-log-test' panicked at "), "{text}");
+        assert!(text.contains("panic-log-test marker"), "{text}");
     }
 
     #[test]
