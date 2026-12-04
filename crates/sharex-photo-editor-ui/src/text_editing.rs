@@ -3,7 +3,6 @@
 //! text without a transform, else a dark box below the text, and ends the editing on Escape (cancel), Ctrl+Enter
 //! (commit), a command, another document or a history change.
 
-use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::prelude::*;
@@ -290,20 +289,20 @@ pub(crate) fn placement(text: &TextContent, doc_to_screen: impl Fn(f32, f32) -> 
 /// `PhotoEditorTheme`'s `TextBox` style: `MinHeight` 22.
 const TEXT_BOX_MIN_HEIGHT: f32 = 22.0;
 
-/// The text area's margins in the box (left, top, bottom), with the 1 px and 2 px borders at `border1` and `border2`
-/// (at the window's scale).
+/// The text area's margins inside the box's 1 px border (left, top, bottom), with the 1 px and 2 px borders at
+/// `border1` and `border2` (at the window's scale).
 ///
 /// The box is its lines and a 1 px border above and below them (`BorderThickness` 1, `Padding` 0), at least its
-/// `MinHeight`. The focused 2 px border is drawn over the box, not laid out (Fluent's `:focus` thickens
-/// `PART_BorderElement`, which sits behind the text, not around it), so the box keeps its height with and without the
-/// keyboard and the keyboard flyout opens where the reference's does (#1330). The text sits where the reference's does
-/// (measured with the focused box) with the area inside the 2 px border and 2 more down, and 4 left of that across
-/// (the area's own padding), and stays there without the keyboard, as the reference's does. The bottom margin takes
-/// back what the top one adds past the 1 px border, so the box is the area's height and 2 px however many lines it
-/// wraps to.
+/// `MinHeight`, which clips the text. The focused 2 px border is not laid out (Fluent's `:focus` thickens
+/// `PART_BorderElement`, which sits behind the text, not around it): its inner pixel is drawn under the text, so the
+/// box keeps its height with and without the keyboard and the keyboard flyout opens where the reference's does
+/// (#1330), and a descender that reaches the border is drawn over that pixel, as in the reference (measured). The text
+/// stays where it was with the keyboard, with the area inside the 2 px border and 2 more down, and 4 left of that
+/// across (the area's own padding), and there without the keyboard, as the reference's does. The bottom margin takes
+/// back the top one, so the box is the area's height and 2 px however many lines it wraps to.
 fn area_margins(border1: f32, border2: f32) -> (f32, f32, f32) {
-    let top = border2 + 2.0;
-    (border2 - AREA_PADDING, top, 2.0 * border1 - top)
+    let top = border2 + 2.0 - border1;
+    (border2 - AREA_PADDING - border1, top, -top)
 }
 
 /// The text area's editor padding at its left and right (`Size::XSmall`).
@@ -501,11 +500,12 @@ impl PhotoEditorWindow {
                 .fold(0.0f32, f32::max);
             (widest + 8.0).max(20.0)
         });
-        // The box lays out no border: its 1 px is room around the text ([`area_margins`]), and the frame (1 px, 2 px
-        // with the keyboard) is drawn over it, the text included, as the reference's focused border is drawn over its
-        // text: a descender that reaches it is hidden under it, as in the reference (measured).
+        // The box lays out its 1 px border; with the keyboard, the rest of the 2 px border is drawn inside it, under the
+        // text ([`area_margins`]).
         let scale = window.scale_factor();
-        boxed = boxed.w(px(width)).min_h(px(place.min_height)).overflow_hidden();
+        let border1 = sharex_ui::border::width_at(1.0, scale);
+        let border2 = sharex_ui::border::width_at(2.0, scale);
+        boxed = boxed.w(px(width)).min_h(px(place.min_height)).border(px(border1)).border_color(hsla(accent)).overflow_hidden();
         let lines = value.split('\n').count().max(1) as f32;
         let line_height = place.line_height.unwrap_or(place.font_size * 1.4);
         // The smallest size pads least (4 across, none down), which the area's place takes back so the text sits where
@@ -513,7 +513,7 @@ impl PhotoEditorWindow {
         // It is wider than the box, clipped by it, so its text never scrolls ([`area_span`]).
         // ShareX's text box flyout on a right press, as every text box has it.
         let area_width = area_span(width, place.width.is_none());
-        let (left, top, bottom) = area_margins(sharex_ui::border::width_at(1.0, scale), sharex_ui::border::width_at(2.0, scale));
+        let (left, top, bottom) = area_margins(border1, border2);
         let area = sharex_ui::text_menu::textarea(
             gpui::component::Sizable::with_size(Textarea::new(&input).appearance(false), gpui::component::Size::XSmall)
                 .w(px(area_width))
@@ -525,18 +525,25 @@ impl PhotoEditorWindow {
                 .when_some(place.line_height, |d, h| d.line_height(px(h))),
             &input,
         );
-        let frame = div().absolute().inset_0().rounded(radius).scaled_border(if focused { 2.0 } else { 1.0 }).border_color(hsla(accent));
+        let ring = focused.then(|| {
+            div().absolute().inset_0().rounded((radius - px(border1)).max(px(0.0))).border(px(border2 - border1)).border_color(hsla(accent))
+        });
         // Shift+F10 and the menu key open the flyout centred below the box, as the reference's opens below its
         // `TextBox`: not below the area, which runs past the box (#1316). The box's bounds as laid out in this frame,
-        // measured by a child laid out before the area.
+        // measured inside its border by a child laid out before the area.
         let anchor = std::rc::Rc::new(std::cell::Cell::new(None));
         let probe = {
             let anchor = anchor.clone();
-            gpui::canvas(move |bounds, _, _| anchor.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0()
+            gpui::canvas(move |inner, _, _| anchor.set(Some(box_bounds(inner, border1))), |_, _, _, _| {}).absolute().inset_0()
         };
         let area = area.keyboard_anchor(move || anchor.get());
-        Some(boxed.child(probe).child(area).child(frame).into_any_element())
+        Some(boxed.child(probe).children(ring).child(area).into_any_element())
     }
+}
+
+/// The box's bounds, its 1 px border included, for a box whose inside (within that border, `border` wide) is `inner`.
+fn box_bounds(inner: Bounds<gpui::Pixels>, border: f32) -> Bounds<gpui::Pixels> {
+    sharex_ui::text_menu::frame_region(inner, px(border), px(0.0))
 }
 
 #[cfg(test)]
@@ -603,15 +610,15 @@ mod tests {
         // focused 2px border drawn over it); ours was 38 with the 2px border laid out, and 36 without the keyboard.
         let line = 48.0 * 1.2 * 0.551;
         let (left, top, bottom) = area_margins(1.0, 2.0);
-        let height = top + line + bottom;
+        let height = 1.0 + top + line + bottom + 1.0;
         assert!((height - (line + 2.0)).abs() < 1e-4 && height.round() == 34.0, "{height}");
-        // The text stays where it was with the keyboard, which is where the reference's is: the area inside the 2px
-        // border and 2 down, its 4px padding taken back across. The margins don't depend on the keyboard.
-        assert_eq!((left, top), (2.0 - AREA_PADDING, 4.0));
+        // The text stays where it was with the keyboard: the area inside the 2px border and 2 down, its 4px padding
+        // taken back across, from the box's edge. The margins don't depend on the keyboard.
+        assert_eq!((1.0 + left, 1.0 + top), (2.0 - AREA_PADDING, 4.0));
         // At 125% the 1px border is one device pixel (0.8 logical) and the 2px border two (1.6).
         let (b1, b2) = (sharex_ui::border::width_at(1.0, 1.25), sharex_ui::border::width_at(2.0, 1.25));
-        let (_, top, bottom) = area_margins(b1, b2);
-        assert!((top + bottom - 1.6).abs() < 1e-4 && (top - 3.6).abs() < 1e-4, "{top} {bottom}");
+        let (left, top, bottom) = area_margins(b1, b2);
+        assert!(top + bottom == 0.0 && (b1 + top - 3.6).abs() < 1e-4 && (b1 + left - (1.6 - AREA_PADDING)).abs() < 1e-4, "{left} {top}");
         // A box for a small line is the theme's `MinHeight` (22), a paragraph's box its own box's height.
         let mut text = TextContent::default();
         text.font_size = 10.0;
@@ -621,8 +628,13 @@ mod tests {
         assert_eq!(placement(&text, |x, y| (x, y), 1.0).min_height, 15.0);
         // From the keyboard, the flyout opens below the box, centred on it (the reference's box at 449,440, 146x34 and
         // its 122 wide flyout at 461,474, measured), though the area runs 10 past the box.
-        let outer = Bounds::new(point(px(449.0), px(440.0)), size(px(146.0), px(34.0)));
+        let inner = Bounds::new(point(px(450.0), px(441.0)), size(px(144.0), px(32.0)));
+        let outer = box_bounds(inner, 1.0);
+        assert_eq!(outer, Bounds::new(point(px(449.0), px(440.0)), size(px(146.0), px(34.0))));
         assert_eq!(sharex_ui::text_menu::keyboard_position(outer, px(122.0)), point(px(461.0), px(474.0)));
+        // At 125% the 1px border is a whole device pixel: 0.8 logical.
+        let o = box_bounds(inner, b1).origin;
+        assert!((f32::from(o.x) - 449.2).abs() < 1e-4 && (f32::from(o.y) - 440.2).abs() < 1e-4, "{o:?}");
     }
 
     #[test]
