@@ -12,6 +12,8 @@ mod windows_drop;
 mod drop_queue;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod linux_drop;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod linux_drag;
 #[cfg(windows)]
 mod windows_keypad;
 #[cfg(windows)]
@@ -136,8 +138,9 @@ pub(crate) fn display_metrics(display: gpui::DisplayId, visible: gpui::Bounds<gp
     }
 }
 
-/// Whether ShareX can drag files out of a window here ([`crate::file_drag`]): Windows only so far (#422).
-pub(crate) const FILE_DRAG: bool = cfg!(windows);
+/// Whether ShareX can drag files out of a window here ([`crate::file_drag`]): Windows, X11 and Wayland; not macOS yet
+/// (#422).
+pub(crate) const FILE_DRAG: bool = cfg!(any(windows, target_os = "linux", target_os = "freebsd"));
 
 /// The system's drag rectangle in pixels, as Avalonia's `GetTapSize(PointerType.Mouse)` gives it: `SM_CXDRAG` and
 /// `SM_CYDRAG` on Windows, 4 x 4 elsewhere.
@@ -181,7 +184,7 @@ pub(crate) fn pointer_left_window(window: &gpui::Window) -> bool {
 }
 
 /// Starts dragging `files` out of `window` with `effects`, and calls `on_end` when it is over. Windows has ShareX's own
-/// drag; elsewhere this does nothing and returns false.
+/// drag, X11 and Wayland GPUI's Linux platform's (`linux_drag`); on macOS this does nothing and returns false.
 pub(crate) fn start_file_drag(
     window: &gpui::Window,
     cx: &mut gpui::App,
@@ -193,7 +196,11 @@ pub(crate) fn start_file_drag(
     {
         windows_drag::start_file_drag(window, cx, files, effects, on_end)
     }
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        linux_drag::start_file_drag(window, cx, files, effects, on_end)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
     {
         let _ = (window, cx, effects, on_end);
         log::debug!("dragging {} file(s) out of a window is not supported on this system", files.len());
@@ -230,7 +237,11 @@ pub(crate) fn file_drag_source() -> Option<gpui::WindowId> {
     {
         windows_drag::file_drag_source()
     }
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        linux_drag::file_drag_source()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
     {
         None
     }

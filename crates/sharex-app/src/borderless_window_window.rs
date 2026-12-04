@@ -23,6 +23,7 @@ use sharex_ui::fields::by_value;
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{dialog, fields, form, hsla, icon, Theme};
 use std::sync::Arc;
+use sharex_ui::text_undo::SetText as _;
 
 const LIST_POPUP: &str = "BorderlessWindowList";
 
@@ -135,7 +136,7 @@ impl BorderlessWindow {
         let Some(item) = self.windows.get(index) else { return };
         self.selected = Some(item.window.display_name().into());
         let title = item.window.title.clone();
-        self.title_box.update(cx, |s, cx| s.set_value(title, window, cx));
+        self.title_box.set_text(title, window, cx);
         self.error.clear();
         self.list_open = false;
         cx.notify();

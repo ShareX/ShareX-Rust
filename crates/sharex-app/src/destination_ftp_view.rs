@@ -40,6 +40,7 @@ use sharex_uploaders::oauth::secrets::SecretStore;
 use sharex_uploaders::remote::{self, ConnectionTest, TransferOptions};
 use std::path::PathBuf;
 use std::rc::Rc;
+use sharex_ui::text_undo::SetText as _;
 
 /// The uploader id of an FTP instance.
 pub(crate) const UPLOADER_ID: &str = "FTP";
@@ -656,7 +657,7 @@ fn render_row<V: 'static>(
             let selected = which.index_of(state.read(cx).value().as_ref());
             let pick: combo::OnSelect = Rc::new(move |index, window, cx| {
                 if let Some(text) = which.text_at(index) {
-                    state.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
+                    state.set_text(text.to_string(), window, cx);
                 }
             });
             let editor = combo_control(
