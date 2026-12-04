@@ -3,11 +3,10 @@
 //! text without a transform, else a dark box below the text, and ends the editing on Escape (cancel), Ctrl+Enter
 //! (commit), a command, another document or a history change.
 
-use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::prelude::*;
-use gpui::{AnyElement, Bounds, Context, Entity, Pixels, Subscription, Window, div, px};
+use gpui::{AnyElement, Bounds, Context, Entity, Subscription, Window, div, px};
 use sharex_photo_editor::document::PhotoDocument;
 use sharex_photo_editor::layer::{LayerContent, LayerId};
 use sharex_photo_editor::text::{TextAlignment, TextContent};
@@ -23,12 +22,39 @@ pub(crate) struct TextEditor {
     pub(crate) input: Option<Entity<TextareaState>>,
     /// For a new layer, what the panels showed before the click that made it ([`PanelFreeze`]).
     pub(crate) panels: Option<PanelFreeze>,
+    /// Where the box was placed last ([`placed_at`]).
+    placed: std::cell::Cell<Option<Placed>>,
     _subscription: Option<Subscription>,
 }
 
 impl TextEditor {
     pub(crate) fn new(core: TextEditing) -> Self {
-        TextEditor { core, input: None, panels: None, _subscription: None }
+        TextEditor { core, input: None, panels: None, placed: Default::default(), _subscription: None }
+    }
+}
+
+/// The view a box was placed in: the zoom, and where the document's origin is on the screen.
+pub(crate) type ViewKey = (f64, f64, f64);
+
+/// Where the box was placed (`Canvas.SetLeft`, `Canvas.SetTop`), in canvas pixels, and the view it was placed in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Placed {
+    view: ViewKey,
+    inline: bool,
+    left: f32,
+    top: f32,
+}
+
+/// Where the box goes in `view`, for a box that would be placed at `now`'s top left there and was placed as `last`.
+/// The reference places it in `PositionTextEditor` only, which runs when the editing begins and on `InvalidateOverlay`
+/// (a pan, a zoom, a tool's overlay), not when the text changes (`TextChanged` calls `InvalidateCanvas`). So the box
+/// stays where it was placed until the view changes: centred or right-aligned text grows the box to the right of the
+/// click instead of moving it (#1336), as the block's left is the click while the text is still empty. A box that
+/// changes between inline and below the text is placed again.
+pub(crate) fn placed_at(last: Option<Placed>, view: ViewKey, now: &BoxPlacement) -> Placed {
+    match last {
+        Some(last) if last.view == view && last.inline == now.inline => last,
+        _ => Placed { view, inline: now.inline, left: now.left, top: now.top },
     }
 }
 
@@ -70,8 +96,8 @@ impl LayerFocus {
 /// Only the Layers panel and the tab show the focus as it was (Background marked, its blend, opacity and locks in the
 /// header), until the focus changes: their controls act as C#'s do (the header's boxes on the active layer, its lock
 /// buttons on the layer they were drawn for, a row on its layer). The tab is C#'s `RefreshTabs`, which runs with
-/// `RefreshPanels`, a row clicked, a dock change and when the zoom or the documents open change. The other panels show the document as it is, since
-/// their controls act on the active layer where C#'s act on the layer they were made for (D136).
+/// `RefreshPanels`, a row clicked, a dock change with the Properties panel selected ([`dock_rebuilds_tabs`]) and when
+/// the zoom or the documents open change. The other panels show the document as it is, since their controls act on the active layer where C#'s act on the layer they were made for (D136).
 #[derive(Clone, Debug)]
 pub(crate) struct PanelFreeze {
     document: u64,
@@ -81,6 +107,8 @@ pub(crate) struct PanelFreeze {
     layers: Vec<(LayerId, usize)>,
     history: HistoryMark,
     view: ViewMark,
+    /// The dock's groups as last seen: each change of them is a `PanelDock.Rebuild`.
+    dock: std::cell::RefCell<Vec<DockGroupMark>>,
     /// `RefreshPanels` would have run, or the layers or the history changed: the Layers panel and the tab show the
     /// document as it is from then on.
     refreshed: std::cell::Cell<bool>,
@@ -133,9 +161,23 @@ pub(crate) fn history_mark(doc: &PhotoDocument) -> HistoryMark {
 /// for both; the active document's zoom and the documents open for the tabs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ViewMark {
-    pub dock: Vec<(Vec<String>, Option<String>, bool)>,
+    pub dock: Vec<DockGroupMark>,
     pub zoom: f64,
     pub documents: Vec<u64>,
+}
+
+/// A dock group as [`ViewMark`] keeps it: its panels, the one selected, and whether it is collapsed.
+pub(crate) type DockGroupMark = (Vec<String>, Option<String>, bool);
+
+/// Whether a dock rebuilt as `dock` rebuilds the tabs while a new type layer's text is edited. `PanelDock.Rebuild`
+/// refreshes each group's selected panel (`Selected ??= Panels.FirstOrDefault()`), collapsed or not, without the tabs;
+/// the Properties panel, rebuilt for the text layer, records an "Edit Type Layer" step 600 ms later, and that step
+/// rebuilds them (`RefreshPanelsExcept`). We don't record the step (D141), but the tab follows as C#'s does: only while
+/// the Properties panel is its group's selected one. With another panel picked in its group, or the panel closed,
+/// C#'s tab keeps the layer it named through a dock change; with its group collapsed, the tab follows (measured,
+/// #1331).
+fn dock_rebuilds_tabs(dock: &[DockGroupMark]) -> bool {
+    dock.iter().any(|(panels, selected, _)| selected.as_ref().or(panels.first()).is_some_and(|p| p == "properties"))
 }
 
 impl PanelFreeze {
@@ -148,6 +190,7 @@ impl PanelFreeze {
             after: LayerFocus::of(doc),
             layers: layer_tree(doc),
             history: history_mark(doc),
+            dock: std::cell::RefCell::new(view.dock.clone()),
             view,
             refreshed: Default::default(),
             panel_refreshed: Default::default(),
@@ -171,10 +214,14 @@ impl PanelFreeze {
         if doc.id() != self.document || history_mark(doc) != self.history || layer_tree(doc) != self.layers {
             self.refreshed.set(true);
         }
-        if view.dock != self.view.dock {
-            // C# rebuilds the tabs on a dock change too (measured: Channels picked shows the new layer in the tab).
+        let mut dock = self.dock.borrow_mut();
+        if view.dock != *dock {
+            // `PanelDock.Rebuild` refreshes the Layers panel, and the tabs as `dock_rebuilds_tabs` says.
             self.panel_refreshed.set(true);
-            self.tab_refreshed.set(true);
+            if dock_rebuilds_tabs(&view.dock) {
+                self.tab_refreshed.set(true);
+            }
+            *dock = view.dock.clone();
         }
         if view.zoom != self.view.zoom || view.documents != self.view.documents {
             self.tab_refreshed.set(true);
@@ -230,12 +277,32 @@ pub(crate) fn placement(text: &TextContent, doc_to_screen: impl Fn(f32, f32) -> 
             font_size: (text.font_size * zoom).max(4.0),
             line_height: Some(text.font_size * text.leading * zoom),
             width: paragraph.then_some(text.box_size.width * zoom),
-            min_height: if paragraph { text.box_size.height * zoom } else { 0.0 },
+            // A paragraph's `MinHeight` is set on the box, which wins over the theme's `TextBox` style (22).
+            min_height: if paragraph { text.box_size.height * zoom } else { TEXT_BOX_MIN_HEIGHT },
         }
     } else {
         let (x, y) = doc_to_screen(block.left, block.bottom);
         BoxPlacement { left: x, top: y + 8.0, inline: false, font_size: 14.0, line_height: None, width: Some(260.0), min_height: 80.0 }
     }
+}
+
+/// `PhotoEditorTheme`'s `TextBox` style: `MinHeight` 22.
+const TEXT_BOX_MIN_HEIGHT: f32 = 22.0;
+
+/// The text area's margins inside the box's 1 px border (left, top, bottom), with the 1 px and 2 px borders at
+/// `border1` and `border2` (at the window's scale).
+///
+/// The box is its lines and a 1 px border above and below them (`BorderThickness` 1, `Padding` 0), at least its
+/// `MinHeight`, which clips the text. The focused 2 px border is not laid out (Fluent's `:focus` thickens
+/// `PART_BorderElement`, which sits behind the text, not around it): its inner pixel is drawn under the text, so the
+/// box keeps its height with and without the keyboard and the keyboard flyout opens where the reference's does
+/// (#1330), and a descender that reaches the border is drawn over that pixel, as in the reference (measured). The text
+/// stays where it was with the keyboard, with the area inside the 2 px border and 2 more down, and 4 left of that
+/// across (the area's own padding), and there without the keyboard, as the reference's does. The bottom margin takes
+/// back the top one, so the box is the area's height and 2 px however many lines it wraps to.
+fn area_margins(border1: f32, border2: f32) -> (f32, f32, f32) {
+    let top = border2 + 2.0 - border1;
+    (border2 - AREA_PADDING - border1, top, -top)
 }
 
 /// The text area's editor padding at its left and right (`Size::XSmall`).
@@ -245,19 +312,19 @@ const AREA_PADDING: f32 = 4.0;
 /// its text by what it lacks; its bar sees that scroll and this much more (`EditorScrollbarLayout::new`).
 const KIT_MARGIN: f32 = 10.0;
 
-/// Where the text area starts, from the box's left edge, and how wide it is, in a box `width` wide (its text's room).
+/// How wide the text area is in a box `width` wide (its text's room).
 ///
-/// The area pads its text by [`AREA_PADDING`], which it takes back so the text sits where the box's does. A box sized
-/// to its text (`fits`: inline and not a paragraph, as `TextBox` sizes to its text) leaves less than
+/// The area pads its text by [`AREA_PADDING`] on each side, which its left margin takes back ([`area_margins`]) so the
+/// text sits where the box's does. A box sized to its text (`fits`: inline and not a paragraph, as `TextBox` sizes to its text) leaves less than
 /// [`KIT_MARGIN`] past the text, so GPUI Kit would scroll the text a little and show a thumb for that, where the
 /// reference's box never scrolls (#1254). There the area has [`KIT_MARGIN`] more room on its right, outside the box,
 /// which clips it: the text stays where it is and nothing scrolls. GPUI Kit lays out and scrolls a text area's lines
 /// from their start edge whatever the box's alignment (`TextAlign` applies to single-line inputs only), so the room
 /// goes on the right for centred and right-aligned text too. A paragraph's box wraps at its own width, and the box
 /// below vertical text is a fixed 260 that scrolls as the reference's does.
-fn area_span(width: f32, fits: bool) -> (f32, f32) {
+fn area_span(width: f32, fits: bool) -> f32 {
     let after = if fits { KIT_MARGIN } else { 0.0 };
-    (-AREA_PADDING, width + 2.0 * AREA_PADDING + after)
+    width + 2.0 * AREA_PADDING + after
 }
 
 impl PhotoEditorWindow {
@@ -375,10 +442,14 @@ impl PhotoEditorWindow {
         let text = self.edited_text()?;
         let view = &self.docs[self.active?].view;
         let zoom = view.zoom as f32;
-        let place = placement(text, |x, y| {
+        let mut place = placement(text, |x, y| {
             let (sx, sy) = view.doc_to_screen_point((x as f64, y as f64));
             (sx as f32, sy as f32)
         }, zoom);
+        let origin = view.doc_to_screen_point((0.0, 0.0));
+        let placed = placed_at(editor.placed.get(), (view.zoom, origin.0, origin.1), &place);
+        editor.placed.set(Some(placed));
+        (place.left, place.top) = (placed.left, placed.top);
         let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
         let (bold, italic, family, align) = (text.bold || text.faux_bold, text.italic || text.faux_italic, text.font_family.clone(), text.alignment);
         // With the keyboard, the box takes the theme's focused `TextBox` look over its own (measured on the reference:
@@ -388,15 +459,15 @@ impl PhotoEditorWindow {
         // reaches only its caret (#1241, measured with a red layer: light grey focused and unfocused).
         let focused = gpui::Focusable::focus_handle(input.read(cx), cx).is_focused(window);
         let foreground = sharex_theme::photo_editor::colors::TEXT;
+        // `PhotoEditorTheme`'s `CornerRadius` 2 without the keyboard; with it, the focused look measured 3.
+        let radius = px(if focused { 3.0 } else { 2.0 });
         let mut boxed = div()
             .absolute()
             .left(px(place.left))
             .top(px(place.top))
             .min_w(px(20.0))
-            .min_h(px(place.min_height))
-            .rounded(px(if focused { 3.0 } else { 0.0 }))
-            .map(|d| if focused { d.scaled_border(2.0).bg(hsla(sharex_theme::photo_editor::colors::FIELD)) } else { d.scaled_border(1.0) })
-            .border_color(hsla(accent))
+            .rounded(radius)
+            .when(focused, |d| d.bg(hsla(sharex_theme::photo_editor::colors::FIELD)))
             .text_size(px(place.font_size))
             .text_color(hsla(foreground))
             // The box takes its presses (caret, selection, its menu): the canvas under it sees none.
@@ -430,43 +501,55 @@ impl PhotoEditorWindow {
                 .fold(0.0f32, f32::max);
             (widest + 8.0).max(20.0)
         });
-        boxed = boxed.w(px(width)).overflow_hidden();
+        // The box lays out its 1 px border; with the keyboard, the rest of the 2 px border is drawn inside it, under the
+        // text ([`area_margins`]).
+        let scale = window.scale_factor();
+        let border1 = sharex_ui::border::width_at(1.0, scale);
+        let border2 = sharex_ui::border::width_at(2.0, scale);
+        boxed = boxed.w(px(width)).min_h(px(place.min_height)).border(px(border1)).border_color(hsla(accent)).overflow_hidden();
         let lines = value.split('\n').count().max(1) as f32;
         let line_height = place.line_height.unwrap_or(place.font_size * 1.4);
-        let height = (lines * line_height).max(place.min_height - 2.0);
         // The smallest size pads least (4 across, none down), which the area's place takes back so the text sits where
         // the reference's does (measured); its text size is the box's (the area's style comes last).
         // It is wider than the box, clipped by it, so its text never scrolls ([`area_span`]).
         // ShareX's text box flyout on a right press, as every text box has it.
-        let (left, area_width) = area_span(width, place.width.is_none());
+        let area_width = area_span(width, place.width.is_none());
+        let (left, top, bottom) = area_margins(border1, border2);
         let area = sharex_ui::text_menu::textarea(
             gpui::component::Sizable::with_size(Textarea::new(&input).appearance(false), gpui::component::Size::XSmall)
                 .w(px(area_width))
                 .ml(px(left))
-                .mt(px(2.0))
-                .min_h(px(height))
+                .mt(px(top))
+                .mb(px(bottom))
+                // At least the box's inside, so a press anywhere in a taller box (a paragraph's, the one below vertical
+                // text) is on the text; the margins cancel, so the box keeps its height.
+                .min_h(px((lines * line_height).max(place.min_height - 2.0 * border1)))
                 .text_size(px(place.font_size))
                 .when_some(place.line_height, |d, h| d.line_height(px(h))),
             &input,
         );
+        // The whole 2 px border, over the box's own 1 px one (drawn over it again, so their corners meet without a
+        // seam); the box's clip, inside its 1 px border, leaves its inner pixel under the text.
+        let ring = focused.then(|| {
+            let out = px(-border1);
+            div().absolute().top(out).left(out).right(out).bottom(out).rounded(radius).border(px(border2)).border_color(hsla(accent))
+        });
         // Shift+F10 and the menu key open the flyout centred below the box, as the reference's opens below its
         // `TextBox`: not below the area, which runs past the box (#1316). The box's bounds as laid out in this frame,
         // measured inside its border by a child laid out before the area.
         let anchor = std::rc::Rc::new(std::cell::Cell::new(None));
-        let border = if focused { 2.0 } else { 1.0 };
         let probe = {
             let anchor = anchor.clone();
-            gpui::canvas(move |inner, window, _| anchor.set(Some(box_bounds(inner, border, window.scale_factor()))), |_, _, _, _| {}).absolute().inset_0()
+            gpui::canvas(move |inner, _, _| anchor.set(Some(box_bounds(inner, border1))), |_, _, _, _| {}).absolute().inset_0()
         };
         let area = area.keyboard_anchor(move || anchor.get());
-        Some(boxed.child(probe).child(area).into_any_element())
+        Some(boxed.child(probe).children(ring).child(area).into_any_element())
     }
 }
 
-/// The box's bounds, border included, for a box whose inside (within its border) is `inner` and whose border is
-/// `border` logical pixels at `scale` (laid out as `scaled_border` lays it out).
-fn box_bounds(inner: Bounds<Pixels>, border: f32, scale: f32) -> Bounds<Pixels> {
-    sharex_ui::text_menu::frame_region(inner, px(sharex_ui::border::width_at(border, scale)), px(0.0))
+/// The box's bounds, its 1 px border included, for a box whose inside (within that border, `border` wide) is `inner`.
+fn box_bounds(inner: Bounds<gpui::Pixels>, border: f32) -> Bounds<gpui::Pixels> {
+    sharex_ui::text_menu::frame_region(inner, px(border), px(0.0))
 }
 
 #[cfg(test)]
@@ -515,31 +598,78 @@ mod tests {
             // As it was: unless the 20 left room, the thumb showed (and the text scrolled 2px).
             let before = kit_scroll(line, width);
             assert_eq!(before.1 > 0.0, width == line + 8.0, "{line}: {before:?}");
-            let (left, area) = area_span(width, true);
-            let room = area - 2.0 * AREA_PADDING;
+            let room = area_span(width, true) - 2.0 * AREA_PADDING;
             assert_eq!(kit_scroll(line, room), (0.0, 0.0), "{line}");
-            // The text starts at the box's left, as it did, for every alignment (the kit lays a text area's lines out
-            // from their start): only the room past it grows, outside the box.
-            assert_eq!(left + AREA_PADDING, 0.0, "{line}");
+            // Only the room past the text grows, outside the box, for every alignment (the kit lays a text area's
+            // lines out from their start).
             assert_eq!(room, width + KIT_MARGIN, "{line}");
         }
         // A paragraph wraps at its box's width, and the box below vertical text scrolls as the reference's does: their
         // areas are the box's.
-        assert_eq!(area_span(260.0, false), (-AREA_PADDING, 260.0 + 2.0 * AREA_PADDING));
+        assert_eq!(area_span(260.0, false), 260.0 + 2.0 * AREA_PADDING);
     }
 
     #[test]
-    fn from_the_keyboard_the_flyout_opens_centred_below_the_box() {
+    fn the_box_is_its_lines_and_a_1px_border_with_and_without_the_keyboard() {
         use gpui::{point, size};
-        // The reference's box sized to "Wide W text" (449,440 146x34 with its focused 2px border) and its flyout's top
-        // left for a 122 wide flyout (measured): below the box, centred on it, though the area runs 10 past the box.
-        let inner = Bounds::new(point(px(451.0), px(442.0)), size(px(142.0), px(30.0)));
-        let outer = box_bounds(inner, 2.0, 1.0);
+        // "Wide W text" at 48 px on a document at 55.1%: a 31.7 line. The reference's box is 34 high (measured, its
+        // focused 2px border drawn over it); ours was 38 with the 2px border laid out, and 36 without the keyboard.
+        let line = 48.0 * 1.2 * 0.551;
+        let (left, top, bottom) = area_margins(1.0, 2.0);
+        let height = 1.0 + top + line + bottom + 1.0;
+        assert!((height - (line + 2.0)).abs() < 1e-4 && height.round() == 34.0, "{height}");
+        // The text stays where it was with the keyboard: the area inside the 2px border and 2 down, its 4px padding
+        // taken back across, from the box's edge. The margins don't depend on the keyboard.
+        assert_eq!((1.0 + left, 1.0 + top), (2.0 - AREA_PADDING, 4.0));
+        // At 125% the 1px border is one device pixel (0.8 logical) and the 2px border two (1.6).
+        let (b1, b2) = (sharex_ui::border::width_at(1.0, 1.25), sharex_ui::border::width_at(2.0, 1.25));
+        let (left, top, bottom) = area_margins(b1, b2);
+        assert!(top + bottom == 0.0 && (b1 + top - 3.6).abs() < 1e-4 && (b1 + left - (1.6 - AREA_PADDING)).abs() < 1e-4, "{left} {top}");
+        // A box for a small line is the theme's `MinHeight` (22), a paragraph's box its own box's height.
+        let mut text = TextContent { font_size: 10.0, ..Default::default() };
+        assert_eq!(placement(&text, |x, y| (x, y), 1.0).min_height, 22.0);
+        text.box_size = sharex_photo_editor::geometry::Size::new(100.0, 15.0);
+        assert!(text.is_paragraph());
+        assert_eq!(placement(&text, |x, y| (x, y), 1.0).min_height, 15.0);
+        // From the keyboard, the flyout opens below the box, centred on it (the reference's box at 449,440, 146x34 and
+        // its 122 wide flyout at 461,474, measured), though the area runs 10 past the box.
+        let inner = Bounds::new(point(px(450.0), px(441.0)), size(px(144.0), px(32.0)));
+        let outer = box_bounds(inner, 1.0);
         assert_eq!(outer, Bounds::new(point(px(449.0), px(440.0)), size(px(146.0), px(34.0))));
         assert_eq!(sharex_ui::text_menu::keyboard_position(outer, px(122.0)), point(px(461.0), px(474.0)));
         // At 125% the 1px border is a whole device pixel: 0.8 logical.
-        let o = box_bounds(inner, 1.0, 1.25).origin;
-        assert!((f32::from(o.x) - 450.2).abs() < 1e-4 && (f32::from(o.y) - 441.2).abs() < 1e-4, "{o:?}");
+        let o = box_bounds(inner, b1).origin;
+        assert!((f32::from(o.x) - 449.2).abs() < 1e-4 && (f32::from(o.y) - 440.2).abs() < 1e-4, "{o:?}");
+    }
+
+    #[test]
+    fn the_box_stays_where_it_was_placed_until_the_view_changes() {
+        // Centred text clicked at x 100 on a document at 100%: the block's left is the click while the text is empty.
+        let mut text = TextContent {
+            font_size: 20.0,
+            alignment: TextAlignment::Center,
+            position: sharex_photo_editor::geometry::Point::new(100.0, 50.0),
+            ..Default::default()
+        };
+        let view = (1.0, 0.0, 0.0);
+        let at = |text: &TextContent, scale: f32, shift: f32| placement(text, move |x, y| (x * scale + shift, y * scale + shift), scale);
+        let start = placed_at(None, view, &at(&text, 1.0, 0.0));
+        assert_eq!(start.left, 99.0);
+        // Typed: the block is centred on the click now, but the box stays (it grows to the right).
+        text.text = "Wide W text".into();
+        let typed = at(&text, 1.0, 0.0);
+        assert!(typed.left < 90.0, "{}", typed.left);
+        assert_eq!(placed_at(Some(start), view, &typed), start);
+        // A pan or a zoom places it again, on the block as it is then.
+        let panned = at(&text, 1.0, 30.0);
+        let placed = placed_at(Some(start), (1.0, 30.0, 30.0), &panned);
+        assert_eq!((placed.left, placed.top), (panned.left, panned.top));
+        let zoomed = at(&text, 2.0, 0.0);
+        assert_eq!(placed_at(Some(start), (2.0, 0.0, 0.0), &zoomed).left, zoomed.left);
+        // Vertical text, below the block: placed again.
+        text.vertical = true;
+        let below = at(&text, 1.0, 0.0);
+        assert_eq!(placed_at(Some(start), view, &below).top, below.top);
     }
 
     /// A document with its Background, and a new type layer added over it as the Type tool adds one, with the focus
@@ -609,7 +739,14 @@ mod tests {
 
     #[test]
     fn a_rebuild_of_the_panels_or_the_dock_shows_the_layers_as_they_are() {
-        let view = ViewMark { dock: vec![(vec!["layers".into(), "channels".into()], Some("layers".into()), false)], zoom: 1.0, documents: vec![1] };
+        let view = ViewMark {
+            dock: vec![
+                (vec!["properties".into(), "adjustments".into()], Some("properties".into()), false),
+                (vec!["layers".into(), "channels".into()], Some("layers".into()), false),
+            ],
+            zoom: 1.0,
+            documents: vec![1],
+        };
         // `RefreshPanels` (a mask thumbnail, a channel or a path clicked): the panel and the tab.
         let (doc, _, id, before) = new_type_layer();
         let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
@@ -621,11 +758,11 @@ mod tests {
         freeze.refreshed(Refresh::LayersPanel);
         assert!(freeze.shown(&doc, &view).is_none());
         assert_eq!(freeze.tab(&doc, &view), Some(&before));
-        // `PanelDock.Rebuild` (a tab picked, a group collapsed, a panel moved or closed): the panels and the tabs (measured
-        // on the C# app), also after the dock is back as it was.
+        // `PanelDock.Rebuild` (a tab picked, a group collapsed, a panel moved or closed) with the Properties panel shown:
+        // the panels and the tabs (measured on the C# app), also after the dock is back as it was.
         let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
         let mut other = view.clone();
-        other.dock[0].1 = Some("channels".into());
+        other.dock[1].1 = Some("channels".into());
         assert!(freeze.shown(&doc, &other).is_none());
         assert!(freeze.shown(&doc, &view).is_none());
         assert!(freeze.tab(&doc, &view).is_none());
@@ -634,6 +771,43 @@ mod tests {
         let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
         assert!(freeze.tab(&doc, &other).is_none());
         assert!(freeze.shown(&doc, &view).is_none());
+    }
+
+    #[test]
+    fn a_dock_change_names_the_new_layer_in_the_tab_only_with_the_properties_panel_selected() {
+        // #1331: the tabs follow the Properties panel's "Edit Type Layer" step, which the panel records when the dock
+        // rebuilds it, as its group's selected panel. With Adjustments picked in its group, Channels then Layers
+        // rebuild the Layers panel and leave the tab as it was; with the group collapsed, the tab follows (measured on
+        // the C# app).
+        let (doc, _, id, before) = new_type_layer();
+        let dock = |properties: Option<&str>, collapsed: bool, layers: &str| ViewMark {
+            dock: vec![
+                (vec!["properties".into(), "adjustments".into()], properties.map(Into::into), collapsed),
+                (vec!["layers".into(), "channels".into()], Some(layers.into()), false),
+            ],
+            zoom: 1.0,
+            documents: vec![1],
+        };
+        let start = dock(Some("adjustments"), false, "layers");
+        let freeze = PanelFreeze::new(&doc, id, before.clone(), start.clone());
+        assert_eq!(freeze.tab(&doc, &dock(Some("adjustments"), false, "channels")), Some(&before));
+        assert_eq!(freeze.tab(&doc, &start), Some(&before));
+        assert!(freeze.shown(&doc, &start).is_none(), "the Layers panel was rebuilt");
+        // Properties picked then is a rebuild with it selected: the tab follows.
+        assert!(freeze.tab(&doc, &dock(Some("properties"), false, "layers")).is_none());
+        // Selected in a collapsed group (or first in a group with none selected, as `Rebuild` selects it), it is
+        // rebuilt too.
+        for (properties, collapsed) in [(Some("properties"), true), (None, false)] {
+            let start = dock(properties, collapsed, "layers");
+            let freeze = PanelFreeze::new(&doc, id, before.clone(), start.clone());
+            assert_eq!(freeze.tab(&doc, &start), Some(&before), "no rebuild yet");
+            assert!(freeze.tab(&doc, &dock(properties, collapsed, "channels")).is_none(), "{properties:?} {collapsed}");
+        }
+        // Properties, then Adjustments, then Properties again: each change is a rebuild, though the dock ends as it began.
+        let start = dock(Some("properties"), false, "layers");
+        let freeze = PanelFreeze::new(&doc, id, before.clone(), start.clone());
+        assert_eq!(freeze.tab(&doc, &dock(Some("adjustments"), false, "layers")), Some(&before));
+        assert!(freeze.tab(&doc, &start).is_none());
     }
 
     #[test]
