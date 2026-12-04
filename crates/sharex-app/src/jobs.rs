@@ -217,7 +217,7 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         HotkeyType::ExitShareX => crate::force_close(cx),
         HotkeyType::ToggleActionsToolbar => crate::actions_toolbar::toggle(cx),
         HotkeyType::ToggleTrayMenu => {
-            let p = sharex_capture::cursor_position().unwrap_or((0, 0));
+            let p = sharex_capture::cursor_position().or_else(sharex_ui::native::pointer_position).unwrap_or((0, 0));
             crate::tray_menu::show(p, cx);
         }
         HotkeyType::None => {}
