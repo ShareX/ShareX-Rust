@@ -828,6 +828,7 @@ impl FfmpegOptionsWindow {
         for field in NumericField::ALL {
             let text = field.get(&model.options).to_string();
             let state = cx.new(|cx| InputState::new(window, cx).default_value(text));
+            sharex_ui::text_undo::number_box(&state, cx);
             subs.push(cx.subscribe_in(
                 &state,
                 window,

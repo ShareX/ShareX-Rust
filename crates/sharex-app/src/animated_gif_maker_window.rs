@@ -116,6 +116,8 @@ impl AnimatedGifMakerWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let delay_input = cx.new(|cx| InputState::new(window, cx).default_value(DEFAULT_DELAY.to_string()));
         let repeat_input = cx.new(|cx| InputState::new(window, cx).default_value("0"));
+        sharex_ui::text_undo::number_box(&delay_input, cx);
+        sharex_ui::text_undo::number_box(&repeat_input, cx);
         let subscriptions = vec![
             cx.subscribe_in(&delay_input, window, |this: &mut Self, input, e: &InputEvent, window, cx| this.count_event(true, input, e, window, cx)),
             cx.subscribe_in(&repeat_input, window, |this: &mut Self, input, e: &InputEvent, window, cx| this.count_event(false, input, e, window, cx)),

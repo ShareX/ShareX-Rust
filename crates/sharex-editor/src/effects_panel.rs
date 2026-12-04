@@ -263,7 +263,14 @@ impl EditorView {
                 (ParamKind::Text { .. } | ParamKind::FilePath { .. }, Value::Text(t)) => Some(t.clone()),
                 _ => None,
             };
-            inputs.push(text.map(|t| self.effect_input(i, t, window, cx)));
+            // A number is a `NumericUpDown` in C#, text and a file path are `TextBox`es.
+            inputs.push(text.map(|t| {
+                let input = self.effect_input(i, t, window, cx);
+                if matches!(p.kind, ParamKind::Number { .. }) {
+                    sharex_ui::text_undo::number_box(&input.0, cx);
+                }
+                input
+            }));
         }
         let original = self.editor.document.image.clone();
         static SESSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

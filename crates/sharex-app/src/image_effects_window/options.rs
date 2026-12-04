@@ -93,8 +93,21 @@ pub(super) fn build(effect: Option<&PresetEffect>, window: &mut Window, cx: &mut
         .iter()
         .enumerate()
         .map(|(row, prop)| {
-            let inputs: Vec<Entity<InputState>> =
-                texts(effect, prop).into_iter().map(|t| cx.new(|cx| InputState::new(window, cx).default_value(t))).collect();
+            // Numbers, points, sizes and margins are `NumericUpDown`s in C#, text, files and folders `TextBox`es.
+            let numeric = matches!(
+                prop.kind,
+                PropKind::Int { .. } | PropKind::Byte { .. } | PropKind::Float { .. } | PropKind::Point | PropKind::Size | PropKind::Margins
+            );
+            let inputs: Vec<Entity<InputState>> = texts(effect, prop)
+                .into_iter()
+                .map(|t| {
+                    let state = cx.new(|cx| InputState::new(window, cx).default_value(t));
+                    if numeric {
+                        sharex_ui::text_undo::number_box(&state, cx);
+                    }
+                    state
+                })
+                .collect();
             let subscriptions = inputs
                 .iter()
                 .map(|state| {
@@ -402,8 +415,14 @@ impl ImageEffectsWindow {
         let Some(row) = self.gradient.as_ref().map(|g| g.row) else { return };
         let Some(prop) = self.editors.get(row).map(|e| e.prop) else { return };
         let stops = self.model.effect().map(|e| sorted_stops(&e.gradient(prop.name))).unwrap_or_default();
-        let locations: Vec<Entity<InputState>> =
-            stops.iter().map(|s| cx.new(|cx| InputState::new(window, cx).default_value(format!("{}", s.location.round() as i32)))).collect();
+        let locations: Vec<Entity<InputState>> = stops
+            .iter()
+            .map(|s| {
+                let state = cx.new(|cx| InputState::new(window, cx).default_value(format!("{}", s.location.round() as i32)));
+                sharex_ui::text_undo::number_box(&state, cx);
+                state
+            })
+            .collect();
         let subscriptions = locations
             .iter()
             .map(|state| {

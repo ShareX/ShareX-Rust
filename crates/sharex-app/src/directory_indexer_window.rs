@@ -368,6 +368,7 @@ impl DirectoryIndexerWindow {
     fn new(task: TaskSettings, binary_units: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = settings_of(&task.tools(), binary_units);
         let depth_input = cx.new(|cx| InputState::new(window, cx).default_value(settings.max_depth_level.to_string()));
+        sharex_ui::text_undo::number_box(&depth_input, cx);
         let indentation_input = cx.new(|cx| InputState::new(window, cx).default_value(settings.indentation_text.clone()));
         let css_input = cx.new(|cx| InputState::new(window, cx).default_value(settings.custom_css_file_path.clone()));
         let output_view = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false)));

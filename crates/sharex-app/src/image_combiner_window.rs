@@ -166,6 +166,8 @@ impl ImageCombinerWindow {
         let options = task.tools().image_combiner_options;
         let space_input = cx.new(|cx| InputState::new(window, cx).default_value(options.space.max(0).to_string()));
         let wrap_input = cx.new(|cx| InputState::new(window, cx).default_value(options.wrap_after.max(0).to_string()));
+        sharex_ui::text_undo::number_box(&space_input, cx);
+        sharex_ui::text_undo::number_box(&wrap_input, cx);
         let subscriptions = vec![
             cx.subscribe_in(&space_input, window, |this: &mut Self, state, e: &InputEvent, window, cx| this.number_event(Number::Space, state, e, window, cx)),
             cx.subscribe_in(&wrap_input, window, |this: &mut Self, state, e: &InputEvent, window, cx| this.number_event(Number::WrapAfter, state, e, window, cx)),

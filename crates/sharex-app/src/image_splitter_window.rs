@@ -108,6 +108,8 @@ impl ImageSplitterWindow {
         let state = SplitterState::default();
         let columns_input = cx.new(|cx| InputState::new(window, cx).default_value(state.columns.to_string()));
         let rows_input = cx.new(|cx| InputState::new(window, cx).default_value(state.rows.to_string()));
+        sharex_ui::text_undo::number_box(&columns_input, cx);
+        sharex_ui::text_undo::number_box(&rows_input, cx);
         let subscriptions = vec![
             cx.subscribe_in(&columns_input, window, |this: &mut Self, input, e: &InputEvent, window, cx| this.count_event(true, input, e, window, cx)),
             cx.subscribe_in(&rows_input, window, |this: &mut Self, input, e: &InputEvent, window, cx| this.count_event(false, input, e, window, cx)),

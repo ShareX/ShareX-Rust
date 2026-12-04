@@ -45,6 +45,8 @@ impl EditorView {
         self.popup = None;
         let width = cx.new(|cx| InputState::new(window, cx).default_value("800"));
         let height = cx.new(|cx| InputState::new(window, cx).default_value("600"));
+        sharex_ui::text_undo::number_box(&width, cx);
+        sharex_ui::text_undo::number_box(&height, cx);
         self.modal = Some(Modal::NewImage(NewImage { width, height, transparent: true, color: Rgba8::WHITE, picker: None }));
         cx.notify();
     }

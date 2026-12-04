@@ -124,6 +124,7 @@ impl VideoConverterWindow {
         let folder = cx.new(|cx| InputState::new(window, cx).default_value(options.output_folder_path.clone()));
         let name = cx.new(|cx| InputState::new(window, cx).default_value(options.output_file_name.clone()));
         let bitrate = cx.new(|cx| InputState::new(window, cx).default_value(options.video_quality_bitrate.clamp(BITRATE_RANGE.0, BITRATE_RANGE.1).to_string()));
+        sharex_ui::text_undo::number_box(&bitrate, cx);
         let subscriptions = vec![
             cx.subscribe_in(&folder, window, |this: &mut Self, state, e: &InputEvent, _, cx| {
                 if let InputEvent::Change = e {
