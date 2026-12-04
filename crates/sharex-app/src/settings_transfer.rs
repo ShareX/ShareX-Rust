@@ -365,9 +365,9 @@ pub fn reset(state: &mut AppState) -> Result<Outcome, TransferError> {
             }
             let backup = state.paths.backup_folder();
             config.application_version = settings::SHAREX_VERSION.into();
-            settings::save(&config, &application_file, Some(&backup))?;
+            settings::save_private(&config, &application_file, Some(&backup))?;
             hotkeys.application_version = settings::SHAREX_VERSION.into();
-            settings::save(&hotkeys, &hotkeys_file, Some(&backup))?;
+            settings::save_private(&hotkeys, &hotkeys_file, Some(&backup))?;
             uploaders.save(&uploaders_file, Some(&backup))?;
             Ok(())
         })();
