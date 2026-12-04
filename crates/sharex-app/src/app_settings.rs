@@ -296,7 +296,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         Row::button(tr(m::ApplicationSettingsWindow_EditQuickTaskMenu), |_, cx| crate::quick_task_menu_editor::open(cx)),
                     ],
                 )
-                // `StackPanel Spacing="6"`, where the other cards keep 4.
+                // Most cards' `StackPanel Spacing` is 6; [`Card`]'s default is the 4 of the others.
                 .spacing(6.0)
                 .label_width(220.0),
             ]
@@ -310,6 +310,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         enum_combo!(m::ApplicationSettingsWindow_UpdateChannelLabel, UpdateChannel, update_channel),
                     ],
                 )
+                .spacing(6.0)
             }))
             .collect(),
         },
@@ -475,7 +476,8 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         enum_combo!(m::ApplicationSettingsWindow_ImagePreviewLocationLabel, ImagePreviewLocation, image_preview_location),
                     ],
                 )
-                .label_width(180.0),
+                .label_width(180.0)
+                .spacing(6.0),
                 Card::new(
                     tr(m::ApplicationSettingsWindow_ThumbnailView),
                     vec![
@@ -488,7 +490,8 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         enum_combo!(m::ApplicationSettingsWindow_ThumbnailClickActionLabel, ThumbnailViewClickAction, thumbnail_click_action),
                     ],
                 )
-                .label_width(180.0),
+                .label_width(180.0)
+                .spacing(6.0),
             ],
         },
         Page {
@@ -557,7 +560,8 @@ pub fn pages(cx: &App) -> Vec<Page> {
                     |v, cx| AppState::get_mut(cx).config.set_other("PrintSettings.ShowPrintDialog", Value::Bool(!v)),
                 ),
                 other_text(m::ApplicationSettingsWindow_DefaultPrinterOverrideLabel, "PrintSettings.DefaultPrinterOverride"),
-            ])],
+            ])
+            .spacing(6.0)],
         },
         Page {
             id: "proxy",
@@ -579,7 +583,9 @@ pub fn pages(cx: &App) -> Vec<Page> {
                 other_text(m::ApplicationSettingsWindow_PasswordLabel, "ProxySettings.Password").password(),
                 other_text(m::ApplicationSettingsWindow_HostLabel, "ProxySettings.Host"),
                 other_number(m::ApplicationSettingsWindow_PortLabel, "ProxySettings.Port", 0.0, 65535.0, 0),
-            ]).label_width(170.0)],
+            ])
+            .label_width(170.0)
+            .spacing(6.0)],
         },
         Page {
             id: "advanced",
@@ -688,10 +694,11 @@ pub fn pages(cx: &App) -> Vec<Page> {
     // Integration comes after Theme (`CreateNavigationItems`).
     let at = pages.iter().position(|p| p.id == "theme").map_or(pages.len(), |i| i + 1);
     pages.insert(at, integration::page(cx));
-    // The Advanced page aligns its controls at 240px.
+    // The Advanced page aligns its controls at 240px, and every card on it spaces its rows 6 apart.
     if let Some(advanced) = pages.iter_mut().find(|p| p.id == "advanced") {
         for card in &mut advanced.cards {
             card.label_width = 240.0;
+            card.spacing = 6.0;
         }
     }
     pages
