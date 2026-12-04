@@ -362,6 +362,8 @@ impl QualityForm {
     pub fn new(quality: Rc<Cell<i32>>, window: &mut Window, cx: &mut gpui::App) -> Entity<Self> {
         cx.new(|cx| {
             let input = cx.new(|cx| gpui::component::input::InputState::new(window, cx).default_value(quality.get().to_string()));
+            // `NumericUpDown`: leaving it or Enter writes its text back, which clears its undo steps.
+            sharex_ui::text_undo::number_box(&input, cx);
             let q = quality.clone();
             let change = cx.subscribe_in(&input, window, move |_, input, e: &gpui::component::input::InputEvent, window, cx| {
                 use gpui::component::input::InputEvent;

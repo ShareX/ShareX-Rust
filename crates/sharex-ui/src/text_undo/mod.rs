@@ -1,30 +1,28 @@
 //! Ctrl+Z and Ctrl+Y in text boxes and text areas, in the steps Avalonia's `TextBox` takes (#1299).
 //!
 //! GPUI Kit's inputs keep their own undo history, which merges a run of typing into one step and keeps every step. The
-//! reference's `TextBox` keeps at most ten snapshots of its text, taken at set places ([`stack`]): the text before
+//! reference's `TextBox` keeps at most ten snapshots of its text, taken at set places (`stack`): the text before
 //! every edit (so typing undoes a character at a time), around Backspace and Delete, before Space and Paste, and it
 //! starts again whenever the text is set from code. So the kit's history is left unused: every `InputState` and `TextareaState`
-//! gets an [`UndoStack`] when it is created, fed from what happens to the box, and the undo keys run that instead.
+//! gets an `UndoStack` when it is created, fed from what happens to the box, and the undo keys run that instead.
 //!
 //! - The keys: Ctrl+Z undoes, Ctrl+Y and Ctrl+Shift+Z redo (Cmd on macOS), bound in the kit's `Input` key context
 //!   after the kit's own bindings, so they win where the kit's would have run, and nowhere else.
 //! - What a change was: a keystroke interceptor sees Backspace, Delete, Space, Enter (in a text area), Paste and Cut
 //!   before the box does, takes the snapshot Avalonia takes before them, and tells the box's `Change` what it was. A
 //!   change with no such key (typing, the text menu, code that edits through the kit) is read from what it did to the
-//!   text ([`stack::infer`]).
+//!   text (`stack::infer`).
 //! - Text set from code (`set_value`, which sends no `Change`): the box's notification shows text that no `Change`
 //!   explains, which clears the snapshots as `TextMutationKind.ExternalReplacement` does.
 //! - Number boxes: a `NumericUpDown` writes its text back to its `TextBox` when it is left and on Enter, which clears
 //!   the snapshots even when the text stays the same. A box marked with [`number_box`] does the same.
 
-pub mod stack;
-
-pub use stack::{Snapshot, UndoStack, TYPING_RUN, UNDO_LIMIT};
+mod stack;
 
 use gpui::component::input::{InputEvent, InputState, TextareaState};
 use gpui::{AnyWindowHandle, App, Context, Entity, EntityId, FocusHandle, Focusable as _, Global, KeyBinding, KeystrokeEvent, Subscription, WeakEntity, Window};
-use stack::Inferred;
-use std::collections::HashMap;
+use stack::{Inferred, Snapshot, UndoStack};
+use std::collections::{HashMap, HashSet};
 
 gpui::actions!(sharex_text_undo, [Undo, Redo]);
 
@@ -59,10 +57,15 @@ pub fn secondary(cx: &App) -> &'static str {
 }
 
 /// Marks `state` as the text box of a number box (`NumericUpDown`): leaving it and Enter in it clear its undo steps.
+/// It may be marked in the update that creates it, before GPUI tells `register` about it.
 pub fn number_box(state: &Entity<InputState>, cx: &mut App) {
     let id = state.entity_id();
-    if let Some(entry) = entries(cx).and_then(|b| b.entries.get_mut(&id)) {
-        entry.number_box = true;
+    let Some(boxes) = entries(cx) else { return };
+    match boxes.entries.get_mut(&id) {
+        Some(entry) => entry.number_box = true,
+        None => {
+            boxes.marked.insert(id);
+        }
     }
 }
 
@@ -82,6 +85,8 @@ struct Boxes {
     entries: HashMap<EntityId, Entry>,
     /// The box that had the focus when the last keystroke came, which an undo key acts on.
     target: Option<EntityId>,
+    /// Number boxes marked before they were registered.
+    marked: HashSet<EntityId>,
 }
 
 impl Global for Boxes {}
@@ -127,6 +132,8 @@ struct BoxNow {
     now: Snapshot,
     editable: bool,
     multi_line: bool,
+    /// An IME composition is going on: its text is not the box's yet, and the kit sends no `Change` for it.
+    composing: bool,
 }
 
 impl BoxRef {
@@ -159,6 +166,7 @@ impl BoxRef {
 trait UndoBox: Sized + 'static + gpui::EventEmitter<InputEvent> {
     fn box_now(&self) -> BoxNow;
     fn caret(&self) -> usize;
+    fn composing(&self) -> bool;
     fn text_is(&self, text: &str) -> bool;
     fn focus(&self, cx: &App) -> FocusHandle;
     fn reference(this: WeakEntity<Self>) -> BoxRef;
@@ -169,11 +177,15 @@ macro_rules! undo_box {
     ($state:ty, $variant:ident) => {
         impl UndoBox for $state {
             fn box_now(&self) -> BoxNow {
-                BoxNow { now: Snapshot::new(self.value().to_string(), self.cursor()), editable: self.is_editable(), multi_line: self.is_multi_line() }
+                BoxNow { now: Snapshot::new(self.value().to_string(), self.cursor()), editable: self.is_editable(), multi_line: self.is_multi_line(), composing: self.is_composing() }
             }
 
             fn caret(&self) -> usize {
                 self.cursor()
+            }
+
+            fn composing(&self) -> bool {
+                self.is_composing()
             }
 
             /// Compared chunk by chunk, with no copy: this runs on every notification (a caret blink too).
@@ -219,20 +231,23 @@ fn register<S: UndoBox>(s: &mut S, window: Option<&mut Window>, cx: &mut Context
     }
     let id = cx.entity_id();
     let BoxNow { now, .. } = s.box_now();
+    let (focus, state) = (s.focus(cx), S::reference(cx.weak_entity()));
+    let boxes = cx.global_mut::<Boxes>();
     let entry = Entry {
         stack: UndoStack::with_text(now.clone()),
         last: now,
         window: window.window_handle(),
-        focus: s.focus(cx),
-        state: S::reference(cx.weak_entity()),
-        number_box: false,
+        focus,
+        state,
+        number_box: boxes.marked.remove(&id),
         key: None,
         expect: None,
     };
-    cx.global_mut::<Boxes>().entries.insert(id, entry);
+    boxes.entries.insert(id, entry);
     cx.on_release(move |_, cx| {
         if let Some(boxes) = entries(cx) {
             boxes.entries.remove(&id);
+            boxes.marked.remove(&id);
             if boxes.target == Some(id) {
                 boxes.target = None;
             }
@@ -286,6 +301,9 @@ fn changed(id: EntityId, now: Snapshot, cx: &mut App) {
 /// The box notified (an edit, the caret, a blink, text set from code): its caret, and text that no `Change` explains,
 /// which a check after the change's events finds still unexplained.
 fn observed<S: UndoBox>(id: EntityId, s: &S, cx: &mut App) {
+    if s.composing() {
+        return;
+    }
     let Some(entry) = entries(cx).and_then(|b| b.entries.get_mut(&id)) else { return };
     if s.text_is(&entry.last.text) {
         let caret = s.caret();
@@ -302,7 +320,7 @@ fn observed<S: UndoBox>(id: EntityId, s: &S, cx: &mut App) {
 /// Takes text set from code since the stack last saw the box: the snapshots start again from it.
 fn sync(id: EntityId, cx: &mut App) {
     let Some(state) = cx.try_global::<Boxes>().and_then(|b| b.entries.get(&id)).map(|e| e.state.clone()) else { return };
-    let Some(BoxNow { now, .. }) = state.read(cx) else { return };
+    let Some(BoxNow { now, composing: false, .. }) = state.read(cx) else { return };
     let Some(entry) = entries(cx).and_then(|b| b.entries.get_mut(&id)) else { return };
     if entry.last.text == now.text || entry.expect.as_deref() == Some(now.text.as_str()) {
         return;
@@ -322,11 +340,15 @@ fn write_back(id: EntityId, cx: &mut App) {
     entry.expect = None;
 }
 
-/// The box lost the focus.
+/// The box lost the focus. GPUI also blurs it when its window is deactivated, where Avalonia keeps the focus and
+/// `NumericUpDown` writes nothing back: a box that still has the focus then is left as it is.
 fn left(id: EntityId, cx: &mut App) {
-    if cx.try_global::<Boxes>().and_then(|b| b.entries.get(&id)).is_some_and(|e| e.number_box) {
-        cx.defer(move |cx| write_back(id, cx));
-    }
+    let Some((window, focus)) = cx.try_global::<Boxes>().and_then(|b| b.entries.get(&id)).filter(|e| e.number_box).map(|e| (e.window, e.focus.clone())) else { return };
+    cx.defer(move |cx| {
+        if !window.update(cx, |_, window, _| focus.is_focused(window)).unwrap_or(false) {
+            write_back(id, cx);
+        }
+    });
 }
 
 /// Before GPUI dispatches a keystroke: which box it goes to, and the snapshot Avalonia's `OnKeyDown` takes for it.
@@ -336,7 +358,7 @@ fn intercept(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     boxes.target = None;
     let Some((id, state)) = boxes.entries.iter().find(|(_, e)| e.window == handle && e.focus.is_focused(window)).map(|(id, e)| (*id, e.state.clone())) else { return };
     boxes.target = Some(id);
-    let Some(BoxNow { now, editable, multi_line }) = state.read(cx) else { return };
+    let Some(BoxNow { now, editable, multi_line, composing: false }) = state.read(cx) else { return };
     let keystroke = &event.keystroke;
     let secondary = keystroke.modifiers.secondary(cx);
     let Some(entry) = entries(cx).and_then(|b| b.entries.get_mut(&id)) else { return };
@@ -380,7 +402,7 @@ fn step(redo: bool, cx: &mut App) {
         cx.propagate();
         return;
     };
-    if !state.read(cx).is_some_and(|b| b.editable) {
+    if !state.read(cx).is_some_and(|b| b.editable && !b.composing) {
         cx.propagate();
         return;
     }

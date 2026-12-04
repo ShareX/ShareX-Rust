@@ -76,11 +76,6 @@ impl UndoStack {
         self.current.is_some_and(|i| i + 1 < self.states.len())
     }
 
-    /// The snapshots kept, oldest first (for tests).
-    pub fn texts(&self) -> Vec<&str> {
-        self.states.iter().map(|s| s.text.as_str()).collect()
-    }
-
     /// The caret moved while the text stayed `now.text` (`OnCaretIndexChanged`): the newest snapshot, when the box is at
     /// it and it holds this text, takes the caret.
     pub fn caret_moved(&mut self, now: &Snapshot) {
