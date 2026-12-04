@@ -280,6 +280,21 @@ impl OpenSubmenu {
     }
 }
 
+/// A menu level's frame as drawn: its bounds in the window, its border included, and its corner radius, logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Panel {
+    pub bounds: Bounds<Pixels>,
+    pub radius: f32,
+}
+
+impl Panel {
+    /// The frame around `inner`, the bounds inside its 1px border (where a level records them), at `scale`.
+    pub(crate) fn around(inner: Bounds<Pixels>, scale: f32, radius: f32) -> Self {
+        let border = px(crate::border::width_at(1.0, scale));
+        Self { bounds: inner.dilate(border), radius }
+    }
+}
+
 /// How far a menu drawn in a window keeps from the window's edges.
 const EDGE_MARGIN: f32 = 4.0;
 
@@ -319,8 +334,10 @@ pub struct FlyoutMenu {
     priority: usize,
     /// A window's own look ([`FlyoutMenu::look`]); `None` draws ShareX's styles.
     look: Option<Rc<MenuLook>>,
-    /// Where the menu was in the window in the last frame.
+    /// Where the menu was in the window in the last frame (inside its border).
     bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// Its frame's corner radius in the last frame.
+    radius: f32,
     /// The level: 0 for the menu itself, one more for each submenu.
     depth: usize,
     /// The keyboard highlight and the open submenus, shared by all levels of the menu.
@@ -597,6 +614,7 @@ impl FlyoutMenu {
             unfocusable: false,
             priority: 3,
             bounds: Default::default(),
+            radius: 0.0,
             look: None,
         }
     }
@@ -746,6 +764,7 @@ impl FlyoutMenu {
                     unfocusable: false,
                     priority: self.priority,
                     bounds: Default::default(),
+                    radius: 0.0,
                     look: self.look.clone(),
                     depth,
                     shared: self.shared.clone(),
@@ -1068,6 +1087,18 @@ impl FlyoutMenu {
         self.shared.borrow().nav.focus().is_some()
     }
 
+    /// The frames of this menu and of its open submenus as they were last drawn, at `scale` device pixels a logical
+    /// pixel: what a window that holds only the menu shows of itself (the tray menu's window on X11).
+    pub fn panels(&self, scale: f32, cx: &App) -> Vec<Panel> {
+        let mut panels: Vec<Panel> = self.bounds.get().map(|b| Panel::around(b, scale, self.radius)).into_iter().collect();
+        match &self.open_child {
+            Some((_, OpenSubmenu::Menu(m))) => panels.extend(m.read(cx).panels(scale, cx)),
+            Some((_, OpenSubmenu::Grid(g))) => panels.extend(g.read(cx).panel(scale)),
+            None => {}
+        }
+        panels
+    }
+
     /// Whether `point` is on this menu or one of its open submenus (for menus that close on a press outside them).
     pub fn contains(&self, point: gpui::Point<Pixels>, cx: &App) -> bool {
         self.bounds.get().is_some_and(|b| b.contains(&point))
@@ -1103,6 +1134,7 @@ impl Render for FlyoutMenu {
             Some(l) => Chrome { radius: l.radius, border: l.border },
             None => chrome(self.menu_flyout, self.depth, &p),
         };
+        self.radius = chrome.radius;
         let (focus_primary, focus_secondary) = crate::focus::focus_colors(&p);
         let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
         let full = self.full;

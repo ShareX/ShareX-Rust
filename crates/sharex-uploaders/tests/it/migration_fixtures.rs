@@ -533,6 +533,17 @@ fn secrets_stored(store: &MemorySecretStore, migrated: &MigrationResult) -> usiz
     migrated.secret_refs().iter().filter(|k| store.get(k).unwrap().is_some()).count()
 }
 
+/// `HotkeysConfig.json` can hold API keys: on Unix its owner alone reads it.
+fn assert_owner_only(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 #[test]
 fn apply_writes_table_and_only_changed_hotkeys_and_refuses_in_sandbox() {
     let (app, _, uploaders, _) = load(UPLOADERS[1].1);
@@ -554,6 +565,7 @@ fn apply_writes_table_and_only_changed_hotkeys_and_refuses_in_sandbox() {
     let store = RouteStore::load(&table_path, false);
     assert_eq!(apply_migration(&store, false, &hk_path, None, &mut hotkeys, &migrated, &secrets).unwrap(), 1);
     assert!(table_path.exists());
+    assert_owner_only(&hk_path);
     let on_disk = read_hotkeys_strict(&hk_path).unwrap();
     assert!(on_disk.hotkeys[0].task_settings.route_overrides.iter().any(|o| o.file_type == "Premade:Images"));
     assert!(on_disk.hotkeys[1].task_settings.route_overrides.is_empty());
@@ -600,6 +612,7 @@ fn a_failed_table_write_undoes_hotkeys_table_and_secrets() {
     let err = apply_migration(&store, false, &hk_path, Some(&backup), &mut hotkeys, &migrated, &secrets).unwrap_err();
     assert!(!err.contains("could not be put back"), "{err}");
     assert_eq!(std::fs::read(&hk_path).unwrap(), before);
+    assert_owner_only(&hk_path);
     // The backup the first save made is the original file, not a re-serialised or migrated one.
     assert_eq!(std::fs::read(backup.join("HotkeysConfig.json")).unwrap(), before);
     assert_eq!(secrets_stored(&secrets, &migrated), 0);
