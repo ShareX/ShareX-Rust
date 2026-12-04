@@ -276,7 +276,14 @@ pub struct ScrollingCaptureWindow {
 impl ScrollingCaptureWindow {
     fn new(task: TaskSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let options = stored_options(&task, cx);
-        let inputs: Vec<Entity<InputState>> = Number::ALL.iter().map(|n| cx.new(|cx| InputState::new(window, cx).default_value(n.get(&options).to_string()))).collect();
+        let inputs: Vec<Entity<InputState>> = Number::ALL
+            .iter()
+            .map(|n| {
+                let state = cx.new(|cx| InputState::new(window, cx).default_value(n.get(&options).to_string()));
+                sharex_ui::text_undo::number_box(&state, cx);
+                state
+            })
+            .collect();
         let mut subscriptions: Vec<Subscription> = Number::ALL
             .iter()
             .zip(&inputs)

@@ -4,10 +4,18 @@
 mod unix;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod windows_clipboard;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod wayland_clipboard;
 
 use std::path::Path;
+
+/// `WindowsClipboard.SetImage`: puts `dib` (`CF_DIB`), `png` and `html` (`HTML Format`) on the Windows clipboard.
+#[cfg(windows)]
+pub fn set_clipboard_image_windows(dib: &[u8], png: &[u8], html: Option<&str>) -> std::io::Result<()> {
+    windows_clipboard::set_image(dib, png, html)
+}
 
 /// Restricts `path` to owner-only read/write permissions (`0600`) on Unix, so another user of the computer cannot
 /// read a file that holds a password or a token. Nothing on Windows, where the permissions of a file come from the
@@ -80,6 +88,23 @@ pub fn read_clipboard_image_bytes() -> Option<Vec<u8>> {
 /// (`SystemOptions.RegistryPath`).
 pub const SYSTEM_OPTIONS_KEY: &str = r"SOFTWARE\ShareX";
 
+/// `Environment.MachineName`: on Windows the computer's NetBIOS name (`COMPUTERNAME`), elsewhere the host name up to
+/// its first dot, as .NET reads it there. Empty when it can't be read.
+pub fn machine_name() -> String {
+    #[cfg(windows)]
+    {
+        std::env::var("COMPUTERNAME").unwrap_or_default()
+    }
+    #[cfg(unix)]
+    {
+        unix::machine_name()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        String::new()
+    }
+}
+
 /// `SystemOptions.GetSystemOptionString`: the string value `name` under [`SYSTEM_OPTIONS_KEY`], read from
 /// `HKEY_LOCAL_MACHINE` first and from `HKEY_CURRENT_USER` when the machine has no string there. An empty string
 /// in `HKEY_LOCAL_MACHINE` is a value, so the user's key is not read. Windows only: elsewhere there is no
@@ -151,6 +176,13 @@ pub fn system_option_boolean(name: &str) -> bool {
 pub fn disable_update_check_policy() -> bool {
     static POLICY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *POLICY.get_or_init(|| system_option_boolean("DisableUpdateCheck"))
+}
+
+/// The `DisableLogging` system option (`SystemOptions.DisableLogging`), read from the registry once per run: no log
+/// file is written. Never set off Windows, which has no registry.
+pub fn disable_logging_policy() -> bool {
+    static POLICY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *POLICY.get_or_init(|| system_option_boolean("DisableLogging"))
 }
 
 /// A time zone the system lists (`TimeZoneInfo` from `GetSystemTimeZones`).

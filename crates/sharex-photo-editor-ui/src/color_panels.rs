@@ -143,6 +143,8 @@ pub(crate) struct ColorPanels {
 impl ColorPanels {
     pub(crate) fn new(window: &mut Window, cx: &mut Context<PhotoEditorWindow>) -> Self {
         let boxes = [(); 3].map(|_| cx.new(|cx| InputState::new(window, cx)));
+        // `NumericUpDown`: leaving it or Enter writes its text back, which clears its undo steps.
+        boxes.iter().for_each(|state| sharex_ui::text_undo::number_box(state, cx));
         let hex = cx.new(|cx| InputState::new(window, cx));
         let mut subscriptions: Vec<Subscription> = boxes
             .iter()
@@ -668,7 +670,7 @@ impl PhotoEditorWindow {
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
-                    .child(div().child(tr(s::BrushesPanel_SelectPaintingTool).to_string()))
+                    .child(div().child(sharex_ui::line_text::wrapping(tr(s::BrushesPanel_SelectPaintingTool).to_string())))
                     .child(presets),
             );
         // The `ScrollViewer`'s bar.

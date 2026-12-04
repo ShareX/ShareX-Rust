@@ -488,9 +488,10 @@ impl InspectWindow {
             )
     }
 
-    /// Window settings, for a top-level window: Always on top and Opacity.
+    /// Window settings, for a top-level window: Always on top and Opacity. Not where they can't change another
+    /// application's window (macOS, #1138).
     fn settings(&self, p: &Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let t = self.target.as_ref().filter(|t| t.is_top_level)?;
+        let t = self.target.as_ref().filter(|t| t.is_top_level && iw::can_change_windows())?;
         let (top_most, opacity) = (t.is_top_most, t.opacity);
         let on_opacity = sharex_ui::fields::by_value(cx, |this: &mut Self, v: f32, _, cx| this.set_opacity(v, cx));
         Some(

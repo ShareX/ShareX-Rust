@@ -34,6 +34,9 @@ impl Progress {
 
 pub type ProgressFn = Arc<dyn Fn(Progress) + Send + Sync>;
 
+/// What an uploader calls with the URL a file will have, before it sends it (`EarlyURLCopyRequested`).
+pub type EarlyUrlFn = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// What an upload reports to and is controlled by: progress, cancellation and the accumulated errors.
 #[derive(Clone)]
 pub struct Job {
@@ -44,17 +47,27 @@ pub struct Job {
     /// The known hosts file SFTP trusts host keys through (`<settings folder>/SftpKnownHosts`), set by the app. None
     /// refuses SFTP, as a key that cannot be remembered is never accepted.
     pub known_hosts: Option<std::path::PathBuf>,
+    /// Told the URL as soon as an uploader that knows it beforehand has it (S3, Azure, Google Cloud Storage, FTP and
+    /// SFTP), for "Early copy URL".
+    pub early_url: Option<EarlyUrlFn>,
 }
 
 impl Default for Job {
     fn default() -> Self {
-        Self { progress: None, cancel: Arc::new(AtomicBool::new(false)), proxy: None, known_hosts: None }
+        Self { progress: None, cancel: Arc::new(AtomicBool::new(false)), proxy: None, known_hosts: None, early_url: None }
     }
 }
 
 impl Job {
     pub fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// `OnEarlyURLCopyRequested`: hands a non-empty `url` to [`Job::early_url`].
+    pub fn early_url_known(&self, url: &str) {
+        if let Some(f) = self.early_url.as_ref().filter(|_| !url.is_empty()) {
+            f(url);
+        }
     }
 }
 
@@ -252,6 +265,26 @@ impl ProgressManager {
     }
 }
 
+/// `Uploader.BufferSize`: how many bytes an upload writes at a time, so how often it reports progress and checks for a
+/// cancel. The app sets it from `BufferSizePower` (`2^power` KiB, 32 KiB by default).
+static UPLOAD_BUFFER_SIZE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(32 * 1024);
+
+/// `uploader.BufferSize = (int)Math.Pow(2, BufferSizePower) * 1024` (`WorkerTask.UploadData`); the power is kept to
+/// the settings page's 0 to 13 (1 KiB to 8 MiB).
+pub fn set_buffer_size_power(power: i32) {
+    UPLOAD_BUFFER_SIZE.store(buffer_size_for_power(power), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The upload buffer size for `BufferSizePower`.
+pub fn buffer_size_for_power(power: i32) -> usize {
+    1024usize << power.clamp(0, 13)
+}
+
+/// The upload buffer size ([`set_buffer_size_power`]).
+pub fn buffer_size() -> usize {
+    UPLOAD_BUFFER_SIZE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// A reader that reports progress and stops when the job is cancelled. The bytes of a read count when the next read
 /// is asked for, ending with the read at the end of the body: the request has written them by then, as `TransferData`
 /// counts a chunk after writing it.
@@ -292,7 +325,9 @@ impl<R: Read> Read for ProgressReader<R> {
                 f(self.progress.progress(now));
             }
         }
-        let n = self.inner.read(buf)?;
+        // At most a buffer's worth, as `ProgressStreamContent` copies `BufferSize` bytes at a time.
+        let limit = buf.len().min(buffer_size());
+        let n = self.inner.read(&mut buf[..limit])?;
         let start = self.position;
         self.position += n as u64;
         let (from, to) = self.counted;
@@ -369,7 +404,11 @@ impl ProxySettings {
         }
         match self.method.as_str() {
             "None" => None,
-            "Automatic" => self.automatic_from(system_env_proxy(is_https(target)).as_deref(), no_proxy_env().as_deref().unwrap_or(""), target),
+            // .NET reads the environment variables first, then the operating system's settings.
+            "Automatic" => match system_env_proxy(is_https(target)) {
+                Some(from_env) => self.automatic_from(Some(&from_env), no_proxy_env().as_deref().unwrap_or(""), target),
+                None => self.automatic_from(crate::sys::system_proxy(target).as_deref(), "", target),
+            },
             // A missing method is the legacy default: `ProxyInfo()` starts as Manual, and the
             // settings window shows Manual for anything it does not recognize.
             _ => self.manual_url(),
@@ -421,10 +460,10 @@ impl ProxySettings {
     }
 }
 
-/// The automatic method's system proxy (`ProxyInfo.GetDefaultWebProxy`): the proxy the environment
-/// names for the target's scheme — `HTTPS_PROXY` or `HTTP_PROXY` first, then `ALL_PROXY`, either
-/// case. The Windows and macOS system proxy settings are deliberately not read: that is a recorded
-/// gap (GitHub issue #136), and the environment is the system source for now.
+/// The automatic method's proxy from the environment, which .NET reads before the operating
+/// system's settings (`HttpEnvironmentProxy`): the proxy named for the target's scheme —
+/// `HTTPS_PROXY` or `HTTP_PROXY` first, then `ALL_PROXY`, either case. Without one, the system's
+/// settings are read ([`crate::sys::system_proxy`]: Internet Options on Windows).
 fn system_env_proxy(https: bool) -> Option<String> {
     env_proxy_names(https).into_iter().find_map(|name| std::env::var(name).ok().filter(|p| !p.is_empty()))
 }
@@ -1031,6 +1070,53 @@ pub fn download_file(job: &Job, url: &str, path: &std::path::Path) -> anyhow::Re
     Ok(())
 }
 
+/// `SendRequestDownloadAsync`: a GET with `headers` (a signed request) whose body is written to `destination` as it
+/// arrives, without reporting progress and without a size limit, stopping when the job is cancelled. A status that is
+/// not a success is an error with the server's reply in it.
+pub fn download_to_writer(job: &Job, url: &str, headers: &[(String, String)], destination: &mut dyn std::io::Write) -> anyhow::Result<()> {
+    if job.is_cancelled() {
+        anyhow::bail!("cancelled");
+    }
+    let mut request = download_request(job, "GET", url);
+    for (k, v) in headers {
+        request = request.set(k, v);
+    }
+    let response = match request.call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, r)) => {
+            let status_text = r.status_text().to_string();
+            let mut body = String::new();
+            let _ = r.into_reader().take(64 * 1024).read_to_string(&mut body);
+            anyhow::bail!("Response status code does not indicate success: {code} ({status_text}).{}{}", if body.trim().is_empty() { "" } else { "\n" }, body.trim());
+        }
+        Err(e) => {
+            if job.is_cancelled() {
+                anyhow::bail!("cancelled");
+            }
+            return Err(e.into());
+        }
+    };
+    let mut reader = ProgressReader::new(response.into_reader(), job, (0, 0));
+    let mut buffer = vec![0u8; buffer_size()];
+    loop {
+        if job.is_cancelled() {
+            anyhow::bail!("cancelled");
+        }
+        let n = match reader.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => {
+                if job.is_cancelled() {
+                    anyhow::bail!("cancelled");
+                }
+                return Err(e.into());
+            }
+        };
+        destination.write_all(&buffer[..n])?;
+    }
+}
+
 /// What the Stack trace section of an error report holds: the error and each cause below it, one per line, innermost
 /// last. A Rust error carries no .NET stack trace, so the cause chain stands in for it (D044).
 pub fn error_chain(error: &anyhow::Error) -> String {
@@ -1514,6 +1600,25 @@ mod tests {
         assert_eq!(*reports.lock().unwrap(), vec![4]);
         assert_eq!(reader.read(&mut buf).unwrap(), 0);
         assert_eq!(*reports.lock().unwrap(), vec![4]);
+    }
+
+    #[test]
+    fn buffer_size_is_two_to_the_power_kib_within_the_settings_range() {
+        assert_eq!(buffer_size_for_power(5), 32 * 1024);
+        assert_eq!(buffer_size_for_power(0), 1024);
+        assert_eq!(buffer_size_for_power(13), 8 * 1024 * 1024);
+        assert_eq!(buffer_size_for_power(-1), 1024);
+        assert_eq!(buffer_size_for_power(40), 8 * 1024 * 1024);
+    }
+
+    #[test]
+    fn progress_reader_reads_a_buffer_at_a_time() {
+        let job = Job::default();
+        let data = vec![7u8; buffer_size() + 10];
+        let mut reader = ProgressReader::new(Cursor::new(data.clone()).take(data.len() as u64), &job, (0, data.len() as u64));
+        let mut buf = vec![0u8; data.len() * 2];
+        assert_eq!(reader.read(&mut buf).unwrap(), buffer_size());
+        assert_eq!(reader.read(&mut buf).unwrap(), 10);
     }
 
     #[test]

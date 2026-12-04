@@ -240,6 +240,8 @@ struct Slot {
     /// The dim over ellipse and freehand regions: its key, image and bounds in image pixels.
     dim: Option<(u64, Arc<RenderImage>, RectD)>,
     stale: Vec<Arc<RenderImage>>,
+    /// The magnifier drawn in this window; the images it replaces go to `stale`.
+    magnifier: magnifier::Magnifier,
     /// Where the main toolbar was laid out in this window, while it is shown.
     toolbar_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Counts this window's frames while `ShowFPS` is on.
@@ -278,8 +280,9 @@ pub struct RegionCapture {
     freehand_straight: bool,
     moving_during_creation: bool,
     control_held_during_creation: bool,
-    suppress_right_release: bool,
-    annotation_right_pressed: bool,
+    /// The right button was pressed on the capture surface, so its release runs the right click action. A press on
+    /// the toolbar never reaches the surface, so releasing it there does nothing.
+    right_pressed: bool,
     magnifier_hidden_by_wheel: bool,
     /// Keys are ignored for `RegionCaptureOptions.InputDelay` after opening, so the hotkey that started the capture
     /// does not act on it.
@@ -303,7 +306,6 @@ pub struct RegionCapture {
     completion: Option<Completion>,
     /// Cancels the capture when a compositor closes one overlay by itself.
     close_watch: Option<gpui::Subscription>,
-    magnifier: magnifier::Magnifier,
     toolbar_layout: ToolbarLayout,
     color_picker: Option<toolbar::OpenColorPicker>,
     font_picker: Option<toolbar::OpenFontPicker>,
@@ -645,7 +647,8 @@ impl RegionCapture {
     }
 
     fn delete_annotation_at(&mut self, p: PointD, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(id) = self.editor.hit_test(sharex_annotate::Point::new(p.0 as f32, p.1 as f32), None) else { return false };
+        // Only a shape of the active tool (any shape with Select), like `DeleteWorkspaceAnnotationAt`.
+        let Some(id) = self.editor.hit_test_active_tool(sharex_annotate::Point::new(p.0 as f32, p.1 as f32)) else { return false };
         self.editor.select(Some(id));
         let c = self.editor.delete_selected();
         self.apply(c, window, cx);
@@ -693,6 +696,9 @@ impl RegionCapture {
         }
         let Some(p) = self.to_image(window, e.position) else { return };
         self.last_pointer = p;
+        if e.button == MouseButton::Right {
+            self.right_pressed = false;
+        }
 
         if let Some(pick) = self.color_pick {
             match e.button {
@@ -712,7 +718,6 @@ impl RegionCapture {
 
         // `TryCancelRegionCreation`: a right press while drawing cancels the region, and its release does nothing.
         if e.button == MouseButton::Right && matches!(self.interaction, Interaction::Creating | Interaction::PendingHover) {
-            self.suppress_right_release = true;
             self.clear_selection();
             cx.notify();
             return;
@@ -723,7 +728,10 @@ impl RegionCapture {
             MouseButton::Middle => return self.run_action(self.options.action_middle_click, window, cx),
             MouseButton::Navigate(NavigationDirection::Back) => return self.run_action(self.options.action_x1_click, window, cx),
             MouseButton::Navigate(NavigationDirection::Forward) => return self.run_action(self.options.action_x2_click, window, cx),
-            MouseButton::Right => return,
+            MouseButton::Right => {
+                self.right_pressed = true;
+                return;
+            }
         }
 
         if e.click_count >= 2 && !self.ruler && self.is_point_in_any_region(p) {
@@ -784,6 +792,9 @@ impl RegionCapture {
                             let changes = self.editor.begin_text_edit(id);
                             self.apply(changes, window, cx);
                             sharex_editor::text_box::sync_text_box(self, window, cx);
+                            // The window's click-to-focus runs after this press and would take the focus back from
+                            // the text box just opened, leaving no caret and no typing.
+                            window.prevent_default();
                             return;
                         }
                         Some(DoubleClick::PickEmoji(id)) => {
@@ -817,7 +828,7 @@ impl RegionCapture {
                     let c = self.editor.cancel_interaction();
                     self.apply(c, window, cx);
                 } else {
-                    self.annotation_right_pressed = true;
+                    self.right_pressed = true;
                 }
             }
             MouseButton::Middle => self.run_annotation_action(self.options.action_middle_click, p, window, cx),
@@ -998,8 +1009,8 @@ impl RegionCapture {
                     // A new text or speech balloon opens its text box in this window.
                     sharex_editor::text_box::sync_text_box(self, window, cx);
                 }
-                MouseButton::Right if self.annotation_right_pressed => {
-                    self.annotation_right_pressed = false;
+                MouseButton::Right if self.right_pressed => {
+                    self.right_pressed = false;
                     self.run_annotation_action(self.options.action_right_click, p, window, cx);
                 }
                 _ => {}
@@ -1007,11 +1018,10 @@ impl RegionCapture {
             return;
         }
 
-        // `TryHandleRightButtonRelease`.
+        // `TryHandleRightButtonRelease`: only a right press on the surface runs the action; one that cancelled the
+        // region being drawn, or one on the toolbar, does nothing.
         if e.button == MouseButton::Right {
-            if self.suppress_right_release {
-                self.suppress_right_release = false;
-            } else {
+            if std::mem::take(&mut self.right_pressed) {
                 self.run_action(self.options.action_right_click, window, cx);
             }
             return;
@@ -1785,7 +1795,11 @@ impl RegionCapture {
         let show_magnifier = self.magnifier_shown() || self.color_pick.is_some();
         if show_magnifier {
             if let Some(c) = cursor.map(|c| self.pixel(c)) {
-                if let Some((image, sz)) = self.magnifier.render(&self.editor.document.image, c, &self.options, p.accent_start, s) {
+                let id = window.window_handle().window_id();
+                let rendered = self.slots.get_mut(&id).and_then(|slot| {
+                    slot.magnifier.render(&self.editor.document.image, c, &self.options, p.accent_start, s, &mut slot.stale)
+                });
+                if let Some((image, sz)) = rendered {
                     w = f32::from(sz.width);
                     h += f32::from(sz.height);
                     col = col.child(
@@ -2074,8 +2088,7 @@ fn start_with(
             freehand_straight: false,
             moving_during_creation: false,
             control_held_during_creation: false,
-            suppress_right_release: false,
-            annotation_right_pressed: false,
+            right_pressed: false,
             magnifier_hidden_by_wheel: false,
             keyboard_enabled: false,
             toolbar_hidden: false,
@@ -2090,7 +2103,6 @@ fn start_with(
             popup: None,
             completion: Some(Box::new(done)),
             close_watch: None,
-            magnifier: magnifier::Magnifier::default(),
             toolbar_layout,
             color_picker: None,
             font_picker: None,
@@ -2177,7 +2189,7 @@ fn start_with(
         };
         let any: AnyWindowHandle = handle.into();
         state.update(cx, |s, _| {
-            s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layers: AnnotationLayers::default(), layer_dirty: true, dim: None, stale: Vec::new(), toolbar_bounds: Default::default(), fps: Default::default(), profiled: false });
+            s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layers: AnnotationLayers::default(), layer_dirty: true, dim: None, stale: Vec::new(), magnifier: Default::default(), toolbar_bounds: Default::default(), fps: Default::default(), profiled: false });
         });
         sharex_capture::profile::mark_with(|| format!("region: overlay {index} opened"));
     }

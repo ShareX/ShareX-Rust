@@ -13,6 +13,7 @@
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
+use crate::platform::{pointer_over, Pointer};
 use crate::state::AppState;
 use gpui::{
     canvas, div, img, point, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, DispatchPhase,
@@ -491,6 +492,16 @@ pub fn target_monitor(monitors: &[MonitorChoice], monitor: ToastWindowMonitor, d
     chosen.or(primary)
 }
 
+/// The GPUI display (by `display_ids`, in the displays' order) whose id is the monitor's `id`, where both name
+/// displays by the same system id (`shared`: [`crate::sys::DISPLAY_IDS_ARE_CAPTURE_IDS`], macOS). GPUI puts every macOS
+/// display at origin 0, so this is what tells two displays of the same size apart there (#376).
+pub fn display_by_id(id: u32, display_ids: &[u64], shared: bool) -> Option<usize> {
+    if !shared || id == 0 {
+        return None;
+    }
+    display_ids.iter().position(|&d| d == u64::from(id))
+}
+
 /// The GPUI display of a monitor (`logical`: x, y, width, height), by its bounds. macOS reports every display at
 /// origin 0, so there a display of the same size is taken when it is the only one.
 pub fn match_display(logical: (f32, f32, f32, f32), displays: &[Bounds<Pixels>]) -> Option<usize> {
@@ -632,17 +643,19 @@ fn installed_icon() -> Option<(&'static str, &'static str)> {
 /// Where a desktop notification's button clicks are sent (set by [`init`]).
 static SYSTEM_RESPONSES: std::sync::OnceLock<async_channel::Sender<(SharedString, Option<String>)>> = std::sync::OnceLock::new();
 
-/// The ShareX icon as a PNG file the notification server can read: written once per run next to the user's caches.
+/// The ShareX icon as a PNG file the notification server can read: written once per run and icon
+/// (`UseWhiteShareXIcon`) next to the user's caches.
 fn notification_icon() -> Option<std::path::PathBuf> {
-    static ICON: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
-    ICON.get_or_init(|| {
+    static ICONS: [std::sync::OnceLock<Option<std::path::PathBuf>>; 2] = [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
+    let white = crate::main_window::use_white_icon();
+    ICONS[white as usize].get_or_init(|| {
         let dir = std::env::var_os("XDG_CACHE_HOME")
             .map(std::path::PathBuf::from)
             .filter(|p| p.is_absolute())
             .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?
             .join("sharex");
         std::fs::create_dir_all(&dir).ok()?;
-        let path = dir.join("notification-icon.png");
+        let path = dir.join(if white { "notification-icon-white.png" } else { "notification-icon.png" });
         crate::main_window::app_icon_rgba(128)?.save_with_format(&path, image::ImageFormat::Png).ok()?;
         Some(path)
     })
@@ -1383,7 +1396,10 @@ fn placement(config: &NotificationConfig, cx: &App) -> Placement {
         let (x, y, w, h) = monitor.logical;
         let logicals: Vec<_> = monitors.iter().map(|m| m.logical).collect();
         let bounds: Vec<_> = displays.iter().map(|d| d.bounds()).collect();
-        let display = match_display_tolerant(index, &logicals, &bounds).map(|i| &displays[i]);
+        let ids: Vec<u64> = displays.iter().map(|d| u64::from(d.id())).collect();
+        let display = display_by_id(monitor.id, &ids, crate::sys::DISPLAY_IDS_ARE_CAPTURE_IDS)
+            .or_else(|| match_display_tolerant(index, &logicals, &bounds))
+            .map(|i| &displays[i]);
         let area = display.map(|d| d.visible_bounds()).unwrap_or_else(|| Bounds::new(point(px(x), px(y)), size(px(w), px(h))));
         return Placement { area, display: display.map(|d| d.id()), scale: monitor.scale_factor.max(0.1) };
     }
@@ -1518,7 +1534,8 @@ pub struct NotificationWindow {
     /// The duration, hover and fade.
     clock: ToastClock,
     opacity: f32,
-    /// Whether the pointer is over the card, from the card's hover events, for where the pointer position is unknown.
+    /// Whether the pointer is over the card, from the card's own pointer events, for where the pointer position is
+    /// unknown ([`crate::platform::pointer_over`]).
     card_hovered: bool,
     /// The hover button under the pointer, from the buttons' hover events, for the same case.
     button_hovered: Option<usize>,
@@ -1567,6 +1584,15 @@ impl NotificationWindow {
             drag: Default::default(),
             replaces: None,
             closed: false,
+        }
+    }
+
+    fn on_card_pointer(&mut self, event: Pointer, cx: &mut Context<Self>) {
+        if let Some(over) = pointer_over(event, crate::platform::paint_hover_is_stale())
+            && over != self.card_hovered
+        {
+            self.card_hovered = over;
+            cx.notify();
         }
     }
 
@@ -2015,10 +2041,8 @@ impl Render for NotificationWindow {
                 spread_radius: px(0.0),
                 inset: false,
             }])
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.card_hovered = *hovered;
-                cx.notify();
-            }));
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.on_card_pointer(Pointer::Hover(*hovered), cx)))
+            .when(crate::platform::paint_hover_is_stale(), |d| d.on_mouse_move(cx.listener(|this, _, _, cx| this.on_card_pointer(Pointer::Moved, cx))));
         for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
             card = card
                 .on_mouse_down(button, cx.listener(move |this, e: &gpui::MouseDownEvent, _, _| this.on_card_down(button, e.position)))
@@ -2251,6 +2275,11 @@ mod tests {
         assert_eq!(match_display((1512.0, 0.0, 1920.0, 1080.0), &mac), Some(1));
         let twins = [b(0.0, 0.0, 1920.0, 1080.0), b(0.0, 0.0, 1920.0, 1080.0)];
         assert_eq!(match_display((1920.0, 0.0, 1920.0, 1080.0), &twins), None);
+        // By id, where GPUI and capture share them (macOS), the twins are told apart (#376); elsewhere ids say nothing.
+        assert_eq!(display_by_id(722, &[69, 722], true), Some(1));
+        assert_eq!(display_by_id(722, &[69, 722], false), None);
+        assert_eq!(display_by_id(0, &[0, 722], true), None);
+        assert_eq!(display_by_id(5, &[69, 722], true), None);
         assert_eq!(match_display((0.0, 0.0, 800.0, 600.0), &windows), None);
     }
 

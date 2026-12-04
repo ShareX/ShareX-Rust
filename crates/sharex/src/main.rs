@@ -208,7 +208,7 @@ fn main() {
     let _socket_cleanup = listener.as_ref().map(sys::Listener::cleanup);
 
     let restart_args = raw_args.clone();
-    sharex_ui::application().run(move |cx| {
+    sharex_ui::run(move |cx| {
         gpui::init(cx);
         if let Some(detected) = forwarded_errors {
             sharex_app::show_forwarded_startup_errors(detected, cx);
@@ -216,6 +216,9 @@ fn main() {
         }
         match command {
             Command::ImageEditor(path) => {
+                // The caption's close button and Alt+F4 then close the editor the way GPUI does (#1067); its
+                // unsaved-changes prompt still decides, and the process ends with the last window.
+                sharex_ui::native::close_windows_through_gpui(cx);
                 sharex_ui::Theme::init(cx, ThemeKind::Dark);
                 let image = match &path {
                     Some(p) => match sharex_imaging::load_image(p) {
@@ -230,7 +233,7 @@ fn main() {
                 // Without a file the start screen opens (`ShowStartScreen`), which can download an image by URL.
                 let fetch: sharex_editor::start_screen::FetchUrl = std::sync::Arc::new(|url: &str| sharex_uploaders::http::download_bytes(&sharex_uploaders::Job::default(), url, 100 * 1024 * 1024));
                 let config = EditorConfig { show_start_screen: path.is_none(), fetch_url: Some(fetch), ..Default::default() };
-                if let Err(e) = sharex_editor::open_editor_window(image, path, EditorOptions::default(), config, cx) {
+                if let Err(e) = sharex_editor::open_editor_window(image, path, EditorOptions::default(), config, sharex_ui::window_place::pointer_screen(cx), cx) {
                     log::error!("opening the editor failed: {e:#}");
                     cx.quit();
                 }
@@ -396,6 +399,17 @@ fn guard_record(target: &str, level: log::Level, message: &str) -> Option<String
     Some(message.to_string())
 }
 
+/// GPUI's vsync thread on Windows (`begin_vsync_thread`, gpui-pre-windows 0.3.15 `platform.rs` lines 480 and 494)
+/// walks its window handles until the UI thread drops a destroyed window from the list, so a close can log
+/// "Invalid window handle" from `PostMessageW` and `RedrawWindow` there, once or once a vsync. It is harmless, and the
+/// fix belongs in GPUI (#1208); only those two lines are dropped, so the same error from anywhere else still shows.
+/// After a GPUI update the version no longer matches and nothing is dropped.
+fn is_gpui_vsync_noise(file: Option<&str>, line: Option<u32>, message: &str) -> bool {
+    let Some(file) = file else { return false };
+    let file = file.replace('\\', "/");
+    file.contains("gpui-pre-windows-0.3.15/") && file.ends_with("/src/platform.rs") && matches!(line, Some(480 | 494)) && message.contains("Invalid window handle")
+}
+
 /// GPUI's error for a window event it dropped because the app was already being updated: on Windows, a native call
 /// made inside an update (`ShowWindow`, `SetWindowPos`, `SetForegroundWindow`) whose window messages GPUI handles at
 /// once (#416, #1039). The window procedure is still on the stack when GPUI logs it.
@@ -435,6 +449,9 @@ fn init_logger() {
                 return;
             }
             let message = record.args().to_string();
+            if is_gpui_vsync_noise(record.file(), record.line(), &message) {
+                return;
+            }
             match guard_record(record.target(), record.level(), &message) {
                 None => {}
                 Some(text) if text == message => {
@@ -516,6 +533,16 @@ fn attach_parent_console() {}
 #[cfg(test)]
 mod tests {
 
+    /// The standalone editor runs its own GPUI app, so it installs the close hook itself (#1067), before it opens a window.
+    #[test]
+    fn the_standalone_editor_installs_the_close_hook_before_opening_its_window() {
+        let source = include_str!("main.rs");
+        let arm = &source[source.find("Command::ImageEditor(path) => {").expect("the editor arm")..];
+        let hook = arm.find("close_windows_through_gpui(cx)").expect("the arm installs the close hook");
+        let open = arm.find("open_editor_window(").expect("the arm opens the editor");
+        assert!(hook < open);
+    }
+
     #[test]
     fn restart_after_is_taken_out_of_the_arguments() {
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
@@ -543,6 +570,20 @@ mod tests {
         assert_eq!(logged.contains("ShareX code on the stack"), cfg!(debug_assertions));
         // Below error level the message is left as it is.
         assert_eq!(guard_record("gpui::window", Level::Warn, BUSY).as_deref(), Some(BUSY));
+    }
+
+    #[test]
+    fn only_gpuis_two_vsync_lines_are_dropped() {
+        let file = r"C:\Users\a\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\gpui-pre-windows-0.3.15\src\platform.rs";
+        let message = "Invalid window handle. (0x80070578)";
+        assert!(super::is_gpui_vsync_noise(Some(file), Some(480), message));
+        assert!(super::is_gpui_vsync_noise(Some(&file.replace('\\', "/")), Some(494), message));
+        // Another line of the same file, another file, another message or another GPUI version still logs.
+        assert!(!super::is_gpui_vsync_noise(Some(file), Some(305), message));
+        assert!(!super::is_gpui_vsync_noise(Some(&file.replace("platform.rs", "events.rs")), Some(480), message));
+        assert!(!super::is_gpui_vsync_noise(Some(file), Some(480), "Access is denied."));
+        assert!(!super::is_gpui_vsync_noise(Some(&file.replace("0.3.15", "0.3.16")), Some(480), message));
+        assert!(!super::is_gpui_vsync_noise(None, Some(480), message));
     }
 
     #[test]

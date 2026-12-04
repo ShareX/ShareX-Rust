@@ -27,6 +27,17 @@ pub(crate) fn desktop_wallpaper() -> Option<crate::DesktopWallpaper> {
     windows::desktop_wallpaper().map(|path| crate::DesktopWallpaper { path, layout: crate::WallpaperLayout::Fill })
 }
 
+/// The monitors' friendly names by device name (`Screen.DisplayName`); Windows only, empty elsewhere.
+#[cfg(target_os = "windows")]
+pub(crate) fn monitor_display_names() -> Vec<(String, String)> {
+    windows::display_names::monitor_display_names()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn monitor_display_names() -> Vec<(String, String)> {
+    Vec::new()
+}
+
 /// The last lookup, served at once on Linux and macOS, where a lookup runs the desktop's tools.
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(crate) mod wallpaper_cache;
@@ -81,6 +92,48 @@ pub(crate) fn direct_capture(_monitors: &[crate::MonitorInfo]) -> Option<crate::
 
 #[cfg(target_os = "linux")]
 pub(crate) use linux::direct_capture;
+
+/// [`linux::spawn_window_list`]; the other systems list windows through [`crate::windows`] only.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn spawn_window_list() -> Option<NoWindowList> {
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) enum NoWindowList {}
+
+#[cfg(not(target_os = "linux"))]
+impl NoWindowList {
+    pub(crate) fn collect(self, _monitors: &[crate::MonitorInfo]) -> Option<Vec<crate::WindowInfo>> {
+        match self {}
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::spawn_window_list;
+
+/// [`linux::compositor_active_window`]; the other systems ask the system or xcap in [`crate::active_window`].
+#[cfg(target_os = "macos")]
+pub(crate) fn compositor_active_window() -> Option<Option<crate::WindowInfo>> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::compositor_active_window;
+
+/// [`linux::compositor_all_windows`] and [`linux::compositor_activate`]; macOS has no compositor of its own to ask.
+#[cfg(target_os = "macos")]
+pub(crate) fn compositor_all_windows() -> Option<Vec<crate::WindowInfo>> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn compositor_activate(_handle: u64) -> Option<bool> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::{compositor_activate, compositor_all_windows};
 
 /// [`linux::xcap_unsupported`]; on the other systems xcap's monitor calls cannot panic.
 #[cfg(not(target_os = "linux"))]

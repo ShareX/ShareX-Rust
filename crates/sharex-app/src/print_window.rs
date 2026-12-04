@@ -172,7 +172,10 @@ pub fn show(image: Arc<RgbaImage>, settings: PrintSettings, preview_only: bool, 
 fn open(image: Arc<RgbaImage>, settings: PrintSettings, preview_only: bool, owner: Option<Owner>, cx: &mut App) {
     let place = owner.as_ref().map(|o| o.place);
     let (owner_rect, display) = place.unwrap_or((None, None));
-    let bounds = sharex_ui::window_place::centered_on_owner(owner_rect, display, size(px(470.0), px(330.0)), cx);
+    // Tall enough for the content at 100% and 150%: the header (about 70), the panel (about 250) and the buttons (about
+    // 54) come to about 374. 380 left a 6 px margin, too thin for any extra line. On Wayland a non-resizable window is
+    // not resized later, so the buttons clipped (Linux, S1 bug 7); 400 leaves room.
+    let bounds = sharex_ui::window_place::centered_on_owner(owner_rect, display, size(px(470.0), px(400.0)), cx);
     let placement = placement(place.as_ref());
     let title = SharedString::from(tr(h::PrintWindow_Title));
     let options = gpui::WindowOptions {

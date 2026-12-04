@@ -105,6 +105,7 @@ pub(crate) fn color_button(
             let add: Rc<dyn Fn(Color, &mut gpui::App)> = Rc::new(move |c, cx| {
                 let _ = editor.update(cx, |v, _, cx| {
                     v.settings.swatches.push(crate::color_panels::setting_hex(c));
+                    v.panels_refreshed(crate::text_editing::Refresh::All);
                     cx.notify();
                 });
             });
@@ -423,6 +424,7 @@ impl PhotoEditorWindow {
                     spacing: 0.25,
                     ..BrushPreset::default()
                 });
+                v.panels_refreshed(crate::text_editing::Refresh::All);
                 cx.notify();
             });
         }, cx);

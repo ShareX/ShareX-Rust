@@ -180,6 +180,7 @@ impl AutoCaptureWindow {
         let custom_region = config.auto_capture_region;
         let repeat = config.auto_capture_repeat_time;
         let repeat_input = cx.new(|cx| InputState::new(window, cx).default_value(format_repeat(repeat.clamp(MIN_REPEAT, MAX_REPEAT))));
+        sharex_ui::text_undo::number_box(&repeat_input, cx);
         let mut subscriptions = vec![cx.subscribe_in(&repeat_input, window, |this: &mut Self, state, e: &InputEvent, window, cx| this.repeat_event(state, e, window, cx))];
         // `OnWindowPropertyChanged`: minimized while Minimize to tray is on, it goes to the tray. Minimizing resizes
         // and deactivates the window, so both are watched.

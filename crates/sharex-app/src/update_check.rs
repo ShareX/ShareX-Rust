@@ -435,7 +435,7 @@ impl Render for UpdateWindow {
                     .justify_center()
                     .child(icon(i::DOWNLOAD, 21.0, p.accent_icon)),
             )
-            .child(text_block(20.0, lh).flex_1().min_w_0().text_color(hsla(p.accent_text)).child(tr(h::UpdateMessageWindow_Header)));
+            .child(text_block(20.0, lh).flex_1().min_w_0().text_color(hsla(p.accent_text)).child(sharex_ui::line_text::wrapping(tr(h::UpdateMessageWindow_Header))));
         // `Border.message-card` (`Background.Panel`, 1px border, radius 6, padding 14) with a `StackPanel Spacing="18"`:
         // the versions as the message (15, Normal), then this app's release notes, which scroll when long.
         let notes_part = (!notes.is_empty() || cut).then(|| {

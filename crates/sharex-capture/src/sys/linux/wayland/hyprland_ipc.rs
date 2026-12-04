@@ -1,7 +1,9 @@
 //! Hyprland's IPC socket (`$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket.sock`): the pointer position
-//! (`j/cursorpos`), which Wayland gives no client outside its own surfaces. Hyprland only, so it gets its own module
+//! (`j/cursorpos`) and the windows on screen (`j/monitors`, `j/clients`, `j/activewindow`), which Wayland gives no client outside its
+//! own surfaces. Hyprland only, so it gets its own module
 //! (R003 §3.2). Read without starting a process, with a short timeout so a busy compositor cannot hold up a capture.
 
+use serde_json::Value;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -9,17 +11,158 @@ use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_millis(100);
 
+/// More than any window list; a reply that long is cut off, fails to parse and counts as no answer.
+const REPLY_LIMIT: u64 = 8 * 1024 * 1024;
+
 /// The pointer in the compositor's logical layout coordinates, `None` outside Hyprland or when the socket does not
 /// answer.
 pub(crate) fn cursor_position() -> Option<(f64, f64)> {
+    parse_cursorpos(&request("j/cursorpos")?)
+}
+
+fn request(command: &str) -> Option<String> {
     let path = socket_path(std::env::var_os("XDG_RUNTIME_DIR")?.into(), &std::env::var("HYPRLAND_INSTANCE_SIGNATURE").ok()?)?;
     let mut stream = UnixStream::connect(path).ok()?;
     stream.set_read_timeout(Some(TIMEOUT)).ok()?;
     stream.set_write_timeout(Some(TIMEOUT)).ok()?;
-    stream.write_all(b"j/cursorpos").ok()?;
-    let mut reply = String::new();
-    stream.take(4096).read_to_string(&mut reply).ok()?;
-    parse_cursorpos(&reply)
+    stream.write_all(command.as_bytes()).ok()?;
+    let mut reply = Vec::new();
+    stream.take(REPLY_LIMIT).read_to_end(&mut reply).ok()?;
+    // A window title cut inside a character must not lose the whole list.
+    Some(String::from_utf8_lossy(&reply).into_owned())
+}
+
+/// A window on screen, in its monitor's logical coordinates: clipped to the monitor in the window list, whole for the
+/// active window.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Window {
+    pub title: String,
+    pub class: String,
+    pub pid: u32,
+    pub handle: u64,
+    /// The output's name, as in the monitor list.
+    pub monitor: String,
+    /// `(x, y, width, height)` from the monitor's top left corner.
+    pub rect: (f64, f64, f64, f64),
+    /// The monitor's logical size.
+    pub monitor_size: (f64, f64),
+}
+
+/// The windows on screen, most recently focused first. `None` outside Hyprland or when the socket does not answer.
+pub(crate) fn windows() -> Option<Vec<Window>> {
+    parse_windows(&request("j/monitors")?, &request("j/clients")?)
+}
+
+/// A workspace by its `id`, as the C# app matches it, else by its name (Hyprland versions that report no `id`).
+fn workspace_key(workspace: &Value) -> Option<String> {
+    if let Some(id) = workspace["id"].as_i64() {
+        // 0 is `specialWorkspace` when none is shown.
+        return (id != 0).then(|| format!("id:{id}"));
+    }
+    workspace["name"].as_str().filter(|n| !n.is_empty()).map(|n| format!("name:{n}"))
+}
+
+/// `ParseHyprlandClients` of the C# cross-platform app: mapped windows on a workspace that is on screen, ordered by
+/// `focusHistoryID` (the closest Hyprland has to Z order). Hidden ones (the other tabs of a group) are left out.
+fn parse_windows(monitors: &str, clients: &str) -> Option<Vec<Window>> {
+    let monitors: Value = serde_json::from_str(monitors).ok()?;
+    let clients: Value = serde_json::from_str(clients).ok()?;
+    let monitors = monitors.as_array()?;
+    let visible: Vec<String> = monitors.iter().flat_map(|m| [workspace_key(&m["activeWorkspace"]), workspace_key(&m["specialWorkspace"])]).flatten().collect();
+    let mut found: Vec<(i64, Window)> = clients
+        .as_array()?
+        .iter()
+        .filter_map(|c| {
+            if c["mapped"].as_bool() == Some(false) || c["hidden"].as_bool() == Some(true) {
+                return None;
+            }
+            let pinned = c["pinned"].as_bool() == Some(true);
+            if !pinned && !workspace_key(&c["workspace"]).is_some_and(|w| visible.contains(&w)) {
+                return None;
+            }
+            Some((c["focusHistoryID"].as_i64().unwrap_or(i64::MAX), on_monitor(c, monitors, true)?))
+        })
+        .collect();
+    found.sort_by_key(|(focus, _)| *focus);
+    Some(found.into_iter().map(|(_, w)| w).collect())
+}
+
+/// Every mapped window, whole, on any workspace, most recently focused first: `ParseHyprlandClients` without a
+/// workspace filter, which the C# app uses for its Window menu. `None` outside Hyprland or without an answer.
+pub(crate) fn all_windows() -> Option<Vec<Window>> {
+    parse_all_windows(&request("j/monitors")?, &request("j/clients")?)
+}
+
+fn parse_all_windows(monitors: &str, clients: &str) -> Option<Vec<Window>> {
+    let monitors: Value = serde_json::from_str(monitors).ok()?;
+    let clients: Value = serde_json::from_str(clients).ok()?;
+    let monitors = monitors.as_array()?;
+    let mut found: Vec<(i64, Window)> = clients
+        .as_array()?
+        .iter()
+        .filter(|c| c["mapped"].as_bool() != Some(false))
+        .filter_map(|c| Some((c["focusHistoryID"].as_i64().unwrap_or(i64::MAX), on_monitor(c, monitors, false)?)))
+        .collect();
+    found.sort_by_key(|(focus, _)| *focus);
+    Some(found.into_iter().map(|(_, w)| w).collect())
+}
+
+/// Focuses a window by its address, switching to its workspace (`HyprlandDispatcher.Focus`): a Lua configuration
+/// takes an `hl.dsp` expression, a classic one the `focuswindow` dispatcher.
+pub(crate) fn focus(address: u64) -> bool {
+    let ok = |command: String| request(&command).is_some_and(|r| r.trim() == "ok");
+    ok(format!("/eval hl.dispatch(hl.dsp.focus({{ window = \"address:0x{address:x}\" }}))")) || ok(format!("/dispatch focuswindow address:0x{address:x}"))
+}
+
+/// A client of `j/clients` or `j/activewindow`, with `clip` cut to its monitor; `None` when nothing is left.
+fn on_monitor(c: &Value, monitors: &[Value], clip: bool) -> Option<Window> {
+    let m = monitors.iter().find(|m| m["id"].as_i64().is_some() && m["id"].as_i64() == c["monitor"].as_i64())?;
+    let scale = m["scale"].as_f64().filter(|s| *s > 0.0)?;
+    let (mut w, mut h) = (m["width"].as_f64()? / scale, m["height"].as_f64()? / scale);
+    if m["transform"].as_i64().unwrap_or(0) % 2 == 1 {
+        std::mem::swap(&mut w, &mut h);
+    }
+    let (x, y) = (c["at"][0].as_f64()? - m["x"].as_f64()?, c["at"][1].as_f64()? - m["y"].as_f64()?);
+    let (mut left, mut top, mut right, mut bottom) = (x, y, x + c["size"][0].as_f64()?, y + c["size"][1].as_f64()?);
+    if clip {
+        (left, top, right, bottom) = (left.max(0.0), top.max(0.0), right.min(w), bottom.min(h));
+    }
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some(Window {
+        title: c["title"].as_str().unwrap_or_default().to_owned(),
+        class: c["class"].as_str().unwrap_or_default().to_owned(),
+        pid: c["pid"].as_u64().and_then(|p| u32::try_from(p).ok()).unwrap_or(0),
+        handle: c["address"].as_str().and_then(|a| u64::from_str_radix(a.trim_start_matches("0x"), 16).ok()).unwrap_or(0),
+        monitor: m["name"].as_str()?.to_owned(),
+        rect: (left, top, right - left, bottom - top),
+        monitor_size: (w, h),
+    })
+}
+
+/// The focused window: `Some(None)` when Hyprland answers that there is none, `None` outside Hyprland or when the
+/// socket does not answer.
+pub(crate) fn active_window() -> Option<Option<Window>> {
+    parse_active_window(&request("j/monitors")?, &request("j/activewindow")?)
+}
+
+fn parse_active_window(monitors: &str, window: &str) -> Option<Option<Window>> {
+    let monitors: Value = serde_json::from_str(monitors).ok()?;
+    let window: Value = serde_json::from_str(window).ok()?;
+    // With nothing focused the reply is `{}`.
+    // Whole, as C# captures it, even where it reaches onto another monitor.
+    Some(on_monitor(window.as_object().map(|_| &window)?, monitors.as_array()?, false))
+}
+
+/// `window` in desktop pixels, `monitor` being its monitor's `(x, y, width, height)` there. Edges are converted, not
+/// sizes, so windows that touch still touch.
+pub(crate) fn to_desktop(window: &Window, monitor: (i32, i32, u32, u32)) -> (i32, i32, u32, u32) {
+    let (kx, ky) = (monitor.2 as f64 / window.monitor_size.0, monitor.3 as f64 / window.monitor_size.1);
+    let (x, y, w, h) = window.rect;
+    let (left, top) = ((x * kx).round(), (y * ky).round());
+    let (right, bottom) = (((x + w) * kx).round(), ((y + h) * ky).round());
+    (monitor.0 + left as i32, monitor.1 + top as i32, (right - left) as u32, (bottom - top) as u32)
 }
 
 fn socket_path(runtime_dir: PathBuf, signature: &str) -> Option<PathBuf> {
@@ -117,5 +260,80 @@ mod tests {
         assert_eq!(logical_to_desktop((10.0, 10.0), &[(0.0, 0.0, 1080.0, 1920.0)], &[(0, 0, 1920, 1080)]), None);
         assert_eq!(logical_to_desktop((10.0, 10.0), &[(0.0, 0.0, 100.0, 100.0)], &[]), None);
         assert_eq!(logical_to_desktop((10.0, 10.0), &[(0.0, 0.0, 0.0, 100.0)], &[(0, 0, 100, 100)]), None);
+    }
+
+    const MONITORS: &str = r#"[{"id":0,"name":"eDP-1","x":0,"y":0,"width":3840,"height":2160,"scale":1.25,"transform":0,
+        "activeWorkspace":{"address":"s4:4","name":"s4:4"},"specialWorkspace":{"address":"","name":""}}]"#;
+
+    fn client(workspace: &str, at: (i32, i32), size: (i32, i32), focus: i32, extra: &str) -> String {
+        format!(r#"{{"address":"0x1f","mapped":true,"hidden":false,"workspace":{workspace},"at":[{},{}],"size":[{},{}],"monitor":0,"class":"c","title":"t{focus}","pid":7,"focusHistoryID":{focus}{extra}}}"#, at.0, at.1, size.0, size.1)
+    }
+
+    fn titles(monitors: &str, clients: &[String]) -> Vec<String> {
+        parse_windows(monitors, &format!("[{}]", clients.join(","))).unwrap().into_iter().map(|w| w.title).collect()
+    }
+
+    #[test]
+    fn lists_the_windows_on_screen_most_recently_focused_first() {
+        let (shown, other) = (r#"{"name":"s4:4"}"#, r#"{"name":"s22:1"}"#);
+        let clients = [
+            client(shown, (0, 0), (10, 10), 3, ""),
+            client(other, (0, 0), (10, 10), 0, ""),
+            client(shown, (0, 0), (10, 10), 1, ""),
+            client(other, (0, 0), (10, 10), 2, r#","pinned":true"#),
+            client(shown, (0, 0), (10, 10), 4, r#","hidden":true"#).replace(r#""hidden":false,"#, ""),
+            client(shown, (0, 0), (10, 10), 5, r#","mapped":false"#).replace(r#""mapped":true,"#, ""),
+            client(shown, (5000, 0), (10, 10), 6, ""),
+        ];
+        assert_eq!(titles(MONITORS, &clients), ["t1", "t2", "t3"]);
+    }
+
+    #[test]
+    fn matches_workspaces_by_id_where_hyprland_reports_it() {
+        let monitors = r#"[{"id":0,"name":"A","x":0,"y":0,"width":100,"height":100,"scale":1,
+            "activeWorkspace":{"id":2,"name":"web"},"specialWorkspace":{"id":0,"name":""}}]"#;
+        let clients = [client(r#"{"id":2,"name":"renamed"}"#, (0, 0), (9, 9), 1, ""), client(r#"{"id":3,"name":"web"}"#, (0, 0), (9, 9), 2, "")];
+        assert_eq!(titles(monitors, &clients), ["t1"]);
+        assert_eq!(parse_windows("unknown request", "[]"), None);
+    }
+
+    #[test]
+    fn converts_windows_to_desktop_pixels() {
+        let shown = r#"{"name":"s4:4"}"#;
+        // Side by side tiles, and one reaching past the right edge of the 3072x1728 logical monitor.
+        let clients = [client(shown, (170, 30), (1137, 1342), 0, ""), client(shown, (1307, 30), (4000, 10), 1, "")];
+        let found = parse_windows(MONITORS, &format!("[{}]", clients.join(","))).unwrap();
+        assert_eq!((found[0].handle, found[0].pid, found[0].monitor.as_str()), (0x1f, 7, "eDP-1"));
+        let a = to_desktop(&found[0], (0, 0, 3840, 2160));
+        let b = to_desktop(&found[1], (0, 0, 3840, 2160));
+        assert_eq!(a, (213, 38, 1421, 1677));
+        assert_eq!(a.0 + a.2 as i32, b.0);
+        assert_eq!(b.0 + b.2 as i32, 3840);
+        assert_eq!(to_desktop(&found[0], (-3840, 0, 3840, 2160)).0, -3627);
+    }
+
+    #[test]
+    fn reads_the_active_window() {
+        let reply = client(r#"{"name":"s4:4"}"#, (170, 30), (1137, 1342), 0, "");
+        let window = parse_active_window(MONITORS, &reply).unwrap().unwrap();
+        assert_eq!((window.title.as_str(), to_desktop(&window, (0, 0, 3840, 2160))), ("t0", (213, 38, 1421, 1677)));
+        let wide = client(r#"{"name":"s4:4"}"#, (-100, 30), (4000, 100), 0, "");
+        let window = parse_active_window(MONITORS, &wide).unwrap().unwrap();
+        assert_eq!(to_desktop(&window, (0, 0, 3840, 2160)), (-125, 38, 5000, 125));
+        assert_eq!(parse_active_window(MONITORS, "{}"), Some(None));
+        assert_eq!(parse_active_window(MONITORS, "unknown request"), None);
+    }
+
+    #[test]
+    fn lists_every_mapped_window_for_the_window_menu() {
+        let clients = format!(
+            "[{},{},{}]",
+            client(r#"{"name":"s22:1"}"#, (-50, 0), (100, 100), 2, ""),
+            client(r#"{"name":"s4:4"}"#, (0, 0), (10, 10), 1, ""),
+            client(r#"{"name":"s4:4"}"#, (0, 0), (10, 10), 0, "").replace(r#""mapped":true"#, r#""mapped":false"#),
+        );
+        let found = parse_all_windows(MONITORS, &clients).unwrap();
+        assert_eq!(found.iter().map(|w| w.title.as_str()).collect::<Vec<_>>(), ["t1", "t2"]);
+        assert_eq!(found[1].rect, (-50.0, 0.0, 100.0, 100.0));
     }
 }

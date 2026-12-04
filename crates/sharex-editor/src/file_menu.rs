@@ -45,6 +45,8 @@ impl EditorView {
         self.popup = None;
         let width = cx.new(|cx| InputState::new(window, cx).default_value("800"));
         let height = cx.new(|cx| InputState::new(window, cx).default_value("600"));
+        sharex_ui::text_undo::number_box(&width, cx);
+        sharex_ui::text_undo::number_box(&height, cx);
         self.modal = Some(Modal::NewImage(NewImage { width, height, transparent: true, color: Rgba8::WHITE, picker: None }));
         cx.notify();
     }
@@ -292,12 +294,44 @@ mod tests {
     }
 }
 
+/// The task actions the editor hands to its host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HostAction {
+    Pin,
+    Print,
+    Upload,
+}
+
 impl EditorView {
-    /// Hands the edited image to a host service (pin, print, upload); nothing without one, as the disabled buttons.
-    pub(crate) fn hand_to_host(&mut self, service: impl Fn(&crate::view::HostServices) -> Option<crate::view::ImageAction>, cx: &mut Context<Self>) {
-        if let Some(action) = service(&self.config.services) {
-            let image = self.exported();
-            action(image, cx);
+    /// Hands the edited image to a host service (`PinToScreen`, `Print`, `Upload`): nothing without one, as the
+    /// disabled buttons. Then the action's notification (`ShowTaskActionNotification`) and, with Auto close editor on
+    /// task, the editor closes (`CloseAfterTaskActionIfEnabled`).
+    pub(crate) fn hand_to_host(&mut self, action: HostAction, window: &mut Window, cx: &mut Context<Self>) {
+        let services = &self.config.services;
+        let (service, icon, message) = match action {
+            HostAction::Pin => (services.pin.clone(), sharex_icons::app::PIN, tr(s::MainViewModel_ImagePinnedToScreen)),
+            HostAction::Print => (services.print.clone(), sharex_icons::app::PRINTER, tr(s::MainViewModel_ImagePrinted)),
+            HostAction::Upload => (services.upload.clone(), sharex_icons::app::CLOUD_UPLOAD, tr(s::MainViewModel_ImageIsUploading)),
+        };
+        let Some(service) = service else { return };
+        service(self.exported(), cx);
+        self.task_action_notification(icon, message, cx);
+        self.close_after_task_action(window, cx);
+    }
+
+    /// `ShowTaskActionNotification`: none when the editor closes after the action.
+    pub(crate) fn task_action_notification(&mut self, icon: &'static str, message: &str, cx: &mut Context<Self>) {
+        if !self.editor.options.auto_close_editor_on_task {
+            self.notify(Some(icon), message, cx);
+        }
+    }
+
+    /// `CloseAfterTaskActionIfEnabled`: with Auto close editor on task the editor closes after a task action (copy,
+    /// save, save as, pin, print, upload), without asking about changes; a task editor's task is cancelled
+    /// (`TaskResult = Cancel`).
+    pub(crate) fn close_after_task_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.options.auto_close_editor_on_task {
+            self.close_now(window, cx);
         }
     }
 

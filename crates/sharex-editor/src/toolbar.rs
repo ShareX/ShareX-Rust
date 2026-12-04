@@ -13,6 +13,7 @@ use sharex_annotate::{
 };
 use sharex_l10n::{image_editor as s, tr};
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 use sharex_ui::slider::Slider;
 use sharex_ui::controls::{button_frame_with, color_swatch, v_separator, DropdownButton, IconButton};
 use sharex_ui::menu::{Menu, MenuEntry, MenuStyle};
@@ -499,6 +500,11 @@ fn tooltip(text: String) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
     move |window, cx| sharex_ui::tooltip::Tooltip::view(text.clone(), window, cx)
 }
 
+thread_local! {
+    /// The cursor type list's scroll position, while its popup is open (the toolbar has no window to keep it in).
+    static CURSOR_TYPE_SCROLL: gpui::ScrollHandle = gpui::ScrollHandle::new();
+}
+
 /// The tool options row, or `None` when the tool has no options.
 pub fn options_toolbar<H: ToolbarHost>(host: &H, viewport: gpui::Size<gpui::Pixels>, cx: &mut Context<H>) -> Option<impl IntoElement + use<H>> {
     let theme = Theme::get(cx).clone();
@@ -667,7 +673,10 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, viewport: gpui::Size<gpui::Pixe
             .on_click(cx.listener(toggle_popup::<H>(Popup::CursorType))),
         );
         if popup == Some(Popup::CursorType) {
-            let mut list = div().id("cursor-type-list").flex().flex_col().max_h(px(420.0)).overflow_y_scroll();
+            // C# lists the cursors in a plain `ItemsControl`; here the list scrolls once it is 420px tall, with the
+            // wheel's 50px step and no bar.
+            let scroll = CURSOR_TYPE_SCROLL.with(Clone::clone);
+            let mut list = div().id("cursor-type-list").flex().flex_col().max_h(px(420.0)).overflow_y_scroll().track_scroll(&scroll).wheel_step(&scroll);
             for (i, t) in CursorType::ALL.into_iter().enumerate() {
                 let name = crate::cursors::display_name(t);
                 list = list.child(
@@ -822,10 +831,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, viewport: gpui::Size<gpui::Pixe
                         .text_color(hsla(if n == current { p.accent_foreground } else { p.text }))
                         .child(n.to_string())
                         .on_click(cx.listener(move |host: &mut H, _, window, cx| {
-                            // `OnStepStartNumberChanged`: the next step gets this number.
-                            let e = host.editor_mut();
-                            e.step_start_number = n;
-                            e.next_step_number = n;
+                            host.editor_mut().set_step_start_number(n);
                             host.set_popup(None, cx);
                             host.apply(Changes::SELECTION, window, cx);
                         })),
@@ -943,34 +949,6 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, viewport: gpui::Size<gpui::Pixe
                 })),
         );
     }
-    if vis.speech_balloon_auto_size {
-        let on = selected
-            .and_then(|a| match a.kind {
-                Kind::SpeechBalloon { auto_size, .. } => Some(auto_size),
-                _ => None,
-            })
-            .unwrap_or(o.speech_balloon_auto_size);
-        row = row.child(
-            metrics().icon_button(IconButton::new("auto-size", sharex_icons::app::SHRINK))
-                .active(on)
-                .tooltip(tr(s::AnnotationToolbar_Autosizetotext))
-                .on_click(cx.listener(move |host: &mut H, _, window, cx| {
-                    let e = host.editor_mut();
-                    e.options.speech_balloon_auto_size = !on;
-                    let mut changes = e.modify_selected(|a| {
-                        if let Kind::SpeechBalloon { auto_size, .. } = &mut a.kind {
-                            *auto_size = !on;
-                        }
-                    });
-                    // Turning it on fits the balloon to its text right away.
-                    if !on {
-                        changes |= e.fit_selected_balloon();
-                    }
-                    changes |= Changes::SELECTION;
-                    host.apply(changes, window, cx);
-                })),
-        );
-    }
     if vis.shadow {
         let on = selected.map(|a| a.shadow.is_some()).unwrap_or(o.shadow);
         let entity = cx.entity();
@@ -1057,7 +1035,14 @@ fn border_style_of(a: &sharex_annotate::Annotation) -> Option<BorderStyle> {
 ///
 /// A press outside only closes it (`IsLightDismissEnabled`, no pass-through): the dismiss layer under it takes the press.
 fn popup_panel<H: ToolbarHost>(content: impl IntoElement, viewport: Viewport, p: &sharex_theme::Palette, cx: &mut Context<H>) -> impl IntoElement {
-    div().child(close_layer("popup-dismiss", viewport, cx)).child(popup_surface(content, p))
+    popup_anchor().child(close_layer("popup-dismiss", viewport, cx)).child(popup_surface(content, p))
+}
+
+/// The box a dropdown's popup and dismiss layer hang from: laid over the top of the dropdown's wrapper, so the popup's
+/// `top` counts from the button's top edge. A plain `div` there is a block below the button and pushed the popup down
+/// by the button's height.
+fn popup_anchor() -> gpui::Div {
+    div().absolute().top_0().left_0().right_0()
 }
 
 /// The window's size, for the dismiss layer under a popup.
@@ -1563,7 +1548,7 @@ fn shadow_options<H: ToolbarHost>(host: &H, viewport: Viewport, p: &sharex_theme
         .child(slider_row("shadow-offset-y", tr(s::AnnotationToolbar_OffsetY), o.shadow_offset_y, -200.0, 200.0, 1.0, format!("{:.0} px", o.shadow_offset_y), |o, v| o.shadow_offset_y = v, cx));
     // `Placement="Bottom"`: centred under the button, 4px below it.
     let top = metrics().button() + 4.0;
-    div().child(close_layer("shadow-dismiss", viewport, cx)).child(
+    popup_anchor().child(close_layer("shadow-dismiss", viewport, cx)).child(
         deferred(
             div().absolute().top(px(top)).left_0().right_0().flex().justify_center().child(panel).with_animation(
                 "shadow-options-open",

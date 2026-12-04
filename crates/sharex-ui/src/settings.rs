@@ -136,6 +136,18 @@ impl Row {
         }
     }
 
+    /// A hint beside a number box, in the same row: a `TextBlock.hint` after the `NumericUpDown` in a
+    /// `StackPanel Orientation="Horizontal" Spacing="5"` (Application settings > Upload's "0 disables the limit").
+    /// The panel measures the hint at any width, so it stays on one line and isn't cut at the card's edge.
+    pub fn suffix(self, text: impl Into<SharedString>) -> Self {
+        match self {
+            Row::Number { label, min, max, step, single, get, set, enabled, .. } => {
+                Row::Number { label, min, max, step, single, get, set, suffix: Some(text.into()), enabled }
+            }
+            r => r,
+        }
+    }
+
     /// A number box over a `float` setting, whose value the box takes as `(decimal)value` ([`NumberBox::single`]).
     pub fn single(self) -> Self {
         match self {
@@ -1049,6 +1061,8 @@ impl SettingsView {
                     Rc::new(move || number.borrow_mut().entered())
                 };
                 let state = self.input(&key, number.borrow().text(), set_text, stored, false, Some(on_enter), window, cx);
+                // Leaving it or Enter writes its text back, which clears its undo steps.
+                crate::text_undo::number_box(&state, cx);
                 // Left (Tab, a click elsewhere, the window deactivated, as Avalonia clears the focus then), the box
                 // shows its value, so a number that was refused or written in another form doesn't stay. A change
                 // made elsewhere waits while the box is being edited.
@@ -1091,13 +1105,11 @@ impl SettingsView {
                     .child(crate::text_menu::input(crate::a11y::text_input(frame_input(&state), row.control_name()).text_center().readonly(!enabled), &state))
                     .child(reveal_input(&state, cx));
                 // `NumericUpDown.form-control`: width 130, height `NumberBoxHeight` (40), a spinner on the right.
+                let number_box = crate::form::number_box_spin(&key, enabled, spin_dirs, 130.0, input, step(true), step(false), &p, &d);
                 let control = spin
                     .apply(div().id(SharedString::from(format!("{key}-number"))), gpui::Role::SpinButton, on_step)
                     .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(crate::form::number_box_spin(&key, enabled, spin_dirs, 130.0, input, step(true), step(false), &p, &d))
-                    .children(suffix.clone().map(|s| hint(s, &p)))
+                    .child(with_suffix(number_box.into_any_element(), suffix.clone(), &p))
                     .into_any_element();
                 labeled(&Some(label.clone()), control, false)
             }
@@ -1336,19 +1348,22 @@ fn with_row_tip<R>(tip: Rc<RowTip>, build: impl FnOnce() -> R) -> R {
 /// `Grid`, which has no background, so only its children take the pointer): measured on the reference (#1104), the
 /// label takes the pointer only in its text's ink ([`crate::rounded_text::over_ink`]), and the 8px gap, the rest of
 /// the label's column and the row right of a combo box show no tip.
+///
+/// The label stays on one line in its column and is cut at the column's edge ([`row_label`]).
 pub fn labeled_row(label: impl Into<SharedString>, label_width: f32, color: gpui::Hsla, control: AnyElement, stretch: bool) -> AnyElement {
     use crate::tooltip::TooltipExt as _;
     let label: SharedString = label.into();
     // One row takes its tip, once.
     let tip = ROW_TIP.with(|t| t.borrow_mut().take());
+    let shown = label.clone().into_any_element();
     let text = match &tip {
         Some(tip) if tip.shown => {
             let (id, text) = (SharedString::from(format!("{}-label", tip.key)), tip.text.clone());
             // SemiBold: the tip is on a `TextBlock` and the editor, not on a `Button` (measured on the C# Task settings
             // > Image > PNG compression level: 315 wide, where Regular is narrower).
-            crate::rounded_text::over_ink(label.clone(), label, move |size| div().id(id).w(size.width).h(size.height).tip(text).into_any_element()).into_any_element()
+            crate::rounded_text::over_ink(label, shown, move |size| div().id(id).w(size.width).h(size.height).tip(text).into_any_element()).into_any_element()
         }
-        _ => label.into_any_element(),
+        _ => shown.into_any_element(),
     };
     let control = match &tip {
         Some(tip) => {
@@ -1362,9 +1377,29 @@ pub fn labeled_row(label: impl Into<SharedString>, label_width: f32, color: gpui
         .flex()
         .items_center()
         .gap(px(8.0))
-        .child(div().w(px(label_width)).flex_none().font_weight(FontWeight::NORMAL).text_color(color).child(text))
+        .child(row_label(label_width, color).child(text))
         .child(control)
         .into_any_element()
+}
+
+/// A number box with its suffix ([`Row::suffix`]) after it: C#'s `StackPanel Orientation="Horizontal" Spacing="5"` of
+/// the `NumericUpDown` and a `TextBlock.hint` (`VerticalAlignment="Center"`). A horizontal `StackPanel` measures its
+/// children at any width, so the hint keeps its one line however little room the row leaves and runs past the card
+/// rather than wrapping or being cut (no translation of Application settings > Upload's hint comes near that).
+fn with_suffix(number_box: AnyElement, suffix: Option<SharedString>, p: &sharex_theme::Palette) -> gpui::Div {
+    div().flex().items_center().gap(px(5.0)).child(number_box).children(suffix.map(|s| hint(s, p).flex_none().whitespace_nowrap()))
+}
+
+/// The label column of a settings row, for its label to go in: `width` wide, the label in `FontWeight.Normal`.
+///
+/// C# lays these labels out as `TextBlock`s with the default `TextWrapping="NoWrap"` and no `TextTrimming`, in a
+/// `Grid` column of a fixed width (`Row(label, editor)` in Task and Destination settings, 210; Application settings'
+/// grids, 170 to 240). A label longer than its column (German, Arabic and other translations) stays on one line, laid
+/// out from the column's left edge and cut hard at its right edge, with no ellipsis and nothing drawn in the gap before
+/// the control (measured on the reference at 100% and 150% in English, German and Arabic, #1315, #1334). Right-to-left
+/// text keeps its reading order on the line, so the part cut off is its start.
+pub fn row_label(width: f32, color: gpui::Hsla) -> gpui::Div {
+    div().w(px(width)).flex_none().font_weight(FontWeight::NORMAL).text_color(color).whitespace_nowrap().overflow_hidden()
 }
 
 /// A settings `TextBox`'s input while the box is `enabled` or not. A disabled `TextBox` shows its text in
@@ -1908,7 +1943,7 @@ fn status_banner(text: String, busy: Option<std::time::Duration>, p: &sharex_the
         .text_color(hsla(p.text))
         .flex()
         .children(bar)
-        .child(div().flex_1().min_w_0().ml(px(8.0)).child(text))
+        .child(div().flex_1().min_w_0().ml(px(8.0)).child(crate::line_text::wrapping(text)))
         .into_any_element()
 }
 
@@ -2081,6 +2116,88 @@ mod tests {
         let off = row_tip(false);
         with_row_tip(off.clone(), || labeled_row("Label", 210.0, gpui::black(), div().into_any_element(), true));
         assert!(off.taken.get());
+    }
+
+    /// One labeled row with `label` in a column `width` wide, framed so its bounds can be read.
+    struct OneRow(&'static str, f32);
+
+    impl Render for OneRow {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::border::set_scale(window);
+            let control = div().debug_selector(|| "control".into()).w(px(100.0)).h(px(4.0)).into_any_element();
+            div().w(px(600.0)).child(div().debug_selector(|| "row".into()).child(labeled_row(self.0, self.1, gpui::black(), control, false)))
+        }
+    }
+
+    /// The row's height and where its control starts.
+    fn row_bounds(label: &'static str, width: f32, cx: &mut gpui::TestAppContext) -> (gpui::Pixels, gpui::Pixels) {
+        let (_, cx) = cx.add_window_view(|_, _| OneRow(label, width));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let row = cx.debug_bounds("row").expect("the row is drawn");
+        let control = cx.debug_bounds("control").expect("the control is drawn");
+        (row.size.height, control.origin.x - row.origin.x)
+    }
+
+    #[gpui::test]
+    fn a_label_longer_than_its_column_stays_on_one_line_and_is_cut(cx: &mut gpui::TestAppContext) {
+        // Labels that overflow C#'s `Row(label, editor)` column (210) or an Application settings grid's, where C#
+        // keeps them on one line and cuts them at the column's edge (#1334): Task settings in German, Destination
+        // settings in Arabic, Application settings' Tray actions (220, #1315).
+        let (one, control_x) = row_bounds("Label:", 210.0, cx);
+        for (label, width) in [
+            ("Größe der Symbolleistenschaltflächen (Pixel):", 210.0),
+            ("البريد الإلكتروني / اسم المستخدم:", 210.0),
+            ("On tray icon double left click, with a label far longer than its column:", 220.0),
+        ] {
+            let (height, x) = row_bounds(label, width, cx);
+            assert_eq!(height, one, "{label:?} takes one line");
+            // The column keeps its width, so the control starts where it does beside a short label.
+            assert_eq!(x, control_x + px(width - 210.0), "{label:?} keeps its column");
+        }
+    }
+
+    /// A 130x40 number box with `suffix` after it, in a row `width` wide.
+    struct Suffixed(Option<&'static str>, f32);
+
+    impl Render for Suffixed {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::border::set_scale(window);
+            let number_box = div().w(px(130.0)).h(px(40.0)).into_any_element();
+            let p = sharex_theme::Palette::dark();
+            div().w(px(self.1)).flex().items_start().child(with_suffix(number_box, self.0.map(SharedString::from), &p).debug_selector(|| "suffixed".into()))
+        }
+    }
+
+    fn suffixed_size(suffix: Option<&'static str>, width: f32, cx: &mut gpui::TestAppContext) -> gpui::Size<gpui::Pixels> {
+        let (_, cx) = cx.add_window_view(|_, _| Suffixed(suffix, width));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds("suffixed").expect("the box is drawn").size
+    }
+
+    #[gpui::test]
+    fn a_number_boxs_suffix_is_beside_it_on_one_line(cx: &mut gpui::TestAppContext) {
+        // Application settings > Upload (#1347): the hint is 5px after the box, in the box's row.
+        let alone = suffixed_size(None, 600.0, cx);
+        assert_eq!((alone.width, alone.height), (px(130.0), px(40.0)));
+        assert_eq!(suffixed_size(Some(""), 600.0, cx).width, px(135.0));
+        // A hint longer than the row leaves keeps its one line and its width, as in C#'s horizontal `StackPanel`.
+        let long = "0 deaktiviert das Limit, with far more words than the 200px row has room for";
+        let wide = suffixed_size(Some(long), 2000.0, cx);
+        assert!(wide.width > px(300.0), "the hint is measured: {wide:?}");
+        assert_eq!(suffixed_size(Some(long), 200.0, cx), wide);
+        assert_eq!(wide.height, px(40.0), "the hint doesn't make the row taller");
+    }
+
+    #[gpui::test]
+    fn a_suffix_goes_on_a_number_row_and_the_search_reads_it(cx: &mut gpui::TestAppContext) {
+        let number = Row::number("Simultaneous upload limit:", 0.0, 25.0, |_| 0.0, |_, _| {}).suffix("0 disables the limit");
+        assert!(matches!(&number, Row::Number { suffix: Some(s), .. } if s == "0 disables the limit"));
+        // The search reads every text in the C# card, the hint beside the box too.
+        let mut texts = Vec::new();
+        cx.update(|cx| number.search_texts(Some(cx), &mut texts));
+        assert!(texts.iter().any(|t| t == "0 disables the limit"), "{texts:?}");
+        // Other rows have no suffix and stay as they are.
+        assert!(matches!(Row::check("Check", |_| false, |_, _| {}).suffix("x"), Row::Check { .. }));
     }
 
     #[test]

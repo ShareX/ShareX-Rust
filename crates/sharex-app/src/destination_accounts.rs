@@ -557,6 +557,9 @@ fn connect_google(ui: &Entity<DestinationUiState>, page: &'static str, provider:
     let (Some(client), Some(oauth)) = (client, instance_oauth::oauth2_client_config_for(provider.uploader())) else {
         return report(ui, page, tr(s::DestinationSettings_Authorization_failed), Some(false), cx);
     };
+    // `OAuthListenerWindowIntegration.Show`: the waiting window, closed when the sign-in ends.
+    let waiting: Rc<std::cell::RefCell<Option<crate::oauth_listener_window::Waiting>>> = Rc::default();
+    let finished = waiting.clone();
     run(
         ui,
         page,
@@ -568,21 +571,40 @@ fn connect_google(ui: &Entity<DestinationUiState>, page: &'static str, provider:
                     (signed.into_account(), user)
                 })
         },
-        move |result, cx| match result {
-            Ok((info, user)) => {
-                let name = user.name.clone();
-                provider.set_account(&mut AppState::get_mut(cx).uploaders, Some(info), Some(user));
-                let text = if name.trim().is_empty() {
-                    tr(s::DestinationSettings_Connected).into()
-                } else {
-                    tr(s::DestinationSettings_Connected_as).replace("{0}", &name)
-                };
-                (text, Some(true))
+        move |result, cx| {
+            if let Some(waiting) = finished.borrow_mut().take() {
+                waiting.finish(cx);
             }
-            Err(e) => (sanitize_status_error(&e, s::DestinationSettings_Authorization_failed), Some(false)),
+            match result {
+                Ok((info, user)) => {
+                    let name = user.name.clone();
+                    provider.set_account(&mut AppState::get_mut(cx).uploaders, Some(info), Some(user));
+                    let text = if name.trim().is_empty() {
+                        tr(s::DestinationSettings_Connected).into()
+                    } else {
+                        tr(s::DestinationSettings_Connected_as).replace("{0}", &name)
+                    };
+                    (text, Some(true))
+                }
+                Err(e) => (sanitize_status_error(&e, s::DestinationSettings_Authorization_failed), Some(false)),
+            }
         },
     );
     report(ui, page, tr(s::DestinationSettings_Authorization_page_opened), None, cx);
+    // Cancel stops the sign-in as Disconnect does, which leaves the account as it was.
+    let cancel = ui.clone();
+    let window = crate::oauth_listener_window::open(
+        ui.read(cx).cancel_flag(page),
+        move |cx| {
+            cancel.update(cx, |ui, cx| {
+                ui.forget(page);
+                cx.notify();
+            });
+            cx.refresh_windows();
+        },
+        cx,
+    );
+    *waiting.borrow_mut() = Some(window);
 }
 
 /// Photobucket Disconnect drops the entire OAuth info (including `consumer_secret`) and account info because the

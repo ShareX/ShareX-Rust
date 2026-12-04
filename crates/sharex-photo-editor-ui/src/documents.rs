@@ -81,11 +81,17 @@ impl DocumentEntry {
 
 /// `RefreshTabs`: `name @ zoom% (layer, mode)` with ` *` when there are unsaved changes.
 pub fn tab_text(doc: &PhotoDocument, zoom: f64) -> String {
+    tab_text_for(doc, zoom, doc.active_layer, doc.editing_mask)
+}
+
+/// [`tab_text`] with `active` as the active layer and `editing_mask` as whether its mask is edited: what the tab
+/// showed when it was last refreshed, while a new type layer is edited ([`crate::text_editing::PanelFreeze`]).
+pub(crate) fn tab_text_for(doc: &PhotoDocument, zoom: f64, active: Option<sharex_photo_editor::LayerId>, editing_mask: bool) -> String {
     let name = doc.display_name();
     let name = name.trim_end_matches('*');
-    let active = doc.active_layer.and_then(|id| doc.find_layer(id));
+    let active = active.and_then(|id| doc.find_layer(id));
     let layer = active.map_or_else(|| tr(s::LayerNames_Background).to_string(), |l| l.name.clone());
-    let mode = if doc.editing_mask && active.is_some_and(|l| l.mask.is_some()) {
+    let mode = if editing_mask && active.is_some_and(|l| l.mask.is_some()) {
         tr(s::PhotoEditorWindow_ModeLayerMask)
     } else if doc.quick_mask {
         tr(s::PhotoEditorWindow_ModeQuickMask)

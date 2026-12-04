@@ -12,14 +12,15 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{FileSaveDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH};
 
-pub(crate) fn prompt_for_new_path(directory: &Path, suggested_name: Option<&str>, types: &[FileType]) -> SaveReceiver {
+pub(crate) fn prompt_for_new_path(directory: &Path, suggested_name: Option<&str>, types: &[FileType], title: Option<&str>) -> SaveReceiver {
     let (sender, receiver) = futures_channel::oneshot::channel();
     let directory = directory.to_path_buf();
     let suggested_name = suggested_name.map(str::to_owned);
     let types = types.to_vec();
+    let title = title.map(str::to_owned);
     let owner = foreground_window_of_this_process();
     let spawned = std::thread::Builder::new().name("save-dialog".into()).spawn(move || {
-        let result = show(&directory, suggested_name.as_deref(), &types, owner);
+        let result = show(&directory, suggested_name.as_deref(), &types, title.as_deref(), owner);
         let _ = sender.send(result);
     });
     if let Err(e) = spawned {
@@ -55,9 +56,12 @@ impl Drop for Apartment {
     }
 }
 
-fn show(directory: &Path, suggested_name: Option<&str>, types: &[FileType], owner: isize) -> anyhow::Result<Option<PathBuf>> {
+fn show(directory: &Path, suggested_name: Option<&str>, types: &[FileType], title: Option<&str>, owner: isize) -> anyhow::Result<Option<PathBuf>> {
     let _apartment = Apartment::new()?;
     let dialog: IFileSaveDialog = unsafe { CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)? };
+    if let Some(title) = title {
+        unsafe { dialog.SetTitle(&HSTRING::from(title))? };
+    }
     if let Ok(folder) = directory.canonicalize() {
         let folder = folder.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
         if let Ok(item) = unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(folder), None) } {

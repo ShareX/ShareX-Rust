@@ -172,6 +172,8 @@ enum Interaction {
     Region { tool: EditorTool, origin: Point, rect: Rect, vertical: Option<bool> },
     /// A handle of the pending crop, or its inside, dragged from `start`; `original` is the crop before the drag.
     CropDrag { handle: CropHandle, start: Point, original: Rect },
+    /// The Text or Speech balloon tool pressed: nothing is drawn, and the text box opens where the button is released.
+    PlacingText,
 }
 
 /// Something views must react to after an editor call.
@@ -367,6 +369,16 @@ impl Editor {
             .map(|a| a.id)
     }
 
+    /// The topmost annotation under `p` that the active tool acts on (`HitTestActiveToolShape`): any annotation with
+    /// the Select tool, none with Crop and Cut out, otherwise only the active tool's own.
+    pub fn hit_test_active_tool(&self, p: Point) -> Option<Uuid> {
+        match self.tool {
+            EditorTool::Select => self.hit_test(p, None),
+            EditorTool::Crop | EditorTool::CutOut => None,
+            t => self.hit_test(p, Some(t)),
+        }
+    }
+
     /// The handles of the selected annotation, in image pixels.
     pub fn handles(&self) -> Vec<(Handle, Point)> {
         let Some(a) = self.selected() else { return Vec::new() };
@@ -431,6 +443,7 @@ impl Editor {
         Snapshot { image: self.document.image.clone(), annotations: self.document.annotations.clone(), selected: self.selected }
     }
 
+    /// Records `snapshot` (the state before a change that is already made) as an undo step.
     fn push_undo(&mut self, snapshot: Snapshot) {
         self.coalesce = None;
         self.history.edits += 1;
@@ -439,6 +452,9 @@ impl Editor {
             self.history.undo.remove(0);
         }
         self.history.redo.clear();
+        // C# recalculates the step counter on every history change (`RecalculateNumberCounter`), so a duplicated,
+        // pasted, cropped away or renumbered step moves it too (#1279).
+        self.renumber_steps();
     }
 
     /// Like [`Editor::modify_selected`], but consecutive changes with the same `group` (a color dragged in the
@@ -456,6 +472,8 @@ impl Editor {
         if self.coalesce != Some((group, id)) || self.history.undo.is_empty() {
             self.push_undo(before);
             self.coalesce = Some((group, id));
+        } else {
+            self.renumber_steps();
         }
         Changes::CONTENT
     }
@@ -469,6 +487,7 @@ impl Editor {
         self.coalesce = None;
         self.interaction = Interaction::Idle;
         self.pending_crop = None;
+        self.renumber_steps();
         Changes { content: true, selection: true, image: image_changed }
     }
 
@@ -527,7 +546,6 @@ impl Editor {
         self.document.annotations.retain(|a| a.id != id);
         self.selected = None;
         self.push_undo(before);
-        self.renumber_steps();
         Changes::SELECTION
     }
 
@@ -538,7 +556,6 @@ impl Editor {
         let before = self.snapshot();
         self.document.annotations.clear();
         self.selected = None;
-        self.next_step_number = 1;
         self.push_undo(before);
         Changes::SELECTION
     }
@@ -608,6 +625,12 @@ impl Editor {
         Changes::ALL
     }
 
+    /// The starting number picker (`OnStepStartNumberChanged`).
+    pub fn set_step_start_number(&mut self, number: i32) {
+        self.step_start_number = number.clamp(1, 10);
+        self.renumber_steps();
+    }
+
     fn renumber_steps(&mut self) {
         let max = self
             .document
@@ -618,7 +641,8 @@ impl Editor {
                 _ => None,
             })
             .max();
-        self.next_step_number = max.map_or(1, |m| m + 1);
+        // `RecalculateNumberCounter`: after the highest number in use, and never below the chosen start number.
+        self.next_step_number = max.map_or(1, |m| m + 1).max(self.step_start_number);
     }
 
     // ----- crop -----
@@ -724,6 +748,11 @@ impl Editor {
         } else {
             p
         };
+        if matches!(self.tool, EditorTool::Text | EditorTool::SpeechBalloon) {
+            self.selected = None;
+            self.interaction = Interaction::PlacingText;
+            return PressResult::Drawing;
+        }
         let Some(annotation) = self.create_annotation(p) else {
             return PressResult::None;
         };
@@ -760,7 +789,7 @@ impl Editor {
     pub fn drag(&mut self, p: Point, mods: Modifiers) -> Changes {
         let image_rect = self.document.image_rect();
         match self.interaction.clone() {
-            Interaction::Idle => Changes::NONE,
+            Interaction::Idle | Interaction::PlacingText => Changes::NONE,
             Interaction::CropDrag { handle, start, original } => {
                 self.pending_crop = Some(crate::crop::resize_bounds(handle, start, p, original, image_rect.width(), image_rect.height()));
                 Changes::CONTENT
@@ -814,7 +843,8 @@ impl Editor {
                             let end = if mods.shift { snap_45(origin, p) } else { p };
                             a.set_segment_ends(origin, end);
                         }
-                        Kind::Step { .. } => {}
+                        // The step follows the pointer until the button is released.
+                        Kind::Step { .. } => a.move_by(p.x - last.x, p.y - last.y),
                         // The cursor follows the pointer at its own size.
                         Kind::Image { .. } if tool == EditorTool::Cursor => {
                             let (w, h) = (a.end.x - a.start.x, a.end.y - a.start.y);
@@ -847,6 +877,18 @@ impl Editor {
         match std::mem::replace(&mut self.interaction, Interaction::Idle) {
             Interaction::Idle => Changes::NONE,
             Interaction::CropDrag { .. } => Changes::CONTENT,
+            // A new text or speech balloon starts where the button is released and is edited first; it enters the
+            // history when its text is committed.
+            Interaction::PlacingText => {
+                let Some(mut a) = self.create_annotation(p) else { return Changes::NONE };
+                if matches!(a.kind, Kind::SpeechBalloon { tail_enabled: true, .. }) {
+                    a.ensure_balloon_tail();
+                }
+                let (id, before) = (a.id, self.snapshot());
+                self.document.annotations.push(a);
+                self.start_text_edit(id, before);
+                Changes::SELECTION
+            }
             Interaction::Region { tool: EditorTool::Crop, rect, .. } => {
                 if rect.width() >= MIN_SHAPE_SIZE && rect.height() >= MIN_SHAPE_SIZE {
                     if self.options.quick_crop {
@@ -882,7 +924,7 @@ impl Editor {
             }
             Interaction::Drawing { id, origin, .. } => {
                 let tool = self.tool;
-                let size_based = !matches!(tool, EditorTool::Step | EditorTool::Freehand | EditorTool::Text | EditorTool::Cursor);
+                let size_based = !matches!(tool, EditorTool::Step | EditorTool::Freehand | EditorTool::Cursor);
                 let too_small = size_based && (p.x - origin.x).abs() < MIN_SHAPE_SIZE && (p.y - origin.y).abs() < MIN_SHAPE_SIZE;
                 let freehand_empty = matches!(self.document.find(id).map(|a| &a.kind), Some(Kind::Freehand { points, .. }) if points.len() < 2);
                 if too_small || freehand_empty {
@@ -896,22 +938,6 @@ impl Editor {
                 before.annotations.retain(|a| a.id != id);
                 before.selected = None;
                 self.push_undo(before);
-
-                if let Some(Kind::Step { .. }) = self.document.find(id).map(|a| &a.kind) {
-                    self.next_step_number += 1;
-                }
-                // A new text box or speech balloon is edited first; it enters the history when the text is committed.
-                if matches!(tool, EditorTool::Text | EditorTool::SpeechBalloon) {
-                    if let Some(a) = self.document.find_mut(id) {
-                        if matches!(a.kind, Kind::SpeechBalloon { tail_enabled: true, .. }) {
-                            a.ensure_balloon_tail();
-                        }
-                    }
-                    if let Some(before) = self.history.undo.pop() {
-                        self.start_text_edit(id, before);
-                    }
-                    return Changes::SELECTION;
-                }
                 // Freehand paths are not resizable with handles, so they are not left selected.
                 if tool == EditorTool::Freehand {
                     self.selected = None;
@@ -924,7 +950,7 @@ impl Editor {
     /// Cancels the interaction in progress (right click or Escape while drawing).
     pub fn cancel_interaction(&mut self) -> Changes {
         match std::mem::replace(&mut self.interaction, Interaction::Idle) {
-            Interaction::Idle => Changes::NONE,
+            Interaction::Idle | Interaction::PlacingText => Changes::NONE,
             Interaction::Drawing { id, .. } => {
                 self.document.annotations.retain(|a| a.id != id);
                 self.selected = None;
@@ -995,7 +1021,6 @@ impl Editor {
                 tail: None,
                 tail_placed: false,
                 tail_enabled: o.speech_balloon_tail,
-                auto_size: o.speech_balloon_auto_size,
             },
             EditorTool::Step => Kind::Step {
                 number: self.next_step_number,
@@ -1362,6 +1387,29 @@ mod tests {
     }
 
     #[test]
+    fn active_tool_hit_test_finds_only_that_tools_shapes() {
+        let mut e = editor();
+        e.set_tool(EditorTool::Ellipse);
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(50.0, 40.0));
+        let ellipse = e.document.annotations[0].id;
+        e.set_tool(EditorTool::Rectangle);
+        draw(&mut e, Point::new(100.0, 10.0), Point::new(150.0, 40.0));
+        let rect = e.document.annotations[1].id;
+        let on_ellipse = Point::new(10.0, 25.0);
+        let on_rect = Point::new(100.0, 25.0);
+        assert_eq!(e.hit_test_active_tool(on_ellipse), None);
+        assert_eq!(e.hit_test_active_tool(on_rect), Some(rect));
+        e.set_tool(EditorTool::Ellipse);
+        assert_eq!(e.hit_test_active_tool(on_ellipse), Some(ellipse));
+        assert_eq!(e.hit_test_active_tool(on_rect), None);
+        e.set_tool(EditorTool::Select);
+        assert_eq!(e.hit_test_active_tool(on_ellipse), Some(ellipse));
+        assert_eq!(e.hit_test_active_tool(on_rect), Some(rect));
+        e.set_tool(EditorTool::Crop);
+        assert_eq!(e.hit_test_active_tool(on_rect), None);
+    }
+
+    #[test]
     fn edit_count_changes_with_every_edit_undo_and_redo() {
         let mut e = editor();
         assert_eq!(e.edit_count(), 0);
@@ -1402,16 +1450,17 @@ mod tests {
         assert_eq!((e.document.width(), e.document.height()), (180, 60));
     }
     #[test]
-    fn speech_balloon_is_drawn_then_edited_and_undoes_as_one_step() {
+    fn speech_balloon_starts_on_a_click_then_is_edited_and_undoes_as_one_step() {
         let mut e = editor();
         e.set_tool(EditorTool::SpeechBalloon);
         e.options.speech_balloon_fill_color = Rgba8::TRANSPARENT;
-        draw(&mut e, Point::new(10.0, 10.0), Point::new(30.0, 25.0));
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(10.0, 10.0));
         let id = e.editing_text().expect("the new balloon is edited");
+        let (w, h) = e.font_fit_for_test("", id);
         let a = e.document.find(id).unwrap();
-        // Too small for its text box: grown to 200 x 100, the tail under the new body.
-        assert_eq!(a.rect(), Rect::new(10.0, 10.0, 210.0, 110.0));
-        assert_eq!(a.balloon_tail(), Some(Point::new(110.0, 140.0)));
+        // Fitted to one empty line, the tail under the body.
+        assert_eq!(a.rect(), Rect::new(10.0, 10.0, 10.0 + w, 10.0 + h));
+        assert_eq!(a.balloon_tail(), Some(Point::new(10.0 + w / 2.0, 10.0 + h + crate::balloon::DEFAULT_TAIL_OFFSET)));
         // A transparent fill becomes white against a dark (here transparent) border.
         assert_eq!(a.fill_color, Rgba8::WHITE);
         e.set_editing_text("Hi");
@@ -1444,32 +1493,50 @@ mod tests {
     fn a_text_grows_with_its_text_while_typed() {
         let mut e = editor();
         e.set_tool(EditorTool::Text);
-        draw(&mut e, Point::new(50.0, 40.0), Point::new(20.0, 30.0));
+        // It starts where the button is released, not where it was pressed.
+        draw(&mut e, Point::new(50.0, 40.0), Point::new(80.0, 90.0));
         let id = e.creating_text().unwrap();
         e.set_editing_text("Hi");
         assert!(e.size_editing_text((60.0, 50.0)).content);
-        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(20.0, 30.0, 80.0, 80.0));
+        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(80.0, 90.0, 140.0, 140.0));
         assert!(!e.size_editing_text((60.0, 50.0)).any());
         // An existing text being edited grows too, as its commit sizes it.
         e.finish_text_edit("Hi", |_| (60.0, 50.0));
         e.begin_text_edit(id);
         assert!(e.size_editing_text((90.0, 50.0)).content);
-        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(20.0, 30.0, 110.0, 80.0));
+        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(80.0, 90.0, 170.0, 140.0));
         // Not when nothing is edited.
         e.finish_text_edit("Hi there", |_| (90.0, 50.0));
         assert!(!e.size_editing_text((10.0, 10.0)).any());
     }
 
     #[test]
-    fn empty_speech_balloon_stays_and_auto_size_fits_the_text() {
+    fn a_speech_balloon_fits_its_text_while_typed_and_keeps_a_later_resize() {
         let mut e = editor();
         e.set_tool(EditorTool::SpeechBalloon);
-        e.options.speech_balloon_auto_size = true;
-        draw(&mut e, Point::new(10.0, 10.0), Point::new(30.0, 25.0));
+        // A drag draws nothing: the balloon starts where the button is released, as a text does, fitting one empty
+        // line.
+        e.press(Point::new(310.0, 210.0), Modifiers::default());
+        e.drag(Point::new(200.0, 150.0), Modifiers::default());
+        assert!(e.document.annotations.is_empty());
+        e.release(Point::new(10.0, 10.0), Modifiers::default());
         let id = e.editing_text().unwrap();
-        e.set_editing_text("abcd");
-        let size = e.font_fit_for_test("abcd", id);
-        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(10.0, 10.0, 10.0 + size.0, 10.0 + size.1));
+        let (w, h) = e.font_fit_for_test("", id);
+        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(10.0, 10.0, 10.0 + w, 10.0 + h));
+        assert!(e.set_editing_text("abcd").content);
+        let (w, h) = e.font_fit_for_test("abcd", id);
+        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(10.0, 10.0, 10.0 + w, 10.0 + h));
+        e.finish_text_edit("abcd", |_| (0.0, 0.0));
+        // Resized by the user, it keeps that size, also while its text box is open and nothing is typed.
+        e.document.find_mut(id).unwrap().end = Point::new(200.0, 150.0);
+        e.begin_text_edit(id);
+        assert!(!e.set_editing_text("abcd").any());
+        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(10.0, 10.0, 200.0, 150.0));
+        // Typing fits it to the text again.
+        e.set_editing_text("abcd efgh");
+        let (w, h) = e.font_fit_for_test("abcd efgh", id);
+        assert_eq!(e.document.find(id).unwrap().rect(), Rect::new(10.0, 10.0, 10.0 + w, 10.0 + h));
+        // An empty balloon stays.
         e.finish_text_edit("", |_| (0.0, 0.0));
         assert_eq!(e.document.annotations.len(), 1);
     }
@@ -1478,10 +1545,11 @@ mod tests {
     fn balloon_tail_handle_places_the_tail() {
         let mut e = editor();
         e.set_tool(EditorTool::SpeechBalloon);
-        draw(&mut e, Point::new(10.0, 10.0), Point::new(110.0, 70.0));
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(10.0, 10.0));
         e.finish_text_edit("", |_| (0.0, 0.0));
         let tail = e.handles().into_iter().find(|(h, _)| *h == Handle::BalloonTail).unwrap().1;
-        assert_eq!(tail, Point::new(60.0, 100.0));
+        let body = e.selected().unwrap().rect();
+        assert_eq!(tail, Point::new(body.center().x, body.bottom + crate::balloon::DEFAULT_TAIL_OFFSET));
         e.press_handle(Handle::BalloonTail, tail);
         e.drag(Point::new(150.0, 90.0), Modifiers::default());
         e.release(Point::new(150.0, 90.0), Modifiers::default());
@@ -1609,6 +1677,129 @@ mod tests {
             .collect();
         assert_eq!(numbers, vec![1, 2]);
     }
+
+    fn click_step(e: &mut Editor, x: f32) {
+        e.set_tool(EditorTool::Step);
+        e.press(Point::new(x, 20.0), Modifiers::default());
+        e.release(Point::new(x, 20.0), Modifiers::default());
+    }
+
+    fn step_numbers(e: &Editor) -> Vec<i32> {
+        e.document
+            .annotations
+            .iter()
+            .filter_map(|a| match a.kind {
+                Kind::Step { number, .. } => Some(number),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn step_start_number_stays_after_deleting_steps() {
+        let mut e = editor();
+        e.set_step_start_number(3);
+        click_step(&mut e, 20.0);
+        click_step(&mut e, 80.0);
+        assert_eq!(step_numbers(&e), vec![3, 4]);
+
+        // Delete the selected step: the next one follows the highest left.
+        e.delete_selected();
+        assert_eq!(e.next_step_number, 4);
+        // Delete the last one too: back to the start number, not 1 (#1267).
+        e.set_tool(EditorTool::Select);
+        e.press(Point::new(20.0, 20.0), Modifiers::default());
+        e.release(Point::new(20.0, 20.0), Modifiers::default());
+        e.delete_selected();
+        assert!(e.document.annotations.is_empty());
+        assert_eq!(e.next_step_number, 3);
+
+        click_step(&mut e, 20.0);
+        e.clear_annotations();
+        click_step(&mut e, 20.0);
+        assert_eq!(step_numbers(&e), vec![3]);
+    }
+
+    /// C# recalculates the counter on every history change, so a duplicated or pasted step moves it on (#1279).
+    #[test]
+    fn duplicated_and_pasted_steps_move_the_next_number_on() {
+        let mut e = editor();
+        click_step(&mut e, 20.0);
+        click_step(&mut e, 80.0);
+        let copy = e.selected().cloned().unwrap();
+        e.delete_selected();
+        assert_eq!(e.next_step_number, 2);
+        // Pasting step 2 back (paste goes through `add_annotation`) means the next one is 3, not 2 again.
+        e.add_annotation(Annotation { id: Uuid::new_v4(), ..copy });
+        assert_eq!(e.next_step_number, 3);
+
+        // Undo the paste, raise the remaining step's number and duplicate it.
+        e.undo();
+        e.set_tool(EditorTool::Select);
+        e.press(Point::new(20.0, 20.0), Modifiers::default());
+        e.release(Point::new(20.0, 20.0), Modifiers::default());
+        e.modify_selected(|a| {
+            if let Kind::Step { number, .. } = &mut a.kind {
+                *number = 4;
+            }
+        });
+        e.duplicate_selected();
+        assert_eq!(step_numbers(&e), vec![4, 4]);
+        assert_eq!(e.next_step_number, 5);
+    }
+
+    #[test]
+    fn step_start_number_counts_after_undo_and_redo() {
+        let mut e = editor();
+        e.set_step_start_number(5);
+        click_step(&mut e, 20.0);
+        e.undo();
+        assert_eq!(e.next_step_number, 5);
+        e.redo();
+        assert_eq!(e.next_step_number, 6);
+    }
+
+    /// `RecalculateNumberCounter`: choosing a start number below the numbers in use goes on after them.
+    #[test]
+    fn a_lower_step_start_number_does_not_repeat_numbers() {
+        let mut e = editor();
+        click_step(&mut e, 20.0);
+        click_step(&mut e, 80.0);
+        e.set_step_start_number(1);
+        assert_eq!(e.next_step_number, 3);
+        e.set_step_start_number(7);
+        assert_eq!(e.next_step_number, 7);
+    }
+
+    #[test]
+    fn step_start_number_stays_after_flatten() {
+        let mut e = editor();
+        e.set_step_start_number(3);
+        click_step(&mut e, 20.0);
+        click_step(&mut e, 80.0);
+        assert_eq!(e.next_step_number, 5);
+        // The steps are baked into the image: numbering starts again at the chosen number.
+        e.flatten(RgbaImage::new(200, 100));
+        assert!(step_numbers(&e).is_empty());
+        assert_eq!(e.next_step_number, 3);
+        // Undo brings the steps back and numbering goes on after them.
+        e.undo();
+        assert_eq!(e.next_step_number, 5);
+    }
+
+    #[test]
+    fn step_follows_the_pointer_until_release() {
+        let mut e = editor();
+        e.set_tool(EditorTool::Step);
+        e.press(Point::new(20.0, 20.0), Modifiers::default());
+        e.drag(Point::new(50.0, 40.0), Modifiers::default());
+        e.drag(Point::new(70.0, 45.0), Modifiers::default());
+        e.release(Point::new(70.0, 45.0), Modifiers::default());
+        assert_eq!(e.document.annotations.len(), 1);
+        assert_eq!(e.document.annotations[0].start, Point::new(70.0, 45.0));
+        e.undo();
+        assert!(e.document.annotations.is_empty());
+    }
 }
 
 impl Editor {
@@ -1634,22 +1825,12 @@ impl Editor {
         Changes::SELECTION
     }
 
-    /// Opens the text box. A speech balloon too small for one (a short drag) first grows to at least 200 x 100,
-    /// unless it sizes itself to its text (`ShowSpeechBalloonTextEditor`).
+    /// Opens the text box. A speech balloon too small for one (a click or a short drag) first fits its text, so it
+    /// is ready to grow as it is typed ([`Self::set_editing_text`]).
     fn start_text_edit(&mut self, id: Uuid, before: Snapshot) {
-        if let Some(a) = self.document.find_mut(id) {
-            let r = a.rect();
-            if matches!(a.kind, Kind::SpeechBalloon { auto_size: false, .. }) && (r.width() < 50.0 || r.height() < 30.0) {
-                let start = a.start;
-                a.end = Point::new(start.x + r.width().max(200.0), start.y + r.height().max(100.0));
-                a.resize_balloon_tail(r);
-                let default = crate::balloon::default_tail(a.rect());
-                if let Kind::SpeechBalloon { tail, tail_placed: false, tail_enabled: true, .. } = &mut a.kind {
-                    if tail.is_none_or(|t| (t.x - start.x).abs() < 1.0 && (t.y - start.y).abs() < 1.0) {
-                        *tail = Some(default);
-                    }
-                }
-            }
+        let small = |a: &Annotation| matches!(a.kind, Kind::SpeechBalloon { .. }) && (a.rect().width() < 50.0 || a.rect().height() < 30.0);
+        if self.document.find(id).is_some_and(small) {
+            self.fit_balloon(id);
         }
         self.selected = Some(id);
         self.text_edit = Some((id, before));
@@ -1676,10 +1857,12 @@ impl Editor {
         self.balloon_fit_size(&a).unwrap()
     }
 
-    /// Sizes the selected speech balloon to its text (turning auto size on, `FitSelectedSpeechBalloonToText`).
-    pub fn fit_selected_balloon(&mut self) -> Changes {
-        let Some(size) = self.selected().and_then(|a| self.balloon_fit_size(a)) else { return Changes::NONE };
-        self.modify_selected(|a| a.fit_balloon_to_text(size))
+    /// Sizes a speech balloon's body to its text.
+    fn fit_balloon(&mut self, id: Uuid) {
+        let Some(size) = self.document.find(id).and_then(|a| self.balloon_fit_size(a)) else { return };
+        if let Some(a) = self.document.find_mut(id) {
+            a.fit_balloon_to_text(size);
+        }
     }
 
     /// Commits the edited text. `natural_size` is the text box size for the text (`MeasureNaturalSize`). Empty
@@ -1748,20 +1931,14 @@ impl Editor {
                 *t = text.to_string();
                 Changes::CONTENT
             }
-            // An auto-sized balloon fits the text as it is typed.
-            Kind::SpeechBalloon { text: t, auto_size, .. } => {
+            // A balloon fits its text as it is typed, as a text does; resized afterwards, it keeps that size until
+            // its text is typed again.
+            Kind::SpeechBalloon { text: t, .. } => {
                 if t == text {
                     return Changes::NONE;
                 }
                 *t = text.to_string();
-                if *auto_size {
-                    let a = self.document.find(id).cloned();
-                    if let Some(size) = a.and_then(|a| self.balloon_fit_size(&a)) {
-                        if let Some(a) = self.document.find_mut(id) {
-                            a.fit_balloon_to_text(size);
-                        }
-                    }
-                }
+                self.fit_balloon(id);
                 Changes::CONTENT
             }
             _ => Changes::NONE,

@@ -6,6 +6,7 @@ use gpui::component::input::{Input, InputState};
 use gpui::{div, prelude::FluentBuilder, px, AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window};
 use sharex_l10n::{image_editor as s, tr};
 use sharex_theme::Palette;
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 use sharex_ui::{hsla, icon};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,6 +23,8 @@ pub(crate) struct StartScreen {
     url: Option<Entity<InputState>>,
     loading: bool,
     status: Option<String>,
+    /// The recent files' `ScrollViewer`.
+    scroll: gpui::ScrollHandle,
 }
 
 /// Whether `text` is an http or https URL (`StartScreenDialogViewModel.SubmitUrl`).
@@ -178,7 +181,7 @@ impl EditorView {
                     .items_center()
                     .gap(px(12.0))
                     .child(icon(sharex_icons::app::CIRCLE_X, 18.0, p.text))
-                    .child(div().flex_1().min_w_0().child(status.clone())),
+                    .child(div().flex_1().min_w_0().child(sharex_ui::line_text::wrapping(status.clone()))),
             );
         }
         left = left
@@ -244,7 +247,7 @@ impl EditorView {
         let mut list = div().flex().flex_col().gap(px(4.0));
         if recent.is_empty() {
             list = list.child(
-                div().p(px(12.0)).rounded(px(4.0)).border_1().border_color(hsla(p.border)).bg(hsla(p.background_popup)).text_color(hsla(p.text_secondary)).child(tr(s::StartScreenDialogView_NoRecentImageFiles)),
+                div().p(px(12.0)).rounded(px(4.0)).border_1().border_color(hsla(p.border)).bg(hsla(p.background_popup)).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(tr(s::StartScreenDialogView_NoRecentImageFiles))),
             );
         }
         for (i, path) in recent.into_iter().enumerate() {
@@ -291,7 +294,17 @@ impl EditorView {
                     .child(icon(sharex_icons::app::HISTORY, 14.0, p.text_secondary))
                     .child(div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(tr(s::StartScreenDialogView_RecentFiles))),
             )
-            .child(div().id("start-recent-list").mx(px(14.0)).mb(px(14.0)).overflow_y_scroll().child(list));
+            // The recent files' `ScrollViewer`: vertical bar `Auto`, a wheel notch 50px.
+            .child(
+                div()
+                    .id("start-recent-list")
+                    .mx(px(14.0))
+                    .mb(px(14.0))
+                    .overflow_y_scroll()
+                    .track_scroll(&st.scroll)
+                    .child(list)
+                    .vertical_scroll_bar(&st.scroll, cx),
+            );
 
         let dialog = div()
             .id("start-screen")

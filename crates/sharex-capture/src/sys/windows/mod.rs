@@ -6,6 +6,7 @@ pub(crate) mod transparent;
 pub(crate) mod input;
 mod cursor;
 pub(crate) mod desktop_icons;
+pub(crate) mod display_names;
 mod grab;
 mod transitions;
 mod wallpaper;

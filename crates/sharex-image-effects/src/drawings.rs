@@ -919,8 +919,8 @@ fn has_link(path: &FsPath, is_folder: bool) -> bool {
     !is_folder && path.is_file() && is_link(path)
 }
 
-/// `SkiaImageHelpers.LoadImage`: the decoded image, turned as its EXIF orientation says
-/// (`HelpersOptions.RotateImageByExifOrientationData`, on by default); `None` when it cannot be read.
+/// `SkiaImageHelpers.LoadImage`: the decoded image, turned as its EXIF orientation says when
+/// `HelpersOptions.RotateImageByExifOrientationData` is on (the default); `None` when it cannot be read.
 fn load_image(path: &FsPath) -> Option<RgbaImage> {
     use image::ImageDecoder;
     let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
@@ -931,7 +931,11 @@ fn load_image(path: &FsPath) -> Option<RgbaImage> {
     if !crate::fits(w as i64, h as i64) || decoder.total_bytes() > (1u64 << 31) {
         return None;
     }
-    let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let orientation = if sharex_imaging::rotate_by_exif_orientation() {
+        decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms)
+    } else {
+        image::metadata::Orientation::NoTransforms
+    };
     let mut decoded = image::DynamicImage::from_decoder(decoder).ok()?;
     decoded.apply_orientation(orientation);
     let rgba = decoded.to_rgba8();

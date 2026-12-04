@@ -430,7 +430,7 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
     let owner_handle = owner.window_handle();
     let platform = native::owner(owner);
     let owner_native = native::native_handle(owner);
-    let owner_rect = native::window_rect(owner);
+    let owner_rect = native::placed_window_rect(owner);
     let display = owner.display(cx).map(|d| d.id());
     let bounds = sharex_ui::window_place::centered_on_owner(owner_rect, display, gpui::size(px(width), px(140.0)), cx);
     let caption = SharedString::from(title);
@@ -451,6 +451,8 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
     owner.draw(cx).clear(cx);
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&caption);
+        // `DialogBuilder` applies `PhotoEditorTheme` to the dialog: its text boxes' flyout is the editor's.
+        sharex_ui::text_menu::set_flyout_look(window, cx, false, crate::menu_bar::text_box_flyout_look);
         // `ShowInTaskbar = false`, owned by the editor.
         if let Some(platform) = platform {
             native::set_owner(window, platform);
@@ -685,8 +687,8 @@ impl Render for DialogView {
         // `ConfirmAsync` and `ShowMessageAsync`: Margin 16, the text wrapping, then the buttons, 14 or 12 apart.
         // `ShowAsync`: a DockPanel with Margin 16, the buttons docked at the bottom 12 below the form.
         let content = match &self.body {
-            Body::Confirm { text, .. } => div().p(px(16.0)).flex().flex_col().gap(px(14.0)).child(div().child(text.clone())).child(buttons),
-            Body::Message { text } => div().p(px(16.0)).flex().flex_col().gap(px(12.0)).child(div().child(text.clone())).child(buttons),
+            Body::Confirm { text, .. } => div().p(px(16.0)).flex().flex_col().gap(px(14.0)).child(div().child(sharex_ui::line_text::wrapping(text.clone()))).child(buttons),
+            Body::Message { text } => div().p(px(16.0)).flex().flex_col().gap(px(12.0)).child(div().child(sharex_ui::line_text::wrapping(text.clone()))).child(buttons),
             Body::Form { content, .. } => div().p(px(16.0)).flex().flex_col().child(content.clone()).child(buttons.mt(px(12.0))),
         };
         let _ = window;

@@ -122,20 +122,21 @@ impl PhotoEditorWindow {
         }
         let stem = doc.file_path.as_deref().and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file_stem(&doc.title));
         let name = format!("{stem}{}", if layered { sharex_photo_editor::project::PROJECT_EXTENSION } else { ".png" });
-        self.pick_save_path(Some(id), name, layered, window, cx, move |v, path, window, cx| match path {
+        self.pick_save_path(Some(id), tr(s::EditorCommands_SaveAs), name, layered, window, cx, move |v, path, window, cx| match path {
             Some(path) => v.save_quality(id, path, then, window, cx),
             None => then(v, false, window, cx),
         });
     }
 
-    /// `PickSaveFileAsync`: the system's save dialog in the folder of the document `id`, else the host's default
-    /// folder, listing the formats the editor saves ([`save_types`]) and starting on the suggested name's. It opens
+    /// `PickSaveFileAsync`: the system's save dialog titled `title`, in the folder of the document `id`, else the host's
+    /// default folder, listing the formats the editor saves ([`save_types`]) and starting on the suggested name's. It opens
     /// once the editor is the active window again (the system gives it to the active window, which a dialog just
     /// answered may still be). A name typed without an extension gets the default type's; when that file exists, the
     /// dialog opens again on it, so the system asks before it's replaced.
     pub(crate) fn pick_save_path(
         &mut self,
         id: Option<u64>,
+        title: &'static str,
         name: String,
         project_first: bool,
         window: &mut Window,
@@ -155,7 +156,13 @@ impl PhotoEditorWindow {
             let (mut folder, mut name) = (folder, name);
             let picked = loop {
                 crate::dialogs::system_dialog_opened();
-                let Ok(receiver) = this.update(cx, |_, cx| sharex_ui::save_dialog::prompt_for_new_path(&folder, Some(&name), &types, cx)) else { return };
+                let Ok(receiver) = this.update(cx, |_, cx| {
+                    // A frame, in which `menu_keys::sync` closes a main menu still open (Ctrl+Shift+S pressed in it).
+                    cx.notify();
+                    sharex_ui::save_dialog::prompt_for_new_path_titled(&folder, Some(&name), &types, Some(title), cx)
+                }) else {
+                    return;
+                };
                 let Some(path) = receiver.await.ok().and_then(|r| r.ok()).flatten() else { break None };
                 let with = with_extension(path.clone(), project_first);
                 if with == path || !with.exists() {
@@ -208,6 +215,7 @@ impl PhotoEditorWindow {
                 doc.title = name;
                 doc.is_dirty = false;
                 self.settings.add_recent_file(&path.to_string_lossy());
+                self.panels_refreshed(crate::text_editing::Refresh::All);
                 self.refresh_start_screen();
                 self.set_status(Some(format(tr(s::EditorCommands_SavedPath), &[&path.to_string_lossy()])), cx);
                 then(self, true, window, cx);
@@ -224,7 +232,7 @@ impl PhotoEditorWindow {
         let Some(i) = self.active else { return };
         let (id, title) = (self.docs[i].id, self.docs[i].doc.title.clone());
         let name = format!("{}.png", format(tr(s::LayerNames_Copy), &[&file_stem(&title)]));
-        self.pick_save_path(Some(id), name, false, window, cx, move |v, path, window, cx| {
+        self.pick_save_path(Some(id), tr(s::EditorCommands_SaveACopy), name, false, window, cx, move |v, path, window, cx| {
             let (Some(path), Some(i)) = (path, v.doc_index(id)) else { return };
             match image_io::save(&v.docs[i].doc, &path, 90) {
                 Ok(()) => v.set_status(Some(format(tr(s::EditorCommands_SavedCopyTo), &[&path.to_string_lossy()])), cx),
@@ -238,7 +246,7 @@ impl PhotoEditorWindow {
         let Some(i) = self.active else { return };
         let (id, title) = (self.docs[i].id, self.docs[i].doc.title.clone());
         let name = format!("{}.png", file_stem(&title));
-        self.pick_save_path(Some(id), name, false, window, cx, move |v, path, window, cx| {
+        self.pick_save_path(Some(id), tr(s::EditorCommands_QuickExportAsPng), name, false, window, cx, move |v, path, window, cx| {
             let (Some(path), Some(i)) = (path, v.doc_index(id)) else { return };
             let flat = sharex_photo_editor::compositor::flatten(&v.docs[i].doc);
             match image_io::save_bitmap(&flat, &path, 90, false) {
@@ -355,6 +363,8 @@ impl QualityForm {
     pub fn new(quality: Rc<Cell<i32>>, window: &mut Window, cx: &mut gpui::App) -> Entity<Self> {
         cx.new(|cx| {
             let input = cx.new(|cx| gpui::component::input::InputState::new(window, cx).default_value(quality.get().to_string()));
+            // `NumericUpDown`: leaving it or Enter writes its text back, which clears its undo steps.
+            sharex_ui::text_undo::number_box(&input, cx);
             let q = quality.clone();
             let change = cx.subscribe_in(&input, window, move |_, input, e: &gpui::component::input::InputEvent, window, cx| {
                 use gpui::component::input::InputEvent;
@@ -365,15 +375,16 @@ impl QualityForm {
                             cx.notify();
                         }
                     }
-                    // `NumericUpDown` shows the value it took (clamped to its range) once it loses the focus.
-                    InputEvent::Blur => {
+                    // `NumericUpDown` shows the value it took (clamped to its range) once it loses the focus. GPUI also
+                    // blurs when the window is deactivated, where Avalonia keeps the focus: the box is left as it is.
+                    InputEvent::Blur if !gpui::Focusable::focus_handle(input.read(cx), cx).is_focused(window) => {
                         let shown = q.get().to_string();
                         if input.read(cx).value().trim() != shown {
                             input.update(cx, |state, cx| state.set_value(shown, window, cx));
                         }
                     }
                     // Enter goes on to the dialog, whose default button takes it.
-                    InputEvent::PressEnter { .. } | InputEvent::Focus => {}
+                    InputEvent::Blur | InputEvent::PressEnter { .. } | InputEvent::Focus => {}
                 }
             });
             QualityForm { quality, input, slider_focus: cx.focus_handle().tab_stop(true), slider: Default::default(), _change: change }
@@ -407,6 +418,10 @@ impl Render for QualityForm {
                 };
                 cx.stop_propagation();
                 let v = (q.get() + delta).clamp(1, 100);
+                // At the end of the range the spinner doesn't spin (`ValidSpinDirection`): the text stays as typed.
+                if v == q.get() {
+                    return;
+                }
                 q.set(v);
                 input.update(cx, |state, cx| state.set_value(v.to_string(), window, cx));
                 cx.notify();

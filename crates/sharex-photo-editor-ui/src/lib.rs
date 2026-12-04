@@ -58,6 +58,7 @@ mod brush_picker;
 mod brushes_panel;
 mod brush_tip;
 mod canvas;
+mod canvas_menu;
 mod menu_bar;
 pub mod menu_keys;
 mod start_screen;
@@ -67,7 +68,7 @@ mod window;
 /// The window chrome the Pixel editor shares, as its C# window uses the Photo editor's theme and title bar look: the
 /// caption buttons and their glyphs, the light tooltip, menu header access keys and what differs between systems.
 pub mod chrome {
-    pub use crate::menu_bar::menu_look;
+    pub use crate::menu_bar::{menu_look, text_box_flyout_look};
     pub use crate::sys::{DRAWS_CAPTION_BUTTONS, SYSTEM_BUTTONS_INSET};
     pub use crate::window::{access_text, caption_button, glyph, tooltip, tooltip_style, CLOSE_GLYPH, MAXIMIZE_GLYPH, MINIMIZE_GLYPH, RESTORE_GLYPH};
 }
@@ -109,10 +110,11 @@ pub struct PhotoEditorServices {
     /// The host's screenshots folder, where the file dialogs start.
     pub default_folder: Option<PathBuf>,
     /// The ShareX icon at a size in device pixels, for the title bar (the C# window loads `ShareXResources.IconBytes`).
+    /// Called every frame, so it should keep its images.
     pub title_icon: Option<Rc<dyn Fn(u32) -> Option<Arc<RenderImage>>>>,
-    /// The display the window opens on (`DesktopServices.PlaceOnMainWindowScreen`: the main window's while it is
+    /// The screen the window opens on (`DesktopServices.PlaceOnMainWindowScreen`: the main window's while it is
     /// visible, else the one under the pointer); `None` leaves it to the saved position or the system.
-    pub display: Option<gpui::DisplayId>,
+    pub screen: Option<sharex_ui::window_place::TargetScreen>,
 }
 
 /// The one window that `Show` reuses for every document (`PhotoEditorIntegration._window`).

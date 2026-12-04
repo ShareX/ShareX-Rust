@@ -494,7 +494,7 @@ impl MetadataWindow {
                     .items_center()
                     .gap(px(10.0))
                     .child(icon(i::TAG, 48.0, p.text_secondary))
-                    .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).text_center().child(self.state.empty_message.text())),
+                    .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).text_center().child(sharex_ui::line_text::wrapping(self.state.empty_message.text()))),
             )
         } else {
             let mut list = div().mr(px(10.0)).flex().flex_col().gap(px(7.0));
@@ -538,7 +538,7 @@ impl MetadataWindow {
                     .child(
                         div()
                             .font_weight(FontWeight::NORMAL)
-                            .child(tr(s::MetadataWindow_This_permanently_removes_all_non_essential_metadata_from_the_selected_file_This_action_cannot_be_undone)),
+                            .child(sharex_ui::line_text::wrapping(tr(s::MetadataWindow_This_permanently_removes_all_non_essential_metadata_from_the_selected_file_This_action_cannot_be_undone))),
                     )
                     .child(
                         div()

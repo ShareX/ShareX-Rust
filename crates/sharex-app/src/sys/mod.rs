@@ -3,8 +3,8 @@
 //! The system's light or dark preference comes from GPUI on every system (`App::window_appearance`): `UISettings` on
 //! Windows, `NSApp.effectiveAppearance` on macOS, and the XDG desktop portal's `color-scheme` on Linux X11 and
 //! Wayland. This module adds what GPUI does not report: the system accent color and the event that reports accent
-//! changes (Windows' `UISettings`, the XDG desktop portal on Linux X11 and Wayland), and the upload progress on the
-//! main window's taskbar button.
+//! changes (Windows' `UISettings`, AppKit's `controlAccentColor` and `NSSystemColorsDidChangeNotification` on macOS,
+//! the XDG desktop portal on Linux X11 and Wayland), and the upload progress on the main window's taskbar button.
 
 #[cfg(test)]
 pub(crate) mod test_platform;
@@ -18,10 +18,31 @@ pub use windows::*;
 mod other;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod xdg_desktop_portal;
+// Built for tests everywhere, so its color conversion is tested on every system.
+#[cfg(any(target_os = "macos", test))]
+mod appkit;
+#[cfg(target_os = "macos")]
+mod macos_accessibility;
+#[cfg(target_os = "macos")]
+pub use macos_accessibility::request_hotkey_permission;
+
+/// Asks for what hotkeys on media keys need, where the system asks for it (macOS's Accessibility permission). Returns
+/// whether they have it; elsewhere nothing is needed.
+#[cfg(not(target_os = "macos"))]
+pub fn request_hotkey_permission() -> bool {
+    true
+}
 #[cfg(not(windows))]
 pub use other::*;
 
 pub mod startup;
+
+/// Whether GPUI's display ids are the ids capture gives monitors (`sharex_capture::MonitorInfo::id`): on macOS both
+/// are the `CGDirectDisplayID`. Elsewhere they are unrelated numbers.
+pub const DISPLAY_IDS_ARE_CAPTURE_IDS: bool = cfg!(target_os = "macos");
+
+#[cfg(unix)]
+pub mod quit_signals;
 
 /// Desktop notifications with the app's own icon: the Linux sender; Windows and macOS show the notification window.
 #[cfg(all(unix, not(target_os = "macos")))]

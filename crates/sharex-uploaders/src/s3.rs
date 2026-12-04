@@ -166,7 +166,7 @@ pub fn generate_url(settings: &AmazonS3Settings, upload_path: &str) -> String {
     if endpoint.is_empty() || bucket.is_empty() {
         return String::new();
     }
-    let encoded_path = url::url_encode(upload_path, true);
+    let encoded_path = url::url_encode_path(upload_path);
     let base = if settings.use_custom_cname {
         if let Some(domain) = settings.custom_domain.as_deref().filter(|d| !d.is_empty()) {
             url::fix_prefix(domain)
@@ -177,6 +177,89 @@ pub fn generate_url(settings: &AmazonS3Settings, upload_path: &str) -> String {
         url::fix_prefix(&url::combine(endpoint, bucket))
     };
     url::combine(&base, &encoded_path)
+}
+
+/// `AmazonS3.GetObjectBaseURL`: the custom domain with a custom CNAME, else the endpoint and bucket, with a scheme.
+fn object_base_url(settings: &AmazonS3Settings) -> String {
+    let domain = settings.custom_domain.as_deref().filter(|d| settings.use_custom_cname && !d.is_empty());
+    let url = match domain {
+        Some(domain) => domain.to_string(),
+        None => url::combine(settings.endpoint.as_deref().unwrap_or(""), settings.bucket.as_deref().unwrap_or("")),
+    };
+    url::fix_prefix(&url)
+}
+
+/// An absolute URL's scheme and host (lower case), port (the scheme's default when none is given) and path, as
+/// `Uri` gives `Scheme`, `IdnHost`, `Port` and `AbsolutePath`.
+fn url_parts(url: &str) -> Option<(String, String, Option<u16>, String)> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    if scheme.is_empty() || !scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) {
+        return None;
+    }
+    let scheme = scheme.to_ascii_lowercase();
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    // `[v6 address]:port`, else `host:port`.
+    let (host, port) = match host_port.strip_prefix('[') {
+        Some(v6) => {
+            let (host, after) = v6.split_once(']')?;
+            (host, after.strip_prefix(':'))
+        }
+        None => match host_port.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (host_port, None),
+        },
+    };
+    let port = match port {
+        None | Some("") => None,
+        Some(port) => Some(port.parse::<u16>().ok()?),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let port = port.or(match scheme.as_str() {
+        "http" => Some(80),
+        "https" => Some(443),
+        _ => None,
+    });
+    let after = &rest[end..];
+    let path = &after[..after.find(['?', '#']).unwrap_or(after.len())];
+    let path = if path.is_empty() { "/" } else { path };
+    Some((scheme, host.to_ascii_lowercase(), port, path.to_string()))
+}
+
+/// `Uri.UnescapeDataString`: `%XX` escapes decoded as UTF-8; `+` stays as it is.
+fn unescape_data_string(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(b) = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `AmazonS3.TryGetObjectKey`: the object key of an uploaded file's `url`, when the URL is under the object base URL
+/// these settings make (same scheme, host and port, and a path below the base path). `None` otherwise.
+pub fn try_get_object_key(settings: &AmazonS3Settings, url: &str) -> Option<String> {
+    let (scheme, host, port, object_path) = url_parts(url)?;
+    let (base_scheme, base_host, base_port, base_path) = url_parts(&object_base_url(settings))?;
+    if scheme != base_scheme || host != base_host || port != base_port {
+        return None;
+    }
+    let base_path = base_path.trim_end_matches('/');
+    let escaped = object_path.strip_prefix(base_path)?.strip_prefix('/')?;
+    let key = unescape_data_string(escaped);
+    (!key.is_empty()).then_some(key)
 }
 
 /// Builds the settings page preview URL at `instant` (`AmazonS3.GetPreviewURL`): [`get_upload_path_at`] for
@@ -325,6 +408,7 @@ pub fn upload_with_part_size(
     let content_type = http::mime_type(file_name);
     let upload_path = get_upload_path(settings, file_name);
     let result_url = generate_url(settings, &upload_path);
+    job.early_url_known(&result_url);
     let req_data = create_request_data(settings, &upload_path);
     let region = resolve_region(settings);
 
@@ -396,7 +480,7 @@ fn upload_multipart(
 ) -> bool {
     let min_for_count = data.len().div_ceil(MAXIMUM_PART_COUNT);
     let part_size = default_part_size.max(min_for_count).max(1);
-    let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None };
+    let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None };
 
     // 1. Initiate multipart upload (`POST ?uploads=`).
     let empty_hash = payload_hash(settings, b"");
@@ -543,13 +627,65 @@ pub fn delete_object(job: &Job, settings: &AmazonS3Settings, object_key: &str) -
     }
 }
 
+/// `NormalizeObjectKey`: `\` as `/`, without a leading `/`.
+pub fn normalize_object_key(key: &str) -> String {
+    key.replace('\\', "/").trim_start_matches('/').to_string()
+}
+
+/// One page of a `ListObjectsV2` reply (`AmazonS3ListPage`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct S3ListPage {
+    /// The common prefixes (folders) first, then the objects, keys URL-decoded.
+    pub objects: Vec<S3ObjectInfo>,
+    pub is_truncated: bool,
+    pub next_continuation_token: Option<String>,
+}
+
+/// `ParseListObjectsResponse`: `None` when the reply is not a `ListBucketResult`.
+pub fn parse_list_objects_response(xml: &str) -> Option<S3ListPage> {
+    let doc = roxmltree::Document::parse(xml).ok()?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "ListBucketResult" {
+        return None;
+    }
+    let mut page = S3ListPage {
+        is_truncated: child_text(root, "IsTruncated").is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
+        next_continuation_token: child_text(root, "NextContinuationToken").filter(|s| !s.is_empty()).map(str::to_string),
+        objects: Vec::new(),
+    };
+    let elements = || root.children().filter(|n| n.is_element());
+    for node in elements().filter(|n| n.tag_name().name() == "CommonPrefixes") {
+        let key = child_text(node, "Prefix").map(url::url_decode).unwrap_or_default();
+        if !key.is_empty() {
+            page.objects.push(S3ObjectInfo { key, is_folder: true, size: None, last_modified: None });
+        }
+    }
+    for node in elements().filter(|n| n.tag_name().name() == "Contents") {
+        let key = child_text(node, "Key").map(url::url_decode).unwrap_or_default();
+        if key.is_empty() {
+            continue;
+        }
+        let size = child_text(node, "Size").and_then(|s| s.trim().parse::<u64>().ok());
+        let last_modified = child_text(node, "LastModified").map(str::to_string);
+        page.objects.push(S3ObjectInfo { key, is_folder: false, size, last_modified });
+    }
+    Some(page)
+}
+
 /// Lists objects with `ListObjectsV2` (`AmazonS3.ListObjectsAsync`).
 pub fn list_objects(job: &Job, settings: &AmazonS3Settings, prefix: &str, delimiter: &str) -> Result<Vec<S3ObjectInfo>, String> {
+    list_objects_max(job, settings, prefix, delimiter, None)
+}
+
+/// [`list_objects`], every page, or until `max_keys` (`maxKeys`, which is also asked of the server) were listed. An
+/// empty `delimiter` lists everything under the prefix. A cancelled job ends it with an empty error.
+pub fn list_objects_max(job: &Job, settings: &AmazonS3Settings, prefix: &str, delimiter: &str, max_keys: Option<u32>) -> Result<Vec<S3ObjectInfo>, String> {
     let (access_key, secret_key, _, _) = check_s3_config(settings)?;
-    let prefix = prefix.replace('\\', "/").trim_start_matches('/').to_string();
+    let prefix = normalize_object_key(prefix);
     let req_data = create_request_data(settings, "");
     let region = resolve_region(settings);
     let empty_hash = payload_hash(settings, b"");
+    let max_keys = max_keys.filter(|m| *m > 0);
     let mut objects = Vec::new();
     let mut continuation: Option<String> = None;
 
@@ -562,6 +698,9 @@ pub fn list_objects(job: &Job, settings: &AmazonS3Settings, prefix: &str, delimi
         }
         if !delimiter.is_empty() {
             params.insert("delimiter", delimiter.into());
+        }
+        if let Some(max) = max_keys {
+            params.insert("max-keys", max.to_string());
         }
         if let Some(tok) = &continuation {
             params.insert("continuation-token", tok.clone());
@@ -579,45 +718,64 @@ pub fn list_objects(job: &Job, settings: &AmazonS3Settings, prefix: &str, delimi
         if !resp.is_success() {
             return Err(errors.join("\n"));
         }
-        let doc = roxmltree::Document::parse(&resp.text).map_err(|e| format!("Invalid S3 ListBucketResult XML: {e}"))?;
-        let root = doc.root_element();
-        if root.tag_name().name() != "ListBucketResult" {
-            return Err("Unexpected S3 list response root element.".into());
-        }
-        for node in root.children().filter(|n| n.is_element()) {
-            match node.tag_name().name() {
-                "CommonPrefixes" => {
-                    if let Some(raw) = child_text(node, "Prefix") {
-                        let key = url::url_decode(raw);
-                        if !key.is_empty() {
-                            objects.push(S3ObjectInfo { key, is_folder: true, size: None, last_modified: None });
-                        }
-                    }
-                }
-                "Contents" => {
-                    if let Some(raw) = child_text(node, "Key") {
-                        let key = url::url_decode(raw);
-                        if !key.is_empty() {
-                            let size = child_text(node, "Size").and_then(|s| s.parse::<u64>().ok());
-                            let last_modified = child_text(node, "LastModified").map(str::to_string);
-                            objects.push(S3ObjectInfo { key, is_folder: false, size, last_modified });
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        let truncated = child_text(root, "IsTruncated").is_some_and(|v| v.eq_ignore_ascii_case("true"));
-        if !truncated {
+        let page = parse_list_objects_response(&resp.text).ok_or("The server's ListBucketResult could not be read.")?;
+        objects.extend(page.objects);
+        if max_keys.is_some_and(|m| objects.len() >= m as usize) || !page.is_truncated {
             break;
         }
-        let next = child_text(root, "NextContinuationToken").filter(|s| !s.is_empty()).map(str::to_string);
-        if next.is_none() {
-            break;
+        match page.next_continuation_token {
+            Some(next) => continuation = Some(next),
+            // `ListObjectsAsync` returns null: the rest of the listing cannot be asked for.
+            None => return Err("The server cut the listing short without a continuation token.".into()),
         }
-        continuation = next;
     }
     Ok(objects)
+}
+
+/// `DownloadObjectAsync`: writes the object's bytes to `destination` as they arrive. A cancelled job ends it with an
+/// empty error.
+pub fn download_object(job: &Job, settings: &AmazonS3Settings, object_key: &str, destination: &mut dyn std::io::Write) -> Result<(), String> {
+    let (access_key, secret_key, _, _) = check_s3_config(settings)?;
+    let req_data = create_request_data(settings, &normalize_object_key(object_key));
+    let region = resolve_region(settings);
+    let headers = create_signed_headers(Method::Get, &req_data, "", &payload_hash(settings, b""), None, &[], access_key, secret_key, &region, unix_now_secs());
+    http::download_to_writer(job, &request_url(&req_data, ""), &headers, destination).map_err(|e| if job.is_cancelled() { String::new() } else { http::error_chain(&e) })
+}
+
+/// `UploadObjectAsync`: puts `data` at `object_key` (multipart when the settings ask for it), with the settings'
+/// storage class and ACL. An empty object whose key ends with `/` is a folder marker. A cancelled job ends it with an
+/// empty error.
+pub fn upload_object(job: &Job, settings: &AmazonS3Settings, object_key: &str, data: Arc<[u8]>) -> Result<(), String> {
+    let (access_key, secret_key, _, _) = check_s3_config(settings)?;
+    let object_key = normalize_object_key(object_key);
+    let content_type = http::mime_type(&object_key);
+    let req_data = create_request_data(settings, &object_key);
+    let region = resolve_region(settings);
+    let mut result = UploadResult::default();
+    let ok = if settings.use_multipart_upload && !data.is_empty() {
+        upload_multipart(job, settings, &req_data, &region, access_key, secret_key, &content_type, data, DEFAULT_PART_SIZE, &mut result)
+    } else {
+        upload_single(job, settings, &req_data, &region, access_key, secret_key, &content_type, data, &mut result)
+    };
+    if ok { Ok(()) } else { Err(result.errors.join("\n")) }
+}
+
+/// `CopyObjectAsync`: a server-side copy of `source_key` to `destination_key` in the bucket, with the settings'
+/// storage class and ACL. A `200` whose body is an `<Error>` is a failure.
+pub fn copy_object(job: &Job, settings: &AmazonS3Settings, source_key: &str, destination_key: &str) -> Result<(), String> {
+    let (access_key, secret_key, _, bucket) = check_s3_config(settings)?;
+    let (source_key, destination_key) = (normalize_object_key(source_key), normalize_object_key(destination_key));
+    let req_data = create_request_data(settings, &destination_key);
+    let region = resolve_region(settings);
+    let mut extra = object_headers(settings);
+    extra.push(("x-amz-copy-source".into(), format!("/{}", url::url_encode(&url::combine(bucket, &source_key), true))));
+    let headers = create_signed_headers(Method::Put, &req_data, "", &payload_hash(settings, b""), None, &extra, access_key, secret_key, &region, unix_now_secs());
+    let mut errors = Vec::new();
+    match http::request(job, &mut errors, Method::Put, &request_url(&req_data, ""), &headers, Body::Bytes(Vec::new(), None)) {
+        Some(r) if r.is_success() && !is_s3_error_xml(&r.text) => Ok(()),
+        Some(r) if r.is_success() => Err(r.text),
+        _ => Err(errors.join("\n")),
+    }
 }
 
 fn child_text<'a>(node: roxmltree::Node<'a, 'a>, local_name: &str) -> Option<&'a str> {
@@ -705,6 +863,31 @@ mod tests {
     }
 
     #[test]
+    fn a_list_page_gives_prefixes_then_objects_with_decoded_keys() {
+        // `ParseListObjectsResponse`: the root is matched by local name, so the S3 namespace does not matter.
+        let xml = r#"<?xml version="1.0"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+            <IsTruncated>true</IsTruncated><NextContinuationToken>tok/1</NextContinuationToken>
+            <Contents><Key>a%2Fb+c.png</Key><Size>12</Size><LastModified>2026-11-20T10:00:00.000Z</LastModified></Contents>
+            <Contents><Key></Key></Contents>
+            <CommonPrefixes><Prefix>a%2Fd%2F</Prefix></CommonPrefixes>
+        </ListBucketResult>"#;
+        let page = parse_list_objects_response(xml).unwrap();
+        assert!(page.is_truncated);
+        assert_eq!(page.next_continuation_token.as_deref(), Some("tok/1"));
+        assert_eq!(page.objects.len(), 2);
+        assert_eq!((page.objects[0].key.as_str(), page.objects[0].is_folder), ("a/d/", true));
+        assert_eq!((page.objects[1].key.as_str(), page.objects[1].is_folder, page.objects[1].size), ("a/b c.png", false, Some(12)));
+        assert_eq!(page.objects[1].last_modified.as_deref(), Some("2026-11-20T10:00:00.000Z"));
+        // Not a listing, or not XML: no page.
+        assert!(parse_list_objects_response("<Error><Code>AccessDenied</Code></Error>").is_none());
+        assert!(parse_list_objects_response("not xml").is_none());
+        let last = parse_list_objects_response("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>").unwrap();
+        assert!(!last.is_truncated && last.next_continuation_token.is_none() && last.objects.is_empty());
+        assert_eq!(normalize_object_key("\\a\\b/"), "a/b/");
+        assert_eq!(normalize_object_key("//a"), "a");
+    }
+
+    #[test]
     fn endpoints_match_the_legacy_list() {
         // AmazonS3.cs:112-140: 26 entries, in the same order; the combo shows `ToString()` = Name
         // (AmazonS3Endpoint.cs:47-50), which the page never rebuilds from parts.
@@ -752,6 +935,33 @@ mod tests {
         // path, a no-op for `example.png` (all URLPathCharacters), and combines it with GetObjectBaseURL,
         // whose non-CNAME branch (985) is `CombineURL(Endpoint, Bucket)` with FixPrefix adding `https://`.
         assert_eq!(s3_preview_url(&settings()), "https://s3.amazonaws.com/mybucket/example.png");
+    }
+
+    #[test]
+    fn the_object_key_comes_from_a_url_under_the_base_url() {
+        // `TryGetObjectKey`: the path below the base URL's path, unescaped; scheme and host in any case, and the
+        // default port written or not.
+        let s = settings();
+        assert_eq!(try_get_object_key(&s, "https://s3.amazonaws.com/mybucket/2026/12/a%20b+c.png"), Some("2026/12/a b+c.png".into()));
+        assert_eq!(try_get_object_key(&s, "HTTPS://S3.AmazonAWS.com:443/mybucket/x.png?v=1#top"), Some("x.png".into()));
+        // Another bucket, host, scheme or port, the base itself, or no URL at all: no key.
+        assert_eq!(try_get_object_key(&s, "https://s3.amazonaws.com/otherbucket/x.png"), None);
+        assert_eq!(try_get_object_key(&s, "https://s3.amazonaws.com/mybucketx/x.png"), None);
+        assert_eq!(try_get_object_key(&s, "https://example.com/mybucket/x.png"), None);
+        assert_eq!(try_get_object_key(&s, "http://s3.amazonaws.com/mybucket/x.png"), None);
+        assert_eq!(try_get_object_key(&s, "https://s3.amazonaws.com:8443/mybucket/x.png"), None);
+        assert_eq!(try_get_object_key(&s, "https://s3.amazonaws.com/mybucket/"), None);
+        assert_eq!(try_get_object_key(&s, "not a url"), None);
+        // A custom CNAME: the key is the whole path, without the bucket.
+        let mut cname = settings();
+        cname.use_custom_cname = true;
+        cname.custom_domain = Some("cdn.example.com".into());
+        assert_eq!(try_get_object_key(&cname, "https://cdn.example.com/shots/x.png"), Some("shots/x.png".into()));
+        // An IPv6 endpoint with a port.
+        let mut local = settings();
+        local.endpoint = Some("http://[::1]:9000".into());
+        assert_eq!(try_get_object_key(&local, "http://[::1]:9000/mybucket/x.png"), Some("x.png".into()));
+        assert_eq!(try_get_object_key(&local, "http://[::1]/mybucket/x.png"), None);
     }
 
     #[test]

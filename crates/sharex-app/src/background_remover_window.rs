@@ -678,7 +678,7 @@ impl Render for BackgroundRemoverWindow {
                         }),
                     )
                     .child(icon(n.icon, 18.0, p.accent_icon))
-                    .child(div().text_color(hsla(p.text)).child(n.text.clone())),
+                    .child(div().text_color(hsla(p.text)).child(sharex_ui::line_text::wrapping(n.text.clone()))),
             )
         });
         div()

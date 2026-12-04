@@ -1209,27 +1209,47 @@ fn text_watermark(source: &RgbaImage, v: &Values) -> RgbaImage {
     if v.bool("auto_hide") && !RectI::new(0, 0, sw, sh).contains(&rect) {
         return source.clone();
     }
-    let mut canvas = to_pixmap(source);
+    // Premultiplied, as before, so the text can be blitted onto it (`canvas_pixmap`).
+    let pixmap = to_pixmap(source);
+    let mut canvas = sharex_render::sk_canvas::Canvas::from_pixels(pixmap.width(), pixmap.height(), pixmap.data().as_chunks::<4>().0.to_vec());
     let radius = (v.int("corner_radius").max(0) as f32).min(rect.width().min(rect.height()) as f32 / 2.0);
-    let box_path = Rect::from_ltrb(rect.left as f32, rect.top as f32, rect.right as f32, rect.bottom as f32).and_then(|r| round_rect_path(r, radius, radius));
-    if let Some(box_path) = &box_path {
-        let background = v.color("background_color");
-        if v.bool("draw_background") && background[3] > 0 {
-            canvas.fill_path(box_path, &solid(background, true), FillRule::Winding, Transform::identity(), None);
+    let (l, t, r, b) = (rect.left as f32, rect.top as f32, rect.right as f32, rect.bottom as f32);
+    // `canvas.DrawRoundRect(rect, radius, radius, paint)`: a rectangle when there is no radius (`SkCanvas::drawRRect`).
+    let mut box_path = sharex_render::sk_path::SkPath::new();
+    box_path.add_round_rect(l, t, r, b, radius, radius);
+    let background = v.color("background_color");
+    if v.bool("draw_background") && background[3] > 0 {
+        if radius > 0.0 {
+            canvas.fill_path(&box_path, FillRule::Winding, background, true);
+        } else {
+            canvas.fill_rect(l, t, r, b, background, true);
         }
-        let border = v.color("border_color");
-        if v.bool("draw_border") && border[3] > 0 {
-            let s = stroke(v.int("border_size").max(1) as f32, LineCap::Butt, LineJoin::Miter);
-            canvas.stroke_path(box_path, &solid(border, true), &s, Transform::identity(), None);
+    }
+    let border = v.color("border_color");
+    if v.bool("draw_border") && border[3] > 0 {
+        let width = v.int("border_size").max(1) as f32;
+        if radius > 0.0 {
+            canvas.stroke_path(&box_path, &stroke(width, LineCap::Butt, LineJoin::Miter), border, true);
+        } else {
+            canvas.frame_rect(l, t, r, b, width, border);
         }
     }
     let text_x = (rect.left + padding_left) as f32;
     let text_y = (rect.top + padding_top) as f32 + baseline_offset;
-    let draw_lines = |canvas: &mut Pixmap, x: f32, y: f32, color: Px| {
+    let spec = font.spec();
+    let draw_lines = |canvas: &mut sharex_render::sk_canvas::Canvas, x: f32, y: f32, color: Px| {
+        let mut target = canvas_pixmap(canvas);
+        if text_backend().is_some() {
+            // `canvas.DrawText(line, x, baselineY + i * lineHeight, font, paint)`, empty lines skipped.
+            for (i, line) in lines.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
+                draw_text(&mut target, &spec, line, x, y + i as f32 * line_height, color, Transform::identity(), None);
+            }
+            return;
+        }
         for (i, (path, _)) in laid_out.iter().enumerate() {
             if let Some(path) = path {
                 let ts = Transform::from_translate(x, y + i as f32 * line_height);
-                canvas.fill_path(path, &solid(color, true), FillRule::Winding, ts, None);
+                target.fill_path(path, &solid(color, true), FillRule::Winding, ts, None);
             }
         }
     };
@@ -1238,7 +1258,7 @@ fn text_watermark(source: &RgbaImage, v: &Values) -> RgbaImage {
         draw_lines(&mut canvas, text_x + v.int("text_shadow_offset_x") as f32, text_y + v.int("text_shadow_offset_y") as f32, shadow);
     }
     draw_lines(&mut canvas, text_x, text_y, v.color("text_color"));
-    from_pixmap(&canvas)
+    from_canvas(&canvas)
 }
 
 /// A date and time broken into its fields.
@@ -1706,10 +1726,18 @@ const ASCENT_PLUS_DESCENT: f32 = (1854.0 + 434.0) / 2048.0;
 const LEADING: f32 = 67.0 / 2048.0;
 
 impl Font<'_> {
+    fn spec(&self) -> FontSpec<'_> {
+        FontSpec::new(self.family, self.size, self.bold, self.italic)
+    }
+
     /// The font's metrics. The shared text engine gives only where it puts the first baseline, centred in a line of
     /// `LINE_HEIGHT` x size, which fixes ascent - descent; ascent + descent and the line gap are taken as Arial's
     /// (exact for the default font, close for most others).
     fn metrics(&self) -> Metrics {
+        if let Some(backend) = text_backend() {
+            let m = backend.metrics(&self.spec());
+            return Metrics { ascent: m.ascent, descent: m.descent, leading: m.leading };
+        }
         let baseline = text_path("H", self.family, self.size, self.bold, self.italic).baseline;
         let difference = 2.0 * baseline - self.size * sharex_render::text::LINE_HEIGHT;
         let sum = ASCENT_PLUS_DESCENT * self.size;
@@ -1720,6 +1748,10 @@ impl Font<'_> {
     /// y = 0, and the advance width. Glyphs are placed one by one at their advances, as Skia does (no kerning or
     /// shaping).
     fn line(&self, line: &str) -> (Option<Path>, f32) {
+        if let Some(backend) = text_backend() {
+            let spec = self.spec();
+            return (backend.path(&spec, line, 0.0, 0.0), backend.measure(&spec, line));
+        }
         let mut pb = PathBuilder::new();
         let mut x = 0.0;
         for (i, c) in line.char_indices() {

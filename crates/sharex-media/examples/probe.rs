@@ -1,4 +1,4 @@
-//! Plays a file headless and prints what the engine does: `cargo run -p sharex-media --example probe -- <file>`.
+//! Plays a file headless and prints what the engine does: `cargo run -p sharex-media --example probe -- <file> [ffmpeg]`.
 
 use sharex_media::{Player, Status};
 use std::time::{Duration, Instant};
@@ -17,8 +17,9 @@ fn wait(p: &Player, secs: f64) -> (usize, u64) {
 
 fn main() {
     let path = std::env::args().nth(1).expect("a file");
+    let ffmpeg = std::env::args().nth(2).unwrap_or_else(|| "ffmpeg".into());
     let t = Instant::now();
-    let p = Player::open(path.as_ref()).expect("open");
+    let p = Player::open(path.as_ref(), ffmpeg.as_ref()).expect("open");
     let info = loop {
         match p.status() {
             Status::Loading => std::thread::sleep(Duration::from_millis(5)),
@@ -31,7 +32,7 @@ fn main() {
     };
     println!("ready in {:?}: {info:?}", t.elapsed());
     let t = Instant::now();
-    match sharex_media::thumbnails(path.as_ref(), info.duration, 12, (160, 90), &Default::default()) {
+    match sharex_media::thumbnails(path.as_ref(), ffmpeg.as_ref(), info.duration, 12, (160, 90), &Default::default()) {
         Ok(frames) => {
             let summary: Vec<String> = frames.iter().map(|f| format!("{:.2}s {}x{} first {:?}", f.position, f.width, f.height, &f.bgra[..4])).collect();
             println!("{} thumbnails in {:?}: {}", frames.len(), t.elapsed(), summary.join(", "));

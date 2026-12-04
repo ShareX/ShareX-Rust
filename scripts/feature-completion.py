@@ -2,8 +2,8 @@
 """Per-platform completion from the Windows, Linux and macOS columns of docs/rust/FEATURES.md.
 
 Rows marked n/a or Not planned are left out. "Verified" counts Done as 1 and Partial as one half: a platform column only
-says Done after the feature was run and compared on that platform (GOAL.md). "Built" also counts Not checked, which is
-written code that has not been run and compared there yet. Prints the lines for the table in docs/rust/STATUS.md.
+says Done after the feature was run and works on that platform (AGENTS.md rule 12). "Built" also counts Not checked,
+which is written code that has not been run there yet. Prints the lines for the table in docs/rust/STATUS.md.
 """
 import collections
 import sys

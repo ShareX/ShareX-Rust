@@ -187,12 +187,14 @@ pub fn radio_button(
 }
 
 /// The closed part of a `ComboBox.form-control`: min width 250, height 32, padding 8,4, the selected item in
-/// SemiBold and a chevron on the right.
+/// SemiBold and Fluent's drop-down glyph on the right ([`fluent_combo_box_with`]), dimmed when `enabled` is false.
 pub fn combo_box(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32, enabled: bool, open: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     combo_box_with(id, None, text, min_width, enabled, open, p)
 }
 
-/// [`combo_box`] with `leading` drawn before the text, 8px from it (an `ItemTemplate` with a flag or an icon).
+/// [`combo_box`] with `leading` drawn before the text, 8px from it (an `ItemTemplate` with a flag or an icon). It is
+/// [`fluent_combo_box_with`] with the form control's padding of 8,4 counted from the outer edge, so a caller that
+/// keeps that padding needs nothing more; one that sets its own takes [`combo_border`] off it.
 pub fn combo_box_with(
     id: impl Into<ElementId>,
     leading: Option<AnyElement>,
@@ -202,10 +204,7 @@ pub fn combo_box_with(
     open: bool,
     p: &Palette,
 ) -> gpui::Stateful<gpui::Div> {
-    combo_frame(id, enabled, open, min_width, p)
-        .children(leading)
-        .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(text.into()))
-        .child(div().ml(px(16.0)).mr(px(4.0)).child(icon(sharex_icons::app::CHEVRON_DOWN, 14.0, p.text)))
+    fluent_combo_box_with(id, leading, text, min_width, enabled, open, p).px(px(8.0 - combo_border()))
 }
 
 /// [`combo_box_with`] drawn as Fluent's `ComboBox` template draws it, which every C# settings window's
@@ -1030,7 +1029,7 @@ pub fn section_title(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
 
 /// A hint line (`TextBlock.hint`: 12px, secondary text, wrapping).
 pub fn hint(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
-    div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(text.into())
+    div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(crate::line_text::wrapping(text))
 }
 
 /// The theme's palette.

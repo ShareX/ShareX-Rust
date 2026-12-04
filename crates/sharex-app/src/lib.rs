@@ -71,8 +71,11 @@ pub mod mouse_highlighter;
 pub mod mouse_highlighter_settings;
 pub mod notification;
 pub mod network_monitor_window;
+pub mod oauth_listener_window;
 pub mod ocr_window;
 pub mod pin_to_screen;
+pub mod recent_tasks;
+pub mod remote_storage_browser;
 pub mod pin_to_screen_options;
 pub mod photo_editor;
 pub mod picker_types;
@@ -144,6 +147,11 @@ pub struct StartOptions {
     pub commands: Vec<CliCommand>,
     /// `-silent` or `-s`: start without showing the main window.
     pub silent: bool,
+    /// `-NoHotkeys` (`StartupOptions.IgnoreHotkeyWarning`): no message about hotkeys that could not be registered.
+    pub ignore_hotkey_warning: bool,
+    /// `-AutoClose` (`StartupOptions.AutoClose`): ShareX exits once a task ends and none is queued or running. Only
+    /// the first launch's.
+    pub auto_close: bool,
     /// `-task <name>`: workflow name whose `TaskSettings` is used for positional uploads.
     pub task: Option<String>,
     /// `-workflow <name>`: workflow name(s) to execute.
@@ -300,6 +308,10 @@ impl StartOptions {
             if cmd.is_command {
                 if cmd.check_command("silent") || cmd.check_command("s") {
                     o.silent = true;
+                } else if cmd.check_command("NoHotkeys") {
+                    o.ignore_hotkey_warning = true;
+                } else if cmd.check_command("AutoClose") {
+                    o.auto_close = true;
                 } else if cmd.check_command("task") {
                     if let Some(name) = cmd.parameter.as_deref().filter(|s| !s.is_empty())
                         && o.task.is_none()
@@ -686,6 +698,8 @@ pub fn run(options: StartOptions, cx: &mut App) {
 /// [`run`] with the personal folder already detected (`PersonalPathManager.Initialize` runs once, before the single
 /// instance check), so its errors are shown here even when the caller detected it.
 pub fn run_detected(options: StartOptions, startup: sharex_core::paths::PersonalPathStartup, cx: &mut App) {
+    // The Image Editor's effects draw their text through the Photo editor's glyph pipeline, as SkiaSharp draws it.
+    sharex_photo_editor::effect_text::install();
     let paths = startup.paths;
     if let Some(file) = paths.log_file() {
         let result = sharex_core::debug_log::get().set_file(&file);
@@ -694,7 +708,19 @@ pub fn run_detected(options: StartOptions, startup: sharex_core::paths::Personal
         }
     }
     startup_log::write(&paths, startup.detection_method.as_ref().map(ToString::to_string));
+    // Linux and macOS: the passwords and tokens C# saves encrypted go to the system's secret store, not the file
+    // (#1282). Asked for at the first save, so it costs the start nothing.
+    if !paths.sandbox {
+        sharex_uploaders::legacy_secrets::enable_os_secret_store();
+    }
     let state = AppState::load(paths);
+    // `CleanupManager.CleanupAsync`: the oldest settings backups and log files, off the start's path.
+    let (cleanup_paths, cleanup_config) = (state.paths.clone(), state.config.clone());
+    cx.background_executor()
+        .spawn(async move {
+            sharex_core::cleanup::cleanup(&cleanup_paths, &cleanup_config);
+        })
+        .detach();
     state.paths.create_folders(&state.screenshots_folder());
     integration::register_missing_file_types(state.paths.portable, state.paths.sandbox);
     let silent = options.silent || state.config.silent_run;
@@ -750,7 +776,20 @@ pub fn show_forwarded_startup_errors(startup: sharex_core::paths::PersonalPathSt
 /// The rest of `run`, after the start screen: recent colors, hotkeys, tray, the main window and the command line.
 fn start(options: StartOptions, silent: bool, cx: &mut App) {
     bind_recent_colors(cx);
+    bind_browser_path(cx);
+    bind_url_encode_ignore_emoji(cx);
+    bind_rotate_by_exif_orientation(cx);
+    bind_clipboard_copy_image(cx);
+    bind_upload_buffer_size(cx);
+    bind_white_icon(cx);
+    // `RecentManager.InitItems`, before the main window lists its tasks.
+    recent_tasks::init(cx);
     hotkeys::init(cx);
+    // `UpdateHotkeys(..., !StartupOptions.IgnoreHotkeyWarning)`.
+    hotkeys::set_warn_on_failure(!options.ignore_hotkey_warning);
+    hotkeys::show_failed(cx);
+    tasks::set_auto_close(options.auto_close);
+    quit_on_stop_signals(cx);
     tray::init(cx);
     // Without a tray icon a silent start would leave no way to reach ShareX.
     if (!silent || !tray::is_active(cx))
@@ -777,11 +816,11 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
 /// (`SingleInstanceCommandRouter.MarkReady`).
 ///
 /// GPUI runs the `Application::run` launch callback outside an `App::update`, so effects queued there wait for the
-/// next update to flush. With a main window that happens as soon as the window opens or receives an event; on a silent
-/// start with a tray icon no window opens, so deferred startup jobs such as `-silent -PhotoEditor` and
-/// `-silent -PixelEditor` would sit idle until something else updated the app. An empty `cx.update` at the start of
-/// this foreground task runs right after startup returns and drains those deferred effects before forwarded arguments
-/// are processed.
+/// next update to flush. The app is started through `sharex_ui::run`, which flushes them as the launch callback returns
+/// (#1277: left for later, they could run inside an X11 callback that has GPUI's client borrowed). [`start`] can also
+/// run later, from the start screen or a startup error box, inside an update. The empty `cx.update` at the start of this
+/// foreground task still drains anything left before forwarded arguments are processed, for a launch callback that
+/// does not go through `sharex_ui::run`.
 fn start_forwarded_args_loop(receiver: async_channel::Receiver<Vec<String>>, cx: &mut App) {
     cx.spawn(async move |cx| {
         cx.update(|_| {});
@@ -842,6 +881,21 @@ pub fn exit(cx: &mut App) {
     AppState::get_mut(cx).save();
     cx.quit();
 }
+
+/// A stop signal quits as Exit does: the settings are saved and the global hotkeys removed.
+#[cfg(unix)]
+fn quit_on_stop_signals(cx: &mut App) {
+    let Some(stop) = sys::quit_signals::watch() else { return };
+    cx.spawn(async move |cx| {
+        if stop.recv().await.is_ok() {
+            cx.update(exit);
+        }
+    })
+    .detach();
+}
+
+#[cfg(not(unix))]
+fn quit_on_stop_signals(_: &mut App) {}
 
 /// The RESX culture of a `SupportedLanguage` (`LanguageHelper.GetCultureName`).
 pub(crate) fn language_code(language: sharex_core::SupportedLanguage) -> String {
@@ -920,6 +974,68 @@ fn bind_recent_colors(cx: &mut App) {
     cx.observe_global::<RecentColors>(|cx| {
         let colors = cx.global::<RecentColors>().0.iter().map(|c| sharex_core::drawing::DColor(*c)).collect();
         AppState::get_mut(cx).config.recent_colors = colors;
+    })
+    .detach();
+}
+
+/// `HelpersOptions.BrowserPath = settings.BrowserPath` (`ApplicationSettingsRuntime.ApplyCore`): links open in the
+/// chosen browser, from now on and whenever the setting changes.
+fn bind_browser_path(cx: &mut App) {
+    sharex_core::shell::set_browser_path(AppState::get(cx).config.browser_path.as_deref().unwrap_or(""));
+    cx.observe_global::<AppState>(|cx| sharex_core::shell::set_browser_path(AppState::get(cx).config.browser_path.as_deref().unwrap_or("")))
+        .detach();
+}
+
+/// `HelpersOptions.URLEncodeIgnoreEmoji = settings.URLEncodeIgnoreEmoji` (`ApplicationSettingsRuntime.ApplyCore`):
+/// the Amazon S3 and Google Cloud Storage URLs keep emoji as they are, from now on and whenever the setting changes.
+fn bind_url_encode_ignore_emoji(cx: &mut App) {
+    let apply = |cx: &App| sharex_uploaders::url::set_url_encode_ignore_emoji(AppState::get(cx).config.other_bool("URLEncodeIgnoreEmoji", true));
+    apply(cx);
+    cx.observe_global::<AppState>(move |cx| apply(cx)).detach();
+}
+
+/// `HelpersOptions.RotateImageByExifOrientationData = settings.RotateImageByExifOrientationData`
+/// (`ApplicationSettingsRuntime.ApplyCore`): loaded images are turned as their EXIF orientation says, from now on and
+/// whenever the setting changes.
+fn bind_rotate_by_exif_orientation(cx: &mut App) {
+    let apply = |cx: &App| sharex_imaging::set_rotate_by_exif_orientation(AppState::get(cx).config.other_bool("RotateImageByExifOrientationData", true));
+    apply(cx);
+    cx.observe_global::<AppState>(move |cx| apply(cx)).detach();
+}
+
+/// `HelpersOptions.UseAlternativeClipboardCopyImage` and `DefaultCopyImageFillBackground`
+/// (`ApplicationSettingsRuntime.ApplyCore`): how a copied image goes on the clipboard, from now on and whenever the
+/// settings change.
+fn bind_clipboard_copy_image(cx: &mut App) {
+    let apply = |cx: &App| {
+        let config = &AppState::get(cx).config;
+        sharex_core::clipboard::set_copy_image_options(
+            config.other_bool("UseAlternativeClipboardCopyImage", false),
+            config.other_bool("DefaultClipboardCopyImageFillBackground", true),
+        );
+    };
+    apply(cx);
+    cx.observe_global::<AppState>(move |cx| apply(cx)).detach();
+}
+
+/// `uploader.BufferSize = 2^BufferSizePower KiB` (`WorkerTask.UploadData`): how much an upload writes at a time, from
+/// now on and whenever the setting changes.
+fn bind_upload_buffer_size(cx: &mut App) {
+    let apply = |cx: &App| sharex_uploaders::http::set_buffer_size_power(AppState::get(cx).config.buffer_size_power);
+    apply(cx);
+    cx.observe_global::<AppState>(move |cx| apply(cx)).detach();
+}
+
+/// `ShareXResources.UseWhiteIcon = settings.UseWhiteShareXIcon` (`MainForm.ApplyIconSetting`): the title bars, the
+/// tray and the notifications show the white icon, from now on and whenever the setting changes
+/// (`ApplicationSettingsRuntime.UpdateTrayIcon`).
+fn bind_white_icon(cx: &mut App) {
+    main_window::set_use_white_icon(AppState::get(cx).config.use_white_share_x_icon);
+    cx.observe_global::<AppState>(|cx| {
+        if main_window::set_use_white_icon(AppState::get(cx).config.use_white_share_x_icon) {
+            tray::refresh_icon(cx);
+            cx.refresh_windows();
+        }
     })
     .detach();
 }
@@ -1010,6 +1126,13 @@ mod tests {
 
         let slash = StartOptions::parse(vec!["/s".into()]);
         assert!(slash.silent);
+        assert!(!slash.ignore_hotkey_warning);
+        assert!(StartOptions::parse(vec!["-NoHotkeys".into()]).ignore_hotkey_warning);
+        assert!(StartOptions::parse(vec!["/nohotkeys".into()]).ignore_hotkey_warning);
+        // `-AutoClose`, which takes the argument after it as its parameter, as `CLIManager.ParseCommands` does.
+        let auto_close = StartOptions::parse(vec!["-AutoClose".into(), "-PrintScreen".into()]);
+        assert!(auto_close.auto_close && auto_close.job == Some(HotkeyType::PrintScreen));
+        assert!(!slash.auto_close);
 
         let double_dash = StartOptions::parse(vec![
             "--silent".into(),
@@ -1291,6 +1414,44 @@ mod tests {
 
             assert_eq!(opened_titles.borrow().as_slice(), &[expected_title], "silent startup with {flag}");
             let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// `-silent -PhotoEditor` and `-PixelEditor` at start-up read the displays to place their window; started through
+    /// `sharex_ui::launch`, they do that before the platform's first callback, which on X11 runs with GPUI's client
+    /// borrowed (#1277).
+    #[test]
+    fn startup_editors_open_before_a_borrowed_platform_callback() {
+        for (flag, expected_title) in [
+            ("-PhotoEditor", "ShareX - Photo editor"),
+            ("-PixelEditor", "ShareX - Pixel editor"),
+        ] {
+            for flushed in [false, true] {
+                let dir = temp_dir(&format!("borrowed-callback-{}-{flushed}", flag.trim_start_matches('-')));
+                let state = sandbox_state(&dir);
+                let (platform, opened_titles, borrowed) = crate::sys::test_platform::SilentStartupPlatform::with_borrowed_callback();
+                let application = gpui::Application::with_platform(platform);
+                // Stands for GPUI's window callback, which runs an update and so flushes whatever effects wait.
+                application.on_reopen(sharex_ui::launch::flush_effects);
+                let options = StartOptions::parse(vec!["-silent".into(), flag.into()]);
+                let launch = move |cx: &mut App| {
+                    cx.set_global(state);
+                    apply_language(cx);
+                    let (_tx, rx) = async_channel::bounded(1);
+                    use_command_line_args(&options, cx);
+                    start_forwarded_args_loop(rx, cx);
+                };
+                if flushed {
+                    sharex_ui::launch::run_on(application, launch);
+                    assert_eq!(borrowed.borrow().as_slice(), &[] as &[&str], "{flag}");
+                } else {
+                    // How GPUI runs a launch callback by itself: the editor waits for the borrowed callback.
+                    application.run(launch);
+                    assert!(borrowed.borrow().contains(&"open_window"), "{flag}: {:?}", borrowed.borrow());
+                }
+                assert_eq!(opened_titles.borrow().as_slice(), &[expected_title], "{flag}");
+                let _ = std::fs::remove_dir_all(&dir);
+            }
         }
     }
 

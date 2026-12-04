@@ -310,6 +310,7 @@ impl PhotoEditorWindow {
                 let add: Rc<dyn Fn(Color, &mut gpui::App)> = Rc::new(move |c, cx| {
                     let _ = handle.update(cx, |v, _, cx| {
                         v.settings.swatches.push(crate::color_panels::setting_hex(c));
+                        v.panels_refreshed(crate::text_editing::Refresh::All);
                         cx.notify();
                     });
                 });

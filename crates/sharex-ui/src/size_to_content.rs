@@ -33,13 +33,35 @@ impl Fit {
 }
 
 /// Resizes the window to `height` (its content's natural height). The first time, it also places the window as
-/// `placement` says; on Windows by moving it, elsewhere only its size follows.
+/// `placement` says, by moving it on Windows and X11; elsewhere only its size follows.
 pub fn fit_window(fit: &RefCell<Fit>, height: f32, placement: Placement, window: &mut Window, cx: &mut App) {
     let viewport = window.viewport_size();
     let mut fit = fit.borrow_mut();
     if !fit.placed {
         fit.placed = true;
         let scale = window.scale_factor();
+        let device = |v: f32| (v * scale).round() as i32;
+        // X11: where Avalonia's X11 backend places it, which measures the content before it centres the window, then
+        // (`CenterScreen`) no taller than the working area of the monitor it landed on. GPUI's display is the whole X
+        // screen there, so its work area can't cap the height.
+        if crate::native::wm_places_windows(window) {
+            let startup = match placement {
+                Placement::CenterOwner(Some(owner)) => crate::window_place::Startup::CenterOwner(owner),
+                // `CenterOwner` without an owner is `CenterScreen` (`GetEffectiveWindowStartupLocation`).
+                Placement::CenterScreen | Placement::CenterOwner(None) => crate::window_place::Startup::CenterScreen,
+            };
+            let size = (device(f32::from(viewport.width)), device(height));
+            let placed = match placement {
+                Placement::CenterScreen => crate::native::place_unframed_fitted(window, startup, size),
+                Placement::CenterOwner(_) => crate::native::place_unframed(window, startup, size).then_some(size.1),
+            };
+            if let Some(placed) = placed {
+                if placed < size.1 {
+                    fit.max_height = Some(placed as f32 / scale);
+                }
+                return;
+            }
+        }
         let work = window.display(cx).map(|d| d.visible_bounds());
         let outer = window_rect(window);
         if let (Placement::CenterScreen, Some(work)) = (placement, work) {

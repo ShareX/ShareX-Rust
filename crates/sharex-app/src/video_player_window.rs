@@ -163,7 +163,9 @@ impl VideoPlayerWindow {
         if !path.is_file() {
             return self.fail(tr(t::VideoTrimmer_InvalidVideo).to_owned(), window, cx);
         }
-        match Player::open(&path) {
+        // The Video player has no task of its own: the default task's FFmpeg, which decodes on Linux.
+        let ffmpeg = crate::video_thumbnailer_window::ffmpeg_path(&crate::state::AppState::get(cx).config.default_task_settings, cx);
+        match Player::open(&path, &ffmpeg) {
             Ok(player) => {
                 player.set_volume(self.volume);
                 player.set_muted(self.muted);
@@ -186,7 +188,7 @@ impl VideoPlayerWindow {
         self.loading = false;
         self.position = 0.0;
         self.playing = false;
-        self.status = tr(t::VideoTrimmer_PlaybackError).replace("{0}", &message);
+        self.status = crate::video_trimmer_window::playback_error(&message);
         cx.notify();
     }
 
@@ -509,7 +511,7 @@ impl Render for VideoPlayerWindow {
                         .items_center()
                         .gap(px(16.0))
                         .child(icon(i::FILM, 40.0, p.text_secondary))
-                        .child(div().font_weight(FontWeight::NORMAL).text_center().child(self.status.clone()))
+                        .child(div().font_weight(FontWeight::NORMAL).text_center().child(sharex_ui::line_text::wrapping(self.status.clone())))
                         .when(self.loading, |d| d.child(busy_bar(&p))),
                 )
         });

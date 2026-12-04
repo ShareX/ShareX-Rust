@@ -472,8 +472,11 @@ fn editor_overlay(t: Target, state: &Entity<ActionsState>, window: &mut Window, 
                 ),
         );
     let (hidden_state, delete_state) = (state.clone(), state.clone());
+    // The two check boxes wrap onto their own rows when the form is too narrow for both labels, so one never sits over
+    // the other.
     let checks = div()
         .flex()
+        .flex_wrap()
         .gap(px(18.0))
         .child(check_box("task-action-hidden", tr(m::TaskSettingsWindow_HiddenWindow), hidden_window, true, &p, move |on, _, cx| {
             hidden_state.update(cx, |s, cx| {
@@ -512,7 +515,7 @@ fn editor_overlay(t: Target, state: &Entity<ActionsState>, window: &mut Window, 
         .child(field(tr(m::TaskSettingsWindow_OutputFileNameExtensionEmptyUsesTheSameFileName), &output_extension, cx))
         .child(field(tr(m::TaskSettingsWindow_ExtensionFilterExampleJpgPngMp4), &extensions, cx))
         .child(checks)
-        .children(error.map(|e| div().font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(e)))
+        .children(error.map(|e| div().font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(sharex_ui::line_text::wrapping(e))))
         .vertical_scroll_bar(&body_scroll, cx);
     let (save_state, cancel_state) = (state.clone(), state.clone());
     let footer = div()
@@ -526,6 +529,9 @@ fn editor_overlay(t: Target, state: &Entity<ActionsState>, window: &mut Window, 
     let panel = div()
         .id("task-action-editor")
         .track_focus(&focus)
+        // The panel is drawn deferred, where a check box label was measured at the page's size and painted at the default
+        // 16, so "Hidden window" ran into the next check box (S1). A size set here holds for both.
+        .text_size(px(13.0))
         .w(px(640.0))
         .max_h(px(590.0))
         .p(px(16.0))

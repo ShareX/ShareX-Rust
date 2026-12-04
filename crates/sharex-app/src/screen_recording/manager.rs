@@ -1014,9 +1014,10 @@ fn launch_recording_window_and_runner(
         cmd_tx,
     };
 
-    // Start mouse highlighter if enabled for recording and not already manually active.
-    if capture.screen_record_mouse_highlighter && !crate::mouse_highlighter::is_active(cx) {
-        crate::mouse_highlighter::toggle(&task.tools().mouse_highlighter_options, cx);
+    // `MouseHighlighterManager.BeginRecordingAsync` with the task's options while it records: the user's own
+    // highlighting, on or off, is left as it is for after the recording.
+    if capture.screen_record_mouse_highlighter {
+        crate::mouse_highlighter::begin_recording(&task.tools().mouse_highlighter_options, cx);
         cx.default_global::<ScreenRecordGlobal>().highlighter_started_by_recording = true;
     }
 
@@ -1118,7 +1119,7 @@ fn launch_recording_window_and_runner(
 fn stop_recording_highlighter(cx: &mut App) {
     let global = cx.default_global::<ScreenRecordGlobal>();
     if std::mem::take(&mut global.highlighter_started_by_recording) {
-        crate::mouse_highlighter::stop(cx);
+        crate::mouse_highlighter::end_recording(cx);
     }
 }
 
@@ -1265,6 +1266,7 @@ fn run_file_job_task(
         shortened_url: None,
         progress: None,
         upload_cancel: None,
+        downloading: false,
         upload_result: None,
     };
 

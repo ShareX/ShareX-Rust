@@ -10,25 +10,40 @@
 //!   mask. Positions are rounded to quarter pixels along the baseline and to whole pixels across it (`baselineSnap`),
 //!   or to whole pixels for aliased text. Grey masks go through the mask pre-blend (`SkMaskGamma`: contrast 0.5, sRGB,
 //!   by the text colour's luminance), and are blitted as the legacy ARGB32 blitters blit them.
-//! - Where there is no system scaler context (Linux and macOS for now, and faces the system font manager didn't give),
-//!   the glyph outlines are filled directly.
+//! - The system scaler context is DirectWrite on Windows and FreeType on Linux (`crate::sys`). FreeType's grey masks
+//!   get the same pre-blend (SkiaSharp builds Skia with `SK_GAMMA_APPLY_TO_A8`), and its outlines come through the
+//!   strike's whole matrix, hinted as its masks are. A bitmap-only font's colour glyphs (CBDT emoji) are ARGB images,
+//!   drawn as sprites with the text colour's alpha as colour glyphs are; under perspective, from a strike scaled to
+//!   the matrix's largest scale and drawn back through the matrix, bilinear (`drawBitmap`).
+//! - Where there is no system scaler context (macOS for now, and faces the system font manager didn't give), the glyph
+//!   outlines are filled directly.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use cosmic_text::ttf_parser::{Face, GlyphId, OutlineBuilder};
-use tiny_skia::{FillRule, PathBuilder, Pixmap, Transform};
+use tiny_skia::{FillRule, PathBuilder, PixmapMut, Transform};
 
 use crate::color::Color;
-use crate::font::{Font, embolden};
+use crate::font::{Font, Hinting, embolden};
 use crate::geometry::{Matrix, Point};
 use crate::sys::{self, ColorLayer, GlyphFace, GlyphImage, OutlineVerb, StrikeSpec, SystemMetrics, SystemStrike};
 
 /// Draws a run of `text` with its baseline origin at `origin` (in the matrix's source space), as `canvas.DrawText`
 /// draws it; with `tracking`, a character at a time as C#'s `DrawRun` draws it, each `tracking` after the last.
-pub(crate) fn draw_run(target: &mut Pixmap, font: &Font, text: &str, origin: Point, tracking: Option<f32>, color: Color, ctm: &Matrix) {
-    if ctm.has_perspective() || should_draw_as_path(font, ctm) {
-        if let Some(paths) = path_strike(font)
+pub(crate) fn draw_run(target: &mut PixmapMut<'_>, font: &Font, text: &str, origin: Point, tracking: Option<f32>, color: Color, ctm: &Matrix) {
+    let paths = (ctm.has_perspective() || should_draw_as_path(font, ctm)).then(|| path_strike(font));
+    // A bitmap-only face's glyphs have no paths: the path drawing rejects them to the mask drawing below, or under
+    // perspective to the scaled bitmaps of `draw_bitmap_run_in_perspective`.
+    let bitmap_face = matches!(&paths, Some(Some(p)) if p.cached.system.bitmap_glyphs());
+    if bitmap_face && ctm.has_perspective() {
+        draw_bitmap_run_in_perspective(target, font, text, origin, tracking, color, ctm);
+        return;
+    }
+    if let Some(paths) = paths
+        && !bitmap_face
+    {
+        if let Some(paths) = paths
             && draw_run_from_paths(target, font, &paths, text, origin, tracking, color, ctm)
         {
             return;
@@ -50,6 +65,15 @@ pub(crate) fn draw_run(target: &mut Pixmap, font: &Font, text: &str, origin: Poi
                     (glyph, glyph_origin, sub)
                 })
                 .collect();
+            // A bitmap-only face's glyphs are ARGB images (`paintMasks` draws them with `drawSprite`).
+            if strike.cached.system.bitmap_glyphs() {
+                for (glyph, glyph_origin, sub) in placed {
+                    if let Some(image) = strike.bitmap_image(glyph.0, sub) {
+                        blit_sprite(target, glyph_origin.0 + image.left, glyph_origin.1 + image.top, &image, color.a);
+                    }
+                }
+                return;
+            }
             let colors_map = strike.cached.resolve_color_layers(placed.iter().map(|(g, _, _)| g.0));
             let images_map = strike.resolve_images(
                 face,
@@ -85,7 +109,7 @@ pub(crate) fn draw_run(target: &mut Pixmap, font: &Font, text: &str, origin: Poi
 /// is aliased (`hasSomeAntiAliasing`). `false`, with nothing drawn, where Skia would clip a glyph at the perspective's
 /// horizon or the target is too large for the canvas: the caller fills the outlines as before.
 #[allow(clippy::too_many_arguments)]
-fn draw_run_from_paths(target: &mut Pixmap, font: &Font, paths: &PathStrike, text: &str, origin: Point, tracking: Option<f32>, color: Color, ctm: &Matrix) -> bool {
+fn draw_run_from_paths(target: &mut PixmapMut<'_>, font: &Font, paths: &PathStrike, text: &str, origin: Point, tracking: Option<f32>, color: Color, ctm: &Matrix) -> bool {
     use crate::glyph_paths::{DevicePath, MAX_DIM, PathCanvas, glyphs_dirty_bounds, m44_concat, transform};
     let (tw, th) = (target.width(), target.height());
     if tw > MAX_DIM || th > MAX_DIM {
@@ -146,13 +170,87 @@ fn draw_run_from_paths(target: &mut Pixmap, font: &Font, paths: &PathStrike, tex
             canvas.with_pixmap_in(sprite_bounds, |target| {
                 for glyph in &glyphs {
                     if let PathGlyph::Sprite(image) = glyph {
-                        blit_sprite(target, image.left - sprite_bounds.left, image.top - sprite_bounds.top, image, color.a);
+                        blit_sprite(&mut target.as_mut(), image.left - sprite_bounds.left, image.top - sprite_bounds.top, image, color.a);
                     }
                 }
             });
         }
     }
     true
+}
+
+/// The last stage of `drawForBitmapDevice`, for the glyphs neither the path nor the drawable drawing took under a
+/// perspective matrix: a bitmap-only face's colour glyphs (#1236). For each `DrawText` call (each character of a
+/// tracked run is one), Skia finds the largest scale any edge of a glyph's rectangle (from the strike without a device
+/// matrix, its offset left out as Skia leaves it) gets through the matrix, capped at 256 px over the size; makes the
+/// glyphs in a strike scaled by it (`MakeMask(Scale(maxScale))`), positioned as the direct mask drawing positions
+/// them through the perspective matrix; and draws each one's ARGB image with `drawBitmap` at its source position plus
+/// its offset over the scale, scaled back by `1 / maxScale`, bilinear, with the text paint.
+#[allow(clippy::too_many_arguments)]
+fn draw_bitmap_run_in_perspective(target: &mut PixmapMut<'_>, font: &Font, text: &str, origin: Point, tracking: Option<f32>, color: Color, ctm: &Matrix) {
+    let Some(face) = font.glyphs else { return };
+    let Some(unscaled) = Strike::find(face, font, &Matrix::IDENTITY) else { return };
+    let (tw, th) = (target.width(), target.height());
+    font.with_face(|ttf| {
+        let run = font.glyph_run(ttf, text, origin, tracking);
+        // C# draws a tracked run a character at a time.
+        let calls: Vec<&[_]> = if tracking.is_some() { run.chunks(1).collect() } else { vec![&run[..]] };
+        for call in calls {
+            let Some(&(_, draw_origin, _)) = call.first() else { continue };
+            // `positionMatrix.preTranslate(drawOrigin)`, which concatenates under perspective.
+            let position = Matrix::concat(ctm, &Matrix::translation(draw_origin.x, draw_origin.y));
+            // The path and drawable drawing pass on only glyphs at finite positions, and drop empty ones (a space): a
+            // bitmap glyph is empty when it has no image.
+            let source: Vec<_> = call
+                .iter()
+                .filter(|(_, _, pos)| pos.x.is_finite() && pos.y.is_finite())
+                .filter_map(|&(g, _, pos)| {
+                    // `glyph->rect()`, kept without the image (one too large for the cache is made again each time).
+                    let i = unscaled.bitmap_image(g.0, (0, 0))?;
+                    Some((g.0, pos, crate::geometry::Rect::from_xywh(i.left as f32, i.top as f32, i.width as f32, i.height as f32)))
+                })
+                .collect();
+            let mut max_scale = f32::MIN;
+            for &(_, _, r) in &source {
+                // `rect.makeOffset(srcPos)` returns a new rectangle Skia doesn't keep.
+                let q = [(r.left, r.top), (r.right, r.top), (r.right, r.bottom), (r.left, r.bottom)].map(|(x, y)| position.map_point(Point::new(x, y)));
+                let (w, h) = (r.width(), r.height());
+                for (a, b, side) in [(0, 1, w), (1, 2, h), (2, 3, w), (3, 0, h)] {
+                    max_scale = max_scale.max((q[b] - q[a]).length() / side);
+                }
+            }
+            if max_scale <= 0.0 {
+                continue;
+            }
+            if max_scale * font.size > 256.0 {
+                max_scale = 256.0 / font.size;
+            }
+            let Some(strike) = Strike::find(face, font, &Matrix::scale(max_scale, max_scale)) else { continue };
+            // `prepare_for_direct_mask_drawing`: the subpixel steps from the positions through the perspective matrix,
+            // `postTranslate(halfAxisSampleFreq)` concatenating as well.
+            let rounding = Matrix::concat(&Matrix::translation(strike.rounding.half.0, strike.rounding.half.1), &position);
+            let accepted = source.iter().filter_map(|&(glyph, pos, _)| strike.bitmap_image(glyph, strike.sub_steps(rounding.map_point(pos))));
+            // Skia pairs the accepted glyphs with every source position in order, so a glyph the scaled strike gives no
+            // image moves the ones after it onto the positions before theirs.
+            let inv = 1.0 / max_scale;
+            for (image, &(_, pos, _)) in accepted.zip(&source) {
+                let src_pos = pos + draw_origin;
+                let real = Point::new(src_pos.x + image.left as f32 * inv, src_pos.y + image.top as f32 * inv);
+                let matrix = Matrix::concat(ctm, &Matrix::new([inv, 0.0, real.x, 0.0, inv, real.y, 0.0, 0.0, 1.0]));
+                crate::resample::draw_image_bilerp_8888(
+                    target.data_mut(),
+                    tw,
+                    th,
+                    image.pixels.as_flattened(),
+                    image.width,
+                    image.height,
+                    &matrix,
+                    color.a,
+                    !font.aliased,
+                );
+            }
+        }
+    });
 }
 
 /// A glyph of a run drawn from paths: a path filled with the text colour, or a colour glyph's layer.
@@ -243,7 +341,7 @@ fn layer_bounds(paths: &LayerPaths, matrix: &Matrix) -> Option<crate::geometry::
 
 /// `Sprite_D32_S32` (`SkDraw::drawSprite`): a premultiplied image over the target at (`x`, `y`), cut to it, through
 /// `S32A_Opaque` (`s + (d * (256 - sa) >> 8)`) or, with a translucent paint, `S32A_Blend` (`SkBlendARGB32`).
-fn blit_sprite(target: &mut Pixmap, x: i32, y: i32, image: &ColorImage, alpha: u8) {
+fn blit_sprite(target: &mut PixmapMut<'_>, x: i32, y: i32, image: &ColorImage, alpha: u8) {
     let (tw, th) = (target.width() as i32, target.height() as i32);
     let (x0, y0, x1, y1) = (x.max(0), y.max(0), (x + image.width as i32).min(tw), (y + image.height as i32).min(th));
     if x0 >= x1 || y0 >= y1 || alpha == 0 {
@@ -292,7 +390,8 @@ fn text_matrix(font: &Font) -> Matrix {
     text_matrix_of(font.size, font.skew_x)
 }
 
-fn text_matrix_of(size: f32, skew_x: f32) -> Matrix {
+/// The text matrix (`SkFontPriv::MakeTextMatrix`): the size, with the fake italic skew in front.
+pub(crate) fn text_matrix_of(size: f32, skew_x: f32) -> Matrix {
     let m = Matrix::scale(size, size);
     if skew_x != 0.0 { Matrix::concat(&Matrix::new([1.0, skew_x, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]), &m) } else { m }
 }
@@ -400,6 +499,12 @@ impl CachedStrike {
             insert_bounded(&mut colors, MAX_GLYPHS_PER_STRIKE, resolved.len(), resolved);
         }
         out
+    }
+
+    /// The matrix a system outline still goes through: `fSkXform`, or none where the system gave it through the
+    /// strike's matrix already (FreeType).
+    fn outline_xform(&self, xform: [f32; 4]) -> [f32; 4] {
+        if self.system.outlines_transformed() { [1.0, 0.0, 0.0, 1.0] } else { xform }
     }
 
     /// A glyph's outline at the render size (`generatePath` before `fSkXform`), cached.
@@ -518,7 +623,9 @@ pub(crate) struct PathStrike {
 pub(crate) fn path_strike(font: &Font) -> Option<PathStrike> {
     let face = font.glyphs?;
     let (real_size, xform) = compute_matrices(&text_matrix_of(64.0, font.skew_x).values)?;
-    Some(PathStrike { cached: cached_strike(face, real_size, xform, font.aliased)?, xform, scale: font.size / 64.0 })
+    // `setupForAsPaths`: no hinting, subpixel positioning.
+    let rec = Rec { size: 64.0, skew_x: font.skew_x, post: IDENTITY_POST, hinting: Hinting::None, subpixel: true, aliased: font.aliased };
+    Some(PathStrike { cached: cached_strike(face, real_size, xform, rec)?, xform, scale: font.size / 64.0 })
 }
 
 impl PathStrike {
@@ -526,9 +633,9 @@ impl PathStrike {
     /// fake bold has stroked it.
     pub(crate) fn glyph_path_and_rule(&self, glyph: u16, frame: Option<f32>) -> Option<(tiny_skia::Path, FillRule)> {
         let outline = self.cached.outline(glyph)?;
-        let path = outline_path(&outline, self.xform, (0.0, 0.0))?;
+        let path = outline_path(&outline, self.cached.outline_xform(self.xform), (0.0, 0.0))?;
         Some(match frame {
-            Some(width) => (embolden(&path, width), FillRule::Winding),
+            Some(width) => (stroke_frame(&self.cached.system, IDENTITY_POST, &path, width)?, FillRule::Winding),
             None => (path, if outline.1 { FillRule::EvenOdd } else { FillRule::Winding }),
         })
     }
@@ -538,22 +645,59 @@ impl PathStrike {
     /// system gives no outline for.
     pub(crate) fn glyph_path(&self, glyph: u16, frame: Option<f32>) -> Option<tiny_skia::Path> {
         let outline = self.cached.outline(glyph)?;
-        let path = outline_path(&outline, self.xform, (0.0, 0.0))?;
+        let path = outline_path(&outline, self.cached.outline_xform(self.xform), (0.0, 0.0))?;
         Some(match frame {
-            Some(width) => embolden(&path, width),
+            Some(width) => stroke_frame(&self.cached.system, IDENTITY_POST, &path, width)?,
             None => path,
         })
     }
 }
 
+/// `internalGetPath`'s frame: the device path taken back through `fPost2x2` as the typeface filtered it (fontconfig's
+/// synthetic oblique included on Linux), stroked and filled by `width`, and put through it again.
+fn stroke_frame(system: &SystemStrike, post: [f32; 4], path: &tiny_skia::Path, width: f32) -> Option<tiny_skia::Path> {
+    let p = system.filtered_post(post);
+    let device = Matrix::new([p[0], p[1], 0.0, p[2], p[3], 0.0, 0.0, 0.0, 1.0]);
+    if device.is_identity() {
+        return Some(embolden(path, width));
+    }
+    let local = path.clone().transform(device.try_invert()?.to_transform()?)?;
+    embolden(&local, width).transform(device.to_transform()?)
+}
+
+/// What a strike's rec holds besides the matrices `computeMatrices` derives: the font size and fake italic skew, the
+/// device matrix's linear part (`fPost2x2`: scale x, skew x, skew y, scale y), the hinting, subpixel positioning and
+/// whether the mask is BW.
+#[derive(Clone, Copy)]
+struct Rec {
+    size: f32,
+    skew_x: f32,
+    post: [f32; 4],
+    hinting: Hinting,
+    subpixel: bool,
+    aliased: bool,
+}
+
+const IDENTITY_POST: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+
 /// The cached strike for a face and rec, made when it isn't cached.
-fn cached_strike(face: GlyphFace, real_size: f32, xform: [f32; 4], aliased: bool) -> Option<Arc<CachedStrike>> {
-    let key = (face, real_size.to_bits(), xform.map(f32::to_bits), aliased);
+fn cached_strike(face: GlyphFace, real_size: f32, xform: [f32; 4], rec: Rec) -> Option<Arc<CachedStrike>> {
+    let rest = (rec.size.to_bits(), rec.skew_x.to_bits(), rec.post.map(f32::to_bits), rec.hinting, rec.subpixel);
+    let key = (face, real_size.to_bits(), xform.map(f32::to_bits), rec.aliased, rest);
     let mut cache = strikes().lock().unwrap();
     if let Some(found) = cache.get(&key) {
         return Some(found.clone());
     }
-    let spec = StrikeSpec { real_size, xform, aliased };
+    let spec = StrikeSpec {
+        real_size,
+        xform,
+        aliased: rec.aliased,
+        size: rec.size,
+        skew_x: rec.skew_x,
+        post: rec.post,
+        hinting: rec.hinting,
+        subpixel: rec.subpixel,
+    };
     let made = Arc::new(CachedStrike {
         system: sys::strike(face, &spec)?,
         glyphs: Mutex::new(HashMap::new()),
@@ -582,9 +726,13 @@ pub(crate) struct MeasureStrike {
 /// The measuring strike of a font that has a system face; `None` without one.
 pub(crate) fn measure_strike(font: &Font) -> Option<MeasureStrike> {
     let face = font.glyphs?;
-    let (size, scale) = if should_draw_as_path(font, &Matrix::IDENTITY) { (64.0, font.size / 64.0) } else { (font.size, 1.0) };
+    let as_paths = should_draw_as_path(font, &Matrix::IDENTITY);
+    let (size, scale) = if as_paths { (64.0, font.size / 64.0) } else { (font.size, 1.0) };
     let (real_size, xform) = compute_matrices(&text_matrix_of(size, font.skew_x).values)?;
-    Some(MeasureStrike { cached: cached_strike(face, real_size, xform, font.aliased)?, scale })
+    // `setupForAsPaths` above 256 px: no hinting, subpixel positioning.
+    let (hinting, subpixel) = if as_paths { (Hinting::None, true) } else { (font.hinting, font.subpixel) };
+    let rec = Rec { size, skew_x: font.skew_x, post: IDENTITY_POST, hinting, subpixel, aliased: font.aliased };
+    Some(MeasureStrike { cached: cached_strike(face, real_size, xform, rec)?, scale })
 }
 
 impl MeasureStrike {
@@ -644,8 +792,9 @@ type GlyphKey = (u16, u8, u8, Option<(u32, [u32; 4])>);
 /// A colour glyph image: the glyph, its subpixel steps and the text colour its layers take (0 when none does).
 type ColorKey = (u16, u8, u8, u32);
 
-/// Strikes by face, size, matrix and whether they are aliased.
-type StrikeKey = (GlyphFace, u32, [u32; 4], bool);
+/// Strikes by face, size, matrix, whether they are aliased, and the rest of the rec (font size, skew, device matrix,
+/// hinting and subpixel positioning).
+type StrikeKey = (GlyphFace, u32, [u32; 4], bool, (u32, u32, [u32; 4], Hinting, bool));
 
 fn strikes() -> &'static Mutex<HashMap<StrikeKey, Arc<CachedStrike>>> {
     static STRIKES: OnceLock<Mutex<HashMap<StrikeKey, Arc<CachedStrike>>>> = OnceLock::new();
@@ -655,6 +804,8 @@ fn strikes() -> &'static Mutex<HashMap<StrikeKey, Arc<CachedStrike>>> {
 /// Bounds on the caches, which are cleared when they fill up.
 const MAX_STRIKES: usize = 64;
 const MAX_GLYPHS_PER_STRIKE: usize = 4096;
+/// The largest bitmap glyph image kept in a strike's cache (a megabyte).
+const MAX_CACHED_BITMAP_PIXELS: usize = 1 << 18;
 
 impl Strike {
     /// The strike `SkStrikeSpec::MakeMask` makes for the font and device matrix, with `computeMatrices(kVertical)`;
@@ -665,15 +816,19 @@ impl Strike {
         let device = Matrix::new([post[0], post[1], 0.0, post[2], post[3], 0.0, 0.0, 0.0, 1.0]);
         let a = Matrix::concat(&device, &text_matrix(font)).values;
         let (real_size, xform) = compute_matrices(&a)?;
-        let cached = cached_strike(face, real_size, xform, font.aliased)?;
+        let rec = Rec { size: font.size, skew_x: font.skew_x, post, hinting: font.hinting, subpixel: font.subpixel, aliased: font.aliased };
+        let cached = cached_strike(face, real_size, xform, rec)?;
         // `computeAxisAlignmentForHText`, with `baselineSnap` on (SkFont's default): a baseline the device keeps
-        // horizontal positions in subpixels along x, one it turns vertical along y, any other along both.
+        // horizontal positions in subpixels along x, one it turns vertical along y, any other along both. It reads
+        // `fPost2x2` as the typeface filtered it (with fontconfig's synthetic oblique on Linux).
+        let axes = cached.system.filtered_post(post);
         const ROUND: f32 = 1.0 / 8.0;
-        let rounding = if font.aliased {
+        // Without subpixel positioning, glyphs are rounded to whole pixels on both axes (`SkGlyphPositionRoundingSpec`).
+        let rounding = if font.aliased || !font.subpixel {
             Rounding { half: (0.5, 0.5), sub_x: false, sub_y: false }
-        } else if post[2] == 0.0 {
+        } else if axes[2] == 0.0 {
             Rounding { half: (ROUND, 0.5), sub_x: true, sub_y: false }
-        } else if post[0] == 0.0 {
+        } else if axes[0] == 0.0 {
             Rounding { half: (0.5, ROUND), sub_x: false, sub_y: true }
         } else {
             Rounding { half: (ROUND, ROUND), sub_x: true, sub_y: true }
@@ -705,10 +860,14 @@ impl Strike {
         } else {
             (pos.x * m[0] + pos.y * m[1] + m[2], pos.x * m[3] + pos.y * m[4] + m[5])
         };
-        // `SkPackedGlyphID::PackIDSkPoint`.
+        ((x.floor() as i32, y.floor() as i32), self.sub_steps(Point::new(x, y)))
+    }
+
+    /// The quarter-pixel steps of a device position (half the sample step added) on each axis the strike positions in
+    /// subpixels (`SkPackedGlyphID::PackIDSkPoint`).
+    fn sub_steps(&self, p: Point) -> (u8, u8) {
         let field = |v: f32| ((((v - v.floor()) + 1.0) * 4.0) as i32 & 3) as u8;
-        let sub = (if self.rounding.sub_x { field(x) } else { 0 }, if self.rounding.sub_y { field(y) } else { 0 });
-        ((x.floor() as i32, y.floor() as i32), sub)
+        (if self.rounding.sub_x { field(p.x) } else { 0 }, if self.rounding.sub_y { field(p.y) } else { 0 })
     }
 
     /// A colour glyph's image at a subpixel step (`generateColorMetrics` and `generateColorImage`), cached by glyph,
@@ -757,6 +916,28 @@ impl Strike {
         made
     }
 
+    /// A bitmap-only face's glyph image at a subpixel step, cached by glyph and step (an image over a megabyte is made
+    /// again each time instead, as the cache counts entries, not bytes); `None` when it has none.
+    fn bitmap_image(&self, glyph: u16, sub: (u8, u8)) -> Option<Arc<ColorImage>> {
+        let key = (glyph, sub.0, sub.1, 0);
+        if let Some(found) = self.cached.color_images.lock().unwrap().get(&key) {
+            return found.clone();
+        }
+        let made = match self.cached.system.image(glyph, sub.0 as f32 / 4.0, sub.1 as f32 / 4.0) {
+            GlyphImage::Bitmap { left, top, width, height, pixels } => Some(Arc::new(ColorImage { left, top, width, height, pixels })),
+            _ => None,
+        };
+        if made.as_ref().is_some_and(|image| image.pixels.len() > MAX_CACHED_BITMAP_PIXELS) {
+            return made;
+        }
+        let mut images = self.cached.color_images.lock().unwrap();
+        if images.len() >= MAX_GLYPHS_PER_STRIKE {
+            images.clear();
+        }
+        images.insert(key, made.clone());
+        made
+    }
+
     fn resolve_images(&self, face: &Face, keys: impl Iterator<Item = (GlyphId, (u8, u8))>) -> HashMap<(u16, u8, u8), Option<Arc<GlyphMask>>> {
         let mut out = HashMap::new();
         let mut misses = Vec::new();
@@ -788,7 +969,7 @@ impl Strike {
                         match self.cached.system.image(glyph.0, sx, sy) {
                             GlyphImage::Mask { left, top, width, height, bw, coverage } => Some(GlyphMask { left, top, width, height, bw, coverage }),
                             GlyphImage::Outline | GlyphImage::Color => self.outline_mask(face, glyph, (sx, sy)),
-                            GlyphImage::Empty => None,
+                            GlyphImage::Bitmap { .. } | GlyphImage::Empty => None,
                         }
                     };
                     ((glyph.0, sub.0, sub.1), full_key, made.map(Arc::new))
@@ -823,7 +1004,7 @@ impl Strike {
             match self.cached.system.image(glyph.0, sx, sy) {
                 GlyphImage::Mask { left, top, width, height, bw, coverage } => Some(GlyphMask { left, top, width, height, bw, coverage }),
                 GlyphImage::Outline | GlyphImage::Color => self.outline_mask(face, glyph, (sx, sy)),
-                GlyphImage::Empty => None,
+                GlyphImage::Bitmap { .. } | GlyphImage::Empty => None,
             }
         };
         let made = made.map(Arc::new);
@@ -846,7 +1027,7 @@ impl Strike {
                 if outline.1 {
                     rule = FillRule::EvenOdd;
                 }
-                outline_path(&outline, self.xform, sub)?
+                outline_path(&outline, self.cached.outline_xform(self.xform), sub)?
             }
             None => {
                 let mut pb = PathBuilder::new();
@@ -859,18 +1040,17 @@ impl Strike {
         if let Some(width) = self.frame {
             // The stroke-and-fill outline winds as one shape (`SkStroke` makes a winding path).
             rule = FillRule::Winding;
-            let p = self.post;
-            let device = Matrix::new([p[0], p[1], 0.0, p[2], p[3], 0.0, 0.0, 0.0, 1.0]);
-            path = if device.is_identity() {
-                embolden(&path, width)
-            } else {
-                let local = path.transform(device.try_invert()?.to_transform()?)?;
-                embolden(&local, width).transform(device.to_transform()?)?
-            };
+            path = stroke_frame(&self.cached.system, self.post, &path, width)?;
         }
         let b = path.bounds();
         let (left, top, right, bottom) = (b.left().floor() as i32, b.top().floor() as i32, b.right().ceil() as i32, b.bottom().ceil() as i32);
         if right <= left || bottom <= top {
+            return None;
+        }
+        // `internalMakeGlyph` empties bounds that don't fit 16 bits, and `imageSize` gives no image to a glyph 8192 or
+        // more wide (`kMaxGlyphWidth`).
+        let fits = |v: i32| i16::try_from(v).is_ok();
+        if !(fits(left) && fits(top) && fits(right) && fits(bottom)) || right - left >= 1 << 13 {
             return None;
         }
         let (width, height) = ((right - left) as u32, (bottom - top) as u32);
@@ -891,33 +1071,7 @@ impl Strike {
 fn compute_matrices(a: &[f32; 9]) -> Option<(f32, [f32; 4])> {
     let (sx, kx, ky, sy) = (a[0], a[1], a[3], a[4]);
     let skewed_or_flipped = kx != 0.0 || ky != 0.0 || sx < 0.0 || sy < 0.0;
-    // GA: A with the rotation that takes the baseline back to the x axis removed (`SkComputeGivensRotation`).
-    let (ga_sx, ga_sy) = if skewed_or_flipped {
-        let (ha, hb) = (sx, ky);
-        let (s, c);
-        if hb == 0.0 {
-            c = 1f32.copysign(ha);
-            s = 0.0;
-        } else if ha == 0.0 {
-            c = 0.0;
-            s = -(1f32.copysign(hb));
-        } else if hb.abs() > ha.abs() {
-            let t = ha / hb;
-            let u = (1.0 + t * t).sqrt().copysign(hb);
-            s = -1.0 / u;
-            c = -s * t;
-        } else {
-            let t = hb / ha;
-            let u = (1.0 + t * t).sqrt().copysign(ha);
-            c = 1.0 / u;
-            s = -c * t;
-        }
-        let g = Matrix::new([c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0]);
-        let ga = Matrix::concat(&g, &Matrix::new(*a)).values;
-        (ga[0], ga[4])
-    } else {
-        (sx, sy)
-    };
+    let (ga_sx, ga_sy) = if skewed_or_flipped { givens_scales(a) } else { (sx, sy) };
     const NEARLY_ZERO: f32 = 1.0 / 4096.0;
     if ga_sx.abs() <= NEARLY_ZERO || ga_sy.abs() <= NEARLY_ZERO || !a.iter().all(|v| v.is_finite()) {
         return None;
@@ -932,6 +1086,32 @@ fn compute_matrices(a: &[f32; 9]) -> Option<(f32, [f32; 4])> {
         [sx * inv, ky * inv, kx * inv, sy * inv]
     };
     Some((scale, xform))
+}
+
+/// GA's scales: `a` with the rotation that takes its baseline back to the x axis removed (`SkComputeGivensRotation`).
+pub(crate) fn givens_scales(a: &[f32; 9]) -> (f32, f32) {
+    let (ha, hb) = (a[0], a[3]);
+    let (s, c);
+    if hb == 0.0 {
+        c = 1f32.copysign(ha);
+        s = 0.0;
+    } else if ha == 0.0 {
+        c = 0.0;
+        s = -(1f32.copysign(hb));
+    } else if hb.abs() > ha.abs() {
+        let t = ha / hb;
+        let u = (1.0 + t * t).sqrt().copysign(hb);
+        s = -1.0 / u;
+        c = -s * t;
+    } else {
+        let t = hb / ha;
+        let u = (1.0 + t * t).sqrt().copysign(ha);
+        c = 1.0 / u;
+        s = -c * t;
+    }
+    let g = Matrix::new([c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0]);
+    let ga = Matrix::concat(&g, &Matrix::new(*a)).values;
+    (ga[0], ga[4])
 }
 
 /// Glyph outline points (font units, y up) to device pixels: scaled to the render size with y down, through
@@ -1045,7 +1225,7 @@ fn mul_div255_round(a: u32, b: u32) -> u32 {
 }
 
 /// The part of a mask inside the target: (first column, first row, end column, end row) in mask coordinates.
-fn clip(target: &Pixmap, x: i32, y: i32, mask: &GlyphMask) -> Option<(u32, u32, u32, u32)> {
+fn clip(target: &PixmapMut<'_>, x: i32, y: i32, mask: &GlyphMask) -> Option<(u32, u32, u32, u32)> {
     let left = (-(x as i64)).max(0);
     let top = (-(y as i64)).max(0);
     let right = (target.width() as i64 - x as i64).min(mask.width as i64);
@@ -1055,7 +1235,7 @@ fn clip(target: &Pixmap, x: i32, y: i32, mask: &GlyphMask) -> Option<(u32, u32, 
 
 /// An A8 mask through the pre-blend, blitted in the paint colour (`blit_mask_d32_a8`): `l = s*m` and
 /// `l + d*(255 - l.alpha)`, each product `(x*y + x) >> 8`, with the colour premultiplied by `SkPreMultiplyColor`.
-fn blit_a8(target: &mut Pixmap, x: i32, y: i32, mask: &GlyphMask, color: Color, table: &[u8; 256]) {
+fn blit_a8(target: &mut PixmapMut<'_>, x: i32, y: i32, mask: &GlyphMask, color: Color, table: &[u8; 256]) {
     let Some((c0, r0, c1, r1)) = clip(target, x, y, mask) else { return };
     let a = color.a as u32;
     let pm = [mul_div255_round(color.r as u32, a), mul_div255_round(color.g as u32, a), mul_div255_round(color.b as u32, a), a];
@@ -1081,7 +1261,7 @@ fn blit_a8(target: &mut Pixmap, x: i32, y: i32, mask: &GlyphMask, color: Color, 
 /// A BW mask blitted in the paint colour: the colour stored where the mask is set (`SkARGB32_BlitBW`), or blended
 /// over as `sc + d*(256 - a) >> 8` when it is translucent (`SkARGB32_BlendBW`), the colour premultiplied by
 /// `SkAlphaMul`.
-fn blit_bw(target: &mut Pixmap, x: i32, y: i32, mask: &GlyphMask, color: Color) {
+fn blit_bw(target: &mut PixmapMut<'_>, x: i32, y: i32, mask: &GlyphMask, color: Color) {
     let Some((c0, r0, c1, r1)) = clip(target, x, y, mask) else { return };
     let a = color.a as u32;
     if a == 0 {

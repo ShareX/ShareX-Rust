@@ -449,8 +449,12 @@ pub fn show_file(
 }
 
 /// `WindowStartupLocation="CenterScreen"` on the screen under the pointer (`PlaceOnCursorScreen`): centred in that
-/// screen's work area, opened on that display so GPUI doesn't move it across monitors.
+/// screen's work area, opened on that display so GPUI doesn't move it across monitors. On X11, where GPUI has one
+/// display for every monitor, it is centred on the pointer's monitor as it opens.
 fn cursor_screen_placement(window_size: gpui::Size<Pixels>, cx: &App) -> Option<(Bounds<Pixels>, Option<gpui::DisplayId>)> {
+    if let Some(target) = sharex_ui::window_place::pointer_screen(cx) {
+        return Some((sharex_ui::window_place::centered_on_screen(target, window_size, cx), target.display));
+    }
     let screens = crate::actions_toolbar::screens();
     let cursor = sharex_capture::cursor_position()?;
     let screen = crate::actions_toolbar::screen_at(&screens, cursor)?;
@@ -752,7 +756,7 @@ impl AfterCaptureWindow {
 
     /// The left card: the goals, the tasks the goal needs, the destination, the extras and the after upload tasks.
     fn options_card(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let caption = |text: &'static str| div().line_height(px(LINE)).font_weight(FontWeight::NORMAL).child(text);
+        let caption = |text: &'static str| div().line_height(px(LINE)).font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(text));
         let mut goals = div().flex().flex_col();
         for goal in self.goals.clone() {
             goals = goals.child(self.goal_option(goal, p, cx));

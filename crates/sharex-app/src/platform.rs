@@ -12,7 +12,10 @@ fn hwnd(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
     }
 }
 
-pub use sharex_ui::native::{native_handle, owner, set_owner, set_topmost, set_window_rect, window_rect, Owner};
+pub use sharex_ui::native::{
+    native_handle, owner, placed_owner, placed_window_rect, set_owner, set_placed_window_rect, set_topmost, set_window_rect, window_rect,
+    Owner,
+};
 
 /// Shows or hides a window without closing it. Returns whether the window was visible before hiding. On Windows the
 /// window shows or hides right after the current app update (`sys::show_later`, #1039).
@@ -200,8 +203,33 @@ pub fn begin_move_drag(window: &mut Window) {
     let _ = window;
 }
 
+/// Whether GPUI can report an element as hovered while the pointer is not there. On Linux it can: a window keeps the
+/// pointer's last place after the pointer has left, a new window starts with the last place seen in any ShareX window,
+/// and the next paint hovers whatever lies there. A hover then needs a real pointer move.
+pub fn paint_hover_is_stale() -> bool {
+    cfg!(target_os = "linux")
+}
+
+/// A pointer event on an element: a move over it, or its hover changing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pointer {
+    Moved,
+    Hover(bool),
+}
+
+/// Whether `event` says the pointer is over the element (`Some(true)`) or has left it (`Some(false)`); `None` for a
+/// hover that a paint may have made up (`stale`, see [`paint_hover_is_stale`]).
+pub fn pointer_over(event: Pointer, stale: bool) -> Option<bool> {
+    match event {
+        Pointer::Moved => Some(true),
+        Pointer::Hover(false) => Some(false),
+        Pointer::Hover(true) => (!stale).then_some(true),
+    }
+}
+
 /// The usable area (without the taskbar) of the monitor under the pointer, in desktop pixels (x, y, width, height)
-/// (`CaptureHelpers.GetActiveScreenWorkingArea`).
+/// (`CaptureHelpers.GetActiveScreenWorkingArea`). On X11: the monitor under the pointer cut to the desktop's work area
+/// (`_NET_WORKAREA`, which spans every monitor). `None` where the pointer isn't known (Wayland, macOS).
 pub fn active_work_area() -> Option<(i32, i32, i32, i32)> {
     #[cfg(target_os = "windows")]
     {
@@ -221,8 +249,29 @@ pub fn active_work_area() -> Option<(i32, i32, i32, i32)> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        None
+        work_area_at(sharex_ui::native::pointer_position()?)
     }
+}
+
+/// The usable area of the monitor that holds the desktop pixel `point`, from the monitor list and the desktop's work
+/// area where it is read ([`sharex_ui::native::work_area`], X11); the whole monitor without one. Off Windows only
+/// ([`active_work_area`]).
+#[cfg_attr(windows, allow(dead_code))]
+pub fn work_area_at(point: (i32, i32)) -> Option<(i32, i32, i32, i32)> {
+    let monitors = sharex_capture::monitors().ok()?;
+    let monitor = monitors.iter().find(|m| m.bounds.contains(point.0, point.1))?.bounds;
+    let monitor = (monitor.x, monitor.y, monitor.width as i32, monitor.height as i32);
+    Some(work_area_on(monitor, sharex_ui::native::work_area()))
+}
+
+/// The part of `monitor` inside the desktop's work area `work` (both x, y, width, height), or the whole monitor
+/// when there is no work area or it misses the monitor.
+pub fn work_area_on(monitor: (i32, i32, i32, i32), work: Option<(i32, i32, i32, i32)>) -> (i32, i32, i32, i32) {
+    let Some((wx, wy, ww, wh)) = work else { return monitor };
+    let (mx, my, mw, mh) = monitor;
+    let (left, top) = (mx.max(wx), my.max(wy));
+    let (right, bottom) = ((mx + mw).min(wx + ww), (my + mh).min(wy + wh));
+    if right > left && bottom > top { (left, top, right - left, bottom - top) } else { monitor }
 }
 
 /// Whether a mouse button is down right now (Windows), for closing menus on a click anywhere.
@@ -249,4 +298,35 @@ pub fn small_icon_size() -> (u32, u32) {
         }
     }
     (16, 16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::work_area_on;
+
+    #[test]
+    fn the_work_area_is_cut_to_the_monitor() {
+        // Two 1920x1080 monitors side by side, a 30 px panel along the top of the desktop.
+        let work = Some((0, 30, 3840, 1050));
+        assert_eq!(work_area_on((0, 0, 1920, 1080), work), (0, 30, 1920, 1050));
+        assert_eq!(work_area_on((1920, 0, 1920, 1080), work), (1920, 30, 1920, 1050));
+        // No work area, or one that misses the monitor: the whole monitor.
+        assert_eq!(work_area_on((0, 0, 1920, 1080), None), (0, 0, 1920, 1080));
+        assert_eq!(work_area_on((3840, 0, 1920, 1080), work), (3840, 0, 1920, 1080));
+    }
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::*;
+
+    #[test]
+    fn a_painted_hover_does_not_count_where_it_can_be_stale() {
+        assert_eq!(pointer_over(Pointer::Hover(true), true), None);
+        assert_eq!(pointer_over(Pointer::Moved, true), Some(true));
+        assert_eq!(pointer_over(Pointer::Hover(false), true), Some(false));
+        // Elsewhere the hover events are taken as they are.
+        assert_eq!(pointer_over(Pointer::Hover(true), false), Some(true));
+        assert_eq!(pointer_over(Pointer::Hover(false), false), Some(false));
+    }
 }

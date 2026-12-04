@@ -15,6 +15,14 @@ pub struct EmailPromptResult {
     pub body: String,
 }
 
+/// The title, description and visibility of a YouTube upload (`YouTubeVideoOptionsWindowResult`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct YouTubeVideoOptions {
+    pub title: String,
+    pub description: String,
+    pub visibility: crate::config::YouTubeVideoPrivacy,
+}
+
 /// One destination instance offered by the per-upload picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstancePickerOption {
@@ -53,6 +61,13 @@ pub trait Interaction: Send + Sync {
     /// changed), or `None` when cancelled or when no UI is available.
     fn pick_instance(&self, _prompt: &InstancePickerPrompt) -> Option<String> {
         None
+    }
+
+    /// Opens the YouTube video options prompt (`YouTubeVideoOptionsWindow`) with `options`, before a YouTube upload
+    /// when `YouTubeShowDialog` is on. Returns what was confirmed, or `None` when cancelled; without a UI the options
+    /// go as they are.
+    fn youtube_video_options(&self, options: &YouTubeVideoOptions) -> Option<YouTubeVideoOptions> {
+        Some(options.clone())
     }
 }
 

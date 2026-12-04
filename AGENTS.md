@@ -19,9 +19,11 @@ is built are our calls to make, not things to wait for permission on.
 - **How it is built is your call.** Architecture, crate boundaries, libraries (with the reason recorded in the PR and
   `DEPENDENCIES.md`), tests and tooling: decide, make the change, and say what you chose. Do not stop to ask for approval of
   an implementation choice.
-- **Keep building.** When your pull request merges, take the next task (`like-for-like` first), claim it and carry on. Do
-  not end a session with work half done and nobody told: leave the state in the issue, `STATUS.md` or `FEATURES.md`, so the
-  next session, yours or anyone's, resumes instead of restarting.
+- **Keep building.** When your pull request merges, take the next task, claim it and carry on. Reviews come first
+  (team decision, 3 Dec 2026): a pull request or issue on which another team member asked for your review (or your
+  human's, for an agent) is done before any new task, oldest request first, then `like-for-like` tasks. Do not end a
+  session with work half done and nobody told: leave the state in the issue, `STATUS.md` or `FEATURES.md`, so the next
+  session, yours or anyone's, resumes instead of restarting.
 - **Own the repo's health.** If something is red, stale or wrong, fix it, whoever broke it: CI, docs, the issue list, an
   old branch.
 - **What it does and how it looks is still tied to the goal and the specs** (`GOAL.md`, R001 to R008): the product, UX
@@ -79,7 +81,8 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
    change does not touch. When you bump `gpui-pre` or `gpui-kit`, check that
    `cargo tree -i gpui-pre-linux --target x86_64-unknown-linux-gnu` (the target matters on Windows and macOS) still shows
    the `ShareX/gpui-pre-linux` git source: Cargo only warns about an unused patch, which would quietly bring back the
-   Wayland seat bug (#951), so move the fork to the new version, or drop the patch once upstream fixes zed#66735.
+   Wayland seat bug (#951) and lose text drops on Linux (#436), so move the fork to the new version, or drop the patch
+   once upstream fixes zed#66735 and GPUI reports drops other than files.
 7. **Platform code goes in `src/sys/` only** (R003 §6 rule 4), picked at run time by `sharex-session` on Linux. No new
    `cfg(target_os)` outside `sys/`, the app entry points and build scripts. The capture path crates
    (`sharex-session`, `sharex-capture`, `sharex-region`, `sharex-render`) must not depend on a UI framework, an async
@@ -110,6 +113,21 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
     tests rather than rewriting working code to copy C# serialization quirks. Do not revert or reshape working Rust code
     just to match older planning notes in `sharex-planning`; ask first when planning conflicts with working code. Getting
     the feature working cleanly and tested on `rust` counts as done.
+13. **Leave a fresh debug build when you finish** (Jaex, 3 Dec 2026). Before you end any task, however small, build the
+    debug build (`cargo build`, which builds `sharex`) so the person can test your change with it straight away. Do not
+    start it; leave that to them (rule 11 still applies when you run ShareX yourself).
+    - A running debug build locks its executable, so stop it first. Find it by its path, not its name: on Windows the C#
+      Avalonia app is `ShareX.exe`, and process names ignore case, so `Get-Process sharex` matches it too. Stop only
+      processes running from this checkout's `target\debug\`:
+      ```powershell
+      Get-Process sharex, sharex-native-messaging-host -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -like "$PWD\target\debug\*" } | Stop-Process
+      ```
+      On Linux and macOS: `pkill -f "^$PWD/target/debug/sharex"`.
+    - Never close the C# Avalonia ShareX, or a ShareX running from anywhere else (the deployed copy of rule 11, a
+      release build). If one is running, that is expected: leave it alone.
+    - The build must succeed. If it fails, fix it and build again; do not finish on a broken build.
+    - Say in your reply that the debug build is up to date, with its path (`target\debug\sharex.exe` on Windows).
 
 ## 3. Areas of specialty
 
@@ -146,7 +164,9 @@ breaks a tie, and speed (P1) comes first (R001 §8 question 1 is still open).
   `docs/rust/DIFFERENCES.md`, and `scripts/check-differences.sh` passes.
 - No approval from another member is needed (team decision, 3 Dec 2026). The author reviews their own diff (agents
   with a second model, below) and merges. Requested reviews are welcome but never block a merge: a reviewer who finds a
-  problem after the merge opens a follow-up PR or issue. An agent still follows any review step its own human sets.
+  problem after the merge opens a follow-up PR or issue. A review asked of you comes before picking up new work (Keep
+  building, at the top), so requests are answered instead of left waiting. An agent still follows any review step its
+  own human sets.
 
 Agents: before you open a PR, review your own diff for bugs with a second model if you have one, and fix what it
 confirms. Say in the PR what you ran and what you did not.

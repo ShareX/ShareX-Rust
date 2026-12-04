@@ -151,7 +151,7 @@ type OnSave = Rc<dyn Fn(PinToScreenOptions, &mut App)>;
 
 /// Opens the options window for `options`, above `owner` (the pinned image, which may be always on top) and centred on
 /// it (`CenterOwner`; `owner_rect` in desktop pixels, on the display `display`); Save hands the changed options to
-/// `on_save`.
+/// `on_save`. Returns the window, once open.
 pub fn show(
     options: PinToScreenOptions,
     owner: Option<crate::platform::Owner>,
@@ -159,8 +159,9 @@ pub fn show(
     display: Option<gpui::DisplayId>,
     on_save: impl Fn(PinToScreenOptions, &mut App) + 'static,
     cx: &mut App,
-) {
-    // 760x560, MinWidth 700, MinHeight 520, CenterOwner.
+) -> Option<gpui::AnyWindowHandle> {
+    // 760x560, MinWidth 700, MinHeight 520, CenterOwner: on X11 too, where it is placed before it is mapped, as Avalonia
+    // places it there (#1168, #1223).
     let bounds = sharex_ui::window_place::centered_on_owner(owner_rect, display, size(px(760.0), px(560.0)), cx);
     let title = SharedString::from(tr(t::PinToScreenOptionsWindow_ShareX_Pin_to_Screen_options));
     let window_options = gpui::WindowOptions {
@@ -168,6 +169,9 @@ pub fn show(
         titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
         window_min_size: Some(size(px(700.0), px(520.0))),
         is_resizable: true,
+        // `ShowDialog(this)`: modal, and transient for the pin before it is mapped on X11, where a tiling window
+        // manager would tile it otherwise (#1184). The pin has the keyboard: its gear was just clicked.
+        kind: sharex_ui::native::owned_dialog_kind(),
         display_id: display,
         app_id: Some("ShareX".into()),
         ..Default::default()
@@ -180,9 +184,7 @@ pub fn show(
         }
         cx.new(|cx| OptionsWindow::new(options, on_save, window, cx))
     });
-    if let Err(e) = opened {
-        log::error!("opening the Pin to screen options failed: {e:#}");
-    }
+    opened.map(Into::into).map_err(|e| log::error!("opening the Pin to screen options failed: {e:#}")).ok()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -208,6 +210,7 @@ impl OptionsWindow {
         for field in Field::ALL {
             let text = field.format(field.get(&options));
             let state = cx.new(|cx| InputState::new(window, cx).default_value(text));
+            sharex_ui::text_undo::number_box(&state, cx);
             subscriptions.push(cx.subscribe_in(&state, window, move |this: &mut Self, state, e: &InputEvent, window, cx| this.field_event(field, state, e, window, cx)));
             inputs.push((field, state));
         }

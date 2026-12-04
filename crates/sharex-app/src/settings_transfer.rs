@@ -168,7 +168,7 @@ fn current_files(state: &AppState) -> [PathBuf; 4] {
     [
         state.paths.application_config_file(),
         state.paths.hotkeys_config_file(hotkeys),
-        state.paths.uploaders_config_file(uploaders),
+        state.paths.uploaders_config_file_for(&state.config),
         state.paths.file_type_routes_file(uploaders),
     ]
 }
@@ -179,19 +179,26 @@ fn io_error(message: String) -> TransferError {
 
 /// The text of the imported `ApplicationConfig.json` with this computer's folders for the hotkeys and uploaders
 /// files, which are machine specific like `PersonalPath.cfg` and not the backup's to set: the import writes those
-/// files where this computer reads them, and a backup cannot name a folder to write into. Every other field is as
-/// it was; the text is only rewritten when these two differ.
+/// files where this computer reads them, and a backup cannot name a folder to write into. The browser program
+/// (`BrowserPath`) stays this computer's too: every link ShareX opens runs it, so a backup someone was tricked into
+/// importing could otherwise name any program (`mshta.exe` and a URL of its choice), where C# imports it (#1283).
+/// Every other field is as it was; the text is only rewritten when these differ.
 fn keep_local_folders(config: &mut ApplicationConfig, text: &str, current: &ApplicationConfig) -> Result<String, TransferError> {
-    if config.custom_hotkeys_config_path == current.custom_hotkeys_config_path && config.custom_uploaders_config_path == current.custom_uploaders_config_path {
+    if config.custom_hotkeys_config_path == current.custom_hotkeys_config_path
+        && config.custom_uploaders_config_path == current.custom_uploaders_config_path
+        && config.browser_path == current.browser_path
+    {
         return Ok(text.to_string());
     }
     config.custom_hotkeys_config_path = current.custom_hotkeys_config_path.clone();
     config.custom_uploaders_config_path = current.custom_uploaders_config_path.clone();
+    config.browser_path = current.browser_path.clone();
     let mut value: serde_json::Value = serde_json::from_str(json_text(text)).map_err(|e| invalid(transfer::APPLICATION_CONFIG_NAME, e))?;
     if let Some(map) = value.as_object_mut() {
         let path = |p: &Option<String>| p.clone().map_or(serde_json::Value::Null, serde_json::Value::String);
         map.insert("CustomHotkeysConfigPath".into(), path(&current.custom_hotkeys_config_path));
         map.insert("CustomUploadersConfigPath".into(), path(&current.custom_uploaders_config_path));
+        map.insert("BrowserPath".into(), path(&current.browser_path));
     }
     serde_json::to_string_pretty(&value).map_err(|e| invalid(transfer::APPLICATION_CONFIG_NAME, e))
 }
@@ -219,7 +226,12 @@ pub fn apply_import(state: &mut AppState, prepared: PreparedImport, secrets: &dy
         }
         None => None,
     };
-    let targets = current_files(state);
+    let mut targets = current_files(state);
+    // The uploaders go where the settings in use after the import read them: a backup can turn the machine-specific
+    // uploaders file on or off (`UseMachineSpecificUploadersConfig`).
+    if let Some((config, _)) = &application {
+        targets[2] = state.paths.uploaders_config_file_for(config);
+    }
     let [application_file, hotkeys_file, uploaders_file, _] = targets.clone();
 
     // 1. Back up every target that exists, whether the backup replaces it or not.
@@ -326,10 +338,13 @@ fn undo_sealing(secrets: &dyn SecretStore, sealed: &[(String, Option<String>)]) 
 /// cannot be saved the files are put back and nothing changes.
 pub fn reset(state: &mut AppState) -> Result<Outcome, TransferError> {
     let mut outcome = Outcome::default();
-    let [application_file, hotkeys_file, uploaders_file, _] = current_files(state);
+    let [application_file, hotkeys_file, _, _] = current_files(state);
     let mut config = ApplicationConfig::default();
     config.custom_hotkeys_config_path = state.config.custom_hotkeys_config_path.clone();
     config.custom_uploaders_config_path = state.config.custom_uploaders_config_path.clone();
+    // The uploaders file the default settings read (`UploadersConfigFilePath` after `LoadApplicationConfig`): the
+    // shared one, even when a machine-specific one was in use, which stays as it is.
+    let uploaders_file = state.paths.uploaders_config_file_for(&config);
     let mut hotkeys = HotkeysConfig::default();
     let mut uploaders = UploadersConfig::default();
     if !state.paths.sandbox {
@@ -637,6 +652,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Every link ShareX opens runs `BrowserPath`, so a backup cannot set it (#1283).
+    #[test]
+    fn a_backup_cannot_set_the_browser_program() {
+        let dir = temp_dir("browser");
+        std::fs::write(dir.join("ApplicationConfig.json"), r#"{"ApplicationVersion":"22.4.0","BrowserPath":"/opt/own/browser"}"#).unwrap();
+        let mut current = state(&dir, false);
+        let file = dir.join("in.sxb");
+        let config = r#"{"ShowTray":false,"BrowserPath":"C:/Windows/System32/mshta.exe"}"#;
+        write_backup(&file, &[("ApplicationConfig.json", config), ("FileTypeRoutes.json", "{}")]);
+        import(&mut current, &file, &MemorySecretStore::new()).unwrap();
+        assert_eq!(current.config.browser_path.as_deref(), Some("/opt/own/browser"));
+        assert!(!current.config.show_tray, "the rest is imported");
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("ApplicationConfig.json")).unwrap()).unwrap();
+        assert_eq!(saved["BrowserPath"], "/opt/own/browser");
+        assert_eq!(state(&dir, false).config.browser_path.as_deref(), Some("/opt/own/browser"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn this_computers_own_custom_folders_are_used_and_backed_up() {
         let dir = temp_dir("own-folders");
@@ -694,6 +727,22 @@ mod tests {
         // A fresh start sees the reset settings and the same destinations.
         let again = state(&dir, false);
         assert!(again.config.show_tray && again.routes.snapshot().instances.len() == 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reset_with_a_machine_specific_uploaders_file_resets_the_shared_one_the_defaults_read() {
+        let dir = temp_dir("reset-machine-uploaders");
+        let Some(machine) = sharex_core::paths::machine_specific_uploaders_config_name(&sharex_core::sys::machine_name()) else { return };
+        std::fs::write(dir.join("ApplicationConfig.json"), r#"{"ApplicationVersion":"22.4.0","UseMachineSpecificUploadersConfig":true}"#).unwrap();
+        std::fs::write(dir.join("UploadersConfig.json"), r#"{"ImgurThumbnailType":"Large_Thumbnail"}"#).unwrap();
+        std::fs::write(dir.join(&machine), r#"{"ImgurThumbnailType":"Large_Thumbnail"}"#).unwrap();
+        let mut current = state(&dir, false);
+        reset(&mut current).unwrap();
+        assert!(!current.config.use_machine_specific_uploaders_config);
+        // A fresh start reads the shared file, which no longer holds the old settings; the machine's own stays.
+        assert!(!std::fs::read_to_string(dir.join("UploadersConfig.json")).unwrap().contains("Large_Thumbnail"));
+        assert!(std::fs::read_to_string(dir.join(&machine)).unwrap().contains("Large_Thumbnail"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

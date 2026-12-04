@@ -122,9 +122,10 @@ pub(super) struct RowCells {
 pub(super) fn status_text(task: &TaskItem) -> String {
     let key = match task.status {
         TaskStatus::InQueue => return String::new(),
-        // `upload::start` keeps a download and upload task `Preparing` while it downloads. Only that task has a stop
-        // flag before it is `Working`, and it has its file once the server has named it: before that it is "Starting".
-        TaskStatus::Preparing if task.upload_cancel.is_some() && task.file_path.is_some() => m::UploadTask_DownloadAndUpload_Downloading,
+        // `upload::start` keeps a download and upload task `Preparing` while it downloads. It has its file once the server
+        // has named it: before that it is "Starting". A local file waiting on a warning is "Starting" too (`downloading`
+        // is false for it).
+        TaskStatus::Preparing if task.downloading && task.file_path.is_some() => m::UploadTask_DownloadAndUpload_Downloading,
         TaskStatus::Working if task.upload_cancel.is_some() => m::UploadTask_DoUploadJob_Uploading,
         // `TaskJob.Job` (a capture, which has its image before it has a file) and `TaskJob.TextUpload`.
         TaskStatus::Preparing | TaskStatus::Working if task.data_kind == DataKind::Text || (task.image.is_some() && task.file_path.is_none()) => {
@@ -540,6 +541,7 @@ mod tests {
             shortened_url: None,
             progress: None,
             upload_cancel: None,
+            downloading: false,
             upload_result: None,
         }
     }
@@ -604,9 +606,29 @@ mod tests {
         // A download and upload task downloads while it is preparing, then uploads.
         t.status = TaskStatus::Preparing;
         t.file_path = Some(PathBuf::from("a.png"));
+        t.downloading = true;
         assert_eq!(status_text(&t), tr(m::UploadTask_DownloadAndUpload_Downloading));
         t.status = TaskStatus::Stopping;
         assert_eq!(status_text(&t), tr(m::UploadTask_Stop_Stopping));
+    }
+
+    #[test]
+    fn a_local_file_waiting_on_the_warning_is_starting_not_downloading() {
+        // `upload::start` gives a local file a stop flag and its path while the large-file warning waits: "Starting".
+        // Only a download task (`downloading`) reads "Downloading" while it has its path.
+        let mut t = task(1);
+        t.status = TaskStatus::Preparing;
+        t.upload_cancel = Some(Default::default());
+        t.file_path = Some(PathBuf::from("big.iso"));
+        t.data_kind = DataKind::File;
+        assert!(!t.downloading);
+        assert_eq!(status_text(&t), tr(m::UploadTask_Prepare_Starting));
+        // The same row as a download reads "Downloading" once it has its path.
+        t.downloading = true;
+        assert_eq!(status_text(&t), tr(m::UploadTask_DownloadAndUpload_Downloading));
+        // A download that is still waiting for the server's name reads "Starting" (no path yet).
+        t.file_path = None;
+        assert_eq!(status_text(&t), tr(m::UploadTask_Prepare_Starting));
     }
 
     #[test]
@@ -637,6 +659,7 @@ mod tests {
         t.file_path = Some(PathBuf::from("a.png"));
         t.status = TaskStatus::Preparing;
         t.upload_cancel = Some(Default::default());
+        t.downloading = true;
         let mut cells = RowCells::default();
         refresh_cells(&mut cells, &t, false);
         assert_eq!(cells.status_icon, i::UPLOAD);

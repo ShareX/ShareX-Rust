@@ -76,6 +76,18 @@ pub(crate) fn clamp_end(value: f64, start: f64, duration: f64) -> f64 {
     if value.is_finite() { value.clamp(low, duration.max(low)) } else { duration }
 }
 
+/// `VideoTrimmer_PlaybackError` with the player's reason, shared with the Video player. The reference text names
+/// Windows and its media components, which is right on Windows only: Linux plays through FFmpeg, and elsewhere there is
+/// no player yet (D129).
+pub(crate) fn playback_error(message: &str) -> String {
+    let text = match std::env::consts::OS {
+        "windows" => tr(t::VideoTrimmer_PlaybackError),
+        "linux" => tr(t::VideoTrimmer_PlaybackErrorFFmpeg),
+        _ => tr(t::VideoTrimmer_PlaybackErrorOther),
+    };
+    text.replace("{0}", message)
+}
+
 /// The words for an export that went wrong.
 fn trim_message(e: &TrimError) -> String {
     match e {
@@ -293,7 +305,7 @@ impl VideoTrimmerWindow {
         if !path.is_file() {
             return self.fail(tr(t::VideoTrimmer_InvalidVideo).to_owned(), window, cx);
         }
-        match Player::open(&path) {
+        match Player::open(&path, &crate::video_thumbnailer_window::ffmpeg_path(&self.task, cx)) {
             Ok(player) => self.player = Some(player),
             Err(e) => self.fail(e.to_string(), window, cx),
         }
@@ -310,7 +322,7 @@ impl VideoTrimmerWindow {
         self.duration = 0.0;
         self.loading = false;
         self.playing = false;
-        self.status = tr(t::VideoTrimmer_PlaybackError).replace("{0}", &message);
+        self.status = playback_error(&message);
         self.show_error(self.status.clone(), window, cx);
         cx.notify();
     }
@@ -372,7 +384,8 @@ impl VideoTrimmerWindow {
         self.load_cancel = Some(cancel.clone());
         let duration = self.duration;
         let worker = cancel.clone();
-        let work = cx.background_executor().spawn(async move { sharex_media::thumbnails(&path, duration, CELLS, (160, 90), &worker) });
+        let ffmpeg = crate::video_thumbnailer_window::ffmpeg_path(&self.task, cx);
+        let work = cx.background_executor().spawn(async move { sharex_media::thumbnails(&path, &ffmpeg, duration, CELLS, (160, 90), &worker) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -822,7 +835,7 @@ impl Render for VideoTrimmerWindow {
             ))
             .child(progress)
             .child(selection)
-            .child(if self.status.is_empty() { div().h(px(0.0)) } else { div().font_weight(FontWeight::NORMAL).child(self.status.clone()) });
+            .child(if self.status.is_empty() { div().h(px(0.0)) } else { div().font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(self.status.clone())) });
 
         // The trim mode and the export.
         let primary_enabled = self.exporting || self.can_trim();
@@ -902,5 +915,13 @@ mod tests {
         assert_eq!(clamp_end(f64::INFINITY, 2.0, 10.0), 10.0);
         // A video shorter than a millisecond keeps all of it.
         assert_eq!(clamp_end(0.0, 0.0, 0.0005), 0.0005);
+    }
+
+    #[test]
+    fn the_playback_error_names_windows_only_on_windows() {
+        let text = playback_error("the reason");
+        assert!(text.ends_with(" the reason"), "{text}");
+        assert_eq!(text.contains("Windows"), std::env::consts::OS == "windows", "{text}");
+        assert_eq!(text.contains("FFmpeg"), std::env::consts::OS == "linux", "{text}");
     }
 }

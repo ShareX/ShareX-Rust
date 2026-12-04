@@ -89,6 +89,19 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp -a "$build_out/sharex" "$app/Contents/MacOS/sharex"
 cp -a "$build_out/sharex-native-messaging-host" "$app/Contents/MacOS/sharex-native-messaging-host"
 chmod +x "$app/Contents/MacOS/sharex" "$app/Contents/MacOS/sharex-native-messaging-host"
+# ONNX Runtime for OCR and the Background remover, put next to the executables by sharex-onnx's build script. It is
+# signed with the other Mach-O files below. Microsoft ships none for Intel macOS, where OCR reports it missing.
+# Its licence and notices go in Contents/Resources/Licenses.
+if [ "$arch" = arm64 ]; then
+  for file in libonnxruntime.dylib Licenses/Microsoft.ML.OnnxRuntime_license.txt Licenses/Microsoft.ML.OnnxRuntime_ThirdPartyNotices.txt; do
+    [ -f "$build_out/$file" ] || { echo "Missing $build_out/$file (sharex-onnx's build script copies it there; see its build warnings)" >&2; exit 1; }
+  done
+  cp -a "$build_out/libonnxruntime.dylib" "$app/Contents/MacOS/libonnxruntime.dylib"
+fi
+# Licences and notices: ONNX Runtime's on Apple silicon, and on both the Independent JPEG Group's acknowledgement for
+# the JPEG writer, written by sharex-tools' build script.
+[ -f "$build_out/Licenses/libjpeg-turbo_license.txt" ] || { echo "Missing $build_out/Licenses/libjpeg-turbo_license.txt (sharex-tools' build script writes it)" >&2; exit 1; }
+cp -a "$build_out/Licenses" "$app/Contents/Resources/Licenses"
 
 if [ -d "$build_out/Models" ]; then
   cp -a "$build_out/Models" "$app/Contents/MacOS/Models"
@@ -225,7 +238,10 @@ if ! command -v codesign >/dev/null; then
 elif [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
   entitlements="$repo/packaging/macos/ShareX.entitlements"
   find "$app/Contents/MacOS" -type f ! -path "$app/Contents/MacOS/sharex" -print0 | while IFS= read -r -d '' file; do
-    if file -b "$file" | grep -q '^Mach-O'; then
+    if file -b "$file" | grep -q '^Mach-O.*dynamically linked shared library'; then
+      # A library gets no entitlements: they belong to executables, and Apple warns they can stop library code loading.
+      codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" "$file"
+    elif file -b "$file" | grep -q '^Mach-O'; then
       codesign --force --timestamp --options runtime --entitlements "$entitlements" --sign "$MACOS_SIGN_IDENTITY" "$file"
     else
       codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" "$file"

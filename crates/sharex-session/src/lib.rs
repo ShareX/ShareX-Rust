@@ -15,6 +15,6 @@ mod environment;
 mod plan;
 mod profile;
 
-pub use environment::Environment;
+pub use environment::{own_appimage, Environment};
 pub use plan::{plan, Backend, BackendPlan, Feature, Overrides};
 pub use profile::{Compositor, Distro, Os, Sandbox, SessionProfile, SessionType};

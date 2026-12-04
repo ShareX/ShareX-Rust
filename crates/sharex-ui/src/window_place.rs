@@ -31,28 +31,396 @@ impl DisplayMetrics {
 /// the client area and rounds it to device pixels, which on Windows leaves the window 1px lower (#975 row 8) and, for
 /// an odd difference in width, 1px further right than the reference.
 ///
-/// Where the frame can't be known before the window opens (Linux, macOS), this is `Bounds::centered`.
+/// Where the frame can't be known before the window opens (X11, macOS), this is `Bounds::centered`. On X11 the window
+/// is then put where Avalonia's X11 backend centres it, before it is mapped ([`Startup`]).
 pub fn centered(display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
-    place(display_id, size, cx, centred_origin)
+    startup(place(display_id, size, cx, centred_origin), Startup::CenterScreen)
+}
+
+/// [`centered`] on the screen `target` (`DesktopServices.PlaceOnScreen`, which makes the window `CenterScreen` with its
+/// position at that screen's working area): on its display on Windows and macOS, and on its monitor on X11, where GPUI
+/// has one display for every monitor ([`Startup::CenterScreenOn`]).
+pub fn centered_on_screen(target: TargetScreen, size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
+    startup(place(target.display, size, cx, centred_origin), target.startup())
+}
+
+/// [`centered_with_own_title_bar`] on the screen `target`, as [`centered_on_screen`] places a window.
+pub fn centered_with_own_title_bar_on_screen(target: TargetScreen, size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
+    startup(place(target.display, size, cx, |metrics, client| centred_origin(metrics.own_title_bar(), client)), target.startup())
+}
+
+/// A screen to open a window on (the `screen` of `DesktopServices.PlaceOnScreen`): its GPUI display and, on X11, where
+/// GPUI has one display for the whole desktop, the monitor's bounds in desktop pixels (`None` elsewhere).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TargetScreen {
+    pub display: Option<DisplayId>,
+    pub monitor: Option<(i32, i32, i32, i32)>,
+}
+
+impl TargetScreen {
+    /// The startup location of a window that `PlaceOnScreen` put on this screen.
+    fn startup(self) -> Startup {
+        self.monitor.map_or(Startup::CenterScreen, Startup::CenterScreenOn)
+    }
+
+    /// Whether this is the screen `other` names: the same monitor where both know theirs (X11), else the same display.
+    pub fn is(self, other: TargetScreen) -> bool {
+        match (self.monitor, other.monitor) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.display == other.display,
+        }
+    }
+}
+
+/// The screen a window is on (`Screens.ScreenFromTopLevel`): its display, and on X11 the monitor with the largest part
+/// of its frame. `None` where the window is known not to be on screen (X11: unmapped or minimized, which is how ShareX
+/// hides a window there) or, on X11, on no monitor.
+pub fn screen_of(window: &gpui::Window, cx: &App) -> Option<TargetScreen> {
+    let display = window.display(cx).map(|d| d.id());
+    match crate::sys::monitor_of(window) {
+        // X11: the monitor, when the window is on screen and on one.
+        Some(monitor) => monitor.map(|monitor| TargetScreen { display, monitor: Some(monitor) }),
+        None => Some(TargetScreen { display, monitor: None }),
+    }
+}
+
+/// The screen under the pointer where it is read here: on X11, the monitor that holds it, on the display GPUI has for
+/// the whole desktop. `None` elsewhere (on Windows the app finds the pointer's display itself) and off every monitor.
+pub fn pointer_screen(cx: &App) -> Option<TargetScreen> {
+    let monitor = crate::sys::monitor_at_pointer()?;
+    Some(TargetScreen { display: cx.primary_display().map(|d| d.id()), monitor: Some(monitor) })
+}
+
+/// A screen a window can be placed on by a remembered position (`ApplySavedWindowState`): its bounds in the unit a
+/// position is remembered in ([`remembered_position`]) and the screen it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlacementScreen {
+    pub bounds: (f32, f32, f32, f32),
+    pub target: TargetScreen,
+}
+
+/// The screens a window can be placed on by position (`Screens.All`): GPUI's displays in GPUI pixels, and on X11, where
+/// GPUI has one display for the whole desktop, its monitors (RandR) in desktop pixels, the unit Avalonia remembers a
+/// position in there (`PixelPoint`).
+pub fn placement_screens(cx: &App) -> Vec<PlacementScreen> {
+    let displays = cx.displays();
+    if let Some((monitors, display)) = crate::sys::monitors().zip(cx.primary_display().or_else(|| displays.first().cloned())) {
+        return monitors
+            .iter()
+            .map(|&(x, y, w, h)| PlacementScreen {
+                bounds: (x as f32, y as f32, w as f32, h as f32),
+                target: TargetScreen { display: Some(display.id()), monitor: Some((x, y, w, h)) },
+            })
+            .collect();
+    }
+    let rect = |b: Bounds<Pixels>| (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
+    displays.iter().map(|d| PlacementScreen { bounds: rect(d.bounds()), target: TargetScreen { display: Some(d.id()), monitor: None } }).collect()
 }
 
 /// [`centered`] for a window that draws its own title bar (`TitlebarOptions::appears_transparent`; the main window and
 /// the editors, `ExtendClientAreaToDecorationsHint` in the reference): its outer rectangle, which is the client area
 /// with the side and bottom borders around it, is centred.
 pub fn centered_with_own_title_bar(display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
-    place(display_id, size, cx, |metrics, client| centred_origin(metrics.own_title_bar(), client))
+    startup(place(display_id, size, cx, |metrics, client| centred_origin(metrics.own_title_bar(), client)), Startup::CenterScreen)
 }
 
 /// Bounds for a window of client `size` centred on its owner, whose window rectangle is `owner` (desktop pixels,
-/// `GetWindowRect`, as [`crate::native::window_rect`] gives it) on the display `display_id`, where Avalonia's
+/// `GetWindowRect`, as [`crate::native::placed_window_rect`] gives it) on the display `display_id`, where Avalonia's
 /// `WindowStartupLocation.CenterOwner` puts it: centred on the owner's frame and kept inside the work area of the
 /// owner's display where it fits. Without an owner rectangle this is [`centered`] (Avalonia falls back to
-/// `CenterScreen` without an owner), which is also what it is wherever window rectangles aren't known (Linux, macOS).
+/// `CenterScreen` without an owner). Where the frame can't be known before the window opens (X11, macOS), this is
+/// `Bounds::centered`; on X11 the window is then put where Avalonia's X11 backend centres it on its owner, and made
+/// the owner's (`WM_TRANSIENT_FOR`), before it is mapped ([`Startup`]).
 pub fn centered_on_owner(owner: Option<(i32, i32, i32, i32)>, display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
     match owner {
-        Some(owner) => place(display_id, size, cx, move |metrics, client| owner_origin(metrics, owner, client)),
+        Some(owner) => startup(place(display_id, size, cx, move |metrics, client| owner_origin(metrics, owner, client)), Startup::CenterOwner(owner)),
         None => centered(display_id, size, cx),
     }
+}
+
+/// `bounds` that the caller worked out itself for a window centred on `owner` (its window rectangle in desktop pixels),
+/// noted so the window is centred on it as it opens where that is done then ([`Startup::CenterOwner`], X11). Returns
+/// `bounds`; nothing changes on the other platforms.
+pub fn opens_centered_on(bounds: Bounds<Pixels>, owner: (i32, i32, i32, i32)) -> Bounds<Pixels> {
+    startup(bounds, Startup::CenterOwner(owner))
+}
+
+/// Bounds of client `size` for a window that opens at a remembered position (`ApplySavedWindowState`:
+/// `WindowStartupLocation.Manual` and `Position`), `position` as [`remembered_position`] gave it. On X11 that is the
+/// frame's top left corner in desktop pixels, which is put there before the window is mapped ([`Startup::Manual`]), as
+/// Avalonia's X11 backend does; GPUI there creates the window at the origin it is given but leaves it to the window
+/// manager, which places it where it likes (#1243). Elsewhere it is the origin of GPUI's bounds, given as it is.
+pub fn opens_at_saved_position(position: (i32, i32), size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
+    let (x, y) = position;
+    let gpui_px = |scale: f32| Bounds { origin: gpui::point(gpui::px(x as f32 / scale), gpui::px(y as f32 / scale)), size };
+    let display = cx.primary_display().or_else(|| cx.displays().first().cloned());
+    match display.filter(|_| crate::sys::monitors().is_some()) {
+        Some(display) => startup(gpui_px(crate::sys::desktop_scale(display.bounds())), Startup::Manual(position)),
+        None => gpui_px(1.0),
+    }
+}
+
+/// [`opens_at_saved_position`] where `ApplySavedWindowState` puts a window that keeps a `WindowState` (History, Image
+/// history, OCR): at its remembered `location` when that isn't (0,0) (`Location.IsEmpty`) and is on a screen
+/// ([`placement_screens`], `Screens.ScreenFromPoint`); `None` leaves the window where it starts.
+pub fn at_saved_location(location: (i32, i32), size: Size<Pixels>, cx: &App) -> Option<Bounds<Pixels>> {
+    let screens: Vec<_> = placement_screens(cx).iter().map(|s| s.bounds).collect();
+    saved_location_on_screen(location, &screens).then(|| opens_at_saved_position(location, size, cx))
+}
+
+/// Where the main window's `RestoreWindowBounds` puts it, a window of client `size` that draws its own title bar: at
+/// its remembered `location` when that isn't (0,0) (`Point.IsEmpty`) and the window there meets a screen (`IsOnScreen`:
+/// its rectangle intersects one). On Windows `location` is the frame's top left corner in desktop pixels, as Avalonia
+/// keeps `Position` and [`remembered_frame_position`] gives it, and the screens are the monitors' work areas; GPUI is
+/// given the client origin that puts the frame there ([`client_origin`]). On X11 it is placed as
+/// [`opens_at_saved_position`] does. Elsewhere `location` is GPUI's own origin. `None` leaves the window where it starts.
+pub fn at_saved_frame_position_with_own_title_bar(location: (i32, i32), size: Size<Pixels>, cx: &App) -> Option<Bounds<Pixels>> {
+    if location == (0, 0) {
+        return None;
+    }
+    let metrics: Vec<DisplayMetrics> = cx.displays().iter().filter_map(|d| crate::sys::display_metrics(d.id(), d.visible_bounds())).map(DisplayMetrics::own_title_bar).collect();
+    if metrics.is_empty() {
+        return at_saved_location_meeting_a_screen(location, size, cx);
+    }
+    let client = (f32::from(size.width), f32::from(size.height));
+    let on = |m: &&DisplayMetrics| {
+        let (w, h) = frame_size(**m, client);
+        let (ax, ay, aw, ah) = m.area;
+        rect_meets_a_screen((location.0 as f32, location.1 as f32, w as f32, h as f32), &[(ax as f32, ay as f32, aw as f32, ah as f32)])
+    };
+    let m = *metrics.iter().find(on)?;
+    let (x, y) = client_origin(m, location);
+    let (w, h) = (client_length(client.0, m.scale), client_length(client.1, m.scale));
+    Some(Bounds::new(gpui::point(gpui::px(x), gpui::px(y)), gpui::size(gpui::px(w), gpui::px(h))))
+}
+
+/// The position to remember for a window that [`at_saved_frame_position_with_own_title_bar`] puts back: on Windows its
+/// frame's top left corner in desktop pixels (`GetWindowRect`, Avalonia's `Position`), on X11 [`remembered_position`];
+/// `None` elsewhere, where the caller keeps the origin of GPUI's bounds.
+pub fn remembered_frame_position(window: &gpui::Window) -> Option<(i32, i32)> {
+    remembered_position(window).or_else(|| crate::native::window_rect(window).map(|(x, y, _, _)| (x, y)))
+}
+
+/// [`opens_at_saved_position`] at a remembered `location` when that isn't (0,0) and the window there, of client `size`,
+/// meets a screen (`IsOnScreen`); for [`at_saved_frame_position_with_own_title_bar`] where the frame isn't known before
+/// the window opens.
+fn at_saved_location_meeting_a_screen(location: (i32, i32), size: Size<Pixels>, cx: &App) -> Option<Bounds<Pixels>> {
+    let screens: Vec<_> = placement_screens(cx).iter().map(|s| s.bounds).collect();
+    // On X11 a position is in desktop pixels, so the size is too.
+    let scale = crate::sys::monitors().zip(cx.primary_display().or_else(|| cx.displays().first().cloned())).map_or(1.0, |(_, d)| crate::sys::desktop_scale(d.bounds()));
+    let rect = (location.0 as f32, location.1 as f32, f32::from(size.width) * scale, f32::from(size.height) * scale);
+    (location != (0, 0) && rect_meets_a_screen(rect, &screens)).then(|| opens_at_saved_position(location, size, cx))
+}
+
+/// Whether `rect` (x, y, width, height) shares an area with one of `screens` (`PixelRect.Intersects`: touching edges
+/// don't count).
+pub(crate) fn rect_meets_a_screen(rect: (f32, f32, f32, f32), screens: &[(f32, f32, f32, f32)]) -> bool {
+    let (x, y, w, h) = rect;
+    screens.iter().any(|&(sx, sy, sw, sh)| x < sx + sw && sx < x + w && y < sy + sh && sy < y + h)
+}
+
+/// Whether a remembered `location` is used: it isn't (0,0) and a screen's bounds hold it (right and bottom edges out).
+pub(crate) fn saved_location_on_screen(location: (i32, i32), screens: &[(f32, f32, f32, f32)]) -> bool {
+    let (x, y) = (location.0 as f32, location.1 as f32);
+    location != (0, 0) && screens.iter().any(|&(sx, sy, sw, sh)| x >= sx && y >= sy && x < sx + sw && y < sy + sh)
+}
+
+/// The position to remember for a window (Avalonia's `Window.Position`, saved by `SaveWindowState`) where GPUI's own
+/// bounds don't give it: on X11, its frame's top left corner in desktop pixels, as Avalonia's X11 backend keeps it (a
+/// `PixelPoint`) and where [`opens_at_saved_position`] puts it back. Desktop pixels keep every position exactly at any
+/// scale (an odd one at 2x has no whole GPUI pixel), and read the positions C# wrote. GPUI's X11 backend takes its
+/// bounds' origin from each `ConfigureNotify`, which for a window in a frame is the client area's place inside the
+/// frame, so that origin can't be saved there. `None` elsewhere, where the caller keeps the origin of GPUI's bounds.
+pub fn remembered_position(window: &gpui::Window) -> Option<(i32, i32)> {
+    crate::sys::frame_rect(window).map(|(x, y, _, _)| (x, y))
+}
+
+/// A window's normal placement to remember where GPUI keeps no restore rectangle (X11): its position
+/// ([`remembered_position`]) and client size, while it is neither maximized nor full screen. `None` otherwise, and on
+/// the other platforms, where GPUI's bounds give it.
+pub fn normal_placement(window: &gpui::Window) -> Option<((i32, i32), Size<Pixels>)> {
+    let position = remembered_position(window)?;
+    (!is_maximized(window) && !window.is_fullscreen()).then(|| (position, window.bounds().size))
+}
+
+/// A normal placement as `SaveNormalWindowSize` stores it: the position and the size, whole pixels.
+pub type SavedNormal = ((i32, i32), (i32, i32));
+
+/// What `SaveNormalWindowSize` keeps of a window as it moves and resizes, and whether it is maximized, sampled where
+/// GPUI keeps no restore rectangle and its maximized state can lag the window manager's (X11) ([`Self::sample`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TrackedPlacement {
+    /// The last normal placement seen: the frame's position (desktop pixels) and the client size (GPUI pixels).
+    pub normal: Option<((i32, i32), Size<Pixels>)>,
+    pub maximized: bool,
+}
+
+impl TrackedPlacement {
+    /// A window that opens maximized or not; its normal placement isn't known yet.
+    pub fn opening(maximized: bool) -> Self {
+        TrackedPlacement { normal: None, maximized }
+    }
+
+    /// Samples the window on X11 (`OnResized`, `OnPositionChanged`): a normal window's placement, and whether it is
+    /// maximized. Returns `false`, and changes nothing, elsewhere.
+    pub fn sample(&mut self, window: &gpui::Window) -> bool {
+        let Some(position) = remembered_position(window) else { return false };
+        self.maximized = is_maximized(window);
+        if !self.maximized && !window.is_fullscreen() {
+            self.normal = Some((position, window.bounds().size));
+        }
+        true
+    }
+
+    /// `SaveWindowState`: the normal position and size to remember (`None` keeps the saved ones: the window was never
+    /// seen normal), the size rounded as `SaveNormalWindowSize` does (`Math.Round`, halves to even), and whether it is
+    /// maximized.
+    pub fn to_save(&self) -> (Option<SavedNormal>, bool) {
+        let round = |v: Pixels| f32::from(v).round_ties_even() as i32;
+        let normal = self.normal.map(|(position, size)| (position, (round(size.width), round(size.height))));
+        (normal, self.maximized)
+    }
+}
+
+/// Whether the window is maximized, for remembering its normal placement: on X11 as the window manager has it now
+/// (GPUI's own state can lag the maximized geometry it has already reported, which would be taken for the normal
+/// placement), elsewhere as GPUI says.
+pub fn is_maximized(window: &gpui::Window) -> bool {
+    crate::sys::wm_maximized(window).unwrap_or_else(|| window.is_maximized())
+}
+
+/// `WindowBounds::Maximized(bounds)` for a window that opens maximized (`WindowState.Maximized`), restoring to
+/// `bounds`. On X11 the window's `_NET_WM_STATE` says so before it is mapped, as Avalonia's X11 backend does (the EWMH
+/// has a client set the property on a window that isn't mapped yet): GPUI asks the window manager to maximize it with
+/// a client message before the map, which window managers ignore for a window they don't have yet (#1248).
+pub fn maximized(bounds: Bounds<Pixels>) -> gpui::WindowBounds {
+    crate::sys::note_maximized(bounds);
+    gpui::WindowBounds::Maximized(bounds)
+}
+
+/// Where a window is placed as it opens (Avalonia's `WindowStartupLocation`), for the platforms where that is done
+/// after GPUI has made the window ([`crate::sys::note_startup`], X11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Startup {
+    /// `Manual` at a remembered `Position`: the frame's top left corner, in desktop pixels.
+    Manual((i32, i32)),
+    /// `CenterScreen`: on the screen that holds the window's position, (0,0) for a new window, else the primary one.
+    CenterScreen,
+    /// `CenterScreen` for a window that `DesktopServices.PlaceOnScreen` put on the monitor with these bounds (desktop
+    /// pixels): its position is that monitor's working area's top left corner, so it opens there. As `CenterScreen`
+    /// when no monitor has these bounds any more.
+    CenterScreenOn((i32, i32, i32, i32)),
+    /// `CenterOwner`, over the owner's window rectangle (desktop pixels, its frame included).
+    CenterOwner((i32, i32, i32, i32)),
+}
+
+/// Notes that the window about to open with `bounds` is placed as `startup` says, and returns `bounds`.
+fn startup(bounds: Bounds<Pixels>, startup: Startup) -> Bounds<Pixels> {
+    crate::sys::note_startup(bounds, startup);
+    bounds
+}
+
+/// A monitor as Avalonia lists it (`Screen`): its bounds and its working area (the bounds without the panels), in
+/// desktop pixels, and whether it is the primary one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Screen {
+    pub bounds: (i32, i32, i32, i32),
+    pub working_area: (i32, i32, i32, i32),
+    pub primary: bool,
+}
+
+/// `PixelRect.ContainsExclusive`: the right and bottom edges are outside.
+fn contains(rect: (i32, i32, i32, i32), (x, y): (i32, i32)) -> bool {
+    x >= rect.0 && x < rect.0 + rect.2 && y >= rect.1 && y < rect.1 + rect.3
+}
+
+/// `ScreenHelper.ScreenFromPoint`: the first screen whose bounds hold `point`.
+pub(crate) fn screen_from_point(screens: &[Screen], point: (i32, i32)) -> Option<&Screen> {
+    screens.iter().find(|s| contains(s.bounds, point))
+}
+
+/// `ScreenHelper.ScreenFromRect`: the screen with the largest part of `rect` on it, none when it is on none.
+pub(crate) fn screen_from_rect(screens: &[Screen], rect: (i32, i32, i32, i32)) -> Option<&Screen> {
+    let mut best: Option<&Screen> = None;
+    let mut most = 0i64;
+    for s in screens {
+        let (sx, sy, sw, sh) = s.bounds;
+        let (left, top) = (rect.0.clamp(sx, sx + sw), rect.1.clamp(sy, sy + sh));
+        let (right, bottom) = ((rect.0 + rect.2).clamp(sx, sx + sw), (rect.1 + rect.3).clamp(sy, sy + sh));
+        let area = i64::from(right - left) * i64::from(bottom - top);
+        if area > most {
+            most = area;
+            best = Some(s);
+        }
+    }
+    best
+}
+
+/// `ApplyScreenConstraint`: `origin` moved inside `area` on each axis where a rectangle of `size` fits there.
+fn constrain(origin: (i32, i32), size: (i32, i32), area: (i32, i32, i32, i32)) -> (i32, i32) {
+    let (ax, ay, aw, ah) = area;
+    let (mut x, mut y) = origin;
+    if ax <= ax + aw - size.0 {
+        x = x.clamp(ax, ax + aw - size.0);
+    }
+    if ay <= ay + ah - size.1 {
+        y = y.clamp(ay, ay + ah - size.1);
+    }
+    (x, y)
+}
+
+/// Where Avalonia's `Window.SetWindowStartupLocation` puts a window whose frame isn't known yet: the top left corner it
+/// asks for, in desktop pixels, for a window of `size` (its client area in device pixels). That is how it places a
+/// window on X11, where it runs before the window is mapped, so the window has no `_NET_FRAME_EXTENTS` yet
+/// (`FrameSize` is null) and the client area alone is centred; the window manager then puts the frame's top left
+/// corner there (`NorthWest` gravity), so the frame hangs over to the right and below by its own size.
+/// - `CenterScreen`: on the screen that holds (0,0), where a new window's `Position` is before it is placed, else on the
+///   primary screen, centred in its working area, and moved inside it if that left the window's corner off every screen.
+/// - `CenterOwner`: centred on the owner's frame, then inside the working area of the owner's screen where it fits.
+///
+/// - `Manual`: the position as it is, on a screen or not (`ApplySavedWindowState` checked that it is on one).
+///
+/// `None` when there is no screen to place it on: the window is left where it is.
+pub fn unframed_origin(startup: Startup, screens: &[Screen], size: (i32, i32)) -> Option<(i32, i32)> {
+    match startup {
+        Startup::Manual(position) => Some(position),
+        Startup::CenterScreen => center_screen(screens, (0, 0), size),
+        Startup::CenterScreenOn(monitor) => {
+            // `window.Position = screen.WorkingArea.Position`: the new window's position, which `CenterScreen` then uses.
+            let position = screens.iter().find(|s| s.bounds == monitor).map_or((0, 0), |s| (s.working_area.0, s.working_area.1));
+            center_screen(screens, position, size)
+        }
+        Startup::CenterOwner(owner) => {
+            let origin = center_rect(owner, size);
+            Some(match screen_from_rect(screens, owner) {
+                Some(screen) => constrain(origin, size, screen.working_area),
+                None => origin,
+            })
+        }
+    }
+}
+
+/// `CenterScreen` for a window at `position`: on the screen that holds it, else on the primary one, centred in its
+/// working area, and moved inside it if that left the window's corner off every screen. `None` without either.
+fn center_screen(screens: &[Screen], position: (i32, i32), size: (i32, i32)) -> Option<(i32, i32)> {
+    let screen = screen_from_point(screens, position).or_else(|| screens.iter().find(|s| s.primary))?;
+    let origin = center_rect(screen.working_area, size);
+    Some(match screen_from_point(screens, origin) {
+        Some(_) => origin,
+        None => constrain(origin, size, screen.working_area),
+    })
+}
+
+/// Where a window that sizes to its content goes once it has opened (the start screen's `FitToWorkingArea`), for a
+/// window with its frame's top left corner at `origin`, a client area of `size` and a frame that adds `frame` to the
+/// width and height (desktop pixels): on the screen with the largest part of it (`ScreenFromWindow`), else the primary
+/// one, a window taller than that screen's working area gets the working area's height less the frame, and its top
+/// goes to the working area's top. Returns the frame's top left corner and the client height; `None` without a screen.
+pub fn fit_to_working_area(screens: &[Screen], origin: (i32, i32), size: (i32, i32), frame: (i32, i32)) -> Option<((i32, i32), i32)> {
+    let rect = (origin.0, origin.1, size.0 + frame.0, size.1 + frame.1);
+    let screen = screen_from_rect(screens, rect).or_else(|| screens.iter().find(|s| s.primary))?;
+    let available = screen.working_area.3 - frame.1;
+    Some(if size.1 > available { ((origin.0, screen.working_area.1), available) } else { (origin, size.1) })
 }
 
 /// The scale of the display `display_id` (the primary display when `None`, as [`centered`] takes it) before a window
@@ -67,7 +435,7 @@ pub type OwnerPlace = (Option<(i32, i32, i32, i32)>, Option<DisplayId>);
 
 /// The window rectangle and the display of `owner`: where [`centered_on_owner`] centres a window it owns.
 pub fn owner_place(owner: &gpui::Window, cx: &App) -> OwnerPlace {
-    (crate::native::window_rect(owner), owner.display(cx).map(|d| d.id()))
+    (crate::native::placed_window_rect(owner), owner.display(cx).map(|d| d.id()))
 }
 
 /// `Bounds::centered`, moved to the origin `origin` gives for the display's metrics where they are known.
@@ -127,15 +495,7 @@ fn centred_origin(metrics: DisplayMetrics, client: (f32, f32)) -> (f32, f32) {
 /// on each axis where it fits there (`ApplyScreenConstraint`).
 fn owner_origin(metrics: DisplayMetrics, owner: (i32, i32, i32, i32), client: (f32, f32)) -> (f32, f32) {
     let size = frame_size(metrics, client);
-    let (mut x, mut y) = center_rect(owner, size);
-    let (ax, ay, aw, ah) = metrics.area;
-    if ax <= ax + aw - size.0 {
-        x = x.clamp(ax, ax + aw - size.0);
-    }
-    if ay <= ay + ah - size.1 {
-        y = y.clamp(ay, ay + ah - size.1);
-    }
-    client_origin(metrics, (x, y))
+    client_origin(metrics, constrain(center_rect(owner, size), size, metrics.area))
 }
 
 #[cfg(test)]
@@ -199,6 +559,57 @@ mod tests {
     }
 
     #[test]
+    fn a_remembered_position_is_kept_as_it_is() {
+        // `WindowStartupLocation.Manual`: the frame's corner goes to the position, partly off a monitor or not, and
+        // with no screens listed too (`ApplySavedWindowState` checked it is on one).
+        let screens = [Screen { bounds: (0, 0, 1920, 1080), working_area: (0, 40, 1920, 1015), primary: true }];
+        assert_eq!(unframed_origin(Startup::Manual((1700, 900)), &screens, (1500, 920)), Some((1700, 900)));
+        assert_eq!(unframed_origin(Startup::Manual((-200, 10)), &screens, (1500, 920)), Some((-200, 10)));
+        assert_eq!(unframed_origin(Startup::Manual((5, 6)), &[], (1500, 920)), Some((5, 6)));
+    }
+
+    #[test]
+    fn a_saved_location_is_used_when_it_is_set_and_on_a_screen() {
+        // Two 1920x1080 monitors at 2x in desktop pixels, as X11 lists them; the position is the frame's corner there.
+        let screens = [(0.0, 0.0, 1920.0, 1080.0), (1920.0, 0.0, 1920.0, 1080.0)];
+        assert!(saved_location_on_screen((1001, 37), &screens));
+        assert!(saved_location_on_screen((3839, 1079), &screens));
+        // `Location.IsEmpty`, the right and bottom edges, and a monitor that went.
+        assert!(!saved_location_on_screen((0, 0), &screens));
+        assert!(!saved_location_on_screen((3840, 10), &screens));
+        assert!(!saved_location_on_screen((10, 1080), &screens));
+        assert!(!saved_location_on_screen((-5, 10), &screens));
+        assert!(!saved_location_on_screen((5, 6), &[]));
+    }
+
+    #[test]
+    fn a_window_meets_a_screen_when_any_of_it_is_on_one() {
+        let screens = [(0.0, 0.0, 1920.0, 1080.0), (1920.0, 0.0, 1920.0, 1080.0)];
+        // Partly off the left edge, or with only its right part on screen, is still on screen (`IsOnScreen`).
+        assert!(rect_meets_a_screen((-800.0, 100.0, 900.0, 700.0), &screens));
+        assert!(rect_meets_a_screen((3800.0, 1000.0, 900.0, 700.0), &screens));
+        // Touching an edge, or on a monitor that went, is not.
+        assert!(!rect_meets_a_screen((-900.0, 100.0, 900.0, 700.0), &screens));
+        assert!(!rect_meets_a_screen((3840.0, 100.0, 900.0, 700.0), &screens));
+        assert!(!rect_meets_a_screen((100.0, 1080.0, 900.0, 700.0), &screens));
+        assert!(!rect_meets_a_screen((100.0, 100.0, 900.0, 700.0), &[]));
+    }
+
+    #[test]
+    fn a_tracked_placement_saves_the_last_normal_one_seen() {
+        // Opened maximized and never seen normal: the saved position and size stay, and it stays maximized.
+        let opened = TrackedPlacement::opening(true);
+        assert_eq!(opened.to_save(), (None, true));
+        // A normal window at an odd desktop position (2x): kept exactly. An odd client size at 2x rounds its half to
+        // even, as `Math.Round` does.
+        let normal = TrackedPlacement { normal: Some(((1001, 37), gpui::size(gpui::px(650.5), gpui::px(401.5)))), maximized: false };
+        assert_eq!(normal.to_save(), (Some(((1001, 37), (650, 402))), false));
+        // Maximized after that: the normal placement is kept for the next time it opens.
+        let maximized = TrackedPlacement { maximized: true, ..normal };
+        assert_eq!(maximized.to_save(), (Some(((1001, 37), (650, 402))), true));
+    }
+
+    #[test]
     fn center_rect_divides_towards_zero_as_csharp_does() {
         assert_eq!(center_rect((10, 20, 101, 51), (10, 10)), (55, 40));
         // A bigger rectangle than the one it is centred in: -417 / 2 is -208 in C#, not -209.
@@ -225,5 +636,121 @@ mod tests {
         assert_eq!(window_rect_origin(HD, owner_origin(HD, (-400, -300, 300, 200), (680.0, 330.0))), (0, 0));
         // Taller than the work area: that axis stays centred on the owner (`ApplyScreenConstraint` skips it).
         assert_eq!(window_rect_origin(HD, owner_origin(HD, (100, 100, 800, 600), (400.0, 1100.0))), (292, 100 + (600 - 1139) / 2));
+    }
+
+    /// Two 1920x1080 monitors side by side under openbox with 40 px top and 25 px bottom margins (`_NET_WORKAREA`),
+    /// the right one primary.
+    const TWO: [Screen; 2] = [
+        Screen { bounds: (0, 0, 1920, 1080), working_area: (0, 40, 1920, 1015), primary: false },
+        Screen { bounds: (1920, 0, 1920, 1080), working_area: (1920, 40, 1920, 1015), primary: true },
+    ];
+
+    #[test]
+    fn unframed_centre_screen_is_on_the_screen_at_the_origin_else_the_primary() {
+        // The client area alone is centred: 1920 - 760 = 1160 / 2, 40 + (1015 - 560) / 2 (227.5 dropped).
+        assert_eq!(unframed_origin(Startup::CenterScreen, &TWO, (760, 560)), Some((580, 267)));
+        // No screen holds (0,0) (the left one starts at -1920): the primary one.
+        let shifted = [
+            Screen { bounds: (-1920, 0, 1920, 1080), working_area: (-1920, 0, 1920, 1080), primary: false },
+            Screen { bounds: (0, 100, 1280, 1024), working_area: (0, 100, 1280, 1024), primary: true },
+        ];
+        assert_eq!(unframed_origin(Startup::CenterScreen, &shifted, (480, 160)), Some((400, 532)));
+        // Neither: nowhere to put it.
+        let none = [Screen { bounds: (100, 100, 800, 600), working_area: (100, 100, 800, 600), primary: false }];
+        assert_eq!(unframed_origin(Startup::CenterScreen, &none, (480, 160)), None);
+        assert_eq!(unframed_origin(Startup::CenterScreen, &[], (480, 160)), None);
+    }
+
+    #[test]
+    fn unframed_centre_screen_keeps_a_corner_that_fell_off_every_screen_on_its_screen() {
+        // Wider than the working area: centred, the corner is at x = -40, off the only screen, so the constraint runs,
+        // but only on an axis where the window fits (`ApplyScreenConstraint`): x stays at -40, y is already inside.
+        let one = [Screen { bounds: (0, 0, 1024, 768), working_area: (0, 0, 1024, 768), primary: true }];
+        assert_eq!(unframed_origin(Startup::CenterScreen, &one, (1104, 700)), Some((-40, 34)));
+        // A working area below a top panel that the centred corner would sit above.
+        let panel = [Screen { bounds: (0, 0, 1024, 768), working_area: (0, 300, 1024, 468), primary: true }];
+        assert_eq!(unframed_origin(Startup::CenterScreen, &panel, (400, 300)), Some((312, 384)));
+        let tall = [Screen { bounds: (0, 0, 1024, 768), working_area: (0, 300, 1024, 400), primary: true }];
+        // 300 + (400 - 900) / 2 = 50 is still on the screen (in the panel): left there.
+        assert_eq!(unframed_origin(Startup::CenterScreen, &tall, (400, 900)), Some((312, 50)));
+    }
+
+    /// Two monitors of different heights side by side, the taller one on the left and primary, a 30 px panel at the top
+    /// of the work area (`_NET_WORKAREA` 0,30 3200x1050: the short monitor's working area is its part of that).
+    const UNEVEN: [Screen; 2] = [
+        Screen { bounds: (0, 0, 1920, 1080), working_area: (0, 30, 1920, 1050), primary: true },
+        Screen { bounds: (1920, 0, 1280, 720), working_area: (1920, 30, 1280, 690), primary: false },
+    ];
+
+    #[test]
+    fn unframed_centre_screen_on_a_monitor_is_centred_in_its_working_area() {
+        // After capture (760x560) under the pointer on the short monitor: 1920 + (1280 - 760) / 2, 30 + (690 - 560) / 2.
+        assert_eq!(unframed_origin(Startup::CenterScreenOn(UNEVEN[1].bounds), &UNEVEN, (760, 560)), Some((2180, 95)));
+        // On the tall one it is where plain `CenterScreen` puts it (the screen at (0,0)).
+        let tall = unframed_origin(Startup::CenterScreenOn(UNEVEN[0].bounds), &UNEVEN, (760, 560));
+        assert_eq!(tall, Some((580, 275)));
+        assert_eq!(tall, unframed_origin(Startup::CenterScreen, &UNEVEN, (760, 560)));
+        // Bigger than the short monitor's working area both ways (the Photo editor, 1516x929): its centred corner
+        // (1802,-89) is on no screen, but the constraint only moves it on an axis where it fits, so it stays.
+        assert_eq!(unframed_origin(Startup::CenterScreenOn(UNEVEN[1].bounds), &UNEVEN, (1516, 929)), Some((1802, -89)));
+        // A monitor that has gone: as `CenterScreen`.
+        assert_eq!(unframed_origin(Startup::CenterScreenOn((5000, 0, 800, 600)), &UNEVEN, (760, 560)), Some((580, 275)));
+    }
+
+    #[test]
+    fn unframed_centre_screen_on_a_monitor_left_of_the_origin() {
+        // The short monitor left of the primary, at negative x: `CenterScreen` would pick the one at (0,0).
+        let left = [
+            Screen { bounds: (-1280, 360, 1280, 720), working_area: (-1280, 360, 1280, 720), primary: false },
+            Screen { bounds: (0, 0, 1920, 1080), working_area: (0, 0, 1920, 1080), primary: true },
+        ];
+        assert_eq!(unframed_origin(Startup::CenterScreenOn(left[0].bounds), &left, (760, 560)), Some((-1280 + 260, 360 + 80)));
+    }
+
+    #[test]
+    fn fitting_to_the_working_area_caps_a_window_taller_than_its_monitor() {
+        // The start screen (480x900 client, openbox frame 2x23) centred on the short monitor: its top would be at
+        // 30 + (690 - 900) / 2 = -75, so `FitToWorkingArea` gives it 690 - 23 and moves its top to 30.
+        let origin = unframed_origin(Startup::CenterScreenOn(UNEVEN[1].bounds), &UNEVEN, (480, 900)).unwrap();
+        assert_eq!(origin, (2320, -75));
+        assert_eq!(fit_to_working_area(&UNEVEN, origin, (480, 900), (2, 23)), Some(((2320, 30), 667)));
+        // On the tall monitor it fits and stays.
+        let origin = unframed_origin(Startup::CenterScreen, &UNEVEN, (480, 900)).unwrap();
+        assert_eq!(fit_to_working_area(&UNEVEN, origin, (480, 900), (2, 23)), Some((origin, 900)));
+        // Exactly the working area less the frame still fits.
+        assert_eq!(fit_to_working_area(&UNEVEN, (2000, 30), (480, 667), (2, 23)), Some(((2000, 30), 667)));
+        // On no monitor: the primary one's working area.
+        assert_eq!(fit_to_working_area(&UNEVEN, (9000, 0), (480, 1200), (0, 0)), Some(((9000, 30), 1050)));
+        assert_eq!(fit_to_working_area(&[], (0, 0), (480, 1200), (0, 0)), None);
+    }
+
+    #[test]
+    fn a_target_screen_is_the_same_monitor_or_else_the_same_display() {
+        let on = |monitor| TargetScreen { display: None, monitor };
+        assert!(on(Some(UNEVEN[1].bounds)).is(on(Some(UNEVEN[1].bounds))));
+        assert!(!on(Some(UNEVEN[1].bounds)).is(on(Some(UNEVEN[0].bounds))));
+        // Without monitors (Windows, macOS) the displays decide.
+        assert!(on(None).is(on(None)));
+        assert_eq!(on(None).startup(), Startup::CenterScreen);
+        assert_eq!(on(Some(UNEVEN[1].bounds)).startup(), Startup::CenterScreenOn(UNEVEN[1].bounds));
+    }
+
+    #[test]
+    fn unframed_centre_owner_centres_the_client_area_on_the_owners_frame() {
+        // The icon pack prompt (620x400 client) over a main window whose frame is 902x727 at 509,177 (openbox: 1 px
+        // sides and bottom, a 22 px title): 509 + 141, 177 + 163 (163.5 dropped).
+        let main = (509, 177, 902, 727);
+        assert_eq!(unframed_origin(Startup::CenterOwner(main), &TWO, (620, 400)), Some((650, 340)));
+        // The same owner on the right monitor: the right monitor's working area keeps it.
+        let right = (2429, 177, 902, 727);
+        assert_eq!(unframed_origin(Startup::CenterOwner(right), &TWO, (620, 400)), Some((2570, 340)));
+        // An owner mostly on the right monitor, near its bottom right: kept inside that monitor's working area.
+        let corner = (3500, 900, 400, 300);
+        assert_eq!(unframed_origin(Startup::CenterOwner(corner), &TWO, (620, 400)), Some((3840 - 620, 1055 - 400)));
+        // An owner across both: the screen with more of it (the left one here) constrains it.
+        let across = (1500, 100, 600, 400);
+        assert_eq!(unframed_origin(Startup::CenterOwner(across), &TWO, (760, 560)), Some((1160, 40)));
+        // An owner off every screen: centred on it, unconstrained.
+        assert_eq!(unframed_origin(Startup::CenterOwner((5000, 0, 100, 100)), &TWO, (60, 40)), Some((5020, 30)));
     }
 }

@@ -22,6 +22,7 @@ use sharex_photo_editor_ui::chrome::{self, caption_button};
 use sharex_photo_editor_ui::dock;
 use sharex_photo_editor_ui::dock_view::{self, DockState};
 use sharex_photo_editor_ui::layout as placement;
+use sharex_photo_editor_ui::menu_keys::{KeyTurn, key_turn};
 use sharex_pixel_editor::editor::Editor;
 use sharex_pixel_editor::settings::equals_ignore_case;
 use sharex_pixel_editor::tools::ToolManager;
@@ -33,7 +34,6 @@ use sharex_ui::{Theme, hsla, icon};
 use crate::canvas::{self, CanvasState};
 use crate::documents;
 use crate::layout;
-use crate::menus::{self, KeyTurn};
 use crate::rulers;
 use crate::settings_file::SettingsFile;
 use crate::start_screen;
@@ -54,7 +54,6 @@ pub struct PixelEditorWindow {
     /// The title last given to the system's window (`UpdateTitle`).
     native_title: String,
     pub(crate) focus: FocusHandle,
-    title_icon: Option<(u32, Option<Arc<RenderImage>>)>,
     pub(crate) start: start_screen::StartState,
     /// Whether the start screen showed in the last frame: `ApplyVisibility` reads the recent files again each time it
     /// comes back.
@@ -203,25 +202,23 @@ impl Tracked {
 /// Opens a Pixel editor window where its settings say (`ApplySavedWindowState`), or centred on the host's screen.
 pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Result<WindowHandle<PixelEditorWindow>> {
     let file = SettingsFile::load(services.settings_file_path.as_deref());
-    let displays = cx.displays();
-    let screens: Vec<(f32, f32, f32, f32)> = displays
-        .iter()
-        .map(|d| {
-            let b = d.bounds();
-            (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
-        })
-        .collect();
-    let target = services.display.and_then(|id| displays.iter().position(|d| d.id() == id));
-    let place = placement::placement(file.editor.remember_window_state, &file.window_state, (pm::WINDOW_WIDTH, pm::WINDOW_HEIGHT), &screens, target);
-    let display_id = place.screen.map(|i| displays[i].id());
+    // GPUI's displays, or the monitors on X11, where GPUI has one display for all of them.
+    let screens = sharex_ui::window_place::placement_screens(cx);
+    let bounds: Vec<(f32, f32, f32, f32)> = screens.iter().map(|s| s.bounds).collect();
+    let target = services.screen.and_then(|t| screens.iter().position(|s| s.target.is(t)));
+    let place = placement::placement(file.editor.remember_window_state, &file.window_state, (pm::WINDOW_WIDTH, pm::WINDOW_HEIGHT), &bounds, target);
+    let screen = place.screen.map(|i| screens[i].target);
+    let display_id = screen.and_then(|s| s.display);
     let window_size = size(px(place.width), px(place.height));
-    let bounds = match place.origin {
-        Some((x, y)) => Bounds { origin: gpui::point(px(x), px(y)), size: window_size },
-        None => sharex_ui::window_place::centered_with_own_title_bar(display_id, window_size, cx),
+    let bounds = match (place.origin, screen) {
+        // `WindowStartupLocation.Manual` at the remembered position: put there before the map on X11.
+        (Some((x, y)), _) => sharex_ui::window_place::opens_at_saved_position((x as i32, y as i32), window_size, cx),
+        (None, Some(screen)) => sharex_ui::window_place::centered_with_own_title_bar_on_screen(screen, window_size, cx),
+        (None, None) => sharex_ui::window_place::centered_with_own_title_bar(None, window_size, cx),
     };
     let title = SharedString::from(tr(s::Window_Title));
     let options = WindowOptions {
-        window_bounds: Some(if place.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
+        window_bounds: Some(if place.maximized { sharex_ui::window_place::maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
         titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: true, traffic_light_position: None }),
         window_min_size: Some(size(px(pm::WINDOW_MIN_WIDTH), px(pm::WINDOW_MIN_HEIGHT))),
         app_id: Some("ShareX".into()),
@@ -230,6 +227,8 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
     };
     cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        // Its text boxes' Cut, Copy and Paste flyout is `PhotoEditorTheme`'s, as the Photo editor's.
+        sharex_ui::text_menu::set_flyout_look(window, cx, false, sharex_photo_editor_ui::chrome::text_box_flyout_look);
         let SettingsFile { editor: settings, window_state } = file;
         let editor_settings_panels = settings.panels.clone();
         let recovery = crate::recovery::Recovery::new(services.settings_file_path.as_deref());
@@ -243,7 +242,6 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             placement: Tracked::default(),
             native_title: title.to_string(),
             focus: cx.focus_handle(),
-            title_icon: None,
             start: Default::default(),
             start_shown: false,
             canvas: Default::default(),
@@ -274,12 +272,25 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             auto_save_generation: 0,
         });
         view.update(cx, |v, cx| {
-            v.track_placement(window);
+            // On X11 a window opening maximized isn't sampled yet: the window manager may have maximized it before GPUI
+            // has read its state, and the maximized frame would be taken for its normal placement.
+            let x11 = sharex_ui::window_place::remembered_position(window).is_some();
+            if !(place.maximized && x11) {
+                v.track_placement(window);
+            }
             // `Opened`: the auto-save timer starts, then the question about sprites left by an editor that crashed.
             v.restart_auto_save(cx);
             let this = cx.entity();
             window.on_next_frame(move |window, cx| this.update(cx, |v, cx| v.restore_recovered(window, cx)));
-            cx.observe_window_bounds(window, |v, window, _| v.track_placement(window)).detach();
+            // On X11 sampled on the next frame, as C# posts the save: a maximize's geometry may come before its state (#1243).
+            cx.observe_window_bounds(window, move |v, window, cx| {
+                if x11 {
+                    cx.on_next_frame(window, |v, window, _| v.track_placement(window));
+                } else {
+                    v.track_placement(window);
+                }
+            })
+            .detach();
             cx.subscribe_in(&zoom_box, window, |v, _, e: &InputEvent, window, cx| v.zoom_box_event(e, window, cx)).detach();
             // `_antsTimer`: the selection's marching ants move every 160 ms while the window is open.
             cx.spawn(async move |v, cx| {
@@ -445,14 +456,19 @@ impl PixelEditorWindow {
     }
 
     pub(crate) fn track_placement(&mut self, window: &Window) {
-        let rect = |b: Bounds<gpui::Pixels>| (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
+        // `Position` is the frame's top left corner; GPUI's origin is the client area's on X11 (#1243).
+        let frame = sharex_ui::window_place::remembered_position(window).map(|(x, y)| (x as f32, y as f32));
+        let rect = |b: Bounds<gpui::Pixels>| {
+            let (x, y) = frame.unwrap_or((f32::from(b.origin.x), f32::from(b.origin.y)));
+            (x, y, f32::from(b.size.width), f32::from(b.size.height))
+        };
         let bounds = match window.window_bounds() {
             WindowBounds::Windowed(b) => ReportedBounds::Windowed(rect(b)),
             WindowBounds::Maximized(b) => ReportedBounds::Maximized(rect(b)),
             WindowBounds::Fullscreen(_) => ReportedBounds::Fullscreen,
         };
         let reported = Reported::of(bounds, window.is_fullscreen());
-        self.placement.update(rect(window.bounds()), reported, window.scale_factor(), window.is_maximized());
+        self.placement.update(rect(window.bounds()), reported, window.scale_factor(), sharex_ui::window_place::is_maximized(window));
     }
 
     /// `SaveSettings`: the window's placement, then the file.
@@ -515,13 +531,11 @@ impl PixelEditorWindow {
         }
     }
 
-    fn title_icon(&mut self, window: &Window) -> Option<Arc<RenderImage>> {
+    /// Asked of the host every frame, so the icon follows the host's setting (`UseWhiteShareXIcon`); the host keeps
+    /// one image per size.
+    fn title_icon(&self, window: &Window) -> Option<Arc<RenderImage>> {
         let px_size = (m::TITLE_ICON_SIZE * window.scale_factor()).round() as u32;
-        if self.title_icon.as_ref().is_none_or(|(s, _)| *s != px_size) {
-            let image = self.services.title_icon.as_ref().and_then(|f| f(px_size));
-            self.title_icon = Some((px_size, image));
-        }
-        self.title_icon.as_ref().and_then(|(_, i)| i.clone())
+        self.services.title_icon.as_ref().and_then(|f| f(px_size))
     }
 
     /// The title bar's text: the sprite's name (with ` *` while unsaved), or "Pixel Editor" (`UpdateTitle`).
@@ -718,10 +732,11 @@ impl PixelEditorWindow {
         }
     }
 
-    /// `OnKeyDownTunnel` while a menu is open: the window's handler has the key before the menu, as Avalonia routes a
-    /// popup's keys through the window (measured in the C# app: Ctrl+S saves with the File menu open). What it leaves
-    /// goes on to the menu. The menu's navigation keys are the menu's alone ([`menus::key_turn`], #872), where C#'s
-    /// handler takes them too (Down changes the layer with the File menu open).
+    /// `OnKeyDownTunnel` while the main menu is open: the window's handler has the key before the menu, as the C#
+    /// window's tunnel handler has the main menu's keys (measured in the C# app: Ctrl+S saves with the File menu open,
+    /// opened with a click or with Alt+F). What it leaves goes on to the menu. The menu's navigation keys are the
+    /// menu's alone ([`key_turn`], #872), where C#'s handler takes them too (Down changes the layer with the File menu
+    /// open). A context menu keeps its keys, as C#'s does (#1216).
     fn key_down_capture(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // `AccessKeyHandler.OnPreviewKeyDown` hears every key the window's handler doesn't take; keys from the open
         // menu's items aren't the window's.
@@ -738,10 +753,11 @@ impl PixelEditorWindow {
         }
         // A dock splitter with the keyboard hears only what the window leaves (`OnKeyDownTunnel` comes first: Up and
         // Down are the layer commands, the arrows the Move tool's nudges). So do the menu bar while a header has it
-        // (the header is in the window, under its tunnel handler) and an open menu, context menu or flyout (its
-        // popup's keys come through the window in C#), but for the navigation keys of a menu in use.
+        // (the header is in the window, under its tunnel handler) and the open main menu (its keys come through the
+        // window in C#), but for the menu's navigation keys. A context menu or flyout with the keyboard has every key
+        // first, and keeps them but the Alt ones, as C#'s context menus do.
         let window_first = self.splitter_has_keyboard(window) || self.menu_bar_has_keyboard();
-        let taken = match menus::key_turn(self.menu_in_use(window), window_first, &e.keystroke) {
+        let taken = match key_turn(self.which_menu_in_use(window), window_first, &e.keystroke) {
             KeyTurn::Later => return,
             KeyTurn::Window => self.route_key(e, window, cx),
             // An open menu with the keyboard answers it itself (the main menu passes the header's keys on to the menu
@@ -750,6 +766,8 @@ impl PixelEditorWindow {
         };
         if taken {
             cx.stop_propagation();
+            // A frame, in which `menu_keys::sync` closes an open menu if the key opened a dialog.
+            cx.notify();
         }
     }
 

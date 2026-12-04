@@ -6,7 +6,7 @@
 
 use crate::state::AppState;
 use crate::tasks::TaskItem;
-use gpui::{AnyWindowHandle, App};
+use gpui::App;
 use sharex_core::settings::{ApplicationConfig, TaskSettings};
 use sharex_core::task_helpers::TaskMetadata;
 use sharex_core::{AfterCaptureTasks, AfterUploadTasks, NotificationSound, TaskJob, TaskStatus};
@@ -153,27 +153,22 @@ pub enum Payload {
 /// (`Stop()`), and "Don't show this message again." sets the limit to 0. A download that uploads finishes first, as
 /// `DownloadFromURL` runs before `DoUploadJob`, so the downloaded file gets the same check and Before upload window.
 pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
-    start_over(item_id, payload, job, task, file_path, metadata, None, cx);
+    // `TaskManager.StartTasks`: with `UploadLimit` tasks already running, this one waits in the queue.
+    if over_upload_limit(item_id, cx) {
+        queue(item_id, Box::new(move |cx| start_now(item_id, payload, job, task, file_path, metadata, cx)), cx);
+        return;
+    }
+    start_now(item_id, payload, job, task, file_path, metadata, cx);
 }
 
-/// [`start`] with an optional source `owner` window for any large-file confirmation prompt.
+/// [`start`] once the task may run.
 ///
 /// `TaskHelpers.IsUploadAllowed` runs here, after `prepare` and before the large-file check. A download that
 /// uploads is downloaded first (`DoThreadJob` before the check); the check runs when those bytes come back
 /// through [`start`]. A refusal shows the C# message and ends the task with no request.
-#[allow(clippy::too_many_arguments)]
-pub fn start_over(
-    item_id: u64,
-    payload: Payload,
-    job: TaskJob,
-    task: TaskSettings,
-    file_path: Option<PathBuf>,
-    metadata: TaskMetadata,
-    owner: Option<AnyWindowHandle>,
-    cx: &mut App,
-) {
+fn start_now(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
     // The task is preparing, and can be stopped, from here on, also while a window below waits for an answer.
-    prepare(item_id, cx);
+    prepare(item_id, matches!(payload, Payload::Download { .. }), cx);
     let system_disabled = sharex_core::sys::system_option_boolean("DisableUpload");
     let setting_disabled = AppState::get(cx).config.disable_upload;
     match upload_gate(job, &payload, system_disabled, setting_disabled) {
@@ -201,7 +196,7 @@ pub fn start_over(
     if let (Some(size), Some(limit)) = (size, limit)
         && size > limit
     {
-        let answer = crate::upload_confirmation_window::ask_over(crate::upload_confirmation_window::Kind::LargeFile, owner, cx);
+        let answer = crate::upload_confirmation_window::ask(crate::upload_confirmation_window::Kind::LargeFile, cx);
         cx.spawn(async move |cx| {
             let answer = answer.recv().await.unwrap_or_default();
             cx.update(|cx| {
@@ -223,11 +218,69 @@ pub fn start_over(
     before_upload(item_id, payload, job, task, file_path, metadata, cx);
 }
 
-/// `Status = TaskStatus.Preparing` with a stop flag, which the upload keeps using once it begins.
-fn prepare(item_id: u64, cx: &mut App) {
+/// The tasks waiting for a free upload slot, in the order they came (`TaskStatus.InQueue`).
+#[derive(Default)]
+struct UploadQueue(std::collections::VecDeque<(u64, QueuedStart)>);
+
+/// What starts a queued task.
+type QueuedStart = Box<dyn FnOnce(&mut App)>;
+
+impl gpui::Global for UploadQueue {}
+
+/// Whether a task (queued, preparing, working or stopping) counts against `UploadLimit` (`WorkerTask.IsWorking`).
+fn is_working(status: TaskStatus) -> bool {
+    matches!(status, TaskStatus::Preparing | TaskStatus::Working | TaskStatus::Stopping)
+}
+
+/// How many tasks may start now: all of them without a limit (`UploadLimit` 0), else what the running ones leave of it.
+fn free_slots(limit: i32, working: usize) -> usize {
+    match usize::try_from(limit) {
+        Ok(0) | Err(_) => usize::MAX,
+        Ok(limit) => limit.saturating_sub(working),
+    }
+}
+
+/// Whether `item_id` has to wait: `UploadLimit` tasks are running already.
+fn over_upload_limit(item_id: u64, cx: &App) -> bool {
+    let state = AppState::get(cx);
+    let working = state.tasks.iter().filter(|t| t.id != item_id && is_working(t.status)).count();
+    free_slots(state.config.upload_limit, working) == 0
+}
+
+/// Puts the task in the queue, stoppable, until [`start_queued`] runs `start`.
+fn queue(item_id: u64, start: QueuedStart, cx: &mut App) {
+    if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
+        t.status = TaskStatus::InQueue;
+        t.upload_cancel.get_or_insert_with(Default::default);
+    }
+    cx.default_global::<UploadQueue>().0.push_back((item_id, start));
+    crate::main_window::refresh(cx);
+}
+
+/// `TaskManager.StartTasks`, after a task ends: starts the queued tasks the limit has room for, oldest first. A task
+/// stopped or removed while it waited is dropped from the queue.
+pub fn start_queued(cx: &mut App) {
+    loop {
+        let state = AppState::get(cx);
+        let working = state.tasks.iter().filter(|t| is_working(t.status)).count();
+        if free_slots(state.config.upload_limit, working) == 0 {
+            return;
+        }
+        let Some((id, start)) = cx.try_global::<UploadQueue>().is_some().then(|| cx.global_mut::<UploadQueue>().0.pop_front()).flatten() else { return };
+        let waiting = AppState::get(cx).tasks.iter().any(|t| t.id == id && t.status == TaskStatus::InQueue);
+        if waiting && !stop_requested(id, cx) {
+            start(cx);
+        }
+    }
+}
+
+/// `Status = TaskStatus.Preparing` with a stop flag, which the upload keeps using once it begins. `downloading` marks a
+/// task that downloads its file first, which then shows "Downloading" rather than "Starting".
+fn prepare(item_id: u64, downloading: bool, cx: &mut App) {
     if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
         t.status = TaskStatus::Preparing;
         t.upload_cancel.get_or_insert_with(Default::default);
+        t.downloading = downloading;
     }
     crate::main_window::refresh(cx);
 }
@@ -257,7 +310,7 @@ fn before_upload_data(payload: &Payload) -> Option<crate::before_upload_window::
 fn download_then_upload(item_id: u64, url: String, path: PathBuf, kind: DataKind, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
     let state = AppState::get(cx);
     let cancel = state.tasks.iter().find(|t| t.id == item_id).and_then(|t| t.upload_cancel.clone()).unwrap_or_default();
-    let download_job = Job { progress: None, cancel, proxy: job_proxy(&state.config), known_hosts: None };
+    let download_job = Job { progress: None, cancel, proxy: job_proxy(&state.config), known_hosts: None, early_url: None };
     let work = cx.background_executor().spawn(async move {
         let data = sharex_uploaders::http::download_file(&download_job, &url, &path).and_then(|_| Ok(std::fs::read(&path)?));
         let image = data.as_ref().ok().filter(|_| kind == DataKind::Image).and_then(|d| image::load_from_memory(d).ok()).map(|i| Arc::new(i.to_rgba8()));
@@ -298,6 +351,37 @@ fn stop_before_upload(item_id: u64, cx: &mut App) {
     }
     crate::tasks::release_image(item_id, cx);
     crate::main_window::refresh(cx);
+    crate::tasks::task_completed(cx);
+}
+
+/// Whether a task of `job` already had `AutoClearClipboard` applied before its jobs ran
+/// ([`crate::tasks::auto_clear_clipboard`]): a capture (`TaskJob::Job`, its after capture tasks) and a file upload with
+/// "Use after capture tasks during file upload" (its file jobs).
+fn cleared_before_jobs(job: TaskJob, task: &TaskSettings) -> bool {
+    job == TaskJob::Job || (job == TaskJob::FileUpload && task.advanced().use_after_capture_tasks_during_file_upload)
+}
+
+/// `MaxUploadFailRetry` as a number of extra tries: none when it is 0 or less.
+fn retry_count(setting: i32) -> u32 {
+    u32::try_from(setting).unwrap_or(0)
+}
+
+/// `DoUploadJob`: runs `attempt`, and while its result `failed` tries it again after `wait` (a second), up to `retries`
+/// more times, unless the task was `cancelled`. The last try's result is the task's.
+fn with_retries<T>(retries: u32, cancelled: impl Fn() -> bool, failed: impl Fn(&T) -> bool, wait: impl Fn(), mut attempt: impl FnMut() -> T) -> T {
+    let mut result = attempt();
+    for _ in 0..retries {
+        if !failed(&result) || cancelled() {
+            break;
+        }
+        log::info!("Upload failed. Retrying upload.");
+        wait();
+        if cancelled() {
+            break;
+        }
+        result = attempt();
+    }
+    result
 }
 
 /// The Before upload window, when the After capture task "Show before upload window" is on (`DoUploadJob`): Upload
@@ -318,7 +402,7 @@ fn before_upload(item_id: u64, payload: Payload, job: TaskJob, task: TaskSetting
     // `Info.Metadata.Image`, else the task's image file (`LoadImage(FilePath)`).
     let image = image.or_else(|| {
         let path = file_path.as_ref().filter(|p| sharex_core::files::is_image_file(p))?;
-        image::open(path).ok().map(|i| Arc::new(i.to_rgba8()))
+        sharex_imaging::load_image(path).ok().map(Arc::new)
     });
     let answer = window::ask(window::Info { data, file_name, image }, task.clone(), cx);
     cx.spawn(async move |cx| {
@@ -403,9 +487,15 @@ fn begin(
         (outcome.host_name(), tags)
     };
     let proxy = job_proxy(&state.config);
+    // `MaxUploadFailRetry`: how many more times a failed upload is tried.
+    let retries = retry_count(state.config.max_upload_fail_retry);
     let progress: Arc<Mutex<Option<Progress>>> = Arc::new(Mutex::new(None));
     // A download task has its stop flag from the moment it is listed (`upload_jobs::begin_download_row`).
     let cancel = state.tasks.iter().find(|t| t.id == item_id).and_then(|t| t.upload_cancel.clone()).unwrap_or_default();
+    // `EarlyURLCopyRequested`: with Copy URL to clipboard and "Early copy URL", the URL an uploader knows before it
+    // sends the file goes to the clipboard at once.
+    let early_copied: Arc<Mutex<Option<String>>> = Arc::default();
+    let early_copy = task.after_upload_job.contains(AfterUploadTasks::CopyURLToClipboard) && task.advanced().early_copy_url;
     let job = Job {
         progress: Some({
             let p = progress.clone();
@@ -414,6 +504,15 @@ fn begin(
         cancel: cancel.clone(),
         proxy,
         known_hosts: state.paths.sftp_known_hosts_file(),
+        early_url: early_copy.then(|| {
+            let copied = early_copied.clone();
+            let f: sharex_uploaders::http::EarlyUrlFn = Arc::new(move |url: &str| {
+                if crate::tasks::copy_text(url).is_ok() {
+                    *copied.lock().unwrap() = Some(url.to_string());
+                }
+            });
+            f
+        }),
     };
     // `DownloadFromURL` runs while the task is `Preparing`, without progress; an upload is working (`DoUploadJob`).
     let downloads = matches!(payload, Payload::Download { .. } | Payload::DownloadFailed(_));
@@ -427,6 +526,11 @@ fn begin(
     let after = task.after_upload_job;
     let advanced = task.advanced();
     let general = task.general();
+    // `DoThreadJob`: `AutoClearClipboard` empties the clipboard as an upload task starts (`IsUploadJob`). A task that
+    // ran its after capture or file jobs first cleared it before them, so what they copied stays.
+    if !download_only && !cleared_before_jobs(task_job, &task) {
+        crate::tasks::auto_clear_clipboard(&task);
+    }
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(crate::upload_dialogs::AppInteraction::new(cx));
     let secrets = AppState::get(cx).secrets.clone();
     let work = cx.background_executor().spawn(async move {
@@ -436,20 +540,23 @@ fn begin(
         let mut routed = None;
         let mut result = match payload {
             Payload::Data(kind, data) => {
-                let r = sharex_uploaders::upload_routed_for_task_with_secrets(
-                    &job,
-                    &config,
-                    &destinations,
-                    &routes,
-                    Some(secrets.as_ref()),
-                    &task_route_overrides,
-                    &upload_settings.uploader_filters,
-                    explicit.as_ref(),
-                    kind,
-                    data,
-                    &file_name,
-                    &interaction,
-                );
+                let upload = || {
+                    sharex_uploaders::upload_routed_for_task_with_secrets(
+                        &job,
+                        &config,
+                        &destinations,
+                        &routes,
+                        Some(secrets.as_ref()),
+                        &task_route_overrides,
+                        &upload_settings.uploader_filters,
+                        explicit.as_ref(),
+                        kind,
+                        data.clone(),
+                        &file_name,
+                        &interaction,
+                    )
+                };
+                let r = with_retries(retries, || job.is_cancelled(), |r: &sharex_uploaders::RoutedUpload| r.result.is_error(), || std::thread::sleep(std::time::Duration::from_secs(1)), upload);
                 routed = r.resolution;
                 r.result
             }
@@ -542,6 +649,14 @@ fn begin(
         let (result, elapsed, cancelled, downloaded_image, routed) = work.await;
         let (host, route_tags) = final_route(routed.as_ref(), host, route_tags);
         let last_progress = *progress.lock().unwrap();
+        // `ThreadDoWork`: a URL copied early that the upload never got (stopped, or no URL) is taken off the clipboard,
+        // when the clipboard still holds it.
+        let early = early_copied.lock().unwrap().take();
+        if let Some(url) = early.filter(|_| cancelled || result.url.is_empty())
+            && arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()).is_some_and(|text| text == url)
+        {
+            let _ = sharex_core::clipboard::clear();
+        }
         let _ = cx.update(|cx| {
             if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
                 if let Some(image) = downloaded_image {
@@ -583,6 +698,11 @@ fn add_errors(result: &mut UploadResult, other: UploadResult) {
 
 /// Whether the upload succeeded: the condition the after upload jobs also need (`DoAfterUploadJobs` runs when
 /// the result is not an error and there is a URL, unless none was expected), and never a stopped upload.
+/// Whether a finished upload expected a URL (`IsURLExpected`), reported no error and still has no URL.
+fn url_missing(cancelled: bool, result: &UploadResult) -> bool {
+    !cancelled && result.is_url_expected && !result.is_error() && result.url.is_empty()
+}
+
 fn upload_succeeded(cancelled: bool, result: &UploadResult, url: &str) -> bool {
     !cancelled && !result.is_error() && (!url.is_empty() || !result.is_url_expected)
 }
@@ -624,7 +744,7 @@ impl UploadRefusal {
     }
 }
 
-/// What [`start_over`] does before any upload request. `Proceed` is the only arm that reaches [`begin`], which is
+/// What [`start_now`] does before any upload request. `Proceed` is the only arm that reaches [`begin`], which is
 /// where a request is built. `DownloadFirst` saves the file and calls [`start`] again with the bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UploadGate {
@@ -775,9 +895,17 @@ fn finish(
     metadata: TaskMetadata,
     cx: &mut App,
 ) {
-    let Some(item) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) else { return };
+    let Some(item) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) else {
+        // Removed while it uploaded: it still ends (`TaskCompleted`), which starts the next queued task.
+        return crate::tasks::task_completed(cx);
+    };
     // The progress stays for the task list's transfer columns; only a working task shows it as progress.
     item.upload_cancel = None;
+    let mut result = result;
+    // `ThreadDoWork`: an upload that should have given a URL and gave none fails ("URL is empty.").
+    if url_missing(cancelled, &result) {
+        result.errors.push(sharex_l10n::tr(sharex_l10n::main::UploadTask_ThreadDoWork_URL_is_empty_).to_string());
+    }
     let url = result.best_url().to_string();
     if cancelled {
         item.status = TaskStatus::Stopped;
@@ -798,6 +926,7 @@ fn finish(
     // The task's file is only deleted after a successful upload, the same condition the after upload jobs use.
     let succeeded = upload_succeeded(cancelled, &result, &url);
     let item = item.clone();
+    crate::tasks::task_completed(cx);
     delete_captured_file(delete_file.as_ref(), item.file_path.as_deref(), succeeded);
     if cancelled {
         crate::tasks::release_image(item_id, cx);
@@ -818,6 +947,10 @@ fn finish(
             if !target.is_empty() {
                 sharex_core::shell::open_url(&target);
             }
+        }
+        // `TaskHelpers.OpenQRCode(Info.Result.ToString())`: the QR code window with the URL.
+        if after.contains(AfterUploadTasks::ShowQRCode) {
+            crate::qr_code_window::show(crate::qr_code_window::Start::Text(url.clone()), cx);
         }
     }
     let kind = match item.data_kind {
@@ -900,14 +1033,21 @@ pub fn stop_all(cx: &mut App) {
 /// `WorkerTask.Stop` for the tasks `ids`: their uploads are told to stop.
 pub fn stop(ids: &[u64], cx: &mut App) {
     let mut stopping = false;
+    let mut queued = Vec::new();
     for t in AppState::get_mut(cx).tasks.iter_mut().filter(|t| ids.contains(&t.id)) {
         if let Some(c) = &t.upload_cancel {
             c.store(true, std::sync::atomic::Ordering::Relaxed);
             if matches!(t.status, TaskStatus::Preparing | TaskStatus::Working) {
                 t.status = TaskStatus::Stopping;
                 stopping = true;
+            } else if t.status == TaskStatus::InQueue {
+                queued.push(t.id);
             }
         }
+    }
+    // A queued task ends at once (`Stop` calls `OnTaskCompleted` for `InQueue`); the queue drops it.
+    for id in queued {
+        stop_before_upload(id, cx);
     }
     if stopping {
         crate::main_window::refresh(cx);
@@ -965,6 +1105,69 @@ mod tests {
         // A task that does not upload.
         assert!(!shows_after_upload_window(on, TaskJob::Download, true));
         assert!(!shows_after_upload_window(AfterUploadTasks::None, TaskJob::FileUpload, true));
+    }
+
+    #[test]
+    fn the_clipboard_is_cleared_before_the_jobs_that_copy_to_it() {
+        // A capture and a file upload with its file jobs clear it before those jobs; the rest as the upload starts.
+        let mut task = TaskSettings::default();
+        task.advanced_settings.get_or_insert_default().use_after_capture_tasks_during_file_upload = false;
+        assert!(cleared_before_jobs(TaskJob::Job, &task));
+        for job in [TaskJob::FileUpload, TaskJob::TextUpload, TaskJob::DownloadUpload, TaskJob::ShortenURL, TaskJob::ShareURL] {
+            assert!(!cleared_before_jobs(job, &task), "{job:?}");
+        }
+        task.advanced_settings.get_or_insert_default().use_after_capture_tasks_during_file_upload = true;
+        assert!(cleared_before_jobs(TaskJob::FileUpload, &task));
+        assert!(!cleared_before_jobs(TaskJob::TextUpload, &task));
+    }
+
+    #[test]
+    fn the_upload_limit_leaves_room_for_what_it_allows() {
+        // 0 is no limit; otherwise what the running tasks leave of it, none once they fill it.
+        assert_eq!(free_slots(0, 7), usize::MAX);
+        assert_eq!(free_slots(-1, 7), usize::MAX);
+        assert_eq!(free_slots(3, 1), 2);
+        assert_eq!(free_slots(3, 3), 0);
+        assert_eq!(free_slots(2, 5), 0);
+        // Queued, failed and done tasks don't count; preparing, working and stopping ones do.
+        assert!(is_working(TaskStatus::Preparing) && is_working(TaskStatus::Working) && is_working(TaskStatus::Stopping));
+        assert!(!is_working(TaskStatus::InQueue) && !is_working(TaskStatus::Completed) && !is_working(TaskStatus::Failed));
+    }
+
+    #[test]
+    fn a_failed_upload_is_tried_again_up_to_the_retry_count() {
+        use std::cell::Cell;
+        // Fails twice, then succeeds: with two retries the third try's result is kept, a wait before each retry.
+        let (tries, waits) = (Cell::new(0), Cell::new(0));
+        let attempt = || {
+            tries.set(tries.get() + 1);
+            tries.get() >= 3
+        };
+        let ok = with_retries(2, || false, |ok: &bool| !*ok, || waits.set(waits.get() + 1), attempt);
+        assert!(ok);
+        assert_eq!((tries.get(), waits.get()), (3, 2));
+        // One retry is not enough: the second failure is the result.
+        tries.set(0);
+        let ok = with_retries(1, || false, |ok: &bool| !*ok, || {}, || {
+            tries.set(tries.get() + 1);
+            false
+        });
+        assert!(!ok);
+        assert_eq!(tries.get(), 2);
+        // A success, or a stopped task, is not tried again.
+        tries.set(0);
+        let _ = with_retries(5, || false, |ok: &bool| !*ok, || {}, || {
+            tries.set(tries.get() + 1);
+            true
+        });
+        assert_eq!(tries.get(), 1);
+        tries.set(0);
+        let _ = with_retries(5, || true, |ok: &bool| !*ok, || {}, || {
+            tries.set(tries.get() + 1);
+            false
+        });
+        assert_eq!(tries.get(), 1);
+        assert_eq!((retry_count(-1), retry_count(0), retry_count(3)), (0, 0, 3));
     }
 
     #[test]
@@ -1124,6 +1327,7 @@ mod tests {
             shortened_url: None,
             progress: None,
             upload_cancel: None,
+            downloading: false,
             upload_result: None,
         }
     }
@@ -1321,6 +1525,17 @@ mod tests {
     }
 
     use serde_json::Value;
+
+    #[test]
+    fn an_upload_that_expected_a_url_and_got_none_fails() {
+        let expected = UploadResult { is_url_expected: true, ..Default::default() };
+        assert!(url_missing(false, &expected));
+        // Stopped, already failing, with a URL, or not expecting one (a shared folder copy): nothing added.
+        assert!(!url_missing(true, &expected));
+        assert!(!url_missing(false, &UploadResult { errors: vec!["x".into()], ..expected.clone() }));
+        assert!(!url_missing(false, &UploadResult { url: "https://a".into(), ..expected.clone() }));
+        assert!(!url_missing(false, &UploadResult { is_url_expected: false, ..Default::default() }));
+    }
 
     #[test]
     fn job_proxy_reads_the_settings() {

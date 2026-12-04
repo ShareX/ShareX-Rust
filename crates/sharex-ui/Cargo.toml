@@ -16,6 +16,9 @@ anyhow.workspace = true
 log.workspace = true
 # The save dialog's result (`save_dialog::SaveReceiver`), the same channel GPUI's own prompts answer on.
 futures-channel = "0.3"
+# Right-to-left text on Windows (#1284): the bidi levels and visual order (UAX #9) of the lines GPUI's DirectWrite
+# text system lays out, whose right-to-left runs it leaves in logical order.
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["std", "hardcoded-data"] }
 
 [target.'cfg(windows)'.dependencies]
 # ShareX's cursors (`sys/windows.rs`): GPUI's platform is wrapped, so its trait's types and the window handle are named.
@@ -38,9 +41,14 @@ windows-core = "0.62"
 # handle gives). GPUI already builds this version with `async-io`, `file_chooser` and `wayland`.
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser", "wayland"] }
 raw-window-handle = "0.6"
-# Window places, keeping on top, owners and the work area on X11 (`sys/x11.rs`): the version `sharex-capture` already
-# builds, its pure Rust connection and no extension.
-x11rb = { version = "0.13", default-features = false }
+# Window places, keeping on top, owners, the work area and the monitors on X11 (`sys/x11.rs`): the version
+# `sharex-capture` already builds, its pure Rust connection, and RandR for the monitor list (`GetMonitors`, as
+# Avalonia's X11 screens read it), which `sharex-record` already builds.
+x11rb = { version = "0.13", default-features = false, features = ["randr"] }
+# GPUI's platform is wrapped to place windows before they are mapped on X11 (`sys/linux_platform.rs`), so its trait's
+# types are named, as on Windows.
+smallvec = "1"
+serde_json.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Open and save dialogs with C# titles, start folders, and file types (`open_dialog`, `save_dialog`, #852, #1046):
@@ -54,6 +62,8 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "block2",
     "objc2-uniform-type-identifiers",
     "NSApplication",
+    # The current key event's key code, for the numeric keypad (`sys/macos_keypad.rs`).
+    "NSEvent",
     "NSOpenPanel",
     "NSPanel",
     "NSResponder",

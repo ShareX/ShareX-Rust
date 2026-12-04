@@ -22,6 +22,8 @@ sharex-imaging.workspace = true
 sharex-image-effects.workspace = true
 sharex-history.workspace = true
 sharex-history-ui.workspace = true
+# The effects' text through its glyph pipeline (`effect_text::install`).
+sharex-photo-editor.workspace = true
 sharex-photo-editor-ui.workspace = true
 sharex-pixel-editor-ui.workspace = true
 sharex-uploaders.workspace = true
@@ -55,6 +57,12 @@ unicode-linebreak = "0.1.5"
 dirs.workspace = true
 raw-window-handle = "0.6"
 
+[target.'cfg(unix)'.dependencies]
+# SIGINT, SIGTERM and SIGHUP as a stream, so a stopped ShareX can save and quit. Already in the build through
+# async-process.
+async-signal = "0.2"
+futures-lite = "2"
+
 [target.'cfg(windows)'.dependencies]
 # Display diagnostics also reads monitors, DPI, the display configuration, taskbars and the registry (Devices_Display,
 # HiDpi, Shell, Registry, SystemInformation, Threading).
@@ -66,6 +74,36 @@ windows = { version = "0.62", features = ["UI_ViewManagement", "Win32_Storage_Fi
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.27", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The system accent color (`NSColor.controlAccentColor` in sRGB under `NSApp.effectiveAppearance`) and its change
+# notification (`NSSystemColorsDidChangeNotification`), as Avalonia's native platform settings read them (#301). The
+# versions `sharex-ui` and `sharex-record` use; GPUI's macOS build already turns on every feature listed here.
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "alloc",
+    "block2",
+    "objc2-core-foundation",
+    "NSAppearance",
+    "NSApplication",
+    "NSColor",
+    "NSColorSpace",
+    "NSResponder",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "alloc",
+    "block2",
+    "NSNotification",
+    "NSObject",
+    "NSOperation",
+    "NSString",
+    # `AXIsProcessTrustedWithOptions`' options, for the Accessibility prompt (`sys/macos_accessibility.rs`).
+    "NSDictionary",
+    "NSValue",
+] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
