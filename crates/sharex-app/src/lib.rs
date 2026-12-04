@@ -708,6 +708,7 @@ pub fn run_detected(options: StartOptions, startup: sharex_core::paths::Personal
         }
     }
     startup_log::write(&paths, startup.detection_method.as_ref().map(ToString::to_string));
+    startup_log::write_flags(&options, &paths);
     // Linux and macOS: the passwords and tokens C# saves encrypted go to the system's secret store, not the file
     // (#1282). Asked for at the first save, so it costs the start nothing.
     if !paths.sandbox {
@@ -734,6 +735,13 @@ pub fn run_detected(options: StartOptions, startup: sharex_core::paths::Personal
     notification::init(cx);
     // ShareX keeps running in the tray when its windows close; `exit` quits.
     cx.set_quit_mode(gpui::QuitMode::Explicit);
+    cx.on_app_quit(|cx| {
+        close_sequence(cx);
+        async {}
+    })
+    .detach();
+    // `MainForm` answers `WM_QUERYENDSESSION` for `ENDSESSION_CLOSEAPP` with `RegisterApplicationRestart("-silent")`.
+    sys::register_restart_after_update_or_reboot();
     // A window the system closes is removed the way GPUI closes one itself (#1039).
     sharex_ui::native::close_windows_through_gpui(cx);
 
@@ -782,6 +790,7 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
     bind_clipboard_copy_image(cx);
     bind_upload_buffer_size(cx);
     bind_white_icon(cx);
+    bind_dev_mode_title(cx);
     // `RecentManager.InitItems`, before the main window lists its tasks.
     recent_tasks::init(cx);
     hotkeys::init(cx);
@@ -878,8 +887,38 @@ pub fn take_restart_request() -> Option<bool> {
 pub fn exit(cx: &mut App) {
     hotkeys::shutdown(cx);
     mouse_highlighter::stop(cx);
-    AppState::get_mut(cx).save();
+    // The app stops, which runs [`close_sequence`]; `main` writes "ShareX closed." after it.
     cx.quit();
+}
+
+/// `ApplicationLifecycle.OnHotkeyHostClosed` and `CloseSequence`, run as the app stops: after Exit, and when the system
+/// ends the session (Windows: `WM_ENDSESSION`, which GPUI turns into a shutdown, as `MainForm` runs `CloseSequence`):
+/// the running uploads stop and the settings are saved.
+fn close_sequence(cx: &mut App) {
+    log::info!("ShareX closing.");
+    upload::stop_all(cx);
+    AppState::get_mut(cx).save();
+}
+
+/// `ApplicationLifecycle.ForceClose`: Exit from the menus, the Exit ShareX hotkey and closing the main window with no
+/// tray icon. While a screen recording is active ShareX stays open and asks whether to abort the recording instead.
+pub fn force_close(cx: &mut App) {
+    if screen_recording::manager::is_recording_active(cx) {
+        message_box::show(recording_active_box(), None, |result, _, cx| {
+            if result == message_box::DialogResult::Yes {
+                screen_recording::manager::abort_recording(cx);
+            }
+        }, cx);
+        return;
+    }
+    exit(cx);
+}
+
+/// The question [`force_close`] asks while a screen recording is active.
+fn recording_active_box() -> message_box::MessageBox {
+    use message_box::{Buttons, Icon, MessageBox};
+    use sharex_l10n::{main as m, tr};
+    MessageBox::new(tr(m::ShareXCannotBeClosedWhileScreenRecordingIsActive), "ShareX", Buttons::YesNo).icon(Icon::Warning)
 }
 
 /// A stop signal quits as Exit does: the settings are saved and the global hotkeys removed.
@@ -1040,6 +1079,19 @@ fn bind_white_icon(cx: &mut App) {
     .detach();
 }
 
+/// `MainWindowIntegration.SetTitle(ApplicationInfo.Title)` (`ApplicationSettingsRuntime.ApplyCore`): turning
+/// developer mode on or off shows or hides the build in the main window's title and the tray icon's tooltip.
+fn bind_dev_mode_title(cx: &mut App) {
+    let shown = std::cell::Cell::new(AppState::get(cx).config.dev_mode);
+    cx.observe_global::<AppState>(move |cx| {
+        let dev_mode = AppState::get(cx).config.dev_mode;
+        if shown.replace(dev_mode) != dev_mode {
+            progress_ui::update(cx);
+        }
+    })
+    .detach();
+}
+
 /// Shares `ApplicationConfig.RecentColors` with the color pickers, and lets their screen color picker button pick
 /// from the frozen screen.
 pub fn init_color_pickers(cx: &mut App) {
@@ -1063,6 +1115,15 @@ pub fn apply_theme(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exit_during_a_recording_asks_whether_to_abort_it() {
+        let mb = recording_active_box();
+        assert_eq!(mb.text, "ShareX cannot be closed while screen recording is active.
+
+Do you want to abort the active screen recording?");
+        assert_eq!((mb.caption.as_str(), mb.buttons, mb.icon), ("ShareX", message_box::Buttons::YesNo, message_box::Icon::Warning));
+    }
     use sharex_core::input_key::InputKey;
     use sharex_core::settings::HotkeySettings;
     use std::sync::atomic::{AtomicU64, Ordering};
