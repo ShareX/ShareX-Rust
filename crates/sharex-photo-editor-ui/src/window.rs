@@ -673,10 +673,12 @@ impl PhotoEditorWindow {
             let (x, y) = frame.unwrap_or((f32::from(b.origin.x), f32::from(b.origin.y)));
             WindowShown::Normal(x, y, f32::from(b.size.width), f32::from(b.size.height))
         };
-        // On X11 GPUI's state can lag the maximized geometry it already reports: the window manager's is read.
-        let x11_maximized = frame.is_some() && sharex_ui::window_place::is_maximized(window);
+        // On X11 GPUI's state can lag the window manager's, which is read instead; a report it hasn't caught up with
+        // (maximized either way) keeps the last normal placement seen, as X11 has no restore rectangle.
+        let x11_maximized = frame.is_some().then(|| sharex_ui::window_place::is_maximized(window));
         match window.window_bounds() {
-            WindowBounds::Windowed(b) if !x11_maximized => layout::save_window_state(&mut self.settings, normal(b)),
+            WindowBounds::Fullscreen(_) => layout::save_window_state(&mut self.settings, WindowShown::Other),
+            WindowBounds::Windowed(b) if x11_maximized != Some(true) => layout::save_window_state(&mut self.settings, normal(b)),
             WindowBounds::Windowed(b) | WindowBounds::Maximized(b) => {
                 // GPUI keeps the bounds a maximized window restores to, which `SaveNormalWindowPlacement` stored while
                 // it was normal; on X11 those are the maximized bounds, so the last normal placement seen is kept.
@@ -684,9 +686,15 @@ impl PhotoEditorWindow {
                 if let Some(restore) = restore {
                     layout::save_window_state(&mut self.settings, restore);
                 }
-                layout::save_window_state(&mut self.settings, WindowShown::Maximized);
+                if x11_maximized == Some(false) {
+                    // Restored already: not maximized, even with no normal placement seen yet.
+                    if self.settings.remember_window_state {
+                        self.settings.window_state.is_maximized = false;
+                    }
+                } else {
+                    layout::save_window_state(&mut self.settings, WindowShown::Maximized);
+                }
             }
-            WindowBounds::Fullscreen(_) => layout::save_window_state(&mut self.settings, WindowShown::Other),
         }
         // `Panels.SaveLayout`.
         self.settings.panels = self.dock.saved_layout();
