@@ -603,7 +603,9 @@ mod locale_tests {
         assert_eq!(data.decimal.as_deref(), Some("."));
         assert_eq!(data.group.as_deref(), Some(","));
         assert_eq!(data.short_date.as_deref(), Some("MM/dd/yyyy"));
-        assert_eq!(data.long_time.as_deref(), Some("hh:mm:ss tt"));
+        // macOS's libc has a 24-hour `T_FMT` for en_US; glibc's is 12-hour.
+        let long_time = if cfg!(target_os = "macos") { "HH:mm:ss" } else { "hh:mm:ss tt" };
+        assert_eq!(data.long_time.as_deref(), Some(long_time));
         assert_eq!(data.am.as_deref(), Some("AM"));
         assert_eq!(data.get(LocaleItem::DayName(0)).as_deref(), Some("Monday"));
         assert_eq!(data.get(LocaleItem::AbbreviatedDayName(6)).as_deref(), Some("Sun"));
