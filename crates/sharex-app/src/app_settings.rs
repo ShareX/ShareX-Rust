@@ -298,10 +298,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
                 )
                 // `StackPanel Spacing="6"`, where the other cards keep 4.
                 .spacing(6.0)
-                .label_width(220.0)
-                // `TextBlock`s with the default `NoWrap`: a long translation (German, Arabic, Danish) stays on one line
-                // and is cut at the column's edge (#1315).
-                .single_line_labels(),
+                .label_width(220.0),
             ]
             .into_iter()
             // `UpdatesVisible`: `SystemOptions.DisableUpdateCheck` hides the Updates card.
