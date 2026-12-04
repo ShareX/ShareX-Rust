@@ -61,8 +61,9 @@ impl LayerFocus {
 /// no row for the new layer in the Layers panel, and the layer that was active before it marked and shown in the
 /// panels (measured on the C# Photo editor: only Background until a commit; after Escape the layer is gone anyway).
 /// Our panels are drawn from the document each frame, so they leave the layer out and show the old focus for as long
-/// as the document is as the editing left it. Anything else that changes the layers or their focus (an undo, a click
-/// in the Layers panel) shows them as they are, as the `RefreshPanels` after it does in C#.
+/// as the document is as the editing left it. Anything else that changes the layers, their focus or the history (an
+/// undo, a click in the Layers panel, a layer's visibility or lock changed) shows them as they are, as the
+/// `RefreshPanels` after it (`Commit`, `AfterHistoryChange`) does in C#.
 #[derive(Clone, Debug)]
 pub(crate) struct PanelFreeze {
     document: u64,
@@ -70,17 +71,21 @@ pub(crate) struct PanelFreeze {
     before: LayerFocus,
     after: LayerFocus,
     layers: Vec<(LayerId, usize)>,
+    history: u64,
 }
 
 impl PanelFreeze {
     /// For the new `layer`, just added to `doc`, which had `before` until then.
     pub(crate) fn new(doc: &PhotoDocument, layer: LayerId, before: LayerFocus) -> Self {
-        PanelFreeze { document: doc.id(), layer, before, after: LayerFocus::of(doc), layers: doc.layer_list_top_down() }
+        PanelFreeze { document: doc.id(), layer, before, after: LayerFocus::of(doc), layers: doc.layer_list_top_down(), history: doc.history().revision() }
     }
 
     /// The layer the panels leave out and the focus they show, while `doc` is as the editing left it.
     pub(crate) fn shown(&self, doc: &PhotoDocument) -> Option<(LayerId, &LayerFocus)> {
-        let unchanged = doc.id() == self.document && LayerFocus::of(doc) == self.after && doc.layer_list_top_down() == self.layers;
+        let unchanged = doc.id() == self.document
+            && doc.history().revision() == self.history
+            && LayerFocus::of(doc) == self.after
+            && doc.layer_list_top_down() == self.layers;
         unchanged.then_some((self.layer, &self.before))
     }
 }
@@ -127,24 +132,19 @@ const AREA_PADDING: f32 = 4.0;
 /// its text by what it lacks; its bar sees that scroll and this much more (`EditorScrollbarLayout::new`).
 const KIT_MARGIN: f32 = 10.0;
 
-/// Where the text area starts, from the box's left edge, and how wide it is, in a box `width` wide (its text's room)
-/// with its text aligned `align`.
+/// Where the text area starts, from the box's left edge, and how wide it is, in a box `width` wide (its text's room).
 ///
 /// The area pads its text by [`AREA_PADDING`], which it takes back so the text sits where the box's does. A box sized
 /// to its text (`fits`: inline and not a paragraph, as `TextBox` sizes to its text) leaves less than
 /// [`KIT_MARGIN`] past the text, so GPUI Kit would scroll the text a little and show a thumb for that, where the
-/// reference's box never scrolls (#1254). There the area has [`KIT_MARGIN`] more room, on the side away from the
-/// text's alignment (half on each side when it is centred), outside the box, which clips it: the text stays where it
-/// is and nothing scrolls. A paragraph's box wraps at its own width, and the box below vertical text is a fixed 260
-/// that scrolls as the reference's does.
-fn area_span(width: f32, align: TextAlignment, fits: bool) -> (f32, f32) {
-    let (before, after) = match (fits, align) {
-        (false, _) => (0.0, 0.0),
-        (true, TextAlignment::Center) => (KIT_MARGIN / 2.0, KIT_MARGIN / 2.0),
-        (true, TextAlignment::Right) => (KIT_MARGIN, 0.0),
-        (true, _) => (0.0, KIT_MARGIN),
-    };
-    (-(AREA_PADDING + before), width + 2.0 * AREA_PADDING + before + after)
+/// reference's box never scrolls (#1254). There the area has [`KIT_MARGIN`] more room on its right, outside the box,
+/// which clips it: the text stays where it is and nothing scrolls. GPUI Kit lays out and scrolls a text area's lines
+/// from their start edge whatever the box's alignment (`TextAlign` applies to single-line inputs only), so the room
+/// goes on the right for centred and right-aligned text too. A paragraph's box wraps at its own width, and the box
+/// below vertical text is a fixed 260 that scrolls as the reference's does.
+fn area_span(width: f32, fits: bool) -> (f32, f32) {
+    let after = if fits { KIT_MARGIN } else { 0.0 };
+    (-AREA_PADDING, width + 2.0 * AREA_PADDING + after)
 }
 
 impl PhotoEditorWindow {
@@ -296,7 +296,7 @@ impl PhotoEditorWindow {
         // the reference's does (measured); its text size is the box's (the area's style comes last).
         // It is wider than the box, clipped by it, so its text never scrolls ([`area_span`]).
         // ShareX's text box flyout on a right press, as every text box has it.
-        let (left, area_width) = area_span(width, align, place.width.is_none());
+        let (left, area_width) = area_span(width, place.width.is_none());
         let area = sharex_ui::text_menu::textarea(
             gpui::component::Sizable::with_size(Textarea::new(&input).appearance(false), gpui::component::Size::XSmall)
                 .w(px(area_width))
@@ -340,12 +340,9 @@ mod tests {
 
     /// How far GPUI Kit scrolls the text of an area that doesn't wrap, and the range its bar sees beyond that, for a
     /// line `line` wide in a text room `room` wide (`TextElement::prepaint`'s scroll size, `EditorScrollbarLayout::new`;
-    /// as `sharex_ui::scroll_bar`'s tests model it).
-    fn kit_scroll(line: f32, room: f32, align: TextAlignment) -> (f32, f32) {
-        let scroll_w = match align {
-            TextAlignment::Left | TextAlignment::Justify if line + KIT_MARGIN > room => line + KIT_MARGIN,
-            _ => line,
-        };
+    /// as `sharex_ui::scroll_bar`'s tests model it). A text area's alignment is always the kit's `TextAlign::Left`.
+    fn kit_scroll(line: f32, room: f32) -> (f32, f32) {
+        let scroll_w = if line + KIT_MARGIN > room { line + KIT_MARGIN } else { line };
         let text = (scroll_w - room).max(0.0);
         let bar = (scroll_w + AREA_PADDING + KIT_MARGIN) - (room + AREA_PADDING);
         (text, bar.max(0.0))
@@ -357,26 +354,20 @@ mod tests {
         // border and caret), at least 20 wide.
         for line in [4.0f32, 17.0, 96.0, 1800.0] {
             let width = (line + 8.0).max(20.0);
-            for align in [TextAlignment::Left, TextAlignment::Center, TextAlignment::Right] {
-                // As it was: unless the 20 left room, the thumb showed (and left-aligned text scrolled 2px).
-                let before = kit_scroll(line, width, align);
-                assert_eq!(before.1 > 0.0, width == line + 8.0, "{line} {align:?}: {before:?}");
-                let (left, area) = area_span(width, align, true);
-                let room = area - 2.0 * AREA_PADDING;
-                assert_eq!(kit_scroll(line, room, align), (0.0, 0.0), "{line} {align:?}");
-                // The text's room keeps the box's place for its alignment: its start, middle or end.
-                let start = left + AREA_PADDING;
-                let (box_at, room_at) = match align {
-                    TextAlignment::Center => (width / 2.0, start + room / 2.0),
-                    TextAlignment::Right => (width, start + room),
-                    _ => (0.0, start),
-                };
-                assert_eq!(room_at, box_at, "{line} {align:?}");
-            }
+            // As it was: unless the 20 left room, the thumb showed (and the text scrolled 2px).
+            let before = kit_scroll(line, width);
+            assert_eq!(before.1 > 0.0, width == line + 8.0, "{line}: {before:?}");
+            let (left, area) = area_span(width, true);
+            let room = area - 2.0 * AREA_PADDING;
+            assert_eq!(kit_scroll(line, room), (0.0, 0.0), "{line}");
+            // The text starts at the box's left, as it did, for every alignment (the kit lays a text area's lines out
+            // from their start): only the room past it grows, outside the box.
+            assert_eq!(left + AREA_PADDING, 0.0, "{line}");
+            assert_eq!(room, width + KIT_MARGIN, "{line}");
         }
         // A paragraph wraps at its box's width, and the box below vertical text scrolls as the reference's does: their
         // areas are the box's.
-        assert_eq!(area_span(260.0, TextAlignment::Left, false), (-AREA_PADDING, 260.0 + 2.0 * AREA_PADDING));
+        assert_eq!(area_span(260.0, false), (-AREA_PADDING, 260.0 + 2.0 * AREA_PADDING));
     }
 
     /// A document with its Background, and a new type layer added over it as the Type tool adds one, with the focus
@@ -433,5 +424,13 @@ mod tests {
         assert!(freeze.shown(&doc).is_none());
         // Another document.
         assert!(freeze.shown(&PhotoDocument::new(10, 10)).is_none());
+        // A change recorded in the history that leaves the layers and their focus as they were (Background's eye).
+        let (mut doc, background, id, before) = new_type_layer();
+        let freeze = PanelFreeze::new(&doc, id, before);
+        if let Some(l) = doc.find_layer_mut(background) {
+            l.visible = !l.visible;
+        }
+        doc.commit("Hide Layer");
+        assert!(freeze.shown(&doc).is_none());
     }
 }

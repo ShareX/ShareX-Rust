@@ -380,27 +380,29 @@ impl PhotoEditorWindow {
     /// The header (`header`): the blend combo, Opacity and its box over Lock with its buttons, Fill and its box.
     fn layers_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let has_doc = self.active.is_some();
-        let active = self.active_doc().and_then(|d| d.active()).map(|l| (l.blend_mode, l.is_group(), [l.lock_transparency, l.lock_pixels, l.lock_position, l.lock_all]));
+        let active = self.active_doc().and_then(|d| d.active()).map(|l| (l.blend_mode, l.is_group(), [l.lock_transparency, l.lock_pixels, l.lock_position, l.lock_all], l.id()));
         let blend = self.blend_combo(active.map(|a| a.0), active.is_some_and(|a| a.1), window, cx);
         let opacity = self.percent_box(Percent::Opacity, has_doc, window, cx);
         let fill = self.percent_box(Percent::Fill, has_doc, window, cx);
         let percent = || label("%").text_color(hsla(c::TEXT_DIM));
-        // `RefreshHeader` adds the lock buttons only for an active layer.
-        let locks = active.map(|a| a.2).map(|on| {
+        // `RefreshHeader` adds the lock buttons only for an active layer, each changing the layer it was made for (the
+        // panel shows the one active before a new type layer while its text is edited, `PanelFreeze`); the blend combo
+        // and the boxes change the document's active layer when they change, as C#'s do.
+        let locks = active.map(|a| (a.2, a.3)).map(|(on, id)| {
             let buttons = [
                 (s::LayersPanel_LockTransparentPixels, icons::LOCK_TRANSPARENCY),
                 (s::LayersPanel_LockImagePixels, icons::LOCK_PIXELS),
                 (s::LayersPanel_LockPosition, icons::LOCK_POSITION),
                 (s::LayersPanel_LockAll, icons::LOCK),
             ];
-            buttons.into_iter().enumerate().map(move |(n, (tip, key))| (n, tr(tip), key, on[n]))
+            buttons.into_iter().enumerate().map(move |(n, (tip, key))| (n, tr(tip), key, on[n], id))
         });
-        let locks = div().flex_1().min_w_0().flex().items_center().children(locks.into_iter().flatten().map(|(n, tip, key, checked)| {
+        let locks = div().flex_1().min_w_0().flex().items_center().children(locks.into_iter().flatten().map(|(n, tip, key, checked, id)| {
             controls::icon_button(("pe-layer-lock", n), tip, key, 16.0, (24.0, 22.0), checked)
                 .tip_styled(tip, crate::window::tooltip_style())
                 .on_click(cx.listener(move |v, _, _, cx| {
                     let Some(entry) = v.active_entry_mut() else { return };
-                    let Some(layer) = entry.doc.active_mut() else { return };
+                    let Some(layer) = entry.doc.find_layer_mut(id) else { return };
                     let field = match n {
                         0 => &mut layer.lock_transparency,
                         1 => &mut layer.lock_pixels,
