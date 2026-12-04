@@ -562,9 +562,12 @@ fn try_open(cx: &mut App) -> anyhow::Result<()> {
         let handle = match opened {
             Ok(h) => h,
             Err(e) => {
-                let opened: Vec<AnyWindowHandle> = state.update(cx, |st, _| st.slots.drain().map(|(_, (_, h))| h).collect());
+                let (opened, keyboard): (Vec<AnyWindowHandle>, _) = state.update(cx, |st, _| (st.slots.drain().map(|(_, (_, h))| h).collect(), st.keyboard.take()));
                 for h in opened {
                     let _ = h.update(cx, |_, window, _| window.remove_window());
+                }
+                if let Some(keyboard) = keyboard {
+                    keyboard.give_back();
                 }
                 return Err(e);
             }

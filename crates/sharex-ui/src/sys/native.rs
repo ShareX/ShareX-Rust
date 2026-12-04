@@ -400,7 +400,7 @@ pub fn placed_owner(window: &Window) -> Option<Owner> {
 }
 
 /// The keyboard focus a full-screen overlay took on X11 ([`take_overlay_keyboard`]), to give back as it closes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 #[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
 pub struct TakenKeyboard {
     window: u32,

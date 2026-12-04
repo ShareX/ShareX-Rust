@@ -459,12 +459,15 @@ fn try_open(options: ScreenColorPickerOptions, done: Done, cx: &mut App) -> Resu
                 });
             }
             Err(e) => {
-                let (opened, done) = state.update(cx, |st, _| {
+                let (opened, done, keyboard) = state.update(cx, |st, _| {
                     st.closing = true;
-                    (st.slots.drain().map(|(_, (_, h))| h).collect::<Vec<AnyWindowHandle>>(), st.done.take())
+                    (st.slots.drain().map(|(_, (_, h))| h).collect::<Vec<AnyWindowHandle>>(), st.done.take(), st.keyboard.take())
                 });
                 for h in opened {
                     let _ = h.update(cx, |_, window, _| window.remove_window());
+                }
+                if let Some(keyboard) = keyboard {
+                    keyboard.give_back();
                 }
                 return Err((e, done.unwrap_or_else(|| Box::new(|_, _| {}))));
             }
@@ -558,6 +561,7 @@ mod tests {
                             closing: false,
                             close_watch: None,
                             layer: false,
+                            keyboard: None,
                         });
                         picker.update(cx, |this, cx| {
                             this.complete(incoming, cx);
