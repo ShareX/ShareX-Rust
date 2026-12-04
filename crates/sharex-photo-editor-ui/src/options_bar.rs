@@ -631,6 +631,8 @@ impl PhotoEditorWindow {
     ) -> gpui::Stateful<gpui::Div> {
         let value = value.clamp(min, max);
         let state = self.number_state(id, min, max, increment, format, value, window, cx);
+        // `NumericUpDown`: leaving it or Enter writes its text back, which clears its undo steps.
+        sharex_ui::text_undo::number_box(&state, cx);
         // The tool's value is the box's (`Value = get()` when the bar is built).
         if let Some(b) = self.options.numbers.get(id) {
             b.value.set(value);

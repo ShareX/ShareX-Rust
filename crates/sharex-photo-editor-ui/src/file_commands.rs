@@ -362,6 +362,8 @@ impl QualityForm {
     pub fn new(quality: Rc<Cell<i32>>, window: &mut Window, cx: &mut gpui::App) -> Entity<Self> {
         cx.new(|cx| {
             let input = cx.new(|cx| gpui::component::input::InputState::new(window, cx).default_value(quality.get().to_string()));
+            // `NumericUpDown`: leaving it or Enter writes its text back, which clears its undo steps.
+            sharex_ui::text_undo::number_box(&input, cx);
             let q = quality.clone();
             let change = cx.subscribe_in(&input, window, move |_, input, e: &gpui::component::input::InputEvent, window, cx| {
                 use gpui::component::input::InputEvent;
@@ -372,15 +374,16 @@ impl QualityForm {
                             cx.notify();
                         }
                     }
-                    // `NumericUpDown` shows the value it took (clamped to its range) once it loses the focus.
-                    InputEvent::Blur => {
+                    // `NumericUpDown` shows the value it took (clamped to its range) once it loses the focus. GPUI also
+                    // blurs when the window is deactivated, where Avalonia keeps the focus: the box is left as it is.
+                    InputEvent::Blur if !gpui::Focusable::focus_handle(input.read(cx), cx).is_focused(window) => {
                         let shown = q.get().to_string();
                         if input.read(cx).value().trim() != shown {
                             input.update(cx, |state, cx| state.set_value(shown, window, cx));
                         }
                     }
                     // Enter goes on to the dialog, whose default button takes it.
-                    InputEvent::PressEnter { .. } | InputEvent::Focus => {}
+                    InputEvent::Blur | InputEvent::PressEnter { .. } | InputEvent::Focus => {}
                 }
             });
             QualityForm { quality, input, slider_focus: cx.focus_handle().tab_stop(true), slider: Default::default(), _change: change }
@@ -414,6 +417,10 @@ impl Render for QualityForm {
                 };
                 cx.stop_propagation();
                 let v = (q.get() + delta).clamp(1, 100);
+                // At the end of the range the spinner doesn't spin (`ValidSpinDirection`): the text stays as typed.
+                if v == q.get() {
+                    return;
+                }
                 q.set(v);
                 input.update(cx, |state, cx| state.set_value(v.to_string(), window, cx));
                 cx.notify();

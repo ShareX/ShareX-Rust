@@ -45,6 +45,7 @@ pub mod text_area;
 pub mod text_links;
 pub mod text_menu;
 pub mod text_selection;
+pub mod text_undo;
 pub mod tooltip;
 pub mod vector;
 pub mod wheel;
@@ -116,6 +117,7 @@ impl Theme {
         date_picker::init(cx);
         cx.set_global(Theme::new(kind));
         text_selection::init(cx);
+        text_undo::init(cx);
     }
 }
 

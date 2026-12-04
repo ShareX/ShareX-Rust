@@ -335,6 +335,8 @@ impl PixelEditorWindow {
         let value = self.editor.sprite().map(|s| s.frames[s.active_frame() as usize].duration);
         if self.timeline.duration.is_none() {
             let state = cx.new(|cx| InputState::new(window, cx).default_value(value.map(|v| v.to_string()).unwrap_or_default()));
+            // `NumericUpDown`: leaving it or Enter writes its text back, which clears its undo steps.
+            sharex_ui::text_undo::number_box(&state, cx);
             // `ValueChanged`: text that is a number in the range sets the selected frames' duration at once.
             let subscription = cx.subscribe_in(&state, window, |v, state, e: &InputEvent, _, cx| match e {
                 InputEvent::Change => {

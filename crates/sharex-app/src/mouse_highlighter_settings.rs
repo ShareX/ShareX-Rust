@@ -187,6 +187,8 @@ impl MouseHighlighterSettings {
             let (min, max, _) = n.range();
             let number = NumberBox::new(n.get(&options), min, max);
             let state = cx.new(|cx| InputState::new(window, cx).default_value(n.shown(&number)));
+            // `NumericUpDown`: leaving it or Enter writes its text back, which clears its undo steps.
+            sharex_ui::text_undo::number_box(&state, cx);
             subscriptions.push(cx.subscribe_in(&state, window, move |this: &mut Self, state, e: &InputEvent, _, cx| match e {
                 // `NumericUpDown` takes a typed number in its range as it is typed; other text stores nothing and stops
                 // the spinner until the box is left or Enter is pressed.
