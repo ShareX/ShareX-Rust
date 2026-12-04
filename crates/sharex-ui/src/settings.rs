@@ -50,6 +50,9 @@ pub enum Row {
     /// `step`: what a spinner button adds (`Increment`, 1 unless [`Row::step`] sets it). `single`: the setting is a
     /// `float` ([`Row::single`]).
     Number { label: SharedString, min: f64, max: f64, step: f64, single: bool, get: Get<f64>, set: Set<f64>, suffix: Option<SharedString>, enabled: Option<Get<bool>> },
+    /// A width and a height on one row ([`Row::size`]): the label, two number boxes with a `×` between them, and a
+    /// `Button.compact` after them that resets both ([`Row::reset`]).
+    Size { label: SharedString, width: NumberSpec, height: NumberSpec, reset: Option<(SharedString, Action)>, enabled: Option<Get<bool>> },
     /// `Button.compact`s in a row ([`Row::button`], [`Row::buttons`]).
     Buttons { buttons: Vec<(SharedString, Action)>, enabled: Option<Get<bool>> },
     /// A text box with buttons after it (`Grid ColumnDefinitions="*,Auto,Auto"`), like a path with Browse and Open.
@@ -76,6 +79,36 @@ pub enum Row {
     /// A label with anything built on render in the control column (`Row(label, control)` with a control the
     /// other rows don't cover, such as a preview `TextBlock`).
     LabeledCustom { label: SharedString, build: Build },
+}
+
+/// A number box's setting and its range ([`Row::Size`]).
+pub struct NumberSpec {
+    pub min: f64,
+    pub max: f64,
+    /// What a spinner button adds (`Increment`).
+    pub step: f64,
+    /// The setting is a `float` ([`Row::single`]).
+    pub single: bool,
+    pub get: Get<f64>,
+    pub set: Set<f64>,
+}
+
+/// The text a number box over `value` shows (`NumericUpDown.Text`).
+fn number_text(value: f64, min: f64, max: f64, single: bool) -> String {
+    let number = NumberBox::new(value, min, max);
+    if single { number.single() } else { number }.text()
+}
+
+impl NumberSpec {
+    /// The text its box shows now.
+    fn text(&self, cx: &App) -> String {
+        number_text((self.get)(cx), self.min, self.max, self.single)
+    }
+
+    /// An integer setting from `min` to `max`, stepped by 1.
+    pub fn new(min: f64, max: f64, get: impl Fn(&App) -> f64 + 'static, set: impl Fn(f64, &mut App) + 'static) -> Self {
+        Self { min, max, step: 1.0, single: false, get: Rc::new(get), set: Rc::new(set) }
+    }
 }
 
 impl Row {
@@ -126,6 +159,21 @@ impl Row {
 
     pub fn number(label: impl Into<SharedString>, min: f64, max: f64, get: impl Fn(&App) -> f64 + 'static, set: impl Fn(f64, &mut App) + 'static) -> Self {
         Row::Number { label: label.into(), min, max, step: 1.0, single: false, get: Rc::new(get), set: Rc::new(set), suffix: None, enabled: None }
+    }
+
+    /// A width and a height on one row (`Grid ColumnDefinitions="180,130,Auto,130,Auto"`: the label, the width's
+    /// `NumericUpDown`, a `×` and the height's), such as Application settings' Thumbnail size.
+    pub fn size(label: impl Into<SharedString>, width: NumberSpec, height: NumberSpec) -> Self {
+        Row::Size { label: label.into(), width, height, reset: None, enabled: None }
+    }
+
+    /// A `Button.compact` after a [`Row::size`]'s boxes, labelled `text`, that runs `action` (Reset, which puts both
+    /// back to their defaults). The boxes then show what it stored.
+    pub fn reset(self, text: impl Into<SharedString>, action: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        match self {
+            Row::Size { label, width, height, enabled, .. } => Row::Size { label, width, height, reset: Some((text.into(), Rc::new(action))), enabled },
+            r => r,
+        }
     }
 
     /// A number box's spinner step (`Increment`).
@@ -245,6 +293,7 @@ impl Row {
             | Row::Text { enabled, .. }
             | Row::TextArea { enabled, .. }
             | Row::Number { enabled, .. }
+            | Row::Size { enabled, .. }
             | Row::Buttons { enabled, .. }
             | Row::TextButtons { enabled, .. }
             | Row::Menu { enabled, .. }
@@ -289,6 +338,7 @@ impl Row {
             Row::Text { label, get, set, password, code_menu, .. } => Row::Text { label, get, set, password, code_menu, enabled: e },
             Row::TextArea { label, get, set, min_height, .. } => Row::TextArea { label, get, set, min_height, enabled: e },
             Row::Number { label, min, max, step, single, get, set, suffix, .. } => Row::Number { label, min, max, step, single, get, set, suffix, enabled: e },
+            Row::Size { label, width, height, reset, .. } => Row::Size { label, width, height, reset, enabled: e },
             Row::Buttons { buttons, .. } => Row::Buttons { buttons, enabled: e },
             Row::Color { label, get, set, .. } => Row::Color { label, get, set, enabled: e },
             Row::TextButtons { get, set, buttons, spacing, height, .. } => Row::TextButtons { get, set, buttons, spacing, height, enabled: e },
@@ -319,7 +369,7 @@ impl Row {
     /// boxes, text boxes, sliders and number boxes have no name). A check box is named after its own text.
     pub(crate) fn control_name(&self) -> SharedString {
         match self {
-            Row::Check { label, .. } | Row::Number { label, .. } => label.clone(),
+            Row::Check { label, .. } | Row::Number { label, .. } | Row::Size { label, .. } => label.clone(),
             Row::Combo { label, .. } | Row::Text { label, .. } | Row::TextArea { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.clone().unwrap_or_default(),
             Row::Visible { row, .. } | Row::Searched { row, .. } | Row::Tip { row, .. } => row.control_name(),
             _ => SharedString::default(),
@@ -328,7 +378,7 @@ impl Row {
 
     fn label(&self) -> Option<&str> {
         match self {
-            Row::Check { label, .. } | Row::Number { label, .. } | Row::LabeledCustom { label, .. } => Some(label),
+            Row::Check { label, .. } | Row::Number { label, .. } | Row::Size { label, .. } | Row::LabeledCustom { label, .. } => Some(label),
             Row::Combo { label, .. } | Row::Text { label, .. } | Row::TextArea { label, .. } | Row::Menu { label, .. } | Row::Color { label, .. } => label.as_deref(),
             Row::Hint(t) => Some(t),
             Row::Visible { row, .. } | Row::Searched { row, .. } | Row::Tip { row, .. } => row.label(),
@@ -356,10 +406,17 @@ impl Row {
             Row::Combo { options, .. } => out.extend(options.iter().map(|o| o.to_string())),
             Row::Number { min, max, single, get, suffix, .. } => {
                 if let Some(cx) = cx {
-                    let number = NumberBox::new(get(cx), *min, *max);
-                    out.push(if *single { number.single() } else { number }.text());
+                    out.push(number_text(get(cx), *min, *max, *single));
                 }
                 out.extend(suffix.as_ref().map(|s| s.to_string()));
+            }
+            Row::Size { width, height, reset, .. } => {
+                if let Some(cx) = cx {
+                    for spec in [width, height] {
+                        out.push(spec.text(cx));
+                    }
+                }
+                out.extend(reset.as_ref().map(|(l, _)| l.to_string()));
             }
             Row::Buttons { buttons, .. } | Row::TextButtons { buttons, .. } => out.extend(buttons.iter().map(|(l, _)| l.to_string())),
             Row::Menu { text, .. } => out.extend(cx.map(|cx| text(cx).to_string())),
@@ -887,6 +944,95 @@ impl SettingsView {
         state
     }
 
+    /// A `NumericUpDown.form-control` over `spec`'s setting, at `key`, named `name` for screen readers, with `suffix`
+    /// after it ([`Row::suffix`]).
+    #[allow(clippy::too_many_arguments)]
+    fn number_box(&mut self, key: &str, name: SharedString, spec: &NumberSpec, suffix: Option<SharedString>, enabled: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = Theme::get(cx).palette.clone();
+        let d = self.density.clone().unwrap_or_else(|| Theme::get(cx).density.clone());
+        let on_change = self.on_change.clone();
+        let NumberSpec { min, max, step: increment, single, get, set } = spec;
+        let value = get(cx);
+        let (min, max, increment, single) = (*min, *max, crate::numeric::Decimal::from_f64(*increment), *single);
+        // `NumericUpDown`'s own value beside its text ([`crate::numeric`]).
+        let number = self
+            .numbers
+            .entry(key.to_string())
+            .or_insert_with(|| {
+                let b = NumberBox::new(value, min, max);
+                Rc::new(RefCell::new(if single { b.single() } else { b }))
+            })
+            .clone();
+        let set_text: Set<String> = {
+            let (set, get, number) = (set.clone(), get.clone(), number.clone());
+            Rc::new(move |text: String, cx: &mut App| {
+                let typed = number.borrow_mut().typed(&text);
+                if let Some(v) = typed {
+                    set(v, cx);
+                    number.borrow_mut().stored_here(get(cx));
+                }
+            })
+        };
+        let stored: Get<String> = {
+            let get = get.clone();
+            Rc::new(move |cx: &App| format_number(get(cx)))
+        };
+        let on_enter: Rc<dyn Fn()> = {
+            let number = number.clone();
+            Rc::new(move || number.borrow_mut().entered())
+        };
+        let state = self.input(key, number.borrow().text(), set_text, stored, false, Some(on_enter), window, cx);
+        // Leaving it or Enter writes its text back, which clears its undo steps.
+        crate::text_undo::number_box(&state, cx);
+        // Left (Tab, a click elsewhere, the window deactivated, as Avalonia clears the focus then), the box shows its
+        // value, so a number that was refused or written in another form doesn't stay. A change made elsewhere waits
+        // while the box is being edited.
+        let editing = window.is_window_active() && state.focus_handle(cx).is_focused(window);
+        let shown = number.borrow_mut().render(value, editing);
+        if let Some(text) = shown
+            && state.read(cx).value().as_ref() != text
+        {
+            state.update(cx, |s, cx| s.set_value(text, window, cx));
+        }
+        crate::focus::skip_input(&state, !enabled, cx);
+        let step = |up: bool| {
+            let (set, get, number, state) = (set.clone(), get.clone(), number.clone(), state.clone());
+            let on_change = on_change.clone();
+            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                let spun = number.borrow_mut().spin(up, increment);
+                let Some((v, text)) = spun else { return };
+                set(v, cx);
+                // The box shows what it stepped to, even where the setting keeps it in another form.
+                number.borrow_mut().stored_here(get(cx));
+                on_change(cx);
+                state.update(cx, |s, cx| s.set_value(text, window, cx));
+            }
+        };
+        // A `Spinner` with RangeValue for screen readers, as Avalonia's `NumericUpDown`, named after its label; Increment
+        // and Decrement step it as the spinner's buttons do, while it is enabled.
+        let on_step: Rc<dyn Fn(bool, &mut Window, &mut App)> = {
+            let (up, down) = (Rc::new(step(true)), Rc::new(step(false)));
+            Rc::new(move |increment, window, cx| {
+                if !enabled {
+                    return;
+                }
+                let click = gpui::ClickEvent::default();
+                if increment { up(&click, window, cx) } else { down(&click, window, cx) }
+            })
+        };
+        let spin = crate::a11y::RangeA11y::new(name.clone(), number.borrow().value().unwrap_or(value), min, max, increment.to_f64());
+        let spin_dirs = (number.borrow().can_spin(true), number.borrow().can_spin(false));
+        let input = div()
+            .child(crate::text_menu::input(crate::a11y::text_input(frame_input(&state), name).text_center().readonly(!enabled), &state))
+            .child(reveal_input(&state, cx));
+        // `NumericUpDown.form-control`: width 130, height `NumberBoxHeight` (40), a spinner on the right.
+        let number_box = crate::form::number_box_spin(key, enabled, spin_dirs, 130.0, input, step(true), step(false), &p, &d);
+        spin.apply(div().id(SharedString::from(format!("{key}-number"))), gpui::Role::SpinButton, on_step)
+            .flex()
+            .child(with_suffix(number_box.into_any_element(), suffix, &p))
+            .into_any_element()
+    }
+
     fn row(&mut self, key: String, row: &Row, label_width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Theme::get(cx).palette.clone();
         let d = self.density.clone().unwrap_or_else(|| Theme::get(cx).density.clone());
@@ -1028,90 +1174,29 @@ impl SettingsView {
                     .into_any_element();
                 labeled(label, div().flex_1().flex().child(control).into_any_element(), true)
             }
-            Row::Number { label, min, max, step: increment, single, get, set, suffix, enabled } => {
-                let value = get(cx);
+            Row::Number { label, min, max, step, single, get, set, suffix, enabled } => {
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
-                let (min, max, increment) = (*min, *max, crate::numeric::Decimal::from_f64(*increment));
-                // `NumericUpDown`'s own value beside its text ([`crate::numeric`]).
-                let single = *single;
-                let number = self
-                    .numbers
-                    .entry(key.clone())
-                    .or_insert_with(|| {
-                        let b = NumberBox::new(value, min, max);
-                        Rc::new(RefCell::new(if single { b.single() } else { b }))
-                    })
-                    .clone();
-                let set_text: Set<String> = {
-                    let (set, get, number) = (set.clone(), get.clone(), number.clone());
-                    Rc::new(move |text: String, cx: &mut App| {
-                        let typed = number.borrow_mut().typed(&text);
-                        if let Some(v) = typed {
-                            set(v, cx);
-                            number.borrow_mut().stored_here(get(cx));
-                        }
-                    })
-                };
-                let stored: Get<String> = {
-                    let get = get.clone();
-                    Rc::new(move |cx: &App| format_number(get(cx)))
-                };
-                let on_enter: Rc<dyn Fn()> = {
-                    let number = number.clone();
-                    Rc::new(move || number.borrow_mut().entered())
-                };
-                let state = self.input(&key, number.borrow().text(), set_text, stored, false, Some(on_enter), window, cx);
-                // Leaving it or Enter writes its text back, which clears its undo steps.
-                crate::text_undo::number_box(&state, cx);
-                // Left (Tab, a click elsewhere, the window deactivated, as Avalonia clears the focus then), the box
-                // shows its value, so a number that was refused or written in another form doesn't stay. A change
-                // made elsewhere waits while the box is being edited.
-                let editing = window.is_window_active() && state.focus_handle(cx).is_focused(window);
-                let shown = number.borrow_mut().render(value, editing);
-                if let Some(text) = shown
-                    && state.read(cx).value().as_ref() != text
-                {
-                    state.update(cx, |s, cx| s.set_value(text, window, cx));
-                }
-                crate::focus::skip_input(&state, !enabled, cx);
-                let step = |up: bool| {
-                    let (set, get, number, state) = (set.clone(), get.clone(), number.clone(), state.clone());
-                    let on_change = on_change.clone();
-                    move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                        let spun = number.borrow_mut().spin(up, increment);
-                        let Some((v, text)) = spun else { return };
-                        set(v, cx);
-                        // The box shows what it stepped to, even where the setting keeps it in another form.
-                        number.borrow_mut().stored_here(get(cx));
-                        on_change(cx);
-                        state.update(cx, |s, cx| s.set_value(text, window, cx));
-                    }
-                };
-                // A `Spinner` with RangeValue for screen readers, as Avalonia's `NumericUpDown`, named after its label;
-                // Increment and Decrement step it as the spinner's buttons do, while it is enabled.
-                let on_step: Rc<dyn Fn(bool, &mut Window, &mut App)> = {
-                    let (up, down) = (Rc::new(step(true)), Rc::new(step(false)));
-                    Rc::new(move |increment, window, cx| {
-                        if !enabled {
-                            return;
-                        }
-                        let click = gpui::ClickEvent::default();
-                        if increment { up(&click, window, cx) } else { down(&click, window, cx) }
-                    })
-                };
-                let spin = crate::a11y::RangeA11y::new(row.control_name(), number.borrow().value().unwrap_or(value), min, max, increment.to_f64());
-                let spin_dirs = (number.borrow().can_spin(true), number.borrow().can_spin(false));
-                let input = div()
-                    .child(crate::text_menu::input(crate::a11y::text_input(frame_input(&state), row.control_name()).text_center().readonly(!enabled), &state))
-                    .child(reveal_input(&state, cx));
-                // `NumericUpDown.form-control`: width 130, height `NumberBoxHeight` (40), a spinner on the right.
-                let number_box = crate::form::number_box_spin(&key, enabled, spin_dirs, 130.0, input, step(true), step(false), &p, &d);
-                let control = spin
-                    .apply(div().id(SharedString::from(format!("{key}-number"))), gpui::Role::SpinButton, on_step)
-                    .flex()
-                    .child(with_suffix(number_box.into_any_element(), suffix.clone(), &p))
-                    .into_any_element();
+                let spec = NumberSpec { min: *min, max: *max, step: *step, single: *single, get: get.clone(), set: set.clone() };
+                let control = self.number_box(&key, row.control_name(), &spec, suffix.clone(), enabled, window, cx);
                 labeled(&Some(label.clone()), control, false)
+            }
+            Row::Size { label, width, height, reset, enabled } => {
+                let enabled = enabled.as_ref().is_none_or(|e| e(cx));
+                let width = self.number_box(&format!("{key}-width"), row.control_name(), width, None, enabled, window, cx);
+                let height = self.number_box(&format!("{key}-height"), row.control_name(), height, None, enabled, window, cx);
+                let reset = reset.as_ref().map(|(text, action)| {
+                    let action = action.clone();
+                    let on_change = on_change.clone();
+                    button(SharedString::from(format!("{key}-reset")), text.clone(), enabled, &p, &d, move |w, cx| {
+                        action(w, cx);
+                        on_change(cx);
+                        // The boxes show the values the button stored on the next render.
+                        w.refresh();
+                    })
+                    .my(px(self.compact_margin))
+                    .into_any_element()
+                });
+                labeled(&Some(label.clone()), size_controls(width, height, reset, &p), false)
             }
             Row::Buttons { buttons, enabled } => {
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
@@ -1388,6 +1473,21 @@ pub fn labeled_row(label: impl Into<SharedString>, label_width: f32, color: gpui
 /// rather than wrapping or being cut (no translation of Application settings > Upload's hint comes near that).
 fn with_suffix(number_box: AnyElement, suffix: Option<SharedString>, p: &sharex_theme::Palette) -> gpui::Div {
     div().flex().items_center().gap(px(5.0)).child(number_box).children(suffix.map(|s| hint(s, p).flex_none().whitespace_nowrap()))
+}
+
+/// The controls of a [`Row::Size`]: C#'s `Grid ColumnDefinitions="180,130,Auto,130,Auto" ColumnSpacing="8"` after its
+/// label, so the width box, a `×`, the height box and the button, 8 apart and centred on the row. The `×` is a
+/// `TextBlock` with no style of its own, so the global one: SemiBold in `Text.Secondary`.
+fn size_controls(width: AnyElement, height: AnyElement, button: Option<AnyElement>, p: &sharex_theme::Palette) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .child(width)
+        .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text_secondary)).child("×"))
+        .child(height)
+        .children(button)
+        .into_any_element()
 }
 
 /// The label column of a settings row, for its label to go in: `width` wide, the label in `FontWeight.Normal`.
@@ -2198,6 +2298,57 @@ mod tests {
         assert!(texts.iter().any(|t| t == "0 disables the limit"), "{texts:?}");
         // Other rows have no suffix and stay as they are.
         assert!(matches!(Row::check("Check", |_| false, |_, _| {}).suffix("x"), Row::Check { .. }));
+    }
+
+    /// [`size_controls`] with 130x40 boxes and, with `button`, a 60x32 one.
+    struct Sized(bool);
+
+    impl Render for Sized {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::border::set_scale(window);
+            let number_box = || div().w(px(130.0)).h(px(40.0)).flex_none().into_any_element();
+            let button = self.0.then(|| div().w(px(60.0)).h(px(32.0)).flex_none().into_any_element());
+            let p = sharex_theme::Palette::dark();
+            div().w(px(600.0)).flex().items_start().child(div().debug_selector(|| "sized".into()).child(size_controls(number_box(), number_box(), button, &p)))
+        }
+    }
+
+    fn sized_size(button: bool, cx: &mut gpui::TestAppContext) -> gpui::Size<gpui::Pixels> {
+        let (_, cx) = cx.add_window_view(|_, _| Sized(button));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds("sized").expect("the row is drawn").size
+    }
+
+    #[gpui::test]
+    fn a_size_rows_boxes_cross_and_button_are_on_one_line(cx: &mut gpui::TestAppContext) {
+        // Application settings > Thumbnail size (#1357): `Grid ColumnDefinitions="180,130,Auto,130,Auto"
+        // ColumnSpacing="8"` after the label, all as tall as the boxes.
+        let plain = sized_size(false, cx);
+        assert_eq!(plain.height, px(40.0), "one line");
+        let cross = plain.width - px(130.0 * 2.0 + 8.0 * 2.0);
+        assert!(cross > px(0.0) && cross < px(20.0), "the × is measured: {cross:?}");
+        let with_button = sized_size(true, cx);
+        assert_eq!(with_button, gpui::size(plain.width + px(8.0 + 60.0), px(40.0)), "the button follows 8 after the height box");
+    }
+
+    #[gpui::test]
+    fn a_size_rows_reset_its_search_text_and_its_enabled_state(cx: &mut gpui::TestAppContext) {
+        let spec = |v: f64| NumberSpec::new(50.0, 500.0, move |_| v, |_, _| {});
+        let row = Row::size("Thumbnail size:", spec(200.0), spec(150.0)).reset("Reset", |_, _| {});
+        assert!(matches!(&row, Row::Size { reset: Some((r, _)), .. } if r == "Reset"));
+        // The search reads the label, both boxes' values and the button, as C#'s reads every text in the card.
+        let mut texts = Vec::new();
+        cx.update(|cx| row.search_texts(Some(cx), &mut texts));
+        assert_eq!(texts, ["Thumbnail size:", "200", "150", "Reset"]);
+        // Without `cx`, only the text that doesn't follow the settings.
+        texts.clear();
+        row.search_texts(None, &mut texts);
+        assert_eq!(texts, ["Thumbnail size:", "Reset"]);
+        assert_eq!(row.control_name(), "Thumbnail size:");
+        let row = row.enabled_when(|_| false);
+        cx.update(|cx| assert!(!row.is_enabled(cx)));
+        // Other rows take no reset button.
+        assert!(matches!(Row::number("n", 0.0, 1.0, |_| 0.0, |_, _| {}).reset("Reset", |_, _| {}), Row::Number { .. }));
     }
 
     #[test]
