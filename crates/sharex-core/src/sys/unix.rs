@@ -16,6 +16,11 @@ pub fn set_owner_only_permissions(path: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(path, Permissions::from_mode(OWNER_ONLY))
 }
 
+/// Restricts the existing directory `dir` to its owner (`0700`).
+pub fn set_owner_only_dir_permissions(dir: &Path) -> std::io::Result<()> {
+    std::fs::set_permissions(dir, Permissions::from_mode(OWNER_ONLY_DIR))
+}
+
 /// Creates `dir` and any missing parent directories with owner-only permissions (`0700`).
 pub fn create_dir_all_owner_only(dir: &Path) -> std::io::Result<()> {
     DirBuilder::new().recursive(true).mode(OWNER_ONLY_DIR).create(dir)
