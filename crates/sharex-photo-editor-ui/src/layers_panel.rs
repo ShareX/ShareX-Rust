@@ -654,6 +654,8 @@ impl PhotoEditorWindow {
         let state = if which == Percent::Opacity { self.layers.opacity.clone() } else { self.layers.fill.clone() };
         let focus = state.read(cx).focus_handle(cx);
         sharex_ui::focus::skip_input(&state, !enabled, cx);
+        // `NumericUpDown`: leaving it or Enter writes its text back, which clears its undo steps.
+        sharex_ui::text_undo::number_box(&state, cx);
         let name = tr(if which == Percent::Opacity { s::EditorCommands_OpacityColon } else { s::PropertiesPanel_FillColon });
         let step = cx.listener(move |v, e: &gpui::KeyDownEvent, window, cx| {
             let up = match e.keystroke.key.as_str() {

@@ -681,6 +681,8 @@ impl HistoryView {
 /// in front of it).
 #[allow(clippy::too_many_arguments)]
 fn number_box(id: &'static str, name: &'static str, state: &Entity<InputState>, min: i32, max: i32, step: i32, p: &sharex_theme::Palette, cx: &mut Context<HistoryView>) -> AnyElement {
+    // `NumericUpDown`: leaving it or Enter writes its text back, which clears its undo steps.
+    sharex_ui::text_undo::number_box(state, cx);
     let spin = |delta: i32| {
         let state = state.clone();
         move |this: &mut HistoryView, _: &gpui::ClickEvent, window: &mut Window, cx: &mut Context<HistoryView>| {

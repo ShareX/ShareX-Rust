@@ -818,6 +818,8 @@ fn label_width(label: SharedString, font: &gpui::Font, size: Pixels, window: &mu
 /// 33px buttons on the right, each after a 1px line, with Fluent's chevrons; a button at its end of the range is
 /// disabled.
 fn number_box(index: usize, number: &Number, window: &mut Window, cx: &mut Context<FormView>) -> gpui::Stateful<gpui::Div> {
+    // `NumericUpDown`: leaving it or Enter writes its text back, which clears its undo steps.
+    sharex_ui::text_undo::number_box(&number.input, cx);
     let focus = number.input.read(cx).focus_handle(cx);
     let value = number.value.get();
     let (can_up, can_down) = (value < number.max, value > number.min);

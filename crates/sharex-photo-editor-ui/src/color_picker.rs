@@ -576,6 +576,8 @@ impl ColorPickerView {
 
     fn number_box(&self, id: BoxId, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let input = self.boxes.iter().find(|(b, _, _)| *b == id).map(|(_, i, _)| i.clone()).expect("a box");
+        // `NumericUpDown`: leaving it or Enter writes its text back, which clears its undo steps.
+        sharex_ui::text_undo::number_box(&input, cx);
         let focus = input.read(cx).focus_handle(cx);
         let keys = input.clone();
         controls::field(&focus, window, cx)
