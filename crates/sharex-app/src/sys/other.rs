@@ -29,6 +29,9 @@ mod no_accent {
 #[cfg(not(unix))]
 pub use no_accent::*;
 
+/// Asks the system to start ShareX again after an update or a restart closed it: Windows only, as in the reference.
+pub fn register_restart_after_update_or_reboot() {}
+
 /// The taskbar button's progress: nothing outside Windows, as in the reference.
 pub fn set_taskbar_progress(_native_handle: isize, _progress: super::TaskbarProgress) {}
 
