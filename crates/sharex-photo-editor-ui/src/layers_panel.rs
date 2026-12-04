@@ -330,9 +330,10 @@ impl PhotoEditorWindow {
         *field = (value / 100.0) as f32;
         self.commit_layers(if which == Percent::Opacity { s::LayersPanel_OpacityChange } else { s::LayersPanel_FillOpacityChange }, cx);
         // The box now shows the layer it changed: its typed text stays while it has the keyboard (the commit may show
-        // another layer in the header, `PanelFreeze`), and its value is the layer's rounded, as `RefreshHeader` sets it.
+        // another layer in the header, `PanelFreeze`), and its value is the layer's rounded (halves to even), as
+        // `RefreshHeader` sets it.
         self.layers.shown_for = self.active.and_then(|i| self.docs[i].doc.active_layer.map(|l| (self.docs[i].id, l)));
-        self.layers.values[which as usize] = Some(f64::from((value / 100.0) as f32 * 100.0).round());
+        self.layers.values[which as usize] = Some(f64::from((value / 100.0) as f32 * 100.0).round_ties_even());
     }
 
     /// Up and Down in a number box: the value by 1 within 0 to 100 (`Increment`).
@@ -361,7 +362,8 @@ impl PhotoEditorWindow {
     /// `RefreshHeader`'s boxes: the active layer's values, unless a box is being typed in for the same layer.
     fn sync_layer_boxes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.active.and_then(|i| self.docs[i].doc.active_layer.map(|l| (self.docs[i].id, l)));
-        let values = self.active_doc().and_then(|d| d.active()).map(|l| ((l.opacity * 100.0).round(), (l.fill_opacity * 100.0).round()));
+        // `Math.Round`: halves to even.
+        let values = self.active_doc().and_then(|d| d.active()).map(|l| (f64::from(l.opacity * 100.0).round_ties_even(), f64::from(l.fill_opacity * 100.0).round_ties_even()));
         let same_layer = now == self.layers.shown_for;
         for (k, (state, value)) in [(self.layers.opacity.clone(), values.map(|v| v.0)), (self.layers.fill.clone(), values.map(|v| v.1))].into_iter().enumerate() {
             let text = value.map(|v| format!("{v}")).unwrap_or_default();
