@@ -504,14 +504,16 @@ fn check_custom_uploader(cmd: &CliCommand, cx: &mut App) -> bool {
     true
 }
 
-fn check_image_effect(cmd: &CliCommand) -> bool {
+/// `CheckImageEffect`: `-ImageEffect <file.sxie>` imports the image effect package.
+fn check_image_effect(cmd: &CliCommand, cx: &mut App) -> bool {
     if !cmd.check_command("ImageEffect") {
         return false;
     }
     if let Some(raw) = cmd.parameter.as_deref().filter(|s| has_extension_ignore_case(s, "sxie")) {
-        log::warn!("importing .sxie image effects is not ported yet: {raw}");
-    } else {
-        log::warn!("importing .sxie image effects is not ported yet");
+        match resolve_cli_file_path(raw) {
+            Some(path) => image_effects_window::import_package_file(&path, cx),
+            None => log::warn!("image effect file not found: {raw}"),
+        }
     }
     true
 }
@@ -662,7 +664,7 @@ fn use_command_line_args(options: &StartOptions, cx: &mut App) {
     for cmd in &options.commands {
         if cmd.is_command {
             let handled = check_custom_uploader(cmd, cx)
-                || check_image_effect(cmd)
+                || check_image_effect(cmd, cx)
                 || check_cli_hotkey(cmd, cx)
                 || check_cli_workflow(cmd, cx);
             if !handled && cmd.check_command("NativeMessagingInput") {
