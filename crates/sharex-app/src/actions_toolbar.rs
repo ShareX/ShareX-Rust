@@ -3,7 +3,8 @@
 //! Clicking a button runs its job (`TaskHelpers.ExecuteJob`). The handle moves the bar (unless the position is
 //! locked), closes it on a middle click and opens the toolbar menu on a right click: Close, Lock position, Stay on
 //! top, Open at ShareX startup and Edit... (`ActionsToolbarEditorWindow`, in `actions_toolbar_editor`). Files, images
-//! and text dropped on it are uploaded (images and text on Windows only so far, `sharex_ui::drop_target`). It opens
+//! and text dropped on it are uploaded (images on Windows only so far, text on Windows, X11 and Wayland,
+//! `sharex_ui::drop_target`). It opens
 //! from the tray menu, the `ToggleActionsToolbar` hotkey and at startup (`ActionsToolbarRunAtStartup`), at its saved position when that is
 //! in a work area, otherwise in the bottom right corner of the work area under the pointer, and it is kept inside the
 //! work area of its monitor.
@@ -1094,7 +1095,7 @@ impl Render for ActionsToolbarWindow {
                     cx.notify();
                 }
             }))
-            // GPUI's file drops, where the bar has no drop target of its own (`sharex_ui::drop_target`).
+            // GPUI's file drops, where the bar's own drop target doesn't take files (`sharex_ui::drop_target`).
             .on_drag_move::<ExternalPaths>(cx.listener(|this, _, _, cx| {
                 if !this.drag_over && !is_modal(cx) {
                     this.drag_over = true;

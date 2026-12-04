@@ -11,6 +11,9 @@ pub const RUST_VERSION: &str = env!("SHAREX_RUSTC_VERSION");
 /// GPUI itself: the `gpui-pre` version in `Cargo.lock`.
 pub const GPUI_VERSION: &str = "0.3.15";
 
+/// ShareX's patched copy of GPUI's Linux platform (`[patch.crates-io]`), named in the log on Linux.
+pub const GPUI_LINUX_VERSION: &str = "0.3.15+sharex.1";
+
 /// What the lines say about this run.
 struct Startup {
     version: String,
@@ -38,6 +41,11 @@ fn lines(s: &Startup) -> Vec<String> {
         format!("Rust version: {RUST_VERSION}"),
         format!("GPUI Kit: {GPUI_KIT_VERSION}"),
         format!("GPUI (gpui-pre): {GPUI_VERSION}"),
+    ]);
+    if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+        lines.push(format!("GPUI Linux (ShareX copy): {GPUI_LINUX_VERSION}"));
+    }
+    lines.extend([
         // `bool.ToString()`.
         format!("Running as elevated process: {}", if s.elevated { "True" } else { "False" }),
     ]);
@@ -143,9 +151,7 @@ mod tests {
             operating_system: "Omarchy (64-bit)".into(),
             elevated: false,
         };
-        assert_eq!(
-            lines(&startup),
-            [
+        let mut expected = vec![
                 "ShareX starting.".to_string(),
                 "Version: 22.4 Dev".into(),
                 "Build: Release".into(),
@@ -156,8 +162,11 @@ mod tests {
                 format!("GPUI Kit: {GPUI_KIT_VERSION}"),
                 format!("GPUI (gpui-pre): {GPUI_VERSION}"),
                 "Running as elevated process: False".into(),
-            ]
-        );
+        ];
+        if cfg!(any(target_os = "linux", target_os = "freebsd")) {
+            expected.insert(expected.len() - 1, format!("GPUI Linux (ShareX copy): {GPUI_LINUX_VERSION}"));
+        }
+        assert_eq!(lines(&startup), expected);
         assert!(RUST_VERSION.starts_with(|c: char| c.is_ascii_digit()), "{RUST_VERSION}");
     }
 
@@ -216,10 +225,13 @@ mod tests {
             .split("\n[[package]]\n")
             .filter(|pkg| pkg.lines().any(|l| l == "name = \"gpui-pre-linux\""))
             .collect();
+        assert!(lock.contains(&format!("name = \"gpui-pre-linux\"\nversion = \"{GPUI_LINUX_VERSION}\"\n")), "update GPUI_LINUX_VERSION");
         assert!(!linux_pkgs.is_empty(), "gpui-pre-linux missing from Cargo.lock");
         for pkg in linux_pkgs {
+            // Our copy carries build metadata (`0.3.15+sharex.1`); the version before it is GPUI's.
             assert!(
-                pkg.contains(&format!("version = \"{GPUI_VERSION}\"\n")),
+                pkg.contains(&format!("version = \"{GPUI_VERSION}\"\n"))
+                    || pkg.contains(&format!("version = \"{GPUI_VERSION}+sharex.")),
                 "gpui-pre-linux version mismatch in Cargo.lock:\n{pkg}"
             );
             assert!(

@@ -1270,8 +1270,9 @@ fn run_file_job_task(
         upload_result: None,
     };
 
-    let uploads =
-        jobs.contains(AfterCaptureTasks::UploadImageToHost) && !AppState::get(cx).config.disable_upload;
+    // Disable upload is `upload::start`'s check (`IsUploadAllowed`), which also shows the message. Checking the
+    // setting here would skip that box, and would still upload when only the system policy is on.
+    let uploads = jobs.contains(AfterCaptureTasks::UploadImageToHost);
     AppState::get_mut(cx).tasks.push(item.clone());
 
     if uploads {

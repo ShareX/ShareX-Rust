@@ -8,6 +8,10 @@ mod windows_thumbnail;
 mod windows_drag;
 #[cfg(windows)]
 mod windows_drop;
+#[cfg(any(windows, target_os = "linux", target_os = "freebsd"))]
+mod drop_queue;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod linux_drop;
 #[cfg(windows)]
 mod windows_keypad;
 #[cfg(windows)]
@@ -198,7 +202,8 @@ pub(crate) fn start_file_drag(
 }
 
 /// Puts ShareX's drop target, which reads text as well as files, on `window` ([`crate::drop_target::register`]).
-/// Windows only; elsewhere GPUI's file drops stay and this returns `false`.
+/// Windows, and X11 and Wayland for text through GPUI's Linux platform (`linux_drop`); elsewhere GPUI's file drops
+/// stay and this returns `false`.
 pub(crate) fn register_drop_target(
     window: &gpui::Window,
     cx: &mut gpui::App,
@@ -208,7 +213,11 @@ pub(crate) fn register_drop_target(
     {
         windows_drop::register_drop_target(window, cx, on_event)
     }
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        linux_drop::register_drop_target(window, cx, on_event)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
     {
         let _ = (window, cx, on_event);
         false
