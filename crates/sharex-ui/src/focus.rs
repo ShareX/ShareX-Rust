@@ -8,6 +8,8 @@
 //! - While an in-window modal is open ([`modal_scope`]), Tab stays inside it, as it stays inside a modal dialog.
 //! - Text boxes don't take Tab: none of ShareX's sets `AcceptsTab`, so Tab leaves single-line and multi-line text
 //!   boxes alike.
+//! - A single-line text box that Tab or Shift+Tab moves the focus to selects all its text (`TextBox.OnGotFocus`), so
+//!   typing replaces it; a multi-line one keeps its caret ([`tabbed`]).
 //! - A focused button, check box or toggle switch answers Enter and Space, and the window's own Enter (a dialog's OK)
 //!   does not see them. In a window without [`tab_navigation`] (the editor and the other windows that keep their
 //!   own keys) Enter and Space stay the window's, as before.
@@ -36,11 +38,12 @@
 //! [`tab_stop`]. A disabled text input stays focusable in GPUI, so its owner marks it with [`skip_input`].
 
 use crate::hsla;
+use gpui::component::input::InputState;
 use gpui::{
     px, AnyWindowHandle, App, AvailableSpace, BorderStyle, Bounds, BoxShadow, Context, Corners, Div, Edges, Element,
     ElementId, Entity, FocusHandle, Focusable, Global, GlobalElementId, InspectorElementId, InteractiveElement,
     IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, ScrollHandle,
-    StatefulInteractiveElement, Style, Styled, WeakFocusHandle, Window,
+    StatefulInteractiveElement, Style, Styled, WeakEntity, WeakFocusHandle, Window,
 };
 use sharex_theme::{Palette, Rgba8};
 use std::cell::RefCell;
@@ -62,6 +65,15 @@ pub fn init(cx: &mut App) {
     cx.set_global(Bound);
     cx.set_global(Skipped::default());
     cx.set_global(KeyboardFocus::default());
+    cx.set_global(TextBoxes::default());
+    cx.observe_new(|s: &mut InputState, _, cx| {
+        let entry = (s.focus_handle(cx).downgrade(), cx.weak_entity());
+        let boxes = &mut cx.default_global::<TextBoxes>().0;
+        // Dropped boxes leave the list here.
+        boxes.retain(|(h, b)| h.upgrade().is_some() && b.upgrade().is_some());
+        boxes.push(entry);
+    })
+    .detach();
 }
 
 /// Puts Tab and Shift+Tab on a window: add it to the window's root element.
@@ -112,7 +124,23 @@ pub fn layer(priority: usize, element: Div) -> Div {
 ///
 /// In a window without [`tab_navigation`] (only a combo box's Tab gets here) the focus moves between text inputs
 /// and combo boxes only, as it did before the window-wide order: that window's buttons don't answer the keyboard.
+///
+/// This is Tab's move (`NavigationMethod.Tab`), so a single-line text box it lands on selects all its text
+/// ([`tabbed`]).
 pub fn advance(back: bool, window: &mut Window, cx: &mut App) {
+    if step(back, window, cx) {
+        select_text_box(window, cx);
+    }
+}
+
+/// Moves the focus to the first tab stop with an arrow key, from a window where no control has it
+/// (`NavigationMethod.Directional`): the adorner shows, but a text box keeps its caret.
+pub(crate) fn advance_directional(window: &mut Window, cx: &mut App) {
+    step(false, window, cx);
+}
+
+/// Tab's move, and whether the focus moved.
+fn step(back: bool, window: &mut Window, cx: &mut App) -> bool {
     let start = window.focused(cx);
     let takes_part = takes_part(window, cx);
     let order = cycle(
@@ -140,9 +168,11 @@ pub fn advance(back: bool, window: &mut Window, cx: &mut App) {
         Some(handle) => window.focus(&handle, cx),
         None => window.blur(cx),
     }
-    if window.focused(cx) != start {
+    let moved = window.focused(cx) != start;
+    if moved {
         moved_by_keyboard(window, cx);
     }
+    moved
 }
 
 /// The tab stops in order after `start`, stepping with `step` until the focus comes back to one it has been on
@@ -213,6 +243,37 @@ pub fn moved_by_keyboard(window: &mut Window, cx: &mut App) {
     let mark = window.focused(cx).map(|f| (window.window_handle(), f.downgrade()));
     cx.default_global::<KeyboardFocus>().0 = mark;
     window.refresh();
+}
+
+/// Tab or Shift+Tab moved the focus to the focused control, in a window that moves it itself (`window.focus_next`)
+/// rather than with [`advance`]: it shows the focus adorner ([`moved_by_keyboard`]), and a single-line text box
+/// selects all its text.
+pub fn tabbed(window: &mut Window, cx: &mut App) {
+    moved_by_keyboard(window, cx);
+    select_text_box(window, cx);
+}
+
+/// Every single-line text box (GPUI Kit's `InputState`; a `Textarea` is another type), by its focus handle, so Tab
+/// can find the box it lands on. GPUI Kit learns which input has the focus only when the box is drawn again, which a
+/// key typed straight after the Tab can come before.
+#[derive(Default)]
+struct TextBoxes(Vec<(WeakFocusHandle, WeakEntity<InputState>)>);
+
+impl Global for TextBoxes {}
+
+/// Selects all the text of the focused single-line text box, as `TextBox.OnGotFocus` does when the focus comes from
+/// Tab or Shift+Tab (`NavigationMethod.Tab && !AcceptsReturn`, with text to select). Avalonia's `NumericUpDown` and
+/// editable `ComboBox` hold such a box, so number boxes and edit combos do it too. A multi-line box, a box focused by a
+/// click, by code or by an access key, and one an arrow key reached (`Directional`) keep the caret where it was.
+fn select_text_box(window: &mut Window, cx: &mut App) {
+    let Some(focused) = window.focused(cx) else { return };
+    let Some(boxes) = cx.try_global::<TextBoxes>() else { return };
+    let Some(state) = boxes.0.iter().find(|(h, _)| *h == focused).and_then(|(_, b)| b.upgrade()) else { return };
+    state.update(cx, |s, cx| {
+        if !s.value().is_empty() {
+            s.select_all(window, cx);
+        }
+    });
 }
 
 /// The focus moved inside a control that keeps one focus handle, but not by keyboard navigation, so the adorner goes:
