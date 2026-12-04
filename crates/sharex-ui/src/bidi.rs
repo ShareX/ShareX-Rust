@@ -116,6 +116,16 @@ mod tests {
         assert_eq!(wrapped.split('\n').next_back().unwrap(), "עולם");
     }
 
+    /// Persian joins parts of one word with a zero width non-joiner ("به‌صورت"); a line never breaks there, only at
+    /// spaces, so the word stays whole (D137).
+    #[test]
+    fn a_zero_width_non_joiner_is_not_a_break() {
+        let text = "نتایج به\u{200C}صورت تصویر";
+        // "نتایج" is 5 units, "به‌صورت" 7, "تصویر" 5.
+        assert_eq!(wrap(text, 9.0).unwrap(), "نتایج\nبه\u{200C}صورت\nتصویر");
+        assert_eq!(wrap(text, 13.0).unwrap(), "نتایج به\u{200C}صورت\nتصویر");
+    }
+
     #[test]
     fn spaces_in_a_row_stay_valid() {
         let text = "اا  بب   تت ";
