@@ -262,8 +262,8 @@ fn gather(window: &Window, cx: &App) -> (dd::AppInfo, crate::sys::display::Input
     let state = AppState::get(cx);
     let task = state.default_task_settings();
     let app = dd::AppInfo {
-        version: dd::version_text(&crate::main_window::title(cx)),
-        build: if cfg!(debug_assertions) { "Debug" } else { "Release" }.into(),
+        version: dd::version_text(&crate::main_window::title_for(state.paths.portable)),
+        build: crate::main_window::build_name().into(),
         elevated: crate::sys::display::is_elevated(),
         gpui_kit: dd::GPUI_KIT_VERSION.into(),
         process_architecture: dd::architecture_name(std::env::consts::ARCH),

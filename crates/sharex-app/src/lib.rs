@@ -782,6 +782,7 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
     bind_clipboard_copy_image(cx);
     bind_upload_buffer_size(cx);
     bind_white_icon(cx);
+    bind_dev_mode_title(cx);
     // `RecentManager.InitItems`, before the main window lists its tasks.
     recent_tasks::init(cx);
     hotkeys::init(cx);
@@ -1035,6 +1036,19 @@ fn bind_white_icon(cx: &mut App) {
         if main_window::set_use_white_icon(AppState::get(cx).config.use_white_share_x_icon) {
             tray::refresh_icon(cx);
             cx.refresh_windows();
+        }
+    })
+    .detach();
+}
+
+/// `MainWindowIntegration.SetTitle(ApplicationInfo.Title)` (`ApplicationSettingsRuntime.ApplyCore`): turning
+/// developer mode on or off shows or hides the build in the main window's title and the tray icon's tooltip.
+fn bind_dev_mode_title(cx: &mut App) {
+    let shown = std::cell::Cell::new(AppState::get(cx).config.dev_mode);
+    cx.observe_global::<AppState>(move |cx| {
+        let dev_mode = AppState::get(cx).config.dev_mode;
+        if shown.replace(dev_mode) != dev_mode {
+            progress_ui::update(cx);
         }
     })
     .detach();

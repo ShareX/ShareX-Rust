@@ -27,7 +27,7 @@ use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::custom::{syntax::Parser, CustomUploaderBody, CustomUploaderDestinationType as Dest, HttpMethod};
 use sharex_uploaders::http::ResponseInfo;
 use sharex_uploaders::{CustomUploaderItem, Interaction, Job, NoInteraction};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use sharex_ui::text_undo::SetText as _;
 
@@ -661,6 +661,24 @@ impl CustomUploaderSettings {
         .detach();
     }
 
+    /// `OnUpdateFolderClick`, shown in developer mode: rewrites every `.sxcu` file in a folder the way ShareX exports
+    /// it now, so older files pick up the current format.
+    fn update_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = sharex_ui::open_dialog::prompt_for_paths(sharex_ui::open_dialog::OpenOptions::folder().title(tr(m::CustomUploaderSettingsWindow_UpdateFolderDialogTitle)), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let updated = update_folder(&dir);
+                let _ = this.update(cx, |this, cx| {
+                    this.status = tr(m::CustomUploaderSettingsWindow_UpdatedCount).replace("{0}", &updated.to_string());
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     /// Uploads a sample with the selected uploader of a kind (`TestAsync`): the ShareX logo, a text, or the
     /// ShareX website to shorten.
     fn test(&mut self, kind: Dest, window: &mut Window, cx: &mut Context<Self>) {
@@ -1079,7 +1097,11 @@ impl CustomUploaderSettings {
                             .gap(px(4.0))
                             .child(sharex_ui::a11y::name(compact("export-all", ButtonContent::Text, total > 0, &p), tr(m::CustomUploaderSettingsWindow_ExportAll)).flex_1().h(px(40.0)).child(tr(m::CustomUploaderSettingsWindow_ExportAll)).when(total > 0, |d| d.on_click(cx.listener(|this, _, w, cx| this.export_all(w, cx)))))
                             .child(sharex_ui::a11y::name(compact("clear-all", ButtonContent::Text, total > 0, &p), tr(m::CustomUploaderSettingsWindow_ClearAll)).flex_1().h(px(40.0)).child(tr(m::CustomUploaderSettingsWindow_ClearAll)).when(total > 0, |d| d.on_click(cx.listener(|this, _, w, cx| this.clear(w, cx))))),
-                    ),
+                    )
+                    // `IsVisible="{Binding IsDeveloperMode}"`.
+                    .when(AppState::get(cx).config.dev_mode, |d| {
+                        d.child(sharex_ui::a11y::name(compact("update-folder", ButtonContent::Text, true, &p), tr(m::CustomUploaderSettingsWindow_UpdateFolder)).w_full().h(px(40.0)).child(tr(m::CustomUploaderSettingsWindow_UpdateFolder)).on_click(cx.listener(|this, _, w, cx| this.update_folder(w, cx))))
+                    }),
             )
     }
 
@@ -1757,9 +1779,48 @@ impl Render for CustomUploaderSettings {
     }
 }
 
+/// `UpdateFolder`: reads each `.sxcu` file at the top of `dir` and writes it back as ShareX exports it now. Files that
+/// cannot be read or written are skipped. Returns how many were written.
+fn update_folder(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("sxcu")))
+        .filter(|p| match std::fs::read_to_string(p).map_err(anyhow::Error::from).and_then(|t| CustomUploaderItem::from_json(&t)) {
+            Ok(item) => std::fs::write(p, item.to_json()).inspect_err(|e| log::error!("{}: {e}", p.display())).is_ok(),
+            Err(e) => {
+                log::error!("{}: {e}", p.display());
+                false
+            }
+        })
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_folder_rewrites_only_the_readable_sxcu_files() {
+        let dir = std::env::temp_dir().join(format!("sharex-update-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A 13.0 file: the query moves to `Parameters` and `$json:url$` becomes `{json:url}`.
+        std::fs::write(dir.join("old.SXCU"), r#"{"Version":"13.0.0","Name":"Old","DestinationType":"ImageUploader","RequestURL":"https://example.com/upload?key=1","URL":"$json:url$"}"#).unwrap();
+        std::fs::write(dir.join("broken.sxcu"), "not json").unwrap();
+        std::fs::write(dir.join("other.json"), "{}").unwrap();
+        assert_eq!(update_folder(&dir), 1);
+        let updated = CustomUploaderItem::from_json(&std::fs::read_to_string(dir.join("old.SXCU")).unwrap()).unwrap();
+        assert_eq!(updated.request_url, "https://example.com/upload");
+        assert_eq!(updated.parameters.as_ref().and_then(|p| p.get("key")).map(String::as_str), Some("1"));
+        assert_eq!(updated.url, "{json:url}");
+        assert_eq!(updated.version, sharex_core::settings::SHAREX_VERSION);
+        assert_eq!(std::fs::read_to_string(dir.join("other.json")).unwrap(), "{}");
+        assert_eq!(std::fs::read_to_string(dir.join("broken.sxcu")).unwrap(), "not json");
+        assert_eq!(update_folder(&dir.join("missing")), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn duplicate_names_are_marked_on_every_row_that_has_them() {

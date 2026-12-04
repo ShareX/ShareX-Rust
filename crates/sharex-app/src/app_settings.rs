@@ -25,8 +25,16 @@ fn other_check(label: sharex_l10n::Key, path: &'static str, default: bool) -> Ro
     Row::check(tr(label), move |cx| AppState::get(cx).config.other_bool(path, default), move |v, cx| AppState::get_mut(cx).config.set_other(path, Value::Bool(v)))
 }
 
+/// A number box in Application settings. C#'s `NumericUpDown`s there set no `Increment`, so they take Avalonia's default of
+/// `1.0m`, and 150 stepped up shows `151.0` ([`Row::default_increment`], #1371). They are bound to view-model
+/// properties that return the setting, which replaces the box's value after a step ([`Row::read_back`]). Every number
+/// row of this page is made here.
+fn number(label: impl Into<SharedString>, min: f64, max: f64, get: impl Fn(&App) -> f64 + 'static, set: impl Fn(f64, &mut App) + 'static) -> Row {
+    Row::number(label, min, max, get, set).default_increment().read_back()
+}
+
 fn other_number(label: sharex_l10n::Key, path: &'static str, min: f64, max: f64, default: i64) -> Row {
-    Row::number(tr(label), min, max, move |cx| AppState::get(cx).config.other_i64(path, default) as f64, move |v, cx| {
+    number(tr(label), min, max, move |cx| AppState::get(cx).config.other_i64(path, default) as f64, move |v, cx| {
         AppState::get_mut(cx).config.set_other(path, Value::from(v as i64))
     })
 }
@@ -110,8 +118,8 @@ fn size_string(bytes: u64, binary: bool) -> String {
 /// `NumericUpDown`s), and Reset, which puts them back to 200 × 150 (`ResetThumbnailSize`). Each change resizes the
 /// thumbnails live, as C# does.
 fn thumbnail_size_row() -> Row {
-    let width = NumberSpec::new(50.0, 500.0, |cx| AppState::get(cx).config.thumbnail_size.width as f64, |v, cx| AppState::get_mut(cx).config.thumbnail_size.width = v as i32);
-    let height = NumberSpec::new(50.0, 500.0, |cx| AppState::get(cx).config.thumbnail_size.height as f64, |v, cx| AppState::get_mut(cx).config.thumbnail_size.height = v as i32);
+    let width = NumberSpec::new(50.0, 500.0, |cx| AppState::get(cx).config.thumbnail_size.width as f64, |v, cx| AppState::get_mut(cx).config.thumbnail_size.width = v as i32).default_increment().read_back();
+    let height = NumberSpec::new(50.0, 500.0, |cx| AppState::get(cx).config.thumbnail_size.height as f64, |v, cx| AppState::get_mut(cx).config.thumbnail_size.height = v as i32).default_increment().read_back();
     Row::size(tr(m::ApplicationSettingsWindow_ThumbnailSizeLabel), width, height).reset(tr(m::ApplicationSettingsWindow_Reset), |_, cx| reset_thumbnail_size(&mut AppState::get_mut(cx).config))
 }
 
@@ -511,7 +519,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
             icon: i::UPLOAD,
             title: tr(m::ApplicationSettingsWindow_Upload).into(),
             cards: vec![Card::untitled(vec![
-                Row::number(tr(m::ApplicationSettingsWindow_SimultaneousUploadLimitLabel), 0.0, 25.0, |cx| AppState::get(cx).config.upload_limit as f64, |v, cx| {
+                number(tr(m::ApplicationSettingsWindow_SimultaneousUploadLimitLabel), 0.0, 25.0, |cx| AppState::get(cx).config.upload_limit as f64, |v, cx| {
                     AppState::get_mut(cx).config.upload_limit = v as i32
                 })
                 .suffix(tr(m::ApplicationSettingsWindow_ZeroDisablesTheLimit)),
@@ -521,7 +529,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
                     |cx| AppState::get(cx).config.buffer_size_power.clamp(0, 13) as usize,
                     |i, cx| AppState::get_mut(cx).config.buffer_size_power = i as i32,
                 ),
-                Row::number(tr(m::ApplicationSettingsWindow_NumberOfTimesToRetryIfUploadFailsLabel), 0.0, 5.0, |cx| AppState::get(cx).config.max_upload_fail_retry as f64, |v, cx| {
+                number(tr(m::ApplicationSettingsWindow_NumberOfTimesToRetryIfUploadFailsLabel), 0.0, 5.0, |cx| AppState::get(cx).config.max_upload_fail_retry as f64, |v, cx| {
                     AppState::get_mut(cx).config.max_upload_fail_retry = v as i32
                 }),
             ])
@@ -546,7 +554,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
                     tr(m::ApplicationSettingsWindow_RecentTasks),
                     vec![
                         check!(m::ApplicationSettingsWindow_SaveRecentTasks, recent_tasks_save),
-                        Row::number(tr(m::ApplicationSettingsWindow_MaximumNumberOfTasksToSaveLabel), 1.0, 10000.0, |cx| AppState::get(cx).config.recent_tasks_max_count as f64, |v, cx| {
+                        number(tr(m::ApplicationSettingsWindow_MaximumNumberOfTasksToSaveLabel), 1.0, 10000.0, |cx| AppState::get(cx).config.recent_tasks_max_count as f64, |v, cx| {
                             AppState::get_mut(cx).config.recent_tasks_max_count = v as i32
                         }),
                         check!(m::ApplicationSettingsWindow_ShowRecentTasksInMainWindowOnStartup, recent_tasks_show_in_main_window),
@@ -624,7 +632,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
                     vec![
                         check!(m::ApplicationSettingsWindow_DisableHotkeys, disable_hotkeys),
                         check!(m::ApplicationSettingsWindow_DisableHotkeysOnFullscreen, disable_hotkeys_on_fullscreen),
-                        Row::number(tr(m::ApplicationSettingsWindow_HotkeyRepeatLimit), 200.0, i32::MAX as f64, |cx| AppState::get(cx).config.hotkey_repeat_limit as f64, |v, cx| {
+                        number(tr(m::ApplicationSettingsWindow_HotkeyRepeatLimit), 200.0, i32::MAX as f64, |cx| AppState::get(cx).config.hotkey_repeat_limit as f64, |v, cx| {
                             AppState::get_mut(cx).config.hotkey_repeat_limit = v as i32
                         }),
                     ],
@@ -651,7 +659,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         check!(m::ApplicationSettingsWindow_DisableUpload, disable_upload),
                         other_check(m::ApplicationSettingsWindow_URLEncodeIgnoreEmoji, "URLEncodeIgnoreEmoji", true),
                         check!(m::ApplicationSettingsWindow_ShowMultiUploadWarning, show_multi_upload_warning),
-                        Row::number(tr(m::ApplicationSettingsWindow_ShowLargeFileSizeWarning), 0.0, i32::MAX as f64, |cx| AppState::get(cx).config.show_large_file_size_warning as f64, |v, cx| {
+                        number(tr(m::ApplicationSettingsWindow_ShowLargeFileSizeWarning), 0.0, i32::MAX as f64, |cx| AppState::get(cx).config.show_large_file_size_warning as f64, |v, cx| {
                             AppState::get_mut(cx).config.show_large_file_size_warning = v as i32
                         }),
                     ],
@@ -878,5 +886,23 @@ mod thumbnail_size_tests {
         // C# has one `Grid` for the label, both boxes and Reset (#1357), where Rust had two number rows.
         let row = thumbnail_size_row();
         assert!(matches!(&row, Row::Size { width, height, reset: Some(_), .. } if (width.min, width.max, height.min, height.max) == (50.0, 500.0, 50.0, 500.0)));
+    }
+}
+
+#[cfg(test)]
+mod increment_tests {
+    use super::*;
+
+    #[test]
+    fn every_number_box_steps_by_avalonias_default_increment_of_one_point_zero() {
+        // None of the 13 `NumericUpDown`s in ApplicationSettingsWindow.axaml sets `Increment`, so each takes `1.0m` and
+        // shows `151.0` after a step from 150 (#1371).
+        let row = other_number(m::ApplicationSettingsWindow_DropSize, "DropSize", 1.0, 100.0, 150);
+        assert!(matches!(&row, Row::Number { step, read_back: true, .. } if step.to_string() == "1.0"));
+        let row = number("n", 0.0, 5.0, |_| 0.0, |_, _| {});
+        assert!(matches!(&row, Row::Number { step, .. } if step.to_string() == "1.0"));
+        let Row::Size { width, height, .. } = thumbnail_size_row() else { panic!("the thumbnail size is a size row") };
+        assert_eq!((width.step.to_string(), height.step.to_string()), ("1.0".into(), "1.0".into()));
+        assert!(width.read_back && height.read_back);
     }
 }
