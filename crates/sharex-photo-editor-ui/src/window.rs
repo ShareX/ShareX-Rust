@@ -265,12 +265,14 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
         // opening maximized isn't sampled yet: the window manager may have maximized it before GPUI has read its state.
         // Each sample waits for the next frame, so a maximize that moves the window first is seen with its state, as C#
         // posts the save.
-        view.update(cx, |v, cx| {
-            if !placement.maximized {
-                v.track_normal_placement(window);
-            }
-            cx.observe_window_bounds(window, |_, window, cx| cx.on_next_frame(window, |v, window, _| v.track_normal_placement(window))).detach();
-        });
+        if sharex_ui::window_place::remembered_position(window).is_some() {
+            view.update(cx, |v, cx| {
+                if !placement.maximized {
+                    v.track_normal_placement(window);
+                }
+                cx.observe_window_bounds(window, |_, window, cx| cx.on_next_frame(window, |v, window, _| v.track_normal_placement(window))).detach();
+            });
+        }
         // `ApplyVisibility` refreshes the start screen as it first shows.
         view.update(cx, |v, _| v.refresh_start_screen());
         // When the control with the keyboard goes (a flyout or the bar closing round it), the window takes the
