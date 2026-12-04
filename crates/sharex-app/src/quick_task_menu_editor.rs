@@ -496,7 +496,7 @@ impl QuickTaskMenuEditor {
                     .child(icon(i::RESET, 20.0, p.accent_icon))
                     .child(div().flex_1().text_size(px(18.0)).line_height(px(24.0)).font_weight(FontWeight::SEMIBOLD).child(tr(m::QuickTaskMenuEditorWindow_ResetPrompt))),
             )
-            .child(div().line_height(px(18.0)).font_weight(FontWeight::NORMAL).child(tr(m::QuickTaskMenuEditorWindow_ResetConfirmation)))
+            .child(div().line_height(px(18.0)).font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(tr(m::QuickTaskMenuEditorWindow_ResetConfirmation))))
             .child(
                 div()
                     .flex()

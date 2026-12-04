@@ -210,7 +210,7 @@ impl Render for PackagerWindow {
                         }),
                     )),
             )
-            .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(self.status.clone()))
+            .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(sharex_ui::line_text::wrapping(self.status.clone())))
             .child(
                 div()
                     .flex()

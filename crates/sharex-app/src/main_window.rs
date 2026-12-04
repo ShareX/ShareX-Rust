@@ -95,6 +95,65 @@ pub struct MainWindow {
     topmost: bool,
     /// The window's `MinHeight`: the height that fits the navigation when it was last set ([`fitting_height`]).
     min_height: f32,
+    /// The window's normal placement as last sampled, where only sampling gives it (X11, `x11_sampled`).
+    placement: sharex_ui::window_place::TrackedPlacement,
+    x11_sampled: bool,
+}
+
+/// `RestoreWindowBounds`' client size: the remembered one (`MainFormSize`, unless empty) no smaller than the window's
+/// minimum, or the default width with the height that fits the navigation (`ConfigureWindowHeightFromNavigation`).
+fn opening_size(remember: bool, saved: (i32, i32), fitting_height: f32) -> (f32, f32) {
+    if remember && saved != (0, 0) {
+        ((saved.0 as f32).max(MIN_WIDTH), (saved.1 as f32).max(fitting_height))
+    } else {
+        (WINDOW_WIDTH, fitting_height)
+    }
+}
+
+impl MainWindow {
+    /// `SaveWindowBounds`: the position and client size of the window while it is neither maximized nor minimized,
+    /// kept in `MainFormPosition` and `MainFormSize` whether or not they are used, as ShareX keeps them.
+    fn remember_bounds(&mut self, window: &Window, cx: &mut App) {
+        let normal = if self.x11_sampled {
+            // X11: the last normal placement seen, as the window manager's maximize can come before its state says so.
+            self.placement.sample(window);
+            self.placement.to_save().0
+        } else {
+            normal_bounds(window)
+        };
+        store_bounds(normal, cx);
+    }
+}
+
+/// The window's position and client size while it is neither maximized, full screen nor minimized. The position is
+/// the frame's top left corner in desktop pixels on Windows and X11, as Avalonia keeps `Position`, which is where the
+/// window opens again; elsewhere GPUI's origin.
+fn normal_bounds(window: &Window) -> Option<sharex_ui::window_place::SavedNormal> {
+    let round = |v: gpui::Pixels| f32::from(v).round() as i32;
+    if sharex_ui::native::wm_places_windows(window) {
+        return sharex_ui::window_place::normal_placement(window).map(|(position, size)| (position, (round(size.width), round(size.height))));
+    }
+    if window.is_maximized() || window.is_fullscreen() || crate::sys::is_minimized(crate::platform::native_handle(window)) {
+        return None;
+    }
+    let origin = window.bounds().origin;
+    let position = sharex_ui::window_place::remembered_frame_position(window).unwrap_or((round(origin.x), round(origin.y)));
+    let client = window.viewport_size();
+    Some((position, (round(client.width), round(client.height))))
+}
+
+/// Keeps a normal placement in `MainFormPosition` and `MainFormSize`. A position of (0,0), which is all a Wayland
+/// window knows of its place and means none (`Point.IsEmpty`), leaves the remembered one.
+fn store_bounds(normal: Option<sharex_ui::window_place::SavedNormal>, cx: &mut App) {
+    let Some(((x, y), (width, height))) = normal else { return };
+    let config = &AppState::get(cx).config;
+    let position = if (x, y) == (0, 0) { config.main_form_position } else { sharex_core::drawing::DPoint { x, y } };
+    let size = sharex_core::drawing::DSize { width, height };
+    if config.main_form_position != position || config.main_form_size != size {
+        let config = &mut AppState::get_mut(cx).config;
+        config.main_form_position = position;
+        config.main_form_size = size;
+    }
 }
 
 /// `ApplicationInfo.Title` with "Rust" after the name, so the port is easy to tell from the C# ShareX:
@@ -231,7 +290,15 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
     // At the scale of the display it opens on, where that is known before it opens; at 100% otherwise.
     let scale = sharex_ui::window_place::display_scale(None, cx).unwrap_or(1.0);
     let height = fitting_height(&Theme::get(cx).density, scale, cx);
-    let bounds = sharex_ui::window_place::centered_with_own_title_bar(None, size(px(WINDOW_WIDTH), px(height)), cx);
+    // `RestoreWindowBounds`: the remembered size and position, when they are kept and the position is on a screen.
+    let config = &AppState::get(cx).config;
+    let saved_size = config.main_form_size;
+    let (width, opening_height) = opening_size(config.remember_main_form_size, (saved_size.width, saved_size.height), height);
+    let client = size(px(width), px(opening_height));
+    let saved_position = config.remember_main_form_position.then_some((config.main_form_position.x, config.main_form_position.y));
+    let bounds = saved_position
+        .and_then(|position| sharex_ui::window_place::at_saved_frame_position_with_own_title_bar(position, client, cx))
+        .unwrap_or_else(|| sharex_ui::window_place::centered_with_own_title_bar(None, client, cx));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some(crate::progress_ui::shown_title(cx).into()), appears_transparent: true, traffic_light_position: None }),
@@ -244,7 +311,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
         window.on_window_should_close(cx, closing);
         let task_list = task_list::TaskListView::new(&AppState::get(cx).config.task_list_view_column_widths);
         // The system's light or dark preference, on every system; it changes while the window is hidden too.
-        cx.new(|cx| {
+        let view = cx.new(|cx| {
             cx.observe_window_appearance(window, |_, _, cx| crate::theme::system_colors_changed(cx)).detach();
             // `ThumbnailPanel` is `Focusable`: a tab stop, and Tab into it puts the keyboard on a task.
             let focus = cx.focus_handle().tab_stop(true);
@@ -268,8 +335,21 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 combine: Default::default(),
                 topmost: false,
                 min_height: height,
+                placement: sharex_ui::window_place::TrackedPlacement::opening(false),
+                x11_sampled: false,
             }
-        })
+        });
+        // `SaveWindowBounds` on `PositionChanged` and `Resized`, on the next frame: a maximize can move the window
+        // before its state says so.
+        view.update(cx, |this, cx| {
+            this.x11_sampled = sharex_ui::native::wm_places_windows(window);
+            this.remember_bounds(window, cx);
+            cx.observe_window_bounds(window, |_, window, cx| {
+                cx.on_next_frame(window, |this: &mut MainWindow, window, cx| this.remember_bounds(window, cx));
+            })
+            .detach();
+        });
+        view
     })?;
     cx.global_mut::<MainWindowGlobal>().handle = Some(handle);
     drop::register(handle, cx);
@@ -280,6 +360,8 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
 /// `OnClosing`: with the tray icon the window hides (`FirstTimeMinimizeToTray`); without it ShareX exits. Returns
 /// whether the window goes.
 fn closing(window: &mut Window, cx: &mut App) -> bool {
+    // `HideToTray` and `OnClosed`: `SaveWindowBounds` once more, for a move the next frame hasn't kept yet.
+    store_bounds(normal_bounds(window), cx);
     if crate::tray::is_active(cx) {
         crate::platform::set_window_visible(window, false, cx);
         let state = AppState::get_mut(cx);
@@ -416,6 +498,7 @@ pub fn show_message(text: &str, cx: &mut App) {
 pub fn show(cx: &mut App) -> anyhow::Result<()> {
     if let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) {
         let shown = handle.update(cx, |_, window, cx| {
+            recentre_if_off_screen(window, cx);
             crate::platform::show_window(window, cx);
             window.activate_window();
         });
@@ -424,6 +507,38 @@ pub fn show(cx: &mut App) -> anyhow::Result<()> {
         }
     }
     open(cx)
+}
+
+/// `ShowAndActivate`: a window that is on no screen any more (sleep or a display change can leave a hidden window
+/// where no monitor is) is centred on the work area of the monitor under the pointer first (`CenterOnActiveScreen`).
+/// Where a window's place can't be read (Wayland) it stays where it is.
+fn recentre_if_off_screen(window: &mut Window, cx: &mut App) {
+    let Some(rect) = crate::platform::placed_window_rect(window) else { return };
+    let monitors = sharex_capture::monitors().unwrap_or_default();
+    let work_areas = crate::sys::monitor_work_areas();
+    let areas: Vec<(Rect, bool)> = monitors
+        .iter()
+        .map(|m| {
+            let bounds = (m.bounds.x, m.bounds.y, m.bounds.width as i32, m.bounds.height as i32);
+            (work_areas.iter().find(|(b, _)| *b == bounds).map_or(bounds, |(_, w)| *w), m.primary)
+        })
+        .collect();
+    if let Some((x, y)) = recentred(rect, &areas, sharex_capture::cursor_position()) {
+        crate::platform::set_placed_window_rect(window, (x, y, rect.2, rect.3), cx);
+    }
+}
+
+/// Where a window at `rect` (desktop pixels) goes when it meets none of the monitors' work `areas` (each with whether it
+/// is the primary one): centred in the one under `pointer`, else in the primary one (`Screens.ScreenFromPoint(...) ??
+/// Screens.Primary`). `None` keeps it where it is: on a screen, or no screen known.
+fn recentred(rect: Rect, areas: &[(Rect, bool)], pointer: Option<(i32, i32)>) -> Option<(i32, i32)> {
+    let meets = |&(a, _): &(Rect, bool)| rect.0 < a.0 + a.2 && a.0 < rect.0 + rect.2 && rect.1 < a.1 + a.3 && a.1 < rect.1 + rect.3;
+    if areas.is_empty() || areas.iter().any(meets) {
+        return None;
+    }
+    let under = |(px, py): (i32, i32)| areas.iter().find(|(a, _)| px >= a.0 && py >= a.1 && px < a.0 + a.2 && py < a.1 + a.3);
+    let (area, _) = pointer.and_then(under).or_else(|| areas.iter().find(|(_, primary)| *primary))?;
+    Some(sharex_ui::window_place::center_rect(*area, (rect.2, rect.3)))
 }
 
 /// Hides the main window while capturing (`CaptureBase` with `autoHideForm`); returns whether it was visible.
@@ -701,7 +816,8 @@ impl MainWindow {
                         .child(icon(i::KEYBOARD, 22.0, p.accent_icon))
                         .child(div().text_size(px(19.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(tr(m::MainWindow_ShareXHotkeys))),
                 )
-                .child(div().mx(px(8.0)).mb(px(8.0)).h(px(18.0)).flex().justify_center().text_color(hsla(p.text_secondary)).child(tr(m::MainWindow_HotkeyHint)))
+                // `TextWrapping="Wrap"`, centred: a long translation takes a second line.
+                .child(div().mx(px(8.0)).mb(px(8.0)).min_h(px(18.0)).text_center().text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(tr(m::MainWindow_HotkeyHint))))
                 .child(rows),
         )
     }
@@ -746,7 +862,7 @@ impl MainWindow {
                             .line_height(px(19.0))
                             .text_color(hsla(p.text_secondary))
                             .text_center()
-                            .child(description),
+                            .child(sharex_ui::line_text::wrapping(description)),
                     ),
             )
     }
@@ -1218,7 +1334,32 @@ mod icon_tests {
 
 #[cfg(test)]
 mod height_tests {
-    use super::reference_height;
+    use super::{opening_size, recentred, reference_height, MIN_WIDTH, WINDOW_WIDTH};
+
+    #[test]
+    fn a_window_on_no_screen_is_centred_on_the_pointers_monitor() {
+        // Two monitors' work areas, the second the primary, with a taskbar at the bottom of each.
+        let areas = [((0, 0, 1920, 1040), false), ((1920, 0, 2560, 1400), true)];
+        // On a screen, even partly: stays.
+        assert_eq!(recentred((100, 100, 916, 711), &areas, Some((10, 10))), None);
+        assert_eq!(recentred((-900, 100, 916, 711), &areas, Some((10, 10))), None);
+        // Under the taskbar only, or where a monitor went: centred on the pointer's monitor, else the primary.
+        assert_eq!(recentred((100, 1040, 916, 711), &areas, Some((10, 10))), Some((502, 164)));
+        assert_eq!(recentred((5000, 100, 916, 711), &areas, Some((2000, 10))), Some((1920 + 822, 344)));
+        assert_eq!(recentred((5000, 100, 916, 711), &areas, None), Some((1920 + 822, 344)));
+        // No monitors known: left alone.
+        assert_eq!(recentred((5000, 100, 916, 711), &[], None), None);
+    }
+
+    #[test]
+    fn the_window_opens_at_its_remembered_size_no_smaller_than_its_minimum() {
+        // Not remembered, or never saved (`Size.IsEmpty`): the default width and the navigation's height.
+        assert_eq!(opening_size(false, (1200, 900), 703.0), (WINDOW_WIDTH, 703.0));
+        assert_eq!(opening_size(true, (0, 0), 703.0), (WINDOW_WIDTH, 703.0));
+        assert_eq!(opening_size(true, (1200, 900), 703.0), (1200.0, 900.0));
+        // `Math.Max(MinWidth, ...)` and `Math.Max(MinHeight, ...)`.
+        assert_eq!(opening_size(true, (500, 400), 703.0), (MIN_WIDTH, 703.0));
+    }
 
     #[test]
     fn the_window_height_follows_the_reference_measure_at_each_scale() {

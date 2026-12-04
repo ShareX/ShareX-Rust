@@ -201,7 +201,7 @@ impl Render for ToolbarView {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(div().child(tr(s::ToolbarCustomizeDialog_Description)))
+            .child(div().child(sharex_ui::line_text::wrapping(tr(s::ToolbarCustomizeDialog_Description))))
             .child(sharex_ui::scroll_bar::ScrollBarExt::vertical_scroll_bar(div().relative().h(px(360.0)).flex().child(list), &self.scroll, cx))
             .child(actions)
             .child(div().child(tr(s::ToolbarCustomizeDialog_ExtraTools)))

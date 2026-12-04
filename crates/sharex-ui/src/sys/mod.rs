@@ -36,7 +36,13 @@ mod x11;
 mod linux_platform;
 #[cfg(target_os = "macos")]
 mod macos_dialogs;
+#[cfg(target_os = "macos")]
+mod macos_keypad;
 mod dialog_types;
+// Used by GPUI's text system wrappers on Windows (`windows.rs`, the reordering) and Linux (`linux_platform.rs`, the
+// left-to-right marks), each its own part; tested on every platform.
+#[allow(dead_code)]
+mod bidi_layout;
 pub mod native;
 
 /// The numeric keypad's +, -, * or / (Avalonia's `Key.Add`, `Key.Subtract`, `Key.Multiply`, `Key.Divide`) as GPUI names
@@ -44,14 +50,18 @@ pub mod native;
 /// `key` while the event is being dispatched, where GPUI names them otherwise; `None` for any other key.
 /// - X11 and Wayland: GPUI's names already tell them from the main keyboard's +, -, * and /, so this is `None`.
 /// - Windows: GPUI names them "+", "-", "*" and "/" like the main keyboard's, so the thread's key state tells them apart.
-/// - macOS: GPUI names them like the main keyboard's and keeps the `NSEvent`'s keypad flag to itself; reading it means
-///   asking AppKit for the current event, which isn't done yet, so the keypad keys are left alone there.
+/// - macOS: GPUI names them like the main keyboard's and keeps the `NSEvent` to itself, so AppKit's current event's key
+///   code tells them apart (#819).
 pub(crate) fn keypad_operator(key: &str) -> Option<&'static str> {
     #[cfg(windows)]
     {
         windows_keypad::keypad_operator(key)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_keypad::keypad_operator(key)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = key;
         None
@@ -65,24 +75,25 @@ pub(crate) fn prompt_for_new_path(
     directory: &std::path::Path,
     suggested_name: Option<&str>,
     types: &[crate::save_dialog::FileType],
+    title: Option<&str>,
     cx: &gpui::App,
 ) -> crate::save_dialog::SaveReceiver {
     #[cfg(windows)]
     {
         let _ = cx;
-        windows_save::prompt_for_new_path(directory, suggested_name, types)
+        windows_save::prompt_for_new_path(directory, suggested_name, types, title)
     }
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
-        linux_save::prompt_for_new_path(directory, suggested_name, types, cx)
+        linux_save::prompt_for_new_path(directory, suggested_name, types, title, cx)
     }
     #[cfg(target_os = "macos")]
     {
-        macos_dialogs::prompt_for_new_path(directory, suggested_name, types, cx)
+        macos_dialogs::prompt_for_new_path(directory, suggested_name, types, title, cx)
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd", target_os = "macos")))]
     {
-        let _ = types;
+        let _ = (types, title);
         cx.prompt_for_new_path(directory, suggested_name)
     }
 }
@@ -303,6 +314,8 @@ fn opaque_rgba(mut bgra: Vec<u8>, width: u32, height: u32) -> Option<image::Rgba
 ///
 /// On Linux its platform places the windows [`crate::window_place`] centres before GPUI maps them, on X11
 /// (`linux_platform`).
+///
+/// Start it with [`crate::run`], which flushes what the launch callback queued before it returns (#1277).
 pub fn application() -> gpui::Application {
     #[cfg(windows)]
     {
@@ -329,6 +342,46 @@ pub(crate) fn note_startup(bounds: gpui::Bounds<gpui::Pixels>, startup: crate::w
     }
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     let _ = (bounds, startup);
+}
+
+/// Notes that the window about to open with `bounds` opens maximized, for X11, where GPUI's request to maximize it comes
+/// before the window manager has it: its `_NET_WM_STATE` says so before it is mapped (`linux_platform`). Elsewhere GPUI
+/// opens it maximized itself (Windows, macOS) or the compositor does (Wayland), and this does nothing.
+pub(crate) fn note_maximized(bounds: gpui::Bounds<gpui::Pixels>) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if x11::x11_session() {
+        x11::note_maximized(bounds);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let _ = bounds;
+}
+
+/// The window's rectangle in desktop pixels, its frame included, where GPUI's bounds don't say where the frame is: X11,
+/// where GPUI's origin is the client area's. `None` elsewhere, and for a window that isn't an X window.
+pub(crate) fn frame_rect(window: &gpui::Window) -> Option<crate::native::Rect> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        x11::window_rect(window)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = window;
+        None
+    }
+}
+
+/// Whether the window manager has the window maximized now, where GPUI may not have read that yet: X11, where GPUI takes
+/// the state from a `PropertyNotify` that can come after the maximized geometry. `None` elsewhere.
+pub(crate) fn wm_maximized(window: &gpui::Window) -> Option<bool> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        x11::is_maximized(window)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = window;
+        None
+    }
 }
 
 /// The monitors' bounds in desktop pixels where GPUI's displays don't tell them apart: X11, where GPUI has one display

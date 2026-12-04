@@ -740,7 +740,7 @@ impl FormView {
                     .into_any_element()
             }
             // The grid cell holds it to the form's width, where it wraps (`MaxWidth = 380` within the cell).
-            Control::Note(text) => div().min_w_0().max_w(px(380.0)).text_color(hsla(c::TEXT_DIM)).child(text.clone()).into_any_element(),
+            Control::Note(text) => div().min_w_0().max_w(px(380.0)).text_color(hsla(c::TEXT_DIM)).child(sharex_ui::line_text::wrapping(text.clone())).into_any_element(),
             Control::Color { value, title } => {
                 let argb = value.get();
                 let fill = Rgba8 { r: (argb >> 16) as u8, g: (argb >> 8) as u8, b: argb as u8, a: (argb >> 24) as u8 };
@@ -818,6 +818,8 @@ fn label_width(label: SharedString, font: &gpui::Font, size: Pixels, window: &mu
 /// 33px buttons on the right, each after a 1px line, with Fluent's chevrons; a button at its end of the range is
 /// disabled.
 fn number_box(index: usize, number: &Number, window: &mut Window, cx: &mut Context<FormView>) -> gpui::Stateful<gpui::Div> {
+    // `NumericUpDown`: leaving it or Enter writes its text back, which clears its undo steps.
+    sharex_ui::text_undo::number_box(&number.input, cx);
     let focus = number.input.read(cx).focus_handle(cx);
     let value = number.value.get();
     let (can_up, can_down) = (value < number.max, value > number.min);

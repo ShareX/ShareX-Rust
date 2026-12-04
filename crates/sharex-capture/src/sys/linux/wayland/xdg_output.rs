@@ -181,7 +181,7 @@ fn monitors_from_wl_outputs(outputs: &[RawWlOutput]) -> Vec<MonitorInfo> {
             height,
         };
         let logical = (out.x as f32, out.y as f32, width as f32 / scale, height as f32 / scale);
-        monitors.push(MonitorInfo { name, primary: false, bounds, scale_factor: scale, logical });
+        monitors.push(MonitorInfo { id: 0, name, primary: false, bounds, scale_factor: scale, logical });
     }
     if let Some(primary_idx) = monitors.iter().position(|m| m.bounds.contains(0, 0)).or((!monitors.is_empty()).then_some(0)) {
         monitors[primary_idx].primary = true;

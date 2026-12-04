@@ -101,6 +101,14 @@ impl SettingsForm {
                 }
             })
             .collect();
+        // The S3 page's Multipart Concurrency box is a `NumericUpDown`; its other boxes are `TextBox`es.
+        if s3_seeded.is_some() {
+            for (field, control) in fields.iter().zip(&controls) {
+                if let (true, RowControl::Text(state)) = (field.key == "MultipartConcurrency", control) {
+                    sharex_ui::text_undo::number_box(state, cx);
+                }
+            }
+        }
         // The S3 and FTP pages' URL previews and enable rules read the boxes, so typing redraws the window.
         let mut subs = Vec::new();
         if s3_seeded.is_some() || ftp_page.is_some() {
@@ -288,14 +296,7 @@ fn labeled(label: &str, p: &Palette, control: gpui::Div) -> gpui::Div {
         .flex()
         .items_center()
         .gap(px(8.0))
-        .child(
-            div()
-                .w(px(190.0))
-                .flex_none()
-                .font_weight(FontWeight::NORMAL)
-                .text_color(hsla(p.text))
-                .child(SharedString::from(label.to_string())),
-        )
+        .child(sharex_ui::settings::row_label(190.0, hsla(p.text)).child(SharedString::from(label.to_string())))
         .child(control)
 }
 

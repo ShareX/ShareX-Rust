@@ -245,6 +245,9 @@ enum Origin {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Place {
     At(Point<Pixels>),
+    /// Below these bounds, centred on them ([`keyboard_position`]) with the width the menu is laid out at: a menu is
+    /// measured before its first draw at 100% metrics, which away from 100% is off by a pixel or two (#1330).
+    Below(Bounds<Pixels>),
     RightOfBox,
     RightOfText,
 }
@@ -255,9 +258,9 @@ enum Place {
 /// places it against its `PlacementTarget`, the box), and right of what was right-clicked otherwise:
 /// `ContextRequested` places it against its source, the text's `TextPresenter` for a right-click on the text, the
 /// template's `Border` (the whole box) for one in the padding.
-fn place(origin: Origin, code: bool, keyboard: Point<Pixels>) -> Place {
+fn place(origin: Origin, code: bool, keyboard: Place) -> Place {
     match origin {
-        Origin::Keyboard => Place::At(keyboard),
+        Origin::Keyboard => keyboard,
         Origin::Text(_) if code => Place::RightOfText,
         Origin::Text(at) | Origin::Frame(at) if !code => Place::At(at),
         Origin::Frame(_) | Origin::Focus => Place::RightOfBox,
@@ -398,6 +401,8 @@ pub struct Slot {
     /// A left press that began in the box, whose release opens a code menu wherever it is.
     left_press: bool,
     bounds: Option<Bounds<Pixels>>,
+    /// The box a flyout opened from the keyboard goes below, when it isn't the input ([`TextBoxMenu::keyboard_anchor`]).
+    anchor: Option<Bounds<Pixels>>,
     /// The text box part of the frame the box is in ([`frame_region`]), if it is in one.
     frame: Option<Bounds<Pixels>>,
     /// What of the window the box is drawn in (its scroll viewers' clip), where a press can reach it.
@@ -406,6 +411,42 @@ pub struct Slot {
     frame_drag: bool,
     /// A right press in the frame outside the input, whose release opens the flyout.
     frame_menu: bool,
+    /// Set when a press outside the flyout closed it and left the box unfocused ([`set_flyout_look`]'s
+    /// `outside_press_drops_focus`), with the focus that keeps the selection showing since ([`keep_step`]).
+    kept: Option<Option<gpui::WeakFocusHandle>>,
+}
+
+/// What a box whose flyout was closed by a press outside it ([`Slot::kept`]) does with its selection in a frame.
+///
+/// `TextBox.OnLostFocus` clears the selection unless the box's own flyout is open, and the flyout took the focus, so
+/// the selection is still there after the light dismiss, drawn in the unfocused box (measured on the C# Photo editor's
+/// canvas text box: the accent fill and the dark text, as while it has the focus, and still after a key, which goes
+/// nowhere). Here it shows through what took the focus after the dismiss (GPUI Kit's selection focus). When the focus
+/// moves on from there, C# clears it (measured: a right press on the canvas, which opens the canvas menu); when the box
+/// has the focus again, or its flyout opens, the box shows it itself from then on.
+#[derive(Clone, Debug, PartialEq)]
+enum Keep<F> {
+    /// Leave it as it is.
+    Same,
+    /// Keep it showing through this focus, the one the dismiss left.
+    Follow(F),
+    /// The box has the focus again, or its flyout opened: stop keeping it.
+    Stop,
+    /// The focus moved on: stop keeping it, and clear it as `OnLostFocus` does.
+    Clear,
+}
+
+/// [`Keep`] for a frame: `kept` is [`Slot::kept`], `focused` what has the window's focus.
+fn keep_step<F: PartialEq>(kept: Option<&Option<F>>, box_focused: bool, menu_open: bool, focused: Option<F>) -> Keep<F> {
+    match (kept, focused) {
+        (None, _) => Keep::Same,
+        (Some(_), _) if box_focused || menu_open => Keep::Stop,
+        // Just dismissed: the window's root takes the focus the flyout had.
+        (Some(None), Some(now)) => Keep::Follow(now),
+        (Some(None), None) => Keep::Same,
+        (Some(Some(last)), Some(now)) if *last == now => Keep::Same,
+        (Some(Some(_)), _) => Keep::Clear,
+    }
 }
 
 thread_local! {
@@ -652,6 +693,7 @@ pub struct TextBoxMenu {
     element: Option<AnyElement>,
     target: Target,
     kind: Kind,
+    anchor: Option<Rc<dyn Fn() -> Option<Bounds<Pixels>>>>,
 }
 
 /// An `Input` with the text box flyout. Its [`crate::fields::watermark`], if it has one, reaches assistive technology
@@ -690,6 +732,7 @@ impl RenderOnce for WatermarkedInput {
         if input.style().text.color.is_none() {
             input = input.text_color(window.text_style().color);
         }
+        input = password_mask(input, self.state.read(cx));
         let watermark = crate::a11y::take_watermark(self.state.entity_id()).filter(|w| !w.is_empty() && self.state.read(cx).value().is_empty());
         // The `Input` is rendered here whether or not there is a watermark: as a component of its own it would add its
         // own id scope, and the editor's node would change identity when the box empties or fills.
@@ -701,6 +744,18 @@ impl RenderOnce for WatermarkedInput {
             self.state.update(cx, |s, cx| s.set_placeholder(SharedString::default(), window, cx));
         }
         element
+    }
+}
+
+/// A password box with text draws its mask in [`crate::fonts::PASSWORD_MASK`], so each character shows as C#'s `●`
+/// where GPUI Kit's masked input draws `•` (#698). Only the font changes: the kit still draws the mask, never the
+/// text, and keeps the value from the clipboard and from assistive technology. An empty box keeps its font for the
+/// placeholder.
+fn password_mask(input: Input, state: &InputState) -> Input {
+    if state.presentation().is_masked() && state.text().len() > 0 {
+        crate::fonts::TextFont::text_font(input, crate::fonts::PASSWORD_MASK)
+    } else {
+        input
     }
 }
 
@@ -717,7 +772,15 @@ pub fn textarea(textarea: Textarea, state: &Entity<TextareaState>) -> TextBoxMen
 
 impl TextBoxMenu {
     fn new(target: Target, child: impl FnOnce(Rc<dyn Fn(&mut Window, &mut App)>) -> AnyElement + 'static) -> Self {
-        TextBoxMenu { child: Some(Box::new(child)), element: None, target, kind: Kind::Flyout }
+        TextBoxMenu { child: Some(Box::new(child)), element: None, target, kind: Kind::Flyout, anchor: None }
+    }
+
+    /// Opens the flyout from the keyboard below `anchor`'s box, centred on it, instead of below the input: for a text
+    /// box drawn around an input that runs past it (the Photo editor's canvas text box, whose text area has room
+    /// outside the box so it never scrolls). `anchor` gives the box's bounds as laid out last, border included.
+    pub fn keyboard_anchor(mut self, anchor: impl Fn() -> Option<Bounds<Pixels>> + 'static) -> Self {
+        self.anchor = Some(Rc::new(anchor));
+        self
     }
 
     /// Shows this menu instead of Cut, Copy and Paste: a ShareX `ContextMenu` of variables set as the box's
@@ -870,15 +933,14 @@ fn open(slot: &Entity<Slot>, target: &Target, kind: &Kind, origin: Origin, view:
         (target.keep_selection)(menu_focus, cx);
     }
     let keyboard = {
-        let width = menu.read(cx).size(cx).width;
         // Below the box, its frame when it has one (a centred text area is shorter than its box), centred on the
         // input (a numeric box's frame holds its spin buttons too).
         let s = slot.read(cx);
-        let anchor = match (s.bounds, s.frame) {
+        let anchor = s.anchor.or(match (s.bounds, s.frame) {
             (Some(input), Some(frame)) => Some(Bounds::from_corners(point(input.left(), frame.top()), point(input.right(), frame.bottom()))),
             (input, frame) => input.or(frame),
-        };
-        anchor.map_or_else(|| window.mouse_position(), |b| keyboard_position(b, width))
+        });
+        anchor.map_or_else(|| Place::At(window.mouse_position()), Place::Below)
     };
     let open = OpenMenu { place: place(origin, code, keyboard), menu, code: if code { (target.value)(cx) } else { None } };
     slot.update(cx, |s, _| s.menu = Some(open));
@@ -908,17 +970,20 @@ fn run(command: Command, focus: FocusHandle, restore: Option<Option<FocusHandle>
     });
 }
 
-/// Where an open flyout's top left is in this frame, for a menu of size `menu`: a code menu follows its box.
-fn menu_position(place: Place, slot: &Slot, text_area: Option<Bounds<Pixels>>, menu: Size<Pixels>, viewport: Size<Pixels>) -> Point<Pixels> {
+/// Where an open flyout is in this frame, for a menu of size `menu`: a point, and the menu's corner or edge placed on
+/// it (its top left, or the middle of its top edge below a box). A code menu follows its box.
+fn menu_position(place: Place, slot: &Slot, text_area: Option<Bounds<Pixels>>, menu: Size<Pixels>, viewport: Size<Pixels>) -> (Point<Pixels>, gpui::Anchor) {
     let target = match place {
-        Place::At(at) => return at,
+        Place::At(at) => return (at, gpui::Anchor::TopLeft),
+        // GPUI centres it on the point with the width it lays it out at, in the same frame.
+        Place::Below(target) => return (keyboard_position(target, px(0.0)), gpui::Anchor::TopCenter),
         Place::RightOfBox => slot.frame.or(slot.bounds),
         Place::RightOfText => text_area.or(slot.frame).or(slot.bounds),
     };
-    let Some(target) = target else { return point(px(0.0), px(0.0)) };
+    let Some(target) = target else { return (point(px(0.0), px(0.0)), gpui::Anchor::TopLeft) };
     // A menu taller than the window scrolls, 4px from its edges.
     let menu = size(menu.width, menu.height.min(viewport.height - px(8.0)));
-    right_edge_aligned_top(target, menu, viewport, px(4.0))
+    (right_edge_aligned_top(target, menu, viewport, px(4.0)), gpui::Anchor::TopLeft)
 }
 
 /// The open flyout, over a window-wide layer ([`crate::dismiss::window_layer`]) that closes it on a press of any button
@@ -926,7 +991,7 @@ fn menu_position(place: Place, slot: &Slot, text_area: Option<Bounds<Pixels>>, m
 /// the press. A variables or code menu is a ShareX `ContextMenu`, which lets it through
 /// (`OverlayDismissEventPassThrough`): a click on another box focuses it, a right-click on one opens its menu, and a
 /// click on a code menu's own box closes the menu and opens it again.
-fn menu_layer(position: Point<Pixels>, open: &OpenMenu, slot: gpui::WeakEntity<Slot>, view: gpui::EntityId, context_menu: bool, window: &Window) -> AnyElement {
+fn menu_layer((position, anchor): (Point<Pixels>, gpui::Anchor), open: &OpenMenu, slot: gpui::WeakEntity<Slot>, view: gpui::EntityId, context_menu: bool, window: &Window) -> AnyElement {
     let kind = if context_menu { crate::dismiss::Kind::ContextMenu } else { crate::dismiss::Kind::Popup };
     let menu = open.menu.clone();
     let drops_focus = !context_menu && outside_press_drops_focus(window.window_handle().window_id());
@@ -937,11 +1002,13 @@ fn menu_layer(position: Point<Pixels>, open: &OpenMenu, slot: gpui::WeakEntity<S
             // item do. A `ContextMenu` lets the press through, which focuses what it is on.
             if drops_focus {
                 menu.read(cx).forget_focus_to_give_back();
+                // The selection the flyout kept showing stays ([`Keep`]).
+                let _ = slot.update(cx, |s, _| s.kept = Some(None));
             }
             close(&slot, view, cx)
         }))
         // Flipped or pushed in where it doesn't fit, as a popup is.
-        .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(open.menu.clone())).with_priority(MENU_PRIORITY))
+        .child(gpui::deferred(gpui::anchored().position(position).anchor(anchor).snap_to_window_with_margin(px(4.0)).child(open.menu.clone())).with_priority(MENU_PRIORITY))
         .into_any_element()
 }
 
@@ -1003,8 +1070,10 @@ impl Element for TextBoxMenu {
             *f.link.borrow_mut() = Some(Link { input: bounds, beside, press: frame_press(slot.downgrade(), self.target.clone(), bounds) });
             f.region
         });
+        let anchor = self.anchor.as_ref().and_then(|anchor| anchor());
         slot.update(cx, |s, _| {
             s.bounds = Some(bounds);
+            s.anchor = anchor;
             s.frame = frame;
             s.visible = Some(window.content_mask().bounds);
         });
@@ -1024,6 +1093,46 @@ impl Element for TextBoxMenu {
         // control has no menu, and its commands would still write to it.
         if disabled && slot.read(cx).menu.is_some() {
             slot.update(cx, |s, _| s.menu = None);
+        }
+        // A menu that still has the focus is the flyout going, until the root takes the focus from it.
+        let now = window.focused(cx).filter(|_| !crate::flyout::has_focus(window));
+        let step = {
+            let s = slot.read(cx);
+            keep_step(s.kept.as_ref(), focused, s.menu.is_some(), now.as_ref().map(FocusHandle::downgrade))
+        };
+        // The input's state changes after this draw: a notification sent while the window draws only marks the view
+        // dirty (`WindowInvalidator::invalidate_view`), so its observers, such as the selected text's colour
+        // (`text_selection`), wouldn't hear of it.
+        let target = self.target.clone();
+        match step {
+            Keep::Same => {}
+            Keep::Stop => {
+                // An opening flyout set its own selection focus.
+                let menu_open = slot.update(cx, |s, _| {
+                    s.kept = None;
+                    s.menu.is_some()
+                });
+                if !menu_open {
+                    window.defer(cx, move |_, cx| (target.keep_selection)(None, cx));
+                }
+            }
+            Keep::Follow(weak) => {
+                slot.update(cx, |s, _| s.kept = Some(Some(weak)));
+                window.defer(cx, move |_, cx| (target.keep_selection)(now, cx));
+            }
+            Keep::Clear => {
+                let ever_focused = slot.update(cx, |s, _| {
+                    s.kept = None;
+                    s.ever_focused
+                });
+                window.defer(cx, move |_, cx| {
+                    (target.keep_selection)(None, cx);
+                    if let Some(now) = (target.snapshot)(cx) {
+                        let caret = unfocused_caret(&now.selection, ever_focused);
+                        (target.select)((caret..caret, false), cx);
+                    }
+                });
+            }
         }
         if let Kind::Code(_) = &self.kind {
             // A change of the text closes the code menu, and the box getting the focus opens it (`GotFocus`), however
@@ -1246,6 +1355,29 @@ mod tests {
         });
     }
 
+    /// A password box with text draws its dots in the mask font (C#'s `●`, #698); an empty one keeps its font for the
+    /// placeholder, and a box that isn't a password never gets it.
+    #[gpui::test]
+    fn a_password_box_with_text_draws_its_mask_in_the_mask_font(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui::init(cx);
+            crate::Theme::init(cx, sharex_theme::ThemeKind::Dark);
+        });
+        let window = cx.update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty)).unwrap());
+        window
+            .update(cx, |_, window, cx| {
+                let family = |masked: bool, text: &str, window: &mut Window, cx: &mut App| {
+                    let state = cx.new(|cx| InputState::new(window, cx).masked(masked).default_value(text.to_string()));
+                    let mut input = password_mask(Input::new(&state), state.read(cx));
+                    input.style().text.font_family.clone()
+                };
+                assert_eq!(family(true, "secret", window, cx), Some(crate::fonts::PASSWORD_MASK.into()));
+                assert_eq!(family(true, "", window, cx), None);
+                assert_eq!(family(false, "secret", window, cx), None);
+            })
+            .unwrap();
+    }
+
     /// Any look: the test only checks which window gets it.
     fn any_look() -> Rc<MenuLook> {
         let palette = sharex_theme::Palette::dark();
@@ -1360,17 +1492,31 @@ mod tests {
     #[test]
     fn where_each_menu_opens_from() {
         let at = point(px(10.0), px(20.0));
-        let keys = point(px(1.0), px(2.0));
+        let keys = Place::Below(Bounds::new(point(px(1.0), px(2.0)), size(px(30.0), px(20.0))));
         // Cut, Copy and Paste, and the variables menus: at the pointer, or below the box for the keyboard.
         assert_eq!(place(Origin::Text(at), false, keys), Place::At(at));
         assert_eq!(place(Origin::Frame(at), false, keys), Place::At(at));
-        assert_eq!(place(Origin::Keyboard, false, keys), Place::At(keys));
+        assert_eq!(place(Origin::Keyboard, false, keys), keys);
         // A code menu: right of the box for the focus and a left click or a right-click in the padding, right of the
         // text for a right-click on it, below the box for the keyboard.
         assert_eq!(place(Origin::Focus, true, keys), Place::RightOfBox);
         assert_eq!(place(Origin::Frame(at), true, keys), Place::RightOfBox);
         assert_eq!(place(Origin::Text(at), true, keys), Place::RightOfText);
-        assert_eq!(place(Origin::Keyboard, true, keys), Place::At(keys));
+        assert_eq!(place(Origin::Keyboard, true, keys), keys);
+    }
+
+    #[test]
+    fn from_the_keyboard_it_is_centred_on_the_width_it_is_laid_out_at() {
+        // #1330: at 125% the canvas text box's flyout measures 126 wide before its first draw and lays out at 124; it
+        // is centred on the box with the width it has (box 561 to 891 in device pixels, measured).
+        let b = Bounds::new(point(px(448.8), px(400.0)), size(px(264.0), px(40.0)));
+        let slot = Slot::default();
+        let viewport = size(px(1200.0), px(800.0));
+        // GPUI centres it on the box's bottom centre with the width it lays it out at, whatever it was measured at.
+        for width in [126.0, 124.0] {
+            let (p, anchor) = menu_position(Place::Below(b), &slot, None, size(px(width), px(94.0)), viewport);
+            assert_eq!((p, anchor), (point(b.center().x, b.bottom()), gpui::Anchor::TopCenter));
+        }
     }
 
     #[test]
@@ -1404,6 +1550,24 @@ mod tests {
         // So Cut and Copy are disabled on it and Paste isn't.
         let s = BoxState { readonly: false, password: false, has_selection: false };
         assert_eq!(enabled(s), [false, false, true]);
+    }
+
+    #[test]
+    fn a_light_dismissed_flyout_leaves_the_selection_showing_until_the_box_has_the_focus() {
+        // A box whose flyout wasn't light-dismissed keeps nothing.
+        assert_eq!(keep_step::<u8>(None, false, false, Some(1)), Keep::Same);
+        // Just dismissed: once the window's root has the focus the flyout had, the selection shows through it, also
+        // while keys go there.
+        assert_eq!(keep_step::<u8>(Some(&None), false, false, None), Keep::Same);
+        assert_eq!(keep_step(Some(&None), false, false, Some(1)), Keep::Follow(1));
+        assert_eq!(keep_step(Some(&Some(1)), false, false, Some(1)), Keep::Same);
+        // The focus moves on (the canvas menu opens): cleared, as `OnLostFocus` clears it.
+        assert_eq!(keep_step(Some(&Some(1)), false, false, Some(2)), Keep::Clear);
+        assert_eq!(keep_step(Some(&Some(1)), false, false, None), Keep::Clear);
+        // The box has the focus again, or its flyout opened: it shows its selection itself from now on.
+        assert_eq!(keep_step(Some(&Some(2)), true, false, Some(3)), Keep::Stop);
+        assert_eq!(keep_step(Some(&Some(2)), false, true, Some(4)), Keep::Stop);
+        assert_eq!(keep_step::<u8>(Some(&None), true, false, None), Keep::Stop);
     }
 
     // A `TextBox.form-control` at (100, 50), 200x40 with its 1px border: the single-line text area is 8 in from the

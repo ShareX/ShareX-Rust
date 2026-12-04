@@ -71,6 +71,9 @@ pub struct MonitorInfo {
     pub scale_factor: f32,
     /// Bounds in the platform's logical desktop coordinates, to match with UI displays.
     pub logical: (f32, f32, f32, f32),
+    /// The system's id of the monitor (xcap's `Monitor::id`; on macOS the `CGDirectDisplayID`, which GPUI's display
+    /// ids are too), 0 when unknown.
+    pub id: u32,
 }
 
 /// A visible top-level window.
@@ -170,8 +173,47 @@ fn monitor_geometry(os: &str, raw: (i32, i32, u32, u32), scale: f32, max_scale: 
 /// On Linux xcap truncates `physical / scale` to integers in `Monitor::{width,height}`, so multiplying back by
 /// `scale` can miss the real capture size by a pixel or two at fractional scales (e.g. `2560 / 1.5 = 1706 -> 2559`).
 /// Adopting the captured dimensions avoids a Triangle resize that blurs the whole screenshot.
-fn should_adopt_captured_size(os: &str, captured: (u32, u32)) -> bool {
-    os == "linux" && captured.0 > 0 && captured.1 > 0
+///
+/// Only a size within what that truncation can lose is adopted (less than `scale` pixels on each axis, plus one for
+/// the rounding): an image of another size is another scale (xcap reports the largest scale for every output on
+/// mixed-scale Wayland, #544), so it is resized to `bounds` and the monitors keep fitting together.
+fn should_adopt_captured_size(os: &str, bounds: (u32, u32), captured: (u32, u32), scale: f32) -> bool {
+    if os != "linux" || captured.0 == 0 || captured.1 == 0 {
+        return false;
+    }
+    let slack = if scale.is_finite() { scale.max(1.0).ceil() as u32 + 1 } else { 2 };
+    captured.0.abs_diff(bounds.0) <= slack && captured.1.abs_diff(bounds.1) <= slack
+}
+
+/// Moves monitors that touch in logical coordinates so they touch in capture pixels too (Linux, #544). Each origin
+/// is `logical * scale` rounded and each adopted width the captured one, so at a fractional scale a neighbour can
+/// start a pixel or two inside or past the edge before it, which leaves a gap or an overlap in the composed screen.
+/// Only an offset that small is closed; monitors that don't touch are left where they are.
+fn close_monitor_gaps(infos: &mut [MonitorInfo]) {
+    const SLACK: i32 = 2;
+    let touches = |a: f32, b: f32| (a - b).abs() < 0.5;
+    let overlaps = |a0: f32, a1: f32, b0: f32, b1: f32| a0 < b1 && b0 < a1;
+    for horizontal in [true, false] {
+        let mut order: Vec<usize> = (0..infos.len()).collect();
+        order.sort_by_key(|&i| if horizontal { infos[i].bounds.x } else { infos[i].bounds.y });
+        for (n, &b) in order.iter().enumerate() {
+            for &a in &order[..n] {
+                let (la, lb) = (infos[a].logical, infos[b].logical);
+                let (ra, rb) = (infos[a].bounds, infos[b].bounds);
+                if horizontal && touches(la.0 + la.2, lb.0) && overlaps(la.1, la.1 + la.3, lb.1, lb.1 + lb.3) && (rb.x - ra.right()).abs() <= SLACK {
+                    infos[b].bounds.x = ra.right();
+                } else if !horizontal && touches(la.1 + la.3, lb.1) && overlaps(la.0, la.0 + la.2, lb.0, lb.0 + lb.2) && (rb.y - ra.bottom()).abs() <= SLACK {
+                    infos[b].bounds.y = ra.bottom();
+                }
+            }
+        }
+    }
+}
+
+/// The monitors' friendly names (`Screen.DisplayName`, "DELL U2720Q") by their device names (`MonitorInfo::name`,
+/// `\\.\DISPLAY2`), where the system gives them (Windows); empty elsewhere.
+pub fn monitor_display_names() -> Vec<(String, String)> {
+    sys::monitor_display_names()
 }
 
 /// Lists the monitors.
@@ -199,7 +241,7 @@ fn monitor_infos(list: &[xcap::Monitor]) -> Result<Vec<MonitorInfo>> {
         let scale = m.scale_factor().unwrap_or(1.0);
         let raw = (m.x()?, m.y()?, m.width()?, m.height()?);
         let (bounds, logical) = monitor_geometry(std::env::consts::OS, raw, scale, max_scale);
-        out.push(MonitorInfo { name: m.name().unwrap_or_default(), primary: m.is_primary().unwrap_or(false), bounds, scale_factor: scale, logical });
+        out.push(MonitorInfo { id: m.id().unwrap_or(0), name: m.name().unwrap_or_default(), primary: m.is_primary().unwrap_or(false), bounds, scale_factor: scale, logical });
     }
     Ok(out)
 }
@@ -303,10 +345,13 @@ pub fn capture_all() -> Result<Screenshot> {
         }
     };
     for (info, shot) in infos.iter_mut().zip(&shots) {
-        if should_adopt_captured_size(std::env::consts::OS, shot.dimensions()) {
+        if should_adopt_captured_size(std::env::consts::OS, (info.bounds.width, info.bounds.height), shot.dimensions(), info.scale_factor) {
             info.bounds.width = shot.width();
             info.bounds.height = shot.height();
         }
+    }
+    if std::env::consts::OS == "linux" {
+        close_monitor_gaps(&mut infos);
     }
     let bounds = infos.iter().map(|m| m.bounds).reduce(|a, b| a.union(&b)).context("no monitors")?;
     let windows = early.unwrap_or_else(|| compositor_windows.and_then(|l| l.collect(&infos)).unwrap_or_else(windows));
@@ -444,8 +489,8 @@ mod tests {
     #[test]
     fn compose_places_and_resizes_monitors() {
         let infos = [
-            MonitorInfo { name: "a".into(), primary: true, bounds: PixelRect { x: -20, y: 0, width: 20, height: 10 }, scale_factor: 1.0, logical: (0.0, 0.0, 0.0, 0.0) },
-            MonitorInfo { name: "b".into(), primary: false, bounds: PixelRect { x: 0, y: -4, width: 16, height: 12 }, scale_factor: 1.0, logical: (0.0, 0.0, 0.0, 0.0) },
+            MonitorInfo { id: 0, name: "a".into(), primary: true, bounds: PixelRect { x: -20, y: 0, width: 20, height: 10 }, scale_factor: 1.0, logical: (0.0, 0.0, 0.0, 0.0) },
+            MonitorInfo { id: 0, name: "b".into(), primary: false, bounds: PixelRect { x: 0, y: -4, width: 16, height: 12 }, scale_factor: 1.0, logical: (0.0, 0.0, 0.0, 0.0) },
         ];
         let shots = vec![noise(20, 10, 1), noise(8, 6, 2)];
         let bounds = infos[0].bounds.union(&infos[1].bounds);
@@ -496,10 +541,43 @@ mod tests {
 
     #[test]
     fn linux_adopts_captured_dimensions_to_avoid_fractional_truncation_resize() {
-        assert!(should_adopt_captured_size("linux", (2560, 1440)));
-        assert!(!should_adopt_captured_size("linux", (0, 1440)));
-        assert!(!should_adopt_captured_size("windows", (2560, 1440)));
-        assert!(!should_adopt_captured_size("macos", (2560, 1440)));
+        // 2560 at 1.5x: xcap says 1706, which is 2559 back in pixels.
+        assert!(should_adopt_captured_size("linux", (2559, 1440), (2560, 1440), 1.5));
+        assert!(!should_adopt_captured_size("linux", (2559, 1440), (0, 1440), 1.5));
+        assert!(!should_adopt_captured_size("windows", (2560, 1440), (2560, 1440), 1.0));
+        assert!(!should_adopt_captured_size("macos", (2560, 1440), (2560, 1440), 2.0));
+        // Mixed-scale Wayland: a 1920 x 1080 output at 1.0 reported at 1.25 is 2400 x 1350 in bounds; its real
+        // image is resized, not adopted (#544).
+        assert!(!should_adopt_captured_size("linux", (2400, 1350), (1920, 1080), 1.25));
+    }
+
+    fn monitor(logical: (f32, f32, f32, f32), bounds: PixelRect) -> MonitorInfo {
+        MonitorInfo { id: 0, name: String::new(), primary: false, bounds, scale_factor: 1.5, logical }
+    }
+
+    /// Two 2560 x 1440 monitors side by side at 1.5x: xcap says 1706 wide, so the second starts at round(1706 * 1.5)
+    /// = 2559 while the first is captured 2560 wide (#544).
+    #[test]
+    fn touching_monitors_are_closed_up_by_a_pixel_or_two() {
+        let mut infos = vec![
+            monitor((1706.0, 0.0, 1706.0, 960.0), PixelRect { x: 2559, y: 0, width: 2560, height: 1440 }),
+            monitor((0.0, 0.0, 1706.0, 960.0), PixelRect { x: 0, y: 0, width: 2560, height: 1440 }),
+            // Below the first, a pixel short.
+            monitor((0.0, 960.0, 1706.0, 960.0), PixelRect { x: 0, y: 1439, width: 2560, height: 1440 }),
+            // Far away, not touching: left alone.
+            monitor((5000.0, 0.0, 100.0, 100.0), PixelRect { x: 7500, y: 0, width: 150, height: 150 }),
+        ];
+        close_monitor_gaps(&mut infos);
+        assert_eq!((infos[0].bounds.x, infos[0].bounds.y), (2560, 0));
+        assert_eq!((infos[2].bounds.x, infos[2].bounds.y), (0, 1440));
+        assert_eq!((infos[3].bounds.x, infos[3].bounds.y), (7500, 0));
+        // A real gap of more than two pixels is the layout's, not rounding: kept.
+        let mut apart = vec![
+            monitor((0.0, 0.0, 1706.0, 960.0), PixelRect { x: 0, y: 0, width: 2560, height: 1440 }),
+            monitor((1706.0, 0.0, 1706.0, 960.0), PixelRect { x: 2570, y: 0, width: 2560, height: 1440 }),
+        ];
+        close_monitor_gaps(&mut apart);
+        assert_eq!(apart[1].bounds.x, 2570);
     }
 }
 

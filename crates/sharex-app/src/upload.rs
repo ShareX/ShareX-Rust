@@ -164,7 +164,7 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
 /// [`start`] once the task may run.
 fn start_now(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
     // The task is preparing, and can be stopped, from here on, also while a window below waits for an answer.
-    prepare(item_id, cx);
+    prepare(item_id, matches!(payload, Payload::Download { .. }), cx);
     if downloads_first(&payload)
         && let Payload::Download { url, path, kind, .. } = payload
     {
@@ -257,11 +257,13 @@ pub fn start_queued(cx: &mut App) {
     }
 }
 
-/// `Status = TaskStatus.Preparing` with a stop flag, which the upload keeps using once it begins.
-fn prepare(item_id: u64, cx: &mut App) {
+/// `Status = TaskStatus.Preparing` with a stop flag, which the upload keeps using once it begins. `downloading` marks a
+/// task that downloads its file first, which then shows "Downloading" rather than "Starting".
+fn prepare(item_id: u64, downloading: bool, cx: &mut App) {
     if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
         t.status = TaskStatus::Preparing;
         t.upload_cancel.get_or_insert_with(Default::default);
+        t.downloading = downloading;
     }
     crate::main_window::refresh(cx);
 }
@@ -679,6 +681,11 @@ fn add_errors(result: &mut UploadResult, other: UploadResult) {
 
 /// Whether the upload succeeded: the condition the after upload jobs also need (`DoAfterUploadJobs` runs when
 /// the result is not an error and there is a URL, unless none was expected), and never a stopped upload.
+/// Whether a finished upload expected a URL (`IsURLExpected`), reported no error and still has no URL.
+fn url_missing(cancelled: bool, result: &UploadResult) -> bool {
+    !cancelled && result.is_url_expected && !result.is_error() && result.url.is_empty()
+}
+
 fn upload_succeeded(cancelled: bool, result: &UploadResult, url: &str) -> bool {
     !cancelled && !result.is_error() && (!url.is_empty() || !result.is_url_expected)
 }
@@ -790,6 +797,11 @@ fn finish(
     };
     // The progress stays for the task list's transfer columns; only a working task shows it as progress.
     item.upload_cancel = None;
+    let mut result = result;
+    // `ThreadDoWork`: an upload that should have given a URL and gave none fails ("URL is empty.").
+    if url_missing(cancelled, &result) {
+        result.errors.push(sharex_l10n::tr(sharex_l10n::main::UploadTask_ThreadDoWork_URL_is_empty_).to_string());
+    }
     let url = result.best_url().to_string();
     if cancelled {
         item.status = TaskStatus::Stopped;
@@ -831,6 +843,10 @@ fn finish(
             if !target.is_empty() {
                 sharex_core::shell::open_url(&target);
             }
+        }
+        // `TaskHelpers.OpenQRCode(Info.Result.ToString())`: the QR code window with the URL.
+        if after.contains(AfterUploadTasks::ShowQRCode) {
+            crate::qr_code_window::show(crate::qr_code_window::Start::Text(url.clone()), cx);
         }
     }
     let kind = match item.data_kind {
@@ -1207,6 +1223,7 @@ mod tests {
             shortened_url: None,
             progress: None,
             upload_cancel: None,
+            downloading: false,
             upload_result: None,
         }
     }
@@ -1404,6 +1421,17 @@ mod tests {
     }
 
     use serde_json::Value;
+
+    #[test]
+    fn an_upload_that_expected_a_url_and_got_none_fails() {
+        let expected = UploadResult { is_url_expected: true, ..Default::default() };
+        assert!(url_missing(false, &expected));
+        // Stopped, already failing, with a URL, or not expecting one (a shared folder copy): nothing added.
+        assert!(!url_missing(true, &expected));
+        assert!(!url_missing(false, &UploadResult { errors: vec!["x".into()], ..expected.clone() }));
+        assert!(!url_missing(false, &UploadResult { url: "https://a".into(), ..expected.clone() }));
+        assert!(!url_missing(false, &UploadResult { is_url_expected: false, ..Default::default() }));
+    }
 
     #[test]
     fn job_proxy_reads_the_settings() {

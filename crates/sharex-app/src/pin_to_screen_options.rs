@@ -210,6 +210,7 @@ impl OptionsWindow {
         for field in Field::ALL {
             let text = field.format(field.get(&options));
             let state = cx.new(|cx| InputState::new(window, cx).default_value(text));
+            sharex_ui::text_undo::number_box(&state, cx);
             subscriptions.push(cx.subscribe_in(&state, window, move |this: &mut Self, state, e: &InputEvent, window, cx| this.field_event(field, state, e, window, cx)));
             inputs.push((field, state));
         }

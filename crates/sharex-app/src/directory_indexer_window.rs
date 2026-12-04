@@ -368,6 +368,7 @@ impl DirectoryIndexerWindow {
     fn new(task: TaskSettings, binary_units: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = settings_of(&task.tools(), binary_units);
         let depth_input = cx.new(|cx| InputState::new(window, cx).default_value(settings.max_depth_level.to_string()));
+        sharex_ui::text_undo::number_box(&depth_input, cx);
         let indentation_input = cx.new(|cx| InputState::new(window, cx).default_value(settings.indentation_text.clone()));
         let css_input = cx.new(|cx| InputState::new(window, cx).default_value(settings.custom_css_file_path.clone()));
         let output_view = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false)));
@@ -900,7 +901,7 @@ fn notice(icon_key: &'static str, text: &'static str, p: &Palette) -> gpui::Div 
             .items_center()
             .gap(px(10.0))
             .child(icon(icon_key, 44.0, p.text_secondary))
-            .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).text_center().child(text)),
+            .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).text_center().child(sharex_ui::line_text::wrapping(text))),
     )
 }
 
@@ -949,7 +950,7 @@ impl Render for DirectoryIndexerWindow {
             .gap(px(8.0))
             .child(
                 div().flex_1().min_w_0().when(!self.error.trim().is_empty(), |d| {
-                    d.font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(self.error.clone())
+                    d.font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(sharex_ui::line_text::wrapping(self.error.clone()))
                 }),
             )
             .child(

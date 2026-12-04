@@ -106,6 +106,9 @@ pub struct PhotoEditorWindow {
     window_title: String,
     /// The zoomed-in picture (from 200%), with what it was made from: the display's revision, the view and the canvas.
     zoomed: Option<(ZoomedKey, (f32, f32, f32, f32), Arc<RenderImage>)>,
+    /// The last normal placement seen where GPUI keeps no restore rectangle for a maximized window (X11), with the
+    /// frame's position (`Position`): `SaveNormalWindowPlacement`, which C# runs as the window moves.
+    normal_placement: Option<WindowShown>,
 }
 
 /// What the zoomed-in picture depends on.
@@ -176,13 +179,14 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
     let display_id = screen.and_then(|s| s.display);
     let window_size = size(px(placement.width), px(placement.height));
     let bounds = match (placement.origin, screen) {
-        (Some((x, y)), _) => Bounds { origin: gpui::point(px(x), px(y)), size: window_size },
+        // `WindowStartupLocation.Manual` at the remembered position: put there before the map on X11.
+        (Some((x, y)), _) => sharex_ui::window_place::opens_at_saved_position((x as i32, y as i32), window_size, cx),
         (None, Some(screen)) => sharex_ui::window_place::centered_with_own_title_bar_on_screen(screen, window_size, cx),
         (None, None) => sharex_ui::window_place::centered_with_own_title_bar(None, window_size, cx),
     };
     let title = SharedString::from(tr(s::PhotoEditorWindow_WindowTitle));
     let options = WindowOptions {
-        window_bounds: Some(if placement.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
+        window_bounds: Some(if placement.maximized { sharex_ui::window_place::maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
         titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: true, traffic_light_position: None }),
         window_min_size: Some(size(px(m::WINDOW_MIN_WIDTH), px(m::WINDOW_MIN_HEIGHT))),
         app_id: Some("ShareX".into()),
@@ -219,6 +223,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             task_result: None,
             window_title: title.to_string(),
             zoomed: None,
+            normal_placement: None,
             open_menu: None,
             menu_headers: Default::default(),
             menu_recent: Vec::new(),
@@ -256,6 +261,18 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             })
             .detach();
         });
+        // `QueueWindowPlacementSave`: the normal placement as the window moves, where only it says that (X11). A window
+        // opening maximized isn't sampled yet: the window manager may have maximized it before GPUI has read its state.
+        // Each sample waits for the next frame, so a maximize that moves the window first is seen with its state, as C#
+        // posts the save.
+        if sharex_ui::window_place::remembered_position(window).is_some() {
+            view.update(cx, |v, cx| {
+                if !placement.maximized {
+                    v.track_normal_placement(window);
+                }
+                cx.observe_window_bounds(window, |_, window, cx| cx.on_next_frame(window, |v, window, _| v.track_normal_placement(window))).detach();
+            });
+        }
         // `ApplyVisibility` refreshes the start screen as it first shows.
         view.update(cx, |v, _| v.refresh_start_screen());
         // When the control with the keyboard goes (a flyout or the bar closing round it), the window takes the
@@ -636,18 +653,44 @@ impl PhotoEditorWindow {
         self.recent = start_screen::RecentList::read(&self.settings.recent_files);
     }
 
+    /// `SaveNormalWindowPlacement` where GPUI keeps no restore rectangle (X11): a normal window's bounds, with its
+    /// frame's position.
+    fn track_normal_placement(&mut self, window: &Window) {
+        if let Some(((x, y), size)) = sharex_ui::window_place::normal_placement(window) {
+            self.normal_placement = Some(WindowShown::Normal(x as f32, y as f32, f32::from(size.width), f32::from(size.height)));
+        }
+    }
+
     /// `SaveSettings`: the window's placement, then the file.
     pub(crate) fn save_settings(&mut self, window: &Window) {
-        let normal = |b: Bounds<gpui::Pixels>| WindowShown::Normal(f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
+        // `Position` is the frame's top left corner, which GPUI's origin isn't on X11 (#1243).
+        let frame = sharex_ui::window_place::remembered_position(window).map(|(x, y)| (x as f32, y as f32));
+        let normal = |b: Bounds<gpui::Pixels>| {
+            let (x, y) = frame.unwrap_or((f32::from(b.origin.x), f32::from(b.origin.y)));
+            WindowShown::Normal(x, y, f32::from(b.size.width), f32::from(b.size.height))
+        };
+        // On X11 GPUI's state can lag the window manager's, which is read instead; a report it hasn't caught up with
+        // (maximized either way) keeps the last normal placement seen, as X11 has no restore rectangle.
+        let x11_maximized = frame.is_some().then(|| sharex_ui::window_place::is_maximized(window));
         match window.window_bounds() {
-            WindowBounds::Windowed(b) => layout::save_window_state(&mut self.settings, normal(b)),
-            WindowBounds::Maximized(b) => {
-                // GPUI keeps the bounds a maximized window restores to, which `SaveNormalWindowPlacement` stored while
-                // it was normal.
-                layout::save_window_state(&mut self.settings, normal(b));
-                layout::save_window_state(&mut self.settings, WindowShown::Maximized);
-            }
             WindowBounds::Fullscreen(_) => layout::save_window_state(&mut self.settings, WindowShown::Other),
+            WindowBounds::Windowed(b) if x11_maximized != Some(true) => layout::save_window_state(&mut self.settings, normal(b)),
+            WindowBounds::Windowed(b) | WindowBounds::Maximized(b) => {
+                // GPUI keeps the bounds a maximized window restores to, which `SaveNormalWindowPlacement` stored while
+                // it was normal; on X11 those are the maximized bounds, so the last normal placement seen is kept.
+                let restore = if frame.is_some() { self.normal_placement } else { Some(normal(b)) };
+                if let Some(restore) = restore {
+                    layout::save_window_state(&mut self.settings, restore);
+                }
+                if x11_maximized == Some(false) {
+                    // Restored already: not maximized, even with no normal placement seen yet.
+                    if self.settings.remember_window_state {
+                        self.settings.window_state.is_maximized = false;
+                    }
+                } else {
+                    layout::save_window_state(&mut self.settings, WindowShown::Maximized);
+                }
+            }
         }
         // `Panels.SaveLayout`.
         self.settings.panels = self.dock.saved_layout();
@@ -1220,7 +1263,10 @@ impl PhotoEditorWindow {
                         }
                     }))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, window, cx| v.request_close(i, Box::new(|_, _, _, _| {}), window, cx)))
-                    .child(div().whitespace_nowrap().text_color(hsla(if active { c::WHITE } else { c::TAB_INACTIVE_TEXT })).child(documents::tab_text(&entry.doc, entry.view.zoom)))
+                    .child(div().whitespace_nowrap().text_color(hsla(if active { c::WHITE } else { c::TAB_INACTIVE_TEXT })).child(match self.frozen_tab(i) {
+                        Some(focus) => documents::tab_text_for(&entry.doc, entry.view.zoom, focus.active, focus.editing_mask),
+                        None => documents::tab_text(&entry.doc, entry.view.zoom),
+                    }))
                     .child(close)
                     .into_any_element(),
             );

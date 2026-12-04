@@ -184,7 +184,7 @@ impl Render for ShortcutsView {
             .h(px(520.0))
             .flex()
             .flex_col()
-            .child(div().mb(px(8.0)).text_color(hsla(c::TEXT_DIM)).child(SharedString::from(tr(s::Shortcuts_Note))))
+            .child(div().mb(px(8.0)).text_color(hsla(c::TEXT_DIM)).child(sharex_ui::line_text::wrapping(SharedString::from(tr(s::Shortcuts_Note)))))
             .child(list)
     }
 }

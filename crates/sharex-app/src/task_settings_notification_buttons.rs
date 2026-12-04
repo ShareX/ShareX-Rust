@@ -171,7 +171,7 @@ impl Pages {
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(div().w(px(210.0)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(fg)).child(tr(m::TaskSettingsWindow_NotificationButtonsLabel)))
+                .child(sharex_ui::settings::row_label(210.0, hsla(fg)).child(tr(m::TaskSettingsWindow_NotificationButtonsLabel)))
                 .child(compact_button("notification-buttons-configure", tr(m::TaskSettingsWindow_ConfigureWithEllipsis), enabled, &p, move |window, cx| {
                     open_editor(&open_state, t, window, cx)
                 }))

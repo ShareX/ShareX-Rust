@@ -58,7 +58,7 @@ impl PixelEditorWindow {
                 .flex_col()
                 .items_start()
                 .gap(px(8.0))
-                .child(div().text_color(hsla(c::TEXT_DIM)).child(tr(s::Tiles_Empty)))
+                .child(div().text_color(hsla(c::TEXT_DIM)).child(sharex_ui::line_text::wrapping(tr(s::Tiles_Empty))))
                 .child(controls::button("px-tiles-create", tr(s::Command_NewTilemapLayer).replace("...", ""), None).on_click(cx.listener(|v, _, window, cx| v.execute("layer.newTilemap", window, cx))))
                 .child(controls::button("px-tiles-convert", tr(s::Command_ConvertToTilemap).replace("...", ""), None).on_click(cx.listener(|v, _, window, cx| v.execute("layer.convertToTilemap", window, cx))))
                 .into_any_element(),

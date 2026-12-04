@@ -443,6 +443,7 @@ impl Editor {
         Snapshot { image: self.document.image.clone(), annotations: self.document.annotations.clone(), selected: self.selected }
     }
 
+    /// Records `snapshot` (the state before a change that is already made) as an undo step.
     fn push_undo(&mut self, snapshot: Snapshot) {
         self.coalesce = None;
         self.history.edits += 1;
@@ -451,6 +452,9 @@ impl Editor {
             self.history.undo.remove(0);
         }
         self.history.redo.clear();
+        // C# recalculates the step counter on every history change (`RecalculateNumberCounter`), so a duplicated,
+        // pasted, cropped away or renumbered step moves it too (#1279).
+        self.renumber_steps();
     }
 
     /// Like [`Editor::modify_selected`], but consecutive changes with the same `group` (a color dragged in the
@@ -468,6 +472,8 @@ impl Editor {
         if self.coalesce != Some((group, id)) || self.history.undo.is_empty() {
             self.push_undo(before);
             self.coalesce = Some((group, id));
+        } else {
+            self.renumber_steps();
         }
         Changes::CONTENT
     }
@@ -481,6 +487,7 @@ impl Editor {
         self.coalesce = None;
         self.interaction = Interaction::Idle;
         self.pending_crop = None;
+        self.renumber_steps();
         Changes { content: true, selection: true, image: image_changed }
     }
 
@@ -539,7 +546,6 @@ impl Editor {
         self.document.annotations.retain(|a| a.id != id);
         self.selected = None;
         self.push_undo(before);
-        self.renumber_steps();
         Changes::SELECTION
     }
 
@@ -550,7 +556,6 @@ impl Editor {
         let before = self.snapshot();
         self.document.annotations.clear();
         self.selected = None;
-        self.next_step_number = 1;
         self.push_undo(before);
         Changes::SELECTION
     }
@@ -620,6 +625,12 @@ impl Editor {
         Changes::ALL
     }
 
+    /// The starting number picker (`OnStepStartNumberChanged`).
+    pub fn set_step_start_number(&mut self, number: i32) {
+        self.step_start_number = number.clamp(1, 10);
+        self.renumber_steps();
+    }
+
     fn renumber_steps(&mut self) {
         let max = self
             .document
@@ -630,7 +641,8 @@ impl Editor {
                 _ => None,
             })
             .max();
-        self.next_step_number = max.map_or(1, |m| m + 1);
+        // `RecalculateNumberCounter`: after the highest number in use, and never below the chosen start number.
+        self.next_step_number = max.map_or(1, |m| m + 1).max(self.step_start_number);
     }
 
     // ----- crop -----
@@ -926,10 +938,6 @@ impl Editor {
                 before.annotations.retain(|a| a.id != id);
                 before.selected = None;
                 self.push_undo(before);
-
-                if let Some(Kind::Step { .. }) = self.document.find(id).map(|a| &a.kind) {
-                    self.next_step_number += 1;
-                }
                 // Freehand paths are not resizable with handles, so they are not left selected.
                 if tool == EditorTool::Freehand {
                     self.selected = None;
@@ -1668,6 +1676,115 @@ mod tests {
             })
             .collect();
         assert_eq!(numbers, vec![1, 2]);
+    }
+
+    fn click_step(e: &mut Editor, x: f32) {
+        e.set_tool(EditorTool::Step);
+        e.press(Point::new(x, 20.0), Modifiers::default());
+        e.release(Point::new(x, 20.0), Modifiers::default());
+    }
+
+    fn step_numbers(e: &Editor) -> Vec<i32> {
+        e.document
+            .annotations
+            .iter()
+            .filter_map(|a| match a.kind {
+                Kind::Step { number, .. } => Some(number),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn step_start_number_stays_after_deleting_steps() {
+        let mut e = editor();
+        e.set_step_start_number(3);
+        click_step(&mut e, 20.0);
+        click_step(&mut e, 80.0);
+        assert_eq!(step_numbers(&e), vec![3, 4]);
+
+        // Delete the selected step: the next one follows the highest left.
+        e.delete_selected();
+        assert_eq!(e.next_step_number, 4);
+        // Delete the last one too: back to the start number, not 1 (#1267).
+        e.set_tool(EditorTool::Select);
+        e.press(Point::new(20.0, 20.0), Modifiers::default());
+        e.release(Point::new(20.0, 20.0), Modifiers::default());
+        e.delete_selected();
+        assert!(e.document.annotations.is_empty());
+        assert_eq!(e.next_step_number, 3);
+
+        click_step(&mut e, 20.0);
+        e.clear_annotations();
+        click_step(&mut e, 20.0);
+        assert_eq!(step_numbers(&e), vec![3]);
+    }
+
+    /// C# recalculates the counter on every history change, so a duplicated or pasted step moves it on (#1279).
+    #[test]
+    fn duplicated_and_pasted_steps_move_the_next_number_on() {
+        let mut e = editor();
+        click_step(&mut e, 20.0);
+        click_step(&mut e, 80.0);
+        let copy = e.selected().cloned().unwrap();
+        e.delete_selected();
+        assert_eq!(e.next_step_number, 2);
+        // Pasting step 2 back (paste goes through `add_annotation`) means the next one is 3, not 2 again.
+        e.add_annotation(Annotation { id: Uuid::new_v4(), ..copy });
+        assert_eq!(e.next_step_number, 3);
+
+        // Undo the paste, raise the remaining step's number and duplicate it.
+        e.undo();
+        e.set_tool(EditorTool::Select);
+        e.press(Point::new(20.0, 20.0), Modifiers::default());
+        e.release(Point::new(20.0, 20.0), Modifiers::default());
+        e.modify_selected(|a| {
+            if let Kind::Step { number, .. } = &mut a.kind {
+                *number = 4;
+            }
+        });
+        e.duplicate_selected();
+        assert_eq!(step_numbers(&e), vec![4, 4]);
+        assert_eq!(e.next_step_number, 5);
+    }
+
+    #[test]
+    fn step_start_number_counts_after_undo_and_redo() {
+        let mut e = editor();
+        e.set_step_start_number(5);
+        click_step(&mut e, 20.0);
+        e.undo();
+        assert_eq!(e.next_step_number, 5);
+        e.redo();
+        assert_eq!(e.next_step_number, 6);
+    }
+
+    /// `RecalculateNumberCounter`: choosing a start number below the numbers in use goes on after them.
+    #[test]
+    fn a_lower_step_start_number_does_not_repeat_numbers() {
+        let mut e = editor();
+        click_step(&mut e, 20.0);
+        click_step(&mut e, 80.0);
+        e.set_step_start_number(1);
+        assert_eq!(e.next_step_number, 3);
+        e.set_step_start_number(7);
+        assert_eq!(e.next_step_number, 7);
+    }
+
+    #[test]
+    fn step_start_number_stays_after_flatten() {
+        let mut e = editor();
+        e.set_step_start_number(3);
+        click_step(&mut e, 20.0);
+        click_step(&mut e, 80.0);
+        assert_eq!(e.next_step_number, 5);
+        // The steps are baked into the image: numbering starts again at the chosen number.
+        e.flatten(RgbaImage::new(200, 100));
+        assert!(step_numbers(&e).is_empty());
+        assert_eq!(e.next_step_number, 3);
+        // Undo brings the steps back and numbering goes on after them.
+        e.undo();
+        assert_eq!(e.next_step_number, 5);
     }
 
     #[test]

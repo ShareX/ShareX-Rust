@@ -187,6 +187,8 @@ impl MouseHighlighterSettings {
             let (min, max, _) = n.range();
             let number = NumberBox::new(n.get(&options), min, max);
             let state = cx.new(|cx| InputState::new(window, cx).default_value(n.shown(&number)));
+            // `NumericUpDown`: leaving it or Enter writes its text back, which clears its undo steps.
+            sharex_ui::text_undo::number_box(&state, cx);
             subscriptions.push(cx.subscribe_in(&state, window, move |this: &mut Self, state, e: &InputEvent, _, cx| match e {
                 // `NumericUpDown` takes a typed number in its range as it is typed; other text stores nothing and stops
                 // the spinner until the box is left or Enter is pressed.
@@ -316,7 +318,7 @@ impl MouseHighlighterSettings {
             .flex()
             .items_center()
             .gap(px(12.0))
-            .child(div().flex_1().min_w_0().font_weight(FontWeight::NORMAL).child(label))
+            .child(div().flex_1().min_w_0().font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(label)))
             .child(div().w(px(EDITOR_WIDTH)).flex_none().child(editor))
     }
 
@@ -329,7 +331,7 @@ impl MouseHighlighterSettings {
         // `CheckBox` hands its content (measured on the C# page of a hotkey that takes the default tools settings: 216
         // dark, where a check box with a string label greys to 124). A plain `CheckBox` has no margin.
         let font = Theme::get(cx).font_family;
-        let label_el = div().text_font(font).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(label);
+        let label_el = div().text_font(font).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(label));
         sharex_ui::a11y::name(
             form::check_box_with(id, label_el, value, enabled, p, move |on, _, cx| {
                 let _ = view.update(cx, |this, cx| this.change(|o| f(o, on), cx));
@@ -511,7 +513,7 @@ impl Render for MouseHighlighterSettings {
                     sharex_ui::size_to_content::text_block(13.0, Theme::get(cx).line_height)
                         .font_weight(FontWeight::NORMAL)
                         .text_color(hsla(Rgba8::rgb(0x808080)))
-                        .child(tr(t::MouseHighlighter_AlwaysColorHelp)),
+                        .child(sharex_ui::line_text::wrapping(tr(t::MouseHighlighter_AlwaysColorHelp))),
                 )
                 .child(self.number(Number::Radius, enabled, &p, cx))
                 .child(self.number(Number::FadeDelay, enabled, &p, cx))
@@ -562,6 +564,17 @@ pub fn default_options_view(window: &mut Window, cx: &mut App) -> Entity<MouseHi
     cx.new(|cx| MouseHighlighterSettings::new(get, set, Rc::new(|_| true), true, window, cx))
 }
 
+/// `RefreshState`: the toggle reads Start or Stop, or, while a recording holds the highlighter, whether the user's
+/// highlighting stays on after it (Keep after recording) or not (Stop after recording).
+fn toggle_label(recording: bool, manually_active: bool) -> sharex_l10n::Key {
+    match (recording, manually_active) {
+        (true, true) => t::MouseHighlighter_StopAfterRecording,
+        (true, false) => t::MouseHighlighter_KeepAfterRecording,
+        (false, true) => t::MouseHighlighter_Stop,
+        (false, false) => t::MouseHighlighter_Start,
+    }
+}
+
 /// `MouseHighlighterWindow`: the Start / Stop button, the recording tip and the settings, one window at a time.
 pub struct MouseHighlighterWindow {
     settings: Entity<MouseHighlighterSettings>,
@@ -574,8 +587,7 @@ impl Render for MouseHighlighterWindow {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let active = crate::mouse_highlighter::is_active(cx);
-        // `RefreshState`: Start or Stop (screen recording isn't ported, so the recording texts don't show).
-        let label = tr(if active { t::MouseHighlighter_Stop } else { t::MouseHighlighter_Start });
+        let label = tr(toggle_label(crate::mouse_highlighter::is_recording_active(cx), active));
         let toggle = sharex_ui::a11y::name(sharex_ui::dialog::button("mh-toggle", &p), label).child(label).on_click(cx.listener(|_, _, _, cx| {
             let options = AppState::get(cx).config.default_task_settings.tools().mouse_highlighter_options;
             crate::mouse_highlighter::toggle(&options, cx);
@@ -589,7 +601,7 @@ impl Render for MouseHighlighterWindow {
             .bg(hsla(p.background_panel))
             .flex()
             .child(icon(i::INFO, 18.0, p.accent_icon))
-            .child(div().ml(px(10.0)).flex_1().min_w_0().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(t::MouseHighlighter_RecordingHelp)));
+            .child(div().ml(px(10.0)).flex_1().min_w_0().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(tr(t::MouseHighlighter_RecordingHelp))));
         div()
             .id("mouse-highlighter-window")
             .map(sharex_ui::focus::tab_navigation)
@@ -649,6 +661,14 @@ pub fn show(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_toggle_says_what_happens_after_a_recording_while_one_holds_the_highlighter() {
+        assert_eq!(toggle_label(false, false), t::MouseHighlighter_Start);
+        assert_eq!(toggle_label(false, true), t::MouseHighlighter_Stop);
+        assert_eq!(toggle_label(true, false), t::MouseHighlighter_KeepAfterRecording);
+        assert_eq!(toggle_label(true, true), t::MouseHighlighter_StopAfterRecording);
+    }
 
     #[test]
     fn color_picker_has_alpha_and_no_eyedropper() {

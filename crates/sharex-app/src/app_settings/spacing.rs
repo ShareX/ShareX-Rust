@@ -106,7 +106,7 @@ pub fn card() -> Card {
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .child(div().w(px(190.0)).flex_none().text_color(hsla(p.text)).child(label(area)))
+                            .child(sharex_ui::settings::row_label(190.0, hsla(p.text)).child(label(area)))
                             .child(
                                 div().flex_1().min_w_0().h(px(32.0)).flex().child(
                                     Slider::new(SharedString::from(format!("spacing-{area:?}")), value as f32, COMPACT_SPACING as f32, MAXIMUM_SPACING as f32)

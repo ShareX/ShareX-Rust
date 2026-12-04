@@ -13,6 +13,7 @@ use sharex_annotate::{
 };
 use sharex_l10n::{image_editor as s, tr};
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 use sharex_ui::slider::Slider;
 use sharex_ui::controls::{button_frame_with, color_swatch, v_separator, DropdownButton, IconButton};
 use sharex_ui::menu::{Menu, MenuEntry, MenuStyle};
@@ -499,6 +500,11 @@ fn tooltip(text: String) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
     move |window, cx| sharex_ui::tooltip::Tooltip::view(text.clone(), window, cx)
 }
 
+thread_local! {
+    /// The cursor type list's scroll position, while its popup is open (the toolbar has no window to keep it in).
+    static CURSOR_TYPE_SCROLL: gpui::ScrollHandle = gpui::ScrollHandle::new();
+}
+
 /// The tool options row, or `None` when the tool has no options.
 pub fn options_toolbar<H: ToolbarHost>(host: &H, viewport: gpui::Size<gpui::Pixels>, cx: &mut Context<H>) -> Option<impl IntoElement + use<H>> {
     let theme = Theme::get(cx).clone();
@@ -667,7 +673,10 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, viewport: gpui::Size<gpui::Pixe
             .on_click(cx.listener(toggle_popup::<H>(Popup::CursorType))),
         );
         if popup == Some(Popup::CursorType) {
-            let mut list = div().id("cursor-type-list").flex().flex_col().max_h(px(420.0)).overflow_y_scroll();
+            // C# lists the cursors in a plain `ItemsControl`; here the list scrolls once it is 420px tall, with the
+            // wheel's 50px step and no bar.
+            let scroll = CURSOR_TYPE_SCROLL.with(Clone::clone);
+            let mut list = div().id("cursor-type-list").flex().flex_col().max_h(px(420.0)).overflow_y_scroll().track_scroll(&scroll).wheel_step(&scroll);
             for (i, t) in CursorType::ALL.into_iter().enumerate() {
                 let name = crate::cursors::display_name(t);
                 list = list.child(
@@ -822,10 +831,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, viewport: gpui::Size<gpui::Pixe
                         .text_color(hsla(if n == current { p.accent_foreground } else { p.text }))
                         .child(n.to_string())
                         .on_click(cx.listener(move |host: &mut H, _, window, cx| {
-                            // `OnStepStartNumberChanged`: the next step gets this number.
-                            let e = host.editor_mut();
-                            e.step_start_number = n;
-                            e.next_step_number = n;
+                            host.editor_mut().set_step_start_number(n);
                             host.set_popup(None, cx);
                             host.apply(Changes::SELECTION, window, cx);
                         })),

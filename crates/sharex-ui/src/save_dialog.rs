@@ -60,10 +60,16 @@ pub fn initial_type(types: &[FileType], suggested_name: Option<&str>) -> usize {
 /// Asks where to save, starting in `directory` with `suggested_name`, listing `types` under "Save as type"; a name
 /// typed without an extension gets the chosen type's. Without types it is GPUI's prompt.
 pub fn prompt_for_new_path(directory: &Path, suggested_name: Option<&str>, types: &[FileType], cx: &App) -> SaveReceiver {
+    prompt_for_new_path_titled(directory, suggested_name, types, None, cx)
+}
+
+/// [`prompt_for_new_path`] with the dialog's own title (Avalonia's `FilePickerSaveOptions.Title`), or the system's
+/// without one. GPUI's prompt, used without types, has no title.
+pub fn prompt_for_new_path_titled(directory: &Path, suggested_name: Option<&str>, types: &[FileType], title: Option<&str>, cx: &App) -> SaveReceiver {
     if types.is_empty() {
         return cx.prompt_for_new_path(directory, suggested_name);
     }
-    crate::sys::prompt_for_new_path(directory, suggested_name, types, cx)
+    crate::sys::prompt_for_new_path(directory, suggested_name, types, title, cx)
 }
 
 #[cfg(test)]

@@ -44,7 +44,7 @@ pub fn blank_image() -> image::RgbaImage {
 /// (`DesktopServices.PlaceOnMainWindowScreen`: the main window's screen while it is shown, else the pointer's), with its
 /// restore bounds centred there as `CenterScreen` centres them. On Windows and macOS the window opens on the screen's
 /// display (GPUI on Windows keeps the bounds only when they are on that display, which is the primary without one); on
-/// X11 the window is placed on the screen's monitor before it is mapped (not yet maximized there, #1248). Without a
+/// X11 the window is placed on the screen's monitor and maximized there before it is mapped (#1248). Without a
 /// screen, the primary display, as before.
 fn editor_window_options(screen: Option<TargetScreen>, cx: &App) -> WindowOptions {
     let restored = size(px(1280.0), px(720.0));
@@ -53,10 +53,11 @@ fn editor_window_options(screen: Option<TargetScreen>, cx: &App) -> WindowOption
         None => Bounds::centered(None, restored, cx),
     };
     WindowOptions {
-        window_bounds: Some(WindowBounds::Maximized(bounds)),
+        window_bounds: Some(sharex_ui::window_place::maximized(bounds)),
         titlebar: Some(TitlebarOptions { title: None, appears_transparent: false, traffic_light_position: None }),
         window_min_size: Some(size(px(640.0), px(360.0))),
         display_id: screen.and_then(|s| s.display),
+        app_id: Some("ShareX".into()),
         ..Default::default()
     }
 }

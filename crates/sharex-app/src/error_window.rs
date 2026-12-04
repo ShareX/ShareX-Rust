@@ -302,7 +302,7 @@ impl Render for ErrorWindow {
                             .border_color(hsla(p.border))
                             .rounded(px(6.0))
                             .text_size(px(14.0))
-                            .child(SharedString::from(self.report.title.clone())),
+                            .child(sharex_ui::line_text::wrapping(SharedString::from(self.report.title.clone()))),
                     )
                     .child(self.text_box(&p, window, cx))
                     .child(content_text(self.button_row(&p, cx))),
@@ -333,6 +333,7 @@ mod tests {
             shortened_url: None,
             progress: None,
             upload_cancel: None,
+            downloading: false,
             upload_result: None,
         }
     }

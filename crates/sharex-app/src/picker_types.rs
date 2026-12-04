@@ -48,7 +48,12 @@ pub(crate) fn custom_uploader_types() -> Vec<FileType> {
 
 /// The FFmpeg executable (`*.exe`).
 pub(crate) fn ffmpeg_types() -> Vec<FileType> {
-    vec![FileType::new(tr(sc::FFmpegOptionsWindow_FFmpeg_executable), &["exe"])]
+    // The Windows binary is `ffmpeg.exe`; elsewhere it has no extension, so every file is offered.
+    if cfg!(windows) {
+        vec![FileType::new(tr(sc::FFmpegOptionsWindow_FFmpeg_executable), &["exe"])]
+    } else {
+        every_file_types()
+    }
 }
 
 /// A custom sound (`PickFileAsync(ChooseAudioFile, WaveAudio, "*.wav")`).
@@ -109,7 +114,12 @@ mod tests {
         assert_eq!(pattern(&backup_types(), 0), "*.sxb");
         assert_eq!(backup_types().len(), 1);
         assert_eq!(pattern(&custom_uploader_types(), 0), "*.sxcu");
-        assert_eq!(pattern(&ffmpeg_types(), 0), "*.exe");
+        // The ffmpeg binary is `ffmpeg.exe` on Windows; elsewhere it has no extension, so every file is offered.
+        if cfg!(windows) {
+            assert_eq!(pattern(&ffmpeg_types(), 0), "*.exe");
+        } else {
+            assert_eq!(ffmpeg_types(), every_file_types());
+        }
         assert_eq!(pattern(&wave_types(), 0), "*.wav");
         assert_eq!(every_file_types(), vec![all_files()]);
     }

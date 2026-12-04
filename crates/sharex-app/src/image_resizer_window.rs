@@ -322,6 +322,8 @@ impl ImageResizerWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let width_input = cx.new(|cx| InputState::new(window, cx).default_value(resizer::DEFAULT_WIDTH.to_string()));
         let height_input = cx.new(|cx| InputState::new(window, cx).default_value(resizer::DEFAULT_HEIGHT.to_string()));
+        sharex_ui::text_undo::number_box(&width_input, cx);
+        sharex_ui::text_undo::number_box(&height_input, cx);
         let file_name_input = cx.new(|cx| InputState::new(window, cx).default_value(resizer::DEFAULT_OUTPUT_FILE_NAME));
         let subscriptions = vec![
             cx.subscribe_in(&width_input, window, |this: &mut Self, state, e: &InputEvent, window, cx| this.dimension_event(true, state, e, window, cx)),
@@ -964,7 +966,7 @@ impl ImageResizerWindow {
             .child(resize)
             .child(output)
             .when(!self.message.trim().is_empty(), |d| {
-                d.child(tool_panel(p).child(div().font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text_secondary)).child(self.message.clone())))
+                d.child(tool_panel(p).child(div().font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(self.message.clone()))))
             })
     }
 }
@@ -993,7 +995,7 @@ pub(crate) fn section_heading(text: &'static str, p: &Palette) -> gpui::Div {
 
 /// `TextBlock.row-label`: normal weight in the secondary text color.
 pub(crate) fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
-    div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
+    div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(text))
 }
 
 /// `TextBlock.path-text`: normal weight, the secondary text color, trimmed with an ellipsis.

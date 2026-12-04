@@ -7,7 +7,7 @@
 use crate::window_place::{Screen, Startup};
 use gpui::{Bounds, Pixels, Window};
 use raw_window_handle::HasWindowHandle;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection as _;
@@ -31,6 +31,8 @@ x11rb::atom_manager! {
         _NET_ACTIVE_WINDOW,
         _NET_WM_STATE,
         _NET_WM_STATE_ABOVE,
+        _NET_WM_STATE_MAXIMIZED_VERT,
+        _NET_WM_STATE_MAXIMIZED_HORZ,
         _NET_WM_STATE_SKIP_TASKBAR,
         _NET_WM_STATE_SKIP_PAGER,
         _NET_WORKAREA,
@@ -55,6 +57,10 @@ struct X {
     frameless: Mutex<HashSet<u32>>,
     /// The windows [`set_topmost`] last kept above the others.
     above: Mutex<HashSet<u32>>,
+    /// The windows that can't be resized ([`fixed_size_open`]), with whether they can be minimized.
+    fixed: Mutex<HashMap<u32, bool>>,
+    /// The frameless windows [`set_window_rect`] has had the window manager take in again ([`retake`]).
+    retaken: Mutex<HashSet<u32>>,
 }
 
 /// The connection, made on first use; `None` when the X server can't be reached.
@@ -67,7 +73,17 @@ fn x() -> Option<&'static X> {
             let atoms = Atoms::new(&conn)?.reply()?;
             let supported = conn.get_property(false, root, atoms._NET_SUPPORTED, AtomEnum::ATOM, 0, 1024)?.reply()?;
             let estimates_frames = supported.value32().is_some_and(|mut v| v.any(|a| a == atoms._NET_REQUEST_FRAME_EXTENTS));
-            Ok(X { conn, root, atoms, estimates_frames, frames_asked: Mutex::new(HashSet::new()), frameless: Mutex::new(HashSet::new()), above: Mutex::new(HashSet::new()) })
+            Ok(X {
+                conn,
+                root,
+                atoms,
+                estimates_frames,
+                frames_asked: Mutex::new(HashSet::new()),
+                frameless: Mutex::new(HashSet::new()),
+                above: Mutex::new(HashSet::new()),
+                fixed: Mutex::new(HashMap::new()),
+                retaken: Mutex::new(HashSet::new()),
+            })
         };
         connect().map_err(|e| log::warn!("X11 window operations are off: {e:#}")).ok()
     })
@@ -178,14 +194,18 @@ fn window_at(rect: Rect) -> Option<u32> {
     RECTS.lock().ok()?.iter().rev().find(|&&(r, _)| r == rect).map(|&(_, id)| id)
 }
 
-/// A window about to open that [`crate::window_place`] placed ([`note_startup`]).
-struct Pending {
+/// A window about to open that [`crate::window_place`] placed ([`note_startup`]) or opens maximized ([`note_maximized`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Pending {
     /// The bounds it asked GPUI to open the window with, which name the window when it opens.
-    bounds: Bounds<Pixels>,
-    startup: Startup,
+    pub bounds: Bounds<Pixels>,
+    /// Where it goes; `None` leaves that to the window manager.
+    pub startup: Option<Startup>,
+    /// Whether it opens maximized.
+    pub maximized: bool,
     /// The owner it is centred on, when known.
-    owner: Option<u32>,
-    noted: Instant,
+    pub owner: Option<u32>,
+    pub noted: Instant,
 }
 
 static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
@@ -195,13 +215,35 @@ static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
 pub(crate) fn note_startup(bounds: Bounds<Pixels>, startup: Startup) {
     let owner = match startup {
         Startup::CenterOwner(rect) => window_at(rect),
-        Startup::CenterScreen | Startup::CenterScreenOn(_) => None,
+        Startup::CenterScreen | Startup::CenterScreenOn(_) | Startup::Manual(_) => None,
     };
-    let Ok(mut pending) = PENDING.lock() else { return };
-    pending.retain(|p| p.noted.elapsed() < Duration::from_secs(10));
-    pending.push(Pending { bounds, startup, owner, noted: Instant::now() });
-    if pending.len() > 16 {
-        pending.remove(0);
+    if let Ok(mut pending) = PENDING.lock() {
+        add_note(&mut pending, bounds, Instant::now(), |p| p.startup.is_none(), |p| (p.startup, p.owner) = (Some(startup), owner));
+    }
+}
+
+/// Notes that the window about to open with `bounds` opens maximized ([`place_before_map`]).
+pub(crate) fn note_maximized(bounds: Bounds<Pixels>) {
+    if let Ok(mut pending) = PENDING.lock() {
+        add_note(&mut pending, bounds, Instant::now(), |p| !p.maximized, |p| p.maximized = true);
+    }
+}
+
+/// Adds to the newest note for a window opening with `bounds` when `open` says it still takes this part (one window can
+/// be both placed and maximized, noted in either order), else makes a new note, with `set`; drops the notes older than
+/// 10 s and keeps 16 at most.
+pub(crate) fn add_note(pending: &mut Vec<Pending>, bounds: Bounds<Pixels>, now: Instant, open: impl Fn(&Pending) -> bool, set: impl FnOnce(&mut Pending)) {
+    pending.retain(|p| now.duration_since(p.noted) < Duration::from_secs(10));
+    match pending.iter().rposition(|p| p.bounds == bounds) {
+        Some(at) if open(&pending[at]) => set(&mut pending[at]),
+        _ => {
+            let mut note = Pending { bounds, startup: None, maximized: false, owner: None, noted: now };
+            set(&mut note);
+            pending.push(note);
+            if pending.len() > 16 {
+                pending.remove(0);
+            }
+        }
     }
 }
 
@@ -247,21 +289,35 @@ pub(crate) fn working_area(monitor: Rect, work: Option<Rect>) -> Rect {
 
 /// Puts a window GPUI has just made, and not mapped yet, where [`crate::window_place`] noted it goes
 /// ([`note_startup`]), as Avalonia's X11 backend places a window before it maps it: it works out the top left corner
-/// ([`crate::window_place::unframed_origin`]), says in the size hints that the program asked for that place and size
-/// (`PPosition`, `PSize`), and moves the window there (`XConfigureWindow`); the window manager then puts the frame's top
-/// left corner there as it maps it. A window centred on its owner belongs to it (`WM_TRANSIENT_FOR`, as Avalonia's
-/// `SetParent`) of the normal type (Avalonia gives every window `_NET_WM_WINDOW_TYPE_NORMAL`), unless GPUI gave it a
-/// type of its own: a tiling window manager floats a window that has an owner, as it floats C#'s dialogs. An owner that
-/// isn't on screen is left out, as [`set_owner`] does. A window that wasn't noted is left to the window manager.
+/// ([`crate::window_place::unframed_origin`]; a remembered position as it is), says in the size hints that the program
+/// asked for that place and size (`PPosition`, `PSize`), and moves the window there (`XConfigureWindow`); the window
+/// manager then puts the frame's top left corner there as it maps it. A window centred on its owner belongs to it
+/// (`WM_TRANSIENT_FOR`, as Avalonia's `SetParent`) of the normal type (Avalonia gives every window
+/// `_NET_WM_WINDOW_TYPE_NORMAL`), unless GPUI gave it a type of its own: a tiling window manager floats a window that has
+/// an owner, as it floats C#'s dialogs. An owner that isn't on screen is left out, as [`set_owner`] does. A window that
+/// opens maximized ([`note_maximized`]) has `_NET_WM_STATE_MAXIMIZED_VERT` and `_HORZ` in its `_NET_WM_STATE`, which the
+/// window manager reads as it maps it (EWMH: a client sets the property itself on a window that isn't mapped), as
+/// Avalonia's `ChangeWMAtoms` does before the map; GPUI's own request (`zoom`) is a client message, which window managers
+/// ignore for a window they don't have yet (#1248). A window that wasn't noted is left to the window manager.
 pub(crate) fn place_before_map(window: &dyn gpui::PlatformWindow, bounds: Bounds<Pixels>) {
     let Some(id) = window_id(window) else { return };
     let Some(pending) = take_pending(bounds) else { return };
     let Some(x) = x() else { return };
+    if pending.maximized {
+        if !change_state(x, id, true, [x.atoms._NET_WM_STATE_MAXIMIZED_VERT, x.atoms._NET_WM_STATE_MAXIMIZED_HORZ]) {
+            log::warn!("opening X window {id:#x} maximized failed");
+        }
+        log::debug!("X window {id:#x} opens maximized");
+    }
+    let Some(startup) = pending.startup else {
+        sync(x);
+        return;
+    };
     let Some(geometry) = x.conn.get_geometry(id).ok().and_then(|c| c.reply().ok()) else { return };
     let size = (i32::from(geometry.width), i32::from(geometry.height));
     let screens = screens(x);
-    let Some((left, top)) = crate::window_place::unframed_origin(pending.startup, &screens, size) else {
-        log::debug!("no screen to place X window {id:#x} on ({:?}); the window manager places it", pending.startup);
+    let Some((left, top)) = crate::window_place::unframed_origin(startup, &screens, size) else {
+        log::debug!("no screen to place X window {id:#x} on ({startup:?}); the window manager places it");
         return;
     };
     let mut hints = WmSizeHints::get_normal_hints(&x.conn, id).ok().and_then(|c| c.reply().ok()).flatten().unwrap_or_default();
@@ -280,11 +336,18 @@ pub(crate) fn place_before_map(window: &dyn gpui::PlatformWindow, bounds: Bounds
             change_state(x, id, true, [x.atoms._NET_WM_STATE_ABOVE, 0]);
         }
     }
-    if !placed || x.conn.flush().is_err() {
+    if !placed || !sync(x) {
         log::warn!("placing X window {id:#x} failed");
         return;
     }
-    log::debug!("X window {id:#x} ({}x{}) placed at {left},{top} ({:?}, owner {owner:#x?}) before its map", size.0, size.1, pending.startup);
+    log::debug!("X window {id:#x} ({}x{}) placed at {left},{top} ({startup:?}, owner {owner:#x?}) before its map", size.0, size.1);
+}
+
+/// Waits until the X server has handled what was sent on ShareX's connection: GPUI maps the window on a connection of
+/// its own, and the server could take that map before the hints and the state set here otherwise. Returns whether it
+/// answered.
+fn sync(x: &X) -> bool {
+    x.conn.get_input_focus().ok().and_then(|c| c.reply().ok()).is_some()
 }
 
 /// Whether the window is on screen (mapped, and its parents too).
@@ -325,11 +388,13 @@ pub(crate) fn monitors() -> Option<Vec<Rect>> {
     Some(screens(x()?).iter().map(|s| s.bounds).collect())
 }
 
-/// Desktop pixels a GPUI pixel: the root window's width over that of GPUI's display, `display` (GPUI divides the X
-/// screen by its scale factor).
+/// Desktop pixels a GPUI pixel: the X screen's width over that of GPUI's display, `display` (GPUI divides the X screen
+/// by its scale factor). Both widths are the ones the X server gave as it connected (its setup): GPUI's display keeps
+/// that width when RandR resizes the screen (a monitor turned off), so the root window's width now would give another
+/// scale, and a remembered position on the monitor that went would seem to be on screen (#1243).
 pub(crate) fn desktop_scale(display: Bounds<Pixels>) -> Option<f32> {
     let x = x()?;
-    let width = x.conn.get_geometry(x.root).ok()?.reply().ok()?.width;
+    let width = x.conn.setup().roots.iter().find(|s| s.root == x.root)?.width_in_pixels;
     let logical = f32::from(display.size.width);
     (logical > 0.0 && width > 0).then(|| f32::from(width) / logical)
 }
@@ -368,17 +433,18 @@ pub fn set_window_rect(window: &Window, rect: Rect) -> bool {
     let Some((x, id)) = target(window) else { return false };
     let (cx, cy, cw, ch) = client_request(rect, frame_extents(x, id));
     let mut hints = WmSizeHints::get_normal_hints(&x.conn, id).ok().and_then(|c| c.reply().ok()).flatten().unwrap_or_default();
-    let was_fixed = is_fixed_size(hints.min_size, hints.max_size);
     hints.position = Some((WmSizeHintsSpecification::UserSpecified, cx, cy));
     hints.size = Some((WmSizeHintsSpecification::UserSpecified, cw, ch));
     hints.win_gravity = Some(Gravity::NORTH_WEST);
     let frameless = x.frameless.lock().is_ok_and(|f| f.contains(&id));
-    if frameless {
+    if frameless || is_fixed(x, id) {
         // A fixed size, as Avalonia gives a window that can't be resized (`CanResize="False"`): window managers offer no
-        // resizing for it, and tiling ones (i3) float it rather than tile it.
-        hints.min_size = Some((cw, ch));
-        hints.max_size = Some((cw, ch));
+        // resizing for it, and tiling ones (i3) float it rather than tile it. The new size, so the window manager
+        // doesn't hold the window to the old one.
+        hints = fixed_size_hints(hints, (cw, ch));
     }
+    // A frameless window is taken in again once, the first time it is placed.
+    let retaking = frameless && x.retaken.lock().is_ok_and(|mut r| r.insert(id));
     let configure = ConfigureWindowAux::new().x(cx).y(cy).width(cw as u32).height(ch as u32);
     let sent = hints.set_normal_hints(&x.conn, id).is_ok() && x.conn.configure_window(id, &configure).is_ok();
     if !sent || x.conn.flush().is_err() {
@@ -387,7 +453,7 @@ pub fn set_window_rect(window: &Window, rect: Rect) -> bool {
     }
     // Asked again once the window manager has it back: i3 floats it 2 x 18 px off its hinted place (the room for a
     // border and title it then leaves out, as the window has none). The window manager handles the request after the map.
-    if frameless && !was_fixed && retake(x, id) && (x.conn.configure_window(id, &configure).is_err() || x.conn.flush().is_err()) {
+    if retaking && retake(x, id) && (x.conn.configure_window(id, &configure).is_err() || x.conn.flush().is_err()) {
         log::warn!("moving X window {id:#x} failed");
     }
     let arrived = || wait_for(Duration::from_millis(50), || rect_of(x, id).is_none_or(|now| now == rect));
@@ -414,10 +480,112 @@ pub(crate) fn client_placed_at_request(asked: Rect, got: Rect, (left, _, top, _)
     ((left, top) != (0, 0) && got == (asked.0 - left, asked.1 - top, asked.2, asked.3)).then_some((left, top))
 }
 
-/// Whether size hints with this minimum and maximum make a window's size fixed (min = max), which is what makes a
-/// tiling window manager float it.
-pub(crate) fn is_fixed_size(min: Option<(i32, i32)>, max: Option<(i32, i32)>) -> bool {
-    min.is_some() && min == max
+/// `hints` with the size fixed at `size` (device pixels), as Avalonia's `UpdateSizeHints` gives a window that can't be
+/// resized: the minimum and the maximum both that size (`PMinSize`, `PMaxSize`), steps of one pixel (`PResizeInc`).
+/// Window managers offer no resizing for it, and tiling ones (i3) float it rather than tile it. What else the hints say
+/// (the place and size asked for, the gravity) is kept.
+pub(crate) fn fixed_size_hints(mut hints: WmSizeHints, size: (i32, i32)) -> WmSizeHints {
+    hints.min_size = Some(size);
+    hints.max_size = Some(size);
+    hints.size_increment = Some((1, 1));
+    hints
+}
+
+/// `_MOTIF_WM_HINTS` for a window that can't be resized, as Avalonia's `UpdateMotifHints` writes it: functions and
+/// decorations both given (flags 3), every function but resizing and maximizing (Avalonia's `CanMaximize` is false
+/// whenever `CanResize` is), and minimizing only when the window can be minimized; the frame's border, title and menu
+/// with the same buttons, or no frame at all for a window that draws its own or has none.
+pub(crate) fn fixed_motif_hints(framed: bool, minimizable: bool) -> [u32; 5] {
+    // MWM_FUNC_MOVE, _MINIMIZE, _CLOSE; MWM_DECOR_BORDER, _TITLE, _MENU, _MINIMIZE.
+    let (mut functions, mut decorations) = (4 | 8 | 32, 2 | 8 | 16 | 32);
+    if !minimizable {
+        functions &= !8;
+        decorations &= !32;
+    }
+    if !framed {
+        decorations = 0;
+    }
+    // MWM_HINTS_FUNCTIONS | MWM_HINTS_DECORATIONS, then the input mode and the status, unused.
+    [1 | 2, functions, decorations, 0, 0]
+}
+
+/// Whether the window was opened as one that can't be resized ([`fixed_size_open`]).
+fn is_fixed(x: &X, id: u32) -> bool {
+    x.fixed.lock().is_ok_and(|f| f.contains_key(&id))
+}
+
+/// Gives a window GPUI has just made with `is_resizable: false`, not mapped yet, a fixed size at the size it was made
+/// with ([`fixed_size_hints`]), as Avalonia's X11 backend does before it maps a window that can't be resized
+/// (`CanResize="False"`). GPUI's X11 backend reads only the minimum size from the window's parameters, so without this
+/// a tiling window manager tiled such a window when it had no owner (the upload confirmations on i3, #1258). An
+/// override-redirect window (GPUI's pop-up) is left alone, as Avalonia leaves it: no window manager reads its hints.
+/// Returns the X window when it is one that got the hints, for [`fixed_size_resize`], [`fixed_size_decorations`] and
+/// [`fixed_size_closed`].
+pub(crate) fn fixed_size_open(window: &dyn gpui::PlatformWindow, minimizable: bool) -> Option<u32> {
+    let id = window_id(window)?;
+    let x = x()?;
+    let attributes = x.conn.get_window_attributes(id).ok()?.reply().ok()?;
+    if attributes.override_redirect {
+        return None;
+    }
+    let geometry = x.conn.get_geometry(id).ok()?.reply().ok()?;
+    if let Ok(mut fixed) = x.fixed.lock() {
+        fixed.insert(id, minimizable);
+    }
+    if !set_fixed_size(x, id, (i32::from(geometry.width), i32::from(geometry.height))) {
+        log::warn!("fixing the size of X window {id:#x} failed");
+    }
+    Some(id)
+}
+
+/// Fixes a window's size at `size` in its size hints, read back and written again so the rest stays.
+fn set_fixed_size(x: &X, id: u32, size: (i32, i32)) -> bool {
+    let hints = WmSizeHints::get_normal_hints(&x.conn, id).ok().and_then(|c| c.reply().ok()).flatten().unwrap_or_default();
+    fixed_size_hints(hints, size).set_normal_hints(&x.conn, id).is_ok()
+}
+
+/// Fixes a window that can't be resized at its new size `size` (device pixels) before GPUI resizes it, as Avalonia's
+/// `Resize` updates the size hints before it configures the window: the window manager would hold it to the old size
+/// otherwise, as the hints ask (a window that sizes to its content and grows after it is shown). Waits until the X
+/// server has the hints, as GPUI resizes the window on a connection of its own.
+pub(crate) fn fixed_size_resize(id: u32, size: (i32, i32)) {
+    let Some(x) = x() else { return };
+    if !set_fixed_size(x, id, size) || !sync(x) {
+        log::warn!("fixing the size of X window {id:#x} at {}x{} failed", size.0, size.1);
+    }
+}
+
+/// Writes a window's `_MOTIF_WM_HINTS` for a window that can't be resized ([`fixed_motif_hints`]) after GPUI wrote its
+/// own (all decorations, every function), `framed` when the window manager draws its frame.
+pub(crate) fn fixed_size_decorations(id: u32, framed: bool) {
+    let Some(x) = x() else { return };
+    write_motif_hints(x, id, framed);
+}
+
+fn write_motif_hints(x: &X, id: u32, framed: bool) -> bool {
+    let minimizable = x.fixed.lock().ok().and_then(|f| f.get(&id).copied()).unwrap_or(true);
+    let hints = fixed_motif_hints(framed, minimizable);
+    x.conn.change_property32(PropMode::REPLACE, id, x.atoms._MOTIF_WM_HINTS, x.atoms._MOTIF_WM_HINTS, &hints).is_ok()
+}
+
+/// Waits until the X server has what was sent on ShareX's connection, before GPUI maps a window on its own.
+pub(crate) fn before_map() {
+    if let Some(x) = x() {
+        sync(x);
+    }
+}
+
+/// Forgets a window that can't be resized once it is gone, as X may give its id to another window.
+pub(crate) fn fixed_size_closed(id: u32) {
+    let Some(x) = x() else { return };
+    if let Ok(mut fixed) = x.fixed.lock() {
+        fixed.remove(&id);
+    }
+    for set in [&x.frameless, &x.retaken, &x.above, &x.frames_asked] {
+        if let Ok(mut set) = set.lock() {
+            set.remove(&id);
+        }
+    }
 }
 
 /// Whether a `WM_STATE` property (its first value, `None` when the window has none) says a window manager has the
@@ -552,6 +720,16 @@ fn has_state(x: &X, id: u32, state: u32) -> bool {
         .is_some_and(|r| r.value32().is_some_and(|mut v| v.any(|s| s == state)))
 }
 
+/// Whether the window manager has the window maximized now (both `_NET_WM_STATE_MAXIMIZED_VERT` and `_HORZ` in its
+/// `_NET_WM_STATE`, as GPUI reads them), read from the server rather than from the state GPUI last saw. `None` when it
+/// isn't an X window.
+pub fn is_maximized(window: &Window) -> Option<bool> {
+    let (x, id) = target(window)?;
+    let reply = x.conn.get_property(false, id, x.atoms._NET_WM_STATE, AtomEnum::ATOM, 0, 64).ok()?.reply().ok()?;
+    let states: Vec<u32> = reply.value32().map(|v| v.collect()).unwrap_or_default();
+    Some(states.contains(&x.atoms._NET_WM_STATE_MAXIMIZED_VERT) && states.contains(&x.atoms._NET_WM_STATE_MAXIMIZED_HORZ))
+}
+
 /// Keeps the window above the others (`_NET_WM_STATE_ABOVE`) or not. Returns whether the window is an X window.
 pub fn set_topmost(window: &Window, topmost: bool) -> bool {
     let Some((x, id)) = target(window) else { return false };
@@ -576,9 +754,15 @@ pub fn make_frameless(window: &Window) -> bool {
     // that reads them only then (a tiling one) takes it in again once `set_window_rect` has fixed its size (`retake`).
     let managed = x.conn.get_property(false, id, x.atoms.WM_STATE, x.atoms.WM_STATE, 0, 2).ok().and_then(|c| c.reply().ok()).is_some_and(|r| r.value_len > 0);
     log::debug!("making X window {id:#x} frameless, already managed: {managed}");
-    // flags: MWM_HINTS_DECORATIONS; functions, decorations (none), input mode, status.
-    let hints = [2u32, 0, 0, 0, 0];
-    let framed = x.conn.change_property32(PropMode::REPLACE, id, x.atoms._MOTIF_WM_HINTS, x.atoms._MOTIF_WM_HINTS, &hints).is_ok();
+    let framed = if is_fixed(x, id) {
+        // No decorations, and the functions of a window that can't be resized, as Avalonia gives a window without
+        // system decorations.
+        write_motif_hints(x, id, false)
+    } else {
+        // flags: MWM_HINTS_DECORATIONS; functions, decorations (none), input mode, status.
+        let hints = [2u32, 0, 0, 0, 0];
+        x.conn.change_property32(PropMode::REPLACE, id, x.atoms._MOTIF_WM_HINTS, x.atoms._MOTIF_WM_HINTS, &hints).is_ok()
+    };
     let listed = change_state(x, id, true, [x.atoms._NET_WM_STATE_SKIP_TASKBAR, x.atoms._NET_WM_STATE_SKIP_PAGER]);
     if !framed || !listed {
         log::warn!("making X window {id:#x} frameless failed");
@@ -669,12 +853,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_fixed_size_is_min_equal_to_max() {
+    fn a_fixed_size_is_min_equal_to_max_in_steps_of_a_pixel() {
         // GPUI's own hints: no minimum, the GPU's texture size as the maximum.
-        assert!(!is_fixed_size(None, Some((16384, 16384))));
-        assert!(!is_fixed_size(Some((424, 324)), Some((16384, 16384))));
-        assert!(is_fixed_size(Some((424, 324)), Some((424, 324))));
-        assert!(!is_fixed_size(None, None));
+        let gpui = WmSizeHints { max_size: Some((16384, 16384)), ..WmSizeHints::default() };
+        let fixed = fixed_size_hints(gpui, (424, 324));
+        assert_eq!((fixed.min_size, fixed.max_size, fixed.size_increment), (Some((424, 324)), Some((424, 324)), Some((1, 1))));
+        // The place and size asked for before the map (`PPosition`, `PSize`) stay, and a new size replaces the old.
+        let placed = WmSizeHints {
+            position: Some((WmSizeHintsSpecification::ProgramSpecified, 748, 378)),
+            size: Some((WmSizeHintsSpecification::ProgramSpecified, 424, 324)),
+            ..fixed
+        };
+        let grown = fixed_size_hints(placed, (424, 360));
+        assert_eq!((grown.min_size, grown.max_size), (Some((424, 360)), Some((424, 360))));
+        assert!(matches!(grown.position, Some((WmSizeHintsSpecification::ProgramSpecified, 748, 378))));
+        assert!(matches!(grown.size, Some((WmSizeHintsSpecification::ProgramSpecified, 424, 324))));
+        assert!(grown.base_size.is_none() && grown.aspect.is_none() && grown.win_gravity.is_none());
+    }
+
+    #[test]
+    fn a_fixed_size_window_has_avalonias_motif_hints() {
+        // Avalonia 12.2 with `CanResize="False"`: move, minimize and close; border, title, menu and minimize.
+        assert_eq!(fixed_motif_hints(true, true), [3, 4 | 8 | 32, 2 | 8 | 16 | 32, 0, 0]);
+        // `CanMinimize="False"` takes the minimize function and button away too.
+        assert_eq!(fixed_motif_hints(true, false), [3, 4 | 32, 2 | 8 | 16, 0, 0]);
+        // No frame (`SystemDecorations="None"`, or a window that draws its own): the same functions, no decorations.
+        assert_eq!(fixed_motif_hints(false, true), [3, 4 | 8 | 32, 0, 0, 0]);
+        assert_eq!(fixed_motif_hints(false, false), [3, 4 | 32, 0, 0, 0]);
     }
 
     #[test]
@@ -683,6 +888,34 @@ mod tests {
         assert!(!wm_has_window(Some(0)));
         assert!(wm_has_window(Some(1)));
         assert!(wm_has_window(Some(3)));
+    }
+
+    #[test]
+    fn a_window_both_placed_and_maximized_has_one_note() {
+        use gpui::{point, px, size};
+        let now = Instant::now();
+        let a = Bounds::new(point(px(100.0), px(50.0)), size(px(1500.0), px(920.0)));
+        let b = Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(720.0)));
+        let place = |p: &mut Vec<Pending>, bounds, startup| add_note(p, bounds, now, |n| n.startup.is_none(), |n| n.startup = Some(startup));
+        let maximize = |p: &mut Vec<Pending>, bounds| add_note(p, bounds, now, |n| !n.maximized, |n| n.maximized = true);
+        // Placed, then maximized (the Photo editor), or the other way round: one note with both.
+        let mut pending = Vec::new();
+        place(&mut pending, a, Startup::Manual((100, 50)));
+        maximize(&mut pending, a);
+        maximize(&mut pending, b);
+        place(&mut pending, b, Startup::CenterScreen);
+        assert_eq!(pending.len(), 2);
+        assert_eq!((pending[0].startup, pending[0].maximized), (Some(Startup::Manual((100, 50))), true));
+        assert_eq!((pending[1].startup, pending[1].maximized), (Some(Startup::CenterScreen), true));
+        // A second window with the same bounds gets a note of its own, taken after the first.
+        place(&mut pending, a, Startup::CenterScreen);
+        assert_eq!(pending.len(), 3);
+        assert_eq!((pending[2].startup, pending[2].maximized), (Some(Startup::CenterScreen), false));
+        // Notes older than 10 s go.
+        let later = now + Duration::from_secs(11);
+        add_note(&mut pending, b, later, |n| !n.maximized, |n| n.maximized = true);
+        assert_eq!(pending.len(), 1);
+        assert_eq!((pending[0].startup, pending[0].maximized), (None, true));
     }
 
     #[test]

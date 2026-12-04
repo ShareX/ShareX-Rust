@@ -5,7 +5,7 @@ use super::{
 };
 use crate::state::AppState;
 use gpui::{
-    div, prelude::FluentBuilder, px, App, Entity, FontWeight, InteractiveElement,
+    div, prelude::FluentBuilder, px, App, Entity, InteractiveElement,
     IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_core::enums::{CameraCaptureResolution, CameraOverlayPosition, CameraOverlayShape};
@@ -391,14 +391,7 @@ fn capture_number_row(
             .flex()
             .items_center()
             .gap(px(8.0))
-            .child(
-                div()
-                    .w(px(210.0))
-                    .flex_none()
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(hsla(fg))
-                    .child(tr(label)),
-            )
+            .child(sharex_ui::settings::row_label(210.0, hsla(fg)).child(tr(label)))
             .child(control)
             .into_any_element()
     }))
@@ -556,14 +549,7 @@ fn device_combo_row(
             .flex()
             .items_center()
             .gap(px(8.0))
-            .child(
-                div()
-                    .w(px(210.0))
-                    .flex_none()
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(hsla(label_fg))
-                    .child(label),
-            )
+            .child(sharex_ui::settings::row_label(210.0, hsla(label_fg)).child(label))
             .child(wrapper)
             .into_any_element()
     }))

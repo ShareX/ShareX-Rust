@@ -172,7 +172,7 @@ impl AboutWindow {
     /// so Fluent's minimum 200x4) over the status text; then the text, or the "newer version" link that opens the update
     /// window. The text inherits the window's 13, Normal; the link is an `about-link` like the section links.
     fn update_status(&self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let text = |t: &'static str| div().w_full().text_align(TextAlign::Center).text_size(px(13.0)).font_weight(FontWeight::NORMAL).child(t);
+        let text = |t: &'static str| div().w_full().text_align(TextAlign::Center).text_size(px(13.0)).font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(t));
         let p = &theme.palette;
         match &self.update {
             UpdateStatus::Checking => div()
@@ -273,7 +273,7 @@ impl AboutWindow {
                     .text_align(TextAlign::Center)
                     .text_size(px(12.0))
                     .font_weight(FontWeight::NORMAL)
-                    .child(tr(m::AboutWindow_Copyright)),
+                    .child(sharex_ui::line_text::wrapping(tr(m::AboutWindow_Copyright))),
             )
     }
 
@@ -306,7 +306,7 @@ impl AboutWindow {
                         .flex()
                         .items_center()
                         .my(px(round(2.0, scale)))
-                        .child(div().w(px(180.0)).flex_none().font_weight(FontWeight::NORMAL).child(item.label))
+                        .child(div().w(px(180.0)).flex_none().font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(item.label)))
                         .child(
                             div()
                                 .id(("about-link", si * 100 + ii))

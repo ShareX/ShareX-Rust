@@ -113,9 +113,74 @@ pub(crate) const ENCRYPTED_MEMBERS: &[&[&str]] = &[
     &["PhotobucketOAuthInfo", "UserSecret"],
 ];
 
-/// Whether a settings value is one legacy ShareX saved encrypted.
+/// The tag of a value kept in the system's secret store (Keychain on macOS, the Secret Service on Linux), followed by
+/// the id of its entry there (#1282). C# has no DPAPI off Windows and writes these values in plain text; ShareX keeps
+/// them out of `UploadersConfig.json`, which `Documents/ShareX` puts in cloud sync and backups.
+pub const STORE_PREFIX: &str = "$ShareXSecretStore$";
+
+/// The secret store's service and the account an entry is kept under.
+const STORE_SERVICE: &str = crate::oauth::secrets::DEFAULT_SERVICE_NAME;
+
+fn store_account(id: &str) -> String {
+    format!("UploadersConfig:{id}")
+}
+
+/// Whether saving puts the values in the secret store: off until the app asks for it ([`enable_os_secret_store`]),
+/// so a test that saves the settings never writes to the user's Keychain.
+static STORE_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Off Windows, keeps the `[JsonEncrypt]` values in the system's secret store when they are saved. The store is first
+/// asked at the first save, not at start: where it does not answer (a Linux session without a Secret Service), the
+/// values stay in the file, readable by its owner only, as before. Windows encrypts them with DPAPI instead.
+pub fn enable_os_secret_store() {
+    STORE_REQUESTED.store(!crate::sys::HAS_DPAPI, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the secret store was asked for and answers (asked once).
+fn store_available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    STORE_REQUESTED.load(std::sync::atomic::Ordering::Relaxed)
+        && *AVAILABLE.get_or_init(|| crate::sys::os_secret_get(STORE_SERVICE, &store_account("probe")).is_ok())
+}
+
+/// Whether saving may encrypt the `[JsonEncrypt]` values: DPAPI on Windows, the secret store where it was asked for.
+pub(crate) fn protects() -> bool {
+    crate::sys::HAS_DPAPI || STORE_REQUESTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The id of a [`STORE_PREFIX`] value, when it is one this writes (32 lower-case hex digits).
+fn store_id(value: &str) -> Option<&str> {
+    value.strip_prefix(STORE_PREFIX).filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+/// Puts `text` in the secret store under a new id and returns the value the file holds instead.
+fn store_protect_value(text: &str) -> Option<String> {
+    let mut id = [0u8; 16];
+    crate::sys::os_random(&mut id).ok()?;
+    let id: String = id.iter().map(|b| format!("{b:02x}")).collect();
+    crate::sys::os_secret_set(STORE_SERVICE, &store_account(&id), text).ok()?;
+    Some(format!("{STORE_PREFIX}{id}"))
+}
+
+/// Removes the secret store entries of the values `before` held that `after` no longer holds (a value the user
+/// changed is stored under a new id). A failure only leaves an entry behind.
+pub(crate) fn forget_replaced(before: &LegacySecrets, after: &LegacySecrets) {
+    for id in replaced_store_ids(before, after) {
+        let _ = crate::sys::os_secret_delete(STORE_SERVICE, &store_account(&id));
+    }
+}
+
+/// The secret store ids `before` held that `after` does not.
+fn replaced_store_ids(before: &LegacySecrets, after: &LegacySecrets) -> Vec<String> {
+    let kept: BTreeSet<&str> = after.entries.iter().filter_map(|e| store_id(&e.blob)).collect();
+    let mut gone: Vec<String> = before.entries.iter().filter_map(|e| store_id(&e.blob)).filter(|id| !kept.contains(id)).map(str::to_string).collect();
+    gone.dedup();
+    gone
+}
+
+/// Whether a settings value is one legacy ShareX saved encrypted, or one ShareX keeps in the secret store.
 pub fn is_protected(value: &str) -> bool {
-    value.starts_with(PREFIX)
+    value.starts_with(PREFIX) || value.starts_with(STORE_PREFIX)
 }
 
 /// The encrypted bytes of a protected value: the base64 after [`PREFIX`] (`Convert.FromBase64String`, which skips
@@ -129,6 +194,9 @@ pub fn payload(value: &str) -> Option<Vec<u8>> {
 /// The text of a protected value (`DPAPI.Decrypt`), on Windows for the user that saved it. `None` when it cannot be
 /// read here: not Windows, another user or computer, or a damaged value.
 pub fn unprotect(value: &str) -> Option<String> {
+    if value.starts_with(STORE_PREFIX) {
+        return crate::sys::os_secret_get(STORE_SERVICE, &store_account(store_id(value)?)).ok().flatten();
+    }
     let blob = payload(value)?;
     String::from_utf8(crate::sys::dpapi_unprotect(&blob)?).ok()
 }
@@ -661,10 +729,13 @@ pub(crate) fn as_saved(config: &UploadersConfig) -> serde_json::Result<Uploaders
 /// which decrypts them with DPAPI, and a password or a token the user entered must never be written in plain text.
 /// Elsewhere there is no DPAPI, so the values stay as they are and the file's permissions keep them private.
 pub(crate) fn protect(value: &mut Value, legacy: &LegacySecrets, restored: &BTreeSet<String>) -> Result<(), String> {
-    if !crate::sys::HAS_DPAPI {
-        return Ok(());
+    if crate::sys::HAS_DPAPI {
+        return protect_with(value, legacy, restored, &protect_value);
     }
-    protect_with(value, legacy, restored, &protect_value)
+    if store_available() {
+        return protect_with(value, legacy, restored, &store_protect_value);
+    }
+    Ok(())
 }
 
 /// [`protect`] with the encryption to use, so the path can be checked where there is no DPAPI.
@@ -689,7 +760,7 @@ fn protect_with(
         log::warn!("uploaders settings: the value at {pointer} could not be encrypted and is not written in plain text");
     }
     Err(format!(
-        "could not encrypt {} uploaders setting(s) with DPAPI: {}",
+        "could not encrypt {} uploaders setting(s): {}",
         failed.len(),
         failed.join(", ")
     ))
@@ -1180,6 +1251,69 @@ mod tests {
         }
         // A value that was not changed keeps the encrypted value of the file.
         assert_eq!(saved.email_password, "$DPAPIEncrypted$AQAB");
+    }
+
+    std::thread_local! {
+        /// The secret store the tests use: id to value.
+        static STORE: std::cell::RefCell<std::collections::BTreeMap<String, String>> = Default::default();
+    }
+
+    /// [`store_protect_value`] over the tests' store, with a counter for the id.
+    fn fake_store_protect(text: &str) -> Option<String> {
+        STORE.with(|s| {
+            let mut s = s.borrow_mut();
+            let id = format!("{:032x}", s.len() + 1);
+            s.insert(id.clone(), text.to_string());
+            Some(format!("{STORE_PREFIX}{id}"))
+        })
+    }
+
+    fn fake_store_read(value: &str) -> Option<String> {
+        STORE.with(|s| s.borrow().get(store_id(value)?).cloned())
+    }
+
+    #[test]
+    fn the_secret_store_tag_is_protected_and_holds_an_id() {
+        let value = format!("{STORE_PREFIX}{}", "0123456789abcdef".repeat(2));
+        assert!(is_protected(&value));
+        assert_eq!(store_id(&value), Some("0123456789abcdef0123456789abcdef"));
+        assert_eq!(store_id("$ShareXSecretStore$short"), None);
+        assert_eq!(store_id("$ShareXSecretStore$0123456789ABCDEF0123456789ABCDEF"), None);
+        assert_eq!(store_id("plain"), None);
+        // An id this does not write is never looked up.
+        assert_eq!(unprotect("$ShareXSecretStore$../other"), None);
+        // Tests never turn the store on.
+        assert!(!store_available());
+    }
+
+    /// Off Windows with the store on (#1282): entered values go to the store and the file holds only their ids; an
+    /// unchanged value keeps its id across saves, and a changed one gets a new id and its old entry is removed.
+    #[test]
+    fn secrets_kept_in_the_store_round_trip_and_replaced_entries_are_listed() {
+        let mut config = loaded(json!({"EmailPassword": "", "FTPAccountList": [{"Name": "a", "Host": "h", "Password": ""}]}));
+        config.email_password = "mail secret".into();
+        config.ftp_account_list[0].password = Some("ftp secret".into());
+        let (saved, _) = saved_and_refreshed_with(&config, &fake_store_protect).unwrap();
+        let text = serde_json::to_string(&saved).unwrap();
+        assert!(!text.contains("mail secret") && !text.contains("ftp secret"), "{text}");
+        assert!(saved.email_password.starts_with(STORE_PREFIX), "{}", saved.email_password);
+
+        // Loaded again: the values come back from the store.
+        let mut raw = serde_json::to_value(&saved).unwrap();
+        let found = unprotect_tree(&mut raw, &fake_store_read);
+        let mut reloaded: UploadersConfig = serde_json::from_value(raw).unwrap();
+        reloaded.legacy_secrets = LegacySecrets::build(&legacy_value(&reloaded).unwrap(), found);
+        assert_eq!(reloaded.email_password, "mail secret");
+        assert_eq!(reloaded.ftp_account_list[0].password.as_deref(), Some("ftp secret"));
+
+        // The mail password changes; the FTP one does not.
+        reloaded.email_password = "new mail secret".into();
+        let (again, refreshed) = saved_and_refreshed_with(&reloaded, &fake_store_protect).unwrap();
+        assert_eq!(again.ftp_account_list[0].password, saved.ftp_account_list[0].password);
+        assert_ne!(again.email_password, saved.email_password);
+        assert_eq!(fake_store_read(&again.email_password).as_deref(), Some("new mail secret"));
+        let gone = replaced_store_ids(&reloaded.legacy_secrets, &refreshed);
+        assert_eq!(gone, vec![store_id(&saved.email_password).unwrap().to_string()]);
     }
 
     #[test]

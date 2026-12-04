@@ -256,6 +256,8 @@ impl GifTrimmerWindow {
     fn new(task: TaskSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let make = |window: &mut Window, cx: &mut Context<Self>| cx.new(|cx| InputState::new(window, cx));
         let (start_text, end_text, width_text, height_text) = (make(window, cx), make(window, cx), make(window, cx), make(window, cx));
+        sharex_ui::text_undo::number_box(&width_text, cx);
+        sharex_ui::text_undo::number_box(&height_text, cx);
         let subscriptions = [(&start_text, Field::Start), (&end_text, Field::End), (&width_text, Field::Width), (&height_text, Field::Height)]
             .into_iter()
             .map(|(state, field)| {

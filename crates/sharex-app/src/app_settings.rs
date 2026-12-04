@@ -296,7 +296,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         Row::button(tr(m::ApplicationSettingsWindow_EditQuickTaskMenu), |_, cx| crate::quick_task_menu_editor::open(cx)),
                     ],
                 )
-                // `StackPanel Spacing="6"`, where the other cards keep 4.
+                // Most cards' `StackPanel Spacing` is 6; [`Card`]'s default is the 4 of the others.
                 .spacing(6.0)
                 .label_width(220.0),
             ]
@@ -310,6 +310,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         enum_combo!(m::ApplicationSettingsWindow_UpdateChannelLabel, UpdateChannel, update_channel),
                     ],
                 )
+                .spacing(6.0)
             }))
             .collect(),
         },
@@ -475,7 +476,8 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         enum_combo!(m::ApplicationSettingsWindow_ImagePreviewLocationLabel, ImagePreviewLocation, image_preview_location),
                     ],
                 )
-                .label_width(180.0),
+                .label_width(180.0)
+                .spacing(6.0),
                 Card::new(
                     tr(m::ApplicationSettingsWindow_ThumbnailView),
                     vec![
@@ -488,7 +490,8 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         enum_combo!(m::ApplicationSettingsWindow_ThumbnailClickActionLabel, ThumbnailViewClickAction, thumbnail_click_action),
                     ],
                 )
-                .label_width(180.0),
+                .label_width(180.0)
+                .spacing(6.0),
             ],
         },
         Page {
@@ -499,8 +502,8 @@ pub fn pages(cx: &App) -> Vec<Page> {
             cards: vec![Card::untitled(vec![
                 Row::number(tr(m::ApplicationSettingsWindow_SimultaneousUploadLimitLabel), 0.0, 25.0, |cx| AppState::get(cx).config.upload_limit as f64, |v, cx| {
                     AppState::get_mut(cx).config.upload_limit = v as i32
-                }),
-                Row::hint(tr(m::ApplicationSettingsWindow_ZeroDisablesTheLimit)),
+                })
+                .suffix(tr(m::ApplicationSettingsWindow_ZeroDisablesTheLimit)),
                 Row::combo(
                     tr(m::ApplicationSettingsWindow_BufferSizeLabel),
                     (0..14).map(|power| SharedString::from(size_string((1u64 << power) * 1024, binary))).collect(),
@@ -510,7 +513,9 @@ pub fn pages(cx: &App) -> Vec<Page> {
                 Row::number(tr(m::ApplicationSettingsWindow_NumberOfTimesToRetryIfUploadFailsLabel), 0.0, 5.0, |cx| AppState::get(cx).config.max_upload_fail_retry as f64, |v, cx| {
                     AppState::get_mut(cx).config.max_upload_fail_retry = v as i32
                 }),
-            ]).label_width(240.0)],
+            ])
+            .label_width(240.0)
+            .spacing(6.0)],
         },
         Page {
             id: "history",
@@ -554,8 +559,11 @@ pub fn pages(cx: &App) -> Vec<Page> {
                     |cx| !AppState::get(cx).config.other_bool("PrintSettings.ShowPrintDialog", true),
                     |v, cx| AppState::get_mut(cx).config.set_other("PrintSettings.ShowPrintDialog", Value::Bool(!v)),
                 ),
-                other_text(m::ApplicationSettingsWindow_DefaultPrinterOverrideLabel, "PrintSettings.DefaultPrinterOverride"),
-            ])],
+                // `DefaultPrinterOverrideVisible`: only while the Windows print dialog is skipped.
+                other_text(m::ApplicationSettingsWindow_DefaultPrinterOverrideLabel, "PrintSettings.DefaultPrinterOverride")
+                    .visible_when(|cx| !AppState::get(cx).config.other_bool("PrintSettings.ShowPrintDialog", true)),
+            ])
+            .spacing(6.0)],
         },
         Page {
             id: "proxy",
@@ -577,7 +585,9 @@ pub fn pages(cx: &App) -> Vec<Page> {
                 other_text(m::ApplicationSettingsWindow_PasswordLabel, "ProxySettings.Password").password(),
                 other_text(m::ApplicationSettingsWindow_HostLabel, "ProxySettings.Host"),
                 other_number(m::ApplicationSettingsWindow_PortLabel, "ProxySettings.Port", 0.0, 65535.0, 0),
-            ]).label_width(170.0)],
+            ])
+            .label_width(170.0)
+            .spacing(6.0)],
         },
         Page {
             id: "advanced",
@@ -686,10 +696,11 @@ pub fn pages(cx: &App) -> Vec<Page> {
     // Integration comes after Theme (`CreateNavigationItems`).
     let at = pages.iter().position(|p| p.id == "theme").map_or(pages.len(), |i| i + 1);
     pages.insert(at, integration::page(cx));
-    // The Advanced page aligns its controls at 240px.
+    // The Advanced page aligns its controls at 240px, and every card on it spaces its rows 6 apart.
     if let Some(advanced) = pages.iter_mut().find(|p| p.id == "advanced") {
         for card in &mut advanced.cards {
             card.label_width = 240.0;
+            card.spacing = 6.0;
         }
     }
     pages

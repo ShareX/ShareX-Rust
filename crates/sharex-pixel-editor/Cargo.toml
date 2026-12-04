@@ -16,3 +16,6 @@ serde_json.workspace = true
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
 # Animated PNG export: the frames' zlib data. Already in the build through `zip`, `png` and `tiff`.
 flate2 = "1"
+# JPEG and WebP exports: the Image converter's encoders, which write them as Skia does in C# (4:2:0 JPEG, lossy WebP
+# through libwebp). The Photo editor already depends on it, so the Pixel editor's window adds no new code.
+sharex-tools.workspace = true

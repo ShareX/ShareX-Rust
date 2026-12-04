@@ -1029,7 +1029,7 @@ pub fn section_title(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
 
 /// A hint line (`TextBlock.hint`: 12px, secondary text, wrapping).
 pub fn hint(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
-    div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(text.into())
+    div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(crate::line_text::wrapping(text))
 }
 
 /// The theme's palette.

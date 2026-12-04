@@ -35,6 +35,9 @@ pub struct TaskItem {
     /// stops the upload while it runs.
     pub progress: Option<sharex_uploaders::Progress>,
     pub upload_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// The task downloads its file before it uploads (`Payload::Download`, set when the task starts), so its status is
+    /// "Downloading" while the file comes. A local file that waits on a warning is "Starting", not downloading.
+    pub downloading: bool,
     /// The full upload response (`TaskInfo.Result`), for inspecting in the Response window.
     pub upload_result: Option<sharex_uploaders::UploadResult>,
 }
@@ -87,8 +90,7 @@ fn encoder_options(settings: &sharex_core::settings::TaskSettingsImage) -> share
             ImageFormat::PNG => Out::Png,
         },
         quality: if settings.image_format == ImageFormat::WEBP { clamp(settings.image_web_p_quality) } else { clamp(settings.image_jpeg_quality) },
-        // Lossy WebP needs an encoder this app does not have yet; it is written lossless, as before.
-        webp_lossless: true,
+        webp_lossless: settings.image_web_p_lossless,
         webp_compression_effort: clamp(settings.image_web_p_compression_effort),
         png_filter: match settings.image_png_filter {
             SKPngEncoderFilterFlags::None => PngFilter::None,
@@ -288,6 +290,7 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         shortened_url: None,
         progress: None,
         upload_cancel: None,
+        downloading: false,
         upload_result: None,
     };
     let metadata = TaskMetadata { image_size: Some((image.width(), image.height())), ..metadata };
@@ -418,13 +421,17 @@ fn after_image_saved(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded
     // `DoAfterCaptureJobs`, so the task's file path is final when the task completes. A cancelled dialog keeps the
     // path as it was and the task carries on, uploading the same data.
     if jobs.contains(AfterCaptureTasks::SaveImageToFileWithDialog) && encoded.is_some() {
-        let dir = item.file_path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| AppState::get(cx).screenshots_folder());
+        // `HelpersOptions.LastSaveDirectory` while it exists, else the task's folder.
+        let dir = sharex_core::paths::last_save_directory()
+            .or_else(|| item.file_path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)))
+            .unwrap_or_else(|| AppState::get(cx).screenshots_folder());
         let _ = std::fs::create_dir_all(&dir);
         let name = item.file_name.clone();
+        let (image, image_settings) = (item.image.clone(), task.image());
         // The task is listed as working while the dialog is open.
         list_task(&item, cx);
         cx.spawn(async move |cx| {
-            let bytes = encoded.as_ref().map(|e| e.bytes.as_slice()).unwrap_or_default();
+            let mut encoded = encoded;
             let ask = || {
                 // Every image format, then All files, starting on the image's own (`SaveImageFilter` and
                 // `GetSaveImageFilterIndex`).
@@ -440,7 +447,20 @@ fn after_image_saved(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded
 \"{}\"", tr(m::ImageData_Write_Error_Message), path.display());
                 cx.update(|cx| crate::notification::show_tip(&message, &crate::notification::sharex_title(tr(m::Error)), Some(5000), cx));
             };
-            let chosen = save_with_dialog(ask, report, bytes).await;
+            // Another format picked in the dialog: the image is encoded in it, and the later steps (the upload) use
+            // the same data as the saved file.
+            let write = |path: &Path| -> anyhow::Result<()> {
+                if let (Some(image), Some(format)) = (&image, saved_image_format(path))
+                    && encoded.as_ref().is_some_and(|e| e.format != image_format(format))
+                {
+                    encoded = Some(encode_as(image, &image_settings, format)?);
+                }
+                write_file(path, encoded.as_ref().map(|e| e.bytes.as_slice()).unwrap_or_default())
+            };
+            let chosen = save_with_dialog(ask, report, write).await;
+            if let Some(folder) = chosen.as_deref().and_then(Path::parent) {
+                sharex_core::paths::set_last_save_directory(folder);
+            }
             let delete_path = dialog_settled(&mut item, chosen, saved_path);
             cx.update(|cx| {
                 // Cleared from the main window while the dialog was open: the task was stopped and removed
@@ -462,11 +482,11 @@ fn after_image_saved(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded
 async fn save_with_dialog<F: Future<Output = Option<PathBuf>>>(
     mut ask: impl FnMut() -> F,
     mut report: impl FnMut(&Path, &anyhow::Error),
-    bytes: &[u8],
+    mut write: impl FnMut(&Path) -> anyhow::Result<()>,
 ) -> Option<PathBuf> {
     loop {
         let path = ask().await?;
-        match write_file(&path, bytes) {
+        match write(&path) {
             Ok(()) => {
                 log::info!("Image saved to file with dialog: {}", path.display());
                 return Some(path);
@@ -643,9 +663,24 @@ fn is_busy(status: TaskStatus) -> bool {
     matches!(status, TaskStatus::InQueue | TaskStatus::Preparing | TaskStatus::Working | TaskStatus::Stopping)
 }
 
-/// `TaskManager.Task_TaskCompleted`: with `SaveSettingsAfterTaskCompleted`, the settings are saved once a task ends
-/// and no other task is queued or running (`!IsBusy`).
+/// `StartupOptions.AutoClose`, from the command line ShareX started with.
+static AUTO_CLOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sets `-AutoClose` for this run ([`task_completed`]).
+pub fn set_auto_close(on: bool) {
+    AUTO_CLOSE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `TaskManager.Task_TaskCompleted`: once a task ends and no other task is queued or running (`!IsBusy`), ShareX exits
+/// when it was started with `-AutoClose`; otherwise the next queued task starts, and with
+/// `SaveSettingsAfterTaskCompleted` the settings are saved.
 pub fn task_completed(cx: &mut App) {
+    let idle = !AppState::get(cx).tasks.iter().any(|t| is_busy(t.status));
+    if idle && AUTO_CLOSE.load(std::sync::atomic::Ordering::Relaxed) {
+        // After the caller is done with the task (its history entry, its notification).
+        cx.defer(crate::exit);
+        return;
+    }
     // `StartTasks`: a freed slot starts the next queued task.
     crate::upload::start_queued(cx);
     let state = AppState::get(cx);
@@ -792,6 +827,28 @@ fn notify_capture_done(item: &TaskItem, task: &TaskSettings, cx: &mut App) {
     };
     let result = crate::notification::TaskResult { text, url: None, file_path: item.file_path.clone(), image: item.image.clone() };
     crate::notification::show_task_completed(&general, result, cx);
+}
+
+/// `SkiaImageHelpers.TryGetImageFormat`: the image format a file name's extension names, in any case; `None` for
+/// any other extension, which keeps the task's own format.
+fn saved_image_format(path: &Path) -> Option<ImageFormat> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match extension.as_str() {
+        "png" => ImageFormat::PNG,
+        "jpg" | "jpeg" | "jpe" | "jfif" => ImageFormat::JPEG,
+        "webp" => ImageFormat::WEBP,
+        "gif" => ImageFormat::GIF,
+        "bmp" => ImageFormat::BMP,
+        _ => return None,
+    })
+}
+
+/// `TaskHelpers.SaveImageAsStream(img, format, taskSettings)`: the image in `format` with the task's encoder options,
+/// never switched to JPEG for its size.
+fn encode_as(image: &image::RgbaImage, settings: &sharex_core::settings::TaskSettingsImage, format: ImageFormat) -> anyhow::Result<sharex_imaging::Encoded> {
+    let settings = sharex_core::settings::TaskSettingsImage { image_format: format, ..settings.clone() };
+    let bytes = sharex_tools::image_converter::encode_to_vec(image, &encoder_options(&settings))?;
+    Ok(sharex_imaging::Encoded { bytes, format: image_format(format) })
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
@@ -1152,7 +1209,7 @@ mod tests {
                 async move { rx.recv().await.ok().flatten() }
             },
             |_, e| panic!("unexpected write error: {e:#}"),
-            b"image",
+            |path: &Path| write_file(path, b"image"),
         ));
         assert!(poll(save.as_mut()).is_pending());
         assert!(!picked.exists(), "nothing is written while the dialog is open");
@@ -1160,6 +1217,23 @@ mod tests {
         assert_eq!(poll(save.as_mut()), Poll::Ready(Some(picked.clone())));
         assert_eq!(std::fs::read(&picked).unwrap(), b"image");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_save_as_another_format_is_encoded_in_it() {
+        // `TryGetImageFormat`: the extension, in any case, picks the format; any other keeps the task's.
+        assert_eq!(saved_image_format(Path::new("a/b.JPEG")), Some(ImageFormat::JPEG));
+        assert_eq!(saved_image_format(Path::new("b.jfif")), Some(ImageFormat::JPEG));
+        assert_eq!(saved_image_format(Path::new("b.webp")), Some(ImageFormat::WEBP));
+        assert_eq!(saved_image_format(Path::new("b.tiff")), None);
+        assert_eq!(saved_image_format(Path::new("b")), None);
+        let image = image::RgbaImage::from_pixel(8, 8, image::Rgba([10, 20, 30, 255]));
+        let settings = sharex_core::settings::TaskSettingsImage::default();
+        for (format, magic) in [(ImageFormat::JPEG, &b"\xFF\xD8"[..]), (ImageFormat::BMP, &b"BM"[..]), (ImageFormat::GIF, &b"GIF8"[..]), (ImageFormat::PNG, &b"\x89PNG"[..])] {
+            let encoded = encode_as(&image, &settings, format).unwrap();
+            assert!(encoded.bytes.starts_with(magic), "{format:?}");
+            assert_eq!(encoded.format, image_format(format));
+        }
     }
 
     #[test]
@@ -1171,7 +1245,7 @@ mod tests {
                 async { None }
             },
             |_, e| panic!("unexpected write error: {e:#}"),
-            b"image",
+            |path: &Path| write_file(path, b"image"),
         ));
         assert_eq!(poll(save), Poll::Ready(None));
         assert_eq!(asked.get(), 1);
@@ -1192,7 +1266,7 @@ mod tests {
                 async move { answer }
             },
             |path, _| reported.borrow_mut().push(path.to_path_buf()),
-            b"image",
+            |path: &Path| write_file(path, b"image"),
         ));
         assert_eq!(poll(save), Poll::Ready(Some(dir.join("ok.png"))));
         assert_eq!(*reported.borrow(), vec![blocker.join("bad.png")]);
@@ -1217,6 +1291,7 @@ mod tests {
             shortened_url: None,
             progress: None,
             upload_cancel: None,
+            downloading: false,
             upload_result: None,
         }
     }

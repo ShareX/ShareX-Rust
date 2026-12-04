@@ -209,7 +209,7 @@ impl Render for DragDropUploadWindow {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(hsla(p.accent_foreground))
                         .text_center()
-                        .child(SharedString::from(tr(m::DragDropUploadWindow_DropHere))),
+                        .child(sharex_ui::line_text::wrapping(SharedString::from(tr(m::DragDropUploadWindow_DropHere)))),
                 )
             })
             .on_hover(cx.listener(|this, hovered, _, cx| {
