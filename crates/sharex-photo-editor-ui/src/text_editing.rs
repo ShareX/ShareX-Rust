@@ -8,10 +8,12 @@ use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, Subscription, Window, div, px};
-use sharex_photo_editor::layer::LayerContent;
+use sharex_photo_editor::document::PhotoDocument;
+use sharex_photo_editor::layer::{LayerContent, LayerId};
 use sharex_photo_editor::text::{TextAlignment, TextContent};
 use sharex_photo_editor::tools::TextEditing;
 use sharex_ui::hsla;
+use std::collections::HashSet;
 
 use crate::window::PhotoEditorWindow;
 
@@ -19,12 +21,185 @@ use crate::window::PhotoEditorWindow;
 pub(crate) struct TextEditor {
     pub(crate) core: TextEditing,
     pub(crate) input: Option<Entity<TextareaState>>,
+    /// For a new layer, what the panels showed before the click that made it ([`PanelFreeze`]).
+    pub(crate) panels: Option<PanelFreeze>,
     _subscription: Option<Subscription>,
 }
 
 impl TextEditor {
     pub(crate) fn new(core: TextEditing) -> Self {
-        TextEditor { core, input: None, _subscription: None }
+        TextEditor { core, input: None, panels: None, _subscription: None }
+    }
+}
+
+/// Which layers the panels mark: the active one, the selected ones and whether the mask is being edited.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LayerFocus {
+    pub(crate) active: Option<LayerId>,
+    selected: HashSet<LayerId>,
+    pub(crate) editing_mask: bool,
+}
+
+impl LayerFocus {
+    pub(crate) fn of(doc: &PhotoDocument) -> Self {
+        LayerFocus { active: doc.active_layer, selected: doc.selected_layer_ids.clone(), editing_mask: doc.editing_mask }
+    }
+
+    /// Puts this focus in `doc`, and gives back the one `doc` had.
+    pub(crate) fn swap_into(self, doc: &mut PhotoDocument) -> LayerFocus {
+        let had = LayerFocus::of(doc);
+        doc.active_layer = self.active;
+        doc.selected_layer_ids = self.selected;
+        doc.editing_mask = self.editing_mask;
+        had
+    }
+}
+
+/// The panels while a new type layer's text is edited. C# adds the layer and makes it the active one when the editing
+/// begins, but refreshes the panels only when it ends (`EndTextEditing` calls `RefreshPanels`; `BeginTextEditing`, the
+/// box's `TextChanged` and the type options don't), so until then they show the document as it was before the click:
+/// no row for the new layer in the Layers panel, and the layer that was active before it marked and shown in the
+/// panels (measured on the C# Photo editor: only Background until a commit; after Escape the layer is gone anyway).
+/// Our panels are drawn from the document each frame, so they leave the layer's row out until C# would rebuild them:
+/// a change recorded in the history (`Commit` and `AfterHistoryChange` end in `RefreshPanels`), a change to the layers,
+/// a panel's own `RefreshPanels` ([`PanelFreeze::refreshed`]: a mask thumbnail, a channel or a path clicked, a colour
+/// added to the swatches), a group's expander (the panel's `Refresh`) or a change to the dock's groups
+/// (`PanelDock.Rebuild` refreshes every panel shown) shows them as they are from then on. A click in a row doesn't
+/// (`SelectLayer` keeps the rows, and refreshes the tabs), nor does a snapshot or the history brush's source.
+///
+/// Only the Layers panel and the tab show the focus as it was (Background marked, its blend, opacity and locks in the
+/// header), until the focus changes: their controls act as C#'s do (the header's boxes on the active layer, its lock
+/// buttons on the layer they were drawn for, a row on its layer). The tab is C#'s `RefreshTabs`, which runs with
+/// `RefreshPanels`, a row clicked, a dock change and when the zoom or the documents open change. The other panels show the document as it is, since
+/// their controls act on the active layer where C#'s act on the layer they were made for (D136).
+#[derive(Clone, Debug)]
+pub(crate) struct PanelFreeze {
+    document: u64,
+    layer: LayerId,
+    before: LayerFocus,
+    after: LayerFocus,
+    layers: Vec<(LayerId, usize)>,
+    history: HistoryMark,
+    view: ViewMark,
+    /// `RefreshPanels` would have run, or the layers or the history changed: the Layers panel and the tab show the
+    /// document as it is from then on.
+    refreshed: std::cell::Cell<bool>,
+    /// The Layers panel alone was rebuilt (a group's expander, the dock).
+    panel_refreshed: std::cell::Cell<bool>,
+    /// The tabs alone were rebuilt (the zoom, the documents open, a row clicked).
+    tab_refreshed: std::cell::Cell<bool>,
+}
+
+/// Whether panel `id` shows the layers as before a new type layer while its text is edited ([`PanelFreeze`]): only the
+/// Layers panel, whose controls act on what it shows as C#'s do.
+pub(crate) fn panel_freezes(id: &str) -> bool {
+    id == "layers"
+}
+
+/// What C# rebuilds besides the panels a change in the history or the layers rebuilds ([`PanelFreeze::refreshed`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Refresh {
+    /// `RefreshPanels`: every panel shown and the tabs.
+    All,
+    /// The Layers panel's own `Refresh`.
+    LayersPanel,
+    /// `RefreshTabs` (with the other panels: `RefreshPanelsExcept` from the Layers panel).
+    Tabs,
+}
+
+/// Every layer, top first, with its depth, groups' children whether they're expanded or not: a group expanded or
+/// collapsed rebuilds the Layers panel alone ([`Refresh::LayersPanel`]).
+fn layer_tree(doc: &PhotoDocument) -> Vec<(LayerId, usize)> {
+    fn walk(group: &sharex_photo_editor::Layer, depth: usize, out: &mut Vec<(LayerId, usize)>) {
+        for layer in group.children().iter().rev() {
+            out.push((layer.id(), depth));
+            walk(layer, depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(doc.root(), 0, &mut out);
+    out
+}
+
+/// Where the history is: its states and the current one (not its snapshots or the history brush's source).
+type HistoryMark = (usize, i32, Option<u64>);
+
+fn history_mark(doc: &PhotoDocument) -> HistoryMark {
+    let h = doc.history();
+    (h.entries().len(), h.index(), h.current().map(|e| e.id()))
+}
+
+/// What else C# rebuilds the Layers panel or the tabs on: the dock's groups (their panels, the tab selected, collapsed)
+/// for both; the active document's zoom and the documents open for the tabs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ViewMark {
+    pub dock: Vec<(Vec<String>, Option<String>, bool)>,
+    pub zoom: f64,
+    pub documents: Vec<u64>,
+}
+
+impl PanelFreeze {
+    /// For the new `layer`, just added to `doc`, which had `before` until then, with the window as `view`.
+    pub(crate) fn new(doc: &PhotoDocument, layer: LayerId, before: LayerFocus, view: ViewMark) -> Self {
+        PanelFreeze {
+            document: doc.id(),
+            layer,
+            before,
+            after: LayerFocus::of(doc),
+            layers: layer_tree(doc),
+            history: history_mark(doc),
+            view,
+            refreshed: Default::default(),
+            panel_refreshed: Default::default(),
+            tab_refreshed: Default::default(),
+        }
+    }
+
+    /// C# would rebuild what `what` names.
+    pub(crate) fn refreshed(&self, what: Refresh) {
+        match what {
+            Refresh::All => &self.refreshed,
+            Refresh::LayersPanel => &self.panel_refreshed,
+            Refresh::Tabs => &self.tab_refreshed,
+        }
+        .set(true);
+    }
+
+    /// Notes what would have rebuilt the Layers panel or the tabs, with `doc` and the window as `view` now. The tabs
+    /// draw every frame, so a dock that changes and changes back while the Layers panel is hidden counts.
+    pub(crate) fn observe(&self, doc: &PhotoDocument, view: &ViewMark) {
+        if doc.id() != self.document || history_mark(doc) != self.history || layer_tree(doc) != self.layers {
+            self.refreshed.set(true);
+        }
+        if view.dock != self.view.dock {
+            // C# rebuilds the tabs on a dock change too (measured: Channels picked shows the new layer in the tab).
+            self.panel_refreshed.set(true);
+            self.tab_refreshed.set(true);
+        }
+        if view.zoom != self.view.zoom || view.documents != self.view.documents {
+            self.tab_refreshed.set(true);
+        }
+    }
+
+    /// The focus shown instead of `doc`'s, while that is as the editing left it.
+    fn focus(&self, doc: &PhotoDocument) -> Option<&LayerFocus> {
+        (LayerFocus::of(doc) == self.after).then_some(&self.before)
+    }
+
+    /// The layer the Layers panel leaves out while it hasn't been rebuilt, with the window as `view`, and the focus it
+    /// shows instead of the document's.
+    pub(crate) fn shown(&self, doc: &PhotoDocument, view: &ViewMark) -> Option<(LayerId, Option<&LayerFocus>)> {
+        self.observe(doc, view);
+        (!self.refreshed.get() && !self.panel_refreshed.get()).then(|| (self.layer, self.focus(doc)))
+    }
+
+    /// The focus the document's tab shows instead of the document's, while the tabs haven't been rebuilt.
+    pub(crate) fn tab(&self, doc: &PhotoDocument, view: &ViewMark) -> Option<&LayerFocus> {
+        self.observe(doc, view);
+        if self.refreshed.get() || self.tab_refreshed.get() {
+            return None;
+        }
+        self.focus(doc)
     }
 }
 
@@ -63,7 +238,63 @@ pub(crate) fn placement(text: &TextContent, doc_to_screen: impl Fn(f32, f32) -> 
     }
 }
 
+/// The text area's editor padding at its left and right (`Size::XSmall`).
+const AREA_PADDING: f32 = 4.0;
+
+/// GPUI Kit's `RIGHT_MARGIN`: a text area that doesn't wrap keeps this much room past its longest line, and scrolls
+/// its text by what it lacks; its bar sees that scroll and this much more (`EditorScrollbarLayout::new`).
+const KIT_MARGIN: f32 = 10.0;
+
+/// Where the text area starts, from the box's left edge, and how wide it is, in a box `width` wide (its text's room).
+///
+/// The area pads its text by [`AREA_PADDING`], which it takes back so the text sits where the box's does. A box sized
+/// to its text (`fits`: inline and not a paragraph, as `TextBox` sizes to its text) leaves less than
+/// [`KIT_MARGIN`] past the text, so GPUI Kit would scroll the text a little and show a thumb for that, where the
+/// reference's box never scrolls (#1254). There the area has [`KIT_MARGIN`] more room on its right, outside the box,
+/// which clips it: the text stays where it is and nothing scrolls. GPUI Kit lays out and scrolls a text area's lines
+/// from their start edge whatever the box's alignment (`TextAlign` applies to single-line inputs only), so the room
+/// goes on the right for centred and right-aligned text too. A paragraph's box wraps at its own width, and the box
+/// below vertical text is a fixed 260 that scrolls as the reference's does.
+fn area_span(width: f32, fits: bool) -> (f32, f32) {
+    let after = if fits { KIT_MARGIN } else { 0.0 };
+    (-AREA_PADDING, width + 2.0 * AREA_PADDING + after)
+}
+
 impl PhotoEditorWindow {
+    /// The window as [`PanelFreeze`] sees it, for document `i`.
+    pub(crate) fn view_mark(&self, i: usize) -> ViewMark {
+        ViewMark {
+            dock: self.dock.layout.iter().map(|g| (g.panels.clone(), g.selected.clone(), g.collapsed)).collect(),
+            zoom: self.docs[i].view.zoom,
+            documents: self.docs.iter().map(|d| d.id).collect(),
+        }
+    }
+
+    fn panel_freeze(&self, i: usize) -> Option<&PanelFreeze> {
+        if self.active != Some(i) {
+            return None;
+        }
+        self.text_editing.as_ref()?.panels.as_ref()
+    }
+
+    /// While a new type layer of document `i` is edited, the layer the Layers panel leaves out and the focus it shows
+    /// instead of the document's ([`PanelFreeze`]).
+    pub(crate) fn frozen_layers(&self, i: usize) -> Option<(LayerId, Option<&LayerFocus>)> {
+        self.panel_freeze(i)?.shown(&self.docs[i].doc, &self.view_mark(i))
+    }
+
+    /// The focus document `i`'s tab shows instead of the document's, while a new type layer of it is edited.
+    pub(crate) fn frozen_tab(&self, i: usize) -> Option<&LayerFocus> {
+        self.panel_freeze(i)?.tab(&self.docs[i].doc, &self.view_mark(i))
+    }
+
+    /// C# would rebuild what `what` names: a new type layer being edited shows there from then on ([`PanelFreeze`]).
+    pub(crate) fn panels_refreshed(&self, what: Refresh) {
+        if let Some(freeze) = self.text_editing.as_ref().and_then(|e| e.panels.as_ref()) {
+            freeze.refreshed(what);
+        }
+    }
+
     /// The text layer being edited, as the document has it now.
     /// The layer as the document has it, or as last seen once it has left the document (C#'s box stays).
     fn edited_text(&self) -> Option<&TextContent> {
@@ -201,12 +432,13 @@ impl PhotoEditorWindow {
         let height = (lines * line_height).max(place.min_height - 2.0);
         // The smallest size pads least (4 across, none down), which the area's place takes back so the text sits where
         // the reference's does (measured); its text size is the box's (the area's style comes last).
-        // It is wider than the box by a caret and its right padding, clipped by the box, so its text never scrolls.
+        // It is wider than the box, clipped by it, so its text never scrolls ([`area_span`]).
         // ShareX's text box flyout on a right press, as every text box has it.
+        let (left, area_width) = area_span(width, place.width.is_none());
         let area = sharex_ui::text_menu::textarea(
             gpui::component::Sizable::with_size(Textarea::new(&input).appearance(false), gpui::component::Size::XSmall)
-                .w(px(width + 8.0))
-                .ml(px(-4.0))
+                .w(px(area_width))
+                .ml(px(left))
                 .mt(px(2.0))
                 .min_h(px(height))
                 .text_size(px(place.font_size))
@@ -242,5 +474,211 @@ mod tests {
         // A tiny zoom keeps the inline font at 4 at least.
         text.vertical = false;
         assert_eq!(placement(&text, to_screen, 0.01).font_size, 4.0);
+    }
+
+    /// How far GPUI Kit scrolls the text of an area that doesn't wrap, and the range its bar sees beyond that, for a
+    /// line `line` wide in a text room `room` wide (`TextElement::prepaint`'s scroll size, `EditorScrollbarLayout::new`;
+    /// as `sharex_ui::scroll_bar`'s tests model it). A text area's alignment is always the kit's `TextAlign::Left`.
+    fn kit_scroll(line: f32, room: f32) -> (f32, f32) {
+        let scroll_w = if line + KIT_MARGIN > room { line + KIT_MARGIN } else { line };
+        let text = (scroll_w - room).max(0.0);
+        let bar = (scroll_w + AREA_PADDING + KIT_MARGIN) - (room + AREA_PADDING);
+        (text, bar.max(0.0))
+    }
+
+    #[test]
+    fn a_box_sized_to_its_text_never_scrolls_nor_shows_a_thumb() {
+        // An "i", a "W" (17 wide in the box measured for #1254), a word, a long line; the box is the text and 8 (its
+        // border and caret), at least 20 wide.
+        for line in [4.0f32, 17.0, 96.0, 1800.0] {
+            let width = (line + 8.0).max(20.0);
+            // As it was: unless the 20 left room, the thumb showed (and the text scrolled 2px).
+            let before = kit_scroll(line, width);
+            assert_eq!(before.1 > 0.0, width == line + 8.0, "{line}: {before:?}");
+            let (left, area) = area_span(width, true);
+            let room = area - 2.0 * AREA_PADDING;
+            assert_eq!(kit_scroll(line, room), (0.0, 0.0), "{line}");
+            // The text starts at the box's left, as it did, for every alignment (the kit lays a text area's lines out
+            // from their start): only the room past it grows, outside the box.
+            assert_eq!(left + AREA_PADDING, 0.0, "{line}");
+            assert_eq!(room, width + KIT_MARGIN, "{line}");
+        }
+        // A paragraph wraps at its box's width, and the box below vertical text scrolls as the reference's does: their
+        // areas are the box's.
+        assert_eq!(area_span(260.0, false), (-AREA_PADDING, 260.0 + 2.0 * AREA_PADDING));
+    }
+
+    /// A document with its Background, and a new type layer added over it as the Type tool adds one, with the focus
+    /// the panels showed before.
+    fn new_type_layer() -> (PhotoDocument, LayerId, LayerId, LayerFocus) {
+        let mut doc = PhotoDocument::new(10, 10);
+        let background = doc.root().children()[0].id();
+        doc.active_layer = Some(background);
+        let before = LayerFocus::of(&doc);
+        let layer = sharex_photo_editor::Layer::text("Layer", TextContent::default());
+        let id = layer.id();
+        doc.add_layer(layer, None);
+        (doc, background, id, before)
+    }
+
+    #[test]
+    fn the_panels_show_no_new_type_layer_until_its_editing_ends() {
+        let (mut doc, background, id, before) = new_type_layer();
+        assert_eq!(doc.active_layer, Some(id), "the document makes the new layer the active one");
+        let freeze = PanelFreeze::new(&doc, id, before.clone(), ViewMark::default());
+        // The panels leave the new layer out and show Background as the active layer.
+        let (hidden, shown) = freeze.shown(&doc, &ViewMark::default()).expect("frozen while the document is as the editing left it");
+        assert_eq!((hidden, shown), (id, Some(&before)));
+        assert_eq!(before.active, Some(background));
+        // The panels are drawn with the old focus, which goes back afterwards.
+        let after = LayerFocus::of(&doc);
+        let live = before.clone().swap_into(&mut doc);
+        assert_eq!(doc.active_layer, Some(background));
+        live.swap_into(&mut doc);
+        assert_eq!(LayerFocus::of(&doc), after);
+        // Typing changes the layer's text, not the layers or the history: still frozen.
+        if let Some(LayerContent::Text(t)) = doc.find_layer_mut(id).map(|l| &mut l.content) {
+            t.text = "abc".into();
+        }
+        assert!(freeze.shown(&doc, &ViewMark::default()).is_some());
+        // A snapshot or the history brush's source refresh only the History panel in C#: still frozen.
+        let snapshot = doc.create_snapshot(None);
+        doc.history_mut().set_source(Some(snapshot));
+        assert!(freeze.shown(&doc, &ViewMark::default()).is_some());
+    }
+
+    #[test]
+    fn any_other_change_to_the_layers_or_the_history_shows_them_as_they_are_from_then_on() {
+        // Escape removes the new layer.
+        let (mut doc, _, id, before) = new_type_layer();
+        let freeze = PanelFreeze::new(&doc, id, before, ViewMark::default());
+        doc.remove_layer(id);
+        assert!(freeze.shown(&doc, &ViewMark::default()).is_none());
+        // Another layer added.
+        let (mut doc, _, id, before) = new_type_layer();
+        let freeze = PanelFreeze::new(&doc, id, before, ViewMark::default());
+        doc.add_layer(sharex_photo_editor::Layer::text("Other", TextContent::default()), Some(id));
+        assert!(freeze.shown(&doc, &ViewMark::default()).is_none());
+        // Another document.
+        assert!(freeze.shown(&PhotoDocument::new(10, 10), &ViewMark::default()).is_none());
+        // A change recorded in the history that leaves the layers as they were (Background's eye), and once shown, the
+        // row stays even when the document looks as the editing left it again.
+        let (mut doc, background, id, before) = new_type_layer();
+        let freeze = PanelFreeze::new(&doc, id, before, ViewMark::default());
+        doc.find_layer_mut(background).expect("background").visible = false;
+        doc.commit("Hide Layer");
+        assert!(freeze.shown(&doc, &ViewMark::default()).is_none());
+        doc.undo();
+        doc.find_layer_mut(background).expect("background").visible = true;
+        assert!(freeze.shown(&doc, &ViewMark::default()).is_none());
+    }
+
+    #[test]
+    fn a_rebuild_of_the_panels_or_the_dock_shows_the_layers_as_they_are() {
+        let view = ViewMark { dock: vec![(vec!["layers".into(), "channels".into()], Some("layers".into()), false)], zoom: 1.0, documents: vec![1] };
+        // `RefreshPanels` (a mask thumbnail, a channel or a path clicked): the panel and the tab.
+        let (doc, _, id, before) = new_type_layer();
+        let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
+        assert!(freeze.shown(&doc, &view).is_some() && freeze.tab(&doc, &view).is_some());
+        freeze.refreshed(Refresh::All);
+        assert!(freeze.shown(&doc, &view).is_none() && freeze.tab(&doc, &view).is_none());
+        // The Layers panel's own `Refresh` (a group's expander): the panel alone.
+        let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
+        freeze.refreshed(Refresh::LayersPanel);
+        assert!(freeze.shown(&doc, &view).is_none());
+        assert_eq!(freeze.tab(&doc, &view), Some(&before));
+        // `PanelDock.Rebuild` (a tab picked, a group collapsed, a panel moved or closed): the panels and the tabs (measured
+        // on the C# app), also after the dock is back as it was.
+        let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
+        let mut other = view.clone();
+        other.dock[0].1 = Some("channels".into());
+        assert!(freeze.shown(&doc, &other).is_none());
+        assert!(freeze.shown(&doc, &view).is_none());
+        assert!(freeze.tab(&doc, &view).is_none());
+        // Also when the Layers panel isn't drawn meanwhile (Channels picked in its group, then Layers): the tabs, drawn
+        // every frame, see the dock change.
+        let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
+        assert!(freeze.tab(&doc, &other).is_none());
+        assert!(freeze.shown(&doc, &view).is_none());
+    }
+
+    #[test]
+    fn the_tab_shows_the_focus_as_it_was_until_the_tabs_are_rebuilt() {
+        let view = ViewMark { dock: Vec::new(), zoom: 1.0, documents: vec![1, 2] };
+        let (doc, background, id, before) = new_type_layer();
+        let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
+        assert_eq!(freeze.tab(&doc, &view).map(|f| f.active), Some(Some(background)));
+        // `RefreshTabs` on a zoom: from then on, at any zoom, and the Layers panel keeps its rows.
+        let zoomed = ViewMark { zoom: 2.0, ..view.clone() };
+        assert!(freeze.tab(&doc, &zoomed).is_none());
+        assert!(freeze.tab(&doc, &view).is_none());
+        assert!(freeze.shown(&doc, &view).is_some());
+        // And on another document closed.
+        let freeze = PanelFreeze::new(&doc, id, before, view.clone());
+        assert!(freeze.tab(&doc, &ViewMark { documents: vec![1], ..view.clone() }).is_none());
+        assert!(freeze.shown(&doc, &view).is_some());
+    }
+
+    #[test]
+    fn a_group_expanded_rebuilds_the_layers_panel_alone() {
+        let view = ViewMark::default();
+        let mut doc = PhotoDocument::new(10, 10);
+        let background = doc.root().children()[0].id();
+        let mut group = sharex_photo_editor::Layer::group("Group");
+        if let LayerContent::Group(g) = &mut group.content {
+            g.expanded = true;
+        }
+        let group_id = group.id();
+        doc.add_layer(group, None);
+        // Into the group, expanded and empty; then collapsed.
+        doc.add_layer(sharex_photo_editor::Layer::text("Inner", TextContent::default()), None);
+        assert_eq!(doc.find_layer(group_id).map(|g| g.children().len()), Some(1));
+        if let Some(LayerContent::Group(g)) = doc.find_layer_mut(group_id).map(|l| &mut l.content) {
+            g.expanded = false;
+        }
+        doc.active_layer = Some(background);
+        let before = LayerFocus::of(&doc);
+        let layer = sharex_photo_editor::Layer::text("Layer", TextContent::default());
+        let id = layer.id();
+        doc.add_layer(layer, None);
+        let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
+        if let Some(LayerContent::Group(g)) = doc.find_layer_mut(group_id).map(|l| &mut l.content) {
+            g.expanded = true;
+        }
+        // The expander's click says so ([`Refresh::LayersPanel`]); the tabs keep the focus as it was.
+        assert!(freeze.shown(&doc, &view).is_some(), "expanding isn't a change to the layers");
+        freeze.refreshed(Refresh::LayersPanel);
+        assert!(freeze.shown(&doc, &view).is_none());
+        assert_eq!(freeze.tab(&doc, &view), Some(&before));
+    }
+
+    #[test]
+    fn a_row_clicked_rebuilds_the_tabs_alone() {
+        // `SelectLayer` ends in `RefreshPanelsExcept(this)`: the tabs show the focus as it is, also when the click
+        // makes it the one the editing began with; the rows stay.
+        let view = ViewMark::default();
+        let (doc, _, id, before) = new_type_layer();
+        let freeze = PanelFreeze::new(&doc, id, before, view.clone());
+        freeze.refreshed(Refresh::Tabs);
+        assert!(freeze.tab(&doc, &view).is_none());
+        assert!(freeze.shown(&doc, &view).is_some());
+    }
+
+    #[test]
+    fn only_the_layers_panel_shows_the_focus_as_it_was() {
+        assert!(panel_freezes("layers"));
+        for id in ["properties", "channels", "paths", "history", "adjustments", "info"] {
+            assert!(!panel_freezes(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_click_in_the_layers_panel_keeps_the_row_out_and_shows_the_focus_it_makes() {
+        // `SelectLayer` refreshes the header and the other panels, not the Layers panel's rows.
+        let (mut doc, background, id, before) = new_type_layer();
+        let freeze = PanelFreeze::new(&doc, id, before, ViewMark::default());
+        crate::layers_panel::select_layer(&mut doc, background, false, false);
+        assert_eq!(freeze.shown(&doc, &ViewMark::default()), Some((id, None)));
+        assert_eq!(doc.active_layer, Some(background));
     }
 }
