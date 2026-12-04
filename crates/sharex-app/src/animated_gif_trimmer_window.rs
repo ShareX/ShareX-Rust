@@ -31,6 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use sharex_ui::text_undo::SetText as _;
 
 /// `TaskHelpers.OpenAnimatedGifTrimmer(inputFilePath, taskSettings)`: a new window, loading `file` when given.
 pub fn show(file: Option<PathBuf>, task: TaskSettings, cx: &mut App) {
@@ -333,7 +334,7 @@ impl GifTrimmerWindow {
         ];
         for (state, text) in texts {
             if state.read(cx).value() != text.as_str() {
-                state.update(cx, |s, cx| s.set_value(text, window, cx));
+                state.set_text(text, window, cx);
             }
         }
     }

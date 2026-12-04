@@ -13,6 +13,7 @@ use sharex_core::image_effects::ImageEffectPreset;
 use sharex_l10n::{image_effects as s, tr};
 use sharex_ui::{dialog, fields, hsla, Theme};
 use std::path::{Path, PathBuf};
+use sharex_ui::text_undo::SetText as _;
 
 /// Opens the window for `preset` (`PackagePresetAsync`): the assets folder and package file start as
 /// `<effects folder>/<name>` and `<effects folder>/<name>.sxie`. It opens centred on `owner`, the Image effects window
@@ -99,7 +100,7 @@ impl PackagerWindow {
             if let Ok(Ok(Some(paths))) = receiver.await
                 && let Some(path) = paths.into_iter().next()
             {
-                let _ = cx.update(|window, cx| state.update(cx, |s, cx| s.set_value(path.to_string_lossy().into_owned(), window, cx)));
+                let _ = cx.update(|window, cx| state.set_text(path.to_string_lossy().into_owned(), window, cx));
             }
         })
         .detach();
@@ -117,7 +118,7 @@ impl PackagerWindow {
                 if path.extension().is_none() {
                     path.set_extension("sxie");
                 }
-                let _ = cx.update(|window, cx| state.update(cx, |s, cx| s.set_value(path.to_string_lossy().into_owned(), window, cx)));
+                let _ = cx.update(|window, cx| state.set_text(path.to_string_lossy().into_owned(), window, cx));
             }
         })
         .detach();

@@ -29,6 +29,7 @@ use sharex_uploaders::http::ResponseInfo;
 use sharex_uploaders::{CustomUploaderItem, Interaction, Job, NoInteraction};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use sharex_ui::text_undo::SetText as _;
 
 const SECTIONS: [(&str, &str); 5] = [("Overview", i::DASHBOARD), ("Request", i::SEND), ("Body", i::BRACES), ("Response", i::REPLY), ("Test", i::FLASK)];
 const METHODS: [HttpMethod; 5] = [HttpMethod::GET, HttpMethod::POST, HttpMethod::PUT, HttpMethod::PATCH, HttpMethod::DELETE];
@@ -767,7 +768,7 @@ impl CustomUploaderSettings {
         let result = result.clone();
         // An edit that leaves the result as it was keeps its text (and a selection in it).
         if result.read(cx).value() != text.as_str() {
-            result.update(cx, |s, cx| s.set_value(text, window, cx));
+            result.set_text(text, window, cx);
         }
         cx.notify();
     }
@@ -1473,7 +1474,7 @@ impl CustomUploaderSettings {
         match serde_json::from_str::<serde_json::Value>(&text) {
             Ok(v) => {
                 let out = if pretty { serde_json::to_string_pretty(&v).unwrap_or(text) } else { v.to_string() };
-                state.update(cx, |s, cx| s.set_value(out, window, cx));
+                state.set_text(out, window, cx);
                 self.apply(cx);
             }
             Err(e) => {

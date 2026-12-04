@@ -18,6 +18,7 @@ use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::settings::{Card, Page, Row};
 use sharex_ui::{accent_gradient, dialog, hsla, icon, Theme};
 use std::rc::Rc;
+use sharex_ui::text_undo::SetText as _;
 
 /// The page's own state: the selected action and the open editor.
 #[derive(Default)]
@@ -177,7 +178,7 @@ fn browse(state: &Entity<ActionsState>, window: &mut Window, cx: &mut App) {
             && let Some(path) = paths.into_iter().next()
         {
             let _ = handle.update(cx, |_, window, cx| {
-                path_input.update(cx, |s, cx| s.set_value(path.to_string_lossy().into_owned(), window, cx));
+                path_input.set_text(path.to_string_lossy().into_owned(), window, cx);
                 state.update(cx, |s, cx| {
                     if let Some(e) = s.editor.as_mut() {
                         e.error = None;

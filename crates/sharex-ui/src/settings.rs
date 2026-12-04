@@ -26,6 +26,7 @@ use sharex_theme::Rgba8;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use crate::text_undo::SetText as _;
 
 type Get<T> = Rc<dyn Fn(&App) -> T>;
 type Set<T> = Rc<dyn Fn(T, &mut App)>;
@@ -1041,7 +1042,7 @@ impl SettingsView {
         if let Some(text) = shown
             && state.read(cx).value().as_ref() != text
         {
-            state.update(cx, |s, cx| s.set_value(text, window, cx));
+            state.set_text(text, window, cx);
         }
         crate::focus::skip_input(&state, !enabled, cx);
         let step = |up: bool| {
@@ -1055,7 +1056,7 @@ impl SettingsView {
                 // binding reads the setting back ([`NumberBox::spun`]).
                 let text = number.borrow_mut().spun(get(cx), text);
                 on_change(cx);
-                state.update(cx, |s, cx| s.set_value(text, window, cx));
+                state.set_text(text, window, cx);
             }
         };
         // A `Spinner` with RangeValue for screen readers, as Avalonia's `NumericUpDown`, named after its label; Increment
@@ -1188,7 +1189,7 @@ impl SettingsView {
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
                 let state = self.input(&key, value.clone(), set.clone(), get.clone(), *password, None, window, cx);
                 if self.stored_changed(&key, &value, window.is_window_active() && state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != value.as_str() {
-                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                    state.set_text(value, window, cx);
                 }
                 // A disabled box takes no input and no pointer, so neither its menu nor its variables open, and Tab
                 // passes it by.
@@ -1206,7 +1207,7 @@ impl SettingsView {
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
                 let state = self.text_area(&key, value.clone(), set.clone(), get.clone(), window, cx);
                 if self.stored_changed(&key, &value, window.is_window_active() && state.focus_handle(cx).is_focused(window)) && state.read(cx).value().as_ref() != value.as_str() {
-                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                    state.set_text(value, window, cx);
                 }
                 crate::focus::skip_input(&state, !enabled, cx);
                 let size = gpui::component::Size::XSmall;
@@ -1274,13 +1275,13 @@ impl SettingsView {
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
                 let state = self.input(&key, value.clone(), set.clone(), get.clone(), false, None, window, cx);
                 // A button (Browse) changed the value: show it. Only a change of the stored value counts, so text
-                // being composed in the box (IME) is left alone. The value is already stored, and `set_value` sends
+                // being composed in the box (IME) is left alone. The value is already stored, and `set_text` sends
                 // no change event.
                 let synced = self.synced.entry(key.clone()).or_insert_with(|| value.clone());
                 if *synced != value {
                     *synced = value.clone();
                     if state.read(cx).value().as_ref() != value.as_str() {
-                        state.update(cx, |s, cx| s.set_value(value, window, cx));
+                        state.set_text(value, window, cx);
                     }
                 }
                 // A disabled box takes no input and no pointer, and Tab passes it by, as a disabled button does.

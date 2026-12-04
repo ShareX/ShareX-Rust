@@ -26,6 +26,7 @@ use sharex_ui::hsla;
 use sharex_uploaders::config::{AmazonS3Settings, AmazonS3StorageClass};
 use sharex_uploaders::s3::{S3_ENDPOINTS, s3_endpoint_for, s3_preview_url_at};
 use std::rc::Rc;
+use sharex_ui::text_undo::SetText as _;
 
 /// The uploader id of an Amazon S3 instance.
 pub(crate) const UPLOADER_ID: &str = "AmazonS3";
@@ -563,8 +564,8 @@ fn render_row<V: 'static>(
             let selected = endpoint_index(&current);
             let pick: combo::OnSelect = Rc::new(move |index, window, cx| {
                 if let Some((ep, rg)) = endpoint_fill(index) {
-                    endpoint.update(cx, |s, cx| s.set_value(ep.to_string(), window, cx));
-                    region.update(cx, |s, cx| s.set_value(rg.to_string(), window, cx));
+                    endpoint.set_text(ep.to_string(), window, cx);
+                    region.set_text(rg.to_string(), window, cx);
                 }
             });
             let editor = combo_control(
@@ -595,7 +596,7 @@ fn render_row<V: 'static>(
             let selected = storage_class_index(kind, state.read(cx).value().as_ref());
             let pick: combo::OnSelect = Rc::new(move |index, window, cx| {
                 if let Some(text) = storage_class_text(kind, index) {
-                    state.update(cx, |s, cx| s.set_value(text, window, cx));
+                    state.set_text(text, window, cx);
                 }
             });
             let editor = combo_control(
@@ -705,7 +706,7 @@ fn number_editor(
         let state = state.clone();
         sharex_ui::form::spin_button(SharedString::from(format!("s3-{key}-{suffix}")), up, can(up), p, move |_, window, cx| {
             let next = step_concurrency(state.read(cx).value().as_ref(), delta);
-            state.update(cx, |s, cx| s.set_value(next, window, cx));
+            state.set_text(next, window, cx);
         })
     };
     div().flex().items_center().child(

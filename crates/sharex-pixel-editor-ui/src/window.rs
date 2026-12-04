@@ -38,6 +38,7 @@ use crate::rulers;
 use crate::settings_file::SettingsFile;
 use crate::start_screen;
 use crate::PixelEditorServices;
+use sharex_ui::text_undo::SetText as _;
 
 pub struct PixelEditorWindow {
     pub(crate) services: PixelEditorServices,
@@ -635,7 +636,7 @@ impl PixelEditorWindow {
                 // `if (!_zoomBox.IsFocused) _zoomBox.Text = ...`: what is being typed stays.
                 let typing = self.zoom_box.read(cx).focus_handle(cx).is_focused(window);
                 if !typing && self.zoom_box.read(cx).value() != zoom.as_str() {
-                    self.zoom_box.update(cx, |s, cx| s.set_value(zoom, window, cx));
+                    self.zoom_box.set_text(zoom, window, cx);
                 }
                 let status = self.editor.status().map(str::to_owned).unwrap_or_else(|| tr(self.tools.active_id().hint()).to_owned());
                 bar.child(
