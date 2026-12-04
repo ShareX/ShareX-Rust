@@ -124,6 +124,7 @@ pub fn show(cx: &mut App) {
                 jobs: VecDeque::new(),
                 working: false,
                 selected: None,
+                picking: false,
                 list_open: false,
                 shown: None,
                 target: None,
@@ -181,6 +182,9 @@ pub struct InspectWindow {
     /// The window the last read was asked for, and whether it is a top-level window: Refresh reads it again, and a read
     /// of another window that ends later isn't shown.
     selected: Option<(Handle, bool)>,
+    /// Whether a pick runs: a second click on Pick window, while this window is still on screen (a window manager that
+    /// doesn't minimize it), starts no second set of pickers.
+    picking: bool,
     list_open: bool,
     /// The row of the list the shown window was picked from: the list shows it while closed. C#'s `SelectWindow` clears
     /// `SelectedListItem` inside its own change, which the `ComboBox` ignores, so it keeps showing the row until the
@@ -390,6 +394,10 @@ impl InspectWindow {
 
     /// `StartPicking`: hides this window and covers every screen with a picker; a click selects what is under it.
     fn start_picking(&mut self, top_level: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picking {
+            return;
+        }
+        self.picking = true;
         self.list_open = false;
         let this = cx.entity().downgrade();
         let own = window.window_handle();
@@ -408,6 +416,7 @@ impl InspectWindow {
                         window.activate_window();
                         if let Some(this) = this.upgrade() {
                             this.update(cx, |this, cx| {
+                                this.picking = false;
                                 if this.select_window(handle, top_level, window, cx) {
                                     this.shown = None;
                                 }
