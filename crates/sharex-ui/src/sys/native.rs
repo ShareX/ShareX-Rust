@@ -546,6 +546,59 @@ pub fn move_placed_window(window: &mut Window, origin: (i32, i32), cx: &mut App)
     }
 }
 
+/// Whether a mouse button (left, middle or right) is down now, where it is read here: X11. `None` elsewhere (Windows
+/// asks `GetAsyncKeyState` in the app).
+pub fn mouse_button_down() -> Option<bool> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        super::x11::mouse_button_down()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        None
+    }
+}
+
+/// Whether the pointer is over what the window shows (X11's hit test, which follows [`set_shown_region`]). `None`
+/// elsewhere.
+pub fn pointer_over(window: &Window) -> Option<bool> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        super::x11::pointer_over(window)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = window;
+        None
+    }
+}
+
+/// Notes that the window about to open with `bounds` (as given to `open_window`) shows only the pixel at `at` (logical
+/// pixels in the window, best where the pointer is) until [`set_shown_region`] says what it shows: on X11 without a
+/// compositing manager, where it is mapped cut down to that pixel. Elsewhere nothing.
+pub fn note_unshown_window(bounds: gpui::Bounds<gpui::Pixels>, at: gpui::Point<gpui::Pixels>) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    super::x11::note_unshown(bounds, at);
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let _ = (bounds, at);
+}
+
+/// Makes a window show only `panels` and take the pointer only over them (X11's bounding shape): each one's rectangle in
+/// device pixels from the window's top left, and its corner radius in device pixels. For a transparent window that
+/// draws a menu over the screen: without a compositing manager its transparent pixels show black (#1411). Returns
+/// whether that was done (X11 without a compositing manager only); elsewhere the whole window stays shown.
+pub fn set_shown_region(window: &Window, panels: &[(Rect, f32)]) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        super::x11::set_shown_region(window, panels)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = (window, panels);
+        false
+    }
+}
+
 /// The desktop's work area in desktop pixels where it is read here: X11's `_NET_WORKAREA`, the screen without the
 /// panels, one rectangle over every monitor (so the caller cuts it to a monitor). `None` elsewhere.
 pub fn work_area() -> Option<Rect> {

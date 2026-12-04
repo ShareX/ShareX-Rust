@@ -13,9 +13,10 @@ use std::time::{Duration, Instant};
 use x11rb::connection::Connection as _;
 use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
 use x11rb::protocol::randr::ConnectionExt as _;
+use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, Gravity, InputFocus, MapState, PropMode,
-    UnmapNotifyEvent, UNMAP_NOTIFY_EVENT,
+    AtomEnum, ClientMessageEvent, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, EventMask, Gravity, InputFocus, KeyButMask,
+    MapState, PropMode, Rectangle, UnmapNotifyEvent, UNMAP_NOTIFY_EVENT,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -48,6 +49,8 @@ struct X {
     conn: RustConnection,
     root: u32,
     atoms: Atoms,
+    /// `_NET_WM_CM_Sn` of the screen: owned by the compositing manager while one runs.
+    compositor: u32,
     /// Whether the window manager answers `_NET_REQUEST_FRAME_EXTENTS` (read once, when connecting).
     estimates_frames: bool,
     /// The windows whose frame was asked for already, so a window manager that doesn't answer is waited for once.
@@ -73,10 +76,12 @@ fn x() -> Option<&'static X> {
             let atoms = Atoms::new(&conn)?.reply()?;
             let supported = conn.get_property(false, root, atoms._NET_SUPPORTED, AtomEnum::ATOM, 0, 1024)?.reply()?;
             let estimates_frames = supported.value32().is_some_and(|mut v| v.any(|a| a == atoms._NET_REQUEST_FRAME_EXTENTS));
+            let compositor = conn.intern_atom(false, format!("_NET_WM_CM_S{screen}").as_bytes())?.reply()?.atom;
             Ok(X {
                 conn,
                 root,
                 atoms,
+                compositor,
                 estimates_frames,
                 frames_asked: Mutex::new(HashSet::new()),
                 frameless: Mutex::new(HashSet::new()),
@@ -742,6 +747,161 @@ pub fn is_maximized(window: &Window) -> Option<bool> {
     Some(states.contains(&x.atoms._NET_WM_STATE_MAXIMIZED_VERT) && states.contains(&x.atoms._NET_WM_STATE_MAXIMIZED_HORZ))
 }
 
+/// The windows about to open that show only one pixel until [`set_shown_region`] says what they show
+/// ([`note_unshown`]), by the bounds they are opened with: the pixel (logical pixels in the window) and when it was noted.
+#[allow(clippy::type_complexity)]
+static UNSHOWN: Mutex<Vec<(Bounds<Pixels>, gpui::Point<Pixels>, Instant)>> = Mutex::new(Vec::new());
+
+/// Notes that the window about to open with `bounds` shows only the pixel at `at` (logical pixels in the window) until
+/// [`set_shown_region`] gives it a region ([`hide_before_map`]). A note that no window took within 10 s is dropped.
+pub(crate) fn note_unshown(bounds: Bounds<Pixels>, at: gpui::Point<Pixels>) {
+    if !x11_session() {
+        return;
+    }
+    if let Ok(mut unshown) = UNSHOWN.lock() {
+        unshown.retain(|(_, _, noted)| noted.elapsed() < Duration::from_secs(10));
+        unshown.push((bounds, at, Instant::now()));
+        if unshown.len() > 16 {
+            unshown.remove(0);
+        }
+    }
+}
+
+/// Cuts a window GPUI has just made, and not mapped yet, down to the one pixel noted for it ([`note_unshown`]), so it
+/// shows next to nothing between its map and its first [`set_shown_region`]: without a compositing manager its
+/// transparent pixels would show black for that frame. Not to nothing: a window with nothing to show gets no exposure,
+/// and GPUI never draws it. With a compositing manager the window stays whole ([`set_shown_region`]).
+pub(crate) fn hide_before_map(window: &dyn gpui::PlatformWindow, bounds: Bounds<Pixels>) {
+    let noted = UNSHOWN.lock().ok().and_then(|mut unshown| {
+        let at = unshown.iter().rposition(|(b, _, noted)| *b == bounds && noted.elapsed() < Duration::from_secs(10))?;
+        Some(unshown.remove(at))
+    });
+    let Some((_, at, _)) = noted else { return };
+    let Some(id) = window_id(window) else { return };
+    let Some(x) = x() else { return };
+    if composited(x) {
+        return;
+    }
+    let scale = window.scale_factor();
+    // On the part of the window that is on the screen, as the server has placed it (GPUI's popup can sit off the place
+    // asked for): a pixel cut away or off the screen gets no exposure either, and the pointer can be on a panel outside
+    // the work area.
+    let (left, top) = ((f32::from(at.x) * scale) as i32, (f32::from(at.y) * scale) as i32);
+    let geometry = |w: u32| x.conn.get_geometry(w).ok().and_then(|c| c.reply().ok());
+    let (left, top) = match (geometry(id), geometry(x.root)) {
+        (Some(g), Some(root)) => (on_screen(left, g.x, g.width, root.width), on_screen(top, g.y, g.height, root.height)),
+        _ => {
+            let size = |extent: Pixels| (f32::from(extent) * scale) as i32;
+            (left.clamp(0, (size(bounds.size.width) - 1).max(0)), top.clamp(0, (size(bounds.size.height) - 1).max(0)))
+        }
+    };
+    let pixel = Rectangle { x: clamp_i16(left), y: clamp_i16(top), width: 1, height: 1 };
+    let set = x.conn.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, id, 0, 0, &[pixel]).is_ok();
+    if !set || !sync(x) {
+        log::warn!("hiding X window {id:#x} before its map failed");
+    }
+}
+
+/// `v`, a coordinate in a window at `origin` with `size` (pixels on one axis), moved onto the part of the window that is
+/// on a screen of `screen` pixels; onto the window when none of it is.
+fn on_screen(v: i32, origin: i16, size: u16, screen: u16) -> i32 {
+    let window_end = i32::from(size) - 1;
+    let (low, high) = ((-i32::from(origin)).max(0), (i32::from(screen) - i32::from(origin)).min(i32::from(size)) - 1);
+    if low <= high { v.clamp(low, high) } else { v.clamp(0, window_end.max(0)) }
+}
+
+/// Whether a compositing manager runs on the screen (`_NET_WM_CM_Sn` has an owner): without one, an ARGB window's
+/// transparent pixels show black, as no one blends them.
+fn composited(x: &X) -> bool {
+    x.conn.get_selection_owner(x.compositor).ok().and_then(|c| c.reply().ok()).is_some_and(|r| r.owner != x11rb::NONE)
+}
+
+/// Cuts the window's bounding shape to `panels` (x, y, width, height in device pixels from the window's top left, and
+/// each one's corner radius in device pixels), with their corners cut round ([`rounded_rect`]): the window shows only
+/// them and takes the pointer only over them, the rest of the screen showing through and getting its own clicks. Done
+/// only without a compositing manager, where the window's transparent pixels would show black; with one the window
+/// stays whole, as it blends them, and as picom 12 left the windows under a shaped one black until they were damaged
+/// again (i3, 4 Dec 2026). Returns whether the window was cut.
+pub fn set_shown_region(window: &Window, panels: &[(Rect, f32)]) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    if composited(x) {
+        return false;
+    }
+    let rects: Vec<Rectangle> = panels
+        .iter()
+        .flat_map(|&(rect, radius)| rounded_rect(rect, radius))
+        .filter(|r| r.2 > 0 && r.3 > 0)
+        .map(|(rx, ry, w, h)| Rectangle { x: clamp_i16(rx), y: clamp_i16(ry), width: w.clamp(0, i32::from(u16::MAX)) as u16, height: h.clamp(0, i32::from(u16::MAX)) as u16 })
+        .collect();
+    let sent = x.conn.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, id, 0, 0, &rects).is_ok();
+    if !sent || x.conn.flush().is_err() {
+        log::warn!("shaping X window {id:#x} failed");
+    }
+    true
+}
+
+fn clamp_i16(v: i32) -> i16 {
+    v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+}
+
+/// The pixels of the rectangle `rect` with its corners rounded at `radius` (device pixels) as rectangles: the pixels
+/// whose centres lie inside the rounded rectangle, a band of rows for each run of rows that starts at the same column.
+pub(crate) fn rounded_rect(rect: Rect, radius: f32) -> Vec<Rect> {
+    let (x, y, w, h) = rect;
+    let r = radius.min(w as f32 / 2.0).min(h as f32 / 2.0);
+    if r < 1.0 || w <= 0 || h <= 0 {
+        return vec![rect];
+    }
+    // The first column in of row `row` from the nearer edge (top or bottom).
+    let inset = |row: i32| -> i32 {
+        let dy = r - (row as f32 + 0.5);
+        if dy <= 0.0 {
+            return 0;
+        }
+        let dx = r - (r * r - dy * dy).max(0.0).sqrt();
+        // A pixel is in when its centre (column + 0.5) is at least `dx` in.
+        (dx - 0.5).ceil().max(0.0) as i32
+    };
+    let corner_rows = (r.ceil() as i32).min(h / 2);
+    let mut top: Vec<Rect> = Vec::new();
+    let mut row = 0;
+    while row < corner_rows {
+        let i = inset(row);
+        let start = row;
+        while row < corner_rows && inset(row) == i {
+            row += 1;
+        }
+        if w - 2 * i > 0 {
+            top.push((x + i, y + start, w - 2 * i, row - start));
+        }
+    }
+    let mut rects = top.clone();
+    if h - 2 * corner_rows > 0 {
+        rects.push((x, y + corner_rows, w, h - 2 * corner_rows));
+    }
+    // The bottom corners mirror the top ones.
+    rects.extend(top.iter().rev().map(|&(rx, ry, rw, rh)| (rx, y + h - (ry - y) - rh, rw, rh)));
+    rects
+}
+
+/// Whether the pointer is over what the window shows, by the X server's own hit test, which follows its bounding shape
+/// and its place on the screen. `None` when it isn't an X window.
+pub fn pointer_over(window: &Window) -> Option<bool> {
+    let (x, id) = target(window)?;
+    let reply = x.conn.query_pointer(x.root).ok()?.reply().ok()?;
+    Some(reply.child == id)
+}
+
+/// Whether a mouse button (left, middle or right) is down, as the X server has it now, on X11.
+pub fn mouse_button_down() -> Option<bool> {
+    if !x11_session() {
+        return None;
+    }
+    let x = x()?;
+    let reply = x.conn.query_pointer(x.root).ok()?.reply().ok()?;
+    Some(reply.mask.intersects(KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3))
+}
+
 /// Keeps the window above the others (`_NET_WM_STATE_ABOVE`) or not. A window opened right after as its own
 /// ([`set_owner`]) takes that layer from what was asked here, not from the window's state, which the window manager
 /// changes after this returns (i3 never does): the Actions toolbar's editor opens as the bar leaves the top (#1413).
@@ -869,7 +1029,7 @@ pub fn pointer() -> Option<((i32, i32), bool)> {
     }
     let x = x()?;
     let reply = x.conn.query_pointer(x.root).ok()?.reply().ok()?;
-    Some(((reply.root_x as i32, reply.root_y as i32), reply.mask.contains(x11rb::protocol::xproto::KeyButMask::BUTTON1)))
+    Some(((reply.root_x as i32, reply.root_y as i32), reply.mask.contains(KeyButMask::BUTTON1)))
 }
 
 /// Moves the window's frame to `(x, y)` (desktop pixels) without changing its hints or size and without waiting for the
@@ -991,6 +1151,36 @@ mod tests {
         // No frame (`SystemDecorations="None"`, or a window that draws its own): the same functions, no decorations.
         assert_eq!(fixed_motif_hints(false, true), [3, 4 | 8 | 32, 0, 0, 0]);
         assert_eq!(fixed_motif_hints(false, false), [3, 4 | 32, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_first_pixel_lands_on_the_screen_part_of_the_window() {
+        // A work-area window 1920 wide placed 2 pixels right on a 1920 screen: the last 2 columns are off it.
+        assert_eq!(on_screen(1919, 2, 1920, 1920), 1917);
+        assert_eq!(on_screen(500, 2, 1920, 1920), 500);
+        // Past its own size (the pointer on a panel below the work area) and left of the screen.
+        assert_eq!(on_screen(1060, 0, 1040, 1080), 1039);
+        assert_eq!(on_screen(0, -10, 100, 1920), 10);
+        // Off the screen entirely: inside the window at least.
+        assert_eq!(on_screen(150, 2000, 100, 1920), 99);
+    }
+
+    #[test]
+    fn a_rounded_rect_keeps_the_pixels_inside_its_corners() {
+        // No radius, or under a pixel: the rectangle itself.
+        assert_eq!(rounded_rect((10, 20, 30, 40), 0.0), vec![(10, 20, 30, 40)]);
+        assert_eq!(rounded_rect((10, 20, 30, 40), 0.5), vec![(10, 20, 30, 40)]);
+        // A 4 px radius: rows 0..4 start 2, 1, 0, 0 columns in (pixel centres inside the circle), then the middle band,
+        // then the same rows mirrored at the bottom.
+        let rects = rounded_rect((0, 0, 20, 10), 4.0);
+        assert_eq!(rects, vec![(2, 0, 16, 1), (1, 1, 18, 1), (0, 2, 20, 2), (0, 4, 20, 2), (0, 6, 20, 2), (1, 8, 18, 1), (2, 9, 16, 1)]);
+        // Every pixel of every row is covered once.
+        let area: i32 = rects.iter().map(|r| r.2 * r.3).sum();
+        assert_eq!(area, 200 - 4 * 3);
+        // A radius larger than half the rectangle is held to it.
+        let small = rounded_rect((5, 5, 6, 6), 8.0);
+        assert!(small.iter().all(|&(x, y, w, h)| x >= 5 && y >= 5 && x + w <= 11 && y + h <= 11));
+        assert_eq!(small.iter().map(|r| r.3).sum::<i32>(), 6);
     }
 
     #[test]
