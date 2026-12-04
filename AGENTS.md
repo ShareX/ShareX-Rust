@@ -81,7 +81,8 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
    change does not touch. When you bump `gpui-pre` or `gpui-kit`, check that
    `cargo tree -i gpui-pre-linux --target x86_64-unknown-linux-gnu` (the target matters on Windows and macOS) still shows
    the `ShareX/gpui-pre-linux` git source: Cargo only warns about an unused patch, which would quietly bring back the
-   Wayland seat bug (#951), so move the fork to the new version, or drop the patch once upstream fixes zed#66735.
+   Wayland seat bug (#951) and lose text drops on Linux (#436), so move the fork to the new version, or drop the patch
+   once upstream fixes zed#66735 and GPUI reports drops other than files.
 7. **Platform code goes in `src/sys/` only** (R003 §6 rule 4), picked at run time by `sharex-session` on Linux. No new
    `cfg(target_os)` outside `sys/`, the app entry points and build scripts. The capture path crates
    (`sharex-session`, `sharex-capture`, `sharex-region`, `sharex-render`) must not depend on a UI framework, an async

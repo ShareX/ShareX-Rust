@@ -162,13 +162,29 @@ pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, f
 }
 
 /// [`start`] once the task may run.
+///
+/// `TaskHelpers.IsUploadAllowed` runs here, after `prepare` and before the large-file check. A download that
+/// uploads is downloaded first (`DoThreadJob` before the check); the check runs when those bytes come back
+/// through [`start`]. A refusal shows the C# message and ends the task with no request.
 fn start_now(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
     // The task is preparing, and can be stopped, from here on, also while a window below waits for an answer.
     prepare(item_id, matches!(payload, Payload::Download { .. }), cx);
-    if downloads_first(&payload)
-        && let Payload::Download { url, path, kind, .. } = payload
-    {
-        return download_then_upload(item_id, url, path, kind, job, task, file_path, metadata, cx);
+    let (system_disabled, setting_disabled) = disable_upload_flags(cx);
+    match upload_gate(job, &payload, system_disabled, setting_disabled) {
+        // `downloads_first` is only a download that uploads, so the payload is that variant.
+        UploadGate::DownloadFirst => {
+            let Payload::Download { url, path, kind, .. } = payload else { return };
+            return download_then_upload(item_id, url, path, kind, job, task, file_path, metadata, cx);
+        }
+        UploadGate::Refused(refusal) => {
+            if stop_requested(item_id, cx) {
+                stop_before_upload(item_id, cx);
+            } else {
+                refuse_upload(item_id, job, task, metadata, refusal, cx);
+            }
+            return;
+        }
+        UploadGate::Proceed => {}
     }
     let size = match &payload {
         Payload::Data(_, data) => Some(data.len() as u64),
@@ -704,6 +720,118 @@ fn uploads(job: TaskJob) -> bool {
     job != TaskJob::Download
 }
 
+/// Why `TaskHelpers.IsUploadAllowed` refuses. The Windows `DisableUpload` system policy wins, then the setting.
+/// They are not one flag: the policy is `SystemOptions.DisableUpload` (the registry, always off outside Windows)
+/// and the setting is `ApplicationConfig.DisableUpload`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UploadRefusal {
+    /// `SystemOptions.DisableUpload`.
+    SystemPolicy,
+    /// `ApplicationConfig.DisableUpload`.
+    Setting,
+}
+
+impl UploadRefusal {
+    /// The C# string (`YourSystemAdminDisabledTheUploadFeature` or
+    /// `ThisFeatureWillNotWorkWhenDisableUploadOptionIsEnabled`).
+    fn message(self) -> &'static str {
+        use sharex_l10n::main as m;
+        match self {
+            Self::SystemPolicy => sharex_l10n::tr(m::YourSystemAdminDisabledTheUploadFeature),
+            Self::Setting => sharex_l10n::tr(m::ThisFeatureWillNotWorkWhenDisableUploadOptionIsEnabled),
+        }
+    }
+}
+
+/// `SystemOptions.DisableUpload` and `ApplicationConfig.DisableUpload`.
+pub(crate) fn disable_upload_flags(cx: &App) -> (bool, bool) {
+    (sharex_core::sys::system_option_boolean("DisableUpload"), AppState::get(cx).config.disable_upload)
+}
+
+/// Whether a window may offer an upload: neither flag is on.
+pub(crate) fn upload_offered(system_disabled: bool, setting_disabled: bool) -> bool {
+    !system_disabled && !setting_disabled
+}
+
+/// The text `IsUploadAllowed` would show, for an upload with no window (`sharex upload`). `None` when uploads are
+/// allowed.
+pub fn disabled_upload_message(setting_disabled: bool) -> Option<&'static str> {
+    refusal(sharex_core::sys::system_option_boolean("DisableUpload"), setting_disabled).map(UploadRefusal::message)
+}
+
+/// The system policy wins, then the setting.
+fn refusal(system_disabled: bool, setting_disabled: bool) -> Option<UploadRefusal> {
+    if system_disabled {
+        Some(UploadRefusal::SystemPolicy)
+    } else if setting_disabled {
+        Some(UploadRefusal::Setting)
+    } else {
+        None
+    }
+}
+
+/// What [`start_now`] does before any upload request. `Proceed` is the only arm that reaches [`begin`], which is
+/// where a request is built. `DownloadFirst` saves the file and calls [`start`] again with the bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UploadGate {
+    DownloadFirst,
+    Refused(UploadRefusal),
+    Proceed,
+}
+
+/// `IsUploadJob` then `IsUploadAllowed`, without the message box. A download-only job is not asked, so it still
+/// downloads. A download that uploads is [`UploadGate::DownloadFirst`]: the refusal is decided on the bytes.
+fn upload_gate(job: TaskJob, payload: &Payload, system_disabled: bool, setting_disabled: bool) -> UploadGate {
+    if downloads_first(payload) {
+        return UploadGate::DownloadFirst;
+    }
+    if !uploads(job) {
+        return UploadGate::Proceed;
+    }
+    refusal(system_disabled, setting_disabled).map_or(UploadGate::Proceed, UploadGate::Refused)
+}
+
+/// `MessageBox.Show(text, "ShareX", OK, Information)`, the box `IsUploadAllowed` shows.
+fn refusal_message_box(refusal: UploadRefusal) -> crate::message_box::MessageBox {
+    use crate::message_box::{Buttons, Icon, MessageBox};
+    MessageBox::new(refusal.message(), "ShareX", Buttons::Ok).icon(Icon::Information)
+}
+
+/// The result a refused upload ends with: no URL, none expected, not an error (`IsURLExpected = false`).
+fn refused_upload_result() -> UploadResult {
+    UploadResult { is_url_expected: false, ..Default::default() }
+}
+
+/// `DoAfterUploadJobs` runs only when a URL was expected and the upload was not stopped or an error.
+fn runs_after_upload_jobs(cancelled: bool, result: &UploadResult, url: &str, job: TaskJob) -> bool {
+    upload_succeeded(cancelled, result, url) && uploads(job) && result.is_url_expected
+}
+
+/// Shows the refusal, then completes the task once the box closes (or at once if it cannot open). No request and
+/// no after-upload jobs, and the file stays (only a successful upload deletes it, #135). The task is still an upload
+/// job, so as in C# the clipboard is cleared when set (`DoThreadJob`) and it completes with its history,
+/// notification and After upload window.
+fn refuse_upload(item_id: u64, job: TaskJob, task: TaskSettings, metadata: TaskMetadata, refusal: UploadRefusal, cx: &mut App) {
+    if !cleared_before_jobs(job, &task) {
+        crate::tasks::auto_clear_clipboard(&task);
+    }
+    let after = task.after_upload_job;
+    let advanced = task.advanced();
+    let general = task.general();
+    let mb = refusal_message_box(refusal);
+    crate::message_box::show_over_active(
+        mb,
+        move |_, _, cx| {
+            if stop_requested(item_id, cx) {
+                stop_before_upload(item_id, cx);
+                return;
+            }
+            finish(item_id, refused_upload_result(), 0, false, after, advanced, general, job, None, String::new(), Vec::new(), metadata, cx);
+        },
+        cx,
+    );
+}
+
 /// What happened to the file an upload could delete once it finished: the decision `finish` makes, carried out
 /// and returned so tests can see it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -829,9 +957,9 @@ fn finish(
         crate::main_window::refresh(cx);
         return;
     }
-    // `ThreadDoWork` runs `DoAfterUploadJobs` only for a result that expects a URL: not for a cancelled upload or a
-    // shared URL.
-    if succeeded && uploads(job) && result.is_url_expected {
+    // `ThreadDoWork` runs `DoAfterUploadJobs` only for a result that expects a URL: not for a cancelled upload, a
+    // shared URL, or one `IsUploadAllowed` refused.
+    if runs_after_upload_jobs(cancelled, &result, &url, job) {
         if after.contains(AfterUploadTasks::CopyURLToClipboard) {
             let text = if advanced.clipboard_content_format.is_empty() { url.clone() } else { parse_upload_info(&advanced.clipboard_content_format, &item, &result, elapsed) };
             if !text.is_empty() {
@@ -1463,5 +1591,81 @@ mod tests {
         let settings = job_proxy(&ApplicationConfig::default()).unwrap();
         assert_eq!(settings.method, "");
         assert_eq!(settings.url_for("https://example.com/x"), None);
+    }
+
+    fn data_payload() -> Payload {
+        Payload::Data(DataKind::File, Arc::from(Vec::new()))
+    }
+
+    fn download_payload(upload: bool) -> Payload {
+        Payload::Download { url: "https://example.com/a.png".into(), path: PathBuf::from("a.png"), kind: DataKind::Image, upload }
+    }
+
+    /// Every job that reaches `upload::start` except a download-only task.
+    fn upload_jobs() -> [TaskJob; 7] {
+        [TaskJob::Job, TaskJob::DataUpload, TaskJob::FileUpload, TaskJob::TextUpload, TaskJob::ShortenURL, TaskJob::ShareURL, TaskJob::DownloadUpload]
+    }
+
+    #[test]
+    fn a_disabled_upload_sends_no_request() {
+        let data = data_payload();
+        for job in upload_jobs() {
+            // The setting refuses before `begin`, the only place a request is built.
+            assert_eq!(upload_gate(job, &data, false, true), UploadGate::Refused(UploadRefusal::Setting), "{job:?}");
+            // The system policy wins when both are on, and also sends nothing.
+            assert_eq!(upload_gate(job, &data, true, true), UploadGate::Refused(UploadRefusal::SystemPolicy), "{job:?}");
+            assert_eq!(upload_gate(job, &data, true, false), UploadGate::Refused(UploadRefusal::SystemPolicy), "{job:?}");
+            assert_eq!(upload_gate(job, &data, false, false), UploadGate::Proceed, "{job:?}");
+        }
+        // A download that uploads is saved first. The refusal is decided when the bytes come back as data.
+        let pending = download_payload(true);
+        assert_eq!(upload_gate(TaskJob::DownloadUpload, &pending, false, true), UploadGate::DownloadFirst);
+        assert_eq!(upload_gate(TaskJob::DownloadUpload, &data, false, true), UploadGate::Refused(UploadRefusal::Setting));
+        // A download-only task is not an upload job: it still downloads, and neither flag asks.
+        assert_eq!(upload_gate(TaskJob::Download, &download_payload(false), true, true), UploadGate::Proceed);
+        assert!(!uploads(TaskJob::Download));
+    }
+
+    #[test]
+    fn a_refused_upload_expects_no_url_and_runs_no_after_upload_work() {
+        let result = refused_upload_result();
+        assert!(!result.is_error());
+        assert!(!result.is_url_expected);
+        assert!(result.url.is_empty());
+        assert!(result.errors.is_empty());
+        assert!(result.best_url().is_empty());
+        let url = result.best_url();
+        for job in upload_jobs() {
+            // Not an error: the task completes. After-upload jobs still do not run, because no URL was expected.
+            assert!(upload_succeeded(false, &result, url), "{job:?}");
+            assert!(!runs_after_upload_jobs(false, &result, url, job), "{job:?}");
+            // `info.IsUploadJob` stays true for a refused upload, so the After upload window opens as in C#.
+            assert!(shows_after_upload_window(AfterUploadTasks::ShowAfterUploadWindow, job, true), "{job:?}");
+        }
+    }
+
+    #[test]
+    fn either_disable_upload_flag_takes_the_upload_offer_away() {
+        assert!(upload_offered(false, false));
+        for (system, setting) in [(true, false), (false, true), (true, true)] {
+            assert!(!upload_offered(system, setting), "{system} {setting}");
+        }
+    }
+
+    #[test]
+    fn the_refusal_message_is_the_csharp_box() {
+        use crate::message_box::{Buttons, Icon};
+        let setting = refusal_message_box(UploadRefusal::Setting);
+        assert_eq!(setting.text, "This feature will not work when \"DisableUpload\" option is enabled!");
+        assert_eq!(setting.caption, "ShareX");
+        assert_eq!(setting.buttons, Buttons::Ok);
+        assert_eq!(setting.icon, Icon::Information);
+        let policy = refusal_message_box(UploadRefusal::SystemPolicy);
+        assert_eq!(policy.text, "Your system admin disabled the upload feature.");
+        assert_eq!(policy.caption, "ShareX");
+        assert_eq!(policy.buttons, Buttons::Ok);
+        assert_eq!(policy.icon, Icon::Information);
+        // The system policy's text stays the admin string even when the setting is also on.
+        assert_eq!(upload_gate(TaskJob::FileUpload, &data_payload(), true, true), UploadGate::Refused(UploadRefusal::SystemPolicy));
     }
 }
