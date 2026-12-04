@@ -327,6 +327,8 @@ impl PhotoEditorWindow {
                 entry.doc.channel_view = c;
                 let bounds = entry.doc.bounds();
                 entry.display.mark_dirty(None, bounds);
+                // `SetChannelView` ends with `RefreshPanels`.
+                self.panels_refreshed(crate::text_editing::Refresh::All);
             }
             cx.notify();
             return;
@@ -451,10 +453,14 @@ impl PhotoEditorWindow {
                 cx.notify();
             }
             "view.screenMode" => self.cycle_screen_mode(window, cx),
-            "view.zoomIn" | "view.zoomOut" => self.with_view(cx, |v| {
-                let center = (v.viewport.0 / 2.0, v.viewport.1 / 2.0);
-                v.zoom_step(id == "view.zoomIn", center)
-            }),
+            "view.zoomIn" | "view.zoomOut" => {
+                self.with_view(cx, |v| {
+                    let center = (v.viewport.0 / 2.0, v.viewport.1 / 2.0);
+                    v.zoom_step(id == "view.zoomIn", center)
+                });
+                // `Zoom` ends with `RefreshPanels`.
+                self.panels_refreshed(crate::text_editing::Refresh::All);
+            }
             "view.fit" => self.with_view(cx, |v| v.fit_on_screen()),
             "view.fill" => self.with_view(cx, |v| v.fill_screen()),
             "view.100" => self.with_view(cx, |v| v.actual_pixels()),

@@ -214,6 +214,7 @@ impl PhotoEditorWindow {
                 doc.title = name;
                 doc.is_dirty = false;
                 self.settings.add_recent_file(&path.to_string_lossy());
+                self.panels_refreshed(crate::text_editing::Refresh::All);
                 self.refresh_start_screen();
                 self.set_status(Some(format(tr(s::EditorCommands_SavedPath), &[&path.to_string_lossy()])), cx);
                 then(self, true, window, cx);
