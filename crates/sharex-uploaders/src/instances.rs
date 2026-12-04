@@ -886,10 +886,11 @@ pub fn read_hotkeys_strict(path: &Path) -> Result<HotkeysConfig, String> {
     serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("could not parse {}: {e}", path.display()))
 }
 
-/// Saved like every settings save does: re-serialised (2-space pretty JSON, no BOM), the previous file copied to Backup.
+/// Saved owner-only, as `AppState::save` saves this file (its task settings can hold API keys), and like every settings
+/// save does: re-serialised (2-space pretty JSON, no BOM), the previous file copied to Backup.
 /// Only `route_overrides` of the hotkeys differ from what was read.
 fn save_hotkeys(path: &Path, backup: Option<&Path>, hotkeys: &HotkeysConfig) -> Result<(), String> {
-    sharex_core::settings::save(hotkeys, path, backup).map_err(|e| format!("could not save {}: {e:#}", path.display()))
+    sharex_core::settings::save_private(hotkeys, path, backup).map_err(|e| format!("could not save {}: {e:#}", path.display()))
 }
 
 /// Applies a migration: the table into `store` and the hotkeys' route overrides into `hotkeys` (and
@@ -957,7 +958,7 @@ fn restore_file(path: &Path, bytes: Option<&[u8]>) -> Result<(), String> {
     match bytes {
         Some(b) => {
             let temp = path.with_extension("json.restore");
-            std::fs::write(&temp, b).map_err(|e| e.to_string())?;
+            sharex_core::sys::write_owner_only(&temp, b).map_err(|e| e.to_string())?;
             std::fs::rename(&temp, path).map_err(|e| e.to_string())
         }
         None => match std::fs::remove_file(path) {
