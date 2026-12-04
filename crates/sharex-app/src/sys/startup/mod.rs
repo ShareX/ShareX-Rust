@@ -74,22 +74,7 @@ pub fn appimage_variables() -> (Option<OsString>, Option<OsString>) {
     }
 }
 
-/// The AppImage file `exe` runs from: `appimage` (`$APPIMAGE`), only when `exe` lies in that AppImage's mount
-/// (`appdir`, `$APPDIR`) and the file is there. Child processes inherit both variables, so another AppImage that
-/// started ShareX leaves its own behind, and an entry written from them would start that program at login or from
-/// the file manager. Anything unset, relative or unreadable means no AppImage.
-pub fn own_appimage(appimage: Option<OsString>, appdir: Option<OsString>, exe: &Path) -> Option<PathBuf> {
-    let appimage = PathBuf::from(appimage?);
-    let appdir = PathBuf::from(appdir?);
-    if !appimage.is_absolute() || !appdir.is_absolute() {
-        return None;
-    }
-    let appdir = appdir.canonicalize().ok()?;
-    // The root holds every file, so it says nothing about where `exe` runs from.
-    appdir.parent()?;
-    let inside = exe.canonicalize().ok()?.starts_with(&appdir);
-    (inside && appimage.metadata().ok()?.is_file()).then_some(appimage)
-}
+pub use sharex_session::own_appimage;
 
 /// The program that startup and file manager entries start: this copy's AppImage file ([`own_appimage`]), else the
 /// running executable `current`.
