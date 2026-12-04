@@ -1,6 +1,6 @@
 //! The Color, Swatches, Adjustments and Brushes panels (`UI/Panels/ColorPanel.cs`, `SwatchesPanel.cs`,
-//! `AdjustmentsPanel.cs`, `BrushesPanel.cs`). The Brushes panel's form edits the active painting tool's tip, which
-//! comes with the toolbar (#122 part 6); until then it shows what the reference shows with no painting tool active.
+//! `AdjustmentsPanel.cs`, `BrushesPanel.cs`). With no painting tool active the Brushes panel shows what the reference
+//! shows then; with one, `brushes_panel.rs` edits its tip.
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
