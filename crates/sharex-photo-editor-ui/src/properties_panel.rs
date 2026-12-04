@@ -1,6 +1,6 @@
 //! The Properties panel (#122 part 5c, `PropertiesPanel.cs`): the document's or the active layer's properties, by
-//! kind. Part 5c1 has the document, pixel layers, the mask being edited, smart objects, frames and fill layers; text,
-//! shape and artboard layers come with 5c2, and adjustment layers with the adjustment editors (part 8).
+//! kind: the document, pixel layers, the mask being edited, smart objects, frames, fill, adjustment, artboard, text
+//! and shape layers.
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
@@ -375,8 +375,6 @@ impl PhotoEditorWindow {
                         Some(1) => self.fill_properties(&mut items, window, cx),
                         Some(2) => self.smart_properties(&mut items, cx),
                         Some(3) => self.frame_properties(&mut items, window, cx),
-                        // Adjustment layers come with the adjustment editors (part 8); text, shape and artboard
-                        // layers with 5c2.
                         Some(4) => self.adjustment_properties(&mut items, window, cx),
                         Some(5) => self.artboard_properties(&mut items, window, cx),
                         Some(6) => self.text_properties(&mut items, window, cx),
@@ -871,8 +869,10 @@ impl PhotoEditorWindow {
                     .flex()
                     .flex_col()
                     .child(room())
+                    // The font's own line spacing (Segoe UI 12: 15.96, 16 apart on the reference at 100%), where GPUI
+                    // Kit's text area spaces lines 20 apart.
                     .child(div().flex_none().w_full().child(sharex_ui::text_menu::textarea(
-                        gpui::component::Sizable::with_size(gpui::component::input::Textarea::new(&state).appearance(false), gpui::component::Size::XSmall).w_full(),
+                        gpui::component::Sizable::with_size(gpui::component::input::Textarea::new(&state).appearance(false), gpui::component::Size::XSmall).w_full().line_height(gpui::relative(sharex_ui::Theme::get(cx).line_height)),
                         &state,
                     )))
                     .child(room()),

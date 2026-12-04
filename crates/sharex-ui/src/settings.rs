@@ -672,7 +672,7 @@ impl SettingsView {
         // navigation does from no focused element (`TabNavigation.GetNextTab(owner, goDownOnly: true)`, focused with
         // `NavigationMethod.Directional`, so with the adorner).
         if self.focus.is_focused(window) && no_focus_arrow(&e.keystroke.key) {
-            crate::focus::advance(false, window, cx);
+            crate::focus::advance_directional(window, cx);
             cx.stop_propagation();
             return;
         }

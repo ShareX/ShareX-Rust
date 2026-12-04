@@ -222,8 +222,8 @@ impl PhotoEditorWindow {
             (None, true) => order.len() - 1,
         };
         window.focus(&order[next], cx);
-        // Tab is keyboard navigation: the control shows its focus adorner.
-        sharex_ui::focus::moved_by_keyboard(window, cx);
+        // Tab is keyboard navigation: the control shows its focus adorner, and a text box selects its text.
+        sharex_ui::focus::tabbed(window, cx);
     }
 
     /// `Flyout { Placement = BottomEdgeAlignedLeft }` of a 270 wide panel: the `Form()` rows, a divider and the
