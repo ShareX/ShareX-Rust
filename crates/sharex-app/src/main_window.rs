@@ -877,16 +877,16 @@ impl MainWindow {
 }
 
 /// `UploadManager.DragDropUpload` for files and folders dropped on the main window, with the default task settings. It
-/// runs after the drop event: the multi-upload confirmation opens its prompt over this window, which GPUI cannot
-/// update while it is dispatching that window's event.
-fn upload_dropped(paths: &ExternalPaths, owner: gpui::AnyWindowHandle, cx: &mut App) {
+/// runs after the drop event: the upload may open a confirmation window, which GPUI cannot open while it is
+/// dispatching that window's event.
+fn upload_dropped(paths: &ExternalPaths, cx: &mut App) {
     let files = paths.paths().to_vec();
     if files.is_empty() {
         return;
     }
     cx.defer(move |cx| {
         let task = AppState::get(cx).default_task_settings();
-        crate::upload_jobs::upload_files_over(files, task, Some(owner), cx);
+        crate::upload_jobs::upload_files(files, task, cx);
     });
 }
 
@@ -997,7 +997,7 @@ impl Render for MainWindow {
             .on_drop(cx.listener(|v, paths: &ExternalPaths, window, cx| {
                 v.dragged_files = None;
                 if !window.has_active_prompt() && !selection::own_file_drag(window) {
-                    upload_dropped(paths, window.window_handle(), cx);
+                    upload_dropped(paths, cx);
                 }
                 cx.notify();
             }))
@@ -1021,7 +1021,7 @@ impl Render for MainWindow {
                 cx.listener(|v, _, window, cx| {
                     if let Some(paths) = v.dragged_files.take() {
                         if cx.stop_active_drag(window) && !window.has_active_prompt() {
-                            upload_dropped(&paths, window.window_handle(), cx);
+                            upload_dropped(&paths, cx);
                             cx.stop_propagation();
                         }
                         cx.notify();

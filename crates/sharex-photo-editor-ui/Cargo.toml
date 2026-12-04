@@ -23,6 +23,9 @@ tiny-skia.workspace = true
 sharex-render.workspace = true
 arboard.workspace = true
 
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
 [target.'cfg(windows)'.dependencies]
 # Restoring and showing the window (`sys/windows.rs`), which GPUI has no call for.
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
