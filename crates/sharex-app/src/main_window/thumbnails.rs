@@ -183,8 +183,8 @@ impl ClickCommand {
                 crate::image_viewer::show_files(images, index, cx);
             }
             ClickCommand::ShowImage(path) => crate::image_viewer::show_file(&path, cx),
-            ClickCommand::OpenFile(path) => sharex_core::shell::open_path(&path),
-            ClickCommand::OpenFolder(path) => sharex_core::shell::show_in_explorer(&path),
+            ClickCommand::OpenFile(path) => crate::tasks::open_file(&path, cx),
+            ClickCommand::OpenFolder(path) => crate::tasks::open_folder_with_file(&path, cx),
             ClickCommand::OpenUrl(url) => sharex_core::shell::open_url(&url),
             ClickCommand::EditImage(path) => crate::jobs::annotate_image_from_file(&path, cx),
         }

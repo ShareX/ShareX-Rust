@@ -257,7 +257,7 @@ pub(super) struct MenuInput<'a> {
     pub list_view: bool,
     /// `ThumbnailItems.Count`.
     pub task_count: usize,
-    /// `SystemOptions.DisableUpload`.
+    /// `SystemOptions.DisableUpload`, or the Disable upload setting ([`crate::upload::upload_menus_hidden`]).
     pub disable_upload: bool,
     /// The descriptions of `ClipboardContentFormats`.
     pub clipboard_formats: &'a [String],
@@ -741,7 +741,7 @@ impl MainWindow {
             selected: &statuses,
             list_view: super::is_list_view(cx),
             task_count: state.tasks.len(),
-            disable_upload: state.config.disable_upload,
+            disable_upload: crate::upload::upload_menus_hidden(cx),
             clipboard_formats: &formats,
             external_actions: &actions,
             remote_delete: first.is_some_and(can_delete_remotely) && s3_configured(&state.uploaders),

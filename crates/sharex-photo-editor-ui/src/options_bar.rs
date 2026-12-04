@@ -21,6 +21,7 @@ use sharex_ui::{hsla, icon};
 
 use crate::controls;
 use crate::window::{BarTip, PhotoEditorWindow};
+use sharex_ui::text_undo::SetText as _;
 
 /// A number box: its text, its format and its range, and the value it holds (`Value`), which only a change of
 /// passes to the tool (`ValueChanged`).
@@ -347,7 +348,7 @@ impl PhotoEditorWindow {
         let value = value.clamp(b.min, b.max);
         let text = format_number(value, b.format);
         if state.read(cx).value().trim() != text {
-            state.update(cx, |s, cx| s.set_value(text, window, cx));
+            state.set_text(text, window, cx);
         }
         // `ValueChanged` only when the value changes.
         if held.replace(value) != value {
@@ -640,7 +641,7 @@ impl PhotoEditorWindow {
         let text = format_number(value, format);
         let focus = state.read(cx).focus_handle(cx);
         if !focus.is_focused(window) && state.read(cx).value().trim() != text {
-            state.update(cx, |s, cx| s.set_value(text, window, cx));
+            state.set_text(text, window, cx);
         }
         sharex_ui::focus::skip_input(&state, !enabled, cx);
         let step = cx.listener(move |v, e: &gpui::KeyDownEvent, window, cx| {
@@ -798,7 +799,7 @@ impl PhotoEditorWindow {
                 InputEvent::PressEnter { .. } => {
                     let text = format_number(held.get(), format);
                     if state.read(cx).value().trim() != text {
-                        state.update(cx, |s, cx| s.set_value(text, window, cx));
+                        state.set_text(text, window, cx);
                     }
                 }
                 // Losing the keyboard shows the value again.
@@ -922,7 +923,7 @@ impl PhotoEditorWindow {
             Some(b) => b.state.clone(),
             None => {
                 let state = cx.new(|cx| InputState::new(window, cx));
-                state.update(cx, |s, cx| s.set_value(value.clone(), window, cx));
+                state.set_text(value.clone(), window, cx);
                 let subscription = cx.subscribe_in(&state, window, move |v, state, e: &InputEvent, window, cx| {
                     if let InputEvent::Change = e {
                         let text = state.read(cx).value().to_string();
@@ -935,7 +936,7 @@ impl PhotoEditorWindow {
         };
         let focus = state.read(cx).focus_handle(cx);
         if !focus.is_focused(window) && state.read(cx).value() != value {
-            state.update(cx, |s, cx| s.set_value(value, window, cx));
+            state.set_text(value, window, cx);
         }
         controls::field(&focus, window, cx)
             .id(ElementId::Name(format!("pe-opt-{id}").into()))

@@ -986,17 +986,17 @@ pub fn run_action(action: ToastClickAction, config: &NotificationConfig, cx: &mu
         }
         ToastClickAction::OpenFile => {
             if let Some(path) = file {
-                sharex_core::shell::open_path(&path);
+                crate::tasks::open_file(&path, cx);
             }
         }
         ToastClickAction::OpenFolder => {
             if let Some(path) = file {
-                sharex_core::shell::show_in_explorer(&path);
+                crate::tasks::open_folder_with_file(&path, cx);
             }
         }
         ToastClickAction::OpenUrl => match (config.url.as_deref().filter(|u| !u.trim().is_empty()), file) {
             (Some(url), _) => sharex_core::shell::open_url(url),
-            (None, Some(path)) => sharex_core::shell::open_path(&path),
+            (None, Some(path)) => crate::tasks::open_file(&path, cx),
             _ => {}
         },
         ToastClickAction::Upload => {
@@ -1384,7 +1384,8 @@ struct Placement {
 
 fn placement(config: &NotificationConfig, cx: &App) -> Placement {
     let monitors = sharex_capture::monitors().unwrap_or_default();
-    let cursor = sharex_capture::cursor_position();
+    // `ActiveMonitor` is the one under the pointer: `cursor_position` is Windows only, X11 reads it from the server.
+    let cursor = sharex_capture::cursor_position().or_else(sharex_ui::native::pointer_position);
     let choices: Vec<MonitorChoice> = monitors
         .iter()
         .map(|m| MonitorChoice { name: m.name.clone(), primary: m.primary, has_cursor: cursor.is_some_and(|(x, y)| m.bounds.contains(x, y)) })
@@ -1400,7 +1401,10 @@ fn placement(config: &NotificationConfig, cx: &App) -> Placement {
         let display = display_by_id(monitor.id, &ids, crate::sys::DISPLAY_IDS_ARE_CAPTURE_IDS)
             .or_else(|| match_display_tolerant(index, &logicals, &bounds))
             .map(|i| &displays[i]);
-        let area = display.map(|d| d.visible_bounds()).unwrap_or_else(|| Bounds::new(point(px(x), px(y)), size(px(w), px(h))));
+        // On X11 GPUI's visible bounds are the whole screen: the work area keeps the toast off the panels.
+        let area = crate::platform::logical_work_area(monitor)
+            .or_else(|| display.map(|d| d.visible_bounds()))
+            .unwrap_or_else(|| Bounds::new(point(px(x), px(y)), size(px(w), px(h))));
         return Placement { area, display: display.map(|d| d.id()), scale: monitor.scale_factor.max(0.1) };
     }
     let display = cx.primary_display();

@@ -189,6 +189,14 @@ pub fn disable_update_check_policy() -> bool {
     *POLICY.get_or_init(|| system_option_boolean("DisableUpdateCheck"))
 }
 
+/// The `DisableUpload` system option (`SystemOptions.DisableUpload`), read from the registry once per run, as
+/// `SystemOptions.UpdateSystemOptions` does at startup: the upload menus are hidden and uploads are refused. Never set
+/// off Windows, which has no registry.
+pub fn disable_upload_policy() -> bool {
+    static POLICY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *POLICY.get_or_init(|| system_option_boolean("DisableUpload"))
+}
+
 /// The `DisableLogging` system option (`SystemOptions.DisableLogging`), read from the registry once per run: no log
 /// file is written. Never set off Windows, which has no registry.
 pub fn disable_logging_policy() -> bool {

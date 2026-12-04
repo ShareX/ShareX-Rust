@@ -18,18 +18,23 @@
 //! opens a popup window of its own that can reach past the window's edges; the wheel closes it; and moving straight
 //! from one control to the next waits the full delay again, where Avalonia shows the next tooltip at once
 //! (`BetweenShowDelay`): GPUI fixes an element's delay when it is drawn and tells it nothing about other tooltips.
+//! A press closes an element's tooltip (GPUI does that) and keeps one that was waiting to open, or one the pointer
+//! starts waiting for within 250 ms of the press, shut until the pointer leaves the element, as Avalonia's does, so a
+//! right click doesn't open the tooltip over the context menu (`PressLog`, #1412). A tooltip the pointer starts
+//! waiting for later opens again without the pointer leaving, and Avalonia opens it again once the menu closes, which
+//! GPUI has no event for.
 
 use crate::border::ScaledBorder;
 use crate::fonts::TextFont as _;
 use crate::{hsla, Theme};
 use gpui::{
-    div, prelude::FluentBuilder, px, AnyElement, AnyView, App, AppContext, Bounds, Context, FontWeight, IntoElement, ParentElement, Pixels,
-    Point, Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder, px, AnyElement, AnyView, App, AppContext, Bounds, Context, ElementId, FontWeight, Global,
+    IntoElement, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement, Styled, Window, WindowId,
 };
 use sharex_theme::{Palette, Rgba8};
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// `ToolTip.ShowDelay`'s default: how long the pointer rests on a control before its tooltip opens.
 pub const SHOW_DELAY: Duration = Duration::from_millis(400);
@@ -421,10 +426,94 @@ enum Look {
     Styled(TooltipStyle),
 }
 
-fn attach<E: StatefulInteractiveElement>(element: E, text: SharedString, look: Look, centered: bool) -> E {
+/// How long after [`SHOW_DELAY`] a press still shuts a tooltip whose delay was running when the press came: the
+/// delay's timer can fire late on a busy UI thread. A tooltip whose pointer arrived this soon after a press stays shut
+/// too, as Avalonia's stays shut after a press until the pointer leaves the control.
+const PRESS_GRACE: Duration = Duration::from_millis(250);
+
+/// Which tooltip a press was on: its window, the element's id and the tooltip's text.
+#[derive(Clone, Debug, PartialEq)]
+struct TipKey {
+    window: WindowId,
+    id: Option<ElementId>,
+    text: SharedString,
+}
+
+/// Presses on elements with a tooltip (#1412). Avalonia's `ToolTipService` cancels a pending tooltip, and closes an
+/// open one, when the control is pressed, and it doesn't open again until the pointer leaves the control or the
+/// window under it changes (measured on the C# main window's task list: a right click 100 ms after the pointer
+/// reached a row opens only the menu; a left click closes the row's tooltip and it stays shut while the pointer
+/// rests). GPUI closes an open tooltip on a press but leaves a pending one waiting, and its delay's timer opens it
+/// without looking at what is under the pointer by then (`show_tooltip` in gpui-pre's `div.rs`), so a right click
+/// within the delay opened the row's tooltip over its context menu. The element's press is noted here, and a
+/// tooltip that comes due within [`SHOW_DELAY`] and [`PRESS_GRACE`] of a press on it opens empty: GPUI keeps it,
+/// showing nothing, until the pointer leaves the element.
+struct PressLog<K> {
+    presses: Vec<(K, Instant)>,
+}
+
+impl<K> Default for PressLog<K> {
+    fn default() -> Self {
+        Self { presses: Vec::new() }
+    }
+}
+
+impl<K: PartialEq> PressLog<K> {
+    /// Notes a press on `key` at `at`.
+    fn press(&mut self, key: K, at: Instant, delay: Duration) {
+        self.forget_before(at, delay);
+        self.presses.retain(|(k, _)| *k != key);
+        self.presses.push((key, at));
+    }
+
+    /// Whether the tooltip of `key` coming due at `at` after `delay` stays shut: a press on it came at most `delay`
+    /// and [`PRESS_GRACE`] before. The press is used up, so the next time the tooltip comes due it opens.
+    fn shuts(&mut self, key: &K, at: Instant, delay: Duration) -> bool {
+        self.forget_before(at, delay);
+        let Some(index) = self.presses.iter().position(|(k, _)| k == key) else { return false };
+        self.presses.remove(index);
+        true
+    }
+
+    fn forget_before(&mut self, at: Instant, delay: Duration) {
+        self.presses.retain(|(_, pressed)| at.saturating_duration_since(*pressed) <= delay + PRESS_GRACE);
+    }
+}
+
+#[derive(Default)]
+struct TipPresses(PressLog<TipKey>);
+
+impl Global for TipPresses {}
+
+/// What a tooltip shut by a press draws: nothing.
+struct ShutTip;
+
+impl Render for ShutTip {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        crate::border::set_scale(window);
+        gpui::Empty
+    }
+}
+
+fn attach<E: StatefulInteractiveElement>(mut element: E, text: SharedString, look: Look, centered: bool) -> E {
     let tip = text.clone();
+    let tip_text = text.clone();
+    let id = element.interactivity().element_id.clone();
+    let key = move |window: &Window| TipKey { window: window.window_handle().window_id(), id: id.clone(), text: text.clone() };
+    let pressed = key.clone();
     let element = element
-        .tooltip(move |_, cx| {
+        .capture_any_mouse_down(move |_, window, cx| {
+            let at = cx.background_executor().now();
+            cx.default_global::<TipPresses>().0.press(pressed(window), at, SHOW_DELAY);
+        })
+        .tooltip(move |window, cx| {
+            let at = cx.background_executor().now();
+            let shut = cx.default_global::<TipPresses>().0.shuts(&key(window), at, SHOW_DELAY);
+            #[cfg(test)]
+            tests::BUILT.with(|built| built.borrow_mut().push(!shut));
+            if shut {
+                return cx.new(|_| ShutTip).into();
+            }
             let style = match &look {
                 Look::On(on) => TooltipStyle::on(Theme::get(cx), *on),
                 Look::Styled(style) => style.clone(),
@@ -433,12 +522,62 @@ fn attach<E: StatefulInteractiveElement>(element: E, text: SharedString, look: L
             cx.new(|_| Tooltip { text, style: Some(style), at_pointer: true, centered }).into()
         })
         .tooltip_show_delay(SHOW_DELAY);
-    crate::a11y::help_text(element, text)
+    crate::a11y::help_text(element, tip_text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{point, InteractiveElement as _, Modifiers, MouseButton};
+
+    thread_local! {
+        /// Each tooltip [`attach`]'s builder made: `true` opened, `false` shut by a press.
+        pub(super) static BUILT: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    struct Target;
+
+    impl Render for Target {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::border::set_scale(window);
+            div().size_full().child(div().id("target").w(px(50.0)).h(px(50.0)).tip("Tip"))
+        }
+    }
+
+    #[gpui::test]
+    fn a_right_click_within_the_delay_keeps_the_tooltip_from_opening_over_the_menu(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::new(sharex_theme::ThemeKind::Dark)));
+        let (_, cx) = cx.add_window_view(|_, _| Target);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let (on, off) = (point(px(10.0), px(10.0)), point(px(200.0), px(200.0)));
+        let ms = Duration::from_millis;
+        let built = || BUILT.with(|b| std::mem::take(&mut *b.borrow_mut()));
+        built();
+        // The pointer rests on the element: its tooltip opens after the delay.
+        cx.simulate_mouse_move(on, None, Modifiers::none());
+        cx.executor().advance_clock(SHOW_DELAY + ms(10));
+        cx.run_until_parked();
+        assert_eq!(built(), [true]);
+        // It leaves, comes back, and the element is right-clicked 100 ms later (#1412): the tooltip comes due while
+        // the menu is open, and stays shut.
+        cx.simulate_mouse_move(off, None, Modifiers::none());
+        cx.run_until_parked();
+        cx.simulate_mouse_move(on, None, Modifiers::none());
+        cx.executor().advance_clock(ms(100));
+        cx.simulate_mouse_down(on, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(on, MouseButton::Right, Modifiers::none());
+        cx.executor().advance_clock(SHOW_DELAY);
+        cx.run_until_parked();
+        assert_eq!(built(), [false]);
+        // Once the pointer has left and come back, the tooltip opens again.
+        cx.simulate_mouse_move(off, None, Modifiers::none());
+        cx.run_until_parked();
+        cx.executor().advance_clock(SHOW_DELAY + PRESS_GRACE);
+        cx.simulate_mouse_move(on, None, Modifiers::none());
+        cx.executor().advance_clock(SHOW_DELAY + ms(10));
+        cx.run_until_parked();
+        assert_eq!(built(), [true]);
+    }
 
     #[test]
     fn a_tooltip_opens_20px_below_the_pointer_or_above_it_near_the_bottom() {
@@ -495,6 +634,28 @@ mod tests {
         assert_eq!((dark.text_size, dark.weight), (13.0, FontWeight::NORMAL));
         let light = TooltipStyle::theme(&Theme::new(sharex_theme::ThemeKind::Light));
         assert_eq!((light.background, light.border), (Rgba8::rgb(0xF2F2F2), Rgba8::rgb(0xD0D0D0)));
+    }
+
+    #[test]
+    fn a_press_shuts_the_tooltip_that_was_waiting_to_open_and_only_that_one() {
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        let mut log = PressLog::default();
+        // The pointer reached the row at t0 and the row was right-clicked 100 ms later (#1412): the tooltip coming due
+        // at 400 ms stays shut, even when its timer fires late.
+        log.press("row", t0 + ms(100), SHOW_DELAY);
+        assert!(!log.shuts(&"other row", t0 + ms(400), SHOW_DELAY));
+        assert!(log.shuts(&"row", t0 + ms(400) + ms(200), SHOW_DELAY));
+        // Used up: the next time the row's tooltip comes due, after the pointer left it and came back, it opens.
+        assert!(!log.shuts(&"row", t0 + ms(2000), SHOW_DELAY));
+        // A press long before the tooltip came due is forgotten: the pointer left the element and came back since.
+        log.press("button", t0, SHOW_DELAY);
+        assert!(!log.shuts(&"button", t0 + SHOW_DELAY + PRESS_GRACE + ms(1), SHOW_DELAY));
+        // A second press on the same element replaces the first.
+        log.press("button", t0, SHOW_DELAY);
+        log.press("button", t0 + ms(300), SHOW_DELAY);
+        assert_eq!(log.presses.len(), 1);
+        assert!(log.shuts(&"button", t0 + ms(700), SHOW_DELAY));
     }
 
     #[test]

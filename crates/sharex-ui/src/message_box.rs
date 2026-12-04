@@ -254,6 +254,26 @@ pub fn owner_blocker(owner: AnyWindowHandle, cx: &App) -> Option<AnyElement> {
 
 type OnClosed = Box<dyn FnOnce(DialogResult, bool, &mut App)>;
 
+/// What `FileHelpers.OpenFile` and `OpenFolderWithFile` show for a file that is gone: "File does not exist:" and the
+/// path, an information box captioned "ShareX".
+pub fn file_not_exist_box(path: &std::path::Path) -> MessageBox {
+    let text = format!("{}
+{}", sharex_l10n::tr(sharex_l10n::helpers::Helpers_OpenFile_File_not_exist_), path.display());
+    MessageBox::new(text, "ShareX", Buttons::Ok).icon(Icon::Information)
+}
+
+/// `FileHelpers.OpenFile` and `OpenFolderWithFile`: runs `open` with `path` when the file exists, else says it does
+/// not. Returns whether it opened.
+pub fn with_existing_file(path: &std::path::Path, open: impl FnOnce(&std::path::Path), cx: &mut App) -> bool {
+    if path.is_file() {
+        open(path);
+        true
+    } else {
+        show(file_not_exist_box(path), None, |_, _, _| {}, cx);
+        false
+    }
+}
+
 /// `MessageBox.Show(text, caption, MessageBoxButtons.OK, MessageBoxIcon.Error)` with no owner window: centred on the
 /// screen and on top (on Windows). `on_closed` runs once when the box closes, however it closes, or at once when it can't open, so
 /// whatever waits on it (the rest of the startup) always goes on.
@@ -643,6 +663,14 @@ impl Render for MessageBoxView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_file_is_named_in_an_information_box() {
+        let mb = file_not_exist_box(std::path::Path::new("C:/gone/a.png"));
+        assert_eq!(mb.text, "File does not exist:
+C:/gone/a.png");
+        assert_eq!((mb.caption.as_str(), mb.buttons, mb.icon), ("ShareX", Buttons::Ok, Icon::Information));
+    }
 
     fn yes_no() -> MessageBox {
         MessageBox::new("Do you really want to delete this file?", "ShareX - File delete confirmation", Buttons::YesNo).check_box("Don't remind me again")

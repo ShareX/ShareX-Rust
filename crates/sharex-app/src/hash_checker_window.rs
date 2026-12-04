@@ -21,6 +21,7 @@ use sharex_ui::{dialog, fields, form, hsla, Theme};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use sharex_ui::text_undo::SetText as _;
 
 /// `HashesMatch` and `HashesDiffer`: the 2px line under the second hash.
 const MATCH_COLOR: Rgba8 = Rgba8::rgb(0x36B37E);
@@ -139,7 +140,7 @@ impl HashCheckerWindow {
     }
 
     fn set_text(state: &Entity<InputState>, text: String, window: &mut Window, cx: &mut Context<Self>) {
-        state.update(cx, |s, cx| s.set_value(text, window, cx));
+        state.set_text(text, window, cx);
     }
 
     fn can_check(&self, cx: &App) -> bool {

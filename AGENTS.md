@@ -98,7 +98,7 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
     the hotkeys, the tray icon and the settings folder, and the person keeps using the old build.
     - Use the machine's own rebuild script when it has one. On the Windows ARM64 laptop that is
       `sharex-build-arm64.cmd`, on `PATH`: run it instead of `cargo run`.
-    - Otherwise do it by hand: build release (`cargo build --release -p sharex -p sharex-native-messaging-host`), find
+    - Otherwise do it by hand: build release (`cargo build --release -p sharex -p sharex-trigger -p sharex-native-messaging-host`), find
       the deployed folder from the running process (Windows: `(Get-Process sharex).Path`; Linux and macOS:
       `readlink /proc/<pid>/exe` or `ps -o comm= -p <pid>`), stop that process (and `sharex-native-messaging-host`),
       copy the new executables and the files that ship with them (section "Build and run" in

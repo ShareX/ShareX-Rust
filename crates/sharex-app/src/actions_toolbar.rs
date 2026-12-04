@@ -21,9 +21,9 @@ use crate::state::AppState;
 use sharex_ui::fonts::TextFont as _;
 use gpui::{
     div, point, prelude::FluentBuilder, px, size, AnyView, App, AppContext, Bounds, Context, ExternalPaths, FocusHandle,
-    FontWeight, Global, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, WindowBounds, WindowControlArea, WindowDecorations,
-    WindowHandle, WindowKind, WindowOptions,
+    FontWeight, Global, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, WindowBounds,
+    WindowControlArea, WindowDecorations, WindowHandle, WindowKind, WindowOptions,
 };
 use sharex_core::drawing::DPoint;
 use sharex_core::HotkeyType;
@@ -398,6 +398,8 @@ pub struct ActionsToolbarWindow {
     /// A tooltip is showing.
     tooltip_shown: bool,
     tooltip_closed: Option<Instant>,
+    /// X11: the bar is being moved by its title ([`crate::window_drag`]).
+    drag: Option<crate::window_drag::Drag>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -465,7 +467,8 @@ fn change_topmost(bar: WindowHandle<ActionsToolbarWindow>, change: TopmostChange
         let topmost = topmost_after(change, stay_on_top, view.topmost);
         if topmost != view.topmost {
             view.topmost = topmost;
-            crate::platform::set_topmost(window, topmost);
+            // On X11 too (`_NET_WM_STATE_ABOVE`), where the bar is a window the window manager stacks.
+            sharex_ui::native::set_placed_topmost(window, topmost);
         }
     });
 }
@@ -516,8 +519,10 @@ fn open(cx: &mut App) {
         window_decorations: Some(WindowDecorations::Client),
         is_resizable: false,
         is_minimizable: false,
-        // A popup: no taskbar button (`ShowInTaskbar="False"`).
-        kind: WindowKind::PopUp,
+        // A popup: no taskbar button (`ShowInTaskbar="False"`). On Linux a normal window, made frameless below: on X11
+        // a popup is override-redirect, which the window manager doesn't stack, so it stayed above every window and
+        // above its own editor whatever Stay on top said (#1413).
+        kind: sharex_ui::native::frameless_kind(),
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
@@ -528,6 +533,10 @@ fn open(cx: &mut App) {
         if !topmost {
             crate::platform::set_topmost(window, false);
         }
+        // The same on X11 (nothing elsewhere), as Avalonia's X11 backend gives a window without decorations and
+        // `ShowInTaskbar="False"`: no frame, off the taskbar and the pager, above the others only with Stay on top. Its
+        // size is fixed (`set_placed_window_rect` below), so a tiling window manager floats it.
+        sharex_ui::native::make_frameless(window, topmost);
         // Closed by the system (Alt+F4): the same close as the menu's, after this event, so GPUI removes the window
         // itself and revokes its drop target before the window is destroyed.
         window.on_window_should_close(cx, |_, cx| {
@@ -551,6 +560,7 @@ fn open(cx: &mut App) {
                 hover_epoch: 0,
                 tooltip_shown: false,
                 tooltip_closed: None,
+                drag: None,
                 _subscriptions: vec![moved],
             }
         })
@@ -565,7 +575,7 @@ fn open(cx: &mut App) {
                 match physical {
                     Some(rect) => {
                         AppState::get_mut(cx).config.actions_toolbar_position = DPoint { x: rect.0, y: rect.1 };
-                        crate::platform::set_window_rect(window, rect, cx);
+                        crate::platform::set_placed_window_rect(window, rect, cx);
                     }
                     None => view.clamp_and_save(window, cx),
                 }
@@ -582,11 +592,12 @@ fn open(cx: &mut App) {
 impl ActionsToolbarWindow {
     /// The window's top left corner in desktop pixels.
     fn physical_origin(window: &Window) -> Option<(i32, i32)> {
-        crate::platform::window_rect(window).map(|r| (r.0, r.1)).or_else(|| to_physical(window.bounds().origin))
+        crate::platform::placed_window_rect(window).map(|r| (r.0, r.1)).or_else(|| to_physical(window.bounds().origin))
     }
 
     /// `ClampAndSavePosition`: keeps the bar in the work area of its monitor and remembers where it is. Moving the
-    /// window needs desktop coordinates, which only Windows gives; elsewhere the position is only remembered.
+    /// window needs desktop coordinates, which Windows and X11 give (no window manager keeps a frameless window that
+    /// places itself on the screen there); elsewhere the position is only remembered.
     fn clamp_and_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.position_ready {
             return;
@@ -595,9 +606,9 @@ impl ActionsToolbarWindow {
         let screens = screens();
         let adjusted = clamp_position(origin, self.size, &screens).unwrap_or(origin);
         if adjusted != origin
-            && let Some((_, _, w, h)) = crate::platform::window_rect(window)
+            && let Some((_, _, w, h)) = crate::platform::placed_window_rect(window)
         {
-            crate::platform::set_window_rect(window, (adjusted.0, adjusted.1, w, h), cx);
+            crate::platform::set_placed_window_rect(window, (adjusted.0, adjusted.1, w, h), cx);
         }
         AppState::get_mut(cx).config.actions_toolbar_position = DPoint { x: adjusted.0, y: adjusted.1 };
     }
@@ -605,12 +616,30 @@ impl ActionsToolbarWindow {
     /// Resizes the window to the bar after the action list or the scale changed (`SizeToContent`).
     fn fit(&mut self, bar: &BarLayout, window: &mut Window, cx: &mut Context<Self>) {
         (self.size, self.device) = (bar.size(), bar.device);
-        match crate::platform::window_rect(window) {
-            Some((x, y, _, _)) => crate::platform::set_window_rect(window, (x, y, bar.device.0, bar.device.1), cx),
+        match crate::platform::placed_window_rect(window) {
+            Some((x, y, _, _)) => crate::platform::set_placed_window_rect(window, (x, y, bar.device.0, bar.device.1), cx),
             None => window.resize(size(px(self.size.0), px(self.size.1))),
         }
         // `Dispatcher.UIThread.Post(ClampAndSavePosition)`, once the new size is in place.
         cx.defer_in(window, |this, window, cx| this.clamp_and_save(window, cx));
+    }
+
+    /// X11: a step of a move by the title.
+    fn on_drag_move(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(drag) = self.drag.as_mut()
+            && !drag.step(e, window, cx)
+        {
+            self.drag = None;
+        }
+    }
+
+    /// X11: the release that ends a move by the title. Like every move, the bar is kept in the work area and its place
+    /// saved (`PositionChanged`).
+    fn on_drag_end(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else { return };
+        if drag.end(e.position, self.device, window, cx).is_some() {
+            self.clamp_and_save(window, cx);
+        }
     }
 
     fn close_tooltip(&mut self, cx: &mut App) {
@@ -681,7 +710,8 @@ impl ActionsToolbarWindow {
         let style = tooltip_style(self.hovered == Some(TITLE_KEY), cx);
         let tip = sharex_ui::tooltip::measure_styled(&text, &style, window, cx);
         let (anchor_y, anchor_h) = (self.item_inset, self.item_height);
-        let (bounds, physical, display_id) = match crate::platform::window_rect(window) {
+        // Desktop pixels on X11 too: there the bar's GPUI bounds are relative to the window manager's frame.
+        let (bounds, physical, display_id) = match crate::platform::placed_window_rect(window) {
             Some((wx, wy, _, _)) => {
                 let s = window.scale_factor();
                 let anchor = (wx as f32 + anchor_x * s, wy as f32 + anchor_y * s, anchor_w * s, anchor_h * s);
@@ -989,10 +1019,14 @@ impl Render for ActionsToolbarWindow {
                     })
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
+                        cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                             this.dismiss_tooltip(cx);
                             if !AppState::get(cx).config.actions_toolbar_lock_position {
-                                crate::platform::begin_move_drag(window);
+                                // X11: ShareX moves the bar itself ([`crate::window_drag`]); elsewhere the system does.
+                                this.drag = crate::window_drag::Drag::start(e.position, window);
+                                if this.drag.is_none() {
+                                    crate::platform::begin_move_drag(window);
+                                }
                             }
                         }),
                     )
@@ -1065,6 +1099,14 @@ impl Render for ActionsToolbarWindow {
         div()
             .id("actions-toolbar")
             .track_focus(&self.focus)
+            // The toolbar menu opens in a window of its own, which may leave the keyboard focus here (X11, where the
+            // window manager gives the bar the focus as it is clicked): Escape closes that menu, as in the main window.
+            .on_key_down(|e: &gpui::KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" && crate::tray_menu::is_open(cx) {
+                    crate::tray_menu::close(cx);
+                    cx.stop_propagation();
+                }
+            })
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             // `Window.Background` and the frame both use the toolbar brush.
@@ -1082,6 +1124,13 @@ impl Render for ActionsToolbarWindow {
                     .bg(hsla(p.background_toolbar))
                     .child(div().relative().size_full().child(row).when(self.drag_over, |d| d.child(overlay))),
             )
+            .child({
+                let (on_move, on_up) = (cx.entity(), cx.entity());
+                crate::window_drag::listener(
+                    move |e, window, cx| on_move.update(cx, |this, cx| this.on_drag_move(e, window, cx)),
+                    move |e, window, cx| on_up.update(cx, |this, cx| this.on_drag_end(e, window, cx)),
+                )
+            })
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 if !*hovered && this.drag_over {
                     this.drag_over = false;

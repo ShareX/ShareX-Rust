@@ -30,6 +30,18 @@ pub fn native_handle(window: &Window) -> isize {
     }
 }
 
+/// The id other applications know this window by: the `HWND` on Windows, the X window on X11; 0 elsewhere (macOS,
+/// Wayland), where no other application's window list names it.
+pub fn system_handle(window: &Window) -> isize {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok().map(|h| h.as_raw()) {
+        Some(RawWindowHandle::Win32(h)) => h.hwnd.get(),
+        Some(RawWindowHandle::Xlib(h)) => h.window as isize,
+        Some(RawWindowHandle::Xcb(h)) => h.window.get() as isize,
+        _ => 0,
+    }
+}
+
 /// Makes a window the system closes (its caption's close button, Alt+F4, the taskbar) go the way GPUI closes one
 /// itself, for every window of the app from now on (#1039). On Windows GPUI lets the system destroy the native window
 /// first and keeps using its handle until it removes the window, which logs "Invalid window handle". Elsewhere this
@@ -325,8 +337,8 @@ pub fn wm_places_windows(window: &Window) -> bool {
 /// The rectangle in desktop pixels of a window ShareX places itself because where it is belongs to what it does (a
 /// pinned image, and its options window over it), or that another window is centred on (an owner,
 /// [`crate::window_place::centered_on_owner`]): [`window_rect`], and on X11 too, from the X server, frame included.
-/// [`window_rect`] itself stays `None` on X11, so the code that moves windows by it on Windows (the actions toolbar,
-/// the recording bars) keeps leaving that to the window manager there. `None` on Wayland, which tells no client where
+/// [`window_rect`] itself stays `None` on X11, so the code that moves windows by it on Windows (the recording bars)
+/// keeps leaving that to the window manager there. `None` on Wayland, which tells no client where
 /// its windows are.
 pub fn placed_window_rect(window: &Window) -> Option<Rect> {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -379,6 +391,53 @@ pub fn set_placed_window_rect(window: &mut Window, rect: Rect, cx: &mut App) {
     set_window_rect(window, rect, cx);
 }
 
+/// Puts a popup exactly over `rect` (desktop pixels: x, y, width, height) on X11, where GPUI opens it 2 pixels to the
+/// right of where it was asked, at its logical size times GPUI's scale. Elsewhere GPUI or the app's `make_menu_popup`
+/// already places it, so this does nothing.
+pub fn place_popup_exactly(window: &Window, rect: (i32, i32, i32, i32)) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if super::x11::x11_session() {
+        super::x11::place_override_redirect(window, rect);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let _ = (window, rect);
+}
+
+/// The monitors' bounds in desktop pixels as the system has them (x, y, width, height), where they can differ from the
+/// capture crate's: X11 (RandR), whose monitors the capture crate rounds through a logical size at a fractional
+/// scale. `None` elsewhere.
+pub fn exact_monitor_rects() -> Option<Vec<(i32, i32, i32, i32)>> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        super::x11::monitors()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        None
+    }
+}
+
+/// The desktop pixel at the top left corner of a window's client area, as the X server has it now: X11. `None`
+/// elsewhere, where the app's own monitor rectangles are exact.
+pub fn window_origin(window: &Window) -> Option<(i32, i32)> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if super::x11::x11_session() {
+        return super::x11::window_origin(window);
+    }
+    let _ = window;
+    None
+}
+
+/// Whether a window with a transparent background shows what is under it. It doesn't on X11 without a compositing
+/// manager, where its transparent pixels are drawn opaque. Windows, macOS and Wayland always composite.
+pub fn transparent_windows() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if super::x11::x11_session() {
+        return super::x11::compositing() != Some(false);
+    }
+    true
+}
+
 /// [`set_topmost`] for a window ShareX places itself ([`placed_window_rect`]), on X11 too (`_NET_WM_STATE_ABOVE`).
 /// [`set_topmost`] itself does nothing on X11, so the dialogs that ask for it keep the place in the stack D048 gives them.
 pub fn set_placed_topmost(window: &mut Window, topmost: bool) {
@@ -397,6 +456,54 @@ pub fn placed_owner(window: &Window) -> Option<Owner> {
         return Some(Owner(id));
     }
     owner(window)
+}
+
+/// The keyboard focus a full-screen overlay took on X11 ([`take_overlay_keyboard`]), to give back as it closes.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
+pub struct TakenKeyboard {
+    window: u32,
+    previous: u32,
+}
+
+impl TakenKeyboard {
+    /// Gives the keyboard back to the window that had it, when the focus is still the overlay's (or fell to the root
+    /// as the overlay went), as Windows activates the window under a closed one.
+    pub fn give_back(self) {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        super::x11::give_back_keyboard_focus(self.window, self.previous);
+    }
+
+    /// Moves the keyboard to another of the same capture's overlays (`window`: the one a press landed on, with one
+    /// overlay per monitor), keeping the window to give it back to. X sends the keys to the window with the input
+    /// focus, so without this a text box on another monitor's overlay got its keys through the first overlay.
+    pub fn move_to(&mut self, window: &mut Window) {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if let Some(id) = super::x11::owner(window).filter(|id| *id != self.window) {
+            if super::x11::take_keyboard_focus(window).is_some() {
+                self.window = id;
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        let _ = window;
+    }
+}
+
+/// Gives a full-screen overlay (`WindowKind::PopUp`: the screen color picker, the ruler, the monitor test) the keyboard
+/// on X11, where it is override-redirect: no window manager focuses one and GPUI's `focus` option does nothing there,
+/// so its Escape went to the window that had the focus and the overlay stayed open. `None` elsewhere: Windows and
+/// macOS activate the window as it opens, and a Wayland compositor gives a layer surface the keyboard it asks for.
+pub fn take_overlay_keyboard(window: &mut Window) -> Option<TakenKeyboard> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        let id = super::x11::owner(window)?;
+        super::x11::take_keyboard_focus(window).map(|previous| TakenKeyboard { window: id, previous })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = window;
+        None
+    }
 }
 
 /// The pointer's position in desktop pixels where the app reads it here: X11. `None` elsewhere (Windows asks

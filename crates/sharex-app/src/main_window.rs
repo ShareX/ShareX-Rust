@@ -389,6 +389,10 @@ fn closing(window: &mut Window, cx: &mut App) -> bool {
             cx.defer(|cx| crate::notification::show_tip(tr(m::ShareXIsMinimizedToTheSystemTray), "ShareX", Some(8000), cx));
         }
         false
+    } else if crate::screen_recording::manager::is_recording_active(cx) {
+        // `OnClosing` cancels the close and posts `ForceClose`, which asks about the recording.
+        cx.defer(crate::force_close);
+        false
     } else {
         crate::exit(cx);
         true
@@ -665,7 +669,9 @@ impl MainWindow {
                     .child(sharex_ui::controls::button_icon(if self.topmost { i::CAPTION_UNPIN } else { i::CAPTION_PIN }, 16.0, false, true, &p))
                     .on_click(cx.listener(|v, _, window, cx| {
                         v.topmost = !v.topmost;
-                        crate::platform::set_topmost(window, v.topmost);
+                        // `Topmost`: on X11 too (`_NET_WM_STATE_ABOVE`), as Avalonia sets it there. Wayland has no
+                        // request for it.
+                        sharex_ui::native::set_placed_topmost(window, v.topmost);
                         cx.notify();
                     })),
             )
@@ -1106,6 +1112,11 @@ impl Render for MainWindow {
             // files (X11 sends one for a link) shows nothing, as `UpdateDropOverlay` does, and so does any drag while the
             // window shows a prompt, which ShareX's modal dialogs block.
             .on_drag_move::<ExternalPaths>(cx.listener(|v, e: &DragMoveEvent<ExternalPaths>, window, cx| {
+                // On X11 and Wayland the window's own drag of a task's file comes back as a GPUI file drag: the
+                // combine drop zones (on Windows the drop target reports it, `DropEvent::OwnOver`).
+                if cfg!(any(target_os = "linux", target_os = "freebsd")) && selection::own_file_drag(window) {
+                    v.own_drag_over(e.event.position, cx);
+                }
                 let paths = e.drag(cx);
                 let files = (!paths.paths().is_empty() && !window.has_active_prompt() && !selection::own_file_drag(window)).then_some(paths);
                 if v.dragged_files.as_ref() == files {
@@ -1127,11 +1138,14 @@ impl Render for MainWindow {
                 if v.dragged_files.take().is_some() {
                     cx.notify();
                 }
+                v.clear_combine(cx);
             }))
             .on_drop(cx.listener(|v, paths: &ExternalPaths, window, cx| {
                 v.dragged_files = None;
                 if !window.has_active_prompt() && !selection::own_file_drag(window) {
                     upload_dropped(paths, cx);
+                } else if cfg!(any(target_os = "linux", target_os = "freebsd")) && selection::own_file_drag(window) {
+                    v.own_drag_drop(window.mouse_position(), cx);
                 }
                 cx.notify();
             }))

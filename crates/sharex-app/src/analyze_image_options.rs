@@ -22,6 +22,7 @@ use sharex_ui::controls::{button_frame, button_icon, button_text, ButtonContent}
 use sharex_ui::fields::by_value;
 use sharex_ui::{dialog, edit_combo, fields, form, hsla, icon, Theme};
 use std::rc::Rc;
+use sharex_ui::text_undo::SetText as _;
 
 type OnClosed = Rc<dyn Fn(Option<AIOptions>, &mut App)>;
 
@@ -238,7 +239,7 @@ impl OptionsDialog {
                     Ok(models) if !models.is_empty() => {
                         if !models.contains(&this.options.openai_model) {
                             let first = models[0].clone();
-                            this.openai_model.update(cx, |s, cx| s.set_value(first.clone(), window, cx));
+                            this.openai_model.set_text(first.clone(), window, cx);
                             this.options.openai_model = first;
                         }
                         this.status = tr(t::AnalyzeImageOptionsViewModel_Models_loaded).replace("{0}", &models.len().to_string());
@@ -342,7 +343,7 @@ impl OptionsDialog {
             // `set_value` sends no change event, so the options take the model here.
             by_value(cx, move |this: &mut Self, i: usize, window, cx| {
                 if let Some(m) = models.get(i) {
-                    input.update(cx, |s, cx| s.set_value(m.clone(), window, cx));
+                    input.set_text(m.clone(), window, cx);
                     this.set_model(m.clone());
                     cx.notify();
                 }
@@ -387,7 +388,7 @@ impl OptionsDialog {
             let model_input = keys.input.clone();
             let list = form::combo_list("analyze-model-list", items, selected, width, nav.read(cx).list(), p, by_value(cx, move |this: &mut Self, i: usize, window, cx| {
                 if let Some(m) = models_for_click.get(i) {
-                    model_input.update(cx, |s, cx| s.set_value(m.clone(), window, cx));
+                    model_input.set_text(m.clone(), window, cx);
                     this.set_model(m.clone());
                 }
                 this.popup = None;

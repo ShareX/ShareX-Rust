@@ -28,6 +28,7 @@ use sharex_ui::{hsla, icon};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use sharex_ui::text_undo::SetText as _;
 
 /// `SelectedBrush`: a selected row.
 const ROW_SELECTED: Rgba8 = Rgba8::rgb(0x4B4B4B);
@@ -471,7 +472,7 @@ impl PhotoEditorWindow {
         self.layers.adopt_mark = false;
         let text = self.layers.header.blur_text(which);
         if state.read(cx).value() != text.as_str() {
-            state.update(cx, |s, cx| s.set_value(text, window, cx));
+            state.set_text(text, window, cx);
         }
         cx.notify();
     }
@@ -509,7 +510,7 @@ impl PhotoEditorWindow {
             }
             let state = if which == Percent::Opacity { self.layers.opacity.clone() } else { self.layers.fill.clone() };
             if state.read(cx).value() != text.as_str() {
-                state.update(cx, |s, cx| s.set_value(text, window, cx));
+                state.set_text(text, window, cx);
             }
         }
     }
@@ -529,7 +530,7 @@ impl PhotoEditorWindow {
         // The box spins with no active layer too (its `ValueChanged` then changes nothing).
         let next = step_value(now, up);
         let text = format!("{next}");
-        state.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+        state.set_text(text.clone(), window, cx);
         self.set_layer_percent(which, next, decimal_key(&text), window, cx);
     }
 
