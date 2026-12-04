@@ -886,7 +886,8 @@ fn number_box(index: usize, number: &Number, window: &mut Window, cx: &mut Conte
             div()
                 .id(SharedString::from(format!("form-number-{index}-{suffix}")))
                 .flex_none()
-                .w(px(SPIN_BUTTON + 1.0))
+                // Rounded up as a whole, line and button: 43 device pixels at 125%.
+                .w(controls::up(SPIN_BUTTON + 1.0))
                 .h_full()
                 .scaled_border_l(1.0)
                 .border_color(hsla(c::FIELD_BORDER))
