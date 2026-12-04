@@ -662,10 +662,6 @@ fn encode_jpeg<W: Write>(
     options: &ConvertOptions,
     writer: &mut W,
 ) -> Result<()> {
-    let (width, height) = image.dimensions();
-    if u16::try_from(width).is_err() || u16::try_from(height).is_err() {
-        bail!("failed to encode the image as JPEG: {width}x{height} is larger than JPEG's 65535x65535");
-    }
     // Math.Clamp(quality, 0, 100) on the way into libjpeg's scaling, where 0 counts as 1.
     let quality = options.quality.min(100);
     let sampling = match options.jpeg_subsampling {

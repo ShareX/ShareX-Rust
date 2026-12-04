@@ -11,9 +11,11 @@
 //!
 //! The DCT (`jfdctint.c`), the Huffman table builder (`jchuff.c`), the downsampling and edge padding (`jcsample.c`,
 //! `jcprepct.c`) and the dummy blocks (`jccoefct.c`) are adapted from libjpeg-turbo's C. This software is based in
-//! part on the work of the Independent JPEG Group: those files are Copyright (C) 1991-1997, Thomas G. Lane, and
-//! carry libjpeg-turbo modifications Copyright (C) D. R. Commander (see each file's header). They are used under the IJG licence
-//! (libjpeg-turbo's `README.ijg`); this adaptation is a translation to Rust with the same arithmetic.
+//! part on the work of the Independent JPEG Group: those files are Copyright (C) 1991-1997, Thomas G. Lane, and carry
+//! libjpeg-turbo modifications Copyright (C) D. R. Commander (see each file's header). They are used under the IJG
+//! licence, whose `README.ijg` (libjpeg-turbo 3.1.0's, unaltered) sits beside this file. The changes to the original
+//! files: they are translated to Rust with the same arithmetic, cut down to the 8-bit baseline encoder Skia uses
+//! (4:2:0, 4:2:2 or 4:4:4, one interleaved scan, optimised Huffman tables), and read the image row by row.
 
 use anyhow::{Context, Result, ensure};
 use image::RgbaImage;
@@ -81,7 +83,8 @@ struct Component {
 pub(super) fn encode(image: &RgbaImage, background: [u8; 3], sampling: Sampling, quality: u8) -> Result<Vec<u8>> {
     let (width, height) = (image.width() as usize, image.height() as usize);
     ensure!(width > 0 && height > 0, "an empty image can't be a JPEG");
-    ensure!(width <= 65535 && height <= 65535, "{width}x{height} is larger than JPEG's 65535x65535");
+    // libjpeg's JPEG_MAX_DIMENSION: Skia's encoder refuses anything larger, so C# can't write it either.
+    ensure!(width <= 65500 && height <= 65500, "{width}x{height} is larger than libjpeg's 65500x65500");
 
     let (y_h, y_v) = match sampling {
         Sampling::Halved => (2, 2),
@@ -753,6 +756,14 @@ mod tests {
         let table = HuffmanTable::optimal(&mut freq).unwrap();
         assert_eq!(table.bits[1..].iter().map(|&n| usize::from(n)).sum::<usize>(), 30);
         assert!(table.values.iter().all(|&v| (1..=16).contains(&table.codes[usize::from(v)].1)));
+    }
+
+    #[test]
+    fn sizes_past_libjpegs_limit_are_refused() {
+        // 65501 x 1 is small in memory, but libjpeg (and so Skia) refuses it.
+        let error = encode(&RgbaImage::new(65501, 1), [255, 255, 255], Sampling::Halved, 95).unwrap_err();
+        assert!(error.to_string().contains("65500"), "{error}");
+        assert!(encode(&RgbaImage::new(65500, 1), [255, 255, 255], Sampling::Halved, 95).is_ok());
     }
 
     #[test]
