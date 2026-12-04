@@ -370,7 +370,7 @@ pub struct Card {
     pub search_terms: Vec<SharedString>,
     /// A hotkey's "Override ... settings" card (`Border.override-card`) rather than a `section-card`.
     pub override_card: bool,
-    /// Labels stay on one line, cut at the column's edge ([`LabelColumn::single_line`]), rather than wrapping.
+    /// Labels stay on one line, cut at the column's edge (`LabelColumn::single_line`), rather than wrapping.
     pub single_line_labels: bool,
 }
 
@@ -400,7 +400,7 @@ impl Card {
     }
 
     /// Keeps the labels on one line, cut at the column's edge, as a `Grid` of `TextBlock`s with the default
-    /// `TextWrapping="NoWrap"` shows them ([`LabelColumn::single_line`]).
+    /// `TextWrapping="NoWrap"` shows them (`LabelColumn::single_line`).
     pub fn single_line_labels(mut self) -> Self {
         self.single_line_labels = true;
         self
@@ -1353,21 +1353,21 @@ fn with_row_tip<R>(tip: Rc<RowTip>, build: impl FnOnce() -> R) -> R {
 /// label takes the pointer only in its text's ink ([`crate::rounded_text::over_ink`]), and the 8px gap, the rest of
 /// the label's column and the row right of a combo box show no tip.
 ///
-/// The label wraps in its column; [`labeled_row_in`] with [`LabelColumn::single_line`] keeps it on one line.
+/// The label wraps in its column; a [`Card::single_line_labels`] card keeps its labels on one line.
 pub fn labeled_row(label: impl Into<SharedString>, label_width: f32, color: gpui::Hsla, control: AnyElement, stretch: bool) -> AnyElement {
     labeled_row_in(label, LabelColumn::wrapping(label_width), color, control, stretch)
 }
 
 /// The label column of a settings row: its width, and whether a label too long for it wraps or stays on one line.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LabelColumn {
-    pub width: f32,
-    pub single_line: bool,
+struct LabelColumn {
+    width: f32,
+    single_line: bool,
 }
 
 impl LabelColumn {
     /// A label that wraps in the column; right-to-left text breaks in reading order (#1269, #1291).
-    pub fn wrapping(width: f32) -> Self {
+    fn wrapping(width: f32) -> Self {
         Self { width, single_line: false }
     }
 
@@ -1375,13 +1375,13 @@ impl LabelColumn {
     /// column's left edge and cut hard at its right edge, with no ellipsis (Application settings' Tray actions,
     /// measured on the reference at 100% and 150% in English, German and Arabic, #1315). Right-to-left text keeps its
     /// reading order on the line, so the part cut off is its start.
-    pub fn single_line(width: f32) -> Self {
+    fn single_line(width: f32) -> Self {
         Self { width, single_line: true }
     }
 }
 
 /// [`labeled_row`] in a [`LabelColumn`].
-pub fn labeled_row_in(label: impl Into<SharedString>, column: LabelColumn, color: gpui::Hsla, control: AnyElement, stretch: bool) -> AnyElement {
+fn labeled_row_in(label: impl Into<SharedString>, column: LabelColumn, color: gpui::Hsla, control: AnyElement, stretch: bool) -> AnyElement {
     use crate::tooltip::TooltipExt as _;
     let label: SharedString = label.into();
     // One row takes its tip, once.
@@ -2153,7 +2153,8 @@ mod tests {
     struct OneRow(LabelColumn);
 
     impl Render for OneRow {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::border::set_scale(window);
             let label = "On tray icon double left click, with a label far longer than its column:";
             div().w(px(600.0)).child(div().debug_selector(|| "row".into()).child(labeled_row_in(label, self.0, gpui::black(), div().w(px(100.0)).h(px(4.0)).into_any_element(), false)))
         }
