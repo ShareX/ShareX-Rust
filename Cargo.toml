@@ -84,7 +84,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 # list (#254). Move it to each new gpui-pre version; drop it once gpui-pre fixes Zed's issue 66735, reports such drops
 # and reads file lists whole.
 [patch.crates-io]
-gpui-pre-linux = { git = "https://github.com/ShareX/gpui-pre-linux", rev = "9247593c68faa0d7c034017fd5e4970b578d211c" }
+gpui-pre-linux = { git = "https://github.com/ShareX/gpui-pre-linux", rev = "ced9848c2c84c55b520de52ecedf3c6e033b65c1" }
 
 [profile.dev]
 # Keep workspace crates at opt-level 0 for fast incremental UI rebuilds; hot imaging/rendering workspace crates and
