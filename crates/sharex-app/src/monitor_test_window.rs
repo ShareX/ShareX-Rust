@@ -83,12 +83,10 @@ pub fn show(cx: &mut App) {
         }
         None => cx.primary_display(),
     };
+    // On X11 the display is the whole X screen; the window still takes the monitor's own rect (#1432).
     let bounds = match (&display, monitor) {
-        (Some(d), _) => d.bounds(),
-        (None, Some(m)) => {
-            let (x, y, w, h) = m.logical;
-            Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
-        }
+        (_, Some(m)) => sharex_region::overlay::overlay_bounds(m.logical, display.as_ref().map(|d| d.bounds())),
+        (Some(d), None) => d.bounds(),
         (None, None) => Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(720.0))),
     };
     let style = overlay_style(std::env::consts::OS, session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref()));

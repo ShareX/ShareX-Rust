@@ -1,9 +1,7 @@
 //! The window-system pieces of a full-screen overlay (Region Capture, the Ruler, the Monitor test): which style to
 //! open on this OS and session, the layer-shell options, and matching platform monitors to GPUI displays.
 
-#[cfg(any(target_os = "linux", test))]
-use gpui::px;
-use gpui::{Bounds, Pixels, TitlebarOptions, Window, WindowBounds, WindowKind, WindowOptions};
+use gpui::{point, px, size, Bounds, Pixels, TitlebarOptions, Window, WindowBounds, WindowKind, WindowOptions};
 
 /// Pairs each monitor (platform logical rectangle `(x, y, width, height)`) with a UI display, each display once.
 /// On Wayland the displays' bounds come from `wl_output` (integer scale, mode size), so with a fractional scale they
@@ -50,6 +48,27 @@ pub fn match_displays(monitors: &[(f32, f32, f32, f32)], displays: &[(f32, f32, 
         }
     }
     result
+}
+
+/// The bounds of a normal (not layer-shell) overlay window over `monitor` (platform logical rectangle
+/// `(x, y, width, height)`), given the bounds of the display `match_displays` paired with it, if any.
+/// GPUI's X11 backend has one display per X screen, at 0,0 with the whole screen's size (gpui-pre-linux
+/// `linux/x11/display.rs`), so with several monitors the one at 0,0 is paired with a display that spans them all.
+/// A display that contains the monitor and is larger than it is such a screen, and the window takes the monitor's own
+/// rectangle. Otherwise the display's bounds (one display per monitor: Windows, macOS, Wayland) and, with no display,
+/// the monitor's.
+pub fn overlay_bounds(monitor: (f32, f32, f32, f32), display: Option<Bounds<Pixels>>) -> Bounds<Pixels> {
+    const TOLERANCE: f32 = 2.0;
+    let (x, y, w, h) = monitor;
+    let own = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+    let Some(d) = display else {
+        return own;
+    };
+    let (dx, dy) = (f32::from(d.origin.x), f32::from(d.origin.y));
+    let (dw, dh) = (f32::from(d.size.width), f32::from(d.size.height));
+    let contains = dx <= x + TOLERANCE && dy <= y + TOLERANCE && dx + dw + TOLERANCE >= x + w && dy + dh + TOLERANCE >= y + h;
+    let larger = dw > w + TOLERANCE || dh > h + TOLERANCE;
+    if contains && larger { own } else { d }
 }
 
 /// How a region overlay window is opened.
@@ -201,6 +220,55 @@ mod overlay_style_tests {
         // Fewer displays than monitors: the extra monitor has none, and no display is used twice.
         assert_eq!(match_displays(&m, &d[..1]), vec![Some(0), None]);
         assert_eq!(match_displays(&m, &[]), vec![None, None]);
+    }
+
+    fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+    }
+
+    /// Each monitor's overlay over `displays` (`match_displays` then `overlay_bounds`), as rectangles.
+    fn overlays(monitors: &[(f32, f32, f32, f32)], displays: &[(f32, f32, f32, f32)]) -> Vec<Bounds<Pixels>> {
+        let matched = match_displays(monitors, displays);
+        monitors.iter().zip(matched).map(|(m, d)| overlay_bounds(*m, d.map(|i| rect(displays[i].0, displays[i].1, displays[i].2, displays[i].3)))).collect()
+    }
+
+    #[test]
+    fn x11_screen_display_gives_each_monitor_its_own_rect() {
+        // #1432, Xorg dummy: DUMMY0 1280x720 at 0,0 and DUMMY1 1920x1080 at 1280,0; GPUI reports one display, the
+        // X screen, 3200x1080 at 0,0. DUMMY0's overlay covered the whole screen.
+        let m = [(1280.0, 0.0, 1920.0, 1080.0), (0.0, 0.0, 1280.0, 720.0)];
+        let screen = [(0.0, 0.0, 3200.0, 1080.0)];
+        assert_eq!(overlays(&m, &screen), vec![rect(1280.0, 0.0, 1920.0, 1080.0), rect(0.0, 0.0, 1280.0, 720.0)]);
+        // The other order: the large monitor at 0,0, the small one on its right.
+        let m = [(0.0, 0.0, 1920.0, 1080.0), (1920.0, 0.0, 1280.0, 720.0)];
+        assert_eq!(overlays(&m, &screen), vec![rect(0.0, 0.0, 1920.0, 1080.0), rect(1920.0, 0.0, 1280.0, 720.0)]);
+        // Stacked, and with no monitor at 0,0 (the screen's corner is empty).
+        let m = [(0.0, 0.0, 1280.0, 720.0), (0.0, 720.0, 1280.0, 720.0)];
+        assert_eq!(overlays(&m, &[(0.0, 0.0, 1280.0, 1440.0)]), vec![rect(0.0, 0.0, 1280.0, 720.0), rect(0.0, 720.0, 1280.0, 720.0)]);
+        let m = [(0.0, 360.0, 1280.0, 720.0), (1280.0, 0.0, 1920.0, 1080.0)];
+        assert_eq!(overlays(&m, &screen), vec![rect(0.0, 360.0, 1280.0, 720.0), rect(1280.0, 0.0, 1920.0, 1080.0)]);
+        // One monitor filling the screen: unchanged.
+        assert_eq!(overlays(&[(0.0, 0.0, 1920.0, 1080.0)], &[(0.0, 0.0, 1920.0, 1080.0)]), vec![rect(0.0, 0.0, 1920.0, 1080.0)]);
+        // HiDPI X11 at 2x: GPUI divides the screen by the scale, as the platform's logical rects are.
+        let m = [(0.0, 0.0, 640.0, 360.0), (640.0, 0.0, 960.0, 540.0)];
+        assert_eq!(overlays(&m, &[(0.0, 0.0, 1600.0, 540.0)]), vec![rect(0.0, 0.0, 640.0, 360.0), rect(640.0, 0.0, 960.0, 540.0)]);
+    }
+
+    #[test]
+    fn per_monitor_displays_keep_their_bounds() {
+        // Windows and macOS: one display per monitor, within the tolerance of the platform rect.
+        let m = [(0.0, 0.0, 1920.0, 1080.0), (1920.0, 0.0, 1280.0, 1024.0)];
+        let d = [(1920.0, 0.0, 1280.0, 1024.0), (0.0, 0.0, 1920.0, 1080.0)];
+        assert_eq!(overlays(&m, &d), vec![rect(0.0, 0.0, 1920.0, 1080.0), rect(1920.0, 0.0, 1280.0, 1024.0)]);
+        assert_eq!(overlay_bounds((0.0, 0.0, 1920.0, 1080.0), Some(rect(0.0, 0.0, 1921.0, 1080.0))), rect(0.0, 0.0, 1921.0, 1080.0));
+        // Wayland with a fractional scale: the wl_output bounds are smaller than the logical rect; kept as before.
+        let m = [(0.0, 0.0, 3072.0, 1728.0), (3072.0, 0.0, 1920.0, 1080.0)];
+        let d = [(0.0, 0.0, 1920.0, 1080.0), (3072.0, 0.0, 1920.0, 1080.0)];
+        assert_eq!(overlays(&m, &d), vec![rect(0.0, 0.0, 1920.0, 1080.0), rect(3072.0, 0.0, 1920.0, 1080.0)]);
+        // A display beside the monitor, larger but not containing it, is not a screen around it.
+        assert_eq!(overlay_bounds((0.0, 0.0, 1280.0, 720.0), Some(rect(10.0, 10.0, 1920.0, 1080.0))), rect(10.0, 10.0, 1920.0, 1080.0));
+        // No display: the monitor's own rect.
+        assert_eq!(overlay_bounds((5.0, 6.0, 7.0, 8.0), None), rect(5.0, 6.0, 7.0, 8.0));
     }
 
     #[cfg(target_os = "linux")]
