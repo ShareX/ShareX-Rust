@@ -1366,6 +1366,36 @@ mod tests {
         assert_ne!(mark(&doc, None, 0), m5);
     }
 
+    /// The `RefreshPanels` calls the mark can't see, which the window counts itself (#1297).
+    #[test]
+    fn some_refreshes_change_nothing_the_mark_sees() {
+        let (mut doc, ids) = doc_with(&["a", "b"]);
+        doc.commit("New");
+        let mark = |doc: &PhotoDocument| header_mark(Some((1, doc)), None, Vec::new(), 0);
+        // Select Next Layer on the top layer, the only one selected, its pixels edited.
+        select_layer(&mut doc, ids[2], false, false);
+        let m = mark(&doc);
+        doc.select_adjacent(-1);
+        assert_eq!(doc.active_layer, Some(ids[2]));
+        assert_eq!(mark(&doc), m);
+        // Select Previous Layer on the bottom one.
+        select_layer(&mut doc, ids[0], false, false);
+        let m = mark(&doc);
+        doc.select_adjacent(1);
+        assert_eq!(mark(&doc), m);
+        // Reveal All on a layer whose mask is being edited already.
+        select_layer(&mut doc, ids[1], false, false);
+        doc.add_mask(MaskMode::RevealAll);
+        let m = mark(&doc);
+        assert!(matches!(doc.add_mask(MaskMode::HideAll), CommandOutcome::Nothing));
+        assert_eq!(mark(&doc), m);
+        // Purge Histories where only one state is left.
+        doc.history_mut().purge();
+        let m = mark(&doc);
+        doc.history_mut().purge();
+        assert_eq!(mark(&doc), m);
+    }
+
     #[test]
     fn up_and_down_step_by_one_within_the_range_and_from_empty_to_its_ends() {
         assert_eq!(step_value(None, true), 0.0);
@@ -1381,6 +1411,7 @@ mod tests {
     use super::*;
     use sharex_photo_editor::geometry::PointI;
     use sharex_photo_editor::surface::Surface;
+    use sharex_photo_editor::commands::MaskMode;
 
     fn doc_with(names: &[&str]) -> (PhotoDocument, Vec<LayerId>) {
         let mut doc = PhotoDocument::new(10, 10);
