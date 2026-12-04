@@ -733,8 +733,9 @@ impl FormView {
                     .flex()
                     .items_center()
                     .map(|d| if focused { d.scaled_border(2.0).border_color(hsla(accent)).px(px(4.0)).py(px(1.0)) } else { d.scaled_border(1.0).border_color(hsla(c::FIELD_BORDER)).px(px(5.0)).py(px(2.0)) })
+                    // The font's own line spacing (Segoe UI 12: 15.96), where GPUI Kit's text area spaces lines 20 apart.
                     .child(div().w_full().child(sharex_ui::text_menu::textarea(
-                        gpui::component::Sizable::with_size(Textarea::new(state).appearance(false), gpui::component::Size::XSmall).w_full(),
+                        gpui::component::Sizable::with_size(Textarea::new(state).appearance(false), gpui::component::Size::XSmall).w_full().line_height(gpui::relative(sharex_ui::Theme::get(cx).line_height)),
                         state,
                     )))
                     .into_any_element()

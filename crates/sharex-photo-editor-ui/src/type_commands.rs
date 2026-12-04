@@ -1,5 +1,5 @@
 //! The Type menu's commands on the active text layer (#122 part 7d3, `EditorCommands.Select.cs`'s `RegisterType`):
-//! orientation, font size, and turning the text into a shape layer or the work path. Rasterize Type Layer is
+//! orientation, anti-alias mode, font size, and turning the text into a shape layer or the work path. Rasterize Type Layer is
 //! `PhotoDocument::rasterize`.
 
 use sharex_l10n::{Key, photo_editor as s, tr};
@@ -7,7 +7,7 @@ use sharex_photo_editor::commands::CommandOutcome;
 use sharex_photo_editor::document::{ActivePath, PhotoDocument};
 use sharex_photo_editor::layer::Layer;
 use sharex_photo_editor::shape::ShapeContent;
-use sharex_photo_editor::text::TextContent;
+use sharex_photo_editor::text::{TextAntiAlias, TextContent};
 use sharex_photo_editor::vector::{FillType, VectorPath};
 
 fn committed(doc: &mut PhotoDocument, name: Key) -> CommandOutcome {
@@ -36,6 +36,20 @@ pub fn set_orientation(doc: &mut PhotoDocument, vertical: bool) -> CommandOutcom
     text.vertical = vertical;
     doc.invalidate(None);
     committed(doc, s::EditorCommands_ChangeTextOrientation)
+}
+
+/// Type > Anti-Alias's check marks: the active text layer's mode (`None` off a text layer).
+pub fn anti_alias(doc: &PhotoDocument) -> Option<TextAntiAlias> {
+    doc.active().and_then(Layer::as_text).map(|t| t.anti_alias)
+}
+
+/// `type.aa.{mode}`: the active text layer drawn in `mode`, a history step even when it was that mode already, as C#
+/// commits it.
+pub fn set_anti_alias(doc: &mut PhotoDocument, mode: TextAntiAlias) -> CommandOutcome {
+    let Some(text) = active_text(doc) else { return CommandOutcome::Nothing };
+    text.anti_alias = mode;
+    doc.invalidate(None);
+    committed(doc, s::EditorCommands_AntiAlias)
 }
 
 /// `ChangeFontSize`: by `delta` points, never below 1.
@@ -123,6 +137,22 @@ mod tests {
             change_font_size(&mut doc, -2.0);
         }
         assert_eq!(doc.active().and_then(Layer::as_text).map(|t| t.font_size), Some(1.0));
+    }
+
+    #[test]
+    fn anti_alias_mode() {
+        let mut doc = PhotoDocument::new(10, 10);
+        assert_eq!(anti_alias(&doc), None);
+        assert!(matches!(set_anti_alias(&mut doc, TextAntiAlias::None), CommandOutcome::Nothing));
+        let mut doc = with_text();
+        assert_eq!(anti_alias(&doc), Some(TextAntiAlias::Smooth));
+        set_anti_alias(&mut doc, TextAntiAlias::Crisp);
+        assert_eq!(anti_alias(&doc), Some(TextAntiAlias::Crisp));
+        assert_eq!(doc.history().current().map(|e| e.name.as_str()), Some(tr(s::EditorCommands_AntiAlias)));
+        // The same mode again is still a step, as C# commits it.
+        let steps = doc.history().entries().len();
+        set_anti_alias(&mut doc, TextAntiAlias::Crisp);
+        assert_eq!(doc.history().entries().len(), steps + 1);
     }
 
     #[test]
