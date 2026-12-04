@@ -701,7 +701,8 @@ impl MainWindow {
                         .child(icon(i::KEYBOARD, 22.0, p.accent_icon))
                         .child(div().text_size(px(19.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(tr(m::MainWindow_ShareXHotkeys))),
                 )
-                .child(div().mx(px(8.0)).mb(px(8.0)).h(px(18.0)).flex().justify_center().text_color(hsla(p.text_secondary)).child(tr(m::MainWindow_HotkeyHint)))
+                // `TextWrapping="Wrap"`, centred: a long translation takes a second line.
+                .child(div().mx(px(8.0)).mb(px(8.0)).min_h(px(18.0)).text_center().text_color(hsla(p.text_secondary)).child(tr(m::MainWindow_HotkeyHint)))
                 .child(rows),
         )
     }
