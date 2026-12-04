@@ -106,9 +106,11 @@ pub struct PhotoEditorWindow {
     window_title: String,
     /// The zoomed-in picture (from 200%), with what it was made from: the display's revision, the view and the canvas.
     zoomed: Option<(ZoomedKey, (f32, f32, f32, f32), Arc<RenderImage>)>,
-    /// The last normal placement seen where GPUI keeps no restore rectangle for a maximized window (X11), with the
-    /// frame's position (`Position`): `SaveNormalWindowPlacement`, which C# runs as the window moves.
+    /// The last normal placement seen on X11, with the frame's position (`Position`): `SaveNormalWindowPlacement`,
+    /// which C# runs as the window moves; once maximized, GPUI's restore rectangle (#803).
     normal_placement: Option<WindowShown>,
+    /// X11: the frame positions that place GPUI's restore rectangle (#803).
+    normal_frames: sharex_ui::window_place::NormalFrames,
 }
 
 /// What the zoomed-in picture depends on.
@@ -224,6 +226,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
             window_title: title.to_string(),
             zoomed: None,
             normal_placement: None,
+            normal_frames: Default::default(),
             open_menu: None,
             menu_headers: Default::default(),
             menu_recent: Vec::new(),
@@ -653,16 +656,21 @@ impl PhotoEditorWindow {
         self.recent = start_screen::RecentList::read(&self.settings.recent_files);
     }
 
-    /// `SaveNormalWindowPlacement` where GPUI keeps no restore rectangle (X11): a normal window's bounds, with its
-    /// frame's position.
+    /// `SaveNormalWindowPlacement` on X11: a normal window's bounds with its frame's position, and once it is
+    /// maximized GPUI's restore rectangle, placed with the frame positions seen (#803).
     fn track_normal_placement(&mut self, window: &Window) {
-        if let Some(((x, y), size)) = sharex_ui::window_place::normal_placement(window) {
+        use sharex_ui::window_place::X11Normal;
+        if let Some(X11Normal::Now((x, y), size) | X11Normal::Restore((x, y), size)) =
+            sharex_ui::window_place::x11_normal(window, &mut self.normal_frames)
+        {
             self.normal_placement = Some(WindowShown::Normal(x as f32, y as f32, f32::from(size.width), f32::from(size.height)));
         }
     }
 
     /// `SaveSettings`: the window's placement, then the file.
     pub(crate) fn save_settings(&mut self, window: &Window) {
+        // The window as it is now, for a change no bounds callback reported yet (X11).
+        self.track_normal_placement(window);
         // `Position` is the frame's top left corner, which GPUI's origin isn't on X11 (#1243).
         let frame = sharex_ui::window_place::remembered_position(window).map(|(x, y)| (x as f32, y as f32));
         let normal = |b: Bounds<gpui::Pixels>| {
@@ -674,6 +682,12 @@ impl PhotoEditorWindow {
         let x11_maximized = frame.is_some().then(|| sharex_ui::window_place::is_maximized(window));
         match window.window_bounds() {
             WindowBounds::Fullscreen(_) => layout::save_window_state(&mut self.settings, WindowShown::Other),
+            // X11 restored before its normal geometry came: GPUI reports where it goes back to, tracked above.
+            WindowBounds::Windowed(b) if frame.is_some() && b != window.bounds() && x11_maximized != Some(true) => {
+                if let Some(restore) = self.normal_placement {
+                    layout::save_window_state(&mut self.settings, restore);
+                }
+            }
             WindowBounds::Windowed(b) if x11_maximized != Some(true) => layout::save_window_state(&mut self.settings, normal(b)),
             WindowBounds::Windowed(b) | WindowBounds::Maximized(b) => {
                 // GPUI keeps the bounds a maximized window restores to, which `SaveNormalWindowPlacement` stored while

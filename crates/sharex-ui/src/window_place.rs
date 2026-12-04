@@ -235,12 +235,98 @@ pub fn remembered_position(window: &gpui::Window) -> Option<(i32, i32)> {
     crate::sys::frame_rect(window).map(|(x, y, _, _)| (x, y))
 }
 
-/// A window's normal placement to remember where GPUI keeps no restore rectangle (X11): its position
+/// A window's normal placement to remember on X11, without the frame positions [`NormalFrames`] keeps: its position
 /// ([`remembered_position`]) and client size, while it is neither maximized nor full screen. `None` otherwise, and on
 /// the other platforms, where GPUI's bounds give it.
 pub fn normal_placement(window: &gpui::Window) -> Option<((i32, i32), Size<Pixels>)> {
     let position = remembered_position(window)?;
     (!is_maximized(window) && !window.is_fullscreen()).then(|| (position, window.bounds().size))
+}
+
+/// The frame positions (desktop pixels) a window had at the GPUI bounds it was last seen normal at, on X11. GPUI's
+/// X11 backend gives a maximized or full screen window the bounds it restores to (`WindowBounds::Maximized(restore)`,
+/// ShareX's `gpui-pre-linux`, #803), and those name where its frame was then; a restore rectangle seen with none of
+/// them takes the frame's offset from GPUI's origin the newest one had (`SaveNormalWindowPlacement` keeps the frame's
+/// position, #1243).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NormalFrames {
+    /// Newest last.
+    seen: [Option<SeenFrame>; 4],
+}
+
+/// GPUI's bounds of a normal window and its frame's position then.
+type SeenFrame = (Bounds<Pixels>, (i32, i32));
+
+impl NormalFrames {
+    /// The window was normal at `bounds`, its frame at `frame`.
+    pub fn note(&mut self, bounds: Bounds<Pixels>, frame: (i32, i32)) {
+        if self.seen[3] == Some((bounds, frame)) {
+            return;
+        }
+        self.seen.rotate_left(1);
+        self.seen[3] = Some((bounds, frame));
+    }
+
+    /// Where the frame of a window restored to `restore` goes, at `scale`.
+    pub fn frame_of(&self, restore: Bounds<Pixels>, scale: f32) -> Option<(i32, i32)> {
+        let seen = || self.seen.iter().rev().flatten();
+        // The same bounds first: GPUI's origin may stay put while the window is resized (and maximized).
+        if let Some((_, frame)) = seen().find(|(b, _)| *b == restore) {
+            return Some(*frame);
+        }
+        let (bounds, frame) = seen().next()?;
+        let px = |v: Pixels| (f32::from(v) * scale).round() as i32;
+        Some((frame.0 - px(bounds.origin.x) + px(restore.origin.x), frame.1 - px(bounds.origin.y) + px(restore.origin.y)))
+    }
+}
+
+/// What a window on X11 says of its normal placement now ([`x11_normal`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum X11Normal {
+    /// Normal now: its frame's position and client size.
+    Now((i32, i32), Size<Pixels>),
+    /// Maximized or full screen (or restored before its geometry came): where it goes back to, from GPUI's restore
+    /// rectangle.
+    Restore((i32, i32), Size<Pixels>),
+    /// Nothing to take: the last normal placement seen stays.
+    Keep,
+}
+
+/// [`X11Normal`] of `window`, with `frames` kept up to date. `None` off X11.
+///
+/// The window manager's maximize can come as geometry before its state, so a normal sample may be the maximized
+/// bounds; once GPUI has the state its restore rectangle replaces it.
+pub fn x11_normal(window: &gpui::Window, frames: &mut NormalFrames) -> Option<X11Normal> {
+    let frame = remembered_position(window)?;
+    let bounds = window.bounds();
+    Some(x11_normal_of(window.window_bounds(), bounds, frame, is_maximized(window), window.scale_factor(), frames))
+}
+
+fn x11_normal_of(
+    reported: gpui::WindowBounds,
+    bounds: Bounds<Pixels>,
+    frame: (i32, i32),
+    wm_maximized: bool,
+    scale: f32,
+    frames: &mut NormalFrames,
+) -> X11Normal {
+    let restore = |r: Bounds<Pixels>, frames: &NormalFrames| match frames.frame_of(r, scale) {
+        Some(position) => X11Normal::Restore(position, r.size),
+        None => X11Normal::Keep,
+    };
+    match reported {
+        // A window never seen normal reports where it is.
+        gpui::WindowBounds::Maximized(r) | gpui::WindowBounds::Fullscreen(r) if r != bounds => restore(r, frames),
+        gpui::WindowBounds::Maximized(_) | gpui::WindowBounds::Fullscreen(_) => X11Normal::Keep,
+        // Restored, before its normal geometry came.
+        gpui::WindowBounds::Windowed(r) if r != bounds => restore(r, frames),
+        // GPUI hasn't read the maximized state the window manager has set.
+        gpui::WindowBounds::Windowed(_) if wm_maximized => X11Normal::Keep,
+        gpui::WindowBounds::Windowed(_) => {
+            frames.note(bounds, frame);
+            X11Normal::Now(frame, bounds.size)
+        }
+    }
 }
 
 /// A normal placement as `SaveNormalWindowSize` stores it: the position and the size, whole pixels.
@@ -253,21 +339,23 @@ pub struct TrackedPlacement {
     /// The last normal placement seen: the frame's position (desktop pixels) and the client size (GPUI pixels).
     pub normal: Option<((i32, i32), Size<Pixels>)>,
     pub maximized: bool,
+    /// The frame positions that place GPUI's restore rectangle.
+    pub frames: NormalFrames,
 }
 
 impl TrackedPlacement {
     /// A window that opens maximized or not; its normal placement isn't known yet.
     pub fn opening(maximized: bool) -> Self {
-        TrackedPlacement { normal: None, maximized }
+        TrackedPlacement { normal: None, maximized, frames: NormalFrames::default() }
     }
 
     /// Samples the window on X11 (`OnResized`, `OnPositionChanged`): a normal window's placement, and whether it is
     /// maximized. Returns `false`, and changes nothing, elsewhere.
     pub fn sample(&mut self, window: &gpui::Window) -> bool {
-        let Some(position) = remembered_position(window) else { return false };
+        let Some(normal) = x11_normal(window, &mut self.frames) else { return false };
         self.maximized = is_maximized(window);
-        if !self.maximized && !window.is_fullscreen() {
-            self.normal = Some((position, window.bounds().size));
+        if let X11Normal::Now(position, size) | X11Normal::Restore(position, size) = normal {
+            self.normal = Some((position, size));
         }
         true
     }
@@ -502,6 +590,60 @@ fn owner_origin(metrics: DisplayMetrics, owner: (i32, i32, i32, i32), client: (f
 mod tests {
     use super::*;
 
+    fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(gpui::point(gpui::px(x), gpui::px(y)), gpui::size(gpui::px(w), gpui::px(h)))
+    }
+
+    #[test]
+    fn x11_restore_rectangle_replaces_a_maximized_geometry_taken_as_normal() {
+        use gpui::WindowBounds::{Maximized, Windowed};
+        let mut frames = NormalFrames::default();
+        // X11 keeps GPUI's origin where the client sits in its frame; the frame is what moves.
+        let normal = b(0.0, 25.0, 800.0, 600.0);
+        assert_eq!(x11_normal_of(Windowed(normal), normal, (300, 200), false, 1.0, &mut frames), X11Normal::Now((300, 200), normal.size));
+        // The maximize's geometry came before its state: taken as normal for now.
+        let max = b(0.0, 25.0, 1920.0, 1032.0);
+        assert_eq!(x11_normal_of(Windowed(max), max, (0, 0), false, 1.0, &mut frames), X11Normal::Now((0, 0), max.size));
+        // Then GPUI has the state and its restore rectangle: the frame goes back where it was.
+        assert_eq!(x11_normal_of(Maximized(normal), max, (0, 0), true, 1.0, &mut frames), X11Normal::Restore((300, 200), normal.size));
+    }
+
+    #[test]
+    fn x11_state_before_gpui_has_it_keeps_the_last_normal() {
+        let mut frames = NormalFrames::default();
+        let max = b(0.0, 25.0, 1920.0, 1032.0);
+        assert_eq!(x11_normal_of(gpui::WindowBounds::Windowed(max), max, (0, 0), true, 1.0, &mut frames), X11Normal::Keep);
+        assert_eq!(frames, NormalFrames::default());
+    }
+
+    #[test]
+    fn x11_restored_before_its_geometry_came() {
+        let mut frames = NormalFrames::default();
+        let normal = b(0.0, 25.0, 800.0, 600.0);
+        x11_normal_of(gpui::WindowBounds::Windowed(normal), normal, (300, 200), false, 2.0, &mut frames);
+        let max = b(0.0, 25.0, 1920.0, 1032.0);
+        assert_eq!(
+            x11_normal_of(gpui::WindowBounds::Windowed(normal), max, (0, 0), false, 2.0, &mut frames),
+            X11Normal::Restore((300, 200), normal.size)
+        );
+    }
+
+    #[test]
+    fn x11_restore_rectangle_never_seen_takes_the_newest_frame_offset() {
+        let mut frames = NormalFrames::default();
+        // A synthetic ConfigureNotify gives root coordinates: the frame is 10 left and 30 up of the client at 2x.
+        frames.note(b(100.0, 100.0, 400.0, 300.0), (190, 170));
+        assert_eq!(frames.frame_of(b(150.0, 120.0, 500.0, 400.0), 2.0), Some((290, 210)));
+        assert_eq!(NormalFrames::default().frame_of(b(0.0, 0.0, 1.0, 1.0), 1.0), None);
+    }
+
+    #[test]
+    fn x11_never_seen_normal_keeps() {
+        let mut frames = NormalFrames::default();
+        let max = b(0.0, 0.0, 1920.0, 1032.0);
+        assert_eq!(x11_normal_of(gpui::WindowBounds::Maximized(max), max, (0, 0), true, 1.0, &mut frames), X11Normal::Keep);
+    }
+
     /// CUBE-WIN-01: a 1920x1080 display at 100% with a 48px taskbar; a resizable window's frame is 16x39.
     const HD: DisplayMetrics = DisplayMetrics { area: (0, 0, 1920, 1032), scale: 1.0, frame: (16, 39), bottom_border: 8 };
 
@@ -602,7 +744,7 @@ mod tests {
         assert_eq!(opened.to_save(), (None, true));
         // A normal window at an odd desktop position (2x): kept exactly. An odd client size at 2x rounds its half to
         // even, as `Math.Round` does.
-        let normal = TrackedPlacement { normal: Some(((1001, 37), gpui::size(gpui::px(650.5), gpui::px(401.5)))), maximized: false };
+        let normal = TrackedPlacement { normal: Some(((1001, 37), gpui::size(gpui::px(650.5), gpui::px(401.5)))), maximized: false, frames: NormalFrames::default() };
         assert_eq!(normal.to_save(), (Some(((1001, 37), (650, 402))), false));
         // Maximized after that: the normal placement is kept for the next time it opens.
         let maximized = TrackedPlacement { maximized: true, ..normal };
