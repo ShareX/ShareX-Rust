@@ -744,6 +744,15 @@ mod tests {
         assert_eq!(indices[..7], [0, 1, 2, 3, 4, 5, 6], "ShareX and its space first");
         assert_eq!(indices[7..10], [digits, digits + 1, digits + 2], "then the number, left to right");
         assert_eq!(*indices.last().unwrap(), arabic, "the Arabic word ends with its first letter");
+        // Persian's zero width non-joiner opens no gap: "ه" keeps the room DirectWrite gave it before "ص".
+        let text = "به\u{200c}صورت";
+        let x_of = |glyphs: &[(usize, f32)], index: usize| glyphs.iter().find(|g| g.0 == index).unwrap().1;
+        let raw = text_system.inner.layout_line(text, gpui::px(20.0), &[gpui::FontRun { len: text.len(), font_id }]);
+        let raw: Vec<(usize, f32)> =
+            raw.runs.iter().flat_map(|r| r.glyphs.iter()).map(|g| (g.index, f32::from(g.position.x))).collect();
+        let shown = layout(text);
+        let heh = x_of(&raw, "به\u{200c}".len()) - x_of(&raw, 2);
+        assert!((x_of(&shown, 0) - x_of(&shown, 2) - heh).abs() < 0.01, "{raw:?} {shown:?}");
         let latin = layout("Application settings");
         assert_eq!(latin.len(), "Application settings".len());
     }

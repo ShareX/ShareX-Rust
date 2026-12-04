@@ -15,7 +15,9 @@
 //! GPUI's layout keeps only glyph positions, not advances. Each cluster (the glyphs of one text position) keeps its
 //! width, from where the next cluster starts. Inside a right-to-left cluster, a base glyph followed by marks, each
 //! glyph after the first gets its design advance (0 for a mark) and the first one the rest; the cluster is mirrored
-//! with those, so a mark DirectWrite offset over its base stays over it.
+//! with those, so a mark DirectWrite offset over its base stays over it. An invisible format character (a zero width
+//! non-joiner in Persian, a bidi mark) has no advance but DirectWrite gives its glyph an offset, so its cluster takes no
+//! width and the cluster before it ends where the next visible one starts.
 
 use gpui::{FontId, GlyphId, LineLayout, ShapedGlyph, ShapedRun, point, px};
 use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
@@ -34,6 +36,8 @@ struct Cluster {
     index: usize,
     width: f32,
     level: Level,
+    /// A default ignorable character: no advance, and its glyph's position isn't where the next cluster starts.
+    ignorable: bool,
     /// Each glyph with its font and its x from the cluster's start.
     glyphs: Vec<(FontId, ShapedGlyph, f32)>,
 }
@@ -61,6 +65,7 @@ pub fn reorder(text: &str, layout: LineLayout, design_advance: impl Fn(FontId, G
                         index: glyph.index,
                         width: 0.0,
                         level: levels.get(glyph.index).copied().unwrap_or_else(Level::ltr),
+                        ignorable: text.get(glyph.index..).and_then(|t| t.chars().next()).is_some_and(default_ignorable),
                         glyphs: vec![(run.font_id, glyph.clone(), 0.0)],
                     });
                     starts.push(x);
@@ -71,11 +76,14 @@ pub fn reorder(text: &str, layout: LineLayout, design_advance: impl Fn(FontId, G
     if clusters.iter().all(|c| c.level.is_ltr()) {
         return layout;
     }
-    // A cluster ends where the next one starts, in the order GPUI placed them.
-    let width = f32::from(layout.width);
-    for (i, cluster) in clusters.iter_mut().enumerate() {
-        let end = starts.get(i + 1).copied().unwrap_or(width);
-        cluster.width = (end - starts[i]).max(0.0);
+    // A cluster ends where the next visible one starts, in the order GPUI placed them.
+    let mut end = f32::from(layout.width);
+    for (cluster, &start) in clusters.iter_mut().zip(&starts).rev() {
+        if cluster.ignorable {
+            continue;
+        }
+        cluster.width = (end - start).max(0.0);
+        end = start;
     }
     // DirectWrite draws the runs in logical order; keep it so if that ever changes.
     clusters.sort_by_key(|c| c.index);
@@ -111,6 +119,30 @@ pub fn reorder(text: &str, layout: LineLayout, design_advance: impl Fn(FontId, G
     }
 
     LineLayout { runs, ..layout }
+}
+
+/// Unicode's `Default_Ignorable_Code_Point`: characters drawn as nothing, with no advance.
+fn default_ignorable(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'..='\u{1160}'
+            | '\u{17B4}'..='\u{17B5}'
+            | '\u{180B}'..='\u{180F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFF8}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}'
+    )
 }
 
 /// Each byte's level after rules L1 (trailing white space and separators to the paragraph's level), with a
@@ -240,7 +272,7 @@ mod tests {
         let original = layout(
             &[
                 (0, 2251, 0.0, 0.0),
-                (0, 2353, 6.28, 2.96),
+                (0, 2353, 6.29, 2.96),
                 (4, 3634, 6.68, 0.0),
                 (4, 2355, 21.51, 5.58),
                 (8, 3671, 23.38, 0.0),
@@ -257,8 +289,31 @@ mod tests {
                 (4, 11.69, 0.0),
                 (4, 13.56, 5.58),
                 (0, 28.39, 0.0),
-                (0, 28.79, 2.96),
+                (0, 28.78, 2.96),
             ]
+        );
+    }
+
+    /// "به\u{200C}صورت" as DirectWrite lays it out in Segoe UI at 20 px: the zero width non-joiner after "ه" is a space
+    /// glyph with no advance, moved back by a space's width, so "ه" keeps its whole advance and no gap opens.
+    #[test]
+    fn a_zero_width_non_joiner_takes_no_room() {
+        let text = "به\u{200C}صورت";
+        let original = layout(
+            &[
+                (0, 2251, 0.0, 0.0),
+                (2, 2291, 6.68, 0.0),
+                (4, 3, 11.22, 0.0),
+                (7, 2262, 16.70, 0.0),
+                (9, 3678, 36.74, 0.0),
+                (11, 2327, 46.75, 0.0),
+                (13, 2320, 53.43, 0.0),
+            ],
+            71.80,
+        );
+        assert_eq!(
+            placed(&reorder(text, original, no_marks)),
+            vec![(13, 0.0, 0.0), (11, 18.37, 0.0), (9, 25.05, 0.0), (7, 35.06, 0.0), (4, 55.1, 0.0), (2, 55.1, 0.0), (0, 65.12, 0.0)]
         );
     }
 
