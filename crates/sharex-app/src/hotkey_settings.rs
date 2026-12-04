@@ -363,6 +363,8 @@ impl Render for HotkeySettingsWindow {
             .rounded_bl(px(4.0))
             .rounded_br(px(4.0))
             .flex()
+            // Long translations do not fit one row: the right-hand buttons then go to a second one.
+            .flex_wrap()
             .gap(px(6.0))
             // `Grid ColumnSpacing="6"`: each column starts at the widths and spacings before it, rounded.
             .child(div().flex().children(widths.row(
@@ -431,21 +433,26 @@ impl Render for HotkeySettingsWindow {
                 6.0,
                 sharex_ui::border::scale(),
             )))
-            .child(div().flex_1())
-            .when(wayland_snippet.is_some(), |d| {
-                d.child(
-                    self.toolbar_button("compositor-snippet", i::CODE, "Snippet", true, cx, |v, cx| {
-                        v.show_snippet = !v.show_snippet;
-                        v.snippet_copied = false;
-                        cx.notify();
+            .child(
+                div()
+                    .ml_auto()
+                    .flex()
+                    .gap(px(6.0))
+                    .when(wayland_snippet.is_some(), |d| {
+                        d.child(
+                            self.toolbar_button("compositor-snippet", i::CODE, "Snippet", true, cx, |v, cx| {
+                                v.show_snippet = !v.show_snippet;
+                                v.snippet_copied = false;
+                                cx.notify();
+                            })
+                            .button_tip("Compositor hotkey snippet"),
+                        )
                     })
-                    .button_tip("Compositor hotkey snippet"),
-                )
-            })
-            .child(self.toolbar_button("reset", i::RESET, tr(m::HotkeySettingsWindow_ResetWithEllipsis), true, cx, |v, cx| {
-                v.confirm_reset = true;
-                cx.notify();
-            }));
+                    .child(self.toolbar_button("reset", i::RESET, tr(m::HotkeySettingsWindow_ResetWithEllipsis), true, cx, |v, cx| {
+                        v.confirm_reset = true;
+                        cx.notify();
+                    })),
+            );
 
         // The hotkey column is as wide as the widest hotkey button, or the heading ([`hotkey_column_width`]).
         let hotkey_texts: Vec<String> = hotkeys

@@ -153,9 +153,12 @@ pub fn resolve_host(appimage: bool, sandboxed: bool, exe: std::io::Result<PathBu
 }
 
 fn current_host() -> Result<PathBuf, String> {
-    let appimage = std::env::var_os("APPIMAGE").is_some_and(|p| !p.is_empty());
+    let exe = std::env::current_exe();
+    // Only when this copy runs from an AppImage: another program's `$APPIMAGE` may be inherited.
+    let (appimage, appdir) = crate::sys::startup::appimage_variables();
+    let appimage = exe.as_ref().is_ok_and(|exe| crate::sys::startup::own_appimage(appimage, appdir, exe).is_some());
     let sandboxed = Path::new("/.flatpak-info").exists() || std::env::var_os("SNAP").is_some_and(|s| !s.is_empty());
-    resolve_host(appimage, sandboxed, std::env::current_exe(), Path::is_file)
+    resolve_host(appimage, sandboxed, exe, Path::is_file)
 }
 
 /// Whether the host is registered for this browser for the current user.
