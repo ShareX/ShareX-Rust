@@ -830,7 +830,7 @@ impl EditorView {
             (false, false, "pageup") => self.editor.reorder_selected(true, false),
             (false, false, "pagedown") => self.editor.reorder_selected(false, false),
             (true, false, "c") => {
-                self.copy_to_clipboard(cx);
+                self.copy_to_clipboard(window, cx);
                 Changes::NONE
             }
             (true, true, "c") => {
@@ -863,15 +863,15 @@ impl EditorView {
                 Changes::NONE
             }
             (true, false, "p") => {
-                self.hand_to_host(|s| s.pin.clone(), cx);
+                self.hand_to_host(crate::file_menu::HostAction::Pin, window, cx);
                 Changes::NONE
             }
             (true, true, "p") => {
-                self.hand_to_host(|s| s.print.clone(), cx);
+                self.hand_to_host(crate::file_menu::HostAction::Print, window, cx);
                 Changes::NONE
             }
             (true, false, "u") => {
-                self.hand_to_host(|s| s.upload.clone(), cx);
+                self.hand_to_host(crate::file_menu::HostAction::Upload, window, cx);
                 Changes::NONE
             }
             (true, false, "h") => {
@@ -948,26 +948,20 @@ impl EditorView {
 
     // ----- commands -----
 
-    pub fn copy_to_clipboard(&mut self, cx: &mut Context<Self>) {
+    /// `Copy`: the image to the clipboard, by the host's copy when it gives one (`HasHostCopyHandler`, as the rest of
+    /// ShareX copies images), then the notification and, with Auto close editor on task, the editor closes.
+    pub fn copy_to_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let image = self.exported();
-        // `HasHostCopyHandler`: the host copies it, as the rest of ShareX copies images.
         if let Some(copy) = self.config.services.copy.clone() {
             copy(image, cx);
-            if !self.editor.options.auto_close_editor_on_task {
-                self.notify(Some(sharex_icons::app::CLIPBOARD), tr(s::MainViewModel_ImageCopiedToClipboard), cx);
-            }
-            return;
-        }
-        match arboard::Clipboard::new().and_then(|mut c| {
+        } else if let Err(e) = arboard::Clipboard::new().and_then(|mut c| {
             c.set_image(arboard::ImageData { width: image.width() as usize, height: image.height() as usize, bytes: image.into_raw().into() })
         }) {
-            Ok(()) => {
-                if !self.editor.options.auto_close_editor_on_task {
-                    self.notify(Some(sharex_icons::app::CLIPBOARD), tr(s::MainViewModel_ImageCopiedToClipboard), cx);
-                }
-            }
-            Err(e) => log::error!("copy failed: {e}"),
+            log::error!("copy failed: {e}");
+            return;
         }
+        self.task_action_notification(sharex_icons::app::CLIPBOARD, tr(s::MainViewModel_ImageCopiedToClipboard), cx);
+        self.close_after_task_action(window, cx);
     }
 
     /// Shows a toast for 2.4 seconds, kept open while hovered (`MainViewModel.ShowNotification`).
@@ -1168,12 +1162,18 @@ impl EditorView {
 
     fn save_then(&mut self, save_as: bool, close: bool, window: &mut Window, cx: &mut Context<Self>) {
         // `HasHostSaveHandler`: the host saves, to the file or, without one, a new file in its screenshots folder.
+        // After a Save or Save as the user asked for (not the exit confirmation's, `close`), the editor closes with Auto
+        // close editor on task, whether or not anything was saved (`CloseAfterTaskActionIfEnabled`).
         if !save_as && let Some(save) = self.config.services.save.clone() {
-            if let Some(path) = save(self.exported(), self.file_path.clone(), cx) {
+            let saved = save(self.exported(), self.file_path.clone(), cx);
+            let was_saved = saved.is_some();
+            if let Some(path) = saved {
                 self.saved_to(path, window, cx);
-                if close {
-                    self.close_now(window, cx);
-                }
+            }
+            match close {
+                true if was_saved => self.close_now(window, cx),
+                true => {}
+                false => self.close_after_task_action(window, cx),
             }
             return;
         }
@@ -1182,8 +1182,14 @@ impl EditorView {
             let this = cx.entity().downgrade();
             let handle = window.window_handle();
             let done = Box::new(move |path: Option<PathBuf>, cx: &mut App| {
-                let Some(path) = path else { return };
-                let _ = handle.update(cx, |_, window, cx| this.update(cx, |v, cx| v.saved_to(path, window, cx)));
+                let _ = handle.update(cx, |_, window, cx| {
+                    this.update(cx, |v, cx| {
+                        if let Some(path) = path {
+                            v.saved_to(path, window, cx);
+                        }
+                        v.close_after_task_action(window, cx);
+                    })
+                });
             });
             save_as(self.exported(), self.file_path.clone(), done, cx);
             return;
@@ -1191,8 +1197,11 @@ impl EditorView {
         let target = if save_as { None } else { self.file_path.clone() };
         match target {
             Some(path) => {
-                if self.write_to(path, cx) && close {
-                    self.close_now(window, cx);
+                let saved = self.write_to(path, cx);
+                match close {
+                    true if saved => self.close_now(window, cx),
+                    true => {}
+                    false => self.close_after_task_action(window, cx),
                 }
             }
             None => {
@@ -1206,17 +1215,21 @@ impl EditorView {
                 ];
                 let receiver = sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&name), &types, cx);
                 cx.spawn_in(window, async move |this, cx| {
-                    if let Ok(Ok(Some(path))) = receiver.await {
-                        let _ = this.update_in(cx, |v, window, cx| {
-                            let saved = v.write_to(path.clone(), cx);
+                    let chosen = receiver.await.ok().and_then(Result::ok).flatten();
+                    let _ = this.update_in(cx, |v, window, cx| {
+                        let mut saved = false;
+                        if let Some(path) = chosen {
+                            saved = v.write_to(path.clone(), cx);
                             v.file_path = Some(path);
                             window.set_window_title(&v.title());
                             cx.notify();
-                            if saved && close {
-                                v.close_now(window, cx);
-                            }
-                        });
-                    }
+                        }
+                        match close {
+                            true if saved => v.close_now(window, cx),
+                            true => {}
+                            false => v.close_after_task_action(window, cx),
+                        }
+                    });
                 })
                 .detach();
             }
@@ -1682,13 +1695,13 @@ impl EditorView {
             .child(zoom)
             .child(div().mx(px(4.0)).h(px(38.0)).child(v_separator(&p).h(px(38.0))))
             .children(self.shows_task_buttons().then(|| task_buttons(self.task.is_some(), cx)))
-            .child(IconButton::new("copy", sharex_icons::app::CLIPBOARD).tooltip(tr(s::EditorView_CopyimagetoclipboardCtrlC)).on_click(cx.listener(|v, _, _, cx| v.copy_to_clipboard(cx))))
+            .child(IconButton::new("copy", sharex_icons::app::CLIPBOARD).tooltip(tr(s::EditorView_CopyimagetoclipboardCtrlC)).on_click(cx.listener(|v, _, window, cx| v.copy_to_clipboard(window, cx))))
             .child(IconButton::new("save", sharex_icons::app::SAVE).tooltip(tr(s::EditorView_SaveimageCtrlS)).on_click(cx.listener(|v, _, window, cx| v.save(false, window, cx))))
             .child(IconButton::new("save-as", sharex_icons::app::SAVE_AS).tooltip(tr(s::EditorView_SaveimageasEllipsisCtrlShiftS)).on_click(cx.listener(|v, _, window, cx| v.save(true, window, cx))))
             // Pin, print and upload are the host's (disabled in the standalone editor, as in ShareX).
-            .child(IconButton::new("pin", sharex_icons::app::PIN).disabled(self.config.services.pin.is_none()).tooltip(tr(s::EditorView_PinimagetoscreenCtrlP)).on_click(cx.listener(|v, _, _, cx| v.hand_to_host(|s| s.pin.clone(), cx))))
-            .child(IconButton::new("print", sharex_icons::app::PRINTER).disabled(self.config.services.print.is_none()).tooltip(tr(s::EditorView_PrintimageEllipsisCtrlShiftP)).on_click(cx.listener(|v, _, _, cx| v.hand_to_host(|s| s.print.clone(), cx))))
-            .child(IconButton::new("upload", sharex_icons::app::CLOUD_UPLOAD).disabled(self.config.services.upload.is_none()).tooltip(tr(s::EditorView_UploadimageCtrlU)).on_click(cx.listener(|v, _, _, cx| v.hand_to_host(|s| s.upload.clone(), cx))))
+            .child(IconButton::new("pin", sharex_icons::app::PIN).disabled(self.config.services.pin.is_none()).tooltip(tr(s::EditorView_PinimagetoscreenCtrlP)).on_click(cx.listener(|v, _, window, cx| v.hand_to_host(crate::file_menu::HostAction::Pin, window, cx))))
+            .child(IconButton::new("print", sharex_icons::app::PRINTER).disabled(self.config.services.print.is_none()).tooltip(tr(s::EditorView_PrintimageEllipsisCtrlShiftP)).on_click(cx.listener(|v, _, window, cx| v.hand_to_host(crate::file_menu::HostAction::Print, window, cx))))
+            .child(IconButton::new("upload", sharex_icons::app::CLOUD_UPLOAD).disabled(self.config.services.upload.is_none()).tooltip(tr(s::EditorView_UploadimageCtrlU)).on_click(cx.listener(|v, _, window, cx| v.hand_to_host(crate::file_menu::HostAction::Upload, window, cx))))
     }
 }
 
