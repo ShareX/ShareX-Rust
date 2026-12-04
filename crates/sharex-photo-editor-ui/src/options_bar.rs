@@ -231,9 +231,9 @@ impl PhotoEditorWindow {
         let weak = cx.entity().downgrade();
         let close = weak.clone();
         let handle = window.window_handle();
-        // A `ContextMenu` in the editor's menu look, 2 narrower after its text than the main menus (measured: 96 wide).
+        // A `ContextMenu` in the editor's menu look, 26 after its text (measured: 96 wide), 2 more than the main menus.
         let mut look = (*crate::menu_bar::menu_look(cx)).clone();
-        look.gesture_margin -= 2.0;
+        look.gesture_margin = 26.0;
         let look = Rc::new(look);
         let menu = cx.new(move |_| {
             sharex_ui::flyout::FlyoutMenu::new(

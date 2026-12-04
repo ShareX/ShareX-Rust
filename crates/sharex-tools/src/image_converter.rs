@@ -22,7 +22,8 @@
 //! - The written bytes are this crate's encoders, not Skia's. PNG honours the filter choice (the
 //!   `AllFilters` entry maps to the encoder's per-row adaptive pick) and the exact zlib level 0-9;
 //!   JPEG honours quality through libjpeg's quantization scaling and the 4:2:0, 4:2:2 or 4:4:4
-//!   subsampling (`jpeg-encoder`); lossy WebP is libwebp's at the quality, as Skia's is, and lossless
+//!   subsampling, averaging chroma as libjpeg does (`jpeg-encoder`); lossy WebP is libwebp's at the
+//!   quality with Skia's settings (method 3), and lossless
 //!   WebP is exact (VP8L). The lossless compression-effort option is accepted and recorded, as the
 //!   window sends it, but the lossless encoder has no effort knob.
 //! - Two tie-breaks .NET leaves unspecified are made deterministic: equal flat-run candidates leave
@@ -673,6 +674,9 @@ fn encode_jpeg<W: Write>(
         JpegSubsampling::Downsample422 => jpeg_encoder::SamplingFactor::R_4_2_2,
         JpegSubsampling::Downsample444 => jpeg_encoder::SamplingFactor::R_4_4_4,
     });
+    // Skia's libjpeg-turbo averages each block of chroma samples (`h2v2_downsample`, `h2v1_downsample`); the
+    // encoder's default takes the block's top-left sample.
+    encoder.set_chroma_subsampling_method(jpeg_encoder::ChromaSubsamplingMethod::Average);
     encoder.encode(rgb.as_raw(), w, h, jpeg_encoder::ColorType::Rgb).with_context(|| "failed to encode the image as JPEG")
 }
 
@@ -685,9 +689,14 @@ fn encode_webp<W: Write>(
     writer: &mut W,
 ) -> Result<()> {
     if !options.webp_lossless {
-        let quality = f32::from(options.quality.min(100));
+        // Skia's `SkWebpEncoder` settings: `WebPConfigPreset(WEBP_PRESET_DEFAULT, quality)` (libwebp's defaults at
+        // the quality) with method 3, where libwebp's default is 4.
+        let mut config = webp::WebPConfig::new().map_err(|()| anyhow::anyhow!("failed to set up the WebP encoder"))?;
+        config.lossless = 0;
+        config.quality = f32::from(options.quality.min(100));
+        config.method = 3;
         let encoded = webp::Encoder::from_rgba(image.as_raw(), image.width(), image.height())
-            .encode_simple(false, quality)
+            .encode_advanced(&config)
             .map_err(|e| anyhow::anyhow!("failed to encode the image as WebP: {e:?}"))?;
         return writer.write_all(&encoded).with_context(|| "failed to write the WebP image");
     }
