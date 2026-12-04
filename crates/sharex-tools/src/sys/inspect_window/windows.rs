@@ -177,7 +177,8 @@ fn compare_text(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
-pub fn window_at_point(x: i32, y: i32, top_level: bool) -> Handle {
+/// `ignored` (the Inspect window) is hidden while picking, so `WindowFromPoint` never finds it.
+pub fn window_at_point(x: i32, y: i32, top_level: bool, _ignored: Handle) -> Handle {
     let h = unsafe { WindowFromPoint(POINT { x, y }) };
     if top_level && !h.is_null() { unsafe { GetAncestor(h, GA_ROOT) as Handle } } else { h as Handle }
 }
@@ -200,6 +201,7 @@ pub fn details(handle: Handle) -> WindowDetails {
         ex_style,
         top_most: ex_style & WS_EX_TOPMOST != 0,
         opacity: opacity(h),
+        ..Default::default()
     }
 }
 
