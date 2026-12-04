@@ -15,6 +15,7 @@ use gpui::{
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
 use sharex_theme::Palette;
+use sharex_ui::text_undo::SetText as _;
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -96,10 +97,8 @@ impl DisplayDiagnosticsWindow {
         });
         let report = self.report.text.clone();
         // `CaretIndex = 0`.
-        self.text.update(cx, |state, cx| {
-            state.set_value(report, window, cx);
-            state.set_cursor_position(Position::new(0, 0), window, cx);
-        });
+        self.text.set_text(report, window, cx);
+        self.text.update(cx, |state, cx| state.set_cursor_position(Position::new(0, 0), window, cx));
         cx.notify();
     }
 

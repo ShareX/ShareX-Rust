@@ -26,6 +26,7 @@ use sharex_ui::form::{combo_list_weighted, switch_row};
 use sharex_ui::{dialog, fields, hsla, Theme};
 use std::path::PathBuf;
 use std::rc::Rc;
+use sharex_ui::text_undo::SetText as _;
 
 /// The FFmpeg executable the task uses, found or not.
 pub(crate) fn ffmpeg_path(task: &TaskSettings, cx: &App) -> PathBuf {
@@ -359,7 +360,7 @@ impl VideoThumbnailerWindow {
             if let Some(path) = paths.into_iter().next() {
                 let _ = this.update_in(cx, |this, window, cx| {
                     let text = path.to_string_lossy().into_owned();
-                    this.custom_folder.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+                    this.custom_folder.set_text(text.clone(), window, cx);
                     this.update(cx, |o| o.custom_output_directory = text);
                 });
             }
@@ -445,7 +446,7 @@ impl VideoThumbnailerWindow {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = number.clamp(number.get(&self.options)).to_string();
                 if state.read(cx).value() != value.as_str() {
-                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                    state.set_text(value, window, cx);
                 }
             }
             _ => {}
@@ -455,7 +456,7 @@ impl VideoThumbnailerWindow {
     fn step(&mut self, number: Number, up: bool, window: &mut Window, cx: &mut Context<Self>) {
         let value = number.clamp(number.get(&self.options).saturating_add(if up { 1 } else { -1 }));
         let index = Number::ALL.iter().position(|n| *n == number).unwrap_or(0);
-        self.numbers[index].update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+        self.numbers[index].set_text(value.to_string(), window, cx);
         self.update(cx, |o| number.set(o, value));
     }
 

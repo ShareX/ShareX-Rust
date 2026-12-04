@@ -28,6 +28,7 @@ use sharex_ui::{fields, flyout::dismiss_layer, hsla, icon, Theme};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use sharex_ui::text_undo::SetText as _;
 
 /// `TaskHelpers.OpenImageCombiner(imageFiles, taskSettings)`: opens a new window with `files` already added. The
 /// options come from `task`'s tools settings, and Combine images runs `task`'s after capture tasks.
@@ -231,7 +232,7 @@ impl ImageCombinerWindow {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = self.number(number).max(0).to_string();
                 if state.read(cx).value() != value.as_str() {
-                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                    state.set_text(value, window, cx);
                 }
             }
             _ => {}
@@ -242,7 +243,7 @@ impl ImageCombinerWindow {
     fn step_number(&mut self, number: Number, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.number(number).max(0);
         let value = current.saturating_add(delta).clamp(0, combiner::MAX_SPACE as i32);
-        self.number_input(number).update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+        self.number_input(number).set_text(value.to_string(), window, cx);
         if value != self.number(number) {
             self.set_number(number, value, window, cx);
         }

@@ -28,6 +28,7 @@ use sharex_theme::pixel_editor::{colors as pc, metrics as pm};
 use sharex_ui::hsla;
 
 use crate::window::PixelEditorWindow;
+use sharex_ui::text_undo::SetText as _;
 
 /// The layer names' column (`HeaderWidth`), the tags' and frame numbers' rows (`TagHeight`, `NumberHeight`).
 pub(crate) const HEADER_WIDTH: f32 = 176.0;
@@ -317,7 +318,7 @@ impl PixelEditorWindow {
             Some(v) => (v + if up { 10 } else { -10 }).clamp(1, 65535) as i32,
             None => if up { 1 } else { 65535 },
         };
-        state.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
+        state.set_text(next.to_string(), window, cx);
         self.set_frame_duration(next, cx);
         true
     }
@@ -355,7 +356,7 @@ impl PixelEditorWindow {
         let typing = state.read(cx).focus_handle(cx).is_focused(window);
         let shown = state.read(cx).value().trim().parse::<f64>().ok().map(|n| n.trunc() as i32);
         if !typing && value.is_some() && shown != value {
-            state.update(cx, |s, cx| s.set_value(value.map(|v| v.to_string()).unwrap_or_default(), window, cx));
+            state.set_text(value.map(|v| v.to_string()).unwrap_or_default(), window, cx);
         }
         state
     }

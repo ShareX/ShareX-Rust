@@ -19,6 +19,7 @@ use sharex_l10n::{main as m, tools as s, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_tools::image_resizer::{self as resizer, ImageResizeMode, ImageResizeOutputFormat};
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+use sharex_ui::text_undo::SetText as _;
 
 /// The background color's picker: Avalonia's `ColorPicker` with `IsAlphaEnabled="False" IsAlphaVisible="False"`
 /// (`ImageResizerWindow.axaml:152`).
@@ -381,7 +382,7 @@ impl ImageResizerWindow {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = (if is_width { self.width } else { self.height }).to_string();
                 if state.read(cx).value() != value.as_str() {
-                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                    state.set_text(value, window, cx);
                 }
             }
             _ => {}
@@ -394,7 +395,7 @@ impl ImageResizerWindow {
         let current = if is_width { self.width } else { self.height };
         let value = stepped_dimension(current, delta);
         let state = if is_width { self.width_input.clone() } else { self.height_input.clone() };
-        state.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+        state.set_text(value.to_string(), window, cx);
         if value != current {
             if is_width { self.width = value } else { self.height = value }
             self.options_changed(window, cx);
