@@ -62,7 +62,7 @@ impl EditorView {
                                 .text_color(hsla(p.text))
                                 .text_size(px(13.0))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .children(lines.into_iter().map(|l| div().child(l))),
+                                .children(lines.into_iter().map(|l| div().child(sharex_ui::line_text::wrapping(l)))),
                         ),
                 )
                 .into_any_element(),
@@ -259,7 +259,7 @@ impl EditorView {
                     .items_center()
                     .gap(px(25.0))
                     .child(div().text_size(px(40.0)).child("\u{26A0}\u{FE0F}"))
-                    .child(div().flex_1().min_w_0().child(tr(s::ConfirmationDialogView_Message))),
+                    .child(div().flex_1().min_w_0().child(sharex_ui::line_text::wrapping(tr(s::ConfirmationDialogView_Message)))),
             )
             .child(
                 div()

@@ -688,7 +688,7 @@ impl ImageConverterWindow {
                 .child(output)
                 .child(folder)
                 .when(!self.message.trim().is_empty(), |d| {
-                    d.child(tool_panel(p).child(div().font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text_secondary)).child(self.message.clone())))
+                    d.child(tool_panel(p).child(div().font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(self.message.clone()))))
                 })
                 .vertical_scroll_bar(&options_scroll, cx),
         )

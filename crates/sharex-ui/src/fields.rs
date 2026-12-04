@@ -291,7 +291,7 @@ pub fn empty_state(icon_key: &'static str, size: f32, color: Rgba8, text: impl I
         .justify_center()
         .gap(px(8.0))
         .child(icon(icon_key, size, color))
-        .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text.into()))
+        .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(crate::line_text::wrapping(text)))
 }
 
 /// Adapts a view callback to the `Fn(T, &mut Window, &mut App)` callbacks of the form controls.

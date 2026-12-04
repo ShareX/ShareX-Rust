@@ -362,7 +362,7 @@ impl PhotoEditorWindow {
                     form.slider_decimal(tr(s::EditorCommands_FuzzinessColon), 1.0, 200.0, fuzziness, 1.0, "0", window, cx);
                     // `TextBlock { FontSize = 11, TextWrapping = Wrap }` across the form.
                     let tip = tr(s::EditorCommands_ColorRangeTip);
-                    form.full(move |_, _, _| div().w_full().text_size(px(11.0)).child(tip).into_any_element());
+                    form.full(move |_, _, _| div().w_full().text_size(px(11.0)).child(sharex_ui::line_text::wrapping(tip)).into_any_element());
                 })
                 .into()
             },

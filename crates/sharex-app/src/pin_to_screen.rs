@@ -1054,7 +1054,7 @@ impl Render for StartupWindow {
                             ),
                     )
                     .when_some(self.error.clone(), |d, error| {
-                        d.child(div().mt(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(error))
+                        d.child(div().mt(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(sharex_ui::line_text::wrapping(error)))
                     })
                     .child(sharex_ui::dialog::size_to_content()),
             )

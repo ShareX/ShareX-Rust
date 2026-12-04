@@ -7,6 +7,10 @@
 //! [`crate::window_place`] centred (`super::note_startup`) is given that place, and the owner it is centred on, while
 //! it is still unmapped (`super::x11::place_before_map`). Wayland passes straight through: the compositor places
 //! windows there.
+//!
+//! It also wraps GPUI's text system ([`LeftToRightTextSystem`]): cosmic-text takes a paragraph's direction from its
+//! first strong character, so an Arabic caption's trailing "..." went to the left; every paragraph is laid out left to
+//! right instead, as on Windows and in C# (`sys::bidi_layout`, #1294).
 
 use futures_channel::oneshot;
 use gpui::{
@@ -25,11 +29,13 @@ use std::sync::Arc;
 
 pub fn application() -> gpui::Application {
     let inner = gpui::platform::current_platform(false);
-    gpui::Application::with_platform(Rc::new(PlacingPlatform { inner }))
+    let text_system = Arc::new(LeftToRightTextSystem { inner: inner.text_system() });
+    gpui::Application::with_platform(Rc::new(PlacingPlatform { inner, text_system }))
 }
 
 struct PlacingPlatform {
     inner: Rc<dyn Platform>,
+    text_system: Arc<LeftToRightTextSystem>,
 }
 
 impl Platform for PlacingPlatform {
@@ -63,7 +69,7 @@ impl Platform for PlacingPlatform {
         self.inner.foreground_executor()
     }
     fn text_system(&self) -> Arc<dyn PlatformTextSystem> {
-        self.inner.text_system()
+        self.text_system.clone()
     }
     fn run(&self, on_finish_launching: Box<dyn 'static + FnOnce()>) {
         self.inner.run(on_finish_launching)
@@ -287,6 +293,67 @@ impl Platform for PlacingPlatform {
     }
     fn on_keyboard_layout_change(&self, callback: Box<dyn FnMut()>) {
         self.inner.on_keyboard_layout_change(callback)
+    }
+}
+
+/// GPUI's cosmic-text text system, with every paragraph of right-to-left text laid out left to right: a left-to-right
+/// mark goes before each one, and its glyph comes out again (`super::bidi_layout`, #1294). Every other method passes
+/// through.
+struct LeftToRightTextSystem {
+    inner: Arc<dyn PlatformTextSystem>,
+}
+
+impl PlatformTextSystem for LeftToRightTextSystem {
+    fn layout_line(&self, text: &str, font_size: gpui::Pixels, runs: &[gpui::FontRun]) -> gpui::LineLayout {
+        let Some((marked, marks)) = super::bidi_layout::with_left_to_right_paragraphs(text) else {
+            return self.inner.layout_line(text, font_size, runs);
+        };
+        let layout = self.inner.layout_line(&marked, font_size, &super::bidi_layout::runs_with_marks(runs, &marks));
+        super::bidi_layout::without_marks(text, &marks, layout)
+    }
+
+    fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> anyhow::Result<()> {
+        self.inner.add_fonts(fonts)
+    }
+    fn set_missing_glyph_sink(&self, sink: Option<Arc<dyn gpui::MissingGlyphSink>>) {
+        self.inner.set_missing_glyph_sink(sink)
+    }
+    fn all_font_names(&self) -> Vec<String> {
+        self.inner.all_font_names()
+    }
+    fn font_id(&self, descriptor: &gpui::Font) -> anyhow::Result<gpui::FontId> {
+        self.inner.font_id(descriptor)
+    }
+    fn prewarm_fonts(&self, font_ids: &[gpui::FontId]) {
+        self.inner.prewarm_fonts(font_ids)
+    }
+    fn font_metrics(&self, font_id: gpui::FontId) -> gpui::FontMetrics {
+        self.inner.font_metrics(font_id)
+    }
+    fn typographic_bounds(&self, font_id: gpui::FontId, glyph_id: gpui::GlyphId) -> anyhow::Result<gpui::Bounds<f32>> {
+        self.inner.typographic_bounds(font_id, glyph_id)
+    }
+    fn advance(&self, font_id: gpui::FontId, glyph_id: gpui::GlyphId) -> anyhow::Result<gpui::Size<f32>> {
+        self.inner.advance(font_id, glyph_id)
+    }
+    fn glyph_for_char(&self, font_id: gpui::FontId, ch: char) -> Option<gpui::GlyphId> {
+        self.inner.glyph_for_char(font_id, ch)
+    }
+    fn glyph_raster_bounds(&self, params: &gpui::RenderGlyphParams) -> anyhow::Result<gpui::Bounds<gpui::DevicePixels>> {
+        self.inner.glyph_raster_bounds(params)
+    }
+    fn rasterize_glyph(
+        &self,
+        params: &gpui::RenderGlyphParams,
+        raster_bounds: gpui::Bounds<gpui::DevicePixels>,
+    ) -> anyhow::Result<(gpui::Size<gpui::DevicePixels>, Vec<u8>)> {
+        self.inner.rasterize_glyph(params, raster_bounds)
+    }
+    fn recommended_rendering_mode(&self, font_id: gpui::FontId, font_size: gpui::Pixels) -> gpui::TextRenderingMode {
+        self.inner.recommended_rendering_mode(font_id, font_size)
+    }
+    fn glyph_dilation_for_color(&self, color: gpui::Hsla) -> u8 {
+        self.inner.glyph_dilation_for_color(color)
     }
 }
 
@@ -636,5 +703,38 @@ impl PlatformWindow for FixedSizeWindow {
     }
     fn a11y_update_window_bounds(&self) {
         self.inner.a11y_update_window_bounds()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The glyph indices of `text` as the wrapper lays it out in a font with Arabic, left to right.
+    fn indices(text_system: &LeftToRightTextSystem, text: &str) -> Vec<usize> {
+        let font_id = text_system.font_id(&gpui::font("DejaVu Sans")).or_else(|_| text_system.font_id(&gpui::font("Noto Sans"))).unwrap();
+        let layout = text_system.layout_line(text, gpui::px(20.0), &[gpui::FontRun { len: text.len(), font_id }]);
+        assert_eq!(layout.len, text.len());
+        let mut glyphs: Vec<(f32, usize)> =
+            layout.runs.iter().flat_map(|r| r.glyphs.iter()).map(|g| (f32::from(g.position.x), g.index)).collect();
+        glyphs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        glyphs.into_iter().map(|g| g.1).collect()
+    }
+
+    /// An all-Arabic caption keeps its trailing "..." on the right, and a Latin word before Arabic stays on the left,
+    /// as on Windows and in C#; Latin text lays out as GPUI lays it out.
+    #[test]
+    fn paragraphs_are_left_to_right() {
+        let text_system = LeftToRightTextSystem { inner: gpui::platform::current_platform(true).text_system() };
+        let caption = "إعدادات التطبيق...";
+        let order = indices(&text_system, caption);
+        let dots = caption.find("...").unwrap();
+        assert_eq!(order[order.len() - 3..], [dots, dots + 1, dots + 2], "{order:?}");
+        assert_eq!(order[order.len() - 4], 0, "the first letter just left of the dots: {order:?}");
+        let mixed = "مرحبا ShareX";
+        let order = indices(&text_system, mixed);
+        assert_eq!(*order.last().unwrap(), mixed.len() - 1, "ShareX on the right after the Arabic: {order:?}");
+        let latin = "Application settings...";
+        assert_eq!(indices(&text_system, latin), (0..latin.len()).collect::<Vec<_>>());
     }
 }

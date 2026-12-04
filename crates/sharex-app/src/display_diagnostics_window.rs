@@ -221,7 +221,7 @@ impl DisplayDiagnosticsWindow {
                             .gap(px(2.0))
                             // `TextBlock.section-heading`. Avalonia rounds the lines up to whole pixels: 15px to 20, 13px to 18.
                             .child(div().text_size(px(15.0)).line_height(px(20.0)).text_color(hsla(p.text)).child(tr(m::DisplayDiagnosticsWindow_DisplayLayout)))
-                            .child(div().line_height(px(18.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::DisplayDiagnosticsWindow_Description))),
+                            .child(div().line_height(px(18.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(tr(m::DisplayDiagnosticsWindow_Description)))),
                     ),
             )
             .child(layout_view(&self.report.monitors, self.report.cursor, width, theme, window))

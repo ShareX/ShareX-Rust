@@ -337,7 +337,7 @@ impl Render for BorderlessWindow {
             .child(div().flex().items_center().gap(px(10.0)).child(row_label(tr(t::BorderlessWindowWindow_Window_list), &p)).child(self.combo(&p, window, cx)))
             .child(div().mt(px(10.0)).flex().items_center().gap(px(10.0)).child(row_label(tr(t::BorderlessWindowWindow_Window_title), &p)).child(title_box))
             .when(!self.error.is_empty(), |d| {
-                d.child(div().ml(px(110.0)).mt(px(8.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(self.error.clone()))
+                d.child(div().ml(px(110.0)).mt(px(8.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(sharex_ui::line_text::wrapping(self.error.clone())))
             });
         let s = &self.settings;
         let options_panel = tool_panel(&p)

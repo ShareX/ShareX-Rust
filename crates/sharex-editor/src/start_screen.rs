@@ -178,7 +178,7 @@ impl EditorView {
                     .items_center()
                     .gap(px(12.0))
                     .child(icon(sharex_icons::app::CIRCLE_X, 18.0, p.text))
-                    .child(div().flex_1().min_w_0().child(status.clone())),
+                    .child(div().flex_1().min_w_0().child(sharex_ui::line_text::wrapping(status.clone()))),
             );
         }
         left = left
@@ -244,7 +244,7 @@ impl EditorView {
         let mut list = div().flex().flex_col().gap(px(4.0));
         if recent.is_empty() {
             list = list.child(
-                div().p(px(12.0)).rounded(px(4.0)).border_1().border_color(hsla(p.border)).bg(hsla(p.background_popup)).text_color(hsla(p.text_secondary)).child(tr(s::StartScreenDialogView_NoRecentImageFiles)),
+                div().p(px(12.0)).rounded(px(4.0)).border_1().border_color(hsla(p.border)).bg(hsla(p.background_popup)).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(tr(s::StartScreenDialogView_NoRecentImageFiles))),
             );
         }
         for (i, path) in recent.into_iter().enumerate() {

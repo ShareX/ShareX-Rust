@@ -228,7 +228,7 @@ impl DebugLogWindow {
                     // `TextBlock.section-heading`.
                     .child(div().flex_1().text_size(px(15.0)).text_color(hsla(p.text)).child(tr(m::DebugLogWindow_UploadPrompt))),
             )
-            .child(div().font_weight(FontWeight::NORMAL).child(tr(m::MainForm_UploadDebugLogWarning)))
+            .child(div().font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(tr(m::MainForm_UploadDebugLogWarning))))
             .child(
                 div()
                     .flex()

@@ -19,6 +19,8 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("sharex-ui/src/lib.rs", "gpui::font(", "Font { features: features(), ..gpui::font(family) }"),
     // GPUI's text system wrapped on Windows: the pass-through, and one glyph's advance inside a cluster it mirrors (#1284).
     ("sharex-ui/src/sys/windows.rs", ".advance(", "self.inner.advance(font_id, glyph_id)"),
+    // GPUI's text system wrapped on Linux: the pass-through (#1294).
+    ("sharex-ui/src/sys/linux_platform.rs", ".advance(", "self.inner.advance(font_id, glyph_id)"),
 ];
 
 const PATTERNS: &[(&str, &str)] = &[

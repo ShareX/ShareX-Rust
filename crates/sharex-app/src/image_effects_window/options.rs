@@ -734,7 +734,7 @@ impl ImageEffectsWindow {
                         .w(px(140.0))
                         .flex_none()
                         .font_weight(FontWeight::NORMAL)
-                        .child(fx::prop_label(prop));
+                        .child(sharex_ui::line_text::wrapping(fx::prop_label(prop)));
                     if !description.is_empty() {
                         let tip = SharedString::from(description);
                         label = label.tip(tip.clone());
@@ -762,7 +762,7 @@ impl ImageEffectsWindow {
                 ),
             )
             .when(!self.validation.is_empty(), |d| {
-                d.child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(self.validation.clone()))
+                d.child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(sharex_ui::line_text::wrapping(self.validation.clone())))
             })
     }
 }

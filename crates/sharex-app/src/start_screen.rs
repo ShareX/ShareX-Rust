@@ -1066,7 +1066,7 @@ impl Render for StartScreen {
                             .font_weight(FontWeight::BOLD)
                             .text_align(TextAlign::Center)
                             .text_color(hsla(p.text_secondary))
-                            .child(tr(m::StartScreen_ThankYou)),
+                            .child(sharex_ui::line_text::wrapping(tr(m::StartScreen_ThankYou))),
                     ),
             )
             .child(Self::section(remove_trailing_colon(tr(m::ApplicationSettingsWindow_ThemeLabel)), lh, &p))
@@ -1105,7 +1105,7 @@ impl Render for StartScreen {
                 },
                 |_, _, _, _| {},
             ).absolute().inset_0())
-            .child(text_block(12.0, lh).flex_1().min_w_0().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::StartScreen_SettingsNote)))
+            .child(text_block(12.0, lh).flex_1().min_w_0().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(tr(m::StartScreen_SettingsNote))))
             .child(
                 primary_button("start-get-started", tr(m::StartScreen_GetStarted), 8.0, GET_STARTED_HEIGHT, 24.0, 8.0, &p)
                     .on_click(cx.listener(|this, _, window, cx| this.get_started(window, cx)))
@@ -1182,7 +1182,7 @@ fn check_box(label: &'static str, checked: bool, lh: f32, p: &Palette) -> gpui::
         .gap(px(8.0))
         .cursor_pointer()
         .child(boxed)
-        .child(text_block(13.0, lh).min_w_0().text_color(hsla(p.text_secondary)).child(label))
+        .child(text_block(13.0, lh).min_w_0().text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(label)))
 }
 
 /// What a choice list is named for screen readers: its section title (the C# lists have no name, D034).

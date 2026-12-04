@@ -835,7 +835,7 @@ impl Render for VideoTrimmerWindow {
             ))
             .child(progress)
             .child(selection)
-            .child(if self.status.is_empty() { div().h(px(0.0)) } else { div().font_weight(FontWeight::NORMAL).child(self.status.clone()) });
+            .child(if self.status.is_empty() { div().h(px(0.0)) } else { div().font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(self.status.clone())) });
 
         // The trim mode and the export.
         let primary_enabled = self.exporting || self.can_trim();

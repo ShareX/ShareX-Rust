@@ -668,7 +668,7 @@ impl PhotoEditorWindow {
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
-                    .child(div().child(tr(s::BrushesPanel_SelectPaintingTool).to_string()))
+                    .child(div().child(sharex_ui::line_text::wrapping(tr(s::BrushesPanel_SelectPaintingTool).to_string())))
                     .child(presets),
             );
         // The `ScrollViewer`'s bar.

@@ -511,7 +511,7 @@ impl Render for VideoPlayerWindow {
                         .items_center()
                         .gap(px(16.0))
                         .child(icon(i::FILM, 40.0, p.text_secondary))
-                        .child(div().font_weight(FontWeight::NORMAL).text_center().child(self.status.clone()))
+                        .child(div().font_weight(FontWeight::NORMAL).text_center().child(sharex_ui::line_text::wrapping(self.status.clone())))
                         .when(self.loading, |d| d.child(busy_bar(&p))),
                 )
         });
