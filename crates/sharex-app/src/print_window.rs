@@ -172,7 +172,9 @@ pub fn show(image: Arc<RgbaImage>, settings: PrintSettings, preview_only: bool, 
 fn open(image: Arc<RgbaImage>, settings: PrintSettings, preview_only: bool, owner: Option<Owner>, cx: &mut App) {
     let place = owner.as_ref().map(|o| o.place);
     let (owner_rect, display) = place.unwrap_or((None, None));
-    let bounds = sharex_ui::window_place::centered_on_owner(owner_rect, display, size(px(470.0), px(330.0)), cx);
+    // Tall enough for the content at 100% and 150%: the header (about 70), the panel (about 250) and the buttons (about
+    // 54). A height that is too small clipped the buttons where the content fit does not run (Linux, S1 bug 7).
+    let bounds = sharex_ui::window_place::centered_on_owner(owner_rect, display, size(px(470.0), px(380.0)), cx);
     let placement = placement(place.as_ref());
     let title = SharedString::from(tr(h::PrintWindow_Title));
     let options = gpui::WindowOptions {
