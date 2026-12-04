@@ -296,14 +296,7 @@ fn labeled(label: &str, p: &Palette, control: gpui::Div) -> gpui::Div {
         .flex()
         .items_center()
         .gap(px(8.0))
-        .child(
-            div()
-                .w(px(190.0))
-                .flex_none()
-                .font_weight(FontWeight::NORMAL)
-                .text_color(hsla(p.text))
-                .child(SharedString::from(label.to_string())),
-        )
+        .child(sharex_ui::settings::row_label(190.0, hsla(p.text)).child(SharedString::from(label.to_string())))
         .child(control)
 }
 

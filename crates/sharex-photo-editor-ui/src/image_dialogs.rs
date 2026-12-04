@@ -692,7 +692,7 @@ impl PhotoEditorWindow {
         let Some(i) = self.docs.iter().position(|e| e.id == id) else { return };
         let stem = Path::new(&self.docs[i].doc.title).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let name = format!("{stem}{}", choice.extension());
-        self.pick_save_path(Some(id), name, false, window, cx, move |v, path, window, cx| {
+        self.pick_save_path(Some(id), tr(s::EditorCommands_ExportAs), name, false, window, cx, move |v, path, window, cx| {
             let (Some(path), Some(i)) = (path, v.docs.iter().position(|e| e.id == id)) else { return };
             let doc = &v.docs[i].doc;
             let flat = compositor::flatten(doc);

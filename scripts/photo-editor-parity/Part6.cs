@@ -12,7 +12,7 @@ static class Part6
     /// <summary>The files both sides write: name, and whether the pixels are opaque.</summary>
     public static readonly (string Name, bool Opaque)[] Files =
     [
-        ("png.png", false), ("jpeg.jpg", true), ("lossless.webp", false), ("bmp.bmp", false), ("opaque.bmp", true), ("gif.gif", false), ("tiff.tif", false)
+        ("png.png", false), ("jpeg.jpg", true), ("lossless.webp", false), ("lossy.webp", false), ("bmp.bmp", false), ("opaque.bmp", true), ("gif.gif", false), ("tiff.tif", false)
     ];
 
     static SKBitmap Source(bool opaque)
@@ -46,9 +46,7 @@ static class Part6
             File.WriteAllBytes(Path.Combine(io, "orientation6.jpg"), WithOrientation(File.ReadAllBytes(jpeg), 6));
             File.WriteAllBytes(Path.Combine(io, "orientation2.jpg"), WithOrientation(File.ReadAllBytes(jpeg), 2));
         }
-        // Files only C# writes: lossy WebP (the Rust encoder is lossless only), an icon holding a PNG, and a project
-        // whose document.json is damaged inside the zip.
-        using (SKBitmap source = Source(false)) ImageIO.SaveBitmap(source, Path.Combine(io, "lossy.webp"), 90);
+        // Files only C# writes: an icon holding a PNG, and a project whose document.json is damaged inside the zip.
         byte[] png = File.ReadAllBytes(Path.Combine(io, "cs_png.png"));
         byte[] ico = [0, 0, 1, 0, 1, 0, 12, 9, 0, 0, 1, 0, 32, 0, .. BitConverter.GetBytes(png.Length), 22, 0, 0, 0, .. png];
         File.WriteAllBytes(Path.Combine(io, "icon.ico"), ico);

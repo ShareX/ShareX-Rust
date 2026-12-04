@@ -1,8 +1,8 @@
 //! The save dialog with file types ([`crate::save_dialog`]) on Linux: the XDG desktop portal's FileChooser, which GPUI's
 //! own save prompt asks too, with a filter for each type, starting on the suggested name's. A name typed without an
 //! extension gets the starting type's: the portal's answer doesn't say which type was chosen. Like GPUI's prompt, it
-//! opens over the active ShareX window, titled "Save File". When the portal can't be asked, GPUI's prompt opens instead,
-//! which reports what is missing.
+//! opens over the active ShareX window, with the caller's title or else "Save File" as GPUI's has. When the portal can't
+//! be asked, GPUI's prompt opens instead, which reports what is missing.
 
 use super::dialog_types::{existing_directory, with_default_extension};
 use super::linux_portal::{file_uri_path, filter, owner_identifier};
@@ -11,16 +11,17 @@ use ashpd::desktop::file_chooser::{FileFilter, SaveFileRequest};
 use ashpd::WindowIdentifier;
 use std::path::Path;
 
-pub(crate) fn prompt_for_new_path(directory: &Path, suggested_name: Option<&str>, types: &[FileType], cx: &gpui::App) -> SaveReceiver {
+pub(crate) fn prompt_for_new_path(directory: &Path, suggested_name: Option<&str>, types: &[FileType], title: Option<&str>, cx: &gpui::App) -> SaveReceiver {
     let (sender, receiver) = futures_channel::oneshot::channel();
     let directory = directory.to_path_buf();
     let suggested_name = suggested_name.map(str::to_owned);
     let types = types.to_vec();
+    let title = title.unwrap_or("Save File").to_owned();
     let owner = cx.active_window();
     cx.spawn(async move |cx| {
         let parent = owner_identifier(owner, cx).await;
         let start = initial_type(&types, suggested_name.as_deref());
-        let result = match ask(parent, &directory, suggested_name.as_deref(), &types, start).await {
+        let result = match ask(parent, &title, &directory, suggested_name.as_deref(), &types, start).await {
             Ok(Some(uri)) => match file_uri_path(&uri) {
                 Some(path) => Ok(Some(with_default_extension(path, types.get(start)))),
                 None => Err(anyhow::anyhow!("the save dialog answered with a location that is not a local file: {uri}")),
@@ -39,10 +40,9 @@ pub(crate) fn prompt_for_new_path(directory: &Path, suggested_name: Option<&str>
 }
 
 /// Asks the portal, over `parent` when there is one; the chosen file's URI, or `None` when the dialog was cancelled.
-async fn ask(parent: Option<WindowIdentifier>, directory: &Path, suggested_name: Option<&str>, types: &[FileType], start: usize) -> anyhow::Result<Option<String>> {
+async fn ask(parent: Option<WindowIdentifier>, title: &str, directory: &Path, suggested_name: Option<&str>, types: &[FileType], start: usize) -> anyhow::Result<Option<String>> {
     let filters: Vec<FileFilter> = types.iter().map(filter).collect();
-    // GPUI's prompt's title; `save_dialog` has no title of its own yet (the C# dialogs each set one).
-    let mut request = SaveFileRequest::default().identifier(parent).modal(true).title("Save File").filters(filters.clone());
+    let mut request = SaveFileRequest::default().identifier(parent).modal(true).title(title).filters(filters.clone());
     if let Some(folder) = existing_directory(directory) {
         request = request.current_folder(folder)?;
     }
