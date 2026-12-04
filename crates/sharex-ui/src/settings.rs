@@ -370,15 +370,17 @@ pub struct Card {
     pub search_terms: Vec<SharedString>,
     /// A hotkey's "Override ... settings" card (`Border.override-card`) rather than a `section-card`.
     pub override_card: bool,
+    /// Labels stay on one line, cut at the column's edge (`LabelColumn::single_line`), rather than wrapping.
+    pub single_line_labels: bool,
 }
 
 impl Card {
     pub fn new(title: impl Into<SharedString>, rows: Vec<Row>) -> Self {
-        Self { title: Some(title.into()), rows, label_width: 190.0, bare: false, spacing: 4.0, search_terms: Vec::new(), override_card: false }
+        Self { title: Some(title.into()), rows, label_width: 190.0, bare: false, spacing: 4.0, search_terms: Vec::new(), override_card: false, single_line_labels: false }
     }
 
     pub fn untitled(rows: Vec<Row>) -> Self {
-        Self { title: None, rows, label_width: 190.0, bare: false, spacing: 4.0, search_terms: Vec::new(), override_card: false }
+        Self { title: None, rows, label_width: 190.0, bare: false, spacing: 4.0, search_terms: Vec::new(), override_card: false, single_line_labels: false }
     }
 
     /// The card of a hotkey's "Override ... settings" check box (`OverrideCard`, `Border.override-card`): outlined in
@@ -395,6 +397,18 @@ impl Card {
     pub fn label_width(mut self, width: f32) -> Self {
         self.label_width = width;
         self
+    }
+
+    /// Keeps the labels on one line, cut at the column's edge, as a `Grid` of `TextBlock`s with the default
+    /// `TextWrapping="NoWrap"` shows them (`LabelColumn::single_line`).
+    pub fn single_line_labels(mut self) -> Self {
+        self.single_line_labels = true;
+        self
+    }
+
+    /// The card's label column.
+    fn label_column(&self) -> LabelColumn {
+        if self.single_line_labels { LabelColumn::single_line(self.label_width) } else { LabelColumn::wrapping(self.label_width) }
     }
 
     /// The space between the rows (`StackPanel Spacing`).
@@ -875,7 +889,7 @@ impl SettingsView {
         state
     }
 
-    fn row(&mut self, key: String, row: &Row, label_width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&mut self, key: String, row: &Row, label_column: LabelColumn, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = Theme::get(cx).palette.clone();
         let d = self.density.clone().unwrap_or_else(|| Theme::get(cx).density.clone());
         let control_h = d.settings_control_min_height;
@@ -883,7 +897,7 @@ impl SettingsView {
         // `stretch`: the control fills the rest of the row (a `TextBox` in the grid's `*` column).
         let labeled = |label: &Option<SharedString>, control: AnyElement, stretch: bool| -> AnyElement {
             match label {
-                Some(l) => labeled_row(l.clone(), label_width, hsla(p.text), control, stretch),
+                Some(l) => labeled_row_in(l.clone(), label_column, hsla(p.text), control, stretch),
                 None => control,
             }
         };
@@ -1263,7 +1277,7 @@ impl SettingsView {
                 }
                 labeled(label, wrapper.into_any_element(), false)
             }
-            Row::Visible { row, .. } | Row::Searched { row, .. } => self.row(key, row, label_width, window, cx),
+            Row::Visible { row, .. } | Row::Searched { row, .. } => self.row(key, row, label_column, window, cx),
             this_row @ Row::Tip { text, when, row, .. } => {
                 // A bound tip is there only while its condition holds, and then on a disabled row too
                 // (`BindDisabledTip`). Otherwise a disabled row shows none (`ToolTip.ShowOnDisabled` is off: a hotkey
@@ -1275,7 +1289,7 @@ impl SettingsView {
                 let id = SharedString::from(format!("{key}-tip"));
                 let tip = Rc::new(RowTip { key: id.clone(), text: text.clone(), shown, taken: std::cell::Cell::new(false) });
                 let control = with_row_tip(tip.clone(), || {
-                    if set { crate::a11y::with_help(text.clone(), || self.row(key, row, label_width, window, cx)) } else { self.row(key, row, label_width, window, cx) }
+                    if set { crate::a11y::with_help(text.clone(), || self.row(key, row, label_column, window, cx)) } else { self.row(key, row, label_column, window, cx) }
                 });
                 if tip.taken.get() {
                     return control;
@@ -1338,13 +1352,46 @@ fn with_row_tip<R>(tip: Rc<RowTip>, build: impl FnOnce() -> R) -> R {
 /// `Grid`, which has no background, so only its children take the pointer): measured on the reference (#1104), the
 /// label takes the pointer only in its text's ink ([`crate::rounded_text::over_ink`]), and the 8px gap, the rest of
 /// the label's column and the row right of a combo box show no tip.
+///
+/// The label wraps in its column; a [`Card::single_line_labels`] card keeps its labels on one line.
 pub fn labeled_row(label: impl Into<SharedString>, label_width: f32, color: gpui::Hsla, control: AnyElement, stretch: bool) -> AnyElement {
+    labeled_row_in(label, LabelColumn::wrapping(label_width), color, control, stretch)
+}
+
+/// The label column of a settings row: its width, and whether a label too long for it wraps or stays on one line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LabelColumn {
+    width: f32,
+    single_line: bool,
+}
+
+impl LabelColumn {
+    /// A label that wraps in the column; right-to-left text breaks in reading order (#1269, #1291).
+    fn wrapping(width: f32) -> Self {
+        Self { width, single_line: false }
+    }
+
+    /// A `TextBlock` with the default `TextWrapping="NoWrap"` and no `TextTrimming`: one line, laid out from the
+    /// column's left edge and cut hard at its right edge, with no ellipsis (Application settings' Tray actions,
+    /// measured on the reference at 100% and 150% in English, German and Arabic, #1315). Right-to-left text keeps its
+    /// reading order on the line, so the part cut off is its start.
+    fn single_line(width: f32) -> Self {
+        Self { width, single_line: true }
+    }
+}
+
+/// [`labeled_row`] in a [`LabelColumn`].
+fn labeled_row_in(label: impl Into<SharedString>, column: LabelColumn, color: gpui::Hsla, control: AnyElement, stretch: bool) -> AnyElement {
     use crate::tooltip::TooltipExt as _;
     let label: SharedString = label.into();
     // One row takes its tip, once.
     let tip = ROW_TIP.with(|t| t.borrow_mut().take());
-    // Right-to-left text breaks its lines in reading order (#1269, #1291).
-    let shown = crate::line_text::wrapping(label.clone());
+    let shown = if column.single_line {
+        label.clone().into_any_element()
+    } else {
+        // Right-to-left text breaks its lines in reading order (#1269, #1291).
+        crate::line_text::wrapping(label.clone())
+    };
     let text = match &tip {
         Some(tip) if tip.shown => {
             let (id, text) = (SharedString::from(format!("{}-label", tip.key)), tip.text.clone());
@@ -1366,7 +1413,15 @@ pub fn labeled_row(label: impl Into<SharedString>, label_width: f32, color: gpui
         .flex()
         .items_center()
         .gap(px(8.0))
-        .child(div().w(px(label_width)).flex_none().font_weight(FontWeight::NORMAL).text_color(color).child(text))
+        .child(
+            div()
+                .w(px(column.width))
+                .flex_none()
+                .font_weight(FontWeight::NORMAL)
+                .text_color(color)
+                .when(column.single_line, |d| d.whitespace_nowrap().overflow_hidden())
+                .child(text),
+        )
         .child(control)
         .into_any_element()
 }
@@ -1782,7 +1837,7 @@ impl Render for SettingsView {
                         }
                         continue;
                     }
-                    children.push(self.row(key, row, card.label_width, window, cx).into_any_element());
+                    children.push(self.row(key, row, card.label_column(), window, cx).into_any_element());
                 }
                 // A spacing between device pixels (the Tray actions card's 6 at 125%): Avalonia's `StackPanel` rounds
                 // each child's start, not each gap, so the gaps come from the rows' measured heights (#1123).
@@ -2085,6 +2140,40 @@ mod tests {
         let off = row_tip(false);
         with_row_tip(off.clone(), || labeled_row("Label", 210.0, gpui::black(), div().into_any_element(), true));
         assert!(off.taken.get());
+    }
+
+    #[test]
+    fn a_card_keeps_its_labels_on_one_line_only_when_asked() {
+        let card = Card::new("Tray actions", Vec::new()).label_width(220.0);
+        assert_eq!(card.label_column(), LabelColumn::wrapping(220.0));
+        assert_eq!(card.single_line_labels().label_column(), LabelColumn::single_line(220.0));
+    }
+
+    /// One labeled row, its label in `column`, framed so its bounds can be read.
+    struct OneRow(LabelColumn);
+
+    impl Render for OneRow {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::border::set_scale(window);
+            let label = "On tray icon double left click, with a label far longer than its column:";
+            div().w(px(600.0)).child(div().debug_selector(|| "row".into()).child(labeled_row_in(label, self.0, gpui::black(), div().w(px(100.0)).h(px(4.0)).into_any_element(), false)))
+        }
+    }
+
+    #[gpui::test]
+    fn a_single_line_label_stays_one_line_where_a_wrapping_one_breaks(cx: &mut gpui::TestAppContext) {
+        let height = |column: LabelColumn, cx: &mut gpui::TestAppContext| {
+            let (_, cx) = cx.add_window_view(|_, _| OneRow(column));
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.debug_bounds("row").expect("the row is drawn").size.height
+        };
+        let one = height(LabelColumn::single_line(220.0), cx);
+        let wrapped = height(LabelColumn::wrapping(220.0), cx);
+        // The cut line is as high as a label that fits; the wrapping one takes two lines or more.
+        assert!(wrapped >= one * 2.0 - px(1.0), "one line {one:?}, wrapped {wrapped:?}");
+        let (_, short) = cx.add_window_view(|_, _| OneRow(LabelColumn::single_line(600.0)));
+        short.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(short.debug_bounds("row").expect("the row is drawn").size.height, one);
     }
 
     #[test]
