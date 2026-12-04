@@ -114,6 +114,7 @@ pub mod video_thumbnailer_window;
 pub mod trimmer_timeline;
 pub mod video_trimmer_window;
 pub mod watch_folders;
+pub(crate) mod window_drag;
 pub mod tray;
 pub(crate) mod tray_menu;
 

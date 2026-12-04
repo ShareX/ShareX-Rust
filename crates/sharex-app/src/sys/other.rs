@@ -32,10 +32,19 @@ pub use no_accent::*;
 /// The taskbar button's progress: nothing outside Windows, as in the reference.
 pub fn set_taskbar_progress(_native_handle: isize, _progress: super::TaskbarProgress) {}
 
-/// The monitors' work areas: not read here yet, so callers use the monitor bounds (macOS keeps the menu bar and the
-/// Dock in them; Linux desktops their panels).
+/// Every monitor's bounds and work area in desktop pixels, where the system reports them: on X11 the desktop's
+/// `_NET_WORKAREA` cut to each monitor, as Avalonia's X11 backend gives `Screen.WorkingArea`. None on macOS and Wayland,
+/// so callers use the monitor bounds there (macOS keeps the menu bar and the Dock in them; Wayland desktops their panels).
 pub fn monitor_work_areas() -> Vec<(super::DesktopRect, super::DesktopRect)> {
-    Vec::new()
+    let Some(work) = sharex_ui::native::work_area() else { return Vec::new() };
+    sharex_capture::monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let bounds = (m.bounds.x, m.bounds.y, m.bounds.width as i32, m.bounds.height as i32);
+            (bounds, crate::platform::work_area_on(bounds, Some(work)))
+        })
+        .collect()
 }
 
 /// Showing a popup by its native handle is only done on Windows (see the Windows version); elsewhere windows have no
