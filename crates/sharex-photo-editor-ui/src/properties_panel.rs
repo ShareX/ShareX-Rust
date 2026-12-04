@@ -24,6 +24,7 @@ use sharex_ui::hsla;
 
 use crate::controls;
 use crate::window::PhotoEditorWindow;
+use sharex_ui::text_undo::SetText as _;
 
 /// How long slider changes settle before they are one history step (`_commitTimer`).
 const SETTLE_MS: u64 = 600;
@@ -839,7 +840,7 @@ impl PhotoEditorWindow {
         let focused = gpui::Focusable::focus_handle(state.read(cx), cx).is_focused(window);
         if !focused && state.read(cx).value() != content {
             let text = content.to_string();
-            state.update(cx, |s, cx| s.set_value(text, window, cx));
+            state.set_text(text, window, cx);
         }
         let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
         let inset = gpui::component::Size::XSmall.input_px();

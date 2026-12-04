@@ -10,6 +10,7 @@ use sharex_photo_editor::{image_io, PhotoDocument};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use sharex_ui::text_undo::SetText as _;
 
 /// What a save calls when it's done: whether the document was saved.
 pub type Then = Box<dyn FnOnce(&mut PhotoEditorWindow, bool, &mut Window, &mut Context<PhotoEditorWindow>)>;
@@ -380,7 +381,7 @@ impl QualityForm {
                     InputEvent::Blur if !gpui::Focusable::focus_handle(input.read(cx), cx).is_focused(window) => {
                         let shown = q.get().to_string();
                         if input.read(cx).value().trim() != shown {
-                            input.update(cx, |state, cx| state.set_value(shown, window, cx));
+                            input.set_text(shown, window, cx);
                         }
                     }
                     // Enter goes on to the dialog, whose default button takes it.
@@ -403,7 +404,7 @@ impl Render for QualityForm {
                 return;
             }
             q.set(v);
-            input.update(cx, |state, cx| state.set_value(v.to_string(), window, cx));
+            input.set_text(v.to_string(), window, cx);
             let _ = view.update(cx, |_, cx| cx.notify());
         }, cx);
         let input_focus = gpui::Focusable::focus_handle(self.input.read(cx), cx);
@@ -423,7 +424,7 @@ impl Render for QualityForm {
                     return;
                 }
                 q.set(v);
-                input.update(cx, |state, cx| state.set_value(v.to_string(), window, cx));
+                input.set_text(v.to_string(), window, cx);
                 cx.notify();
             })
         };

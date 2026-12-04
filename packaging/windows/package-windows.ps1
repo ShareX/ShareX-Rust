@@ -33,7 +33,7 @@ if (-not $Version) {
 $targetTriple = if ($Arch -eq "arm64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
 if (-not $PrebuiltDir) {
     Write-Host "Building ShareX $Version for $targetTriple (profile=dist)..."
-    & cargo build --manifest-path $cargoTomlPath --profile dist --target $targetTriple -p sharex -p sharex-native-messaging-host --locked
+    & cargo build --manifest-path $cargoTomlPath --profile dist --target $targetTriple -p sharex -p sharex-trigger -p sharex-native-messaging-host --locked
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build failed with exit code $LASTEXITCODE"
     }
@@ -41,7 +41,7 @@ if (-not $PrebuiltDir) {
 }
 
 $resolvedPrebuilt = (Resolve-Path $PrebuiltDir).Path
-foreach ($requiredExe in @("sharex.exe", "sharex-native-messaging-host.exe")) {
+foreach ($requiredExe in @("sharex.exe", "sharex-trigger.exe", "sharex-native-messaging-host.exe")) {
     $exePath = Join-Path $resolvedPrebuilt $requiredExe
     if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
         throw "Missing prebuilt Windows binary: $exePath"
@@ -62,6 +62,12 @@ if (-not (Test-Path -LiteralPath $ijgNotice -PathType Leaf)) {
     throw "Missing $ijgNotice (sharex-tools' build script writes it)"
 }
 
+# Every crate's and other third-party notice, written by scripts/third-party-notices.py (#1354).
+$notices = Join-Path $repoRoot "packaging\ThirdPartyNotices.txt"
+if (-not (Test-Path -LiteralPath $notices -PathType Leaf)) {
+    throw "Missing $notices (scripts/third-party-notices.py writes it)"
+}
+
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 $resolvedOutput = (Resolve-Path $OutputDir).Path
 
@@ -71,12 +77,14 @@ New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
 
 try {
     Copy-Item -LiteralPath (Join-Path $resolvedPrebuilt "sharex.exe") -Destination (Join-Path $stageDir "sharex.exe") -Force
+    Copy-Item -LiteralPath (Join-Path $resolvedPrebuilt "sharex-trigger.exe") -Destination (Join-Path $stageDir "sharex-trigger.exe") -Force
     Copy-Item -LiteralPath (Join-Path $resolvedPrebuilt "sharex-native-messaging-host.exe") -Destination (Join-Path $stageDir "sharex-native-messaging-host.exe") -Force
 
     Get-ChildItem -Path $resolvedPrebuilt -Filter "*.dll" -File | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $stageDir $_.Name) -Force
     }
     Copy-Item -LiteralPath (Join-Path $resolvedPrebuilt "Licenses") -Destination (Join-Path $stageDir "Licenses") -Recurse -Force
+    Copy-Item -LiteralPath $notices -Destination (Join-Path $stageDir "Licenses\ThirdPartyNotices.txt") -Force
 
     foreach ($manifest in @("host-manifest-chrome.json", "host-manifest-firefox.json")) {
         $fromPrebuilt = Join-Path $resolvedPrebuilt $manifest

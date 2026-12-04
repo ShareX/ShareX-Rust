@@ -420,6 +420,32 @@ mod tests {
         assert!(!b.undo());
     }
 
+    /// What the hook does for an IME composition that replaced a selection and was cancelled (#1303): the text it
+    /// leaves is an edit (as Cut is), not text set from code, so the steps before it stay.
+    #[test]
+    fn a_cancelled_composition_is_an_edit_not_text_set_from_code() {
+        let mut b = Box_::new("");
+        b.type_str("abc");
+        let (before, now) = (b.now(), snap("a"));
+        assert_eq!(infer(&before.text, &now.text), Inferred::Cut);
+        b.stack.before_key(&before);
+        b.stack.edited(&before, &now);
+        b.text = now.text;
+        assert_eq!(b.undo_all(), ["a", "abc", "ab", "a", ""]);
+    }
+
+    /// The same text set from code clears the steps as other text does (`CoerceText`), and the next change takes the
+    /// text it leaves as the first step.
+    #[test]
+    fn the_same_text_set_from_code_clears_the_steps() {
+        let mut b = Box_::new("");
+        b.type_str("abc");
+        b.set_from_code("abc");
+        assert!(!b.stack.can_undo());
+        b.type_str("d");
+        assert_eq!(b.undo_all(), ["abcd", "abc"]);
+    }
+
     #[test]
     fn keeps_at_most_ten_snapshots() {
         let mut b = Box_::new("");

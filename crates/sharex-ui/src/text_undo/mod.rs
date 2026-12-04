@@ -12,14 +12,19 @@
 //!   before the box does, takes the snapshot Avalonia takes before them, and tells the box's `Change` what it was. A
 //!   change with no such key (typing, the text menu, code that edits through the kit) is read from what it did to the
 //!   text (`stack::infer`).
-//! - Text set from code (`set_value`, which sends no `Change`): the box's notification shows text that no `Change`
-//!   explains, which clears the snapshots as `TextMutationKind.ExternalReplacement` does.
+//! - Text set from code: [`SetText::set_text`] sets it and clears the snapshots, as `TextMutationKind.ExternalReplacement`
+//!   does, even when the text stays the same. Text set with the kit's `set_value`, which sends no `Change`, is found
+//!   from the box's notification showing text that no `Change` explains, and clears them too; the same text set that
+//!   way can't be told from a caret move, so it keeps them (#1303).
+//! - An IME composition: its text is not the box's yet, and the kit sends no `Change` for it. One cancelled after it
+//!   replaced a selection leaves the box without that selection and sends no `Change` either; the text it leaves is
+//!   kept as an edit (as a `Change` would be), not as text set from code, so the snapshots before it stay (#1303).
 //! - Number boxes: a `NumericUpDown` writes its text back to its `TextBox` when it is left and on Enter, which clears
 //!   the snapshots even when the text stays the same. A box marked with [`number_box`] does the same.
 
 mod stack;
 
-use gpui::component::input::{InputEvent, InputState, TextareaState};
+use gpui::component::input::{InputContent, InputEvent, InputState, TextareaState};
 use gpui::{AnyWindowHandle, App, Context, Entity, EntityId, FocusHandle, Focusable as _, Global, KeyBinding, KeystrokeEvent, Subscription, WeakEntity, Window};
 use stack::{Inferred, Snapshot, UndoStack};
 use std::collections::{HashMap, HashSet};
@@ -69,6 +74,27 @@ pub fn number_box(state: &Entity<InputState>, cx: &mut App) {
     }
 }
 
+/// Sets a text box's or text area's text from code, as Avalonia's `TextBox.Text` setter does: the kit's `set_value`
+/// (no `Change`, the caret at the end of a single line), and the box's undo steps start again from the new text even
+/// when it is the text the box already had (`CoerceText` with `TextMutationKind.ExternalReplacement`). Use it instead
+/// of `set_value` for text set from code.
+pub trait SetText {
+    fn set_text(&self, text: impl Into<InputContent>, window: &mut Window, cx: &mut App);
+}
+
+macro_rules! set_text {
+    ($state:ty) => {
+        impl SetText for Entity<$state> {
+            fn set_text(&self, text: impl Into<InputContent>, window: &mut Window, cx: &mut App) {
+                self.update(cx, |s, cx| s.set_value(text, window, cx));
+                restart(self.entity_id(), cx);
+            }
+        }
+    };
+}
+set_text!(InputState);
+set_text!(TextareaState);
+
 /// Whether `state` has anything to undo (`TextBox.CanUndo`), for tests.
 pub fn can_undo(state: &Entity<InputState>, cx: &App) -> bool {
     cx.try_global::<Boxes>().and_then(|b| b.entries.get(&state.entity_id())).is_some_and(|e| e.stack.can_undo())
@@ -107,6 +133,9 @@ struct Entry {
     key: Option<Key>,
     /// The text an undo or redo set, whose `Change` is no edit.
     expect: Option<String>,
+    /// An IME composition was seen since the stack last saw the box's text, so text that no `Change` explains is
+    /// where it ended (cancelled after it replaced a selection), not text set from code.
+    composed: bool,
 }
 
 /// A keystroke that changes how the change it makes is kept.
@@ -242,6 +271,7 @@ fn register<S: UndoBox>(s: &mut S, window: Option<&mut Window>, cx: &mut Context
         number_box: boxes.marked.remove(&id),
         key: None,
         expect: None,
+        composed: false,
     };
     boxes.entries.insert(id, entry);
     cx.on_release(move |_, cx| {
@@ -266,6 +296,7 @@ fn register<S: UndoBox>(s: &mut S, window: Option<&mut Window>, cx: &mut Context
 /// The box changed its text through the kit (typing, a key, the text menu, code editing through it, an undo).
 fn changed(id: EntityId, now: Snapshot, cx: &mut App) {
     let Some(entry) = entries(cx).and_then(|b| b.entries.get_mut(&id)) else { return };
+    entry.composed = false;
     if entry.expect.as_deref() == Some(now.text.as_str()) {
         entry.expect = None;
         entry.last = now;
@@ -301,11 +332,13 @@ fn changed(id: EntityId, now: Snapshot, cx: &mut App) {
 /// The box notified (an edit, the caret, a blink, text set from code): its caret, and text that no `Change` explains,
 /// which a check after the change's events finds still unexplained.
 fn observed<S: UndoBox>(id: EntityId, s: &S, cx: &mut App) {
+    let Some(entry) = entries(cx).and_then(|b| b.entries.get_mut(&id)) else { return };
     if s.composing() {
+        entry.composed = true;
         return;
     }
-    let Some(entry) = entries(cx).and_then(|b| b.entries.get_mut(&id)) else { return };
     if s.text_is(&entry.last.text) {
+        entry.composed = false;
         let caret = s.caret();
         if caret != entry.last.caret {
             entry.last.caret = caret;
@@ -317,27 +350,39 @@ fn observed<S: UndoBox>(id: EntityId, s: &S, cx: &mut App) {
     cx.defer(move |cx| sync(id, cx));
 }
 
-/// Takes text set from code since the stack last saw the box: the snapshots start again from it.
+/// Takes text that no `Change` explained since the stack last saw the box.
 fn sync(id: EntityId, cx: &mut App) {
     let Some(state) = cx.try_global::<Boxes>().and_then(|b| b.entries.get(&id)).map(|e| e.state.clone()) else { return };
     let Some(BoxNow { now, composing: false, .. }) = state.read(cx) else { return };
+    catch_up(id, now, cx);
+}
+
+/// The box shows `now`, which no `Change` explained: where an IME composition ended, kept as the edit a `Change` would
+/// have been, or else text set from code, which starts the snapshots again from it.
+fn catch_up(id: EntityId, now: Snapshot, cx: &mut App) {
     let Some(entry) = entries(cx).and_then(|b| b.entries.get_mut(&id)) else { return };
     if entry.last.text == now.text || entry.expect.as_deref() == Some(now.text.as_str()) {
+        return;
+    }
+    if entry.composed {
+        changed(id, now, cx);
         return;
     }
     entry.stack.set_from_code(&entry.last.text, &now);
     entry.last = now;
 }
 
-/// A number box's text written back (`NumericUpDown.CommitInput`, on Enter and when it is left), after whatever
-/// else the box does then: the snapshots start again, from the text as it is then.
-fn write_back(id: EntityId, cx: &mut App) {
+/// Text set from code with [`SetText`], or a number box's text written back (`NumericUpDown.CommitInput`, on Enter
+/// and when it is left, after whatever else the box does then): the snapshots start again, from the text as it is
+/// then, even when it is the same.
+fn restart(id: EntityId, cx: &mut App) {
     let Some(state) = cx.try_global::<Boxes>().and_then(|b| b.entries.get(&id)).map(|e| e.state.clone()) else { return };
     let Some(BoxNow { now, .. }) = state.read(cx) else { return };
     let Some(entry) = entries(cx).and_then(|b| b.entries.get_mut(&id)) else { return };
     entry.stack.set_from_code(&entry.last.text, &now);
     entry.last = now;
     entry.expect = None;
+    entry.composed = false;
 }
 
 /// The box lost the focus. GPUI also blurs it when its window is deactivated, where Avalonia keeps the focus and
@@ -346,7 +391,7 @@ fn left(id: EntityId, cx: &mut App) {
     let Some((window, focus)) = cx.try_global::<Boxes>().and_then(|b| b.entries.get(&id)).filter(|e| e.number_box).map(|e| (e.window, e.focus.clone())) else { return };
     cx.defer(move |cx| {
         if !window.update(cx, |_, window, _| focus.is_focused(window)).unwrap_or(false) {
-            write_back(id, cx);
+            restart(id, cx);
         }
     });
 }
@@ -364,9 +409,8 @@ fn intercept(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     let Some(entry) = entries(cx).and_then(|b| b.entries.get_mut(&id)) else { return };
     entry.key = None;
     entry.expect = None;
-    if entry.last.text != now.text {
-        entry.stack.set_from_code(&entry.last.text, &now);
-    }
+    catch_up(id, now.clone(), cx);
+    let Some(entry) = entries(cx).and_then(|b| b.entries.get_mut(&id)) else { return };
     entry.stack.caret_moved(&now);
     entry.last = now.clone();
     if !editable {
@@ -391,7 +435,7 @@ fn intercept(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
         _ => None,
     };
     if keystroke.key == "enter" && plain && entry.number_box && !multi_line {
-        cx.defer(move |cx| write_back(id, cx));
+        cx.defer(move |cx| restart(id, cx));
     }
 }
 
@@ -410,11 +454,8 @@ fn step(redo: bool, cx: &mut App) {
     cx.defer(move |cx| {
         let _ = entry_window.update(cx, |_, window, cx| {
             let Some(BoxNow { now, .. }) = state.read(cx) else { return };
+            catch_up(id, now.clone(), cx);
             let Some(entry) = entries(cx).and_then(|b| b.entries.get_mut(&id)) else { return };
-            if entry.last.text != now.text && entry.expect.as_deref() != Some(now.text.as_str()) {
-                entry.stack.set_from_code(&entry.last.text, &now);
-                entry.last = now.clone();
-            }
             let to = if redo { entry.stack.redo() } else { entry.stack.undo(&now) };
             let Some(to) = to else { return };
             entry.expect = Some(to.text.clone());

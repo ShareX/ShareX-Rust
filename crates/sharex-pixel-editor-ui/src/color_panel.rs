@@ -23,6 +23,7 @@ use sharex_theme::pixel_editor::colors as pc;
 use sharex_ui::hsla;
 
 use crate::window::PixelEditorWindow;
+use sharex_ui::text_undo::SetText as _;
 
 /// The square and the two bars (`ColorField.FieldKind`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,7 +213,7 @@ impl PixelEditorWindow {
         let hex = argb::to_hex(color);
         if !self.color_panel.hex_has_keyboard(window, cx) && self.color_panel.shown_hex != hex {
             self.color_panel.shown_hex = hex.clone();
-            self.color_panel.hex.update(cx, |h, cx| h.set_value(hex, window, cx));
+            self.color_panel.hex.set_text(hex, window, cx);
         }
         let base = argb::from_hsv(st.h, 1.0, 1.0, 255);
         let opaque = color | 0xFF00_0000;

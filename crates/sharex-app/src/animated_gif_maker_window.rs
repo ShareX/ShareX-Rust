@@ -29,6 +29,7 @@ use sharex_ui::{dialog, fields, hsla, icon, Theme};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
+use sharex_ui::text_undo::SetText as _;
 
 /// The default frame delay and the delay box's limits and step (`Minimum="10" Maximum="60000" Increment="100"`).
 pub const DEFAULT_DELAY: u32 = 500;
@@ -159,7 +160,7 @@ impl AnimatedGifMakerWindow {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = (if is_delay { self.delay } else { self.repeat_count }).to_string();
                 if input.read(cx).value() != value.as_str() {
-                    input.update(cx, |s, cx| s.set_value(value, window, cx));
+                    input.set_text(value, window, cx);
                 }
             }
             _ => {}
@@ -182,7 +183,7 @@ impl AnimatedGifMakerWindow {
         let current = if is_delay { self.delay } else { self.repeat_count };
         let value = if up { current.saturating_add(step).min(max) } else { current.saturating_sub(step).max(min) };
         let input = if is_delay { self.delay_input.clone() } else { self.repeat_input.clone() };
-        input.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+        input.set_text(value.to_string(), window, cx);
         self.set_count(is_delay, value, window, cx);
     }
 
