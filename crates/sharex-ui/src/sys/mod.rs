@@ -322,6 +322,46 @@ pub(crate) fn note_startup(bounds: gpui::Bounds<gpui::Pixels>, startup: crate::w
     let _ = (bounds, startup);
 }
 
+/// Notes that the window about to open with `bounds` opens maximized, for X11, where GPUI's request to maximize it comes
+/// before the window manager has it: its `_NET_WM_STATE` says so before it is mapped (`linux_platform`). Elsewhere GPUI
+/// opens it maximized itself (Windows, macOS) or the compositor does (Wayland), and this does nothing.
+pub(crate) fn note_maximized(bounds: gpui::Bounds<gpui::Pixels>) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if x11::x11_session() {
+        x11::note_maximized(bounds);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let _ = bounds;
+}
+
+/// The window's rectangle in desktop pixels, its frame included, where GPUI's bounds don't say where the frame is: X11,
+/// where GPUI's origin is the client area's. `None` elsewhere, and for a window that isn't an X window.
+pub(crate) fn frame_rect(window: &gpui::Window) -> Option<crate::native::Rect> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        x11::window_rect(window)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = window;
+        None
+    }
+}
+
+/// Whether the window manager has the window maximized now, where GPUI may not have read that yet: X11, where GPUI takes
+/// the state from a `PropertyNotify` that can come after the maximized geometry. `None` elsewhere.
+pub(crate) fn wm_maximized(window: &gpui::Window) -> Option<bool> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        x11::is_maximized(window)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = window;
+        None
+    }
+}
+
 /// The monitors' bounds in desktop pixels where GPUI's displays don't tell them apart: X11, where GPUI has one display
 /// for the whole X screen. `None` elsewhere, where GPUI's displays are the monitors.
 pub(crate) fn monitors() -> Option<Vec<crate::native::Rect>> {

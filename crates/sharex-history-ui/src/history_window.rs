@@ -259,7 +259,7 @@ fn open_window(
         }
     }
     let window_bounds = if common.remember_window_state && ws.is_maximized {
-        gpui::WindowBounds::Maximized(bounds)
+        sharex_ui::window_place::maximized(bounds)
     } else {
         gpui::WindowBounds::Windowed(bounds)
     };

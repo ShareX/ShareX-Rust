@@ -40,14 +40,25 @@ pub fn blank_image() -> image::RgbaImage {
     image::RgbaImage::from_pixel(800, 600, image::Rgba([0x27, 0x27, 0x27, 255]))
 }
 
-/// The bounds the editor is maximized from (`DesktopServices.PlaceOnMainWindowScreen`, then `CenterScreen`): on X11,
-/// centred on the monitor of `screen` (the main window's while it is shown, else the pointer's), which the window
-/// manager then maximizes it on. Elsewhere centred on the primary display, as before.
-fn editor_bounds(screen: Option<TargetScreen>, cx: &App) -> Bounds<gpui::Pixels> {
-    let size = size(px(1280.0), px(720.0));
-    match screen {
-        Some(target) if target.monitor.is_some() => sharex_ui::window_place::centered_on_screen(target, size, cx),
-        _ => Bounds::centered(None, size, cx),
+/// The window options the editor opens with: maximized (`WindowState="Maximized"`) on `screen`
+/// (`DesktopServices.PlaceOnMainWindowScreen`: the main window's screen while it is shown, else the pointer's), with its
+/// restore bounds centred there as `CenterScreen` centres them. On Windows and macOS the window opens on the screen's
+/// display (GPUI on Windows keeps the bounds only when they are on that display, which is the primary without one); on
+/// X11 the window is placed on the screen's monitor and maximized there before it is mapped (#1248). Without a
+/// screen, the primary display, as before.
+fn editor_window_options(screen: Option<TargetScreen>, cx: &App) -> WindowOptions {
+    let restored = size(px(1280.0), px(720.0));
+    let bounds = match screen {
+        Some(target) => sharex_ui::window_place::centered_on_screen(target, restored, cx),
+        None => Bounds::centered(None, restored, cx),
+    };
+    WindowOptions {
+        window_bounds: Some(sharex_ui::window_place::maximized(bounds)),
+        titlebar: Some(TitlebarOptions { title: None, appears_transparent: false, traffic_light_position: None }),
+        window_min_size: Some(size(px(640.0), px(360.0))),
+        display_id: screen.and_then(|s| s.display),
+        app_id: Some("ShareX".into()),
+        ..Default::default()
     }
 }
 
@@ -59,14 +70,7 @@ pub fn open_editor_window(
     screen: Option<TargetScreen>,
     cx: &mut App,
 ) -> anyhow::Result<()> {
-    let bounds = editor_bounds(screen, cx);
-    let window_options = WindowOptions {
-        window_bounds: Some(WindowBounds::Maximized(bounds)),
-        titlebar: Some(TitlebarOptions { title: None, appears_transparent: false, traffic_light_position: None }),
-        window_min_size: Some(size(px(640.0), px(360.0))),
-        app_id: Some("ShareX".into()),
-        ..Default::default()
-    };
+    let window_options = editor_window_options(screen, cx);
     gpui::open_window(window_options, cx, |window, cx| {
         let view = cx.new(|cx| {
             let mut v = EditorView::new(image, options, config, cx);
@@ -103,14 +107,7 @@ pub fn open_editor_task(
     cx: &mut App,
     done: impl FnOnce(Option<image::RgbaImage>, &mut App) + 'static,
 ) -> anyhow::Result<()> {
-    let bounds = editor_bounds(screen, cx);
-    let window_options = WindowOptions {
-        window_bounds: Some(WindowBounds::Maximized(bounds)),
-        titlebar: Some(TitlebarOptions { title: None, appears_transparent: false, traffic_light_position: None }),
-        window_min_size: Some(size(px(640.0), px(360.0))),
-        app_id: Some("ShareX".into()),
-        ..Default::default()
-    };
+    let window_options = editor_window_options(screen, cx);
     gpui::open_window(window_options, cx, |window, cx| {
         let view = cx.new(|cx| {
             let mut v = EditorView::new(image, options, config, cx);

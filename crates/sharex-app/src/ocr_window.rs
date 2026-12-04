@@ -184,7 +184,7 @@ fn show(image: RgbaImage, file_path: Option<PathBuf>, task: TaskSettings, on_clo
             bounds.origin = origin;
         }
     }
-    let window_bounds = if ws.is_maximized { gpui::WindowBounds::Maximized(bounds) } else { gpui::WindowBounds::Windowed(bounds) };
+    let window_bounds = if ws.is_maximized { sharex_ui::window_place::maximized(bounds) } else { gpui::WindowBounds::Windowed(bounds) };
     let title = SharedString::from(tr(t::OCRWindow_ShareX_Optical_character_recognition));
     let window_options = gpui::WindowOptions {
         window_bounds: Some(window_bounds),

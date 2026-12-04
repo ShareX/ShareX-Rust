@@ -330,10 +330,7 @@ impl UploadDialog {
             Kind::Clipboard => match std::mem::replace(&mut self.clipboard, ClipboardContent::Empty) {
                 ClipboardContent::Image(image, _) => cx.defer(move |cx| crate::upload_jobs::process_image_upload(image, task, cx)),
                 ClipboardContent::Text(text) => cx.defer(move |cx| crate::upload_jobs::process_text_upload(text, task, cx)),
-                ClipboardContent::Files(files) => {
-                    let owner = window.window_handle();
-                    cx.defer(move |cx| crate::upload_jobs::upload_files_over(files, task, Some(owner), cx));
-                }
+                ClipboardContent::Files(files) => cx.defer(move |cx| crate::upload_jobs::upload_files(files, task, cx)),
                 ClipboardContent::Empty => {}
             },
         }

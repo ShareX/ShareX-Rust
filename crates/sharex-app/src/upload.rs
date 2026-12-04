@@ -6,7 +6,7 @@
 
 use crate::state::AppState;
 use crate::tasks::TaskItem;
-use gpui::{AnyWindowHandle, App};
+use gpui::App;
 use sharex_core::settings::{ApplicationConfig, TaskSettings};
 use sharex_core::task_helpers::TaskMetadata;
 use sharex_core::{AfterCaptureTasks, AfterUploadTasks, NotificationSound, TaskJob, TaskStatus};
@@ -153,41 +153,16 @@ pub enum Payload {
 /// (`Stop()`), and "Don't show this message again." sets the limit to 0. A download that uploads finishes first, as
 /// `DownloadFromURL` runs before `DoUploadJob`, so the downloaded file gets the same check and Before upload window.
 pub fn start(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
-    start_over(item_id, payload, job, task, file_path, metadata, None, cx);
-}
-
-/// [`start`] with an optional source `owner` window for any large-file confirmation prompt.
-#[allow(clippy::too_many_arguments)]
-pub fn start_over(
-    item_id: u64,
-    payload: Payload,
-    job: TaskJob,
-    task: TaskSettings,
-    file_path: Option<PathBuf>,
-    metadata: TaskMetadata,
-    owner: Option<AnyWindowHandle>,
-    cx: &mut App,
-) {
     // `TaskManager.StartTasks`: with `UploadLimit` tasks already running, this one waits in the queue.
     if over_upload_limit(item_id, cx) {
-        queue(item_id, Box::new(move |cx| start_now(item_id, payload, job, task, file_path, metadata, owner, cx)), cx);
+        queue(item_id, Box::new(move |cx| start_now(item_id, payload, job, task, file_path, metadata, cx)), cx);
         return;
     }
-    start_now(item_id, payload, job, task, file_path, metadata, owner, cx);
+    start_now(item_id, payload, job, task, file_path, metadata, cx);
 }
 
-/// [`start_over`] once the task may run.
-#[allow(clippy::too_many_arguments)]
-fn start_now(
-    item_id: u64,
-    payload: Payload,
-    job: TaskJob,
-    task: TaskSettings,
-    file_path: Option<PathBuf>,
-    metadata: TaskMetadata,
-    owner: Option<AnyWindowHandle>,
-    cx: &mut App,
-) {
+/// [`start`] once the task may run.
+fn start_now(item_id: u64, payload: Payload, job: TaskJob, task: TaskSettings, file_path: Option<PathBuf>, metadata: TaskMetadata, cx: &mut App) {
     // The task is preparing, and can be stopped, from here on, also while a window below waits for an answer.
     prepare(item_id, matches!(payload, Payload::Download { .. }), cx);
     if downloads_first(&payload)
@@ -204,7 +179,7 @@ fn start_now(
     if let (Some(size), Some(limit)) = (size, limit)
         && size > limit
     {
-        let answer = crate::upload_confirmation_window::ask_over(crate::upload_confirmation_window::Kind::LargeFile, owner, cx);
+        let answer = crate::upload_confirmation_window::ask(crate::upload_confirmation_window::Kind::LargeFile, cx);
         cx.spawn(async move |cx| {
             let answer = answer.recv().await.unwrap_or_default();
             cx.update(|cx| {

@@ -49,12 +49,11 @@ impl MainWindow {
                     return;
                 }
                 if let Some(upload) = data.into_upload() {
-                    let owner = window.window_handle();
-                    // `UploadManager.DragDropUpload` with the default task settings, after the drop event (the
-                    // multi-upload confirmation opens its prompt over this window).
+                    // `UploadManager.DragDropUpload` with the default task settings, after the drop event (the upload
+                    // may open a confirmation window).
                     cx.defer(move |cx| {
                         let task = AppState::get(cx).default_task_settings();
-                        crate::upload_jobs::drag_drop_upload_over(upload, task, Some(owner), cx);
+                        crate::upload_jobs::drag_drop_upload(upload, task, cx);
                     });
                 }
             }
