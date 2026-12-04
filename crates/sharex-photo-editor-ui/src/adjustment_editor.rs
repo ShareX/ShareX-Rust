@@ -399,7 +399,7 @@ fn paint_histogram(values: &[i32; 256], bounds: gpui::Bounds<gpui::Pixels>, bar_
 /// The bars of `HistogramControl.Render` and `CurveControl.Render` in device pixels: bar `i` is `bar_width` wide from
 /// `i * width / 256`, as tall as its count over the third-highest (at most the box), and drawn antialiased as Skia
 /// fills a rectangle: a column the bar only partly covers, and the row its top ends in, take the covered fraction as
-/// alpha. The bars are drawn in order over each other (Levels' are 1.75 px wide at 100%, Curves' 1.5, so neighbours
+/// alpha, and the pixel where both meet the smaller of the two (measured on the C# Levels dialog at 100%). The bars are drawn in order over each other (Levels' are 1.75 px wide at 100%, Curves' 1.5, so neighbours
 /// share a column). GPUI would snap a fractional quad to whole pixels instead.
 fn histogram_cells(values: &[i32; 256], width: f32, height: f32, left: f32, bar_width: f32) -> Vec<HistogramCell> {
     let mut sorted = *values;
@@ -424,7 +424,7 @@ fn histogram_cells(values: &[i32; 256], width: f32, height: f32, left: f32, bar_
                     cells.push(HistogramCell { x: col as i32, from: 0.0, to: full, alpha: cover });
                 }
                 if part > 0.0 {
-                    cells.push(HistogramCell { x: col as i32, from: full, to: full + 1.0, alpha: cover * part });
+                    cells.push(HistogramCell { x: col as i32, from: full, to: full + 1.0, alpha: cover.min(part) });
                 }
             }
             col += 1.0;
@@ -1576,6 +1576,16 @@ mod tests {
         let bar3: Vec<_> = cells.iter().filter(|c| c.x == 3).copied().collect();
         assert_eq!(bar3, [HistogramCell { x: 3, from: 0.0, to: 2.0, alpha: 1.0 }, HistogramCell { x: 3, from: 2.0, to: 3.0, alpha: 0.5 }]);
         assert!(cells.iter().all(|c| c.x < 4));
+        // Where a partly covered column meets the partial top row, the smaller coverage: column 1 is 3/4 of bar 0,
+        // whose top row is 1/2 covered.
+        let mut values = [0; 256];
+        values[0] = 1;
+        values[1] = 4;
+        values[2] = 4;
+        values[3] = 4;
+        let cells = histogram_cells(&values, 448.0, 10.0, 0.0, 1.75);
+        let top: Vec<_> = cells.iter().filter(|c| c.from == 2.0).take(2).copied().collect();
+        assert_eq!(top, [HistogramCell { x: 0, from: 2.0, to: 3.0, alpha: 0.5 }, HistogramCell { x: 1, from: 2.0, to: 3.0, alpha: 0.5 }]);
     }
 
     #[test]

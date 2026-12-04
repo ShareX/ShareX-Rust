@@ -381,7 +381,9 @@ impl Render for PromptForm {
                         .flex()
                         .flex_col()
                         .child(room())
-                        .child(div().flex_none().w_full().child(sharex_ui::text_menu::textarea(
+                        // The `TextBox`'s lines are the font's own spacing (Segoe UI 12: 15.96, measured 16 apart on
+                        // the reference at 100%), where GPUI Kit's text area spaces them 20 apart.
+                        .child(div().flex_none().w_full().line_height(gpui::relative(Theme::get(cx).line_height)).child(sharex_ui::text_menu::textarea(
                             gpui::component::Sizable::with_size(gpui::component::input::Textarea::new(area).appearance(false), gpui::component::Size::XSmall).w_full(),
                             area,
                         )))
