@@ -610,6 +610,35 @@ mod tests {
         assert!(freeze.shown(&doc, &view).is_none());
     }
 
+    /// C# marks the document changed at a dock change during the editing only through the Properties panel: rebuilt
+    /// for a text layer, its content box reports a change, and 600 ms later the panel records an "Edit Type Layer" step
+    /// (`History.Push` sets `IsDirty`). Our panel records nothing when it shows a layer, so the document and its tab
+    /// stay as they were until the text is committed (#1316, measured on the C# app).
+    #[test]
+    fn a_dock_change_while_new_text_is_edited_records_nothing() {
+        let view = ViewMark { dock: vec![(vec!["layers".into(), "channels".into()], Some("layers".into()), false)], zoom: 1.0, documents: vec![1] };
+        let (mut doc, _, id, before) = new_type_layer();
+        doc.is_dirty = false;
+        let history = history_mark(&doc);
+        if let Some(LayerContent::Text(t)) = doc.find_layer_mut(id).map(|l| &mut l.content) {
+            t.text = "a".into();
+        }
+        let freeze = PanelFreeze::new(&doc, id, before, view.clone());
+        let mut channels = view.clone();
+        channels.dock[0].1 = Some("channels".into());
+        for shown in [&channels, &view] {
+            assert!(freeze.shown(&doc, shown).is_none(), "the dock change shows the new layer's row");
+            freeze.tab(&doc, shown);
+        }
+        freeze.refreshed(Refresh::All);
+        assert_eq!(history_mark(&doc), history);
+        assert!(!doc.is_dirty);
+        assert!(!crate::documents::tab_text(&doc, 0.551).ends_with(" *"), "{}", crate::documents::tab_text(&doc, 0.551));
+        // Committing the text records its step, which marks it.
+        doc.commit("Type Tool");
+        assert!(crate::documents::tab_text(&doc, 0.551).ends_with(" *"));
+    }
+
     #[test]
     fn the_tab_shows_the_focus_as_it_was_until_the_tabs_are_rebuilt() {
         let view = ViewMark { dock: Vec::new(), zoom: 1.0, documents: vec![1, 2] };
