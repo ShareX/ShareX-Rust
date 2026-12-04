@@ -138,3 +138,25 @@ pub fn dpapi_protect(data: &[u8]) -> Option<Vec<u8>> {
         None
     }
 }
+
+/// DPAPI for the current user with `entropy`, for ShareX's own files. An error off Windows.
+pub fn dpapi_protect_with_entropy(data: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> {
+    #[cfg(target_os = "windows")]
+    return windows::dpapi_protect_with_entropy(data, entropy).map_err(|e| format!("CryptProtectData failed (Win32 error {e})"));
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (data, entropy);
+        Err("DPAPI exists only on Windows".into())
+    }
+}
+
+/// Opens a blob of [`dpapi_protect_with_entropy`]. An error off Windows.
+pub fn dpapi_unprotect_with_entropy(blob: &[u8], entropy: &[u8]) -> Result<Vec<u8>, String> {
+    #[cfg(target_os = "windows")]
+    return windows::dpapi_unprotect_with_entropy(blob, entropy).map_err(|e| format!("CryptUnprotectData failed (Win32 error {e})"));
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (blob, entropy);
+        Err("DPAPI exists only on Windows".into())
+    }
+}
