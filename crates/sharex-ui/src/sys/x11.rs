@@ -295,7 +295,10 @@ pub(crate) fn place_before_map(window: &dyn gpui::PlatformWindow, bounds: Bounds
         }
         log::debug!("X window {id:#x} opens maximized");
     }
-    let Some(startup) = pending.startup else { return };
+    let Some(startup) = pending.startup else {
+        sync(x);
+        return;
+    };
     let Some(geometry) = x.conn.get_geometry(id).ok().and_then(|c| c.reply().ok()) else { return };
     let size = (i32::from(geometry.width), i32::from(geometry.height));
     let screens = screens(x);
@@ -319,11 +322,18 @@ pub(crate) fn place_before_map(window: &dyn gpui::PlatformWindow, bounds: Bounds
             change_state(x, id, true, [x.atoms._NET_WM_STATE_ABOVE, 0]);
         }
     }
-    if !placed || x.conn.flush().is_err() {
+    if !placed || !sync(x) {
         log::warn!("placing X window {id:#x} failed");
         return;
     }
     log::debug!("X window {id:#x} ({}x{}) placed at {left},{top} ({startup:?}, owner {owner:#x?}) before its map", size.0, size.1);
+}
+
+/// Waits until the X server has handled what was sent on ShareX's connection: GPUI maps the window on a connection of
+/// its own, and the server could take that map before the hints and the state set here otherwise. Returns whether it
+/// answered.
+fn sync(x: &X) -> bool {
+    x.conn.get_input_focus().ok().and_then(|c| c.reply().ok()).is_some()
 }
 
 /// Whether the window is on screen (mapped, and its parents too).

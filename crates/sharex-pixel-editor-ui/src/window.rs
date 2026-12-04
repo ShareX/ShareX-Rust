@@ -272,7 +272,11 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             auto_save_generation: 0,
         });
         view.update(cx, |v, cx| {
-            v.track_placement(window);
+            // On X11 a window opening maximized isn't sampled yet: the window manager may have maximized it before GPUI
+            // has read its state, and the maximized frame would be taken for its normal placement.
+            if !(place.maximized && sharex_ui::window_place::remembered_position(window).is_some()) {
+                v.track_placement(window);
+            }
             // `Opened`: the auto-save timer starts, then the question about sprites left by an editor that crashed.
             v.restart_auto_save(cx);
             let this = cx.entity();
