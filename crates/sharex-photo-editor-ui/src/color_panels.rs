@@ -23,6 +23,7 @@ use sharex_ui::hsla;
 use sharex_ui::scroll_bar::ScrollBarExt as _;
 use std::cell::Cell;
 use std::rc::Rc;
+use sharex_ui::text_undo::SetText as _;
 
 /// `SwatchesPanel.DefaultSwatches`.
 pub const DEFAULT_SWATCHES: [&str; 45] = [
@@ -264,13 +265,13 @@ impl PhotoEditorWindow {
         self.refresh_hsv(color);
         for (state, value) in self.colors.boxes.clone().iter().zip([color.r, color.g, color.b]) {
             if !state.read(cx).focus_handle(cx).is_focused(window) && state.read(cx).value().trim() != value.to_string() {
-                state.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+                state.set_text(value.to_string(), window, cx);
             }
         }
         let hex = color_math::to_hex(color, false);
         let state = self.colors.hex.clone();
         if self.colors.hex_edit.resync(state.read(cx).focus_handle(cx).is_focused(window)) && state.read(cx).value() != hex {
-            state.update(cx, |s, cx| s.set_value(hex, window, cx));
+            state.set_text(hex, window, cx);
         }
     }
 

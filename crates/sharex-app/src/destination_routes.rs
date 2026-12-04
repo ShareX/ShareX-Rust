@@ -44,6 +44,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use sharex_ui::text_undo::SetText as _;
 
 /// How long a browser sign-in waits for the provider's redirect before it gives up.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(180);
@@ -406,8 +407,8 @@ impl DestinationSettingsWindow {
         };
 
         if !first_inst_name.is_empty() {
-            rename_input.update(cx, |s, cx| s.set_value(first_inst_name, window, cx));
-            settings_json_input.update(cx, |s, cx| s.set_value(first_inst_json, window, cx));
+            rename_input.set_text(first_inst_name, window, cx);
+            settings_json_input.set_text(first_inst_json, window, cx);
         }
 
         // Same fallback as `select_instance`: settings that are not an object open in the JSON editor.
@@ -485,11 +486,11 @@ impl DestinationSettingsWindow {
         if let Some(inst) = id.as_deref().and_then(|i| table.instance_by_id(i)) {
             let name = inst.name.clone();
             let json = serde_json::to_string_pretty(&inst.settings).unwrap_or_else(|_| "{}".into());
-            self.rename_input.update(cx, |s, cx| s.set_value(name, window, cx));
-            self.settings_json_input.update(cx, |s, cx| s.set_value(json, window, cx));
+            self.rename_input.set_text(name, window, cx);
+            self.settings_json_input.set_text(json, window, cx);
         } else {
-            self.rename_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-            self.settings_json_input.update(cx, |s, cx| s.set_value("{}".to_string(), window, cx));
+            self.rename_input.set_text(String::new(), window, cx);
+            self.settings_json_input.set_text("{}".to_string(), window, cx);
         }
         // Settings the form cannot show (not an object) fall back to the JSON editor, never a stale form.
         if let Err(e) = self.rebuild_form(window, cx) {
@@ -551,7 +552,7 @@ impl DestinationSettingsWindow {
                 match form.edited_settings(cx) {
                     Ok(v) => {
                         let json = serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".into());
-                        self.settings_json_input.update(cx, |s, cx| s.set_value(json, window, cx));
+                        self.settings_json_input.set_text(json, window, cx);
                     }
                     Err(e) => return self.set_status(StatusKind::Error, e, cx),
                 }
@@ -680,7 +681,7 @@ impl DestinationSettingsWindow {
         });
         match res {
             Ok(target_name) => {
-                self.ext_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                self.ext_input.set_text(String::new(), window, cx);
                 self.open_combo = None;
                 self.set_status(StatusKind::Success, format!("Routed {} -> {target_name}.", saved.join(", ")), cx);
             }
@@ -689,7 +690,7 @@ impl DestinationSettingsWindow {
     }
 
     fn edit_extension_route(&mut self, ext: String, target: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.ext_input.update(cx, |s, cx| s.set_value(ext.clone(), window, cx));
+        self.ext_input.set_text(ext.clone(), window, cx);
         self.ext_target_key = target;
         self.open_combo = None;
         self.set_status(StatusKind::Info, format!("Loaded .{ext} into editor. Pick a target and click Save route."), cx);
@@ -768,8 +769,8 @@ impl DestinationSettingsWindow {
         });
         match res {
             Ok(ct) => {
-                self.custom_name_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-                self.custom_exts_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                self.custom_name_input.set_text(String::new(), window, cx);
+                self.custom_exts_input.set_text(String::new(), window, cx);
                 self.set_status(
                     StatusKind::Success,
                     format!("Added custom file type '{}' ({}).", ct.name, ct.extensions.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(", ")),
@@ -805,7 +806,7 @@ impl DestinationSettingsWindow {
             .update(|table| table.add_instance_from_config(&name, &uploader, &uploaders, None, Some(secrets.as_ref())));
         match res {
             Ok(inst) => {
-                self.new_inst_name_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                self.new_inst_name_input.set_text(String::new(), window, cx);
                 self.select_instance(Some(inst.id.clone()), window, cx);
                 self.set_status(StatusKind::Success, format!("Added destination instance '{}' [{}].", inst.name, inst.uploader), cx);
             }
@@ -977,7 +978,7 @@ impl DestinationSettingsWindow {
         self.pending_expired = false;
         let nonce = self.pending_nonce;
         self.pending_code = Some((id, pending));
-        self.code_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        self.code_input.set_text(String::new(), window, cx);
         self.set_status(
             StatusKind::Info,
             format!("Approve '{}' in the browser, then paste the code it shows below and click Submit code.", inst.name),
@@ -1018,7 +1019,7 @@ impl DestinationSettingsWindow {
                 let failed = result.is_err();
                 if !failed {
                     this.pending_code = None;
-                    this.code_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
+                    this.code_input.set_text(String::new(), window, cx);
                 }
                 this.finish_sign_in(id, result, window, cx);
                 if failed && this.pending_expired {
@@ -1409,7 +1410,7 @@ impl DestinationSettingsWindow {
                         sharex_ui::a11y::name(compact_btn("clear-ext-route", false, true, &p), "Clear")
                             .child("Clear")
                             .on_click(cx.listener(|this, _, w, cx| {
-                                this.ext_input.update(cx, |s, cx| s.set_value(String::new(), w, cx));
+                                this.ext_input.set_text(String::new(), w, cx);
                                 cx.notify();
                             })),
                     ),

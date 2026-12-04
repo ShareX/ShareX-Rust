@@ -29,6 +29,7 @@ use sharex_uploaders::Job;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use sharex_ui::text_undo::SetText as _;
 
 type Provider = Arc<dyn RemoteStorageProvider>;
 
@@ -177,13 +178,13 @@ impl RemoteStorageBrowserWindow {
     /// `UpdateLocation`.
     fn update_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.provider().display_path(&self.model.current_path);
-        self.location.update(cx, |s, cx| s.set_value(text, window, cx));
+        self.location.set_text(text, window, cx);
     }
 
     fn set_search(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.read(cx).value() != text {
             let text = text.to_string();
-            self.search.update(cx, |s, cx| s.set_value(text, window, cx));
+            self.search.set_text(text, window, cx);
         }
     }
 

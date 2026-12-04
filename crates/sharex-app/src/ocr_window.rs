@@ -30,6 +30,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
+use sharex_ui::text_undo::SetText as _;
 
 const DEFAULT_SIZE: (f32, f32) = (1100.0, 680.0);
 const MIN_SIZE: (f32, f32) = (820.0, 520.0);
@@ -392,7 +393,7 @@ impl OcrWindow {
 
     fn set_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.writing_text = true;
-        self.text.update(cx, |s, cx| s.set_value(text, window, cx));
+        self.text.set_text(text, window, cx);
         self.writing_text = false;
     }
 
@@ -597,8 +598,8 @@ impl OcrWindow {
     fn set_editing_service(&mut self, index: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.editing_service = index;
         let (name, url) = index.and_then(|i| self.services.get(i)).map(|l| (l.name.clone(), l.url.clone())).unwrap_or_default();
-        self.service_name.update(cx, |s, cx| s.set_value(name, window, cx));
-        self.service_url.update(cx, |s, cx| s.set_value(url, window, cx));
+        self.service_name.set_text(name, window, cx);
+        self.service_url.set_text(url, window, cx);
     }
 
     /// `EditServices`.

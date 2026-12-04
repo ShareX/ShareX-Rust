@@ -34,6 +34,7 @@ use sharex_ui::controls::{button_frame, disabled_foreground, ButtonContent};
 use sharex_ui::{accent_gradient, dialog, fields, form, hsla, icon, Theme};
 use std::path::PathBuf;
 use std::rc::Rc;
+use sharex_ui::text_undo::SetText as _;
 
 const RECORDER_DEVICES_URL: &str = "https://github.com/ShareX/RecorderDevices/releases/tag/v0.12.10";
 
@@ -931,7 +932,7 @@ impl FfmpegOptionsWindow {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let text = field.get(&self.model.options).to_string();
                 if state.read(cx).value() != text.as_str() {
-                    state.update(cx, |s, cx| s.set_value(text, window, cx));
+                    state.set_text(text, window, cx);
                 }
             }
             _ => {}
@@ -950,7 +951,7 @@ impl FfmpegOptionsWindow {
         let text = field.get(&self.model.options).to_string();
         self.numeric_input(field)
             .clone()
-            .update(cx, |s, cx| s.set_value(text, window, cx));
+            .set_text(text, window, cx);
         self.sync_command_preview(window, cx);
         self.emit_save(cx);
     }
@@ -958,15 +959,15 @@ impl FfmpegOptionsWindow {
     fn sync_all_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cli = self.model.options.cli_path.clone();
         self.cli_path_input
-            .update(cx, |s, cx| s.set_value(cli, window, cx));
+            .set_text(cli, window, cx);
         let user_args = self.model.options.user_args.clone();
         self.user_args_input
-            .update(cx, |s, cx| s.set_value(user_args, window, cx));
+            .set_text(user_args, window, cx);
         for field in NumericField::ALL {
             let val = field.get(&self.model.options).to_string();
             self.numeric_input(field)
                 .clone()
-                .update(cx, |s, cx| s.set_value(val, window, cx));
+                .set_text(val, window, cx);
         }
         self.sync_command_preview(window, cx);
     }
@@ -976,7 +977,7 @@ impl FfmpegOptionsWindow {
         self.updating_command_box = true;
         if self.command_input.read(cx).value() != preview.as_str() {
             self.command_input
-                .update(cx, |s, cx| s.set_value(preview, window, cx));
+                .set_text(preview, window, cx);
         }
         self.updating_command_box = false;
     }
@@ -1061,7 +1062,7 @@ impl FfmpegOptionsWindow {
                 view.model.options.override_cli_path = true;
                 view.model.options.cli_path = text.clone();
                 view.cli_path_input
-                    .update(cx, |s, cx| s.set_value(text, window, cx));
+                    .set_text(text, window, cx);
                 view.emit_save(cx);
                 view.refresh_devices(window, cx);
             });

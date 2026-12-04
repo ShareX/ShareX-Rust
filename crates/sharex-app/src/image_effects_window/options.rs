@@ -14,6 +14,7 @@ use sharex_core::image_effects::{self as fx, Font, Gradient, GradientMode, Gradi
 use sharex_l10n::{image_effects as s, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+use sharex_ui::text_undo::SetText as _;
 
 /// The color buttons' picker: `ColorView IsAlphaVisible="True"` in a `Button.Flyout`
 /// (`ImageEffectOptionsPanel.axaml.cs:310`, `GradientOptionsPanel.axaml.cs:85`). `ColorView` has no eyedropper.
@@ -721,7 +722,7 @@ impl ImageEffectsWindow {
                 let _ = this.update_in(cx, |this, window, cx| {
                     if let Some(state) = this.editors.get(row).and_then(|e| e.inputs.first()).cloned() {
                         // `set_value` sends no change event: apply it as the C# `TextChanged` does.
-                        state.update(cx, |s, cx| s.set_value(path.to_string_lossy().into_owned(), window, cx));
+                        state.set_text(path.to_string_lossy().into_owned(), window, cx);
                         this.input_changed(row, window, cx);
                     }
                 });

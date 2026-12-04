@@ -19,6 +19,7 @@ use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::http::ResponseInfo;
 use sharex_uploaders::UploadResult;
 use crate::migration_report::line_box;
+use sharex_ui::text_undo::SetText as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
@@ -414,9 +415,9 @@ impl ResponseWindow {
 
         self.result = result;
         self.format_error = None;
-        self.result_text.update(cx, |s, cx| s.set_value(res_str, window, cx));
-        self.response_info_text.update(cx, |s, cx| s.set_value(info_str, window, cx));
-        self.response_text.update(cx, |s, cx| s.set_value(raw_str, window, cx));
+        self.result_text.set_text(res_str, window, cx);
+        self.response_info_text.set_text(info_str, window, cx);
+        self.response_text.set_text(raw_str, window, cx);
         cx.notify();
     }
 
@@ -429,7 +430,7 @@ impl ResponseWindow {
         match formatted {
             Ok(out) => {
                 self.format_error = None;
-                self.response_text.update(cx, |s, cx| s.set_value(out, window, cx));
+                self.response_text.set_text(out, window, cx);
             }
             Err(_) => {
                 self.format_error = Some(

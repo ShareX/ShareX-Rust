@@ -29,6 +29,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use sharex_ui::text_undo::SetText as _;
 
 /// The label column of a row (`Grid ColumnDefinitions="210,*"`).
 pub(crate) const LABEL_WIDTH: f32 = 210.0;
@@ -599,7 +600,7 @@ fn s3_text_with_button_row(ui: &Entity<DestinationUiState>, key: &'static str, b
             }
         });
         if changed && state.read(cx).value().as_ref() != current.as_str() {
-            state.update(cx, |s, cx| s.set_value(current, window, cx));
+            state.set_text(current, window, cx);
         }
         let focus = gpui::Focusable::focus_handle(&state, cx);
         let input = sharex_ui::text_menu::input(

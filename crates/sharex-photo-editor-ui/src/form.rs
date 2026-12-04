@@ -23,6 +23,7 @@ use sharex_theme::photo_editor::colors as c;
 use sharex_ui::{hsla, icon};
 
 use crate::controls;
+use sharex_ui::text_undo::SetText as _;
 
 /// The grid's column and row spacing (`ColumnSpacing = 10`, `RowSpacing = 8`).
 const COLUMN_GAP: f32 = 10.0;
@@ -208,7 +209,7 @@ impl FormView {
                 if let Some(number) = form.number_at(index) {
                     let shown = number.value.text();
                     if input.read(cx).value().trim() != shown {
-                        input.update(cx, |s, cx| s.set_value(shown, window, cx));
+                        input.set_text(shown, window, cx);
                     }
                 }
                 cx.notify();
@@ -394,7 +395,7 @@ impl FormView {
     /// Sets text row `row`'s box (`box.Text = text`) without a change event; the caller keeps its own copy.
     pub fn set_text(&mut self, row: usize, text: String, window: &mut Window, cx: &mut Context<FormView>) {
         if let Some(Control::Text { input, .. }) = self.rows.get(row).map(|r| &r.control) {
-            input.update(cx, |s, cx| s.set_value(text, window, cx));
+            input.set_text(text, window, cx);
             cx.notify();
         }
     }
@@ -556,7 +557,7 @@ impl FormView {
         number.value.set(value);
         if show {
             let (input, text) = (number.input.clone(), number.value.text());
-            input.update(cx, |s, cx| s.set_value(text, window, cx));
+            input.set_text(text, window, cx);
         }
         if changed {
             self.changed_row(row, window, cx);
@@ -841,7 +842,7 @@ fn number_box(index: usize, number: &Number, window: &mut Window, cx: &mut Conte
                     let shown = number.value.text();
                     if form.parse_number(index, input.read(cx).value().trim()).is_none() {
                         cx.stop_propagation();
-                        input.update(cx, |s, cx| s.set_value(shown, window, cx));
+                        input.set_text(shown, window, cx);
                     }
                     return;
                 }
