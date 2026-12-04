@@ -205,6 +205,8 @@ else
   for file in libonnxruntime.so libonnxruntime_providers_shared.so Licenses/Microsoft.ML.OnnxRuntime_license.txt Licenses/Microsoft.ML.OnnxRuntime_ThirdPartyNotices.txt; do
     [ -f "$build_out/$file" ] || { echo "Missing $build_out/$file (sharex-onnx's build script copies it there; see its build warnings)" >&2; exit 1; }
   done
+  # The Independent JPEG Group's acknowledgement for the JPEG writer, written by sharex-tools' build script.
+  [ -f "$build_out/Licenses/libjpeg-turbo_license.txt" ] || { echo "Missing $build_out/Licenses/libjpeg-turbo_license.txt (sharex-tools' build script writes it)" >&2; exit 1; }
   cp -a "$build_out/libonnxruntime.so" "$build_out/libonnxruntime_providers_shared.so" "$staging/app/"
   cp -a "$build_out/Licenses" "$staging/app/Licenses"
 

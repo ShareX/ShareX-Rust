@@ -173,6 +173,18 @@ public static class ExportScenarios
             // A large frame of noise with more than 255 colours: the LZW dictionary fills and restarts many times.
             Sprite noise = Sprite.FromBuffer(new Rng(37).Buffer(160, 120), "Noise", "Layer 1");
             SpriteFile.ExportGif(noise, Path.Combine(files, "noise.gif"), new ExportOptions { Frames = [0] });
+            // The lossy files of the animated, translucent sprite: every frame as a JPEG and a WebP sequence (at 3x, so the
+            // frames span several JPEG blocks), and the frames on a padded grid sheet in both formats.
+            Sprite layers = Sprites(goldenFolder).First(s => s.Name == "layers").Sprite;
+            string lossy = Path.Combine(files, "lossy");
+            if (Directory.Exists(lossy)) Directory.Delete(lossy, true);
+            Directory.CreateDirectory(lossy);
+            ExportOptions sequence = new() { Frames = AllFrames(layers), Scale = 3 };
+            SpriteFile.ExportSequence(layers, Path.Combine(lossy, "layers.jpg"), sequence);
+            SpriteFile.ExportSequence(layers, Path.Combine(lossy, "layers.webp"), sequence);
+            ExportOptions sheet = new() { Frames = AllFrames(layers), Layout = SheetLayout.Grid, Columns = 2, Padding = 1, Spacing = 1, Scale = 2, WriteMetadata = false };
+            SpriteFile.ExportSheet(layers, Path.Combine(lossy, "layers-sheet.jpg"), sheet);
+            SpriteFile.ExportSheet(layers, Path.Combine(lossy, "layers-sheet.webp"), sheet);
             g.Add("render", render);
             g.Add("plans", plans);
             g.Add("sheets", sheets);
