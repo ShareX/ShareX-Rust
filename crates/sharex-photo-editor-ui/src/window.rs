@@ -180,7 +180,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
     let window_size = size(px(placement.width), px(placement.height));
     let bounds = match (placement.origin, screen) {
         // `WindowStartupLocation.Manual` at the remembered position: put there before the map on X11.
-        (Some((x, y)), _) => sharex_ui::window_place::opens_at_saved_position(Bounds { origin: gpui::point(px(x), px(y)), size: window_size }, cx),
+        (Some((x, y)), _) => sharex_ui::window_place::opens_at_saved_position((x as i32, y as i32), window_size, cx),
         (None, Some(screen)) => sharex_ui::window_place::centered_with_own_title_bar_on_screen(screen, window_size, cx),
         (None, None) => sharex_ui::window_place::centered_with_own_title_bar(None, window_size, cx),
     };
@@ -656,19 +656,15 @@ impl PhotoEditorWindow {
     /// `SaveNormalWindowPlacement` where GPUI keeps no restore rectangle (X11): a normal window's bounds, with its
     /// frame's position.
     fn track_normal_placement(&mut self, window: &Window) {
-        if let Some(origin) = sharex_ui::window_place::remembered_position(window)
-            && !sharex_ui::window_place::is_maximized(window)
-            && !window.is_fullscreen()
-        {
-            let b = window.bounds();
-            self.normal_placement = Some(WindowShown::Normal(origin.0, origin.1, f32::from(b.size.width), f32::from(b.size.height)));
+        if let Some(((x, y), size)) = sharex_ui::window_place::normal_placement(window) {
+            self.normal_placement = Some(WindowShown::Normal(x as f32, y as f32, f32::from(size.width), f32::from(size.height)));
         }
     }
 
     /// `SaveSettings`: the window's placement, then the file.
     pub(crate) fn save_settings(&mut self, window: &Window) {
         // `Position` is the frame's top left corner, which GPUI's origin isn't on X11 (#1243).
-        let frame = sharex_ui::window_place::remembered_position(window);
+        let frame = sharex_ui::window_place::remembered_position(window).map(|(x, y)| (x as f32, y as f32));
         let normal = |b: Bounds<gpui::Pixels>| {
             let (x, y) = frame.unwrap_or((f32::from(b.origin.x), f32::from(b.origin.y)));
             WindowShown::Normal(x, y, f32::from(b.size.width), f32::from(b.size.height))

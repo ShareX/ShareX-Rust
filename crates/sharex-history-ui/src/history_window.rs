@@ -93,6 +93,8 @@ pub struct HistoryView {
     pub(crate) kind: WindowSettings,
     /// The thumbnail grid of the Image history window.
     pub(crate) grid: Option<crate::image_grid::Grid>,
+    /// The window's normal placement and maximized state as last sampled, where they are sampled (X11).
+    pub(crate) placement: sharex_ui::window_place::TrackedPlacement,
     /// The toolbar's children's widths, for its `ColumnSpacing="6"` (#1087).
     toolbar_widths: sharex_ui::layout_round::Measured,
     on_save: Rc<dyn Fn(WindowSettings, &mut App)>,
@@ -246,19 +248,15 @@ fn open_window(
     };
     let common = settings.common();
     let ws = &common.window_state;
-    let mut bounds = sharex_ui::window_place::centered(None, default_size, cx);
-    if common.remember_window_state {
-        if ws.size.width > 0 && ws.size.height > 0 {
-            bounds = sharex_ui::window_place::centered(None, gpui::size(px(ws.size.width as f32), px(ws.size.height as f32)), cx);
-        }
-        if ws.location.x != 0 || ws.location.y != 0 {
-            let origin = gpui::point(px(ws.location.x as f32), px(ws.location.y as f32));
-            if cx.displays().iter().any(|d| d.bounds().contains(&origin)) {
-                bounds.origin = origin;
-            }
-        }
-    }
-    let window_bounds = if common.remember_window_state && ws.is_maximized {
+    let remember = common.remember_window_state;
+    // `ApplySavedWindowState`: the remembered size, and the remembered position where it is on a screen
+    // (`WindowStartupLocation.Manual`, put there before the map on X11), else centred (`CenterScreen`).
+    let size = if remember && ws.size.width > 0 && ws.size.height > 0 { gpui::size(px(ws.size.width as f32), px(ws.size.height as f32)) } else { default_size };
+    let centered = sharex_ui::window_place::centered(None, size, cx);
+    let saved = if remember { sharex_ui::window_place::at_saved_location((ws.location.x, ws.location.y), centered.size, cx) } else { None };
+    let bounds = saved.unwrap_or(centered);
+    let opens_maximized = remember && ws.is_maximized;
+    let window_bounds = if opens_maximized {
         sharex_ui::window_place::maximized(bounds)
     } else {
         gpui::WindowBounds::Windowed(bounds)
@@ -274,6 +272,23 @@ fn open_window(
     cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         let view = cx.new(|cx| HistoryView::new(db_path, settings, services, on_save, window, cx));
+        // `OnResized` and `OnPositionChanged` keep the normal placement where only sampling it gives it (X11), each on
+        // the next frame, as a maximize can move the window before its state says so. A window opening maximized isn't
+        // sampled as it opens: the window manager may have maximized it before that is read.
+        view.update(cx, |v, cx| {
+            v.placement = sharex_ui::window_place::TrackedPlacement::opening(opens_maximized);
+            if sharex_ui::native::wm_places_windows(window) {
+                if !opens_maximized {
+                    v.placement.sample(window);
+                }
+                cx.observe_window_bounds(window, |_, window, cx| {
+                    cx.on_next_frame(window, |v: &mut HistoryView, window, _| {
+                        v.placement.sample(window);
+                    })
+                })
+                .detach();
+            }
+        });
         let v = view.clone();
         window.on_window_should_close(cx, move |window, cx| {
             v.update(cx, |v, cx| v.save_settings(window, cx));
@@ -357,6 +372,7 @@ impl HistoryView {
             settings,
             kind,
             grid,
+            placement: Default::default(),
             on_save,
             services,
             window_handle: window.window_handle(),
@@ -404,14 +420,24 @@ impl HistoryView {
     /// Writes the window settings back (`SaveWindowState`) and hands them to the application.
     pub(crate) fn save_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings.remember_window_state {
-            let (bounds, maximized) = match window.window_bounds() {
-                gpui::WindowBounds::Windowed(b) => (b, false),
-                gpui::WindowBounds::Maximized(b) | gpui::WindowBounds::Fullscreen(b) => (b, true),
-            };
             let ws = &mut self.settings.window_state;
-            ws.is_maximized = maximized;
-            ws.location = sharex_core::drawing::DPoint { x: f32::from(bounds.origin.x).round() as i32, y: f32::from(bounds.origin.y).round() as i32 };
-            ws.size = sharex_core::drawing::DSize { width: f32::from(bounds.size.width).round() as i32, height: f32::from(bounds.size.height).round() as i32 };
+            if self.placement.sample(window) {
+                // X11: the frame's position and the last normal placement seen, as GPUI has no restore rectangle there.
+                let (normal, maximized) = self.placement.to_save();
+                if let Some(((x, y), (width, height))) = normal {
+                    ws.location = sharex_core::drawing::DPoint { x, y };
+                    ws.size = sharex_core::drawing::DSize { width, height };
+                }
+                ws.is_maximized = maximized;
+            } else {
+                let (bounds, maximized) = match window.window_bounds() {
+                    gpui::WindowBounds::Windowed(b) => (b, false),
+                    gpui::WindowBounds::Maximized(b) | gpui::WindowBounds::Fullscreen(b) => (b, true),
+                };
+                ws.is_maximized = maximized;
+                ws.location = sharex_core::drawing::DPoint { x: f32::from(bounds.origin.x).round() as i32, y: f32::from(bounds.origin.y).round() as i32 };
+                ws.size = sharex_core::drawing::DSize { width: f32::from(bounds.size.width).round() as i32, height: f32::from(bounds.size.height).round() as i32 };
+            }
         }
         self.notify_settings(cx);
     }
