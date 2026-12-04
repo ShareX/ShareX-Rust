@@ -102,6 +102,9 @@ fi
 # the JPEG writer, written by sharex-tools' build script.
 [ -f "$build_out/Licenses/libjpeg-turbo_license.txt" ] || { echo "Missing $build_out/Licenses/libjpeg-turbo_license.txt (sharex-tools' build script writes it)" >&2; exit 1; }
 cp -a "$build_out/Licenses" "$app/Contents/Resources/Licenses"
+# Every crate's and other third-party notice, written by scripts/third-party-notices.py (#1354).
+[ -f "$repo/packaging/ThirdPartyNotices.txt" ] || { echo "Missing $repo/packaging/ThirdPartyNotices.txt (scripts/third-party-notices.py writes it)" >&2; exit 1; }
+install -m 644 "$repo/packaging/ThirdPartyNotices.txt" "$app/Contents/Resources/Licenses/ThirdPartyNotices.txt"
 
 if [ -d "$build_out/Models" ]; then
   cp -a "$build_out/Models" "$app/Contents/MacOS/Models"

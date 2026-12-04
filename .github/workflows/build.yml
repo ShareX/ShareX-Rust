@@ -60,6 +60,9 @@ jobs:
         with:
           fetch-depth: 1
 
+      - name: Check third-party notices are current
+        run: python3 scripts/third-party-notices.py --check
+
       - id: meta
         shell: bash
         run: |
