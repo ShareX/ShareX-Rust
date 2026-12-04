@@ -226,7 +226,7 @@ impl Header {
 }
 
 /// What C# refreshes the Layers panel's header on, as the panel shows it: another document, a change in the history
-/// or the layers, the focus the panel shows (`SelectLayer`, a mask thumbnail, a tool that picks a layer), the dock's
+/// (a step, undo, redo, a state or snapshot restored) or the layers, the focus the panel shows (`SelectLayer`, a mask thumbnail, a tool that picks a layer), the dock's
 /// groups (`PanelDock.Rebuild`) and any other `RefreshPanels` or the panel's own `Refresh`
 /// ([`LayersPanel::header_refreshed`]). A change to the active layer's blend, opacity or fill alone isn't one: C# shows
 /// the header as it was until something refreshes it (the Layer Style dialog's live changes).
@@ -234,10 +234,28 @@ impl Header {
 struct HeaderMark {
     document: Option<u64>,
     history: Option<crate::text_editing::HistoryMark>,
+    /// The state and layer tree generations: an undo, redo, history jump or snapshot restored (`AfterHistoryChange`)
+    /// can leave the history's place and the layers' ids as they were.
+    generations: Option<(u64, u64)>,
     layers: Vec<(LayerId, usize)>,
     focus: Option<crate::text_editing::LayerFocus>,
     dock: Vec<(Vec<String>, Option<String>, bool)>,
     refreshes: u64,
+}
+
+/// [`HeaderMark`] for `document` (its window id and itself, the focus the panel shows in it), with the new type
+/// layer's row left out (`hidden`), the dock's groups and the count of other refreshes.
+fn header_mark(document: Option<(u64, &PhotoDocument)>, hidden: Option<LayerId>, dock: Vec<(Vec<String>, Option<String>, bool)>, refreshes: u64) -> HeaderMark {
+    let doc = document.map(|(_, d)| d);
+    HeaderMark {
+        document: document.map(|(id, _)| id),
+        history: doc.map(crate::text_editing::history_mark),
+        generations: doc.map(|d| (d.state_generation(), d.layers_generation())),
+        layers: doc.map(|d| crate::text_editing::layer_tree(d).into_iter().filter(|(l, _)| Some(*l) != hidden).collect()).unwrap_or_default(),
+        focus: doc.map(crate::text_editing::LayerFocus::of),
+        dock,
+        refreshes,
+    }
 }
 
 /// What the header shows of a layer: its blend mode, opacity and fill.
@@ -481,16 +499,8 @@ impl PhotoEditorWindow {
     /// What the header was set for, as the panel shows it now ([`HeaderMark`]). Called while the panel is drawn, when
     /// the document shows the focus the panel shows (`PanelFreeze`).
     fn header_mark(&self) -> HeaderMark {
-        let doc = self.active_doc();
-        let hidden = self.layers.hidden_row;
-        HeaderMark {
-            document: self.active.map(|i| self.docs[i].id),
-            history: doc.map(crate::text_editing::history_mark),
-            layers: doc.map(|d| crate::text_editing::layer_tree(d).into_iter().filter(|(l, _)| Some(*l) != hidden).collect()).unwrap_or_default(),
-            focus: doc.map(crate::text_editing::LayerFocus::of),
-            dock: self.dock.layout.iter().map(|g| (g.panels.clone(), g.selected.clone(), g.collapsed)).collect(),
-            refreshes: self.layers.refreshes.get(),
-        }
+        let dock = self.dock.layout.iter().map(|g| (g.panels.clone(), g.selected.clone(), g.collapsed)).collect();
+        header_mark(self.active.map(|i| (self.docs[i].id, &self.docs[i].doc)), self.layers.hidden_row, dock, self.layers.refreshes.get())
     }
 
     /// `RefreshHeader` where C# would call it: when what the header was set for changed since the last frame drawn.
@@ -1313,6 +1323,47 @@ mod tests {
         assert_eq!(h.blur_text(Percent::Fill), "48");
         h.set_value(Percent::Fill, Some(decimal_key("47.4")));
         assert_eq!(h.blur_text(Percent::Fill), "47");
+    }
+
+    #[test]
+    fn the_header_is_set_again_where_csharp_refreshes_it_not_when_the_layer_alone_changes() {
+        let (mut doc, ids) = doc_with(&["a"]);
+        doc.commit("New");
+        let mark = |doc: &PhotoDocument, hidden: Option<LayerId>, refreshes: u64| header_mark(Some((1, doc)), hidden, Vec::new(), refreshes);
+        let m0 = mark(&doc, None, 0);
+        // The Layer Style dialog's live changes: no `RefreshPanels`.
+        doc.find_layer_mut(ids[1]).unwrap().opacity = 0.5;
+        assert_eq!(mark(&doc, None, 0), m0);
+        // A step recorded, then undone: each refreshes.
+        doc.commit("Opacity Change");
+        let m1 = mark(&doc, None, 0);
+        assert_ne!(m1, m0);
+        doc.undo();
+        let m2 = mark(&doc, None, 0);
+        assert_ne!(m2, m1);
+        // A snapshot restored where the history already is: the same place in it and the same layer ids.
+        let snapshot = doc.create_snapshot(None);
+        let m3 = mark(&doc, None, 0);
+        doc.restore_snapshot(snapshot);
+        assert_ne!(mark(&doc, None, 0), m3);
+        let m4 = mark(&doc, None, 0);
+        // Another layer selected, another document, the dock, any other refresh.
+        select_layer(&mut doc, ids[0], false, false);
+        assert_ne!(mark(&doc, None, 0), m4);
+        let m5 = mark(&doc, None, 0);
+        assert_ne!(header_mark(Some((2, &doc)), None, Vec::new(), 0), m5);
+        assert_ne!(header_mark(Some((1, &doc)), None, vec![(vec!["layers".into()], None, false)], 0), m5);
+        assert_ne!(mark(&doc, None, 1), m5);
+        // A new type layer being edited, whose row the panel leaves out: no change until something refreshes.
+        let layer = Layer::raster("draft", Surface::new(10, 10), PointI::default());
+        let draft = layer.id();
+        doc.add_layer(layer, None);
+        let focus = crate::text_editing::LayerFocus::of(&doc);
+        doc.active_layer = Some(ids[0]);
+        doc.selected_layer_ids = [ids[0]].into_iter().collect();
+        assert_eq!(mark(&doc, Some(draft), 0), m5);
+        focus.swap_into(&mut doc);
+        assert_ne!(mark(&doc, None, 0), m5);
     }
 
     #[test]
