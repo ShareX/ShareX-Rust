@@ -76,19 +76,21 @@ trap 'rm -rf "$staging"' EXIT
 
 if [ -n "$prebuilt_dir" ]; then
   [ -x "$prebuilt_dir/sharex" ] || { echo "Missing prebuilt binary: $prebuilt_dir/sharex" >&2; exit 1; }
+  [ -x "$prebuilt_dir/sharex-trigger" ] || { echo "Missing prebuilt binary: $prebuilt_dir/sharex-trigger" >&2; exit 1; }
   [ -x "$prebuilt_dir/sharex-native-messaging-host" ] || { echo "Missing prebuilt binary: $prebuilt_dir/sharex-native-messaging-host" >&2; exit 1; }
   build_out="$prebuilt_dir"
 else
   echo "Building ShareX $version for $target (profile=dist)..."
-  cargo build --manifest-path "$repo/Cargo.toml" --profile dist --target "$target" -p sharex -p sharex-native-messaging-host --locked
+  cargo build --manifest-path "$repo/Cargo.toml" --profile dist --target "$target" -p sharex -p sharex-trigger -p sharex-native-messaging-host --locked
   build_out="$repo/target/$target/dist"
 fi
 
 app="$staging/ShareX.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp -a "$build_out/sharex" "$app/Contents/MacOS/sharex"
+cp -a "$build_out/sharex-trigger" "$app/Contents/MacOS/sharex-trigger"
 cp -a "$build_out/sharex-native-messaging-host" "$app/Contents/MacOS/sharex-native-messaging-host"
-chmod +x "$app/Contents/MacOS/sharex" "$app/Contents/MacOS/sharex-native-messaging-host"
+chmod +x "$app/Contents/MacOS/sharex" "$app/Contents/MacOS/sharex-trigger" "$app/Contents/MacOS/sharex-native-messaging-host"
 # ONNX Runtime for OCR and the Background remover, put next to the executables by sharex-onnx's build script. It is
 # signed with the other Mach-O files below. Microsoft ships none for Intel macOS, where OCR reports it missing.
 # Its licence and notices go in Contents/Resources/Licenses.

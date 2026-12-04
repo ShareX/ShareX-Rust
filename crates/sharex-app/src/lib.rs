@@ -735,6 +735,13 @@ pub fn run_detected(options: StartOptions, startup: sharex_core::paths::Personal
     notification::init(cx);
     // ShareX keeps running in the tray when its windows close; `exit` quits.
     cx.set_quit_mode(gpui::QuitMode::Explicit);
+    cx.on_app_quit(|cx| {
+        close_sequence(cx);
+        async {}
+    })
+    .detach();
+    // `MainForm` answers `WM_QUERYENDSESSION` for `ENDSESSION_CLOSEAPP` with `RegisterApplicationRestart("-silent")`.
+    sys::register_restart_after_update_or_reboot();
     // A window the system closes is removed the way GPUI closes one itself (#1039).
     sharex_ui::native::close_windows_through_gpui(cx);
 
@@ -878,14 +885,19 @@ pub fn take_restart_request() -> Option<bool> {
 }
 
 pub fn exit(cx: &mut App) {
-    // `ApplicationLifecycle.OnHotkeyHostClosed` and `CloseSequence`.
-    log::info!("ShareX closing.");
     hotkeys::shutdown(cx);
     mouse_highlighter::stop(cx);
+    // The app stops, which runs [`close_sequence`]; `main` writes "ShareX closed." after it.
+    cx.quit();
+}
+
+/// `ApplicationLifecycle.OnHotkeyHostClosed` and `CloseSequence`, run as the app stops: after Exit, and when the system
+/// ends the session (Windows: `WM_ENDSESSION`, which GPUI turns into a shutdown, as `MainForm` runs `CloseSequence`):
+/// the running uploads stop and the settings are saved.
+fn close_sequence(cx: &mut App) {
+    log::info!("ShareX closing.");
     upload::stop_all(cx);
     AppState::get_mut(cx).save();
-    // `main` writes "ShareX closed." once the app has stopped.
-    cx.quit();
 }
 
 /// `ApplicationLifecycle.ForceClose`: Exit from the menus, the Exit ShareX hotkey and closing the main window with no
