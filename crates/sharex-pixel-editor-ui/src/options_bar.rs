@@ -29,6 +29,7 @@ use sharex_pixel_editor::PointI;
 use crate::brush_library;
 use crate::options::{self, Item, OnInt};
 use crate::window::PixelEditorWindow;
+use sharex_ui::text_undo::SetText as _;
 
 /// The number boxes of the bar as built for the current options, and the combo box whose list is open.
 #[derive(Default)]
@@ -204,7 +205,7 @@ impl PixelEditorWindow {
                 let typing = input.state.read(cx).focus_handle(cx).is_focused(window);
                 let shown = input.state.read(cx).value().trim().parse::<f64>().ok().map(|n| n.trunc() as i32);
                 if !typing && shown != Some(*value) {
-                    input.state.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+                    input.state.set_text(value.to_string(), window, cx);
                 }
             }
         }
@@ -584,7 +585,7 @@ impl PixelEditorWindow {
             Ok(v) => (v.trunc() as i64 + if up { 1 } else { -1 }).clamp(min as i64, max as i64) as i32,
             Err(_) => if up { min } else { max },
         };
-        state.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
+        state.set_text(next.to_string(), window, cx);
         set(self, next, window, cx);
         true
     }

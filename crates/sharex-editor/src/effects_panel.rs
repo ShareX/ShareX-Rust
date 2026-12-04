@@ -24,6 +24,7 @@ use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::hsla;
 use sharex_ui::scroll_bar::ScrollBarExt as _;
 use std::sync::Arc;
+use sharex_ui::text_undo::SetText as _;
 
 /// The effect panel's width: 250 plus a 16px margin on both sides (`editor-sidebar.open`).
 pub(crate) const SIDEBAR_WIDTH: f32 = 282.0;
@@ -325,7 +326,7 @@ impl EditorView {
             && let (Some(Some((state, _))), Value::Number(v)) = (session.inputs.get(index), session.values.get(index))
         {
             let text = session.def.params[index].display(*v);
-            state.update(cx, |s, cx| s.set_value(text, window, cx));
+            state.set_text(text, window, cx);
         }
         self.preview_effect(window, cx);
         cx.notify();
@@ -516,7 +517,7 @@ impl EditorView {
                 let text = path.to_string_lossy().into_owned();
                 if let Some(Some((state, _))) = v.effects.session.as_ref().and_then(|s| s.inputs.get(index)) {
                     let state = state.clone();
-                    state.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+                    state.set_text(text.clone(), window, cx);
                 }
                 v.set_effect_value(index, Value::Text(text), false, window, cx);
             });

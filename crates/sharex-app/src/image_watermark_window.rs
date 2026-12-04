@@ -27,6 +27,7 @@ use sharex_tools::image_watermark::{
     ImageWatermarkType as WatermarkType,
 };
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+use sharex_ui::text_undo::SetText as _;
 
 /// The text and background colors' picker: `ColorPicker` with `IsAlphaEnabled="False" IsAlphaVisible="False"`
 /// (`ImageWatermarkWindow.axaml:102`, `:170`).
@@ -315,7 +316,7 @@ impl ImageWatermarkWindow {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = self.number(number).to_string();
                 if state.read(cx).value() != value.as_str() {
-                    state.update(cx, |s, cx| s.set_value(value, window, cx));
+                    state.set_text(value, window, cx);
                 }
             }
             _ => {}
@@ -327,7 +328,7 @@ impl ImageWatermarkWindow {
         let (min, max) = number.range();
         let current = self.number(number);
         let value = current.saturating_add(delta).clamp(min, max);
-        self.number_input(number).update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+        self.number_input(number).set_text(value.to_string(), window, cx);
         if value != current {
             self.set_number(number, value, window, cx);
         }
