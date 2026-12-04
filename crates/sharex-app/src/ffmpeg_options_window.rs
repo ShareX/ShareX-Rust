@@ -2535,4 +2535,41 @@ mod tests {
         assert!(model.audio_sources.iter().any(|d| d.value == "USB Mic"));
         assert!(model.device_status.contains('2'));
     }
+
+    /// The status line of the device list for `platform`, after FFmpeg found `video` and `audio` devices.
+    fn device_status_on(platform: CapturePlatform, video: &[&str], audio: &[&str]) -> String {
+        let device = |name: &&str| FfmpegCaptureDevice::new(*name, format!("dev ({name})"));
+        let mut model = FfmpegOptionsModel::new(FFmpegOptions::default(), 30, 0.0, true, platform);
+        model.apply_discovered_devices(
+            std::path::Path::new("/nonexistent/ffmpeg"),
+            Ok(FfmpegDevices { video_devices: video.iter().map(device).collect(), audio_devices: audio.iter().map(device).collect() }),
+        );
+        model.device_status
+    }
+
+    #[test]
+    fn only_windows_uses_the_directshow_wording() {
+        assert!(windows_wording(CapturePlatform::Windows));
+        for platform in [CapturePlatform::MacOs, CapturePlatform::LinuxX11, CapturePlatform::LinuxWayland] {
+            assert!(!windows_wording(platform));
+        }
+        // Windows keeps the catalog's strings; elsewhere the plain ones, which name neither `ffmpeg.exe` nor DirectShow.
+        assert_eq!(device_status_on(CapturePlatform::Windows, &[], &[]), tr(sc::FFmpegOptionsWindow_No_devices_found));
+        assert_eq!(device_status_on(CapturePlatform::LinuxX11, &[], &[]), tr(sc::FFmpegOptionsWindow_No_devices_found_Unix));
+        assert_eq!(
+            device_status_on(CapturePlatform::LinuxWayland, &["Cam A"], &["Mic B"]),
+            tr(sc::FFmpegOptionsWindow_Multiple_devices_found_Unix).replace("{0}", "2")
+        );
+        for key in [
+            sc::FFmpegOptionsWindow_Browse_for_ffmpeg_Unix,
+            sc::FFmpegOptionsWindow_Path_to_ffmpeg_Unix,
+            sc::FFmpegOptionsWindow_Device_enumeration_failed_Unix,
+            sc::FFmpegOptionsWindow_No_devices_found_Unix,
+            sc::FFmpegOptionsWindow_One_device_found_Unix,
+            sc::FFmpegOptionsWindow_Multiple_devices_found_Unix,
+        ] {
+            let text = tr(key);
+            assert!(!text.contains(".exe") && !text.contains("DirectShow"), "{text}");
+        }
+    }
 }
