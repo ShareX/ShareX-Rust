@@ -179,19 +179,26 @@ fn io_error(message: String) -> TransferError {
 
 /// The text of the imported `ApplicationConfig.json` with this computer's folders for the hotkeys and uploaders
 /// files, which are machine specific like `PersonalPath.cfg` and not the backup's to set: the import writes those
-/// files where this computer reads them, and a backup cannot name a folder to write into. Every other field is as
-/// it was; the text is only rewritten when these two differ.
+/// files where this computer reads them, and a backup cannot name a folder to write into. The browser program
+/// (`BrowserPath`) stays this computer's too: every link ShareX opens runs it, so a backup someone was tricked into
+/// importing could otherwise name any program (`mshta.exe` and a URL of its choice), where C# imports it (#1283).
+/// Every other field is as it was; the text is only rewritten when these differ.
 fn keep_local_folders(config: &mut ApplicationConfig, text: &str, current: &ApplicationConfig) -> Result<String, TransferError> {
-    if config.custom_hotkeys_config_path == current.custom_hotkeys_config_path && config.custom_uploaders_config_path == current.custom_uploaders_config_path {
+    if config.custom_hotkeys_config_path == current.custom_hotkeys_config_path
+        && config.custom_uploaders_config_path == current.custom_uploaders_config_path
+        && config.browser_path == current.browser_path
+    {
         return Ok(text.to_string());
     }
     config.custom_hotkeys_config_path = current.custom_hotkeys_config_path.clone();
     config.custom_uploaders_config_path = current.custom_uploaders_config_path.clone();
+    config.browser_path = current.browser_path.clone();
     let mut value: serde_json::Value = serde_json::from_str(json_text(text)).map_err(|e| invalid(transfer::APPLICATION_CONFIG_NAME, e))?;
     if let Some(map) = value.as_object_mut() {
         let path = |p: &Option<String>| p.clone().map_or(serde_json::Value::Null, serde_json::Value::String);
         map.insert("CustomHotkeysConfigPath".into(), path(&current.custom_hotkeys_config_path));
         map.insert("CustomUploadersConfigPath".into(), path(&current.custom_uploaders_config_path));
+        map.insert("BrowserPath".into(), path(&current.browser_path));
     }
     serde_json::to_string_pretty(&value).map_err(|e| invalid(transfer::APPLICATION_CONFIG_NAME, e))
 }
@@ -634,6 +641,24 @@ mod tests {
         let again = state(&dir, false);
         assert!(!again.config.show_tray);
         assert_eq!(again.routes.path(), dir.join("FileTypeRoutes.json"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Every link ShareX opens runs `BrowserPath`, so a backup cannot set it (#1283).
+    #[test]
+    fn a_backup_cannot_set_the_browser_program() {
+        let dir = temp_dir("browser");
+        std::fs::write(dir.join("ApplicationConfig.json"), r#"{"ApplicationVersion":"22.4.0","BrowserPath":"/opt/own/browser"}"#).unwrap();
+        let mut current = state(&dir, false);
+        let file = dir.join("in.sxb");
+        let config = r#"{"ShowTray":false,"BrowserPath":"C:/Windows/System32/mshta.exe"}"#;
+        write_backup(&file, &[("ApplicationConfig.json", config), ("FileTypeRoutes.json", "{}")]);
+        import(&mut current, &file, &MemorySecretStore::new()).unwrap();
+        assert_eq!(current.config.browser_path.as_deref(), Some("/opt/own/browser"));
+        assert!(!current.config.show_tray, "the rest is imported");
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("ApplicationConfig.json")).unwrap()).unwrap();
+        assert_eq!(saved["BrowserPath"], "/opt/own/browser");
+        assert_eq!(state(&dir, false).config.browser_path.as_deref(), Some("/opt/own/browser"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
