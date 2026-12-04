@@ -2,8 +2,8 @@
 //! chosen from the list of visible windows, and its always-on-top and opacity settings.
 //!
 //! ShareX reads and changes other applications' windows through user32 only (`InspectWindowService` and `WindowInfo`).
-//! macOS (#1138) and Linux on X11 have their own backends in `sys::inspect_window`; on Wayland the list is empty and
-//! nothing can be picked.
+//! macOS (#1138) and Linux on X11 have their own backends in `sys::inspect_window`. A Wayland session has none: the app
+//! leaves the list empty and offers no picking there, as sharex-session's plan for the window list says.
 
 use image::RgbaImage;
 

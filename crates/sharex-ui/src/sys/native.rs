@@ -404,6 +404,38 @@ pub fn focus_popup(window: &Window) {
     let _ = window;
 }
 
+/// Puts a popup's top left corner exactly at `(x, y)` (desktop pixels) on X11, where GPUI opens it 2 pixels to the
+/// right of where it was asked. Elsewhere GPUI or the app's `make_menu_popup` already places it, so this does nothing.
+pub fn place_popup_exactly(window: &Window, at: (i32, i32)) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if super::x11::x11_session() {
+        super::x11::place_override_redirect(window, at);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let _ = (window, at);
+}
+
+/// The desktop pixel at the top left corner of a window's client area, as the X server has it now: X11. `None`
+/// elsewhere, where the app's own monitor rectangles are exact.
+pub fn window_origin(window: &Window) -> Option<(i32, i32)> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if super::x11::x11_session() {
+        return super::x11::window_origin(window);
+    }
+    let _ = window;
+    None
+}
+
+/// Whether a window with a transparent background shows what is under it. It doesn't on X11 without a compositing
+/// manager, where its transparent pixels are drawn opaque. Windows, macOS and Wayland always composite.
+pub fn transparent_windows() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if super::x11::x11_session() {
+        return super::x11::compositing() != Some(false);
+    }
+    true
+}
+
 /// [`set_topmost`] for a window ShareX places itself ([`placed_window_rect`]), on X11 too (`_NET_WM_STATE_ABOVE`).
 /// [`set_topmost`] itself does nothing on X11, so the dialogs that ask for it keep the place in the stack D048 gives them.
 pub fn set_placed_topmost(window: &mut Window, topmost: bool) {

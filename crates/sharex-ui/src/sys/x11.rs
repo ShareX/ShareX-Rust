@@ -863,6 +863,34 @@ pub fn focus_override_redirect(window: &Window) -> bool {
     x.conn.get_input_focus().ok().and_then(|c| c.reply().ok()).is_some_and(|f| f.focus == id)
 }
 
+/// Moves an override-redirect window (GPUI's popups) so its top left corner is at `(left, top)` (desktop pixels). No
+/// window manager places one, and GPUI opens it 2 pixels right of where it was asked. Returns whether the window is an
+/// X window.
+pub fn place_override_redirect(window: &Window, (left, top): (i32, i32)) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    if x.conn.configure_window(id, &ConfigureWindowAux::new().x(left).y(top)).is_err() || x.conn.flush().is_err() {
+        log::warn!("placing X window {id:#x} failed");
+    }
+    true
+}
+
+/// The desktop pixel at the top left corner of a window's client area, as the X server has it now.
+pub fn window_origin(window: &Window) -> Option<(i32, i32)> {
+    let (x, id) = target(window)?;
+    let r = x.conn.translate_coordinates(id, x.root, 0, 0).ok()?.reply().ok()?;
+    Some((r.dst_x as i32, r.dst_y as i32))
+}
+
+/// Whether a compositing manager owns the screen's `_NET_WM_CM_S<n>` selection (EWMH "Compositing Managers").
+/// Without one, the X server draws a window's transparent pixels opaque. `None` when the X server can't be reached.
+pub fn compositing() -> Option<bool> {
+    let x = x()?;
+    let screen = x.conn.setup().roots.iter().position(|s| s.root == x.root)?;
+    let atom = x.conn.intern_atom(false, format!("_NET_WM_CM_S{screen}").as_bytes()).ok()?.reply().ok()?.atom;
+    let owner = x.conn.get_selection_owner(atom).ok()?.reply().ok()?.owner;
+    Some(owner != x11rb::NONE)
+}
+
 /// Whether the window is an X window: the window manager decides where a new one goes.
 pub fn is_x11(window: &Window) -> bool {
     window_id(window).is_some()

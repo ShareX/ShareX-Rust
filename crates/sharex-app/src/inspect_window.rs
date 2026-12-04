@@ -3,8 +3,9 @@
 //! top-level window's always-on-top and opacity can be changed. Every call opens a new window
 //! (`ToolsIntegration.ShowInspectWindowWindow`).
 //!
-//! Other applications' windows are read on Windows, macOS and X11 (see `sharex_tools::inspect_window`); on Wayland
-//! the window opens with an empty list and picking finds nothing.
+//! Other applications' windows are read on Windows, macOS and X11 (see `sharex_tools::inspect_window`), as
+//! sharex-session's plan for the window list says. A Wayland session has no backend yet, so the window opens there with
+//! an empty list and without the Pick buttons (D148).
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
@@ -17,7 +18,8 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Task, TitlebarOptions,
     Window, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
-use sharex_capture::MonitorInfo;
+use sharex_capture::{MonitorInfo, PixelRect};
+use sharex_session::{Backend, Feature, Overrides, SessionProfile};
 use sharex_icons::app as i;
 use sharex_l10n::{tools as t, tr};
 use sharex_theme::{Palette, Rgba8};
@@ -28,6 +30,7 @@ use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{hsla, icon, Theme};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// `InspectWindowProperty`: a label and its read-only value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,8 +118,13 @@ pub fn show(cx: &mut App) {
         cx.new(|cx| {
             let mut this = InspectWindow {
                 own_handle: platform::system_handle(window),
+                lists_windows: lists_windows(),
                 windows: Vec::new(),
                 list_load: None,
+                info_load: None,
+                change: None,
+                opacity_next: None,
+                opacity_busy: false,
                 list_open: false,
                 shown: None,
                 target: None,
@@ -163,9 +171,19 @@ struct Target {
 pub struct InspectWindow {
     /// This window, left out of the list and never inspected (`_ignoredWindowHandle`).
     own_handle: Handle,
+    /// Whether this session can read other applications' windows ([`lists_windows`]).
+    lists_windows: bool,
     windows: Vec<ListItem>,
     /// Reads the list in the background; dropped (cancelled) when a new read starts.
     list_load: Option<Task<()>>,
+    /// Reads the selected window's details in the background; dropped (cancelled) when another read starts.
+    info_load: Option<Task<()>>,
+    /// Changes the selected window's always-on-top state in the background, then reads it again.
+    change: Option<Task<()>>,
+    /// The opacity to set next, and whether a background write is running: a slider drag asks for values faster
+    /// than the X server answers, so they are written one at a time, the latest one next.
+    opacity_next: Option<(Handle, u8)>,
+    opacity_busy: bool,
     list_open: bool,
     /// The row of the list the shown window was picked from: the list shows it while closed. C#'s `SelectWindow` clears
     /// `SelectedListItem` inside its own change, which the `ComboBox` ignores, so it keeps showing the row until the
@@ -184,6 +202,9 @@ impl InspectWindow {
     /// a busy window for its icon can wait up to a second.
     fn reload_window_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_window_list(window);
+        if !self.lists_windows {
+            return;
+        }
         let own_handle = self.own_handle;
         let listed = cx.background_executor().spawn(async move { iw::visible_windows(own_handle) });
         self.list_load = Some(cx.spawn_in(window, async move |this, cx| {
@@ -221,7 +242,7 @@ impl InspectWindow {
 
     /// `SelectWindow`: whether it selected the window.
     fn select_window(&mut self, handle: Handle, is_top_level: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if handle == 0 || handle == self.own_handle {
+        if handle == 0 || handle == self.own_handle || !self.lists_windows {
             return false;
         }
         self.update_window_info(handle, is_top_level, window, cx);
@@ -236,13 +257,29 @@ impl InspectWindow {
         }
     }
 
-    /// `UpdateWindowInfo`: reads the window again and shows it.
+    /// `UpdateWindowInfo`: reads the window again and shows it. The window is read in the background: on X11 every
+    /// property is a round trip to the X server, and the icon can be megabytes.
     fn update_window_info(&mut self, handle: Handle, is_top_level: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let d = iw::details(handle);
+        let read = cx.background_executor().spawn(async move { (iw::details(handle), iw::icon(handle)) });
+        self.info_load = Some(cx.spawn_in(window, async move |this, cx| {
+            let (d, icon) = read.await;
+            let _ = this.update_in(cx, |this, window, cx| this.show_window_info(handle, is_top_level, &d, icon, window, cx));
+        }));
+    }
+
+    fn show_window_info(
+        &mut self,
+        handle: Handle,
+        is_top_level: bool,
+        d: &WindowDetails,
+        icon: Option<image::RgbaImage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(old) = self.target.take().and_then(|t| t.icon) {
             let _ = window.drop_image(old);
         }
-        let properties = properties(&d)
+        let properties = properties(d)
             .into_iter()
             .map(|property| {
                 let value = property.value.clone();
@@ -253,9 +290,9 @@ impl InspectWindow {
         self.target = Some(Target {
             handle,
             is_top_level,
-            title: selected_title(&d),
-            subtitle: selected_subtitle(&d),
-            icon: iw::icon(handle).as_ref().map(render_image),
+            title: selected_title(d),
+            subtitle: selected_subtitle(d),
+            icon: icon.as_ref().map(render_image),
             properties,
             is_top_most: d.top_most,
             opacity: iw::opacity_percent(d.opacity),
@@ -271,24 +308,48 @@ impl InspectWindow {
         }
     }
 
-    /// `OnIsTopMostChanged`.
+    /// `OnIsTopMostChanged`, in the background: on X11 the window manager takes a moment to change the state.
     fn set_top_most(&mut self, value: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(t) = self.target.as_mut().filter(|t| t.is_top_level) else { return };
-        if let Err(e) = iw::set_top_most(t.handle, value) {
-            log::warn!("Failed to change window topmost state: {e:#}");
-        }
-        // ShareX ignores what `SetWindowPos` returns and shows the window's state either way.
-        self.refresh(window, cx);
+        t.is_top_most = value;
+        let handle = t.handle;
+        let set = cx.background_executor().spawn(async move { iw::set_top_most(handle, value) });
+        self.change = Some(cx.spawn_in(window, async move |this, cx| {
+            if let Err(e) = set.await {
+                log::warn!("Failed to change window topmost state: {e:#}");
+            }
+            // ShareX ignores what `SetWindowPos` returns and shows the window's state either way.
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.target.as_ref().is_some_and(|t| t.handle == handle) {
+                    this.refresh(window, cx);
+                }
+            });
+        }));
+        cx.notify();
     }
 
     /// `OnOpacityChanged`.
     fn set_opacity(&mut self, value: f32, cx: &mut Context<Self>) {
         let Some(t) = self.target.as_mut().filter(|t| t.is_top_level) else { return };
         t.opacity = value;
-        if let Err(e) = iw::set_opacity(t.handle, iw::opacity_alpha(value)) {
-            log::warn!("Failed to change window opacity: {e:#}");
-        }
+        self.opacity_next = Some((t.handle, iw::opacity_alpha(value)));
         cx.notify();
+        if self.opacity_busy {
+            return;
+        }
+        self.opacity_busy = true;
+        cx.spawn(async move |this, cx| {
+            while let Ok(Some((handle, alpha))) = this.update(cx, |this, _| {
+                let next = this.opacity_next.take();
+                this.opacity_busy = next.is_some();
+                next
+            }) {
+                if let Err(e) = cx.background_executor().spawn(async move { iw::set_opacity(handle, alpha) }).await {
+                    log::warn!("Failed to change window opacity: {e:#}");
+                }
+            }
+        })
+        .detach();
     }
 
     fn copy_all(&self) {
@@ -307,22 +368,42 @@ impl InspectWindow {
         let ignored = self.own_handle;
         platform::set_window_visible(window, false, cx);
         let instruction = tr(if top_level { t::InspectWindowPickerOverlay_Click_window } else { t::InspectWindowPickerOverlay_Click_control });
-        // `CompletePicking` and `CancelPicking`: the pickers are hidden by then, so the point finds the window below.
+        // `CompletePicking` and `CancelPicking`: the pickers are hidden by then, so the point finds the window below. It
+        // is looked for in the background, as the details are.
         let done = move |point: Option<(i32, i32)>, cx: &mut App| {
-            let handle = point.map_or(0, |(x, y)| iw::window_at_point(x, y, top_level, ignored));
-            let _ = own.update(cx, |_, window, cx| {
-                platform::set_window_visible(window, true, cx);
-                window.activate_window();
-                if let Some(this) = this.upgrade() {
-                    this.update(cx, |this, cx| {
-                        if this.select_window(handle, top_level, window, cx) {
-                            this.shown = None;
+            let found = cx.background_executor().spawn(async move { point.map_or(0, |(x, y)| iw::window_at_point(x, y, top_level, ignored)) });
+            cx.spawn(async move |cx| {
+                let handle = found.await;
+                cx.update(|cx| {
+                    let _ = own.update(cx, |_, window, cx| {
+                        platform::set_window_visible(window, true, cx);
+                        window.activate_window();
+                        if let Some(this) = this.upgrade() {
+                            this.update(cx, |this, cx| {
+                                if this.select_window(handle, top_level, window, cx) {
+                                    this.shown = None;
+                                }
+                            });
                         }
                     });
-                }
-            });
+                });
+            })
+            .detach();
         };
-        cx.defer(move |cx| pick_point(instruction, cx, done));
+        // Without a compositor the pickers' shade would hide the screen (their transparent pixels are drawn opaque), so
+        // they draw a capture of it under the shade. The capture waits for the windows the Inspect window covered to
+        // draw themselves again: without a compositor the X server keeps no copy of them.
+        let backdrop = !sharex_ui::native::transparent_windows();
+        cx.spawn(async move |_, cx| {
+            let screen = if backdrop {
+                cx.background_executor().timer(BACKDROP_DELAY).await;
+                cx.background_executor().spawn(async { capture_desktop() }).await
+            } else {
+                None
+            };
+            cx.update(|cx| pick_point(instruction, screen, cx, done));
+        })
+        .detach();
     }
 
     fn on_key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -379,12 +460,15 @@ impl InspectWindow {
             .flex()
             .items_center()
             .gap(px(8.0))
-            .child(
-                toolbar_button("pick-window", i::REGION, tr(t::InspectWindowWindow_Pick_window), false, true, p)
-                    .on_click(cx.listener(|this, _, window, cx| this.start_picking(true, window, cx))),
-            )
+            // Not where this session can't read other applications' windows (Wayland, D148).
+            .when(self.lists_windows, |bar| {
+                bar.child(
+                    toolbar_button("pick-window", i::REGION, tr(t::InspectWindowWindow_Pick_window), false, true, p)
+                        .on_click(cx.listener(|this, _, window, cx| this.start_picking(true, window, cx))),
+                )
+            })
             // Not where there are no controls to pick inside a window (X11, D148).
-            .when(iw::can_pick_controls(), |bar| {
+            .when(self.lists_windows && iw::can_pick_controls(), |bar| {
                 bar.child(
                     toolbar_button("pick-control", i::POINTER, tr(t::InspectWindowWindow_Pick_control), false, true, p)
                         .on_click(cx.listener(|this, _, window, cx| this.start_picking(false, window, cx))),
@@ -753,6 +837,53 @@ impl Render for InspectWindow {
     }
 }
 
+/// Whether this session can read other applications' windows: sharex-session's plan for the window list (R003 §6
+/// rule 4) starts with the system's own API (Windows, macOS) or X11's EWMH lists. A Wayland session has no backend
+/// yet, even when ShareX runs under XWayland, whose lists miss every Wayland window.
+fn lists_windows() -> bool {
+    let plan = sharex_session::plan(&SessionProfile::detect(), &Overrides::from_process());
+    lists_windows_with(plan.get(Feature::WindowList).first().copied())
+}
+
+/// [`lists_windows`] for the plan's first window list backend.
+fn lists_windows_with(first: Option<Backend>) -> bool {
+    matches!(first, Some(Backend::Native | Backend::X11Ewmh))
+}
+
+/// How long the pickers wait, without a compositor, for the windows the Inspect window covered to draw themselves
+/// again before the screen is captured for their backdrop (estimated: a redraw after an expose takes a frame or two).
+const BACKDROP_DELAY: Duration = Duration::from_millis(150);
+
+/// The whole desktop, as the pickers' backdrop: the monitors' bounding rectangle and its capture.
+fn capture_desktop() -> Option<(PixelRect, image::RgbaImage)> {
+    let monitors = sharex_capture::monitors().ok()?;
+    let rect = bounding_rect(monitors.iter().map(|m| m.bounds))?;
+    match sharex_capture::capture_rect(rect) {
+        Ok(image) => Some((rect, image)),
+        Err(e) => {
+            log::warn!("capturing the screen for the window picker failed: {e:#}");
+            None
+        }
+    }
+}
+
+/// The smallest rectangle around every one of `rects`.
+fn bounding_rect(rects: impl Iterator<Item = PixelRect>) -> Option<PixelRect> {
+    let (left, top, right, bottom) = rects
+        .filter(|r| r.width > 0 && r.height > 0)
+        .map(|r| (r.x, r.y, r.x + r.width as i32, r.y + r.height as i32))
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))?;
+    Some(PixelRect { x: left, y: top, width: (right - left) as u32, height: (bottom - top) as u32 })
+}
+
+/// The part of the desktop capture `screen` (its rectangle and image) that `monitor` shows.
+fn crop_monitor(screen: &(PixelRect, image::RgbaImage), monitor: PixelRect) -> Option<image::RgbaImage> {
+    let (rect, image) = screen;
+    let (x, y) = (u32::try_from(monitor.x - rect.x).ok()?, u32::try_from(monitor.y - rect.y).ok()?);
+    (x + monitor.width <= image.width() && y + monitor.height <= image.height())
+        .then(|| image::imageops::crop_imm(image, x, y, monitor.width, monitor.height).to_image())
+}
+
 /// Called with the picked desktop pixel, or `None` when picking was cancelled.
 type PickDone = Box<dyn FnOnce(Option<(i32, i32)>, &mut App)>;
 
@@ -765,22 +896,23 @@ struct Picker {
     instruction: &'static str,
     focus: FocusHandle,
     done: Option<PickDone>,
+    /// Each monitor's capture, drawn under the shade where windows can't be transparent (X11 without a compositor).
+    backdrops: Vec<Option<Arc<RenderImage>>>,
 }
 
 /// The overlay's shade: the window and its grid each paint `#19000000`.
 const SHADE_ALPHA: u8 = 48;
 
 impl Picker {
-    /// The desktop pixel under a point of one of the overlays. On X11 that is where the X server has the pointer: GPUI
-    /// opens a window 2 pixels right of where it was asked, so the overlay's origin isn't its monitor's.
+    /// The desktop pixel under a point of one of the overlays: the event's point from the overlay's origin, which on
+    /// X11 the X server tells (the overlay is moved onto its monitor's corner as it opens, as GPUI opens it 2 pixels to
+    /// the right), and elsewhere is its monitor's.
     fn to_screen(&self, window: &Window, p: gpui::Point<gpui::Pixels>) -> Option<(i32, i32)> {
-        if let Some(pointer) = sharex_ui::native::pointer_position() {
-            return Some(pointer);
-        }
         let (monitor, _) = self.slots.get(&window.window_handle().window_id())?;
         let m = self.monitors[*monitor].bounds;
+        let (x, y) = sharex_ui::native::window_origin(window).unwrap_or((m.x, m.y));
         let s = window.scale_factor();
-        Some((m.x + (f32::from(p.x) * s).round() as i32, m.y + (f32::from(p.y) * s).round() as i32))
+        Some((x + (f32::from(p.x) * s).round() as i32, y + (f32::from(p.y) * s).round() as i32))
     }
 
     /// Hides and closes every overlay, then reports the point.
@@ -823,6 +955,11 @@ impl Render for Picker {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let entity = cx.entity();
+        let backdrop = self
+            .slots
+            .get(&window.window_handle().window_id())
+            .and_then(|(monitor, _)| self.backdrops.get(*monitor).cloned().flatten())
+            .map(|image| img(ImageSource::Render(image)).absolute().inset_0().size_full());
         let surface = canvas(
             move |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
@@ -850,6 +987,7 @@ impl Render for Picker {
             .line_height(gpui::relative(theme.line_height))
             .font_weight(FontWeight::NORMAL)
             .text_color(hsla(p.text))
+            .children(backdrop)
             .child(surface)
             .child(
                 div().absolute().top(px(16.0)).left_0().right_0().flex().justify_center().child(
@@ -869,8 +1007,15 @@ impl Render for Picker {
 }
 
 /// Covers every screen with a picker and calls `done` with the clicked desktop pixel, or `None` when cancelled,
-/// once the pickers are hidden. When the pickers cannot be opened, `done` gets `None` right away.
-fn pick_point(instruction: &'static str, cx: &mut App, done: impl FnOnce(Option<(i32, i32)>, &mut App) + 'static) {
+/// once the pickers are hidden. When the pickers cannot be opened, `done` gets `None` right away. `screen` is a capture
+/// of the desktop (its rectangle and image) for the pickers to draw under their shade, where windows can't be
+/// transparent.
+fn pick_point(
+    instruction: &'static str,
+    screen: Option<(PixelRect, image::RgbaImage)>,
+    cx: &mut App,
+    done: impl FnOnce(Option<(i32, i32)>, &mut App) + 'static,
+) {
     let monitors = match sharex_capture::monitors() {
         Ok(m) if !m.is_empty() => m,
         Ok(_) => return done(None, cx),
@@ -881,7 +1026,15 @@ fn pick_point(instruction: &'static str, cx: &mut App, done: impl FnOnce(Option<
     };
     let pointer = sharex_capture::cursor_position();
     let focused = pointer.and_then(|(x, y)| monitors.iter().position(|m| m.bounds.contains(x, y))).unwrap_or(0);
-    let state = cx.new(|cx| Picker { monitors: monitors.clone(), slots: HashMap::new(), instruction, focus: cx.focus_handle(), done: Some(Box::new(done)) });
+    let backdrops = monitors.iter().map(|m| screen.as_ref().and_then(|s| crop_monitor(s, m.bounds)).as_ref().map(render_image)).collect();
+    let state = cx.new(|cx| Picker {
+        monitors: monitors.clone(),
+        slots: HashMap::new(),
+        instruction,
+        focus: cx.focus_handle(),
+        done: Some(Box::new(done)),
+        backdrops,
+    });
     let displays = cx.displays();
     for (index, monitor) in monitors.iter().enumerate() {
         let (x, y, w, h) = monitor.logical;
@@ -906,7 +1059,9 @@ fn pick_point(instruction: &'static str, cx: &mut App, done: impl FnOnce(Option<
         };
         let s = state.clone();
         let opened: anyhow::Result<WindowHandle<Picker>> = cx.open_window(options, move |window, cx| {
-            platform::make_menu_popup(window, index == focused, Some(monitor_rect(&s, index, cx)), cx);
+            let rect = monitor_rect(&s, index, cx);
+            platform::make_menu_popup(window, index == focused, Some(rect), cx);
+            sharex_ui::native::place_popup_exactly(window, (rect.0, rect.1));
             if index == focused {
                 let focus = s.read(cx).focus.clone();
                 window.focus(&focus, cx);
@@ -1056,5 +1211,46 @@ mod tests {
         d.process_name = "notepad".into();
         d.class_name.clear();
         assert_eq!(selected_subtitle(&d), "notepad");
+    }
+
+    /// The first window list backend sharex-session plans for a session with these variables.
+    fn first_backend(os: sharex_session::Os, vars: &[(&str, &str)]) -> Option<Backend> {
+        let env = sharex_session::Environment {
+            variables: vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            ..Default::default()
+        };
+        let profile = SessionProfile::from_environment(os, &env);
+        sharex_session::plan(&profile, &Overrides::default()).get(Feature::WindowList).first().copied()
+    }
+
+    #[test]
+    fn lists_windows_where_the_session_plans_a_window_list() {
+        use sharex_session::Os;
+        assert!(lists_windows_with(first_backend(Os::Windows, &[])));
+        assert!(lists_windows_with(first_backend(Os::MacOs, &[])));
+        assert!(lists_windows_with(first_backend(Os::Linux, &[("XDG_SESSION_TYPE", "x11"), ("DISPLAY", ":0")])));
+        assert!(!lists_windows_with(first_backend(Os::Linux, &[("XDG_SESSION_TYPE", "wayland"), ("WAYLAND_DISPLAY", "wayland-0"), ("DISPLAY", ":0")])));
+        // ShareX under XWayland (no WAYLAND_DISPLAY) in a Wayland session: its X server lists only the X clients.
+        assert!(!lists_windows_with(first_backend(Os::Linux, &[("XDG_SESSION_TYPE", "wayland"), ("DISPLAY", ":0")])));
+        assert!(!lists_windows_with(None));
+    }
+
+    #[test]
+    fn crops_each_monitor_out_of_the_desktop_capture() {
+        let left = PixelRect { x: -1920, y: 120, width: 1920, height: 1080 };
+        let right = PixelRect { x: 0, y: 0, width: 2560, height: 1440 };
+        let all = bounding_rect([left, right].into_iter()).unwrap();
+        assert_eq!(all, PixelRect { x: -1920, y: 0, width: 4480, height: 1440 });
+        assert_eq!(bounding_rect(std::iter::empty()), None);
+        let mut image = image::RgbaImage::new(all.width, all.height);
+        image.put_pixel(0, 120, image::Rgba([1, 2, 3, 255]));
+        image.put_pixel(1920, 0, image::Rgba([4, 5, 6, 255]));
+        let screen = (all, image);
+        let l = crop_monitor(&screen, left).unwrap();
+        assert_eq!((l.width(), l.height(), l.get_pixel(0, 0).0), (1920, 1080, [1, 2, 3, 255]));
+        let r = crop_monitor(&screen, right).unwrap();
+        assert_eq!((r.width(), r.height(), r.get_pixel(0, 0).0), (2560, 1440, [4, 5, 6, 255]));
+        // A monitor the capture doesn't cover has no backdrop.
+        assert_eq!(crop_monitor(&screen, PixelRect { x: 2560, y: 0, width: 100, height: 100 }), None);
     }
 }

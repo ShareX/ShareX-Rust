@@ -7,8 +7,9 @@
 //! a compositing manager applies.
 //!
 //! X11 toolkits draw their controls inside one window, so there is nothing for Pick control to pick
-//! ([`CAN_PICK_CONTROLS`]). A Wayland session has no list of other applications' windows to read, so there the list
-//! is empty and picking finds nothing, as before (#1138's stub).
+//! ([`CAN_PICK_CONTROLS`]). A Wayland session has no list of other applications' windows to read: the app asks
+//! sharex-session's plan whether to use this backend at all, so it isn't used under XWayland, whose X server lists
+//! only the X clients. Here a Wayland display only makes every call find nothing.
 
 use crate::inspect_window::{Handle, ListedWindow, Rect, StyleRows, WindowDetails};
 use image::RgbaImage;
@@ -247,18 +248,22 @@ pub fn icon(handle: Handle) -> Option<RgbaImage> {
 pub fn set_top_most(handle: Handle, top_most: bool) -> anyhow::Result<()> {
     let x = X::connect().ok_or_else(|| anyhow::anyhow!("no X11 display"))?;
     let window = window_of(handle).ok_or_else(|| anyhow::anyhow!("no window"))?;
+    // The request goes to the root window and names the window only in its data, so a window that closed would go
+    // unnoticed: ask for it first (BadWindow).
+    x.conn.get_window_attributes(window)?.reply()?;
     // _NET_WM_STATE_REMOVE 0, _NET_WM_STATE_ADD 1; source indication 2, a pager or tool acting for the user.
     let event = ClientMessageEvent::new(32, window, x.atoms._NET_WM_STATE, [u32::from(top_most), x.atoms._NET_WM_STATE_ABOVE, 0, 2, 0]);
     x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event)?.check()?;
     // The window manager changes the state after this returns; Refresh, right after, reads it, so wait for it
     // (a few milliseconds), at most 50 ms where the window manager ignores the request.
     for _ in 0..5 {
-        if x.property32(window, x.atoms._NET_WM_STATE, 64).contains(&x.atoms._NET_WM_STATE_ABOVE) == top_most {
-            break;
+        let above = x.conn.get_property(false, window, x.atoms._NET_WM_STATE, AtomEnum::ATOM, 0, 64)?.reply()?;
+        if above.value32().is_some_and(|mut v| v.any(|a| a == x.atoms._NET_WM_STATE_ABOVE)) == top_most {
+            return Ok(());
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    Ok(())
+    anyhow::bail!("the window manager didn't change the state of window {window:#x}")
 }
 
 /// Sets `_NET_WM_WINDOW_OPACITY` (removed at 255, as `WS_EX_LAYERED` is), which a compositing manager applies.
