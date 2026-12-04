@@ -147,8 +147,9 @@ enum KeySource {
 
 /// Authenticated encrypted file secret store (`Secrets.dat`), separate from `UploadersConfig.json`.
 ///
-/// [`FileSecretStore::default_at`] protects the file with DPAPI on Windows. The other keys use Encrypt-then-MAC: a SHA-256 CTR keystream with a fresh 16-byte CSPRNG nonce per save,
-/// authenticated by HMAC-SHA256 over the header fields and ciphertext. Permissions are set to `0600` on Unix.
+/// [`FileSecretStore::default_at`] protects the file with DPAPI on Windows. The other keys use Encrypt-then-MAC: a
+/// SHA-256 CTR keystream with a fresh 16-byte CSPRNG nonce per save, authenticated by HMAC-SHA256 over the header
+/// fields and ciphertext. Permissions are set to `0600` on Unix.
 pub struct FileSecretStore {
     path: PathBuf,
     key_source: KeySource,
