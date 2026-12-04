@@ -448,6 +448,21 @@ pub fn default_personal_folder() -> PathBuf {
 /// The file that holds a custom personal folder path. It lives outside the settings so ShareX can find them.
 pub const PERSONAL_PATH_CONFIG_FILE_NAME: &str = "PersonalPath.cfg";
 
+/// `HelpersOptions.LastSaveDirectory`: the folder an image was last saved to from a save dialog, for this run.
+static LAST_SAVE_DIRECTORY: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// The folder an image was last saved to with a save dialog in this run, while it still exists
+/// (`Directory.Exists(HelpersOptions.LastSaveDirectory)`).
+pub fn last_save_directory() -> Option<PathBuf> {
+    let dir = LAST_SAVE_DIRECTORY.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()?;
+    dir.is_dir().then_some(dir)
+}
+
+/// Remembers `dir` as [`last_save_directory`].
+pub fn set_last_save_directory(dir: &Path) {
+    *LAST_SAVE_DIRECTORY.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dir.to_path_buf());
+}
+
 /// `SettingManager.UploadersConfigFileName`.
 pub const UPLOADERS_CONFIG_FILE_NAME: &str = "UploadersConfig.json";
 
@@ -879,9 +894,15 @@ impl AppPaths {
         self.personal_folder.join("Logs")
     }
 
-    /// `AppPaths.LogsFilePath`: `Logs/ShareX-Log-yyyy-MM.txt`, or none in the sandbox, which writes nothing.
+    /// `AppPaths.LogsFilePath`: `Logs/ShareX-Log-yyyy-MM.txt`, or none in the sandbox, which writes nothing, or when
+    /// the `DisableLogging` system policy is set.
     pub fn log_file(&self) -> Option<PathBuf> {
-        (!self.sandbox).then(|| {
+        self.log_file_unless(crate::sys::disable_logging_policy())
+    }
+
+    /// [`Self::log_file`] with the `DisableLogging` policy given.
+    fn log_file_unless(&self, logging_disabled: bool) -> Option<PathBuf> {
+        (!self.sandbox && !logging_disabled).then(|| {
             self.logs_folder()
                 .join(crate::debug_log::file_name(chrono::Local::now()))
         })
@@ -1493,6 +1514,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn no_log_file_in_the_sandbox_or_with_the_disable_logging_policy() {
+        let paths = AppPaths { personal_folder: PathBuf::from("p"), portable: false, sandbox: false };
+        assert!(paths.log_file_unless(false).is_some_and(|f| f.starts_with(Path::new("p").join("Logs"))));
+        assert_eq!(paths.log_file_unless(true), None);
+        assert_eq!(AppPaths { sandbox: true, ..paths }.log_file_unless(false), None);
     }
 
     #[test]

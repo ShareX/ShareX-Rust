@@ -690,7 +690,10 @@ impl ImageEffectsWindow {
 
     /// `SaveCommand`: the result saved where the save dialog says, as the extension there says.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let start = Path::new(&self.file_path).parent().map(Path::to_path_buf).unwrap_or_else(|| AppState::get(cx).screenshots_folder());
+        // `HelpersOptions.LastSaveDirectory` while it exists, else the image's own folder.
+        let start = sharex_core::paths::last_save_directory()
+            .or_else(|| Path::new(&self.file_path).parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf))
+            .unwrap_or_else(|| AppState::get(cx).screenshots_folder());
         let name = Path::new(&self.file_path).file_name().map(|n| n.to_string_lossy().into_owned());
         // `SaveImageFileDialog`: the image formats (`SaveImageFilter`).
         let receiver = sharex_ui::save_dialog::prompt_for_new_path(&start, name.as_deref(), &sharex_ui::save_dialog::image_types(), cx);
@@ -707,7 +710,12 @@ impl ImageEffectsWindow {
             let saved = cx.background_executor().spawn(async move { image.save(&target) }).await;
             let _ = this.update(cx, |this, cx| {
                 match saved {
-                    Ok(()) => this.file_path = path.to_string_lossy().into_owned(),
+                    Ok(()) => {
+                        if let Some(folder) = path.parent() {
+                            sharex_core::paths::set_last_save_directory(folder);
+                        }
+                        this.file_path = path.to_string_lossy().into_owned()
+                    }
                     Err(e) => this.error = e.to_string(),
                 }
                 cx.notify();
