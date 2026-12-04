@@ -1384,7 +1384,8 @@ struct Placement {
 
 fn placement(config: &NotificationConfig, cx: &App) -> Placement {
     let monitors = sharex_capture::monitors().unwrap_or_default();
-    let cursor = sharex_capture::cursor_position();
+    // `ActiveMonitor` is the one under the pointer: `cursor_position` is Windows only, X11 reads it from the server.
+    let cursor = sharex_capture::cursor_position().or_else(sharex_ui::native::pointer_position);
     let choices: Vec<MonitorChoice> = monitors
         .iter()
         .map(|m| MonitorChoice { name: m.name.clone(), primary: m.primary, has_cursor: cursor.is_some_and(|(x, y)| m.bounds.contains(x, y)) })
