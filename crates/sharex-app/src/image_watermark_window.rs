@@ -3,7 +3,7 @@
 //! preview of the selected image with the watermark on the right, and Apply watermark below. The watermarking itself
 //! is `sharex_tools::image_watermark`.
 //!
-//! Not ported: clicking the preview opens it in the image viewer (`OnPreviewPointerPressed`), which is TL-28.
+//! Clicking the preview opens it in the image viewer (`OnPreviewPointerPressed`, TL-28).
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;

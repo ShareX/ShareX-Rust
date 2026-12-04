@@ -157,12 +157,30 @@ fn store_bounds(normal: Option<sharex_ui::window_place::SavedNormal>, cx: &mut A
 }
 
 /// `ApplicationInfo.Title` with "Rust" after the name, so the port is easy to tell from the C# ShareX:
-/// `ShareX Rust 22.4 Dev Portable`.
+/// `ShareX Rust 22.4 Dev Portable`, and with developer mode on the build and whether ShareX runs elevated after it:
+/// `ShareX Rust 22.4 Dev Portable (Debug, Admin)`.
 pub fn title(cx: &App) -> String {
-    title_for(AppState::get(cx).paths.portable)
+    let state = AppState::get(cx);
+    let base = title_for(state.paths.portable);
+    if state.config.dev_mode { dev_mode_title(&base, crate::sys::display::is_elevated()) } else { base }
 }
 
-/// [`title`] before the app state exists.
+/// `ApplicationInfo.Build`: the kind of build this is (`ShareXBuild`). The port has no Steam or Microsoft Store build.
+pub(crate) fn build_name() -> &'static str {
+    if cfg!(debug_assertions) { "Debug" } else { "Release" }
+}
+
+/// The title developer mode shows: the build, and `Admin` when ShareX runs elevated.
+fn dev_mode_title(base: &str, elevated: bool) -> String {
+    let mut info = build_name().to_string();
+    if elevated {
+        info.push_str(", Admin");
+    }
+    format!("{base} ({info})")
+}
+
+/// The name and version part of [`title`], without what developer mode adds (`ApplicationInfo.Name` and
+/// `VersionText`); also the title before the app state exists.
 pub(crate) fn title_for(portable: bool) -> String {
     let mut t = String::from("ShareX Rust 22.4 Dev");
     if portable {
@@ -370,6 +388,10 @@ fn closing(window: &mut Window, cx: &mut App) -> bool {
             state.save();
             cx.defer(|cx| crate::notification::show_tip(tr(m::ShareXIsMinimizedToTheSystemTray), "ShareX", Some(8000), cx));
         }
+        false
+    } else if crate::screen_recording::manager::is_recording_active(cx) {
+        // `OnClosing` cancels the close and posts `ForceClose`, which asks about the recording.
+        cx.defer(crate::force_close);
         false
     } else {
         crate::exit(cx);
@@ -1329,6 +1351,19 @@ mod icon_tests {
         }
         // The colour icon is not white.
         assert!(icon_rgba(false, 32).unwrap().pixels().any(|p| p[3] >= 128 && p.0[..3].iter().any(|&c| c < 200)));
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::{build_name, dev_mode_title, title_for};
+
+    #[test]
+    fn developer_mode_adds_the_build_and_admin() {
+        let base = title_for(true);
+        assert_eq!(base, "ShareX Rust 22.4 Dev Portable");
+        assert_eq!(dev_mode_title(&base, false), format!("ShareX Rust 22.4 Dev Portable ({})", build_name()));
+        assert_eq!(dev_mode_title(&title_for(false), true), format!("ShareX Rust 22.4 Dev ({}, Admin)", build_name()));
     }
 }
 

@@ -350,6 +350,9 @@ fn editor_overlay(t: Target, state: &Entity<WatchFoldersState>, window: &mut Win
     let panel = div()
         .id("task-watch-folder-editor")
         .track_focus(&focus)
+        // Drawn deferred, as the action editor's panel is: without a size here its check box labels paint at the
+        // default 16 instead of the page's 13.
+        .text_size(px(13.0))
         .w(px(600.0))
         .max_h(px(480.0))
         .p(px(16.0))

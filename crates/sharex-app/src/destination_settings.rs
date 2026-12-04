@@ -342,6 +342,7 @@ fn number_row(
             }
         },
     )
+    .default_increment()
 }
 
 /// Shared Fluent `ListBox.settings-list` used by account lists and OneDrive/Box remote folder browsers.
@@ -908,6 +909,7 @@ fn s3_cards(ui: &Entity<DestinationUiState>) -> Vec<Card> {
                     }
                 },
             )
+            .default_increment()
             .enabled_when(|cx| s3_multipart_concurrency_enabled(&AppState::get(cx).uploaders.amazon_s3_settings)),
             s3_check_row("SetPublicACL"),
             s3_check_row("UsePathStyle"),

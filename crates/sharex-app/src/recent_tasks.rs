@@ -82,13 +82,13 @@ impl RecentTask {
     }
 
     /// `Open`: the shortened URL, else the URL, else the file.
-    fn open(&self) {
+    fn open(&self, cx: &mut App) {
         if !self.shortened_url.is_empty() {
             sharex_core::shell::open_url(&self.shortened_url);
         } else if !self.url.is_empty() {
             sharex_core::shell::open_url(&self.url);
         } else if !self.file_path.is_empty() {
-            sharex_core::shell::open_path(std::path::Path::new(&self.file_path));
+            crate::tasks::open_file(std::path::Path::new(&self.file_path), cx);
         }
     }
 }
@@ -229,7 +229,7 @@ pub fn tray_entry(cx: &App) -> Option<FlyoutEntry> {
                             FlyoutEntry::item(tr(m::MainMenuBuilder_Copy), sharex_icons::app::COPY, move |_| {
                                 let _ = crate::tasks::copy_text(copy.text());
                             }),
-                            FlyoutEntry::item(tr(m::MainMenuBuilder_Open), sharex_icons::app::EXTERNAL_LINK, move |_| open.open()),
+                            FlyoutEntry::item(tr(m::MainMenuBuilder_Open), sharex_icons::app::EXTERNAL_LINK, move |cx| open.open(cx)),
                         ]
                     })
                 })
