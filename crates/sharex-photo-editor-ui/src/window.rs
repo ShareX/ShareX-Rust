@@ -1754,7 +1754,7 @@ impl Render for PhotoEditorWindow {
                 // While a type layer is edited, Tab is the keyboard's, not `TogglePanels` (the tunnel returns first).
                 if v.text_editing.is_some() || v.layers.typing(window, cx) || v.colors.typing(window, cx) || v.options_box_focused(window, cx) || v.properties_text_focused(window, cx) || v.properties_form_focused(window, cx) {
                     window.focus_next(cx);
-                    sharex_ui::focus::moved_by_keyboard(window, cx);
+                    sharex_ui::focus::tabbed(window, cx);
                 } else if v.open_menu.is_none() {
                     v.toggle_panels(cx);
                 }
@@ -1765,7 +1765,7 @@ impl Render for PhotoEditorWindow {
                     return;
                 }
                 window.focus_prev(cx);
-                sharex_ui::focus::moved_by_keyboard(window, cx);
+                sharex_ui::focus::tabbed(window, cx);
             }))
             // A pan holds the pointer until the button comes up, wherever it goes (`Pointer.Capture`). The platform
             // captures the mouse while a button is down, but an element only hears moves over it, so while a pan is on
