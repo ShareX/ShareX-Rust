@@ -70,7 +70,7 @@ impl LayerFocus {
 /// Only the Layers panel and the tab show the focus as it was (Background marked, its blend, opacity and locks in the
 /// header), until the focus changes: their controls act as C#'s do (the header's boxes on the active layer, its lock
 /// buttons on the layer they were drawn for, a row on its layer). The tab is C#'s `RefreshTabs`, which runs with
-/// `RefreshPanels` and when the zoom or the documents open change. The other panels show the document as it is, since
+/// `RefreshPanels`, a row clicked, a dock change and when the zoom or the documents open change. The other panels show the document as it is, since
 /// their controls act on the active layer where C#'s act on the layer they were made for (D136).
 #[derive(Clone, Debug)]
 pub(crate) struct PanelFreeze {
@@ -130,7 +130,7 @@ fn history_mark(doc: &PhotoDocument) -> HistoryMark {
 }
 
 /// What else C# rebuilds the Layers panel or the tabs on: the dock's groups (their panels, the tab selected, collapsed)
-/// for the panel; the active document's zoom and the documents open for the tabs.
+/// for both; the active document's zoom and the documents open for the tabs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct ViewMark {
     pub dock: Vec<(Vec<String>, Option<String>, bool)>,
@@ -172,7 +172,9 @@ impl PanelFreeze {
             self.refreshed.set(true);
         }
         if view.dock != self.view.dock {
+            // C# rebuilds the tabs on a dock change too (measured: Channels picked shows the new layer in the tab).
             self.panel_refreshed.set(true);
+            self.tab_refreshed.set(true);
         }
         if view.zoom != self.view.zoom || view.documents != self.view.documents {
             self.tab_refreshed.set(true);
@@ -585,18 +587,18 @@ mod tests {
         freeze.refreshed(Refresh::LayersPanel);
         assert!(freeze.shown(&doc, &view).is_none());
         assert_eq!(freeze.tab(&doc, &view), Some(&before));
-        // `PanelDock.Rebuild` (a tab picked, a group collapsed, a panel moved or closed): the panels, also after the dock
-        // is back as it was.
+        // `PanelDock.Rebuild` (a tab picked, a group collapsed, a panel moved or closed): the panels and the tabs (measured
+        // on the C# app), also after the dock is back as it was.
         let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
         let mut other = view.clone();
         other.dock[0].1 = Some("channels".into());
         assert!(freeze.shown(&doc, &other).is_none());
         assert!(freeze.shown(&doc, &view).is_none());
-        assert_eq!(freeze.tab(&doc, &other), Some(&before));
+        assert!(freeze.tab(&doc, &view).is_none());
         // Also when the Layers panel isn't drawn meanwhile (Channels picked in its group, then Layers): the tabs, drawn
         // every frame, see the dock change.
         let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
-        assert_eq!(freeze.tab(&doc, &other), Some(&before));
+        assert!(freeze.tab(&doc, &other).is_none());
         assert!(freeze.shown(&doc, &view).is_none());
     }
 
