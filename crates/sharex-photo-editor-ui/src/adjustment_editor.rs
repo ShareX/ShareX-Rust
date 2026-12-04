@@ -385,11 +385,13 @@ struct HistogramCell {
 fn paint_histogram(values: &[i32; 256], bounds: gpui::Bounds<gpui::Pixels>, bar_width: impl Fn(f32) -> f32, color: sharex_theme::Rgba8, window: &mut Window) {
     let scale = window.scale_factor();
     let left = f32::from(bounds.origin.x) * scale;
-    // Rows count up from a whole device pixel, as the columns are whole device pixels.
+    // Rows count up from a whole device pixel, as the columns are whole device pixels, and a full bar reaches the
+    // box's top device pixel, not past it.
     let bottom = (f32::from(bounds.origin.y + bounds.size.height) * scale).round();
+    let height = bottom - (f32::from(bounds.origin.y) * scale).round();
     // The bar's width is worked out in logical pixels, as C# works it out (`Bounds.Width / 256 + 0.5`), then scaled.
     let bar = bar_width(f32::from(bounds.size.width) / 256.0) * scale;
-    let cells = histogram_cells(values, f32::from(bounds.size.width) * scale, f32::from(bounds.size.height) * scale, left, bar);
+    let cells = histogram_cells(values, f32::from(bounds.size.width) * scale, height, left, bar);
     for cell in cells {
         let origin = gpui::point(px(cell.x as f32 / scale), px((bottom - cell.to) / scale));
         let size = gpui::size(px(1.0 / scale), px((cell.to - cell.from) / scale));
