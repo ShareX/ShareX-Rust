@@ -5,7 +5,7 @@ touched. States: `not started`, `in progress`, `working`, `checked` (compared ag
 
 | Area | Owner | State | Next | Updated |
 |---|---|---|---|---|
-| Linux builds and tray | Jaex | working: builds, tests pass, tray registers and opens windows on Hyprland; the tray icon, menu, clicks, progress icon and the recording and Auto capture icons run on X11 with a waybar host (#9); start-up commands that open a window (`-silent <folder>`, `-PhotoEditor`, `-PixelEditor`) no longer crash on X11 (#1277) | check on GNOME, KDE | 2026-12-04 |
+| Linux builds and tray | Jaex | working: builds, tests pass, tray registers and opens windows on Hyprland; the tray icon, menu, clicks, progress icon and the recording and Auto capture icons run on X11 with a waybar host (#9); start-up commands that open a window (`-silent <folder>`, `-PhotoEditor`, `-PixelEditor`) no longer crash on X11 (#1277); Region capture's overlays take the keyboard on X11, so Escape cancels and the window that had the focus gets it back (#1425) | check on GNOME, KDE | 2026-12-04 |
 | Session detection and backend plan (`sharex-session`) | Jaex | working, tested on 9 recorded desktops | probe Wayland globals; add fixtures from real GNOME, KDE and Sway sessions | 2026-11-20 |
 | Native Wayland capture (`ext-image-copy-capture`, `wlr-screencopy`, KWin, portal) | Jaex | not started (xcap and the portal today) | spike and TTIO measure, R005 | 2026-11-20 |
 | Region overlay on Wayland (layer-shell, per-output surfaces) | Jaex | not started (GPUI windows today) | decide GPUI or own renderer for the overlay (R004 §11.1 item 7) | 2026-11-20 |
