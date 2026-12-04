@@ -43,7 +43,7 @@ pub fn show(task: &TaskSettings, cx: &mut App) {
     };
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
-        let own: Handle = crate::platform::native_handle(window);
+        let own: Handle = crate::platform::system_handle(window);
         cx.new(|cx| {
             let text = if settings.remember_window_title { settings.window_title.clone() } else { String::new() };
             let title_box = cx.new(|cx| InputState::new(window, cx).default_value(text));
@@ -106,7 +106,10 @@ impl BorderlessWindow {
     /// `ReloadWindowList`: at the start and when the list opens, read in the background (icons can be slow).
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let own = self.own;
-        let listed = cx.background_executor().spawn(async move { iw::visible_windows(own) });
+        // Only where Toggle can change a window (`bw::backend`, Windows): elsewhere (TL-07 n/a) the list would offer
+        // windows it can't make borderless.
+        let can_toggle = bw::backend().is_some();
+        let listed = cx.background_executor().spawn(async move { if can_toggle { iw::visible_windows(own) } else { Vec::new() } });
         self.list_load = Some(cx.spawn_in(window, async move |this, cx| {
             let listed = listed.await;
             let _ = this.update_in(cx, |this, window, cx| {
