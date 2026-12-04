@@ -79,7 +79,8 @@ fn on_drag(window: DropWindow, event: ExternalDropEvent) {
     }
 }
 
-fn drop_window(window: &Window) -> Option<DropWindow> {
+/// The platform's handle of `window`, which the drop hook and the file drag (`linux_drag`) name it by.
+pub(super) fn drop_window(window: &Window) -> Option<DropWindow> {
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Xcb(h) => Some(DropWindow::X11(h.window.get())),
         RawWindowHandle::Xlib(h) => Some(DropWindow::X11(h.window as u32)),

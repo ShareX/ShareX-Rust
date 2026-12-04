@@ -12,7 +12,7 @@ pub const RUST_VERSION: &str = env!("SHAREX_RUSTC_VERSION");
 pub const GPUI_VERSION: &str = "0.3.15";
 
 /// ShareX's patched copy of GPUI's Linux platform (`[patch.crates-io]`), named in the log on Linux.
-pub const GPUI_LINUX_VERSION: &str = "0.3.15+sharex.3";
+pub const GPUI_LINUX_VERSION: &str = "0.3.15+sharex.4";
 
 /// What the lines say about this run.
 struct Startup {
