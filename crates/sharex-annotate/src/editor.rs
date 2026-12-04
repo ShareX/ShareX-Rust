@@ -443,6 +443,7 @@ impl Editor {
         Snapshot { image: self.document.image.clone(), annotations: self.document.annotations.clone(), selected: self.selected }
     }
 
+    /// Records `snapshot` (the state before a change that is already made) as an undo step.
     fn push_undo(&mut self, snapshot: Snapshot) {
         self.coalesce = None;
         self.history.edits += 1;
@@ -451,6 +452,9 @@ impl Editor {
             self.history.undo.remove(0);
         }
         self.history.redo.clear();
+        // C# recalculates the step counter on every history change (`RecalculateNumberCounter`), so a duplicated,
+        // pasted, cropped away or renumbered step moves it too (#1279).
+        self.renumber_steps();
     }
 
     /// Like [`Editor::modify_selected`], but consecutive changes with the same `group` (a color dragged in the
@@ -468,6 +472,8 @@ impl Editor {
         if self.coalesce != Some((group, id)) || self.history.undo.is_empty() {
             self.push_undo(before);
             self.coalesce = Some((group, id));
+        } else {
+            self.renumber_steps();
         }
         Changes::CONTENT
     }
@@ -540,7 +546,6 @@ impl Editor {
         self.document.annotations.retain(|a| a.id != id);
         self.selected = None;
         self.push_undo(before);
-        self.renumber_steps();
         Changes::SELECTION
     }
 
@@ -552,7 +557,6 @@ impl Editor {
         self.document.annotations.clear();
         self.selected = None;
         self.push_undo(before);
-        self.renumber_steps();
         Changes::SELECTION
     }
 
@@ -618,7 +622,6 @@ impl Editor {
         self.document.annotations.clear();
         self.selected = None;
         self.push_undo(before);
-        self.renumber_steps();
         Changes::ALL
     }
 
@@ -935,10 +938,6 @@ impl Editor {
                 before.annotations.retain(|a| a.id != id);
                 before.selected = None;
                 self.push_undo(before);
-
-                if let Some(Kind::Step { .. }) = self.document.find(id).map(|a| &a.kind) {
-                    self.next_step_number += 1;
-                }
                 // Freehand paths are not resizable with handles, so they are not left selected.
                 if tool == EditorTool::Freehand {
                     self.selected = None;
@@ -1719,6 +1718,34 @@ mod tests {
         e.clear_annotations();
         click_step(&mut e, 20.0);
         assert_eq!(step_numbers(&e), vec![3]);
+    }
+
+    /// C# recalculates the counter on every history change, so a duplicated or pasted step moves it on (#1279).
+    #[test]
+    fn duplicated_and_pasted_steps_move_the_next_number_on() {
+        let mut e = editor();
+        click_step(&mut e, 20.0);
+        click_step(&mut e, 80.0);
+        let copy = e.selected().cloned().unwrap();
+        e.delete_selected();
+        assert_eq!(e.next_step_number, 2);
+        // Pasting step 2 back (paste goes through `add_annotation`) means the next one is 3, not 2 again.
+        e.add_annotation(Annotation { id: Uuid::new_v4(), ..copy });
+        assert_eq!(e.next_step_number, 3);
+
+        // Undo the paste, raise the remaining step's number and duplicate it.
+        e.undo();
+        e.set_tool(EditorTool::Select);
+        e.press(Point::new(20.0, 20.0), Modifiers::default());
+        e.release(Point::new(20.0, 20.0), Modifiers::default());
+        e.modify_selected(|a| {
+            if let Kind::Step { number, .. } = &mut a.kind {
+                *number = 4;
+            }
+        });
+        e.duplicate_selected();
+        assert_eq!(step_numbers(&e), vec![4, 4]);
+        assert_eq!(e.next_step_number, 5);
     }
 
     #[test]
