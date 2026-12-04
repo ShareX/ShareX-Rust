@@ -529,6 +529,9 @@ fn editor_overlay(t: Target, state: &Entity<ActionsState>, window: &mut Window, 
     let panel = div()
         .id("task-action-editor")
         .track_focus(&focus)
+        // The panel is drawn deferred, where a check box label was measured at the page's size and painted at the default
+        // 16, so "Hidden window" ran into the next check box (S1). A size set here holds for both.
+        .text_size(px(13.0))
         .w(px(640.0))
         .max_h(px(590.0))
         .p(px(16.0))
