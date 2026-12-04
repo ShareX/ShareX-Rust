@@ -168,7 +168,7 @@ fn current_files(state: &AppState) -> [PathBuf; 4] {
     [
         state.paths.application_config_file(),
         state.paths.hotkeys_config_file(hotkeys),
-        state.paths.uploaders_config_file(uploaders),
+        state.paths.uploaders_config_file_for(&state.config),
         state.paths.file_type_routes_file(uploaders),
     ]
 }
