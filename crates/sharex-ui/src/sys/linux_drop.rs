@@ -1,8 +1,9 @@
 //! Taking text dropped on a window on X11 and Wayland. GPUI's Linux platform answers XDND and the Wayland data device
 //! itself and reports files only; ShareX's copy of it (`gpui-pre-linux`, #436) hands a drag with no local files to a
-//! handler instead when it offers one of the types asked for here. Files still come as GPUI's own file drops
-//! (`on_drop::<ExternalPaths>`), so a window keeps those as well. A drag with text that is not empty is taken; the
-//! text is read once, when the drag comes over the window, and dropped as it was read.
+//! handler instead when it is over a window with a target and offers one of the types asked for here. Files still
+//! come as GPUI's own file drops (`on_drop::<ExternalPaths>`), so a window keeps those as well. A drag with text that
+//! is not empty is taken; the text is read once, when the drag comes over the window, and dropped as it was read (a
+//! drop that comes before the text waits for it).
 //!
 //! Text is asked for as UTF-8 first (`text/plain;charset=utf-8`, then `UTF8_STRING`), then as `text/plain`, read as
 //! UTF-8 too. Bitmaps aren't read here yet.
@@ -79,7 +80,9 @@ fn drop_window(window: &Window) -> Option<DropWindow> {
 pub fn register_drop_target(window: &Window, cx: &mut App, on_event: Box<dyn Fn(DropEvent, &mut App)>) -> bool {
     let Some(key) = drop_window(window) else { return false };
     if !INSTALLED.replace(true) {
-        external_drop::set_handler(TEXT_TYPES.iter().map(|t| t.to_string()).collect(), on_drag);
+        // Only the windows with a target take text: a drag over another window (a settings window) is refused.
+        let has_target = |w| TARGETS.with_borrow(|t| t.contains_key(&w));
+        external_drop::set_handler(TEXT_TYPES.iter().map(|t| t.to_string()).collect(), has_target, on_drag);
         // A closed window's target goes, which ends its task. Its X window id may be given to a new window later.
         cx.on_window_closed(|_, id| {
             TARGETS.with_borrow_mut(|targets| {

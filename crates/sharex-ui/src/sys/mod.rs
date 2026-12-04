@@ -8,9 +8,9 @@ mod windows_thumbnail;
 mod windows_drag;
 #[cfg(windows)]
 mod windows_drop;
-#[cfg(any(windows, all(feature = "linux-text-drop", any(target_os = "linux", target_os = "freebsd"))))]
+#[cfg(any(windows, target_os = "linux", target_os = "freebsd"))]
 mod drop_queue;
-#[cfg(all(feature = "linux-text-drop", any(target_os = "linux", target_os = "freebsd")))]
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod linux_drop;
 #[cfg(windows)]
 mod windows_keypad;
@@ -202,11 +202,11 @@ pub(crate) fn register_drop_target(
     {
         windows_drop::register_drop_target(window, cx, on_event)
     }
-    #[cfg(all(feature = "linux-text-drop", any(target_os = "linux", target_os = "freebsd")))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
         linux_drop::register_drop_target(window, cx, on_event)
     }
-    #[cfg(not(any(windows, all(feature = "linux-text-drop", any(target_os = "linux", target_os = "freebsd")))))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
     {
         let _ = (window, cx, on_event);
         false

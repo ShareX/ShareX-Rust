@@ -1,6 +1,6 @@
 //! Files, images and text dropped on the main window from ShareX's own drop target (`sharex_ui::drop_target`), where
-//! the system lets it read more than files: Windows so far (#436). Elsewhere the window keeps GPUI's file drops, which
-//! `MainWindow::render` handles (`on_drop::<ExternalPaths>`).
+//! the system lets it read more than files: Windows, and text on X11 and Wayland (#436). On X11 and Wayland, and on
+//! macOS, files still come as GPUI's file drops, which `MainWindow::render` handles (`on_drop::<ExternalPaths>`).
 
 use super::MainWindow;
 use crate::state::AppState;
