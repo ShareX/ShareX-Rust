@@ -31,6 +31,8 @@ pub trait DockHost: Sized + 'static {
     /// The selected panel's body in an expanded group.
     fn panel_body(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement;
     fn dock_texts(&self) -> DockTexts;
+    /// A press or key in a panel group, before the panel handles it.
+    fn panel_used(&mut self) {}
 }
 
 /// The dock's texts and the panel menu button's icon.
@@ -383,7 +385,16 @@ fn group_view<V: DockHost>(v: &mut V, index: usize, window: &mut Window, cx: &mu
         });
     let header = div().flex_none().h(up(26.0)).bg(hsla(STRIP)).flex().items_center().child(div().flex_1().min_w_0().flex().overflow_hidden().children(tabs)).child(menu_button);
     let body = (!group.collapsed).then(|| group.selected.clone()).flatten().map(|id| v.panel_body(&id, window, cx));
-    let mut d = div().relative().flex().flex_col().overflow_hidden().bg(hsla(c::CHROME)).child(header).children(body);
+    let mut d = div()
+        .relative()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .bg(hsla(c::CHROME))
+        .capture_any_mouse_down(cx.listener(|v: &mut V, _, _, _| v.panel_used()))
+        .capture_key_down(cx.listener(|v: &mut V, _, _, _| v.panel_used()))
+        .child(header)
+        .children(body);
     let dock = v.dock_ref();
     match dock.row(index) {
         dock::Row::Auto => d = d.flex_none(),

@@ -35,14 +35,20 @@ impl DockHost for PhotoEditorWindow {
     /// A panel's body; the panels other than History come with their parts of #122.
     fn panel_body(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // While a new type layer's text is edited, the panels show the document as before the click that made it.
-        let frozen = self.active.and_then(|i| self.frozen_panels(i).map(|(layer, focus)| (i, layer, focus.clone())));
+        let frozen = self.active.and_then(|i| self.frozen_panels(i).map(|(layer, focus)| (i, layer, focus.cloned())));
         let Some((i, layer, focus)) = frozen else { return self.panel_content(id, window, cx) };
-        let live = focus.swap_into(&mut self.docs[i].doc);
+        let live = focus.map(|f| f.swap_into(&mut self.docs[i].doc));
         self.layers.hidden_row = Some(layer);
         let body = self.panel_content(id, window, cx);
         self.layers.hidden_row = None;
-        live.swap_into(&mut self.docs[i].doc);
+        if let Some(live) = live {
+            live.swap_into(&mut self.docs[i].doc);
+        }
         body
+    }
+
+    fn panel_used(&mut self) {
+        self.adopt_frozen_focus();
     }
 
     fn dock_texts(&self) -> DockTexts {
