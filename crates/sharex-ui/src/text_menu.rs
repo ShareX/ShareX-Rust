@@ -746,7 +746,7 @@ impl RenderOnce for WatermarkedInput {
 /// text, and keeps the value from the clipboard and from assistive technology. An empty box keeps its font for the
 /// placeholder.
 fn password_mask(input: Input, state: &InputState) -> Input {
-    if state.presentation().is_masked() && !state.value().is_empty() {
+    if state.presentation().is_masked() && state.text().len() > 0 {
         crate::fonts::TextFont::text_font(input, crate::fonts::PASSWORD_MASK)
     } else {
         input

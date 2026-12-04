@@ -4,7 +4,8 @@
 C# masks a password box with PasswordChar="●" (U+25CF), drawn in the box's Inter. GPUI Kit's masked input draws a
 fixed U+2022 (•) per character and has no setting for it, so ShareX draws a box's mask in this font instead: one glyph,
 Inter's own U+25CF outline and advance, reached from U+2022, with Inter's vertical metrics so the line, the caret and
-the baseline stay where Inter puts them. The kit still decides what is drawn; only the glyph's look changes.
+the baseline stay where Inter puts them. The kit still decides what is drawn; only the glyph's look changes. The font
+also keeps Inter's `m`, never drawn in a password box: GPUI's macOS and Linux text systems skip a family without one.
 
 Inter is under the SIL Open Font License 1.1 with no Reserved Font Name; "Inter" is a trademark, so the derived font
 has a name of its own. Needs fontTools (`pip install fonttools`). Run from the repository root:
@@ -21,7 +22,7 @@ FONTS = Path(__file__).resolve().parent.parent / "crates" / "sharex-ui" / "asset
 SOURCE = FONTS / "Inter-Regular.ttf"
 TARGET = FONTS / "ShareXPasswordMask.ttf"
 FAMILY = "ShareX Password Mask"
-BULLET, BLACK_CIRCLE = 0x2022, 0x25CF
+BULLET, BLACK_CIRCLE, M = 0x2022, 0x25CF, ord("m")
 
 
 def main() -> None:
@@ -34,13 +35,13 @@ def main() -> None:
     options.glyph_names = True
     options.hinting = False
     sub = subset.Subsetter(options)
-    sub.populate(unicodes=[BLACK_CIRCLE])
+    sub.populate(unicodes=[BLACK_CIRCLE, M])
     sub.subset(font)
 
-    circle = font.getBestCmap()[BLACK_CIRCLE]
+    cmap = font.getBestCmap()
     for table in font["cmap"].tables:
         if table.isUnicode():
-            table.cmap = {BULLET: circle}
+            table.cmap = {M: cmap[M], BULLET: cmap[BLACK_CIRCLE]}
     for tag in ("GDEF", "GPOS", "GSUB", "STAT"):
         if tag in font:
             del font[tag]
@@ -64,7 +65,8 @@ def main() -> None:
         name.setName(value, name_id, 1, 0, 0)
 
     os2 = font["OS/2"]
-    os2.usFirstCharIndex = os2.usLastCharIndex = BULLET
+    os2.recalcUnicodeRanges(font)
+    os2.usFirstCharIndex, os2.usLastCharIndex = M, BULLET
     font.save(TARGET, reorderTables=True)
     print(f"{TARGET} ({TARGET.stat().st_size} bytes)")
 

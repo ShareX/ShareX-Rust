@@ -1,6 +1,7 @@
 //! The password mask font (#698) is Inter's `●` reached from U+2022, the character GPUI Kit's masked input draws, and
 //! nothing else: its advance and outline box are Inter's U+25CF, and its vertical metrics are Inter's, so a password
-//! box's line, caret and baseline stay where Inter puts them. `scripts/password-mask-font.py` builds it.
+//! box's line, caret and baseline stay where Inter puts them. It keeps Inter's `m` too, never drawn in a password box:
+//! GPUI's macOS and Linux text systems skip a family without one. `scripts/password-mask-font.py` builds it.
 
 use sharex_ui::fonts::{FILES, PASSWORD_MASK, PASSWORD_MASK_FILE};
 
@@ -79,7 +80,7 @@ impl<'a> Sfnt<'a> {
 
     /// Units per em, hhea ascender, descender and line gap, OS/2 typo ascender, descender and line gap, win ascent and
     /// descent, and whether the typo metrics are used.
-    fn vertical_metrics(&self) -> [i32; 9] {
+    fn vertical_metrics(&self) -> [i32; 10] {
         let (head, hhea, os2) = (self.table(b"head"), self.table(b"hhea"), self.table(b"OS/2"));
         [
             self.u16(head + 18) as i32,
@@ -90,6 +91,7 @@ impl<'a> Sfnt<'a> {
             self.i16(os2 + 70) as i32,
             self.i16(os2 + 72) as i32,
             self.u16(os2 + 74) as i32,
+            self.u16(os2 + 76) as i32,
             (self.u16(os2 + 62) & 0x80) as i32,
         ]
     }
@@ -115,9 +117,9 @@ fn the_mask_font_is_inters_black_circle_at_the_bullet() {
     assert_eq!(mask.name(1), PASSWORD_MASK, "the family the text boxes ask for");
     assert!(mask.name(13).contains("SIL Open Font License"), "licensed as Inter is");
 
-    // Only U+2022, the kit's mask character, and drawn as Inter's U+25CF.
-    let bullet = mask.glyph(0x2022);
-    assert_eq!(mask.cmap(), [(0x2022, bullet)]);
+    // U+2022, the kit's mask character, drawn as Inter's U+25CF, and the `m` GPUI asks every font for.
+    let (m, bullet) = (mask.glyph('m' as u32), mask.glyph(0x2022));
+    assert_eq!(mask.cmap(), [('m' as u32, m), (0x2022, bullet)]);
     let circle = inter.glyph(0x25CF);
     assert_eq!(mask.advance(bullet), inter.advance(circle), "each character is as wide as C#'s ●");
     assert_eq!(mask.bounds(bullet), inter.bounds(circle), "and has its outline");
