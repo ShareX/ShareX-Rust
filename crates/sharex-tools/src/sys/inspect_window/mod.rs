@@ -5,12 +5,24 @@ mod windows;
 #[cfg(target_os = "windows")]
 pub(crate) use windows::*;
 
-#[cfg(not(target_os = "windows"))]
+/// Whether Always on top and Opacity can change another application's window.
+#[cfg(target_os = "windows")]
+pub const CAN_CHANGE_WINDOWS: bool = true;
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::*;
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub(crate) use other::*;
 
 /// Elsewhere other applications' windows cannot be read or changed by handle (ShareX reads them with user32 only).
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
 mod other {
+    /// Whether Always on top and Opacity can change another application's window.
+    pub const CAN_CHANGE_WINDOWS: bool = false;
+
     use crate::inspect_window::{Handle, ListedWindow, WindowDetails};
     use image::RgbaImage;
 
