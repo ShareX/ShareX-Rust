@@ -132,6 +132,19 @@ fn alignment(id: &str) -> Option<LayerAlignment> {
     })
 }
 
+/// Whether command `id` ends with C#'s `RefreshPanels` but records no history step, so the Layers panel's header must
+/// be told it is set again (it may change nothing the panel tracks, #1297): Select Next/Previous Layer
+/// (`SelectAdjacent`, also at the top or bottom of the list), All Layers (also when they're all selected already), and
+/// Reveal All or Hide All on a layer that already has a mask (`AddMask` then only edits the mask, also when it is being
+/// edited already).
+fn refreshes_panels(id: &str, doc: &PhotoDocument) -> bool {
+    match id {
+        "layer.selectNext" | "layer.selectPrevious" | "select.allLayers" => true,
+        "layer.mask.revealAll" | "layer.mask.hideAll" => doc.active().is_some_and(|l| !l.is_background && l.mask.is_some()),
+        _ => false,
+    }
+}
+
 fn mask_mode(id: &str) -> Option<MaskMode> {
     Some(match id {
         "layer.mask.revealAll" => MaskMode::RevealAll,
@@ -340,6 +353,9 @@ impl PhotoEditorWindow {
             }
             cx.notify();
             return;
+        }
+        if self.active_doc().is_some_and(|d| refreshes_panels(id, d)) {
+            self.panels_refreshed(crate::text_editing::Refresh::All);
         }
         let Some(entry) = self.active_entry() else { return };
         let doc = &mut entry.doc;
@@ -730,6 +746,24 @@ mod tests {
     fn adjustment_layers_are_the_menus_kinds() {
         assert!(ports("layer.adjust.Levels"));
         assert!(!ports("layer.adjust.HdrToning"));
+    }
+
+    #[test]
+    fn commands_that_refresh_the_panels_without_a_step_are_known() {
+        let mut doc = PhotoDocument::new(4, 3);
+        // Only the Background: it can't have a mask, so Reveal All shows a message and refreshes nothing.
+        assert!(!refreshes_panels("layer.mask.revealAll", &doc));
+        for id in ["layer.selectNext", "layer.selectPrevious", "select.allLayers"] {
+            assert!(refreshes_panels(id, &doc), "{id}");
+        }
+        doc.new_layer();
+        // No mask yet: adding one is a history step, which refreshes anyway.
+        assert!(!refreshes_panels("layer.mask.hideAll", &doc));
+        doc.add_mask(MaskMode::RevealAll);
+        assert!(refreshes_panels("layer.mask.revealAll", &doc));
+        assert!(refreshes_panels("layer.mask.hideAll", &doc));
+        assert!(!refreshes_panels("layer.mask.revealSelection", &doc));
+        assert!(!refreshes_panels("layer.new", &doc));
     }
 
     #[test]
