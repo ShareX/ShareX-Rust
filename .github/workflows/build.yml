@@ -60,6 +60,11 @@ jobs:
         with:
           fetch-depth: 1
 
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Check third-party notices are current
+        run: python3 scripts/third-party-notices.py --check
+
       - id: meta
         shell: bash
         run: |

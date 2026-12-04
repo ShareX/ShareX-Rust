@@ -62,6 +62,12 @@ if (-not (Test-Path -LiteralPath $ijgNotice -PathType Leaf)) {
     throw "Missing $ijgNotice (sharex-tools' build script writes it)"
 }
 
+# Every crate's and other third-party notice, written by scripts/third-party-notices.py (#1354).
+$notices = Join-Path $repoRoot "packaging\ThirdPartyNotices.txt"
+if (-not (Test-Path -LiteralPath $notices -PathType Leaf)) {
+    throw "Missing $notices (scripts/third-party-notices.py writes it)"
+}
+
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 $resolvedOutput = (Resolve-Path $OutputDir).Path
 
@@ -78,6 +84,7 @@ try {
         Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $stageDir $_.Name) -Force
     }
     Copy-Item -LiteralPath (Join-Path $resolvedPrebuilt "Licenses") -Destination (Join-Path $stageDir "Licenses") -Recurse -Force
+    Copy-Item -LiteralPath $notices -Destination (Join-Path $stageDir "Licenses\ThirdPartyNotices.txt") -Force
 
     foreach ($manifest in @("host-manifest-chrome.json", "host-manifest-firefox.json")) {
         $fromPrebuilt = Join-Path $resolvedPrebuilt $manifest

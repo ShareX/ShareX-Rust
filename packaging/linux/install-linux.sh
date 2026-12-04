@@ -212,6 +212,9 @@ else
   [ -f "$build_out/Licenses/libjpeg-turbo_license.txt" ] || { echo "Missing $build_out/Licenses/libjpeg-turbo_license.txt (sharex-tools' build script writes it)" >&2; exit 1; }
   cp -a "$build_out/libonnxruntime.so" "$build_out/libonnxruntime_providers_shared.so" "$staging/app/"
   cp -a "$build_out/Licenses" "$staging/app/Licenses"
+  # Every crate's and other third-party notice, written by scripts/third-party-notices.py (#1354).
+  [ -f "$repo/packaging/ThirdPartyNotices.txt" ] || { echo "Missing $repo/packaging/ThirdPartyNotices.txt (scripts/third-party-notices.py writes it)" >&2; exit 1; }
+  install -m 644 "$repo/packaging/ThirdPartyNotices.txt" "$staging/app/Licenses/ThirdPartyNotices.txt"
 
   if [ -d "$build_out/Models" ]; then
     cp -a "$build_out/Models" "$staging/app/Models"
@@ -223,6 +226,10 @@ else
       cp -a "$repo/legacy/ShareX.OCR/Models/$model/inference.yml" "$staging/app/Models/$model/"
     done
   fi
+
+  # Everyone can read what is installed: files copied from a build cache made under a strict umask keep its mode, and a
+  # .deb or .rpm would then install them readable by root only.
+  chmod -R u+rwX,go+rX "$staging/app"
 
   source_app="$staging/app"
   icon_source="$repo/assets/icon.png"
@@ -242,6 +249,7 @@ if [ -n "$out" ]; then
   [ -f "$license_source" ] && cp -a "$license_source" "$staging/$name/LICENSE.txt"
   cp -a "${BASH_SOURCE[0]}" "$staging/$name/install.sh"
   chmod +x "$staging/$name/install.sh"
+  chmod -R u+rwX,go+rX "$staging/$name"
   tar -C "$staging" -czf "$out/$name.tar.gz" "$name"
   echo "Package: $out/$name.tar.gz"
   exit 0

@@ -221,10 +221,6 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
             crate::tray_menu::show(p, cx);
         }
         HotkeyType::None => {}
-        other => {
-            log::warn!("job {} is not ported yet", other.name());
-            crate::main_window::show_message(&format!("{}: not available yet in this version.", sharex_core::text::hotkey_type_description(other)), cx);
-        }
     }
 }
 

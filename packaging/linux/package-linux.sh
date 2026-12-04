@@ -55,6 +55,8 @@ mkdir -p "$out"
 tar -C "$staging" -xzf "$tarball"
 
 DESTDIR="$staging/root" PREFIX=/usr "$staging/$name/install.sh" >/dev/null
+# Under a strict umask the extraction and install.sh leave folders and files only their owner can read.
+chmod -R u+rwX,go+rX "$staging/root"
 
 license_entry=""
 if [ -f "$staging/root/usr/share/licenses/sharex/LICENSE.txt" ]; then
@@ -173,6 +175,7 @@ fi
 exec "$here/usr/lib/sharex/app/sharex" "$@"
 APPRUN
 chmod +x "$appdir/AppRun"
+chmod -R u+rwX,go+rX "$appdir"
 
 if [ -n "$stage_only_dir" ]; then
   mkdir -p "$stage_only_dir"

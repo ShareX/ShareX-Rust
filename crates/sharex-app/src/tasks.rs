@@ -141,6 +141,16 @@ fn image_format(f: ImageFormat) -> image::ImageFormat {
 pub use sharex_core::clipboard::{copy_file, copy_image, copy_text};
 pub use sharex_core::shell::{open_path, show_in_explorer};
 
+/// `FileHelpers.OpenFile`: opens the file with its program, or says it does not exist.
+pub fn open_file(path: &Path, cx: &mut App) {
+    sharex_ui::message_box::with_existing_file(path, open_path, cx);
+}
+
+/// `FileHelpers.OpenFolderWithFile`: opens the file's folder with it selected, or says the file does not exist.
+pub fn open_folder_with_file(path: &Path, cx: &mut App) {
+    sharex_ui::message_box::with_existing_file(path, show_in_explorer, cx);
+}
+
 /// Runs a captured image's task (`UploadManager.RunImageTask`): the Quick task menu first when its task is on, which
 /// may replace this capture's tasks or drop the capture, then the After capture window when its task is on, which may
 /// change this capture's tasks and file name or drop the capture.
