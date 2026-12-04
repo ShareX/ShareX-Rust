@@ -749,11 +749,12 @@ impl RenderOnce for WatermarkedInput {
         let rtl = gpui::base::LayoutDirection::global(cx).is_rtl();
         let line = window.rem_size() * KIT_LINE_HEIGHT_REMS;
         let short = matches!(input.style().size.height, Some(gpui::Length::Definite(gpui::DefiniteLength::Absolute(h))) if h.to_pixels(window.rem_size()) < line);
-        let room = caret_room(self.state.read(cx).presentation().is_multi_line(), input.style().text.text_align, rtl, short);
+        let unpadded = matches!(input.style().padding.right, Some(gpui::DefiniteLength::Absolute(p)) if p.to_pixels(window.rem_size()) == px(0.0));
+        let room = caret_room(self.state.read(cx).presentation().is_multi_line(), input.style().text.text_align, rtl, short || !unpadded);
         // The input's width, if it has one of its own, goes to the clip, which takes the input's place.
         let width = if room > 0.0 { input.style().size.width.take() } else { None };
         if room > 0.0 {
-            input = input.flex_basis(px(0.0)).flex_grow(1.0).flex_shrink(1.0).min_w_0().mr(px(-room));
+            input = input.flex_basis(px(0.0)).flex_grow(1.0).min_w_0().mr(px(-room));
         }
         let element = RenderOnce::render(input, window, cx).into_any_element();
         if watermark.is_some() {
@@ -791,14 +792,15 @@ const KIT_LINE_HEIGHT_REMS: f32 = 1.25;
 /// The room ([`KIT_CARET_ROOM`]) an input gets past its slot: only a single-line one with its text on the left
 /// (`align`, its start edge when unset: the right one in a right-to-left layout). GPUI Kit keeps no margin for
 /// right-aligned text and only the caret's width for centred text, and a multi-line input wraps at its own width. Nor
-/// an input set `short`er than its line (the Photo editor's 16px dialog fields): the kit lets the line overflow such an
-/// input, which the room's clip, as tall as the input, would cut.
-fn caret_room(multi_line: bool, align: Option<gpui::TextAlign>, rtl: bool, short: bool) -> f32 {
+/// an input the clip would cut (`clipped`): one set shorter than its line (the Photo editor's 16px dialog fields),
+/// whose line the kit lets overflow it, or one with padding of its own on the right (the settings search box, the
+/// command palette), whose text the kit clips inside that padding. The clip goes by the input's own styles only.
+fn caret_room(multi_line: bool, align: Option<gpui::TextAlign>, rtl: bool, clipped: bool) -> f32 {
     let left = match align {
         Some(align) => align == gpui::TextAlign::Left,
         None => !rtl,
     };
-    if left && !multi_line && !short { KIT_CARET_ROOM } else { 0.0 }
+    if left && !multi_line && !clipped { KIT_CARET_ROOM } else { 0.0 }
 }
 
 /// The part of an input's text area (`text_area`, the kit's own bounds for it) inside its box's `slot`: what shows, as
@@ -1713,7 +1715,7 @@ mod tests {
         assert_eq!(caret_room(false, Some(Right), false, false), 0.0);
         assert_eq!(caret_room(false, Some(Center), false, false), 0.0);
         assert_eq!(caret_room(true, None, false, false), 0.0);
-        // An input shorter than its line keeps the line's overflow.
+        // An input shorter than its line, or padded on the right, keeps the kit's own clip.
         assert_eq!(caret_room(false, None, false, true), 0.0);
     }
 
