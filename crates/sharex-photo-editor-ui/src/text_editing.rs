@@ -459,7 +459,8 @@ impl PhotoEditorWindow {
         // reaches only its caret (#1241, measured with a red layer: light grey focused and unfocused).
         let focused = gpui::Focusable::focus_handle(input.read(cx), cx).is_focused(window);
         let foreground = sharex_theme::photo_editor::colors::TEXT;
-        let radius = px(if focused { 3.0 } else { 0.0 });
+        // `PhotoEditorTheme`'s `CornerRadius` 2 without the keyboard; with it, the focused look measured 3.
+        let radius = px(if focused { 3.0 } else { 2.0 });
         let mut boxed = div()
             .absolute()
             .left(px(place.left))
@@ -525,8 +526,11 @@ impl PhotoEditorWindow {
                 .when_some(place.line_height, |d, h| d.line_height(px(h))),
             &input,
         );
+        // The whole 2 px border, over the box's own 1 px one (drawn over it again, so their corners meet without a
+        // seam); the box's clip, inside its 1 px border, leaves its inner pixel under the text.
         let ring = focused.then(|| {
-            div().absolute().inset_0().rounded((radius - px(border1)).max(px(0.0))).border(px(border2 - border1)).border_color(hsla(accent))
+            let out = px(-border1);
+            div().absolute().top(out).left(out).right(out).bottom(out).rounded(radius).border(px(border2)).border_color(hsla(accent))
         });
         // Shift+F10 and the menu key open the flyout centred below the box, as the reference's opens below its
         // `TextBox`: not below the area, which runs past the box (#1316). The box's bounds as laid out in this frame,
