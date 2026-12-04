@@ -8,9 +8,9 @@ use crate::state::AppState;
 use gpui::component::Sizable as _;
 use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui::{
-    div, img, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, Global,
-    ImageSource, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ObjectFit, ParentElement, Render, RenderImage, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Subscription, Window, WindowHandle,
+    canvas, div, point, prelude::FluentBuilder, px, AnyElement, App, AppContext, Bounds, Context, Corners, Entity, FocusHandle,
+    FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, RenderImage,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, WindowHandle,
 };
 use sharex_core::settings::TaskSettings;
 use sharex_icons::app as i;
@@ -472,18 +472,26 @@ impl UploadDialog {
     fn clipboard_card(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let files_scroll = sharex_ui::focus::keyed_scroll("clipboard-files", window, cx);
         match &self.clipboard {
-            ClipboardContent::Image(_, render) => card(p)
-                .flex_1()
-                .min_h_0()
-                .child(
+            ClipboardContent::Image(image, render) => {
+                let (w, h) = (image.width() as f32, image.height() as f32);
+                let render = render.clone();
+                // `Image Margin="10" Stretch="Uniform"`: as large as fits, centred, scaled up too. Painted into that
+                // rectangle, as in the Before upload window: GPUI's `img` keeps the image's own aspect ratio and took
+                // its height from its width here, so the bottom was cut off (S1 bug 2).
+                let picture = canvas(
+                    |_, _, _| (),
+                    move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+                        let inner = Bounds::new(bounds.origin + point(px(10.0), px(10.0)), gpui::size(bounds.size.width - px(20.0), bounds.size.height - px(20.0)));
+                        let target = crate::after_upload_window::uniform(inner, w, h);
+                        let _ = window.paint_image(target, target, Corners::default(), render.clone(), 0, false);
+                    },
+                )
+                .absolute()
+                .inset_0();
+                card(p).flex_1().min_h_0().child(
                     div()
                         .absolute()
                         .inset_0()
-                        // The 10px inset is padding, not a second absolute box: the image is then a plain child whose
-                        // `size_full` is the card's own content box (as the editors' Contain images are), so `Contain`
-                        // fits both width and height. The absolute inner box left the image's height to resolve
-                        // through an absolute parent, and a tall image overflowed the bottom (S1 bug 2).
-                        .p(px(10.0))
                         .rounded(px(5.0))
                         .overflow_hidden()
                         // `OnImagePreviewPressed`: a left press shows the image in the image viewer.
@@ -498,9 +506,10 @@ impl UploadDialog {
                             }),
                         )
                         .child(checkered(p.checker_base, p.checker_alt))
-                        .child(img(ImageSource::Render(render.clone())).size_full().object_fit(ObjectFit::Contain)),
+                        .child(picture),
                 )
-                .into_any_element(),
+                .into_any_element()
+            }
             ClipboardContent::Text(_) => self.text_card(true, p, cx),
             ClipboardContent::Files(files) => card(p)
                 .flex_1()
