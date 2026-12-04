@@ -85,7 +85,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 # it to each new gpui-pre version; drop it once gpui-pre fixes Zed's issue 66735, reports such drops, reads file lists
 # whole, has an outbound file drag on X11 that ShareX can start and reports X11 restore bounds.
 [patch.crates-io]
-gpui-pre-linux = { git = "https://github.com/ShareX/gpui-pre-linux", rev = "63afed914de19d26f52aec2524b43801f64fe68e" }
+gpui-pre-linux = { git = "https://github.com/ShareX/gpui-pre-linux", rev = "1a8c09fb7dbe2bd5b60c26a3460c9a1b1b712fea" }
 
 [profile.dev]
 # Keep workspace crates at opt-level 0 for fast incremental UI rebuilds; hot imaging/rendering workspace crates and
