@@ -1707,7 +1707,7 @@ mod tests {
         // Delete the selected step: the next one follows the highest left.
         e.delete_selected();
         assert_eq!(e.next_step_number, 4);
-        // Delete the last one too: back to the start number, not 1 (#V3 anomaly).
+        // Delete the last one too: back to the start number, not 1 (#1267).
         e.set_tool(EditorTool::Select);
         e.press(Point::new(20.0, 20.0), Modifiers::default());
         e.release(Point::new(20.0, 20.0), Modifiers::default());
@@ -1742,6 +1742,22 @@ mod tests {
         assert_eq!(e.next_step_number, 3);
         e.set_step_start_number(7);
         assert_eq!(e.next_step_number, 7);
+    }
+
+    #[test]
+    fn step_start_number_stays_after_flatten() {
+        let mut e = editor();
+        e.set_step_start_number(3);
+        click_step(&mut e, 20.0);
+        click_step(&mut e, 80.0);
+        assert_eq!(e.next_step_number, 5);
+        // The steps are baked into the image: numbering starts again at the chosen number.
+        e.flatten(RgbaImage::new(200, 100));
+        assert!(step_numbers(&e).is_empty());
+        assert_eq!(e.next_step_number, 3);
+        // Undo brings the steps back and numbering goes on after them.
+        e.undo();
+        assert_eq!(e.next_step_number, 5);
     }
 
     #[test]
