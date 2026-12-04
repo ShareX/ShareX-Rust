@@ -9,7 +9,7 @@
 use crate::state::AppState;
 use gpui::{
     div, point, px, App, AppContext, Bounds, Context, Entity, IntoElement, ParentElement, Pixels, Render, Styled,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowOptions,
 };
 use sharex_core::settings::{QuickTaskInfo, TaskSettings};
 use sharex_icons::app as i;
@@ -156,7 +156,9 @@ pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) +
         titlebar: None,
         focus: true,
         show: true,
-        kind: WindowKind::PopUp,
+        // A popup, except on Linux, where an override-redirect popup never gets the keyboard on X11: Escape and Enter
+        // went to the window that had it (the main window's Escape closes ShareX without a tray icon).
+        kind: sharex_ui::native::frameless_kind(),
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
@@ -170,6 +172,16 @@ pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) +
         // A plain topmost popup, in front and active (`placementWindow.Activate()`), at the exact desktop pixels on
         // Windows; the menu window opens on its monitor, so this does not move it across monitors.
         crate::platform::make_menu_popup(window, true, rect, cx);
+        // The same on X11 (nothing elsewhere), as a pinned image is (#1166, #1169): no frame, off the taskbar, on top,
+        // moved to its place, which the window manager doesn't take from GPUI, and activated, so the menu takes the
+        // keys whether or not the window manager focuses a new window (GPUI's X11 windows ignore `focus`).
+        sharex_ui::native::make_frameless(window, true);
+        if let Some(rect) = rect
+            && sharex_ui::native::wm_places_windows(window)
+        {
+            crate::platform::set_placed_window_rect(window, rect, cx);
+            window.activate_window();
+        }
         cx.new(|_| QuickTaskMenuWindow { menu })
     });
     if let Err(e) = opened {
@@ -196,15 +208,18 @@ struct Place {
 
 /// `anchor` is Continue's centre in the menu; across, it is the middle of the width the menu gets on the pointer's monitor.
 fn place(menu: &Entity<FlyoutMenu>, size: gpui::Size<Pixels>, anchor: gpui::Point<Pixels>, cx: &App) -> Option<Place> {
-    let cursor = sharex_capture::cursor_position()?;
+    // Windows reads the pointer in the capture crate, X11 in the UI crate's connection; Wayland has neither.
+    let cursor = sharex_capture::cursor_position().or_else(sharex_ui::native::pointer_position)?;
     let screens = crate::actions_toolbar::screens();
     let screen = crate::actions_toolbar::screen_at(&screens, cursor)?;
     let device = |v: Pixels| (f32::from(v) * screen.scale).round() as i32;
-    let work = (screen.work.x, screen.work.y, screen.work.width, screen.work.height);
+    // On X11 the monitor list has no work areas: cut the monitor to the desktop's `_NET_WORKAREA` (no change on
+    // Windows, where the screen has its own work area and there is no desktop one).
+    let work = crate::platform::work_area_on((screen.work.x, screen.work.y, screen.work.width, screen.work.height), sharex_ui::native::work_area());
     // As wide as the menu lays out on that monitor, whatever the scale of the window that rendered last.
     let size = gpui::size(menu.read(cx).size_at(screen.scale, cx).width, size.height);
     // The window's own size places it, so it slides into the work area exactly.
-    let (width, height) = window_size(size, menu.read(cx).device_height(screen.scale, cx), screen.scale, screen.work.height);
+    let (width, height) = window_size(size, menu.read(cx).device_height(screen.scale, cx), screen.scale, work.3);
     let (x, y) = menu_origin(cursor, (width, height), ((width as f32 / 2.0).round() as i32, device(anchor.y)), work);
     let logical = gpui::size(size.width, px(height as f32 / screen.scale));
     let (bounds, display) = crate::actions_toolbar::placement((x, y), logical, cx)?;
@@ -284,6 +299,11 @@ mod tests {
         assert_eq!(menu_origin((-1900, 10), (300, 500), (150, 21), (-1920, 40, 1920, 1040)), (-1920, 40));
         // Taller than the work area: from its top.
         assert_eq!(menu_origin((500, 500), (300, 1200), (150, 21), work), (350, 0));
+        // X11: the monitor cut to the desktop's `_NET_WORKAREA` (a 40px panel at the top, 25px at the bottom), as
+        // `place` does there, so the menu stays clear of both panels.
+        let x11 = crate::platform::work_area_on((0, 0, 1920, 1080), Some((0, 40, 1920, 1015)));
+        assert_eq!(menu_origin((900, 10), (295, 326), (148, 21), x11), (752, 40));
+        assert_eq!(menu_origin((900, 1075), (295, 326), (148, 21), x11), (752, 729));
     }
 
     #[test]
