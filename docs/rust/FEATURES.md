@@ -251,7 +251,7 @@ What happens after a capture or upload (`TaskSettings.cs`, `WorkerTask.cs`, `Tas
 
 | ID | Task | Windows | Linux | macOS | Size | Needs | Issue | Legacy | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| UP-01 | Config compatible with ShareX, HTTP engine with progress and cancel, error report | Done | Not checked | Not checked |  |  |  | UploadersConfig.cs |  |
+| UP-01 | Config compatible with ShareX, HTTP engine with progress and cancel, error report | Done | Not checked | Not checked |  |  |  | UploadersConfig.cs | An upload that should give a URL and gives none, with no error of its own, fails with "URL is empty." (`ThreadDoWork`), as in C#; unit tested. |
 | UP-02 | Custom uploaders (`.sxcu`, all body types and syntax tokens) | Done | Partial (headless sway, 4 Dec 2026: import, rename, six body types, Beautify/Minify, export keep edits; not checked: request contents, other tokens, Test button) | Not checked |  |  |  | CustomUploader |  |
 | UP-03 | Destinations: Imgur (anonymous), Pomf, Uguu, Hastebin, Shared folder | Done | Not checked | Not checked |  |  |  |  |  |
 | UP-04 | URL shorteners: is.gd, v.gd, TinyURL, turl.ca, vurl, 2.gp, qr.net, YOURLS, Polr, Kutt, Zero Width, custom | Done | Not checked | Not checked |  |  |  | URLShorteners |  |
