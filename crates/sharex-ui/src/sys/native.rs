@@ -391,19 +391,6 @@ pub fn set_placed_window_rect(window: &mut Window, rect: Rect, cx: &mut App) {
     set_window_rect(window, rect, cx);
 }
 
-/// Gives a popup (an overlay opened with `WindowKind::PopUp` and `focus`) the keyboard on X11, where it is an
-/// override-redirect window that neither the window manager nor GPUI focuses, so its keys (Esc) would go to the window
-/// that had the focus. Windows and macOS give it the focus as it opens, and Wayland's layer surfaces ask for it, so
-/// there this does nothing.
-pub fn focus_popup(window: &Window) {
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    if super::x11::x11_session() && !super::x11::focus_override_redirect(window) {
-        log::warn!("the popup couldn't take the keyboard");
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-    let _ = window;
-}
-
 /// Puts a popup exactly over `rect` (desktop pixels: x, y, width, height) on X11, where GPUI opens it 2 pixels to the
 /// right of where it was asked, at its logical size times GPUI's scale. Elsewhere GPUI or the app's `make_menu_popup`
 /// already places it, so this does nothing.

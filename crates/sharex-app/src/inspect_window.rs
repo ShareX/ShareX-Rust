@@ -1028,6 +1028,9 @@ struct Picker {
     done: Option<PickDone>,
     /// Each monitor's capture, drawn under the shade where windows can't be transparent (X11 without a compositor).
     backdrops: Vec<Option<Arc<RenderImage>>>,
+    /// The keyboard the focused picker took on X11 (an override-redirect window nobody gives it, so Esc would reach the
+    /// window that had it, the main window, whose Esc closes it), given back as the pickers close.
+    keyboard: Option<sharex_ui::native::TakenKeyboard>,
 }
 
 /// The overlay's shade: the window and its grid each paint `#19000000`.
@@ -1049,6 +1052,7 @@ impl Picker {
     fn complete(&mut self, point: Option<(i32, i32)>, cx: &mut Context<Self>) {
         let Some(done) = self.done.take() else { return };
         let handles: Vec<AnyWindowHandle> = self.slots.values().map(|(_, h)| *h).collect();
+        let keyboard = self.keyboard.take();
         cx.defer(move |cx| {
             for h in handles {
                 let _ = h.update(cx, |_, window, _| {
@@ -1056,6 +1060,9 @@ impl Picker {
                     platform::hide_window_now(window);
                     window.remove_window();
                 });
+            }
+            if let Some(keyboard) = keyboard {
+                keyboard.give_back();
             }
             done(point, cx);
         });
@@ -1167,6 +1174,7 @@ fn pick_point(
         focus: cx.focus_handle(),
         done: Some(Box::new(done)),
         backdrops,
+        keyboard: None,
     });
     let displays = cx.displays();
     for (index, monitor) in monitors.iter().enumerate() {
@@ -1198,6 +1206,8 @@ fn pick_point(
             if index == focused {
                 let focus = s.read(cx).focus.clone();
                 window.focus(&focus, cx);
+                let keyboard = sharex_ui::native::take_overlay_keyboard(window);
+                s.update(cx, |st, _| st.keyboard = keyboard);
             }
             s.clone()
         });
@@ -1207,13 +1217,6 @@ fn pick_point(
                 state.update(cx, |st, _| {
                     st.slots.insert(any.window_id(), (index, any));
                 });
-                // On X11 the picker is an override-redirect window, which nobody gives the keyboard, so Esc would
-                // reach the window that had it (the main window, whose Esc closes it).
-                if index == focused {
-                    cx.defer(move |cx| {
-                        let _ = any.update(cx, |_, window, _| platform::focus_popup(window));
-                    });
-                }
             }
             Err(e) => {
                 // Close the pickers already open and give the Inspect window back.

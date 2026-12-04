@@ -895,26 +895,6 @@ fn desktop_work_area(x: &X, desktop: usize) -> Option<Rect> {
     Some((area[0] as i32, area[1] as i32, area[2] as i32, area[3] as i32))
 }
 
-/// Gives an override-redirect window (GPUI's popups) the keyboard: no window manager focuses one and GPUI doesn't
-/// either, so its keys would go to the window that had the focus. GPUI maps the window on its own connection, so this
-/// waits up to 100 ms for it to be on screen. Returns whether the window got the focus.
-pub fn focus_override_redirect(window: &Window) -> bool {
-    let Some((x, id)) = target(window) else { return false };
-    let deadline = Instant::now() + Duration::from_millis(100);
-    while !viewable(x, id) {
-        if Instant::now() >= deadline {
-            log::debug!("X window {id:#x} wasn't on screen in time to take the keyboard");
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    // Back to the parent (the root window) when it goes.
-    if x.conn.set_input_focus(InputFocus::PARENT, id, x11rb::CURRENT_TIME).is_err() || !sync(x) {
-        return false;
-    }
-    x.conn.get_input_focus().ok().and_then(|c| c.reply().ok()).is_some_and(|f| f.focus == id)
-}
-
 /// Puts an override-redirect window (GPUI's popups) exactly over `rect` (desktop pixels). No window manager places one,
 /// GPUI opens it 2 pixels right of where it was asked, and its size is its logical size at GPUI's scale, which can miss
 /// a monitor's by a pixel at a fractional scale. Returns whether the window is an X window.
