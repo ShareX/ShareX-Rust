@@ -747,7 +747,9 @@ impl RenderOnce for WatermarkedInput {
             self.state.update(cx, |s, cx| s.set_placeholder(watermark.clone(), window, cx));
         }
         let rtl = gpui::base::LayoutDirection::global(cx).is_rtl();
-        let room = caret_room(self.state.read(cx).presentation().is_multi_line(), input.style().text.text_align, rtl);
+        let line = window.rem_size() * KIT_LINE_HEIGHT_REMS;
+        let short = matches!(input.style().size.height, Some(gpui::Length::Definite(gpui::DefiniteLength::Absolute(h))) if h.to_pixels(window.rem_size()) < line);
+        let room = caret_room(self.state.read(cx).presentation().is_multi_line(), input.style().text.text_align, rtl, short);
         // The input's width, if it has one of its own, goes to the clip, which takes the input's place.
         let width = if room > 0.0 { input.style().size.width.take() } else { None };
         if room > 0.0 {
@@ -783,15 +785,20 @@ const KIT_CURSOR_WIDTH: f32 = 1.0;
 /// scrolls just enough to show the caret at the edge.
 const KIT_CARET_ROOM: f32 = KIT_RIGHT_MARGIN - KIT_CURSOR_WIDTH;
 
+/// GPUI Kit's `Input` line height (`LINE_HEIGHT`, `Rems(1.25)`, gpui-component 0.12 `input/input.rs`).
+const KIT_LINE_HEIGHT_REMS: f32 = 1.25;
+
 /// The room ([`KIT_CARET_ROOM`]) an input gets past its slot: only a single-line one with its text on the left
 /// (`align`, its start edge when unset: the right one in a right-to-left layout). GPUI Kit keeps no margin for
-/// right-aligned text and only the caret's width for centred text, and a multi-line input wraps at its own width.
-fn caret_room(multi_line: bool, align: Option<gpui::TextAlign>, rtl: bool) -> f32 {
+/// right-aligned text and only the caret's width for centred text, and a multi-line input wraps at its own width. Nor
+/// an input set `short`er than its line (the Photo editor's 16px dialog fields): the kit lets the line overflow such an
+/// input, which the room's clip, as tall as the input, would cut.
+fn caret_room(multi_line: bool, align: Option<gpui::TextAlign>, rtl: bool, short: bool) -> f32 {
     let left = match align {
         Some(align) => align == gpui::TextAlign::Left,
         None => !rtl,
     };
-    if left && !multi_line { KIT_CARET_ROOM } else { 0.0 }
+    if left && !multi_line && !short { KIT_CARET_ROOM } else { 0.0 }
 }
 
 /// The part of an input's text area (`text_area`, the kit's own bounds for it) inside its box's `slot`: what shows, as
@@ -1698,14 +1705,16 @@ mod tests {
     #[test]
     fn only_a_single_line_input_with_left_text_gets_caret_room() {
         use gpui::TextAlign::{Center, Left, Right};
-        assert_eq!(caret_room(false, None, false), 9.0);
-        assert_eq!(caret_room(false, Some(Left), false), 9.0);
-        assert_eq!(caret_room(false, Some(Left), true), 9.0);
+        assert_eq!(caret_room(false, None, false, false), 9.0);
+        assert_eq!(caret_room(false, Some(Left), false, false), 9.0);
+        assert_eq!(caret_room(false, Some(Left), true, false), 9.0);
         // Unset, the text starts on the right in a right-to-left layout.
-        assert_eq!(caret_room(false, None, true), 0.0);
-        assert_eq!(caret_room(false, Some(Right), false), 0.0);
-        assert_eq!(caret_room(false, Some(Center), false), 0.0);
-        assert_eq!(caret_room(true, None, false), 0.0);
+        assert_eq!(caret_room(false, None, true, false), 0.0);
+        assert_eq!(caret_room(false, Some(Right), false, false), 0.0);
+        assert_eq!(caret_room(false, Some(Center), false, false), 0.0);
+        assert_eq!(caret_room(true, None, false, false), 0.0);
+        // An input shorter than its line keeps the line's overflow.
+        assert_eq!(caret_room(false, None, false, true), 0.0);
     }
 
     /// The text area of an input with room runs past its slot; what shows, and takes presses as text, is the part
