@@ -82,7 +82,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 # second one, ShareX ignored the keyboard and mouse), and it hands drags with no files to ShareX, for dropped text
 # (#436). Move it to each new gpui-pre version; drop it once gpui-pre fixes Zed's issue 66735 and reports such drops.
 [patch.crates-io]
-gpui-pre-linux = { git = "https://github.com/ShareX/gpui-pre-linux", rev = "86d77c38b53d5d473de5b8f313b9440dd6b0cd0f" }
+gpui-pre-linux = { git = "https://github.com/ShareX/gpui-pre-linux", rev = "d353bfa3a123ffa2ea42e32b3de3b8728e66b741" }
 
 [profile.dev]
 # Keep workspace crates at opt-level 0 for fast incremental UI rebuilds; hot imaging/rendering workspace crates and
