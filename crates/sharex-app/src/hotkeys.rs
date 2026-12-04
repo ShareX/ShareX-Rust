@@ -356,6 +356,7 @@ pub fn register_all(cx: &mut App) {
             }
             registered.clear();
             failed.clear();
+            let mut needs_permission = false;
             for (index, hk) in hotkeys.iter().enumerate() {
                 let info = hk.hotkey_info;
                 let Some(hotkey) = to_hotkey(&info) else { continue };
@@ -366,9 +367,14 @@ pub fn register_all(cx: &mut App) {
                     }
                     Err(e) => {
                         log::warn!("hotkey {} could not be registered: {e}", info.display());
+                        needs_permission |= needs_permission_for(&e);
                         failed.push(info);
                     }
                 }
+            }
+            // A media key needs macOS's Accessibility permission (#17): macOS shows its own prompt, once a run.
+            if needs_permission {
+                crate::sys::request_hotkey_permission();
             }
         }
         BackendState::Portal { handle, by_id, .. } => {
@@ -381,6 +387,11 @@ pub fn register_all(cx: &mut App) {
         }
         BackendState::TriggerOnly => {}
     }
+}
+
+/// Whether a hotkey failed for want of a permission the system grants: on macOS, a media key's event tap.
+fn needs_permission_for(e: &global_hotkey::Error) -> bool {
+    matches!(e, global_hotkey::Error::FailedToWatchMediaKeyEvent)
 }
 
 /// `hk` without its keys, so it keeps its place (the triggers go by index) but isn't registered.
@@ -565,6 +576,13 @@ pub fn shutdown(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    /// Only a media key's event tap asks for a permission (#17); a key another app holds does not.
+    #[test]
+    fn only_a_media_key_failure_asks_for_the_permission() {
+        assert!(super::needs_permission_for(&global_hotkey::Error::FailedToWatchMediaKeyEvent));
+        assert!(!super::needs_permission_for(&global_hotkey::Error::FailedToRegister("taken".into())));
+    }
+
     #[test]
     fn only_the_toggle_is_registered_while_hotkeys_are_disabled() {
         use sharex_core::HotkeyType;

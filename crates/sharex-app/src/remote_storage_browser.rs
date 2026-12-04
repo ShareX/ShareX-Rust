@@ -17,6 +17,7 @@ use sharex_icons::app as i;
 use sharex_l10n::{main as m, tools as t, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_ui::border::ScaledBorder;
+use sharex_ui::fonts::TextFont as _;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::button_frame;
 use sharex_ui::flyout::{FlyoutEntry, FlyoutMenu};
@@ -643,6 +644,9 @@ impl RemoteStorageBrowserWindow {
     }
 }
 
+/// The icon size of a `Button.toolbar-button` (`ControlStyles.axaml`: `FontSize="18"`).
+const TOOLBAR_ICON_SIZE: f32 = 18.0;
+
 /// A `Button.toolbar-button` (at least 38 x 34, padding 9,5) with an icon and, for the `auto-width` ones, its label.
 fn toolbar_button(id: &'static str, icon_key: &'static str, label: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     sharex_ui::a11y::name(button_frame(id, p, false, !enabled), label)
@@ -656,7 +660,14 @@ fn toolbar_button(id: &'static str, icon_key: &'static str, label: &'static str,
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
         .when(enabled, |d| d.cursor_pointer())
-        .child(sharex_ui::fields::icon_label(7.0, |size| sharex_ui::controls::button_icon(icon_key, size, false, enabled, p), sharex_ui::rounded_text::rounded_text(label)))
+        // `Button.toolbar-button` is FontSize 18, which its `IconPresenter` takes; the label keeps the 13px TextBlock style.
+        .child(sharex_ui::fields::icon_label_sized(
+            TOOLBAR_ICON_SIZE,
+            sharex_ui::form::text_block_line_scaled(13.0),
+            7.0,
+            |size| sharex_ui::controls::button_icon(icon_key, size, false, enabled, p),
+            sharex_ui::rounded_text::rounded_text(label),
+        ))
 }
 
 /// Fluent's `ListBoxItem` fills unselected; ShareX draws the selected one in the accent.
@@ -677,7 +688,8 @@ fn columns(icon_cell: AnyElement, name: AnyElement, size: AnyElement, modified: 
         .flex()
         .items_center()
         .gap(px(8.0))
-        .child(div().w(px(34.0)).flex_none().flex().items_center().child(icon_cell))
+        // The `IconPresenter` stretches across its 34px column and draws its glyph in the middle.
+        .child(div().w(px(34.0)).flex_none().flex().items_center().justify_center().child(icon_cell))
         .child(div().flex_1().min_w_0().child(name))
         .child(div().w(px(140.0)).flex_none().child(size))
         .child(div().w(px(190.0)).flex_none().child(modified))
@@ -743,7 +755,7 @@ impl RemoteStorageBrowserWindow {
     /// A `Button.toolbar-button` with only an icon and its tooltip (Up, Refresh).
     fn icon_button(&self, id: &'static str, key: &'static str, tip: &'static str, enabled: bool, action: fn(&mut Self, &mut Window, &mut Context<Self>), cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let view = cx.entity().downgrade();
-        sharex_ui::controls::IconButton::new(id, key).size(38.0).height(34.0).icon_size(16.0).disabled(!enabled).tooltip(tip).on_click(move |_, window, cx| {
+        sharex_ui::controls::IconButton::new(id, key).size(40.0).height(34.0).icon_size(TOOLBAR_ICON_SIZE).disabled(!enabled).tooltip(tip).on_click(move |_, window, cx| {
             let _ = view.update(cx, |this, cx| {
                 if !this.model.busy {
                     action(this, window, cx);
@@ -787,7 +799,6 @@ impl RemoteStorageBrowserWindow {
             .border_color(hsla(p.border))
             .bg(hsla(if enabled { p.control_background } else { p.control_background_disabled }))
             .when(enabled && !open, |d| d.hover(move |s| s.bg(hover)).cursor_pointer())
-            .font_weight(FontWeight::NORMAL)
             .text_color(hsla(if enabled { p.text } else { p.text_secondary }))
             .child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().child(text))
             .child(icon(i::CHEVRON_DOWN, 20.0, p.text))
@@ -879,6 +890,8 @@ impl RemoteStorageBrowserWindow {
                 .flex_none()
                 .px(px(10.0))
                 .py(px(8.0))
+                // The TextBlocks' line as Avalonia rounds it (18px for 13px text at 100%), so a row is 34px high.
+                .line_height(px(sharex_ui::form::text_block_line_scaled(13.0)))
                 .map(|d| {
                     if is_selected {
                         sharex_ui::list_item::track(d.bg(sharex_ui::accent_gradient(p)), key, &pointer)
@@ -889,7 +902,7 @@ impl RemoteStorageBrowserWindow {
                         d
                     }
                 })
-                .child(columns(icon(icon_key, 17.0, if is_selected { p.accent_foreground } else { p.accent_icon }).into_any_element(), cell(item.name.clone()), cell(model::size_text(item)), cell(model::modified_text(item))))
+                .child(columns(icon(icon_key, 17.0, if is_selected { p.accent_foreground } else { p.text_secondary }).into_any_element(), cell(item.name.clone()), cell(model::size_text(item)), cell(model::modified_text(item))))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                     if this.model.busy {
                         return;
@@ -1021,13 +1034,19 @@ impl RemoteStorageBrowserWindow {
 impl Render for RemoteStorageBrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
-        let p = Theme::get(cx).palette.clone();
+        let theme = Theme::get(cx).clone();
+        let p = theme.palette.clone();
         let commands = self.commands();
         let menu = self.menu.clone();
         div()
             .size_full()
             .flex()
             .flex_col()
+            // The app's TextBlock style: 13px semibold in the theme's font and line height.
+            .text_font(theme.font_family)
+            .text_size(px(13.0))
+            .line_height(gpui::relative(theme.line_height))
+            .font_weight(FontWeight::SEMIBOLD)
             .bg(hsla(p.background_main))
             .text_color(hsla(p.text))
             .child(self.header(commands, &p, window, cx))
