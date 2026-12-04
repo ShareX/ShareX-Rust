@@ -218,8 +218,10 @@ mod tests {
             .collect();
         assert!(!linux_pkgs.is_empty(), "gpui-pre-linux missing from Cargo.lock");
         for pkg in linux_pkgs {
+            // Our copy carries build metadata (`0.3.15+sharex.1`); the version before it is GPUI's.
             assert!(
-                pkg.contains(&format!("version = \"{GPUI_VERSION}\"\n")),
+                pkg.contains(&format!("version = \"{GPUI_VERSION}\"\n"))
+                    || pkg.contains(&format!("version = \"{GPUI_VERSION}+sharex.")),
                 "gpui-pre-linux version mismatch in Cargo.lock:\n{pkg}"
             );
             assert!(
