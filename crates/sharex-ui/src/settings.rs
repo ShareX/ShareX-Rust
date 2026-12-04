@@ -33,6 +33,8 @@ type Action = Rc<dyn Fn(&mut Window, &mut App)>;
 /// What a combo box draws before option `i` ([`Row::leading`]).
 pub type Leading = Rc<dyn Fn(usize, &mut Window, &mut App) -> Option<AnyElement>>;
 type OnSelect = Rc<dyn Fn(&'static str, &mut App)>;
+/// A number box's step up (`true`) or down, as its spinner's buttons do.
+type OnStep = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 /// A row's content, built on render.
 type Build = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
@@ -1010,7 +1012,7 @@ impl SettingsView {
         };
         // A `Spinner` with RangeValue for screen readers, as Avalonia's `NumericUpDown`, named after its label; Increment
         // and Decrement step it as the spinner's buttons do, while it is enabled.
-        let on_step: Rc<dyn Fn(bool, &mut Window, &mut App)> = {
+        let on_step: OnStep = {
             let (up, down) = (Rc::new(step(true)), Rc::new(step(false)));
             Rc::new(move |increment, window, cx| {
                 if !enabled {

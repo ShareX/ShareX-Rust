@@ -868,8 +868,7 @@ mod thumbnail_size_tests {
     #[test]
     fn reset_puts_the_thumbnail_size_back_to_200_by_150() {
         // `ResetThumbnailSize`: `new Size(200, 150)`.
-        let mut config = settings::ApplicationConfig::default();
-        config.thumbnail_size = sharex_core::drawing::DSize { width: 321, height: 99 };
+        let mut config = settings::ApplicationConfig { thumbnail_size: sharex_core::drawing::DSize { width: 321, height: 99 }, ..Default::default() };
         reset_thumbnail_size(&mut config);
         assert_eq!((config.thumbnail_size.width, config.thumbnail_size.height), (200, 150));
     }
