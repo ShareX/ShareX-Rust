@@ -886,10 +886,15 @@ pub(crate) fn rounded_rect(rect: Rect, radius: f32) -> Vec<Rect> {
     rects
 }
 
-/// Whether the pointer is over what the window shows, by the X server's own hit test, which follows its bounding shape
-/// and its place on the screen. `None` when it isn't an X window.
-pub fn pointer_over(window: &Window) -> Option<bool> {
-    let (x, id) = target(window)?;
+/// The X window id of `window`, for [`pointer_over`]. `None` when it isn't an X window.
+pub fn hit_id(window: &Window) -> Option<u32> {
+    window_id(window)
+}
+
+/// Whether the pointer is over what the X window `id` takes the pointer on, by the X server's own hit test, which
+/// follows its bounding and input shapes and its place on the screen. `None` without an X connection.
+pub fn pointer_over(id: u32) -> Option<bool> {
+    let x = x()?;
     let reply = x.conn.query_pointer(x.root).ok()?.reply().ok()?;
     Some(reply.child == id)
 }

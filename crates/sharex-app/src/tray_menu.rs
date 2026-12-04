@@ -527,11 +527,13 @@ fn watch_outside_clicks(bounds: Bounds<Pixels>, opened: u64, cx: &mut App) {
             }
             let down = crate::platform::any_mouse_button_down();
             if down && !was_down {
-                let over_shown = cx.update(|cx| {
+                let target = cx.update(|cx| {
                     let menu = cx.default_global::<TrayMenuGlobal>();
                     let window = menu.window.filter(|_| menu.shaped)?;
-                    window.update(cx, |_, window, _| sharex_ui::native::pointer_over(window)).ok().flatten()
+                    window.update(cx, |_, window, _| sharex_ui::native::hit_target(window)).ok().flatten()
                 });
+                // Asked with the app no longer borrowed: Windows' hit test calls into the menu's window.
+                let over_shown = target.and_then(sharex_ui::native::pointer_over);
                 let inside = over_shown.unwrap_or_else(|| {
                     sharex_capture::cursor_position().or_else(sharex_ui::native::pointer_position).and_then(to_logical).is_none_or(|p| bounds.contains(&p))
                 });

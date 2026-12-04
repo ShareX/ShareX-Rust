@@ -559,14 +559,36 @@ pub fn mouse_button_down() -> Option<bool> {
     }
 }
 
+/// A window's native handle for [`pointer_over`], taken with [`hit_target`] while the app is borrowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HitTarget(u64);
+
+/// The window's handle for [`pointer_over`]. `None` where there is no such hit test (Wayland, macOS).
+pub fn hit_target(window: &Window) -> Option<HitTarget> {
+    #[cfg(windows)]
+    {
+        hwnd(window).map(|h| HitTarget(h as usize as u64))
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        super::x11::hit_id(window).map(|id| HitTarget(u64::from(id)))
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = window;
+        None
+    }
+}
+
 /// Whether the pointer is over what the window takes the pointer on, by the system's own hit test, which follows
-/// [`set_shown_region`] (Windows: `WindowFromPoint`; X11: the server's pointer window). `None` elsewhere.
-pub fn pointer_over(window: &Window) -> Option<bool> {
+/// [`set_shown_region`] (Windows: `WindowFromPoint`; X11: the server's pointer window). Call it with the app not
+/// borrowed: on Windows the hit test sends the window `WM_NCHITTEST`, which GPUI answers through the app.
+pub fn pointer_over(target: HitTarget) -> Option<bool> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::POINT;
         use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GetCursorPos, WindowFromPoint, GA_ROOT};
-        let own = hwnd(window)?;
+        let own = target.0 as usize as HWND;
         let mut at = POINT { x: 0, y: 0 };
         // SAFETY: `at` is a valid POINT to write; the window functions take any handle, a stale one included.
         if unsafe { GetCursorPos(&mut at) } == 0 {
@@ -578,11 +600,11 @@ pub fn pointer_over(window: &Window) -> Option<bool> {
     }
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
-        super::x11::pointer_over(window)
+        super::x11::pointer_over(target.0 as u32)
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
     {
-        let _ = window;
+        let _ = target;
         None
     }
 }
