@@ -97,6 +97,9 @@ if [ "$arch" = arm64 ]; then
     [ -f "$build_out/$file" ] || { echo "Missing $build_out/$file (sharex-onnx's build script copies it there; see its build warnings)" >&2; exit 1; }
   done
   cp -a "$build_out/libonnxruntime.dylib" "$app/Contents/MacOS/libonnxruntime.dylib"
+fi
+# Licences and notices (ONNX Runtime's on Apple silicon, and the IJG notice sharex-tools' build writes on both).
+if [ -d "$build_out/Licenses" ]; then
   mkdir -p "$app/Contents/Resources"
   cp -a "$build_out/Licenses" "$app/Contents/Resources/Licenses"
 fi
