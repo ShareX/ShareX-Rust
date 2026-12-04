@@ -2,7 +2,7 @@
 //! a list of images on the left, the size, resize mode and output options in the middle, a live preview of the
 //! selected image on the right, and Resize image below. The resizing itself is `sharex_tools::image_resizer`.
 //!
-//! Not ported: clicking the preview opens it in the image viewer (`OnPreviewPointerPressed`), which is TL-28.
+//! Clicking the preview opens it in the image viewer (`OnPreviewPointerPressed`, TL-28).
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;

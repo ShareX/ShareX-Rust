@@ -9,7 +9,7 @@ touched. States: `not started`, `in progress`, `working`, `checked` (compared ag
 | Session detection and backend plan (`sharex-session`) | Jaex | working, tested on 9 recorded desktops | probe Wayland globals; add fixtures from real GNOME, KDE and Sway sessions | 2026-11-20 |
 | Native Wayland capture (`ext-image-copy-capture`, `wlr-screencopy`, KWin, portal) | Jaex | not started (xcap and the portal today) | spike and TTIO measure, R005 | 2026-11-20 |
 | Region overlay on Wayland (layer-shell, per-output surfaces) | Jaex | not started (GPUI windows today) | decide GPUI or own renderer for the overlay (R004 §11.1 item 7) | 2026-11-20 |
-| Global hotkeys on Linux (GlobalShortcuts portal, trigger client) | Jaex | not started | `sharex-ipc` and the trigger binary | 2026-11-20 |
+| Global hotkeys on Linux (GlobalShortcuts portal, trigger client) | Jaex | working: X11 grabs, the GlobalShortcuts portal with Hyprland binding sync, and `sharex-trigger`, shipped in the release packages (HK-04) | test on KDE and GNOME Wayland | 2026-12-05 |
 | Windows | Michael | builds; main window, Image Editor and Region Capture checked at 100% scaling | multi-monitor and mixed DPI | 2026-11-20 |
 | macOS | Michael | builds in CI | first run on a Mac | 2026-11-20 |
 | Visual parity tooling (`benchmarking/parity`) | Michael | working: `compare`, `align`, `batch` (composites, zoomed crops, row alignment, `report.md`) and `publish` (one sticky PR comment, run locally) | per-platform capture step and a folder of reference screenshots (#190) | 2026-11-20 |
@@ -26,7 +26,7 @@ touched. States: `not started`, `in progress`, `working`, `checked` (compared ag
 | Capture modes (Scrolling capture, Auto capture, HDR, transparent window) | Jaex | Scrolling capture (#708) and Auto capture (#711) checked on Windows: compared with the C# windows and run end to end. HDR screenshot colour correction built on Windows (#777), run only with the path forced on an SDR display. Transparent window capture with its shadow, Auto hide taskbar and Region Capture's whole-window case (#778 to #781) run on Windows | Run Scrolling capture's input on X11 (XTEST) and macOS (Quartz events), built but not yet run (#708), and on Wayland (RemoteDesktop portal); a run on an HDR display; pixel comparisons of the transparent capture with the C# app | 2026-12-01 |
 | Screen tools: Ruler (TL-03) | Michael | working on Windows, compared with the C# app at 100% | run on Linux (X11, Wayland) and macOS; mixed DPI | 2026-11-23 |
 | Screen recording (`sharex-record`, Task settings page, FFmpeg options, setup/recording UI) | Michael | working: native Windows/Linux/macOS + FFmpeg CLI two-pass backends, adaptive GIF writer, `FFmpegOptionsWindow`, Task settings Screen recorder page, setup bar, live control bar & job pipeline (#44, #588–#593); live Hyprland Wayland smoke test passed; FFmpeg mode records from the default settings on X11 (Xvfb) and Wayland (headless sway), fed by the native capture on Wayland (#1224); the FFmpeg options show the default `gdigrab` as the session's own source off Windows and offer Get recorder devices only on Windows (#1224, checked on X11) | visual parity comparison on Windows, Linux and macOS | 2026-12-04 |
-| CI | Michael | `rust.yml` is the gate; the C# workflows run by hand only | branch protection on `rust` | 2026-11-20 |
+| CI | Michael | `rust.yml` is the gate; the C# workflows run by hand only; it and the release workflow fail when `packaging/ThirdPartyNotices.txt` is stale | branch protection on `rust` | 2026-12-05 |
 
 ## Completion by platform
 

@@ -200,21 +200,85 @@ fn open_file(path: &Path, task: Option<TaskSettings>, cx: &mut App) {
     match task {
         Some(task) if target_of(&task) == Target::Unsaved => {
             let image = task.image();
-            open_with(Mode::Tool, Some(img), file_path, (image.image_effect_presets, image.selected_image_effect_preset), Target::Unsaved, Some(task), None, cx)
+            open_with(Mode::Tool, Some(img), file_path, (image.image_effect_presets, image.selected_image_effect_preset), Target::Unsaved, Some(task), None, cx);
         }
         task => {
             let presets = stored_presets(Target::Default, cx);
-            open_with(Mode::Tool, Some(img), file_path, presets, Target::Default, task, None, cx)
+            open_with(Mode::Tool, Some(img), file_path, presets, Target::Default, task, None, cx);
         }
     }
 }
 
 /// `TaskHelpers.OpenImageEffectsSingleton(taskSettings)`: the presets on the sample image, those of the default task
 /// settings or, with `hotkey`, that hotkey's own (Task settings' Image effects configuration...).
+/// One presets window at a time (`ImageEffectsIntegration`'s `_singletonWindow`): opening it again brings that one
+/// forward.
 pub fn show_presets(hotkey: Option<usize>, cx: &mut App) {
+    open_presets(hotkey, None, cx);
+}
+
+/// The open presets window, if any.
+#[derive(Default)]
+struct PresetsWindow(Option<gpui::WindowHandle<ImageEffectsWindow>>);
+impl gpui::Global for PresetsWindow {}
+
+/// `ShowPresetWindow(presets, ..., importJson)`: the open presets window, or a new one, with the preset of `import`
+/// added.
+fn open_presets(hotkey: Option<usize>, import: Option<String>, cx: &mut App) {
+    if let Some(handle) = cx.try_global::<PresetsWindow>().and_then(|w| w.0) {
+        let import = import.clone();
+        let reused = handle.update(cx, |view, window, cx| {
+            if let Some(json) = &import {
+                view.import_preset(json, window, cx);
+            }
+            window.activate_window();
+        });
+        if reused.is_ok() {
+            return;
+        }
+    }
     let target = hotkey.map_or(Target::Default, Target::Hotkey);
     let presets = stored_presets(target, cx);
-    open_with(Mode::Presets, None, String::new(), presets, target, None, None, cx);
+    let handle = open_with(Mode::Presets, None, String::new(), presets, target, None, None, cx);
+    cx.set_global(PresetsWindow(handle));
+    if let (Some(handle), Some(json)) = (handle, import) {
+        let _ = handle.update(cx, |view, window, cx| view.import_preset(&json, window, cx));
+    }
+}
+
+/// `TaskHelpers.ImportImageEffect`: a `.sxie` package from the command line (`-ImageEffect`, which opening the file
+/// runs): its images go to the image effects folder and its preset to the presets window of the default task settings.
+/// When the after capture tasks don't add image effects, it asks whether they should.
+pub fn import_package_file(path: &Path, cx: &mut App) {
+    let folder = AppState::get(cx).paths.image_effects_folder();
+    let json = match sharex_image_effects::package::extract(path, &folder) {
+        Ok(Some(json)) => json,
+        Ok(None) => return,
+        Err(e) => {
+            // `ex.ShowError(false)`.
+            log::error!("importing image effect {} failed: {e:#}", path.display());
+            crate::message_box::show_error(format!("{e:#}"), "ShareX".into(), |_| {}, cx);
+            return;
+        }
+    };
+    open_presets(None, Some(json), cx);
+    if !AppState::get(cx).config.default_task_settings.after_capture_job.contains(sharex_core::AfterCaptureTasks::AddImageEffects) {
+        crate::message_box::show(enable_image_effects_box(), None, |result, _, cx| {
+            if result == crate::message_box::DialogResult::Yes {
+                let state = AppState::get_mut(cx);
+                state.config.default_task_settings.after_capture_job.set(sharex_core::AfterCaptureTasks::AddImageEffects, true);
+                state.save();
+                crate::main_window::refresh(cx);
+            }
+        }, cx);
+    }
+}
+
+/// The question [`import_package_file`] asks.
+fn enable_image_effects_box() -> crate::message_box::MessageBox {
+    use crate::message_box::{Buttons, Icon, MessageBox};
+    use sharex_l10n::main as m;
+    MessageBox::new(tr(m::WouldYouLikeToEnableImageEffects), "ShareX", Buttons::YesNo).icon(Icon::Question)
 }
 
 /// What runs when an Editor mode window closes: the presets as edited and the selected one.
@@ -230,7 +294,7 @@ fn open_with(
     task: Option<TaskSettings>,
     on_closed: Option<OnClosed>,
     cx: &mut App,
-) {
+) -> Option<gpui::WindowHandle<ImageEffectsWindow>> {
     // Width 1180, Height 760, MinWidth 1040, MinHeight 620, CenterScreen.
     let bounds = sharex_ui::window_place::centered(None, size(px(1180.0), px(760.0)), cx);
     let title = SharedString::from(tr(s::ImageEffectsWindow_Title));
@@ -251,10 +315,14 @@ fn open_with(
         let on_closed = handed.borrow_mut().take();
         cx.new(|cx| ImageEffectsWindow::new(mode, source, file_path, presets, target, task, on_closed, window, cx))
     });
-    if let Err(e) = opened {
-        log::error!("opening the Image effects window failed: {e:#}");
-        if let Some(on_closed) = pending.borrow_mut().take() {
-            on_closed(fallback.0, fallback.1, cx);
+    match opened {
+        Ok(handle) => Some(handle),
+        Err(e) => {
+            log::error!("opening the Image effects window failed: {e:#}");
+            if let Some(on_closed) = pending.borrow_mut().take() {
+                on_closed(fallback.0, fallback.1, cx);
+            }
+            None
         }
     }
 }
@@ -836,6 +904,15 @@ impl ImageEffectsWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn importing_a_package_asks_to_turn_on_image_effects() {
+        let mb = enable_image_effects_box();
+        assert_eq!(mb.text, "Would you like to enable image effects?
+
+You can later disable it from \"After capture tasks\" menu.");
+        assert_eq!((mb.caption.as_str(), mb.buttons, mb.icon), ("ShareX", crate::message_box::Buttons::YesNo, crate::message_box::Icon::Question));
+    }
 
     fn named(name: &str) -> ImageEffectPreset {
         ImageEffectPreset { name: name.into(), ..Default::default() }
