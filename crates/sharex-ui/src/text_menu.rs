@@ -415,27 +415,32 @@ pub struct Slot {
 ///
 /// `TextBox.OnLostFocus` clears the selection unless the box's own flyout is open, and the flyout took the focus, so
 /// the selection is still there after the light dismiss, drawn in the unfocused box (measured on the C# Photo editor's
-/// canvas text box: the accent fill and the dark text, as while it has the focus). It stays until the box has the
-/// focus again: from then on the box shows it itself, and hides it when it loses the focus, as C# clears it then.
-/// Meanwhile the selection shows through whatever has the window's focus (GPUI Kit's selection focus), which changes
-/// as the focus moves.
+/// canvas text box: the accent fill and the dark text, as while it has the focus, and still after a key, which goes
+/// nowhere). Here it shows through what took the focus after the dismiss (GPUI Kit's selection focus). When the focus
+/// moves on from there, C# clears it (measured: a right press on the canvas, which opens the canvas menu); when the box
+/// has the focus again, or its flyout opens, the box shows it itself from then on.
 #[derive(Clone, Debug, PartialEq)]
 enum Keep<F> {
     /// Leave it as it is.
     Same,
+    /// Keep it showing through this focus, the one the dismiss left.
+    Follow(F),
     /// The box has the focus again, or its flyout opened: stop keeping it.
     Stop,
-    /// Keep it showing through this focus.
-    Follow(Option<F>),
+    /// The focus moved on: stop keeping it, and clear it as `OnLostFocus` does.
+    Clear,
 }
 
 /// [`Keep`] for a frame: `kept` is [`Slot::kept`], `focused` what has the window's focus.
 fn keep_step<F: PartialEq>(kept: Option<&Option<F>>, box_focused: bool, menu_open: bool, focused: Option<F>) -> Keep<F> {
-    match kept {
-        None => Keep::Same,
-        Some(_) if box_focused || menu_open => Keep::Stop,
-        Some(last) if *last == focused => Keep::Same,
-        Some(_) => Keep::Follow(focused),
+    match (kept, focused) {
+        (None, _) => Keep::Same,
+        (Some(_), _) if box_focused || menu_open => Keep::Stop,
+        // Just dismissed: the window's root takes the focus the flyout had.
+        (Some(None), Some(now)) => Keep::Follow(now),
+        (Some(None), None) => Keep::Same,
+        (Some(Some(last)), Some(now)) if *last == now => Keep::Same,
+        (Some(Some(_)), _) => Keep::Clear,
     }
 }
 
@@ -1058,11 +1063,16 @@ impl Element for TextBoxMenu {
         if disabled && slot.read(cx).menu.is_some() {
             slot.update(cx, |s, _| s.menu = None);
         }
-        let now = window.focused(cx);
+        // A menu that still has the focus is the flyout going, until the root takes the focus from it.
+        let now = window.focused(cx).filter(|_| !crate::flyout::has_focus(window));
         let step = {
             let s = slot.read(cx);
             keep_step(s.kept.as_ref(), focused, s.menu.is_some(), now.as_ref().map(FocusHandle::downgrade))
         };
+        // The input's state changes after this draw: a notification sent while the window draws only marks the view
+        // dirty (`WindowInvalidator::invalidate_view`), so its observers, such as the selected text's colour
+        // (`text_selection`), wouldn't hear of it.
+        let target = self.target.clone();
         match step {
             Keep::Same => {}
             Keep::Stop => {
@@ -1072,14 +1082,25 @@ impl Element for TextBoxMenu {
                     s.menu.is_some()
                 });
                 if !menu_open {
-                    (self.target.keep_selection)(None, cx);
+                    window.defer(cx, move |_, cx| (target.keep_selection)(None, cx));
                 }
             }
             Keep::Follow(weak) => {
-                slot.update(cx, |s, _| s.kept = Some(weak));
-                (self.target.keep_selection)(now, cx);
-                // The input may have laid out its selection already this frame.
-                window.on_next_frame(|window, _| window.refresh());
+                slot.update(cx, |s, _| s.kept = Some(Some(weak)));
+                window.defer(cx, move |_, cx| (target.keep_selection)(now, cx));
+            }
+            Keep::Clear => {
+                let ever_focused = slot.update(cx, |s, _| {
+                    s.kept = None;
+                    s.ever_focused
+                });
+                window.defer(cx, move |_, cx| {
+                    (target.keep_selection)(None, cx);
+                    if let Some(now) = (target.snapshot)(cx) {
+                        let caret = unfocused_caret(&now.selection, ever_focused);
+                        (target.select)((caret..caret, false), cx);
+                    }
+                });
             }
         }
         if let Kind::Code(_) = &self.kind {
@@ -1467,14 +1488,18 @@ mod tests {
     fn a_light_dismissed_flyout_leaves_the_selection_showing_until_the_box_has_the_focus() {
         // A box whose flyout wasn't light-dismissed keeps nothing.
         assert_eq!(keep_step::<u8>(None, false, false, Some(1)), Keep::Same);
-        // Just dismissed: the selection shows through what has the focus, and follows it as it moves.
-        assert_eq!(keep_step(Some(&None), false, false, Some(1)), Keep::Follow(Some(1)));
+        // Just dismissed: once the window's root has the focus the flyout had, the selection shows through it, also
+        // while keys go there.
+        assert_eq!(keep_step::<u8>(Some(&None), false, false, None), Keep::Same);
+        assert_eq!(keep_step(Some(&None), false, false, Some(1)), Keep::Follow(1));
         assert_eq!(keep_step(Some(&Some(1)), false, false, Some(1)), Keep::Same);
-        assert_eq!(keep_step(Some(&Some(1)), false, false, Some(2)), Keep::Follow(Some(2)));
-        assert_eq!(keep_step(Some(&Some(2)), false, false, None), Keep::Follow(None));
+        // The focus moves on (the canvas menu opens): cleared, as `OnLostFocus` clears it.
+        assert_eq!(keep_step(Some(&Some(1)), false, false, Some(2)), Keep::Clear);
+        assert_eq!(keep_step(Some(&Some(1)), false, false, None), Keep::Clear);
         // The box has the focus again, or its flyout opened: it shows its selection itself from now on.
         assert_eq!(keep_step(Some(&Some(2)), true, false, Some(3)), Keep::Stop);
         assert_eq!(keep_step(Some(&Some(2)), false, true, Some(4)), Keep::Stop);
+        assert_eq!(keep_step::<u8>(Some(&None), true, false, None), Keep::Stop);
     }
 
     // A `TextBox.form-control` at (100, 50), 200x40 with its 1px border: the single-line text area is 8 in from the
