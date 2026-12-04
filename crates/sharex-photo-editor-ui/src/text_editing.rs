@@ -65,9 +65,10 @@ impl LayerFocus {
 /// in `RefreshPanels`) or a change to the layers shows them as they are from then on. A click in the Layers panel
 /// doesn't (`SelectLayer` keeps its rows), nor does a snapshot or the history brush's source.
 ///
-/// C#'s panel controls act on the layer they were made for. Ours act on the document's active layer, so the first press
-/// or key in a panel makes the layer the panels show the active one ([`PanelFreeze::adopt`]), and the editing's end puts
-/// the new layer back as the active one if nothing else was made active meanwhile ([`PanelFreeze::give_back`]).
+/// Only the Layers panel and the tab show the focus as it was (Background marked, its blend, opacity and locks in the
+/// header), until the focus changes: their controls act as C#'s do (the header's boxes on the active layer, its lock
+/// buttons on the layer they were drawn for, a row on its layer). The other panels show the document as it is, since
+/// their controls act on the active layer where C#'s act on the layer they were made for (D136).
 #[derive(Clone, Debug)]
 pub(crate) struct PanelFreeze {
     document: u64,
@@ -78,8 +79,12 @@ pub(crate) struct PanelFreeze {
     history: HistoryMark,
     /// The layers or the history changed: the row shows from then on.
     shown_since: std::cell::Cell<bool>,
-    /// A panel was used: the document has `before` for real.
-    adopted: bool,
+}
+
+/// Whether panel `id` shows the layers as before a new type layer while its text is edited ([`PanelFreeze`]): only the
+/// Layers panel, whose controls act on what it shows as C#'s do.
+pub(crate) fn panel_freezes(id: &str) -> bool {
+    id == "layers"
 }
 
 /// Where the history is: its states and the current one (not its snapshots or the history brush's source).
@@ -101,12 +106,11 @@ impl PanelFreeze {
             layers: doc.layer_list_top_down(),
             history: history_mark(doc),
             shown_since: std::cell::Cell::new(false),
-            adopted: false,
         }
     }
 
-    /// The layer the panels leave out, while `doc`'s layers and history are as the editing left them, and the focus
-    /// they show instead of the document's own, if any.
+    /// The layer the Layers panel leaves out, while `doc`'s layers and history are as the editing left them, and the
+    /// focus it and the tab show instead of the document's own while that is as the editing left it.
     pub(crate) fn shown(&self, doc: &PhotoDocument) -> Option<(LayerId, Option<&LayerFocus>)> {
         let unchanged = !self.shown_since.get()
             && doc.id() == self.document
@@ -116,23 +120,8 @@ impl PanelFreeze {
             self.shown_since.set(true);
             return None;
         }
-        let focus = (!self.adopted && LayerFocus::of(doc) == self.after).then_some(&self.before);
+        let focus = (LayerFocus::of(doc) == self.after).then_some(&self.before);
         Some((self.layer, focus))
-    }
-
-    /// A press or key in a panel: the layer the panels show becomes the document's active one, so the panel acts on it.
-    pub(crate) fn adopt(&mut self, doc: &mut PhotoDocument) {
-        if let Some((_, Some(before))) = self.shown(doc) {
-            before.clone().swap_into(doc);
-            self.adopted = true;
-        }
-    }
-
-    /// The editing ends: the new layer is the active one again, as C# has it, unless another was made active since.
-    pub(crate) fn give_back(&self, doc: &mut PhotoDocument) {
-        if self.adopted && doc.id() == self.document && LayerFocus::of(doc) == self.before && doc.find_layer(self.layer).is_some() {
-            self.after.clone().swap_into(doc);
-        }
     }
 }
 
@@ -194,21 +183,13 @@ fn area_span(width: f32, fits: bool) -> (f32, f32) {
 }
 
 impl PhotoEditorWindow {
-    /// While a new type layer of document `i` is edited, the layer the panels leave out and the focus they and the tab
-    /// show instead of the document's ([`PanelFreeze`]).
+    /// While a new type layer of document `i` is edited, the layer the Layers panel leaves out and the focus it and the
+    /// tab show instead of the document's ([`PanelFreeze`]).
     pub(crate) fn frozen_panels(&self, i: usize) -> Option<(LayerId, Option<&LayerFocus>)> {
         if self.active != Some(i) {
             return None;
         }
         self.text_editing.as_ref()?.panels.as_ref()?.shown(&self.docs[i].doc)
-    }
-
-    /// A press or key in a panel while the panels show the layers as before a new type layer ([`PanelFreeze::adopt`]).
-    pub(crate) fn adopt_frozen_focus(&mut self) {
-        let Some(i) = self.active else { return };
-        if let Some(freeze) = self.text_editing.as_mut().and_then(|e| e.panels.as_mut()) {
-            freeze.adopt(&mut self.docs[i].doc);
-        }
     }
 
     /// The text layer being edited, as the document has it now.
@@ -490,50 +471,20 @@ mod tests {
     }
 
     #[test]
-    fn a_click_in_the_layers_panel_keeps_the_row_out_and_shows_the_focus_it_makes() {
-        // `SelectLayer` refreshes the header and the other panels, not the Layers panel's rows.
-        let (mut doc, background, id, before) = new_type_layer();
-        let mut freeze = PanelFreeze::new(&doc, id, before);
-        freeze.adopt(&mut doc);
-        crate::layers_panel::select_layer(&mut doc, background, false, false);
-        assert_eq!(freeze.shown(&doc), Some((id, None)));
-        assert_eq!(doc.active_layer, Some(background));
+    fn only_the_layers_panel_shows_the_focus_as_it_was() {
+        assert!(panel_freezes("layers"));
+        for id in ["properties", "channels", "paths", "history", "adjustments", "info"] {
+            assert!(!panel_freezes(id), "{id}");
+        }
     }
 
     #[test]
-    fn a_panel_acts_on_the_layer_it_shows_and_the_new_layer_is_active_again_at_the_end() {
+    fn a_click_in_the_layers_panel_keeps_the_row_out_and_shows_the_focus_it_makes() {
+        // `SelectLayer` refreshes the header and the other panels, not the Layers panel's rows.
         let (mut doc, background, id, before) = new_type_layer();
-        let mut freeze = PanelFreeze::new(&doc, id, before.clone());
-        // A press in a panel: Background, which the panels show, is the document's active layer for real.
-        freeze.adopt(&mut doc);
-        assert_eq!(LayerFocus::of(&doc), before);
-        assert_eq!(freeze.shown(&doc), Some((id, None)));
-        // Adopting twice changes nothing.
-        freeze.adopt(&mut doc);
-        assert_eq!(doc.active_layer, Some(background));
-        // The editing ends: the new layer is the active one again, as C# has it all along.
-        freeze.give_back(&mut doc);
-        assert_eq!(doc.active_layer, Some(id));
-        // Unless another layer was made active meanwhile, or the new layer is gone.
-        let (mut doc, _, id, before) = new_type_layer();
-        let mut freeze = PanelFreeze::new(&doc, id, before);
-        freeze.adopt(&mut doc);
-        let other = sharex_photo_editor::Layer::text("Other", TextContent::default());
-        let other_id = other.id();
-        doc.add_layer(other, None);
-        freeze.give_back(&mut doc);
-        assert_eq!(doc.active_layer, Some(other_id));
-        let (mut doc, background, id, before) = new_type_layer();
-        let mut freeze = PanelFreeze::new(&doc, id, before);
-        freeze.adopt(&mut doc);
-        doc.remove_layer(id);
-        doc.active_layer = Some(background);
-        freeze.give_back(&mut doc);
-        assert_eq!(doc.active_layer, Some(background));
-        // Without a press in a panel, nothing to give back.
-        let (mut doc, _, id, before) = new_type_layer();
         let freeze = PanelFreeze::new(&doc, id, before);
-        freeze.give_back(&mut doc);
-        assert_eq!(doc.active_layer, Some(id));
+        crate::layers_panel::select_layer(&mut doc, background, false, false);
+        assert_eq!(freeze.shown(&doc), Some((id, None)));
+        assert_eq!(doc.active_layer, Some(background));
     }
 }

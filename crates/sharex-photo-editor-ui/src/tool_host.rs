@@ -319,9 +319,6 @@ impl EditorHost for Host<'_> {
     /// `EndTextEditing`, with the tool active then.
     fn end_text_editing(&mut self, commit: bool) {
         let Some(editor) = self.w.text_editing.take() else { return };
-        if let (Some(freeze), Some(i)) = (&editor.panels, self.doc) {
-            freeze.give_back(&mut self.w.docs[i].doc);
-        }
         let tool = self.w.tools.active_tool.unwrap_or(ToolId::Move);
         editor.core.end(self, tool, commit);
         self.fx.text_box = Some(false);
