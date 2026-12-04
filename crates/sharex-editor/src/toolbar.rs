@@ -822,10 +822,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, viewport: gpui::Size<gpui::Pixe
                         .text_color(hsla(if n == current { p.accent_foreground } else { p.text }))
                         .child(n.to_string())
                         .on_click(cx.listener(move |host: &mut H, _, window, cx| {
-                            // `OnStepStartNumberChanged`: the next step gets this number.
-                            let e = host.editor_mut();
-                            e.step_start_number = n;
-                            e.next_step_number = n;
+                            host.editor_mut().set_step_start_number(n);
                             host.set_popup(None, cx);
                             host.apply(Changes::SELECTION, window, cx);
                         })),

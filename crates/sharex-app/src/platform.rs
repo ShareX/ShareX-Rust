@@ -203,6 +203,30 @@ pub fn begin_move_drag(window: &mut Window) {
     let _ = window;
 }
 
+/// Whether GPUI can report an element as hovered while the pointer is not there. On Linux it can: a window keeps the
+/// pointer's last place after the pointer has left, a new window starts with the last place seen in any ShareX window,
+/// and the next paint hovers whatever lies there. A hover then needs a real pointer move.
+pub fn paint_hover_is_stale() -> bool {
+    cfg!(target_os = "linux")
+}
+
+/// A pointer event on an element: a move over it, or its hover changing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pointer {
+    Moved,
+    Hover(bool),
+}
+
+/// Whether `event` says the pointer is over the element (`Some(true)`) or has left it (`Some(false)`); `None` for a
+/// hover that a paint may have made up (`stale`, see [`paint_hover_is_stale`]).
+pub fn pointer_over(event: Pointer, stale: bool) -> Option<bool> {
+    match event {
+        Pointer::Moved => Some(true),
+        Pointer::Hover(false) => Some(false),
+        Pointer::Hover(true) => (!stale).then_some(true),
+    }
+}
+
 /// The usable area (without the taskbar) of the monitor under the pointer, in desktop pixels (x, y, width, height)
 /// (`CaptureHelpers.GetActiveScreenWorkingArea`). On X11: the monitor under the pointer cut to the desktop's work area
 /// (`_NET_WORKAREA`, which spans every monitor). `None` where the pointer isn't known (Wayland, macOS).
@@ -290,5 +314,20 @@ mod tests {
         // No work area, or one that misses the monitor: the whole monitor.
         assert_eq!(work_area_on((0, 0, 1920, 1080), None), (0, 0, 1920, 1080));
         assert_eq!(work_area_on((3840, 0, 1920, 1080), work), (3840, 0, 1920, 1080));
+    }
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::*;
+
+    #[test]
+    fn a_painted_hover_does_not_count_where_it_can_be_stale() {
+        assert_eq!(pointer_over(Pointer::Hover(true), true), None);
+        assert_eq!(pointer_over(Pointer::Moved, true), Some(true));
+        assert_eq!(pointer_over(Pointer::Hover(false), true), Some(false));
+        // Elsewhere the hover events are taken as they are.
+        assert_eq!(pointer_over(Pointer::Hover(true), false), Some(true));
+        assert_eq!(pointer_over(Pointer::Hover(false), false), Some(false));
     }
 }

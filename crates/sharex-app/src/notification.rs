@@ -13,6 +13,7 @@
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
+use crate::platform::{pointer_over, Pointer};
 use crate::state::AppState;
 use gpui::{
     canvas, div, img, point, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, DispatchPhase,
@@ -1520,7 +1521,8 @@ pub struct NotificationWindow {
     /// The duration, hover and fade.
     clock: ToastClock,
     opacity: f32,
-    /// Whether the pointer is over the card, from the card's hover events, for where the pointer position is unknown.
+    /// Whether the pointer is over the card, from the card's own pointer events, for where the pointer position is
+    /// unknown ([`crate::platform::pointer_over`]).
     card_hovered: bool,
     /// The hover button under the pointer, from the buttons' hover events, for the same case.
     button_hovered: Option<usize>,
@@ -1569,6 +1571,15 @@ impl NotificationWindow {
             drag: Default::default(),
             replaces: None,
             closed: false,
+        }
+    }
+
+    fn on_card_pointer(&mut self, event: Pointer, cx: &mut Context<Self>) {
+        if let Some(over) = pointer_over(event, crate::platform::paint_hover_is_stale())
+            && over != self.card_hovered
+        {
+            self.card_hovered = over;
+            cx.notify();
         }
     }
 
@@ -2017,10 +2028,8 @@ impl Render for NotificationWindow {
                 spread_radius: px(0.0),
                 inset: false,
             }])
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                this.card_hovered = *hovered;
-                cx.notify();
-            }));
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.on_card_pointer(Pointer::Hover(*hovered), cx)))
+            .when(crate::platform::paint_hover_is_stale(), |d| d.on_mouse_move(cx.listener(|this, _, _, cx| this.on_card_pointer(Pointer::Moved, cx))));
         for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
             card = card
                 .on_mouse_down(button, cx.listener(move |this, e: &gpui::MouseDownEvent, _, _| this.on_card_down(button, e.position)))
