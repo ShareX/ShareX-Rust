@@ -103,6 +103,8 @@ pub struct QuickTaskMenuEditor {
     confirm_reset: bool,
     focus: FocusHandle,
     list_focus: FocusHandle,
+    /// The reset question's panel, to tell whether the keyboard is on one of its buttons.
+    reset_focus: FocusHandle,
 }
 
 #[derive(Default)]
@@ -140,6 +142,7 @@ pub fn open(cx: &mut App) {
             confirm_reset: false,
             focus: cx.focus_handle(),
             list_focus: cx.focus_handle().tab_stop(true),
+            reset_focus: cx.focus_handle(),
         });
         let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
@@ -252,8 +255,14 @@ impl QuickTaskMenuEditor {
             // `OnWindowKeyDown`: the reset question, then the item editor, then the window.
             "escape" => {
                 if self.confirm_reset {
-                    self.confirm_reset = false;
-                    cx.notify();
+                    // A question button reached with Tab goes with the question too; focus elsewhere (the toolbar's
+                    // Reset...) stays where it is.
+                    if self.reset_focus.contains_focused(window, cx) {
+                        self.close_reset_question(window, cx);
+                    } else {
+                        self.confirm_reset = false;
+                        cx.notify();
+                    }
                 } else if self.editor.is_some() {
                     self.close_editor(window, cx);
                 } else {
@@ -489,6 +498,7 @@ impl QuickTaskMenuEditor {
     fn reset_overlay(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let (confirm, cancel) = (cx.entity(), cx.entity());
         let panel = div()
+            .track_focus(&self.reset_focus)
             .w(px(420.0))
             .p(px(18.0))
             .bg(hsla(p.background_panel))
