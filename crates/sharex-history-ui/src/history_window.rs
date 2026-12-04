@@ -278,12 +278,15 @@ fn open_window(
         view.update(cx, |v, cx| {
             v.placement = sharex_ui::window_place::TrackedPlacement::opening(opens_maximized);
             if sharex_ui::native::wm_places_windows(window) {
-                if !opens_maximized {
+                // Only while the window remembers its state (`SaveNormalWindowSize` returns early otherwise).
+                if !opens_maximized && v.settings.remember_window_state {
                     v.placement.sample(window);
                 }
                 cx.observe_window_bounds(window, |_, window, cx| {
                     cx.on_next_frame(window, |v: &mut HistoryView, window, _| {
-                        v.placement.sample(window);
+                        if v.settings.remember_window_state {
+                            v.placement.sample(window);
+                        }
                     })
                 })
                 .detach();

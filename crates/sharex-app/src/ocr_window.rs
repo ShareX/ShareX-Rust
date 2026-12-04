@@ -213,6 +213,15 @@ fn show(image: RgbaImage, file_path: Option<PathBuf>, task: TaskSettings, on_clo
                 .detach();
             }
         });
+        // `Closing`: a last sample, for a move or maximize the next frame hasn't sampled yet (X11). The window's own
+        // close paths sample before `remove_window` too.
+        let v = view.clone();
+        window.on_window_should_close(cx, move |window, cx| {
+            v.update(cx, |v, _| {
+                v.placement.sample(window);
+            });
+            true
+        });
         // `OnOpened`: recognition starts once the window is up.
         view.update(cx, |v, cx| v.recognize(window, cx));
         view
@@ -579,6 +588,7 @@ impl OcrWindow {
         if let Some(url) = ocr::generate_link(&link.url, self.result_text(cx).trim()) {
             sharex_core::shell::open_url(&url);
             if self.close_after_opening {
+                self.placement.sample(window);
                 window.remove_window();
             }
         }
@@ -649,6 +659,7 @@ impl OcrWindow {
         } else if self.editing_services {
             self.close_service_editor(cx);
         } else {
+            self.placement.sample(window);
             window.remove_window();
         }
     }
