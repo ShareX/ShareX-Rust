@@ -118,16 +118,9 @@ impl LayersPanel {
                     // header is set again (#1295). GPUI also blurs when the window is deactivated, where Avalonia keeps
                     // the focus: the box is left as it is then.
                     InputEvent::Blur => {
-                        if state.read(cx).focus_handle(cx).is_focused(window) {
-                            return;
+                        if !state.read(cx).focus_handle(cx).is_focused(window) {
+                            v.box_left(which, window, cx);
                         }
-                        let text = state.read(cx).value().to_string();
-                        v.commit_box_text(which, &text, window, cx);
-                        let text = v.layers.header.blur_text(which);
-                        if state.read(cx).value() != text.as_str() {
-                            state.update(cx, |s, cx| s.set_value(text, window, cx));
-                        }
-                        cx.notify();
                     }
                     _ => {}
                 })
@@ -469,6 +462,24 @@ impl PhotoEditorWindow {
         }
     }
 
+    /// Box `which` lost the keyboard (`OnLostFocus`): its text committed again, then its own value shown. Run at the
+    /// press that takes the keyboard away, before anything else handles it, as Avalonia's focus moves within the press
+    /// (GPUI blurs only at the next draw, when a canvas press may have started a stroke or picked another layer); the
+    /// blur that follows finds nothing left to do.
+    fn box_left(&mut self, which: Percent, window: &mut Window, cx: &mut Context<Self>) {
+        let state = if which == Percent::Opacity { self.layers.opacity.clone() } else { self.layers.fill.clone() };
+        let text = state.read(cx).value().to_string();
+        self.commit_box_text(which, &text, window, cx);
+        // The box keeps no typed text now: whatever else the press does (another layer picked) sets the header at the
+        // next draw, as C#'s `SelectLayer` sets it after the commit.
+        self.layers.adopt_mark = false;
+        let text = self.layers.header.blur_text(which);
+        if state.read(cx).value() != text.as_str() {
+            state.update(cx, |s, cx| s.set_value(text, window, cx));
+        }
+        cx.notify();
+    }
+
     fn set_layer_percent(&mut self, which: Percent, value: f64, key: String, window: &mut Window, cx: &mut Context<Self>) {
         // `ValueChanged` fires when the box's value changes (from empty too), and sets the active layer's, which may not
         // be the layer the box was set for while a new type layer's text is edited; with no active layer the box keeps
@@ -694,8 +705,32 @@ impl PhotoEditorWindow {
             cx.stop_propagation();
             v.step_layer_percent(which, up, window, cx);
         });
+        // While the box has the keyboard, a press anywhere else in the window takes it away: the box commits first
+        // ([`PhotoEditorWindow::box_left`]).
+        let press_away = focus.is_focused(window).then(|| {
+            let view = cx.entity().downgrade();
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    window.on_mouse_event(move |e: &gpui::MouseDownEvent, phase, window, cx| {
+                        if phase != gpui::DispatchPhase::Capture || bounds.contains(&e.position) {
+                            return;
+                        }
+                        let _ = view.update(cx, |v, cx| {
+                            if !PhotoEditorWindow::dialog_open(window, cx) && !v.tools.busy {
+                                v.box_left(which, window, cx);
+                            }
+                        });
+                    });
+                },
+            )
+            .absolute()
+            .inset_0()
+        });
         controls::field(&focus, window, cx)
             .id(("pe-layer-percent", which as usize))
+            .relative()
+            .children(press_away)
             .flex_none()
             .w(px(42.0))
             .h(px(22.0))
