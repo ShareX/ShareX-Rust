@@ -709,8 +709,8 @@ impl PhotoEditorWindow {
                 |_, _, _| (),
                 move |bounds, _, window, _| {
                     window.on_mouse_event(move |e: &gpui::MouseDownEvent, phase, window, cx| {
-                        // Avalonia moves the focus only on a left press; another press that takes it in GPUI leaves the
-                        // commit to the blur.
+                        // Committed before a left press is handled; with another button the blur commits if the
+                        // keyboard moves (a right press on a text box takes it in both apps).
                         if phase != gpui::DispatchPhase::Capture || e.button != MouseButton::Left || bounds.contains(&e.position) {
                             return;
                         }
