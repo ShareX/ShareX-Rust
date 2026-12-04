@@ -149,12 +149,12 @@ pub fn encode_image(buffer: &PixelBuffer, extension: &str, quality: i32) -> Resu
             encode_to_vec(&image, &options)
         }
         ".webp" => {
-            // Skia hands libwebp the straight (unpremultiplied) colours as they are.
+            // Skia hands libwebp the straight (unpremultiplied) colours as they are, and writes lossless at quality 100.
             let image = image::RgbaImage::from_raw(width, height, codec::to_rgba(buffer)).context("the image is not one buffer")?;
             let options = ConvertOptions {
                 format: ImageConverterOutputFormat::Webp,
                 quality,
-                webp_lossless: false,
+                webp_lossless: quality >= 100,
                 ..ConvertOptions::default()
             };
             encode_to_vec(&image, &options)

@@ -668,13 +668,14 @@ fn encode_jpeg<W: Write>(
     }
     // Math.Clamp(quality, 0, 100) on the way into libjpeg's scaling, where 0 counts as 1.
     let quality = options.quality.min(100);
-    let flattened = flatten_background(image, options.background_color);
     let sampling = match options.jpeg_subsampling {
         JpegSubsampling::Downsample420 => jpeg::Sampling::Halved,
         JpegSubsampling::Downsample422 => jpeg::Sampling::HalvedAcross,
         JpegSubsampling::Downsample444 => jpeg::Sampling::Whole,
     };
-    let bytes = jpeg::encode(&flattened, sampling, quality).with_context(|| "failed to encode the image as JPEG")?;
+    // Flattened onto the background as `flatten_background` does it, pixel by pixel inside the writer.
+    let background = [options.background_color.0[0], options.background_color.0[1], options.background_color.0[2]];
+    let bytes = jpeg::encode(image, background, sampling, quality).with_context(|| "failed to encode the image as JPEG")?;
     writer.write_all(&bytes).with_context(|| "failed to write the JPEG image")
 }
 
@@ -2891,6 +2892,21 @@ mod tests {
                     &RED,
                     "filter {filter:?} level {level}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn the_jpeg_writer_flattens_as_flatten_background_does() {
+        for background in [Rgba([255, 255, 255, 255]), Rgba([30, 60, 90, 255]), Rgba([0, 0, 0, 7])] {
+            let mut image = RgbaImage::new(256, 256);
+            for (x, y, pixel) in image.enumerate_pixels_mut() {
+                *pixel = Rgba([x as u8, (x as u8).wrapping_mul(7), 255 - x as u8, y as u8]);
+            }
+            let flattened = flatten_background(&image, background);
+            let rgb = [background.0[0], background.0[1], background.0[2]];
+            for (source, expected) in image.pixels().zip(flattened.pixels()) {
+                assert_eq!(jpeg::over(source.0, rgb), [expected.0[0], expected.0[1], expected.0[2]], "{source:?} over {background:?}");
             }
         }
     }

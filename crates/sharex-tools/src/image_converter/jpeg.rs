@@ -8,6 +8,12 @@
 //! multiply works out to for every divisor), the quality scaling of `jcparam.c`, and Huffman tables made for the
 //! image (`optimize_coding`, which Skia turns on) by `jpeg_gen_optimal_table`. The markers are libjpeg's defaults:
 //! JFIF 1.01 with a 1:1 aspect ratio, one DQT per table, SOF0, one DHT per table and a single interleaved scan.
+//!
+//! The DCT (`jfdctint.c`), the Huffman table builder (`jchuff.c`), the downsampling and edge padding (`jcsample.c`,
+//! `jcprepct.c`) and the dummy blocks (`jccoefct.c`) are adapted from libjpeg-turbo's C. This software is based in
+//! part on the work of the Independent JPEG Group: those files are Copyright (C) 1991-1997, Thomas G. Lane, and
+//! carry libjpeg-turbo modifications Copyright (C) D. R. Commander (see each file's header). They are used under the IJG licence
+//! (libjpeg-turbo's `README.ijg`); this adaptation is a translation to Rust with the same arithmetic.
 
 use anyhow::{Context, Result, ensure};
 use image::RgbaImage;
@@ -53,13 +59,16 @@ fn quant_table(basic: &[u16; 64], quality: u8) -> [u16; 64] {
 }
 
 /// One component's place in the frame: its sampling factors and the image's samples for it, downsampled and padded as
-/// libjpeg pads them, `stride` wide (whole blocks across) and as many rows as its MCU rows hold.
+/// libjpeg pads them, `stride` wide (whole blocks across). The samples are dropped once the blocks are made, so only
+/// one component's samples exist at a time.
 struct Component {
     h: usize,
     v: usize,
     width_in_blocks: usize,
     height_in_blocks: usize,
     stride: usize,
+    /// The rows `samples` holds; the rows below repeat the last of them (`expand_bottom_edge`).
+    rows: usize,
     samples: Vec<u8>,
     /// The quantised blocks, every MCU's worth including the dummy blocks, row by row in natural order.
     blocks: Vec<[i16; 64]>,
@@ -68,8 +77,8 @@ struct Component {
     blocks_down: usize,
 }
 
-/// Encodes an opaque image (its alpha is ignored) at `quality` 0 to 100.
-pub(super) fn encode(image: &RgbaImage, sampling: Sampling, quality: u8) -> Result<Vec<u8>> {
+/// Encodes `image` flattened onto the opaque `background` at `quality` 0 to 100.
+pub(super) fn encode(image: &RgbaImage, background: [u8; 3], sampling: Sampling, quality: u8) -> Result<Vec<u8>> {
     let (width, height) = (image.width() as usize, image.height() as usize);
     ensure!(width > 0 && height > 0, "an empty image can't be a JPEG");
     ensure!(width <= 65535 && height <= 65535, "{width}x{height} is larger than JPEG's 65535x65535");
@@ -83,30 +92,18 @@ pub(super) fn encode(image: &RgbaImage, sampling: Sampling, quality: u8) -> Resu
     let mcus_across = width.div_ceil(8 * max_h);
     let mcus_down = height.div_ceil(8 * max_v);
 
-    // The full-size planes, converted as `rgb_ycc_convert` does.
-    let pixels = width * height;
-    let mut planes = [Vec::new(), Vec::new(), Vec::new()];
-    for plane in &mut planes {
-        plane.try_reserve_exact(pixels).ok().context("not enough memory to encode the image as JPEG")?;
-    }
-    for pixel in image.as_raw().as_chunks::<4>().0 {
-        let (y, cb, cr) = ycc(pixel[0], pixel[1], pixel[2]);
-        planes[0].push(y);
-        planes[1].push(cb);
-        planes[2].push(cr);
-    }
-
     let tables = [quant_table(&LUMINANCE_QUANT, quality), quant_table(&CHROMINANCE_QUANT, quality)];
     let mut components = Vec::with_capacity(3);
-    for (index, plane) in planes.iter().enumerate() {
+    for index in 0..3 {
         let (h, v) = if index == 0 { (y_h, y_v) } else { (1, 1) };
-        let mut component = downsample(plane, width, height, h, v, max_h, max_v, mcus_across, mcus_down)?;
+        let source = Source { image, width, height, background, channel: index };
+        let mut component = downsample(&source, h, v, max_h, max_v, mcus_across, mcus_down)?;
         quantise_blocks(&mut component, &tables[usize::from(index > 0)])?;
         components.push(component);
     }
 
     // Two passes, as `optimize_coding` makes libjpeg do: count the symbols, then write with tables made for them.
-    let mut counts = [[0u32; 257]; 4];
+    let mut counts = [[0u64; 257]; 4];
     scan(&components, mcus_across, mcus_down, &mut Counter { counts: &mut counts })?;
     let huffman: Vec<HuffmanTable> = counts.iter_mut().map(HuffmanTable::optimal).collect::<Result<_>>()?;
 
@@ -143,27 +140,59 @@ pub(super) fn encode(image: &RgbaImage, sampling: Sampling, quality: u8) -> Resu
     Ok(out)
 }
 
-/// `rgb_ycc_convert`: the JFIF conversion in 16-bit fixed point, Y rounded with a whole half, Cb and Cr with a half
-/// less one (so they stay within 255).
-fn ycc(r: u8, g: u8, b: u8) -> (u8, u8, u8) {
+/// `rgb_ycc_convert` for one channel (0 Y, 1 Cb, 2 Cr): the JFIF conversion in 16-bit fixed point, Y rounded with a
+/// whole half, Cb and Cr with a half less one (so they stay within 255).
+fn ycc(r: u8, g: u8, b: u8, channel: usize) -> u8 {
     const ONE_HALF: i32 = 1 << 15;
     const CBCR_OFFSET: i32 = 128 << 16;
     let (r, g, b) = (i32::from(r), i32::from(g), i32::from(b));
-    let y = (19595 * r + 38470 * g + 7471 * b + ONE_HALF) >> 16;
-    let cb = (-11059 * r - 21709 * g + 32768 * b + CBCR_OFFSET + ONE_HALF - 1) >> 16;
-    let cr = (32768 * r - 27439 * g - 5329 * b + CBCR_OFFSET + ONE_HALF - 1) >> 16;
-    (y as u8, cb as u8, cr as u8)
+    (match channel {
+        0 => (19595 * r + 38470 * g + 7471 * b + ONE_HALF) >> 16,
+        1 => (-11059 * r - 21709 * g + 32768 * b + CBCR_OFFSET + ONE_HALF - 1) >> 16,
+        _ => (32768 * r - 27439 * g - 5329 * b + CBCR_OFFSET + ONE_HALF - 1) >> 16,
+    }) as u8
+}
+
+/// One channel of the image flattened onto the background, a row at a time.
+struct Source<'a> {
+    image: &'a RgbaImage,
+    width: usize,
+    height: usize,
+    background: [u8; 3],
+    channel: usize,
+}
+
+impl Source<'_> {
+    /// Row `y` (clamped to the last) of the channel into `row`.
+    fn row(&self, y: usize, row: &mut Vec<u8>) {
+        let start = y.min(self.height - 1) * self.width * 4;
+        row.clear();
+        for pixel in self.image.as_raw()[start..start + self.width * 4].as_chunks::<4>().0 {
+            let [r, g, b] = over(*pixel, self.background);
+            row.push(ycc(r, g, b, self.channel));
+        }
+    }
+}
+
+/// The pixel over an opaque background colour, as the converter's `flatten_background` blends it.
+pub(super) fn over([r, g, b, a]: [u8; 4], background: [u8; 3]) -> [u8; 3] {
+    match a {
+        255 => [r, g, b],
+        0 => background,
+        _ => {
+            let (alpha, inverse) = (u32::from(a), 255 - u32::from(a));
+            let mix = |s: u8, c: u8| ((u32::from(s) * alpha * 255 + u32::from(c) * 255 * inverse + 65025 / 2) / 65025) as u8;
+            [mix(r, background[0]), mix(g, background[1]), mix(b, background[2])]
+        }
+    }
 }
 
 /// One component's samples as libjpeg hands them to the DCT: averaged over `max_h / h` by `max_v / v` pixels with
 /// `jcsample.c`'s alternating bias, the full image repeated on the right up to whole blocks first (`expand_right_edge`),
-/// a part row group completed with the image's last row, and the downsampled rows repeated at the bottom up to whole
-/// MCU rows (`expand_bottom_edge` in `jcprepct.c`).
-#[allow(clippy::too_many_arguments)]
+/// a part row group completed with the image's last row. The rows below repeat the last downsampled row
+/// (`expand_bottom_edge` in `jcprepct.c`), which the blocks read through `rows` instead of storing them.
 fn downsample(
-    plane: &[u8],
-    width: usize,
-    height: usize,
+    source: &Source,
     h: usize,
     v: usize,
     max_h: usize,
@@ -171,34 +200,37 @@ fn downsample(
     mcus_across: usize,
     mcus_down: usize,
 ) -> Result<Component> {
+    let (width, height) = (source.width, source.height);
     let (h_expand, v_expand) = (max_h / h, max_v / v);
     let width_in_blocks = (width * h).div_ceil(max_h * 8);
     let height_in_blocks = (height * v).div_ceil(max_v * 8);
     let stride = width_in_blocks * 8;
-    let rows = mcus_down * v * 8;
     // Rows the downsampler makes from the image (a part group counts); the rest repeat the last of them.
     let real_rows = height.div_ceil(v_expand);
     let mut samples = Vec::new();
-    samples.try_reserve_exact(stride * rows).ok().context("not enough memory to encode the image as JPEG")?;
-    let at = |x: usize, y: usize| u32::from(plane[y.min(height - 1) * width + x.min(width - 1)]);
-    for row in 0..rows {
-        let row = row.min(real_rows - 1);
-        for column in 0..stride {
-            let sample = match (h_expand, v_expand) {
-                (1, 1) => at(column, row),
-                // h2v1_downsample: bias 0, 1, 0, 1, ... across the row.
-                (2, 1) => (at(column * 2, row) + at(column * 2 + 1, row) + (column as u32 & 1)) >> 1,
-                // h2v2_downsample: bias 1, 2, 1, 2, ...
-                (2, 2) => {
-                    let sum = at(column * 2, row * 2)
-                        + at(column * 2 + 1, row * 2)
-                        + at(column * 2, row * 2 + 1)
-                        + at(column * 2 + 1, row * 2 + 1);
-                    (sum + 1 + (column as u32 & 1)) >> 2
-                }
-                _ => unreachable!("only 4:2:0, 4:2:2 and 4:4:4 are written"),
-            };
-            samples.push(sample as u8);
+    samples.try_reserve_exact(stride * real_rows).ok().context("not enough memory to encode the image as JPEG")?;
+    // The full image's rows, each repeated on the right to `stride * h_expand` columns (`expand_right_edge`).
+    let mut rows_in = [Vec::with_capacity(stride * h_expand), Vec::with_capacity(stride * h_expand)];
+    for row in 0..real_rows {
+        for (k, buffer) in rows_in.iter_mut().enumerate().take(v_expand) {
+            source.row(row * v_expand + k, buffer);
+            let last = buffer[width - 1];
+            buffer.resize(stride * h_expand, last);
+        }
+        match (h_expand, v_expand) {
+            (1, 1) => samples.extend_from_slice(&rows_in[0]),
+            // h2v1_downsample: bias 0, 1, 0, 1, ... across the row.
+            (2, 1) => samples.extend(rows_in[0].as_chunks::<2>().0.iter().enumerate().map(|(column, pair)| {
+                ((u32::from(pair[0]) + u32::from(pair[1]) + (column as u32 & 1)) >> 1) as u8
+            })),
+            // h2v2_downsample: bias 1, 2, 1, 2, ...
+            (2, 2) => samples.extend(
+                rows_in[0].as_chunks::<2>().0.iter().zip(rows_in[1].as_chunks::<2>().0).enumerate().map(|(column, (a, b))| {
+                    let sum = u32::from(a[0]) + u32::from(a[1]) + u32::from(b[0]) + u32::from(b[1]);
+                    ((sum + 1 + (column as u32 & 1)) >> 2) as u8
+                }),
+            ),
+            _ => unreachable!("only 4:2:0, 4:2:2 and 4:4:4 are written"),
         }
     }
     Ok(Component {
@@ -207,6 +239,7 @@ fn downsample(
         width_in_blocks,
         height_in_blocks,
         stride,
+        rows: real_rows,
         samples,
         blocks: Vec::new(),
         blocks_across: mcus_across * h,
@@ -218,6 +251,9 @@ fn downsample(
 /// `compress_first_pass` does: no AC, and the DC of the last real block to the left, or below the image, of the block
 /// above the MCU's last column.
 fn quantise_blocks(component: &mut Component, table: &[u16; 64]) -> Result<()> {
+    // The DCT's output is 8 times too large, so libjpeg divides by the step times 8, rounding to nearest: through
+    // `compute_reciprocal`'s multiply and shift, which is exact for every divisor and the DCT's whole range.
+    let divisors = table.map(|step| reciprocal(u32::from(step) * 8));
     let count = component.blocks_across * component.blocks_down;
     component.blocks.try_reserve_exact(count).ok().context("not enough memory to encode the image as JPEG")?;
     for block_row in 0..component.blocks_down {
@@ -226,17 +262,15 @@ fn quantise_blocks(component: &mut Component, table: &[u16; 64]) -> Result<()> {
             if block_row < component.height_in_blocks && block_column < component.width_in_blocks {
                 let mut data = [0i32; 64];
                 for y in 0..8 {
-                    let start = (block_row * 8 + y) * component.stride + block_column * 8;
+                    let start = (block_row * 8 + y).min(component.rows - 1) * component.stride + block_column * 8;
                     for x in 0..8 {
                         data[y * 8 + x] = i32::from(component.samples[start + x]) - 128;
                     }
                 }
                 fdct_islow(&mut data);
-                for (i, coefficient) in data.iter().enumerate() {
-                    // The DCT's output is 8 times too large; libjpeg divides by the step times 8, rounding to nearest.
-                    let divisor = i32::from(table[i]) * 8;
-                    let magnitude = (coefficient.abs() + divisor / 2) / divisor;
-                    block[i] = (if *coefficient < 0 { -magnitude } else { magnitude }) as i16;
+                for ((coefficient, out), &(reciprocal, correction, shift)) in data.iter().zip(&mut block).zip(&divisors) {
+                    let magnitude = (((u64::from(coefficient.unsigned_abs()) + correction) * reciprocal) >> shift) as i16;
+                    *out = if *coefficient < 0 { -magnitude } else { magnitude };
                 }
             } else if block_row < component.height_in_blocks {
                 block[0] = component.blocks[block_row * component.blocks_across + block_column - 1][0];
@@ -249,6 +283,25 @@ fn quantise_blocks(component: &mut Component, table: &[u16; 64]) -> Result<()> {
     }
     component.samples = Vec::new();
     Ok(())
+}
+
+/// `compute_reciprocal` (`jcdctmgr.c`, 16-bit `DCTELEM`): the multiplier, rounding term and shift that divide by
+/// `divisor` (at least 8) rounding to nearest.
+fn reciprocal(divisor: u32) -> (u64, u64, u32) {
+    let b = 31 - divisor.leading_zeros();
+    let mut shift = 16 + b;
+    let mut multiplier = (1u64 << shift) / u64::from(divisor);
+    let remainder = (1u64 << shift) % u64::from(divisor);
+    let mut correction = u64::from(divisor / 2);
+    if remainder == 0 {
+        multiplier >>= 1;
+        shift -= 1;
+    } else if remainder <= u64::from(divisor / 2) {
+        correction += 1;
+    } else {
+        multiplier += 1;
+    }
+    (multiplier, correction, shift)
 }
 
 /// `jpeg_fdct_islow`: the accurate integer DCT (Loeffler, Ligtenberg and Moschytz), output scaled up by 8.
@@ -413,7 +466,7 @@ fn magnitude(value: i32) -> (u32, u32) {
 }
 
 struct Counter<'a> {
-    counts: &'a mut [[u32; 257]; 4],
+    counts: &'a mut [[u64; 257]; 4],
 }
 
 impl Sink for Counter<'_> {
@@ -433,7 +486,7 @@ struct HuffmanTable {
 
 impl HuffmanTable {
     /// `jpeg_gen_optimal_table`: a code for the symbols' frequencies, no longer than 16 bits, never all ones.
-    fn optimal(freq: &mut [u32; 257]) -> Result<Self> {
+    fn optimal(freq: &mut [u64; 257]) -> Result<Self> {
         const MAX_CLEN: usize = 32;
         let mut bits = [0u32; MAX_CLEN + 1];
         let mut codesize = [0usize; 257];
@@ -443,7 +496,7 @@ impl HuffmanTable {
         loop {
             // The smallest nonzero frequency, and then the next smallest; on ties, the larger symbol.
             let mut c1 = None;
-            let mut v = u32::MAX;
+            let mut v = u64::MAX;
             for (i, &f) in freq.iter().enumerate() {
                 if f != 0 && f <= v {
                     v = f;
@@ -452,7 +505,7 @@ impl HuffmanTable {
             }
             let Some(mut c1) = c1 else { break };
             let mut c2 = None;
-            v = u32::MAX;
+            v = u64::MAX;
             for (i, &f) in freq.iter().enumerate() {
                 if f != 0 && f <= v && i != c1 {
                     v = f;
@@ -529,36 +582,45 @@ impl HuffmanTable {
 /// The entropy-coded data: codes and extra bits packed from the top, a 0 stuffed after every 0xFF.
 struct BitWriter<'a> {
     out: Vec<u8>,
-    buffer: u32,
+    /// Bits not yet written, the oldest highest; fewer than 32 between calls.
+    buffer: u64,
     bits: u32,
     codes: &'a [HuffmanTable],
 }
 
 impl BitWriter<'_> {
-    /// Appends the low `size` bits of `value` (at most 16), whole bytes going out as they fill.
+    /// Appends the low `size` bits of `value` (at most 32), four bytes going out at a time.
     fn put(&mut self, value: u32, size: u32) {
-        if size == 0 {
-            return;
-        }
-        // Fewer than 8 bits wait in the buffer, so with 16 more it holds at most 23.
-        self.buffer = self.buffer << size | (value & ((1 << size) - 1));
+        self.buffer = (self.buffer << size) | (u64::from(value) & ((1u64 << size) - 1));
         self.bits += size;
-        while self.bits >= 8 {
-            self.bits -= 8;
-            let byte = (self.buffer >> self.bits) as u8;
-            self.out.push(byte);
-            if byte == 0xFF {
-                self.out.push(0);
-            }
+        if self.bits >= 32 {
+            self.bits -= 32;
+            let bytes = ((self.buffer >> self.bits) as u32).to_be_bytes();
+            self.push(&bytes);
+            self.buffer &= (1u64 << self.bits) - 1;
         }
-        self.buffer &= (1 << self.bits) - 1;
     }
 
-    /// `flush_bits`: fills the last byte with ones.
-    fn finish(mut self) -> Vec<u8> {
-        if self.bits > 0 {
-            self.put(0x7F, 8 - self.bits);
+    fn push(&mut self, bytes: &[u8]) {
+        if bytes.contains(&0xFF) {
+            for &byte in bytes {
+                self.out.push(byte);
+                if byte == 0xFF {
+                    self.out.push(0);
+                }
+            }
+        } else {
+            self.out.extend_from_slice(bytes);
         }
+    }
+
+    /// `flush_bits`: writes what is left, the last byte filled with ones.
+    fn finish(mut self) -> Vec<u8> {
+        let pad = (8 - self.bits % 8) % 8;
+        self.put(0x7F, pad);
+        let bytes = (self.buffer << (32 - self.bits)) as u32;
+        let count = (self.bits / 8) as usize;
+        self.push(&bytes.to_be_bytes()[..count]);
         self.out
     }
 }
@@ -567,8 +629,8 @@ impl Sink for BitWriter<'_> {
     fn symbol(&mut self, table: usize, symbol: u8, extra: u32, size: u32) -> Result<()> {
         let (code, length) = self.codes[table].codes[usize::from(symbol)];
         ensure!(length > 0, "a symbol has no Huffman code");
-        self.put(u32::from(code), u32::from(length));
-        self.put(extra, size);
+        // A code is at most 16 bits and the extra bits at most 11, so both go in at once.
+        self.put((u32::from(code) << size) | extra, u32::from(length) + size);
         Ok(())
     }
 }
@@ -614,18 +676,19 @@ mod tests {
         ] {
             let name = format!("{width}x{height}-{tag}-q{quality}.jpg");
             let expected = std::fs::read(fixtures.join(&name)).unwrap();
-            let ours = encode(&pattern(width, height), sampling, quality).unwrap();
+            let ours = encode(&pattern(width, height), [255, 255, 255], sampling, quality).unwrap();
             assert!(ours == expected, "{name} differs from Skia's");
         }
     }
 
     #[test]
     fn colour_conversion_rounds_as_libjpeg() {
-        assert_eq!(ycc(0, 0, 0), (0, 128, 128));
-        assert_eq!(ycc(255, 255, 255), (255, 128, 128));
+        let all = |r, g, b| (ycc(r, g, b, 0), ycc(r, g, b, 1), ycc(r, g, b, 2));
+        assert_eq!(all(0, 0, 0), (0, 128, 128));
+        assert_eq!(all(255, 255, 255), (255, 128, 128));
         // Cb and Cr round with a half less one, so pure blue and red stay at 255.
-        assert_eq!(ycc(0, 0, 255).1, 255);
-        assert_eq!(ycc(255, 0, 0).2, 255);
+        assert_eq!(ycc(0, 0, 255, 1), 255);
+        assert_eq!(ycc(255, 0, 0, 2), 255);
         // A Y exactly halfway between two levels rounds up (a half less one would round it down).
         let (r, g, b) = (0..=255u8)
             .flat_map(|r| (0..=255u8).map(move |g| (r, g)))
@@ -633,7 +696,7 @@ mod tests {
             .find(|&(r, g, b)| (19595 * i32::from(r) + 38470 * i32::from(g) + 7471 * i32::from(b)) & 0xFFFF == 0x8000)
             .unwrap();
         let exact = (19595 * i32::from(r) + 38470 * i32::from(g) + 7471 * i32::from(b)) >> 16;
-        assert_eq!(i32::from(ycc(r, g, b).0), exact + 1);
+        assert_eq!(i32::from(ycc(r, g, b, 0)), exact + 1);
     }
 
     #[test]
@@ -647,9 +710,21 @@ mod tests {
     }
 
     #[test]
+    fn the_reciprocal_divides_rounding_to_nearest() {
+        // Every step libjpeg can use, over more than the DCT's range (at most 8 x 1024 = 8192).
+        for step in 1..=255u32 {
+            let divisor = step * 8;
+            let (multiplier, correction, shift) = reciprocal(divisor);
+            for value in 0..=16384u64 {
+                assert_eq!(((value + correction) * multiplier) >> shift, (value + u64::from(divisor / 2)) / u64::from(divisor), "{value} / {divisor}");
+            }
+        }
+    }
+
+    #[test]
     fn huffman_codes_are_a_prefix_code_with_no_all_ones_code() {
-        let mut freq = [0u32; 257];
-        for (symbol, count) in [(0usize, 1000u32), (1, 500), (2, 200), (0x11, 3), (0xF0, 1), (0x0A, 1)] {
+        let mut freq = [0u64; 257];
+        for (symbol, count) in [(0usize, 1000u64), (1, 500), (2, 200), (0x11, 3), (0xF0, 1), (0x0A, 1)] {
             freq[symbol] = count;
         }
         let table = HuffmanTable::optimal(&mut freq).unwrap();
@@ -669,8 +744,8 @@ mod tests {
     #[test]
     fn skewed_frequencies_stay_within_16_bits() {
         // A Fibonacci spread forces lengths past 16 before Annex K.3's shortening.
-        let mut freq = [0u32; 257];
-        let (mut a, mut b) = (1u32, 1u32);
+        let mut freq = [0u64; 257];
+        let (mut a, mut b) = (1u64, 1u64);
         for slot in freq.iter_mut().take(30) {
             *slot = a;
             (a, b) = (b, a + b);
@@ -685,7 +760,7 @@ mod tests {
         let mut image = RgbaImage::new(1, 1);
         image.put_pixel(0, 0, image::Rgba([200, 100, 50, 255]));
         for sampling in [Sampling::Halved, Sampling::HalvedAcross, Sampling::Whole] {
-            let decoded = image::load_from_memory(&encode(&image, sampling, 100).unwrap()).unwrap().to_rgb8();
+            let decoded = image::load_from_memory(&encode(&image, [255, 255, 255], sampling, 100).unwrap()).unwrap().to_rgb8();
             let pixel = decoded.get_pixel(0, 0).0;
             for (got, want) in pixel.iter().zip([200u8, 100, 50]) {
                 assert!(got.abs_diff(want) <= 2, "{sampling:?}: {pixel:?}");
