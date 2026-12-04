@@ -586,6 +586,7 @@ mod tests {
             shortened_url: None,
             progress: None,
             upload_cancel: None,
+            downloading: false,
             upload_result: None,
         }
     }

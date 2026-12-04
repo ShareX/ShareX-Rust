@@ -57,6 +57,7 @@ fn editor_window_options(screen: Option<TargetScreen>, cx: &App) -> WindowOption
         titlebar: Some(TitlebarOptions { title: None, appears_transparent: false, traffic_light_position: None }),
         window_min_size: Some(size(px(640.0), px(360.0))),
         display_id: screen.and_then(|s| s.display),
+        app_id: Some("ShareX".into()),
         ..Default::default()
     }
 }
