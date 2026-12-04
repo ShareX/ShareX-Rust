@@ -110,9 +110,7 @@ impl LayersPanel {
                         let text = state.read(cx).value().to_string();
                         if text.is_empty() {
                             v.layers.values[which as usize] = None;
-                        } else if let Ok(n) = text.trim().parse::<f64>()
-                            && (0.0..=100.0).contains(&n)
-                        {
+                        } else if let Some(n) = box_value(&text) {
                             v.set_layer_percent(which, n, decimal_key(&text), cx);
                         }
                     }
@@ -349,7 +347,7 @@ impl PhotoEditorWindow {
         let now = if text.is_empty() {
             None
         } else {
-            let Some(n) = text.trim().parse::<f64>().ok().filter(|n| (0.0..=100.0).contains(n)) else { return };
+            let Some(n) = box_value(&text) else { return };
             Some(n)
         };
         if self.active_doc().and_then(|d| d.active()).is_none() {
@@ -1091,6 +1089,16 @@ fn layer_row(
         .into_any_element()
 }
 
+/// A number box's text as its value, when it is a number from 0 to 100: as a `decimal` (`ValidateValue`), so
+/// `100.000000000000001` is out of range though an f64 reads it as 100.
+pub(crate) fn box_value(text: &str) -> Option<f64> {
+    let n = text.trim().parse::<f64>().ok().filter(|n| (0.0..=100.0).contains(n))?;
+    let key = decimal_key(text);
+    let (int, frac) = key.split_once('.').unwrap_or((&key, ""));
+    let over = int == "100" && !frac.is_empty();
+    (!key.starts_with('-') && !over).then_some(n)
+}
+
 /// A number box's text as its `decimal` value compares: plain digits with no leading zeros before the point nor
 /// trailing zeros after it, so `50.0` and `050` are `50` and `50.000000000000001` isn't (an f64 can't tell it from 50).
 /// Other forms (an exponent) fall back to the number as an f64 prints it.
@@ -1126,6 +1134,15 @@ mod tests {
             assert_ne!(key(a), key(b), "{a} {b}");
         }
         assert_eq!(key("5e1"), "50");
+        use super::box_value as value;
+        assert_eq!(value("100"), Some(100.0));
+        assert_eq!(value("100.000"), Some(100.0));
+        assert_eq!(value("0"), Some(0.0));
+        assert_eq!(value("-0"), Some(0.0));
+        assert_eq!(value("47.4"), Some(47.4));
+        for out in ["100.000000000000001", "-0.000000000000001", "101", "-1", "", " ", "abc"] {
+            assert_eq!(value(out), None, "{out}");
+        }
     }
 
     use super::*;
