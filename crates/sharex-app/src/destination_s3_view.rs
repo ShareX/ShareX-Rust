@@ -650,15 +650,7 @@ fn labeled(label: &str, editor: impl IntoElement, p: &Palette) -> gpui::Div {
         .flex()
         .items_center()
         .gap(px(8.0))
-        .child(
-            div()
-                .w(px(LABEL_WIDTH))
-                .flex_none()
-                .flex()
-                .font_weight(FontWeight::NORMAL)
-                .text_color(hsla(p.text))
-                .child(SharedString::from(format!("{label}:"))),
-        )
+        .child(sharex_ui::settings::row_label(LABEL_WIDTH, hsla(p.text)).child(SharedString::from(format!("{label}:"))))
         .child(editor)
 }
 
