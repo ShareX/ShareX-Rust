@@ -87,8 +87,7 @@ fn encoder_options(settings: &sharex_core::settings::TaskSettingsImage) -> share
             ImageFormat::PNG => Out::Png,
         },
         quality: if settings.image_format == ImageFormat::WEBP { clamp(settings.image_web_p_quality) } else { clamp(settings.image_jpeg_quality) },
-        // Lossy WebP needs an encoder this app does not have yet; it is written lossless, as before.
-        webp_lossless: true,
+        webp_lossless: settings.image_web_p_lossless,
         webp_compression_effort: clamp(settings.image_web_p_compression_effort),
         png_filter: match settings.image_png_filter {
             SKPngEncoderFilterFlags::None => PngFilter::None,

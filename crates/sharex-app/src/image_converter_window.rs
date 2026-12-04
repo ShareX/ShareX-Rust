@@ -3,9 +3,7 @@
 //! a live preview of the selected image in the chosen format on the right, and Convert images below. The conversion
 //! itself is `sharex_tools::image_converter`.
 //!
-//! Not ported: clicking the preview opens it in the image viewer (`OnPreviewPointerPressed`), which is TL-28. Lossy
-//! WebP and JPEG chroma subsampling are what the logic crate does today (spec gap #157): lossy WebP shows no preview
-//! and Convert reports the encoder's error; the subsampling choice is kept but the output is 4:4:4.
+//! Not ported: clicking the preview opens it in the image viewer (`OnPreviewPointerPressed`), which is TL-28.
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
