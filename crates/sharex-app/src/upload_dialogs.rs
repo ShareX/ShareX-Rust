@@ -482,6 +482,11 @@ impl UploadDialog {
                     div()
                         .absolute()
                         .inset_0()
+                        // The 10px inset is padding, not a second absolute box: the image is then a plain child whose
+                        // `size_full` is the card's own content box (as the editors' Contain images are), so `Contain`
+                        // fits both width and height. The absolute inner box left the image's height to resolve
+                        // through an absolute parent, and a tall image overflowed the bottom (S1 bug 2).
+                        .p(px(10.0))
                         .rounded(px(5.0))
                         .overflow_hidden()
                         // `OnImagePreviewPressed`: a left press shows the image in the image viewer.
@@ -496,7 +501,7 @@ impl UploadDialog {
                             }),
                         )
                         .child(checkered(p.checker_base, p.checker_alt))
-                        .child(div().absolute().inset(px(10.0)).child(img(ImageSource::Render(render.clone())).size_full().object_fit(ObjectFit::Contain))),
+                        .child(img(ImageSource::Render(render.clone())).size_full().object_fit(ObjectFit::Contain)),
                 )
                 .into_any_element(),
             ClipboardContent::Text(_) => self.text_card(true, p, cx),
