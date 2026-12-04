@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use sharex_ui::text_undo::SetText as _;
 
 /// How often the window looks for a new frame or a change in the player.
 const POLL: Duration = Duration::from_millis(8);
@@ -239,7 +240,7 @@ impl VideoTrimmerWindow {
         for (state, value) in [(self.start_text.clone(), self.start), (self.end_text.clone(), self.end)] {
             let text = trimmer::format_time(value);
             if state.read(cx).value() != text.as_str() {
-                state.update(cx, |s, cx| s.set_value(text, window, cx));
+                state.set_text(text, window, cx);
             }
         }
     }

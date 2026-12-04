@@ -17,6 +17,7 @@ use sharex_theme::Palette;
 use sharex_tools::image_splitter::{self as splitter, MAX_GRID_COUNT, MIN_GRID_COUNT};
 use sharex_ui::{dialog, fields, hsla, Theme};
 use std::path::{Path, PathBuf};
+use sharex_ui::text_undo::SetText as _;
 
 /// `ToolsIntegration.ShowImageSplitterWindow`: opens a new window.
 pub fn show(cx: &mut App) {
@@ -130,7 +131,7 @@ impl ImageSplitterWindow {
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = (if is_columns { self.state.columns } else { self.state.rows }).to_string();
                 if input.read(cx).value() != value.as_str() {
-                    input.update(cx, |s, cx| s.set_value(value, window, cx));
+                    input.set_text(value, window, cx);
                 }
             }
             _ => {}
@@ -144,7 +145,7 @@ impl ImageSplitterWindow {
         let v = (i64::from(current) + delta).clamp(i64::from(MIN_GRID_COUNT), i64::from(MAX_GRID_COUNT)) as u32;
         if is_columns { self.state.columns = v } else { self.state.rows = v }
         let input = if is_columns { self.columns_input.clone() } else { self.rows_input.clone() };
-        input.update(cx, |s, cx| s.set_value(v.to_string(), window, cx));
+        input.set_text(v.to_string(), window, cx);
         cx.notify();
     }
 

@@ -18,6 +18,7 @@ use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::settings::{Card, Page, Row};
 use sharex_ui::{accent_gradient, dialog, hsla, icon, Theme};
 use std::rc::Rc;
+use sharex_ui::text_undo::SetText as _;
 
 /// The page's own state: the selected folder and the open editor.
 #[derive(Default)]
@@ -132,7 +133,7 @@ fn browse(state: &Entity<WatchFoldersState>, window: &mut Window, cx: &mut App) 
             && let Some(path) = paths.into_iter().next()
         {
             let _ = handle.update(cx, |_, window, cx| {
-                path_input.update(cx, |s, cx| s.set_value(path.to_string_lossy().into_owned(), window, cx));
+                path_input.set_text(path.to_string_lossy().into_owned(), window, cx);
                 cx.refresh_windows();
             });
         }

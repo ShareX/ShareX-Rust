@@ -29,6 +29,7 @@ use sharex_ui::Theme;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use sharex_ui::text_undo::SetText as _;
 
 /// `ImageEffectsWindowMode`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -504,7 +505,7 @@ impl ImageEffectsWindow {
     fn set_input(&mut self, state: &Entity<InputState>, text: String, window: &mut Window, cx: &mut Context<Self>) {
         if state.read(cx).value() != text.as_str() {
             self.syncing = true;
-            state.update(cx, |s, cx| s.set_value(text, window, cx));
+            state.set_text(text, window, cx);
             self.syncing = false;
         }
     }
