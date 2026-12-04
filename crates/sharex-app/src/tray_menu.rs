@@ -10,7 +10,11 @@
 //! Elsewhere each menu gets its own window, removed when it closes: a window can only be "hidden" there by minimizing
 //! it, which compositors such as sway ignore, so a kept window stays over the screen and takes every click. On
 //! Wayland, where neither the pointer's place nor a window's is known, the window is a layer surface over the whole
-//! output and the menu opens where the surface first reports the pointer ([`ask_for_pointer`]).
+//! output and the menu opens where the surface first reports the pointer ([`ask_for_pointer`]). On X11 without a
+//! compositing manager the window shows only the menu and its submenus and takes the pointer only over them (its
+//! shape, [`ShownRegion`]), as its transparent pixels showed black over the whole work area there (#1411). A click
+//! outside then goes to the window under it, as a C# `ContextMenu` passes its closing press on, and closes the menu.
+//! With a compositing manager the window stays whole and its dismiss layer takes that click, as everywhere else.
 
 use gpui::{
     div, point, px, size, App, AppContext, Bounds, Context, DisplayId, Entity, Global, InteractiveElement, IntoElement,
@@ -18,6 +22,8 @@ use gpui::{
     WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -64,13 +70,22 @@ struct TrayMenuWindow {
     /// the pointer, or the wait for it ends.
     awaiting_pointer: bool,
     focus: gpui::FocusHandle,
+    /// The region the window was last cut to (X11).
+    shown: Rc<RefCell<Option<ShownRegion>>>,
     _activation: gpui::Subscription,
 }
+
+/// What a menu window shows where the system lets it show only part of itself (X11): the menu's panels, each one's
+/// rectangle in device pixels from the window's top left and its corner radius in device pixels.
+type ShownRegion = Vec<(crate::sys::DesktopRect, f32)>;
 
 #[derive(Default)]
 struct TrayMenuGlobal {
     window: Option<WindowHandle<TrayMenuWindow>>,
     open: bool,
+    /// The open menu's panels in the window (logical pixels), where the window shows only them: a press outside them
+    /// is outside the menu.
+    panels: Option<Vec<Bounds<Pixels>>>,
 }
 impl Global for TrayMenuGlobal {}
 
@@ -92,11 +107,41 @@ impl Render for TrayMenuWindow {
             // A surface that appears under the pointer reports it as a move.
             return root.on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.place_menu(Some(e.position), cx)));
         }
-        root.child(dismiss_layer(sharex_ui::dismiss::Kind::ContextMenu, |_, cx| close(cx))).child(
-            // The default fit mode flips the menu above the pointer when it does not fit below.
-            gpui::deferred(gpui::anchored().position(self.position).child(menu)).with_priority(3),
-        )
+        let shown = self.shown.clone();
+        let shape_menu = menu.clone();
+        root.child(dismiss_layer(sharex_ui::dismiss::Kind::ContextMenu, |_, cx| close(cx)))
+            .child(
+                // The default fit mode flips the menu above the pointer when it does not fit below.
+                gpui::deferred(gpui::anchored().position(self.position).child(menu)).with_priority(3),
+            )
+            // Painted after every level of the menu was laid out in this frame (deferred draws are laid out first).
+            .child(gpui::canvas(|_, _, _| {}, move |_, _, window, cx| show_only_menu(&shape_menu, &shown, window, cx)).absolute().size_0())
     }
+}
+
+/// Cuts the window to the menu's panels as they are in this frame (X11), when they changed.
+fn show_only_menu(menu: &Entity<FlyoutMenu>, shown: &RefCell<Option<ShownRegion>>, window: &mut Window, cx: &mut App) {
+    let scale = window.scale_factor();
+    let panels = menu.read(cx).panels(scale, cx);
+    let region = shown_region(&panels, scale);
+    if shown.borrow().as_ref() == Some(&region) || !sharex_ui::native::set_shown_region(window, &region) {
+        return;
+    }
+    *shown.borrow_mut() = Some(region);
+    cx.default_global::<TrayMenuGlobal>().panels = Some(panels.iter().map(|p| p.bounds).collect());
+}
+
+/// The panels in device pixels, each one's edges out to the pixels it touches.
+fn shown_region(panels: &[sharex_ui::flyout::Panel], scale: f32) -> ShownRegion {
+    panels
+        .iter()
+        .map(|p| {
+            let b = p.bounds;
+            let (left, top) = ((f32::from(b.origin.x) * scale).floor() as i32, (f32::from(b.origin.y) * scale).floor() as i32);
+            let (right, bottom) = ((f32::from(b.right()) * scale).ceil() as i32, (f32::from(b.bottom()) * scale).ceil() as i32);
+            ((left, top, right - left, bottom - top), p.radius * scale)
+        })
+        .collect()
 }
 
 impl TrayMenuWindow {
@@ -145,18 +190,19 @@ pub(crate) fn is_open(cx: &mut App) -> bool {
 pub fn prepare(cx: &mut App) {
     if MenuWindow::current() == MenuWindow::Kept && cx.default_global::<TrayMenuGlobal>().window.is_none() {
         let bounds = cx.primary_display().map(|d| d.bounds()).unwrap_or_else(|| Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0))));
-        create_window(bounds, None, cx);
+        create_window(bounds, point(px(0.0), px(0.0)), None, cx);
     }
 }
 
-fn create_window(bounds: Bounds<Pixels>, display: Option<DisplayId>, cx: &mut App) -> Option<WindowHandle<TrayMenuWindow>> {
+/// Creates the menu window over `bounds`, the menu to open at `at` in it.
+fn create_window(bounds: Bounds<Pixels>, at: Point<Pixels>, display: Option<DisplayId>, cx: &mut App) -> Option<WindowHandle<TrayMenuWindow>> {
     let mut how = MenuWindow::current();
-    let mut result = open_menu_window(how, bounds, display, cx);
+    let mut result = open_menu_window(how, bounds, at, display, cx);
     if how == MenuWindow::Overlay && result.as_ref().is_err_and(sharex_region::overlay::layer_shell_unsupported) {
         log::warn!("the compositor has no layer-shell; menus open in a popup window from now on");
         LAYER_SHELL_REFUSED.store(true, Ordering::Relaxed);
         how = MenuWindow::Fresh;
-        result = open_menu_window(how, bounds, display, cx);
+        result = open_menu_window(how, bounds, at, display, cx);
     }
     match result {
         Ok(handle) => {
@@ -195,8 +241,13 @@ fn window_kind(_how: MenuWindow) -> WindowKind {
     WindowKind::PopUp
 }
 
-fn open_menu_window(how: MenuWindow, bounds: Bounds<Pixels>, display: Option<DisplayId>, cx: &mut App) -> anyhow::Result<WindowHandle<TrayMenuWindow>> {
+fn open_menu_window(how: MenuWindow, bounds: Bounds<Pixels>, at: Point<Pixels>, display: Option<DisplayId>, cx: &mut App) -> anyhow::Result<WindowHandle<TrayMenuWindow>> {
     let kept = how == MenuWindow::Kept;
+    if how == MenuWindow::Fresh {
+        // X11: only the pixel under the pointer shows until the menu is drawn and the window cut to it
+        // ([`show_only_menu`]).
+        sharex_ui::native::note_unshown_window(bounds, at);
+    }
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id: display,
@@ -230,7 +281,14 @@ fn open_menu_window(how: MenuWindow, bounds: Bounds<Pixels>, display: Option<Dis
             if awaiting_pointer {
                 wait_for_pointer(cx);
             }
-            TrayMenuWindow { menu: None, position: point(px(0.0), px(0.0)), awaiting_pointer, focus: cx.focus_handle(), _activation: activation }
+            TrayMenuWindow {
+                menu: None,
+                position: point(px(0.0), px(0.0)),
+                awaiting_pointer,
+                focus: cx.focus_handle(),
+                shown: Default::default(),
+                _activation: activation,
+            }
         })
     })
 }
@@ -381,7 +439,8 @@ fn open_menu((bounds, local, physical_rect): MenuPlace, menu: Entity<FlyoutMenu>
     }
     // A caller that gave a display's bounds gets the window on that display; otherwise the system chooses.
     let display = (!kept && physical_rect.is_none()).then(|| cx.displays().into_iter().find(|d| d.bounds() == bounds).map(|d| d.id())).flatten();
-    let Some(handle) = existing.or_else(|| create_window(bounds, display, cx)) else { return };
+    cx.default_global::<TrayMenuGlobal>().panels = None;
+    let Some(handle) = existing.or_else(|| create_window(bounds, local, display, cx)) else { return };
     let shown = handle.update(cx, |view, window, cx| {
         view.menu = Some(menu);
         view.position = local;
@@ -422,7 +481,8 @@ fn open_menu((bounds, local, physical_rect): MenuPlace, menu: Entity<FlyoutMenu>
 }
 
 /// Closes the menu when a mouse button goes down outside its window: on another monitor, or on the taskbar of its own
-/// (the window covers the work area of the monitor it opened on, where its own dismiss layer takes the click).
+/// (the window covers the work area of the monitor it opened on, where its own dismiss layer takes the click). Where
+/// the window shows only the menu (X11), outside the menu's panels.
 fn watch_outside_clicks(bounds: Bounds<Pixels>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut was_down = crate::platform::any_mouse_button_down();
@@ -433,7 +493,8 @@ fn watch_outside_clicks(bounds: Bounds<Pixels>, cx: &mut App) {
             }
             let down = crate::platform::any_mouse_button_down();
             if down && !was_down {
-                let inside = sharex_capture::cursor_position().and_then(to_logical).is_none_or(|p| bounds.contains(&p));
+                let panels = cx.update(|cx| cx.default_global::<TrayMenuGlobal>().panels.clone());
+                let inside = sharex_capture::cursor_position().or_else(sharex_ui::native::pointer_position).and_then(to_logical).is_none_or(|p| is_inside(p, bounds, panels.as_deref()));
                 if !inside {
                     cx.update(close);
                     break;
@@ -443,6 +504,12 @@ fn watch_outside_clicks(bounds: Bounds<Pixels>, cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Whether a point (global logical pixels) is on the menu: in its window at `bounds`, and on one of its `panels`
+/// (logical pixels in the window) where the window shows only them.
+fn is_inside(p: Point<Pixels>, bounds: Bounds<Pixels>, panels: Option<&[Bounds<Pixels>]>) -> bool {
+    bounds.contains(&p) && panels.is_none_or(|panels| panels.iter().any(|b| b.contains(&(p - bounds.origin))))
 }
 
 /// Desktop pixels to global logical coordinates through the monitor under the point.
@@ -464,6 +531,28 @@ mod tests {
         assert_eq!(first_item(&[capture(), FlyoutEntry::Separator]), Some(0));
         assert_eq!(first_item(&[FlyoutEntry::Separator, capture()]), Some(1));
         assert_eq!(first_item(&[FlyoutEntry::Separator]), None);
+    }
+
+    #[test]
+    fn the_shown_region_covers_the_pixels_each_panel_touches() {
+        let panel = |x: f32, y: f32, w: f32, h: f32, radius: f32| sharex_ui::flyout::Panel { bounds: Bounds::new(point(px(x), px(y)), size(px(w), px(h))), radius };
+        assert_eq!(shown_region(&[panel(100.0, 50.0, 200.0, 300.0, 6.0)], 1.0), vec![((100, 50, 200, 300), 6.0)]);
+        // At 125%, edges between pixels go out to the pixel they touch; the radius scales too.
+        assert_eq!(shown_region(&[panel(10.5, 3.0, 100.0, 20.1, 8.0)], 1.25), vec![((13, 3, 126, 26), 10.0)]);
+    }
+
+    #[test]
+    fn a_press_on_the_menu_is_inside_only_on_its_panels_where_it_shows_only_them() {
+        let window = Bounds::new(point(px(1920.0), px(40.0)), size(px(1920.0), px(1015.0)));
+        let panels = [Bounds::new(point(px(100.0), px(100.0)), size(px(200.0), px(300.0)))];
+        let at = |x: f32, y: f32| point(px(x), px(y));
+        // The whole window where it shows all of itself.
+        assert!(is_inside(at(1925.0, 45.0), window, None));
+        assert!(!is_inside(at(10.0, 45.0), window, None));
+        // Only the panels (window coordinates) where it shows only them.
+        assert!(is_inside(at(2020.0, 140.0), window, Some(&panels)));
+        assert!(!is_inside(at(1925.0, 45.0), window, Some(&panels)));
+        assert!(!is_inside(at(10.0, 45.0), window, Some(&panels)));
     }
 
     #[test]

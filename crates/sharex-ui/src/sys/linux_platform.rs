@@ -47,6 +47,7 @@ impl Platform for PlacingPlatform {
         let fixed = if resizable { None } else { super::x11::fixed_size_open(window.as_ref(), minimizable) };
         // GPUI maps the window after this returns (`Window::new` calls `map_window`).
         super::x11::place_before_map(window.as_ref(), bounds);
+        super::x11::hide_before_map(window.as_ref(), bounds);
         Ok(match fixed {
             Some(id) => Box::new(FixedSizeWindow { inner: window, id }),
             None => window,

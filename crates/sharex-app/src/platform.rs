@@ -309,7 +309,7 @@ fn logical_area(bounds: (i32, i32, i32, i32), work: (i32, i32, i32, i32), origin
     ))
 }
 
-/// Whether a mouse button is down right now (Windows), for closing menus on a click anywhere.
+/// Whether a mouse button is down right now (Windows and X11), for closing menus on a click anywhere.
 pub fn any_mouse_button_down() -> bool {
     #[cfg(target_os = "windows")]
     {
@@ -318,7 +318,7 @@ pub fn any_mouse_button_down() -> bool {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        false
+        sharex_ui::native::mouse_button_down().unwrap_or(false)
     }
 }
 

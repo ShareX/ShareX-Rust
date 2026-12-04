@@ -14,7 +14,7 @@ use crate::form::switch_pill;
 use crate::scroll_bar::ScrollBarExt;
 use crate::{hsla, icon, Theme};
 use gpui::{
-    div, prelude::FluentBuilder, px, App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
+    div, prelude::FluentBuilder, px, App, Bounds, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
     SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use std::rc::Rc;
@@ -69,12 +69,26 @@ pub struct ToolGrid {
     preview: bool,
     /// Opened from a menu item (the tray menu's Tools): the `MenuItem`'s popup frame ([`ToolGrid::in_submenu`]).
     submenu: bool,
+    /// Where the grid was in the window in the last frame, inside its border, and its frame's corner radius then.
+    bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    radius_drawn: f32,
 }
 
 impl ToolGrid {
     /// `radius` is the corner radius of the frame: 8 for the navigation flyout (`FlyoutPresenter.tool-grid-flyout`).
     pub fn new(source: ToolGridSource, radius: f32, on_close: Rc<dyn Fn(&mut Window, &mut App)>) -> Self {
-        Self { source, editing: false, radius, on_close, scroll: gpui::ScrollHandle::new(), column: Default::default(), preview: false, submenu: false }
+        Self {
+            source,
+            editing: false,
+            radius,
+            on_close,
+            scroll: gpui::ScrollHandle::new(),
+            column: Default::default(),
+            preview: false,
+            submenu: false,
+            bounds: Default::default(),
+            radius_drawn: 0.0,
+        }
     }
 
     /// The grid as a menu item's submenu (`AddLazyGridSubmenu`): it is drawn in the `MenuItem`'s popup, so it has the
@@ -92,6 +106,11 @@ impl ToolGrid {
         } else {
             crate::flyout::Chrome { radius: self.radius, border: p.border }
         }
+    }
+
+    /// The grid's frame as last drawn ([`crate::flyout::Panel`]), at `scale` device pixels a logical pixel.
+    pub(crate) fn panel(&self, scale: f32) -> Option<crate::flyout::Panel> {
+        self.bounds.get().map(|b| crate::flyout::Panel::around(b, scale, self.radius_drawn))
     }
 
     /// The grid as the spacing preview draws it: `MainWindow.PopulateGridMenuCategories` alone, without the Edit
@@ -172,6 +191,7 @@ impl Render for ToolGrid {
         let p = theme.palette.clone();
         let d = theme.density.clone();
         let frame = self.frame(&p);
+        self.radius_drawn = frame.radius;
         let categories = self.shown(cx);
         let column = column_width(&categories, self.editing, |s, size, weight| shaped_width(s, size, weight, window, cx), cx);
         self.column.set(Some(column));
@@ -295,6 +315,10 @@ impl Render for ToolGrid {
             .rounded(px(frame.radius))
             .map(|g| crate::flyout::thickness_padding(g, d.tool_grid_padding))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child({
+                let store = self.bounds.clone();
+                gpui::canvas(move |bounds, _, _| store.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0()
+            })
             // Taller than the window, it scrolls (keeping 4px from the window's edges).
             .max_h(window.viewport_size().height - px(8.0))
             .flex()
