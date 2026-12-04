@@ -533,7 +533,7 @@ impl UploadDialog {
                 .items_center()
                 .justify_center()
                 .p(px(24.0))
-                .child(div().text_center().text_color(hsla(p.text_secondary)).child(tr(m::ClipboardUploadWindow_Empty)))
+                .child(div().text_center().text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(tr(m::ClipboardUploadWindow_Empty))))
                 .into_any_element(),
         }
     }

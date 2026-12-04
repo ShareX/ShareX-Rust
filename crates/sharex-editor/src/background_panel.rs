@@ -13,6 +13,7 @@ use sharex_render::background::{self, Fill, Layout, Settings, GRADIENT_PRESETS};
 use sharex_theme::Palette;
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::hsla;
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 use std::sync::Arc;
 
 /// The panel width: 250 plus a 16px margin on both sides (`editor-sidebar.open`).
@@ -727,6 +728,8 @@ impl EditorView {
             _ => div().into_any_element(),
         };
 
+        // `SidebarScrollViewer`: vertical bar `Auto`, a wheel notch 50px.
+        let scroll = sharex_ui::focus::keyed_scroll("background-panel", window, cx);
         Some(
             div()
                 .id("background-panel")
@@ -741,6 +744,7 @@ impl EditorView {
                 .when(self.anim.background.is_open(), |d| d.border_r_1())
                 .border_color(hsla(p.border))
                 .overflow_y_scroll()
+                .track_scroll(&scroll)
                 .child(
                     div()
                         .w(px(250.0))
@@ -771,6 +775,7 @@ impl EditorView {
                         .child(mode_combo)
                         .child(mode_content),
                 )
+                .vertical_scroll_bar(&scroll, cx)
                 .into_any_element(),
         )
     }

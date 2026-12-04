@@ -515,7 +515,7 @@ fn editor_overlay(t: Target, state: &Entity<ActionsState>, window: &mut Window, 
         .child(field(tr(m::TaskSettingsWindow_OutputFileNameExtensionEmptyUsesTheSameFileName), &output_extension, cx))
         .child(field(tr(m::TaskSettingsWindow_ExtensionFilterExampleJpgPngMp4), &extensions, cx))
         .child(checks)
-        .children(error.map(|e| div().font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(e)))
+        .children(error.map(|e| div().font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(sharex_ui::line_text::wrapping(e))))
         .vertical_scroll_bar(&body_scroll, cx);
     let (save_state, cancel_state) = (state.clone(), state.clone());
     let footer = div()

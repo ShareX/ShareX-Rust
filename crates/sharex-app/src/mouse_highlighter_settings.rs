@@ -187,6 +187,8 @@ impl MouseHighlighterSettings {
             let (min, max, _) = n.range();
             let number = NumberBox::new(n.get(&options), min, max);
             let state = cx.new(|cx| InputState::new(window, cx).default_value(n.shown(&number)));
+            // `NumericUpDown`: leaving it or Enter writes its text back, which clears its undo steps.
+            sharex_ui::text_undo::number_box(&state, cx);
             subscriptions.push(cx.subscribe_in(&state, window, move |this: &mut Self, state, e: &InputEvent, _, cx| match e {
                 // `NumericUpDown` takes a typed number in its range as it is typed; other text stores nothing and stops
                 // the spinner until the box is left or Enter is pressed.
@@ -316,7 +318,7 @@ impl MouseHighlighterSettings {
             .flex()
             .items_center()
             .gap(px(12.0))
-            .child(div().flex_1().min_w_0().font_weight(FontWeight::NORMAL).child(label))
+            .child(div().flex_1().min_w_0().font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(label)))
             .child(div().w(px(EDITOR_WIDTH)).flex_none().child(editor))
     }
 
@@ -329,7 +331,7 @@ impl MouseHighlighterSettings {
         // `CheckBox` hands its content (measured on the C# page of a hotkey that takes the default tools settings: 216
         // dark, where a check box with a string label greys to 124). A plain `CheckBox` has no margin.
         let font = Theme::get(cx).font_family;
-        let label_el = div().text_font(font).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(label);
+        let label_el = div().text_font(font).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(label));
         sharex_ui::a11y::name(
             form::check_box_with(id, label_el, value, enabled, p, move |on, _, cx| {
                 let _ = view.update(cx, |this, cx| this.change(|o| f(o, on), cx));
@@ -511,7 +513,7 @@ impl Render for MouseHighlighterSettings {
                     sharex_ui::size_to_content::text_block(13.0, Theme::get(cx).line_height)
                         .font_weight(FontWeight::NORMAL)
                         .text_color(hsla(Rgba8::rgb(0x808080)))
-                        .child(tr(t::MouseHighlighter_AlwaysColorHelp)),
+                        .child(sharex_ui::line_text::wrapping(tr(t::MouseHighlighter_AlwaysColorHelp))),
                 )
                 .child(self.number(Number::Radius, enabled, &p, cx))
                 .child(self.number(Number::FadeDelay, enabled, &p, cx))
@@ -589,7 +591,7 @@ impl Render for MouseHighlighterWindow {
             .bg(hsla(p.background_panel))
             .flex()
             .child(icon(i::INFO, 18.0, p.accent_icon))
-            .child(div().ml(px(10.0)).flex_1().min_w_0().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(t::MouseHighlighter_RecordingHelp)));
+            .child(div().ml(px(10.0)).flex_1().min_w_0().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(tr(t::MouseHighlighter_RecordingHelp))));
         div()
             .id("mouse-highlighter-window")
             .map(sharex_ui::focus::tab_navigation)

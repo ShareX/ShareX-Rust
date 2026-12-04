@@ -452,7 +452,7 @@ impl ClipboardFormatsPage {
                             )
                             .child(hint(supported_variables_text(), &p).font_weight(FontWeight::NORMAL))
                             .when_some(editor.error, |d, error| {
-                                d.child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(error.message()))
+                                d.child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(sharex_ui::line_text::wrapping(error.message())))
                             }),
                     )
                     .vertical_scroll_bar(&body_scroll, cx),

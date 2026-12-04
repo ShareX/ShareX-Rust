@@ -5,7 +5,8 @@
 //! `SkMulDiv255Round` after their EXIF orientation is applied; PNG, WebP and TIFF are written unpremultiplied as
 //! Skia's encoders do (skcms), and GIF and BMP from the straight colours `SkiaPixelBuffer` reads (the raster
 //! pipeline's unpremultiply), through ShareX's own GIF quantizer and BMP writer (`sharex_tools::image_converter`).
-//! JPEG is flattened onto white first, as in C#.
+//! JPEG is flattened onto white first, as in C#, and written 4:2:0 at the quality; lossy WebP goes through libwebp with
+//! Skia's settings. Both use the Image converter's encoders, and C# decodes both to its own files' pixels.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -218,22 +219,39 @@ pub fn save_bitmap(pixmap: &Pixmap, path: &Path, quality: u8, lossless: bool) ->
     result
 }
 
-fn encode_to(pixmap: &Pixmap, ext: &str, quality: u8, _lossless: bool, temp: &Path) -> Result<(), SaveError> {
+/// The Image converter's encoder (`sharex_tools::image_converter`), which JPEG and lossy WebP share with it: libjpeg's
+/// quality scaling with Skia's default 4:2:0 subsampling, and libwebp with Skia's lossy settings.
+fn convert(image: image::RgbaImage, options: sharex_tools::image_converter::ConvertOptions) -> Result<Vec<u8>, SaveError> {
+    sharex_tools::image_converter::encode_to_vec(&image, &options).map_err(|e| SaveError::Encode(format!("{e:#}")))
+}
+
+fn encode_to(pixmap: &Pixmap, ext: &str, quality: u8, lossless: bool, temp: &Path) -> Result<(), SaveError> {
+    use sharex_tools::image_converter::{ConvertOptions, ImageConverterOutputFormat, JpegSubsampling};
     let encode_err = |e: image::ImageError| SaveError::Encode(e.to_string());
+    let no_pixels = || SaveError::Encode("the image has no pixels".into());
     match ext {
         ".jpg" | ".jpeg" | ".jpe" | ".jfif" => {
-            // JPEG has no alpha: composite onto white first. Skia subsamples chroma 4:2:0; this encoder writes 4:4:4
-            // (#157).
+            // JPEG has no alpha: composite onto white first, then `SKBitmap.Encode`'s default options: the quality
+            // and 4:2:0 chroma subsampling. The flattened pixels are opaque, so the converter's own background does
+            // nothing to them.
             let opaque = flatten_onto(pixmap, Color::WHITE);
-            let rgb: Vec<u8> = opaque.data().chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-            let mut bytes = Vec::new();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, quality.clamp(1, 100))
-                .encode(&rgb, opaque.width(), opaque.height(), image::ExtendedColorType::Rgb8)
-                .map_err(encode_err)?;
-            write_file(temp, &bytes)
+            let image = image::RgbaImage::from_raw(opaque.width(), opaque.height(), opaque.data().to_vec()).ok_or_else(no_pixels)?;
+            let options = ConvertOptions {
+                format: ImageConverterOutputFormat::Jpeg,
+                quality,
+                jpeg_subsampling: JpegSubsampling::Downsample420,
+                ..ConvertOptions::default()
+            };
+            write_file(temp, &convert(image, options)?)
         }
-        // C# writes lossless WebP when asked and lossy at `quality` otherwise; the encoder here is lossless only, so
-        // both are written losslessly (#157, as in the Image converter).
+        // Lossy at `quality` (`SKEncodedImageFormat.Webp`): libwebp with Skia's settings, from the unpremultiplied
+        // pixels Skia's encoder hands it.
+        ".webp" if !lossless => {
+            let image = image::RgbaImage::from_raw(pixmap.width(), pixmap.height(), codec::unpremultiply_for_encoder(pixmap)).ok_or_else(no_pixels)?;
+            let options = ConvertOptions { format: ImageConverterOutputFormat::Webp, quality, webp_lossless: false, ..ConvertOptions::default() };
+            write_file(temp, &convert(image, options)?)
+        }
+        // Lossless when asked (`SKWebpEncoderCompression.Lossless`): this VP8L encoder stores the same pixels.
         ".webp" => {
             let straight = codec::unpremultiply_for_encoder(pixmap);
             let mut bytes = Vec::new();

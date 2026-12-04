@@ -265,7 +265,9 @@ impl VideoThumbnailerWindow {
             .iter()
             .map(|n| {
                 let value = n.clamp(n.get(&options)).to_string();
-                cx.new(|cx| InputState::new(window, cx).default_value(value))
+                let state = cx.new(|cx| InputState::new(window, cx).default_value(value));
+                sharex_ui::text_undo::number_box(&state, cx);
+                state
             })
             .collect();
         let suffix = cx.new(|cx| InputState::new(window, cx).default_value(options.filename_suffix.clone()));
@@ -701,7 +703,7 @@ impl Render for VideoThumbnailerWindow {
                     .flex()
                     .items_center()
                     .gap(px(12.0))
-                    .child(div().flex_1().min_w_0().when(!self.error.trim().is_empty(), |d| d.font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(self.error.clone())))
+                    .child(div().flex_1().min_w_0().when(!self.error.trim().is_empty(), |d| d.font_weight(FontWeight::NORMAL).text_color(hsla(p.task_cancel_border)).child(sharex_ui::line_text::wrapping(self.error.clone()))))
                     .child(start),
             );
 

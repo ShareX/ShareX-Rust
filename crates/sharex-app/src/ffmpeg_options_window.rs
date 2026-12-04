@@ -845,6 +845,7 @@ impl FfmpegOptionsWindow {
         for field in NumericField::ALL {
             let text = field.get(&model.options).to_string();
             let state = cx.new(|cx| InputState::new(window, cx).default_value(text));
+            sharex_ui::text_undo::number_box(&state, cx);
             subs.push(cx.subscribe_in(
                 &state,
                 window,
@@ -1592,7 +1593,7 @@ impl FfmpegOptionsWindow {
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(p.text))
-                            .child(summary),
+                            .child(sharex_ui::line_text::wrapping(summary)),
                     )
                     .child(hint_text(hint, p)),
             );
@@ -2311,7 +2312,7 @@ fn hint_text(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
         .text_size(px(12.0))
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(p.text_secondary))
-        .child(text.into())
+        .child(sharex_ui::line_text::wrapping(text))
 }
 
 impl Render for FfmpegOptionsWindow {

@@ -1153,7 +1153,7 @@ impl Pages {
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(div().w(px(210.0)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(label_fg)).child(tr(m::TaskSettingsWindow_Extensions)))
+                .child(sharex_ui::settings::row_label(210.0, hsla(label_fg)).child(tr(m::TaskSettingsWindow_Extensions)))
                 .child(div().flex_1().flex().child(control))
                 .into_any_element()
         }));
@@ -1555,7 +1555,7 @@ impl Pages {
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(div().w(px(210.0)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(fg)).child(tr(label)))
+                .child(sharex_ui::settings::row_label(210.0, hsla(fg)).child(tr(label)))
                 .child(div().flex_1().flex().child(control))
                 .into_any_element()
         }))
@@ -1920,6 +1920,8 @@ fn number_control(
             cx,
         )
     };
+    // `NumericUpDown`: leaving it or Enter writes its text back, which clears its undo steps.
+    sharex_ui::text_undo::number_box(&state, cx);
     // Left, the box shows its value (`NumericUpDown.OnLostFocus`), and a change made elsewhere once it isn't edited.
     let editing = window.is_window_active() && gpui::Focusable::focus_handle(&state, cx).is_focused(window);
     let shown = number.borrow_mut().render(stored, editing);

@@ -179,6 +179,89 @@ pub fn generate_url(settings: &AmazonS3Settings, upload_path: &str) -> String {
     url::combine(&base, &encoded_path)
 }
 
+/// `AmazonS3.GetObjectBaseURL`: the custom domain with a custom CNAME, else the endpoint and bucket, with a scheme.
+fn object_base_url(settings: &AmazonS3Settings) -> String {
+    let domain = settings.custom_domain.as_deref().filter(|d| settings.use_custom_cname && !d.is_empty());
+    let url = match domain {
+        Some(domain) => domain.to_string(),
+        None => url::combine(settings.endpoint.as_deref().unwrap_or(""), settings.bucket.as_deref().unwrap_or("")),
+    };
+    url::fix_prefix(&url)
+}
+
+/// An absolute URL's scheme and host (lower case), port (the scheme's default when none is given) and path, as
+/// `Uri` gives `Scheme`, `IdnHost`, `Port` and `AbsolutePath`.
+fn url_parts(url: &str) -> Option<(String, String, Option<u16>, String)> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    if scheme.is_empty() || !scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) {
+        return None;
+    }
+    let scheme = scheme.to_ascii_lowercase();
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    // `[v6 address]:port`, else `host:port`.
+    let (host, port) = match host_port.strip_prefix('[') {
+        Some(v6) => {
+            let (host, after) = v6.split_once(']')?;
+            (host, after.strip_prefix(':'))
+        }
+        None => match host_port.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (host_port, None),
+        },
+    };
+    let port = match port {
+        None | Some("") => None,
+        Some(port) => Some(port.parse::<u16>().ok()?),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let port = port.or(match scheme.as_str() {
+        "http" => Some(80),
+        "https" => Some(443),
+        _ => None,
+    });
+    let after = &rest[end..];
+    let path = &after[..after.find(['?', '#']).unwrap_or(after.len())];
+    let path = if path.is_empty() { "/" } else { path };
+    Some((scheme, host.to_ascii_lowercase(), port, path.to_string()))
+}
+
+/// `Uri.UnescapeDataString`: `%XX` escapes decoded as UTF-8; `+` stays as it is.
+fn unescape_data_string(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(b) = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `AmazonS3.TryGetObjectKey`: the object key of an uploaded file's `url`, when the URL is under the object base URL
+/// these settings make (same scheme, host and port, and a path below the base path). `None` otherwise.
+pub fn try_get_object_key(settings: &AmazonS3Settings, url: &str) -> Option<String> {
+    let (scheme, host, port, object_path) = url_parts(url)?;
+    let (base_scheme, base_host, base_port, base_path) = url_parts(&object_base_url(settings))?;
+    if scheme != base_scheme || host != base_host || port != base_port {
+        return None;
+    }
+    let base_path = base_path.trim_end_matches('/');
+    let escaped = object_path.strip_prefix(base_path)?.strip_prefix('/')?;
+    let key = unescape_data_string(escaped);
+    (!key.is_empty()).then_some(key)
+}
+
 /// Builds the settings page preview URL at `instant` (`AmazonS3.GetPreviewURL`): [`get_upload_path_at`] for
 /// the sample name `example.png`, through [`generate_url`]. `instant` pins the prefix's naming entries so
 /// the preview does not depend on today's date.
@@ -852,6 +935,33 @@ mod tests {
         // path, a no-op for `example.png` (all URLPathCharacters), and combines it with GetObjectBaseURL,
         // whose non-CNAME branch (985) is `CombineURL(Endpoint, Bucket)` with FixPrefix adding `https://`.
         assert_eq!(s3_preview_url(&settings()), "https://s3.amazonaws.com/mybucket/example.png");
+    }
+
+    #[test]
+    fn the_object_key_comes_from_a_url_under_the_base_url() {
+        // `TryGetObjectKey`: the path below the base URL's path, unescaped; scheme and host in any case, and the
+        // default port written or not.
+        let s = settings();
+        assert_eq!(try_get_object_key(&s, "https://s3.amazonaws.com/mybucket/2026/12/a%20b+c.png"), Some("2026/12/a b+c.png".into()));
+        assert_eq!(try_get_object_key(&s, "HTTPS://S3.AmazonAWS.com:443/mybucket/x.png?v=1#top"), Some("x.png".into()));
+        // Another bucket, host, scheme or port, the base itself, or no URL at all: no key.
+        assert_eq!(try_get_object_key(&s, "https://s3.amazonaws.com/otherbucket/x.png"), None);
+        assert_eq!(try_get_object_key(&s, "https://s3.amazonaws.com/mybucketx/x.png"), None);
+        assert_eq!(try_get_object_key(&s, "https://example.com/mybucket/x.png"), None);
+        assert_eq!(try_get_object_key(&s, "http://s3.amazonaws.com/mybucket/x.png"), None);
+        assert_eq!(try_get_object_key(&s, "https://s3.amazonaws.com:8443/mybucket/x.png"), None);
+        assert_eq!(try_get_object_key(&s, "https://s3.amazonaws.com/mybucket/"), None);
+        assert_eq!(try_get_object_key(&s, "not a url"), None);
+        // A custom CNAME: the key is the whole path, without the bucket.
+        let mut cname = settings();
+        cname.use_custom_cname = true;
+        cname.custom_domain = Some("cdn.example.com".into());
+        assert_eq!(try_get_object_key(&cname, "https://cdn.example.com/shots/x.png"), Some("shots/x.png".into()));
+        // An IPv6 endpoint with a port.
+        let mut local = settings();
+        local.endpoint = Some("http://[::1]:9000".into());
+        assert_eq!(try_get_object_key(&local, "http://[::1]:9000/mybucket/x.png"), Some("x.png".into()));
+        assert_eq!(try_get_object_key(&local, "http://[::1]/mybucket/x.png"), None);
     }
 
     #[test]

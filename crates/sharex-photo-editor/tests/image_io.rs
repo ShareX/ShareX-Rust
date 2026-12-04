@@ -45,14 +45,14 @@ fn images_decode_as_in_csharp() {
             failures.push(format!("{file}: max {} in {} channels", d.max, d.channels));
         }
     }
-    // Every file both sides wrote, the two oriented JPEGs, the lossy WebP and the icon.
-    assert_eq!(checked, image_files().len() * 2 + 4, "files decoded");
+    // Every file both sides wrote, the two oriented JPEGs and the icon.
+    assert_eq!(checked, image_files().len() * 2 + 3, "files decoded");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Both writers store the same pixels: C# decodes the file Rust wrote to what it decodes its own file to. JPEG is
-/// lossy and the two encoders differ (Skia subsamples chroma, this one does not), so for it each file is measured
-/// against the pixels it was made from, and ours may not stray further than C#'s.
+/// Both writers store the same pixels: C# decodes the file Rust wrote to what it decodes its own file to. Lossy WebP
+/// goes through libwebp with Skia's settings, and JPEG through an encoder with libjpeg's quality scaling, colour
+/// conversion and 4:2:0 chroma averaging, so both match exactly too.
 #[test]
 fn both_writers_store_the_same_pixels() {
     let goldens = read_pixels("image_io.bin");
@@ -61,27 +61,39 @@ fn both_writers_store_the_same_pixels() {
     for (name, _) in image_files() {
         let (cs, rs) = (get(format!("cs_{name}")), get(format!("rs_{name}")));
         assert_eq!((cs.width, cs.height), (rs.width, rs.height), "{name}");
-        if name.ends_with(".jpg") {
-            let source = sharex_photo_editor::image_io::flatten_onto(&pixmap(0, 12, 9), Color::rgb(30, 60, 90));
-            let error = |decoded: &[u8]| decoded.iter().zip(source.data()).map(|(a, b)| a.abs_diff(*b) as u64).sum::<u64>() as f64 / decoded.len() as f64;
-            let (ours, theirs) = (error(&rs.rgba), error(&cs.rgba));
-            println!("{name}: mean error {ours:.2} here, {theirs:.2} in C#");
-            if ours > theirs {
-                failures.push(format!("{name}: mean error {ours:.2} here, more than C#'s {theirs:.2}"));
-            }
-            continue;
-        }
         let d = diff(&rs.rgba, &cs.rgba);
         println!("{name}: max {} in {} channels", d.max, d.channels);
         if d.max > 0 {
             failures.push(format!("{name}: max {} in {} channels", d.max, d.channels));
         }
     }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(failures.is_empty(), "{}", failures.join("
+"));
+}
+
+/// The sampling factors of a baseline JPEG's three components, from its SOF0 marker.
+fn jpeg_sampling(bytes: &[u8]) -> Vec<u8> {
+    let at = bytes.windows(2).position(|w| w == [0xFF, 0xC0]).expect("SOF0");
+    (0..3).map(|i| bytes[at + 11 + i * 3]).collect()
+}
+
+/// JPEG is written with Skia's default 4:2:0 chroma subsampling, and WebP is lossy unless asked for lossless, as the
+/// C# files are.
+#[test]
+fn jpeg_and_webp_are_written_as_csharp_writes_them() {
+    let read = |file: &str| std::fs::read(io_dir().join(file)).unwrap();
+    assert_eq!(jpeg_sampling(&read("cs_jpeg.jpg")), [0x22, 0x11, 0x11]);
+    assert_eq!(jpeg_sampling(&read("rs_jpeg.jpg")), jpeg_sampling(&read("cs_jpeg.jpg")));
+    let chunk = |bytes: &[u8], tag: &[u8]| bytes.windows(4).any(|w| w == tag);
+    for side in ["cs", "rs"] {
+        let lossy = read(&format!("{side}_lossy.webp"));
+        assert!(chunk(&lossy, b"VP8 ") && !chunk(&lossy, b"VP8L"), "{side}_lossy.webp is lossy");
+        assert!(chunk(&read(&format!("{side}_lossless.webp")), b"VP8L"), "{side}_lossless.webp is lossless");
+    }
 }
 
 /// The encoders as they are now still write what C# reads back as its own files' pixels: each image saved again and
-/// opened here, against C#'s decode of the file it wrote (JPEG: no further from the source than C#'s).
+/// opened here, against C#'s decode of the file it wrote (JPEG within the decoders' difference, as C#'s own file).
 #[test]
 fn encoders_still_write_what_csharp_writes() {
     let goldens = read_pixels("image_io.bin");
@@ -93,19 +105,20 @@ fn encoders_still_write_what_csharp_writes() {
         let source = if opaque { image_io::flatten_onto(&translucent, Color::rgb(30, 60, 90)) } else { translucent };
         let path = dir.join(name);
         image_io::save_bitmap(&source, &path, 90, name == "lossless.webp").expect(name);
+        // The JPEG's tolerance would let 4:4:4 through; lossy WebP has none, so its pixels already show it is lossy.
+        if name == "jpeg.jpg" {
+            assert_eq!(jpeg_sampling(&std::fs::read(&path).unwrap()), [0x22, 0x11, 0x11], "{name} is 4:2:0");
+        }
         let ours = image_io::decode_image(&path).expect(name);
         let cs = &goldens.iter().find(|(n, _)| *n == format!("decode/cs_{name}")).expect("golden").1;
-        if name.ends_with(".jpg") {
-            let error = |decoded: &[u8]| decoded.iter().zip(source.data()).map(|(a, b)| a.abs_diff(*b) as u64).sum::<u64>() as f64 / decoded.len() as f64;
-            if error(ours.data()) > error(&cs.rgba) {
-                failures.push(format!("{name}: further from the source than C#'s"));
-            }
-        } else if ours.data() != &cs.rgba[..] {
-            failures.push(format!("{name}: max {}", diff(ours.data(), &cs.rgba).max));
+        let d = diff(ours.data(), &cs.rgba);
+        if d.max > decode_tolerance(name) {
+            failures.push(format!("{name}: max {}", d.max));
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(failures.is_empty(), "{}", failures.join("
+"));
 }
 
 /// Saving BMP or GIF into a folder that does not exist fails, as in C#, rather than making the folder.

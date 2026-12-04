@@ -499,8 +499,8 @@ pub fn pages(cx: &App) -> Vec<Page> {
             cards: vec![Card::untitled(vec![
                 Row::number(tr(m::ApplicationSettingsWindow_SimultaneousUploadLimitLabel), 0.0, 25.0, |cx| AppState::get(cx).config.upload_limit as f64, |v, cx| {
                     AppState::get_mut(cx).config.upload_limit = v as i32
-                }),
-                Row::hint(tr(m::ApplicationSettingsWindow_ZeroDisablesTheLimit)),
+                })
+                .suffix(tr(m::ApplicationSettingsWindow_ZeroDisablesTheLimit)),
                 Row::combo(
                     tr(m::ApplicationSettingsWindow_BufferSizeLabel),
                     (0..14).map(|power| SharedString::from(size_string((1u64 << power) * 1024, binary))).collect(),
@@ -510,7 +510,9 @@ pub fn pages(cx: &App) -> Vec<Page> {
                 Row::number(tr(m::ApplicationSettingsWindow_NumberOfTimesToRetryIfUploadFailsLabel), 0.0, 5.0, |cx| AppState::get(cx).config.max_upload_fail_retry as f64, |v, cx| {
                     AppState::get_mut(cx).config.max_upload_fail_retry = v as i32
                 }),
-            ]).label_width(240.0)],
+            ])
+            .label_width(240.0)
+            .spacing(6.0)],
         },
         Page {
             id: "history",

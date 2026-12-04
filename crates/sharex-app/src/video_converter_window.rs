@@ -124,6 +124,7 @@ impl VideoConverterWindow {
         let folder = cx.new(|cx| InputState::new(window, cx).default_value(options.output_folder_path.clone()));
         let name = cx.new(|cx| InputState::new(window, cx).default_value(options.output_file_name.clone()));
         let bitrate = cx.new(|cx| InputState::new(window, cx).default_value(options.video_quality_bitrate.clamp(BITRATE_RANGE.0, BITRATE_RANGE.1).to_string()));
+        sharex_ui::text_undo::number_box(&bitrate, cx);
         let subscriptions = vec![
             cx.subscribe_in(&folder, window, |this: &mut Self, state, e: &InputEvent, _, cx| {
                 if let InputEvent::Change = e {
@@ -552,7 +553,7 @@ impl Render for VideoConverterWindow {
         let auto_open = {
             let view = cx.entity().downgrade();
             // A `TextBlock` label: ShareX's font at Normal weight.
-            check_box_with("vc-auto-open", div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(tr(t::VideoConverterWindow_Open_the_output_folder_when_finished)), o.auto_open_folder, idle, &p, move |v, _, cx| {
+            check_box_with("vc-auto-open", div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(tr(t::VideoConverterWindow_Open_the_output_folder_when_finished))), o.auto_open_folder, idle, &p, move |v, _, cx| {
                 let _ = view.update(cx, |this, cx| this.update(cx, |o| o.auto_open_folder = v));
             })
         };
@@ -618,7 +619,7 @@ impl Render for VideoConverterWindow {
             .when(self.encoding, |d| {
                 d.child(div().h(px(6.0)).mb(px(8.0)).rounded(px(3.0)).bg(hsla(track)).overflow_hidden().child(div().h_full().w(gpui::relative((self.progress / 100.0) as f32)).bg(sharex_ui::accent_gradient(&p))))
             })
-            .child(div().flex().items_center().gap(px(12.0)).child(div().flex_1().min_w_0().font_weight(FontWeight::NORMAL).child(self.status.clone())).child(action));
+            .child(div().flex().items_center().gap(px(12.0)).child(div().flex_1().min_w_0().font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(self.status.clone()))).child(action));
 
         div()
             .id("video-converter")

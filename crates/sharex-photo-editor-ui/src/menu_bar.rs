@@ -10,10 +10,13 @@ use std::rc::Rc;
 
 /// The editor's menu look (`PhotoEditorTheme.axaml`'s `Menu`, `MenuItem` and presenter styles), measured on the C#
 /// app's File and View menus: a 1px #1E1E1E border, 4px padding and 4px scroller margins above and below, 24px rows
-/// with the text 10px in, 1px #474747 separators with 3px above and below, the check column 16px wide and 8px from the
-/// text, the input gestures 28px after the header in 11px and Fluent's 60% white, the chevron column 20px (Fluent's
-/// 12px margin and 8px path, the path scaled to 0.55 about its centre), disabled text in Fluent's 40% white
-/// (the template's brushes win over the theme's `:disabled` setter), the accent gradient under the pointer.
+/// with the text 10px in, 1px #474747 separators with 3px above and below, the check column 16px wide and 12px from the
+/// text (Fluent's `MenuIconPresenterMargin`), the input gestures 24px after the header (Fluent's
+/// `MenuInputGestureTextMargin`: the template sets it, which beats the theme's 28px style setter, as it does the brushes)
+/// in 11px and Fluent's 60% white, the chevron column 20px (Fluent's 12px margin and 8px path, the path scaled to 0.55
+/// about its centre), disabled text in Fluent's 40% white (the template's brushes win over the theme's `:disabled`
+/// setter), the accent gradient under the pointer. Measured again at 300% (#1323): the labels after a check column and
+/// the menus' widths are C#'s only with 12 and 24.
 pub fn menu_look(cx: &App) -> Rc<MenuLook> {
     use sharex_theme::photo_editor::colors as c;
     let theme = sharex_ui::Theme::get(cx);
@@ -47,10 +50,10 @@ pub fn menu_look(cx: &App) -> Rc<MenuLook> {
         radio_dot: 8.0,
         min_width: 0.0,
         trailing_space: 0.0,
-        check_gap: 8.0,
+        check_gap: 12.0,
         gesture: over(0.6),
         gesture_size: 11.0,
-        gesture_margin: 28.0,
+        gesture_margin: 24.0,
         chevron_column: 20.0,
         chevron_center: 4.0,
         chevron_size: 12.0,
@@ -59,6 +62,15 @@ pub fn menu_look(cx: &App) -> Rc<MenuLook> {
         separator_margin_y: 3.0,
         palette,
     })
+}
+
+/// The look of a `ContextMenu` the editor opens on its canvas and its layers: [`menu_look`] with 13px headers, as C#
+/// draws them (the theme's `ContextMenu MenuItem` size doesn't reach them). Measured on the C# layers panel's menu at
+/// 100%: 185 wide with Rust's 175 at 12px (#1323).
+pub(crate) fn context_menu_look(cx: &App) -> Rc<MenuLook> {
+    let mut look = (*menu_look(cx)).clone();
+    look.text_size = 13.0;
+    Rc::new(look)
 }
 
 /// The look of a text box's Cut, Copy and Paste flyout in the editors (Avalonia's `DefaultTextBoxContextFlyout`, a
@@ -330,11 +342,16 @@ mod tests {
             let (flyout, menu) = (text_box_flyout_look(cx), menu_look(cx));
             assert_eq!((flyout.item_height, flyout.item_margin, flyout.padding_y), (24.0, (6.0, 2.0), 0.0));
             assert_eq!(flyout.height_of(3), 94.0);
-            assert_eq!((flyout.background, flyout.gesture_margin, flyout.gesture_size), (menu.background, 28.0, 11.0));
+            assert_eq!((flyout.background, flyout.gesture_margin, flyout.gesture_size), (menu.background, 24.0, 11.0));
             // The headers are Inter (the box's font); the gestures stay in the editor's font.
             assert_eq!((flyout.label_font_family, flyout.font_family), (Some(sharex_ui::Theme::get(cx).content_font_family), menu.font_family));
             // The menu bar's own menus keep their 4px padding and no item margins.
             assert_eq!((menu.padding_y, menu.item_margin), (4.0, (0.0, 0.0)));
+            // Fluent's gaps, measured at 300% (#1323): 12 after the check column, 24 before the gestures.
+            assert_eq!((menu.check_gap, menu.gesture_margin, menu.text_size), (12.0, 24.0, 12.0));
+            // The canvas and layers context menus are 13px, otherwise the menu bar's look.
+            let context = context_menu_look(cx);
+            assert_eq!((context.text_size, context.gesture_margin, context.item_height), (13.0, 24.0, 24.0));
         });
     }
 

@@ -127,6 +127,9 @@ struct Host<'a> {
     doc: Option<usize>,
     views: &'a mut Option<DocumentView>,
     fx: &'a mut Effects,
+    /// The document's layer focus before the event, which the panels keep showing while a layer the event adds is
+    /// being edited ([`crate::text_editing::PanelFreeze`]).
+    before: Option<crate::text_editing::LayerFocus>,
 }
 
 impl EditorHost for Host<'_> {
@@ -184,7 +187,11 @@ impl EditorHost for Host<'_> {
 
     fn invalidate_overlay(&mut self) {}
 
-    fn refresh_panels(&mut self) {}
+    /// `RefreshPanels`: the panels draw from the document each frame, but the Layers panel's header keeps its own state
+    /// until then, and a new type layer being edited shows from then on ([`PhotoEditorWindow::panels_refreshed`]).
+    fn refresh_panels(&mut self) {
+        self.w.panels_refreshed(crate::text_editing::Refresh::All);
+    }
 
     /// The options bar comes with #122 part 6c; it reads the active tool's options each frame.
     fn refresh_options(&mut self) {}
@@ -302,7 +309,13 @@ impl EditorHost for Host<'_> {
     fn begin_text_editing(&mut self, layer: LayerId, is_new: bool) {
         self.end_text_editing(true);
         let Some(core) = sharex_photo_editor::tools::TextEditing::begin(self, layer, is_new) else { return };
-        self.w.text_editing = Some(crate::text_editing::TextEditor::new(core));
+        let mut editor = crate::text_editing::TextEditor::new(core);
+        if is_new
+            && let (Some(before), Some(i)) = (self.before.clone(), self.doc)
+        {
+            editor.panels = Some(crate::text_editing::PanelFreeze::new(&self.w.docs[i].doc, layer, before, self.w.view_mark(i)));
+        }
+        self.w.text_editing = Some(editor);
         self.fx.text_box = Some(true);
         sharex_photo_editor::tools::TextEditing::announce(self);
     }
@@ -494,6 +507,7 @@ impl PhotoEditorWindow {
         let add: std::rc::Rc<dyn Fn(sharex_photo_editor::color::Color, &mut gpui::App)> = std::rc::Rc::new(move |color, cx| {
             let _ = swatches.update(cx, |v, cx| {
                 v.settings.swatches.push(crate::color_panels::setting_hex(color));
+                v.panels_refreshed(crate::text_editing::Refresh::All);
                 cx.notify();
             });
         });
@@ -607,7 +621,8 @@ impl PhotoEditorWindow {
             self.tools.active_tool = Some(m.active_id());
         }
         let (manager, result) = {
-            let mut host = Host { w: self, doc, views: &mut views, fx: &mut fx };
+            let before = doc.map(|i| crate::text_editing::LayerFocus::of(&self.docs[i].doc));
+            let mut host = Host { w: self, doc, views: &mut views, fx: &mut fx, before };
             let mut manager = manager.unwrap_or_else(|| {
                 // `new ToolManager(this)` then `ApplyLayout(Settings)`.
                 let mut m = ToolManager::new(&host);

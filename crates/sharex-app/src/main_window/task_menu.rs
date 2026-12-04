@@ -462,9 +462,14 @@ fn truncate_with_ending(text: &str, max: usize, ending: &str) -> String {
 }
 
 /// `CanDeleteAmazonS3Object`, as far as a task records it: a URL uploaded to Amazon S3. The task does not keep its job
-/// and destination yet, so the host name stands in for them; the entry is disabled until UP-18 anyway.
+/// and destination, so the host name stands in for them.
 fn can_delete_remotely(task: &TaskItem) -> bool {
     non_empty(&task.url).is_some() && task.host == FILE_DESTINATIONS.describe("AmazonS3")
+}
+
+/// The rest of `CanDeleteAmazonS3Object`: the Amazon S3 settings are complete (`UploadersConfigValidator.Validate`).
+fn s3_configured(uploaders: &sharex_uploaders::UploadersConfig) -> bool {
+    sharex_uploaders::instance_validate::validate_uploader_config("AmazonS3", uploaders).is_ok()
 }
 
 /// The window's task shortcuts (`OnWindowKeyDown`), checked in its order. Ctrl is Cmd on macOS too.
@@ -739,7 +744,7 @@ impl MainWindow {
             disable_upload: state.config.disable_upload,
             clipboard_formats: &formats,
             external_actions: &actions,
-            remote_delete: first.is_some_and(can_delete_remotely),
+            remote_delete: first.is_some_and(can_delete_remotely) && s3_configured(&state.uploaders),
         };
         let nodes = task_menu(&input);
         self.show_menu("task-menu", nodes, place, window, cx);
@@ -806,6 +811,14 @@ impl MainWindow {
     /// A key the window gets (`OnWindowKeyDown`), as [`route_key`] sends it.
     pub(super) fn window_key_down(&mut self, e: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
+        // The tray and Actions toolbar menu opens in a window of its own, which may leave the keyboard focus here (an
+        // XWayland session, #1280): Escape closes that menu, not this window. Closing it clears the flag, so a menu
+        // window that went away some other way costs one Escape at most.
+        if k.key == "escape" && crate::tray_menu::is_open(cx) {
+            crate::tray_menu::close(cx);
+            cx.stop_propagation();
+            return;
+        }
         let menu_open = self.task_area_menu.is_some() || self.flyout.is_some();
         let dialog_open = window.has_active_prompt() || crate::message_box::blocks(window.window_handle(), cx);
         match route_key(&k.key, k.modifiers.control || k.modifiers.platform, k.modifiers.shift, k.modifiers.alt, menu_open, dialog_open) {
@@ -1023,8 +1036,52 @@ impl MainWindow {
                     crate::animated_gif_trimmer_window::show(Some(file(t)), task, cx);
                 }
             }
-            Command::DeleteRemotely => {}
+            Command::DeleteRemotely => {
+                let uploaders = &AppState::get(cx).uploaders;
+                if let Some((t, _)) = first.filter(|(t, _)| can_delete_remotely(t) && s3_configured(uploaders)) {
+                    let url = t.url.clone().unwrap_or_default();
+                    self.delete_remotely(url, window, cx);
+                }
+            }
         }
+    }
+
+    /// `DeleteSelectedItemRemotelyAsync`: after a Yes to its question, the task's object is deleted from Amazon S3
+    /// (its key from the URL, `TryGetObjectKey`), off the UI thread, and a tip says whether it went.
+    fn delete_remotely(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let title = format!("ShareX - {}", tr(m::MainWindow_RemoteDeletion));
+        let question = MessageBox::new(tr(m::MainWindow_DeleteItemRemotelyConfirmation), title.clone(), Buttons::YesNo);
+        crate::message_box::show(
+            question,
+            Some(window),
+            move |result, _, cx| {
+                if result != DialogResult::Yes {
+                    return;
+                }
+                let state = AppState::get(cx);
+                let settings = state.uploaders.amazon_s3_settings.clone();
+                let job = sharex_uploaders::Job { proxy: crate::upload::job_proxy(&state.config), ..Default::default() };
+                let url = url.clone();
+                let title = title.clone();
+                let deleting = cx.background_executor().spawn(async move {
+                    let key = sharex_uploaders::s3::try_get_object_key(&settings, &url)?;
+                    match sharex_uploaders::s3::delete_object(&job, &settings, &key) {
+                        Ok(()) => Some(()),
+                        Err(e) => {
+                            log::error!("deleting {key} from Amazon S3 failed: {e}");
+                            None
+                        }
+                    }
+                });
+                cx.spawn(async move |cx| {
+                    let deleted = deleting.await.is_some();
+                    let text = if deleted { tr(m::MainWindow_RemoteDeleteSucceeded) } else { tr(m::MainWindow_RemoteDeleteFailed) };
+                    cx.update(|cx| crate::notification::show_tip(text, &title, None, cx));
+                })
+                .detach();
+            },
+            cx,
+        );
     }
 
     /// The Copy submenu's entries (`UploadInfoManager.Copy*`).

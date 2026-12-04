@@ -78,11 +78,12 @@ pub(crate) fn prompt_for_paths(options: OpenOptions, cx: &gpui::App) -> OpenRece
     receiver
 }
 
-pub(crate) fn prompt_for_new_path(directory: &Path, suggested_name: Option<&str>, types: &[FileType], cx: &gpui::App) -> SaveReceiver {
+pub(crate) fn prompt_for_new_path(directory: &Path, suggested_name: Option<&str>, types: &[FileType], title: Option<&str>, cx: &gpui::App) -> SaveReceiver {
     let (sender, receiver) = futures_channel::oneshot::channel();
     let directory = directory.to_path_buf();
     let suggested_name = suggested_name.map(str::to_owned);
     let types = types.to_vec();
+    let title = title.map(str::to_owned);
     let owner = cx.active_window();
     cx.spawn(async move |cx| {
         let Some(mtm) = MainThreadMarker::new() else {
@@ -102,6 +103,7 @@ pub(crate) fn prompt_for_new_path(directory: &Path, suggested_name: Option<&str>
         if let Some(name) = suggested_name.as_deref() {
             panel.setNameFieldStringValue(&NSString::from_str(name));
         }
+        set_title(&panel, title.as_deref());
         panel.setCanCreateDirectories(true);
         // macOS 15 and later: the Format menu (`showsContentTypes`, gated above our macOS 13.4 deployment target),
         // and the doubled extension its panel sometimes gives back.

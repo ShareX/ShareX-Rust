@@ -147,7 +147,8 @@ impl Render for FontFamilyPicker {
             .when(self.matches.is_empty(), |d| {
                 d.child(div().mx(px(8.0)).my(px(6.0)).text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(tr(s::FontFamilyPickerDropdown_Nomatchingfonts)))
             })
-            .child(sharex_ui::a11y::list(div().id("font-family-list")).child(list))
+            // `FontFamilyScrollViewer`: vertical bar `Auto`, a wheel notch 50px.
+            .child(sharex_ui::a11y::list(div().id("font-family-list")).relative().child(list).child(sharex_ui::scroll_bar::vertical(&self.scroll)))
     }
 }
 

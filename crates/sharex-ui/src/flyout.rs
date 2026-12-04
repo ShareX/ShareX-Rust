@@ -905,6 +905,13 @@ impl FlyoutMenu {
         }
     }
 
+    /// `MenuItem.Open()` on item `index` of this level from code (the tray menu's Capture item with
+    /// `TrayAutoExpandCaptureMenu`): its submenu opens with the item highlighted and nothing in the submenu, as a click
+    /// on it does. Nothing happens for an item without a submenu.
+    pub fn open_submenu(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.press_submenu(index, cx);
+    }
+
     /// A click on a submenu item of this level opens its submenu.
     fn press_submenu(&mut self, index: usize, cx: &mut Context<Self>) {
         let root = self.shared.borrow().root.clone();
@@ -1024,7 +1031,7 @@ impl FlyoutMenu {
     }
 
     /// This menu's size at `scale`: for a menu that opens in a window of its own on a monitor of that scale. A menu
-    /// with its own look ([`MenuLook`]) is measured as before, whatever the scale.
+    /// with its own look ([`MenuLook`]) is measured as before, its text columns rounded up to `scale`'s pixels.
     pub fn size_at(&self, scale: f32, cx: &App) -> gpui::Size<Pixels> {
         match &self.look {
             // Once drawn, the size it was laid out at (the bounds are inside the 1px border, as `scaled_border` lays it
@@ -1033,7 +1040,7 @@ impl FlyoutMenu {
                 let border = px(2.0 * crate::border::width_at(1.0, crate::border::scale()));
                 self.bounds.get().map(|b| b.size + gpui::size(border, border)).expect("checked")
             }
-            Some(look) => measure_look(&(self.source)(cx), look, None, cx),
+            Some(look) => measure_look(&(self.source)(cx), look, None, scale, cx),
             None => measure_menu(&(self.source)(cx), self.style(), self.trim_toggle, scale, cx),
         }
     }
@@ -1102,9 +1109,9 @@ impl Render for FlyoutMenu {
         let any_toggles = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle != Toggle::None));
         let (any_look_toggles, look_icons) = look.as_ref().map_or((false, false), |l| look_columns(&entries, l));
         let any_icons = has_icons(&entries);
-        let gesture_width = match &look {
-            Some(l) => look_gesture_width(&entries, l, Some(window), cx),
-            None => gesture_column_width(&entries, full, Some(window), cx),
+        let (header_width, gesture_width) = match &look {
+            Some(l) => look_text_columns(&entries, l, Some(window), window.scale_factor(), cx),
+            None => (0.0, gesture_column_width(&entries, full, Some(window), cx)),
         };
 
         // The scroll buttons: the items with the 4px scroller margins, and the room the menu has for them within its
@@ -1144,7 +1151,7 @@ impl Render for FlyoutMenu {
                 }
                 FlyoutEntry::Item(item) if look.is_some() => {
                     let l = look.clone().expect("checked");
-                    self.look_row(item, index, &l, LookRow { selected: selected == Some(index), adorned: adorned == Some(index), keyboard: keyboard_item == Some(index), open: open_row == Some(index), any_toggles: any_look_toggles, any_icons: look_icons, any_children, gesture_width }, window, cx)
+                    self.look_row(item, index, &l, LookRow { selected: selected == Some(index), adorned: adorned == Some(index), keyboard: keyboard_item == Some(index), open: open_row == Some(index), any_toggles: any_look_toggles, any_icons: look_icons, any_children, header_width, gesture_width }, window, cx)
                 }
                 FlyoutEntry::Separator if self.menu_flyout => div()
                     .mx(sep_x(FLYOUT_SEPARATOR_MARGIN.0))
@@ -1417,6 +1424,8 @@ struct LookRow {
     any_toggles: bool,
     any_icons: bool,
     any_children: bool,
+    /// The header column's width and the gesture column's after its margin ([`look_text_columns`]).
+    header_width: f32,
     gesture_width: f32,
 }
 
@@ -1471,7 +1480,7 @@ impl FlyoutMenu {
             .when(r.adorned, |d| crate::focus::adorn(d, focus_primary, focus_secondary))
             .when(r.any_toggles, |d| d.child(div().flex_none().w(px(l.check_column)).mr(px(l.check_gap)).flex().justify_center().children(mark)))
             .when(r.any_icons, |d| d.child(div().flex_none().w(px(l.icon_column)).mr(px(l.icon_gap)).flex().justify_center().children(item_icon)))
-            .child(div().flex_1().whitespace_nowrap().when_some(l.label_font_family, |d, family| d.text_font(family)).child(item.label.clone()))
+            .child(div().flex_1().min_w(px(r.header_width)).whitespace_nowrap().when_some(l.label_font_family, |d, family| d.text_font(family)).child(item.label.clone()))
             .child(
                 div()
                     .flex_none()
@@ -1878,11 +1887,11 @@ fn look_columns(entries: &[FlyoutEntry], look: &MenuLook) -> (bool, bool) {
     (toggles, look.icon_column > 0.0 && items().any(|i| !matches!(i.icon, EntryIcon::None)))
 }
 
-/// The size a menu takes in a look: border, padding, the check column when an item has a check mark, the widest
-/// header, the gesture margin and column, and the chevron column when an item has a submenu.
-fn measure_look(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&Window>, cx: &App) -> gpui::Size<gpui::Pixels> {
-    let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
-    let (any_toggles, any_icons) = look_columns(entries, look);
+/// The widths of a menu's header column (its widest header) and of its gesture column after the gesture margin (its
+/// widest gesture), each rounded up to device pixels at `scale` with the margin, as Avalonia's grid rounds each
+/// column's desired size (#1323: the Photo editor's File menu at 300% was a pixel narrower than C#'s).
+fn look_text_columns(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&Window>, scale: f32, cx: &App) -> (f32, f32) {
+    let round_up = |w: f32| crate::layout_round::round_up(w, scale);
     let header = entries
         .iter()
         .filter_map(|e| match e {
@@ -1890,12 +1899,21 @@ fn measure_look(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&Window
             FlyoutEntry::Separator => None,
         })
         .fold(0.0f32, f32::max);
+    (round_up(header), round_up(look.gesture_margin + look_gesture_width(entries, look, window, cx)) - look.gesture_margin)
+}
+
+/// The size a menu takes in a look: border, padding, the check column when an item has a check mark, the header
+/// column, the gesture margin and column ([`look_text_columns`]), and the chevron column when an item has a submenu.
+fn measure_look(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&Window>, scale: f32, cx: &App) -> gpui::Size<gpui::Pixels> {
+    let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
+    let (any_toggles, any_icons) = look_columns(entries, look);
+    let (header, gesture) = look_text_columns(entries, look, window, scale, cx);
     let check = if any_toggles { look.check_column + look.check_gap } else { 0.0 };
     let icons = if any_icons { look.icon_column + look.icon_gap } else { 0.0 };
     let chevron = if any_children { look.chevron_column } else { 0.0 };
-    let width = 2.0 * look.item_margin.0 + 2.0 + 2.0 * look.item_padding_x + check + icons + header + look.gesture_margin + look_gesture_width(entries, look, window, cx) + look.trailing_space + chevron;
+    let width = 2.0 * look.item_margin.0 + 2.0 + 2.0 * look.item_padding_x + check + icons + header + look.gesture_margin + gesture + look.trailing_space + chevron;
     let rows: f32 = entries.iter().map(|e| entry_height(e, Style { look: Some(LookSizes::of(look)), ..Style::default() }, &Theme::get(cx).density)).sum();
-    gpui::size(px(width.max(look.min_width).ceil()), px(2.0 + 2.0 * look.padding_y + 8.0 + rows))
+    gpui::size(px(crate::layout_round::round_up(width.max(look.min_width), scale)), px(2.0 + 2.0 * look.padding_y + 8.0 + rows))
 }
 
 /// Fluent's `MenuItem` `PART_ChevronPath` (`M 1,0 10,10 l -9,10 -1,-1 L 8,10 -0,1 Z`), 10x20, which its

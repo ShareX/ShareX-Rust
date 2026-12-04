@@ -3,8 +3,8 @@
 //!
 //! Skia on Windows takes the ascent and descent from DirectWrite, which reads the OS/2 table's Windows ascent and
 //! descent; this does the same. Glyph outlines are the font's own, unhinted, as `SKFont.GetTextPath` returns them.
-//! Fonts come from the system font database (`fontdb`, through `cosmic-text`), loaded once; #701 proposes sharing
-//! `sharex-render`'s instead. Which families there are and which face a family name gives follow C#'s
+//! Fonts come from the system font database `sharex-render`'s text engine loads (`fontdb`, through `cosmic-text`), so
+//! the font files are scanned once for both (#701). Which families there are and which face a family name gives follow C#'s
 //! `SKFontManager.Default` where the system's font manager decides it (`crate::sys`): DirectWrite on Windows, and
 //! fontconfig on Linux.
 
@@ -23,8 +23,15 @@ use crate::sys::{self, GlyphFace, SystemFace};
 fn database() -> &'static Database {
     static DB: OnceLock<Database> = OnceLock::new();
     DB.get_or_init(|| {
-        let mut db = Database::new();
-        db.load_system_fonts();
+        // The system fonts `sharex-render`'s text engine already scanned (#701), with the generic families of a new
+        // database (cosmic-text picks its own), which the fallback chain in `face_for` was written against.
+        let mut db = sharex_render::text::font_database();
+        let defaults = Database::new();
+        db.set_serif_family(defaults.family_name(&Family::Serif));
+        db.set_sans_serif_family(defaults.family_name(&Family::SansSerif));
+        db.set_cursive_family(defaults.family_name(&Family::Cursive));
+        db.set_fantasy_family(defaults.family_name(&Family::Fantasy));
+        db.set_monospace_family(defaults.family_name(&Family::Monospace));
         // Fonts the system font manager uses beyond the font folders the database reads (on Windows, those installed
         // by app packages; on Linux, fontconfig's default faces, which a configuration of its own may take elsewhere).
         let mut loaded: std::collections::HashSet<String> = db.faces().filter_map(|f| source_path(&f.source)).map(sys::path_key).collect();

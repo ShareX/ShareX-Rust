@@ -686,7 +686,7 @@ impl Render for AnalyzeImageWindow {
                     .items_center()
                     .gap(px(10.0))
                     .child(icon(i::WARNING, 38.0, p.task_cancel_border))
-                    .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).text_center().child(self.error.clone())),
+                    .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).text_center().child(sharex_ui::line_text::wrapping(self.error.clone()))),
             )
         });
         let result_area = div().flex_1().min_h_0().mx(px(12.0)).mb(px(12.0)).relative().child(result_box).children(error);

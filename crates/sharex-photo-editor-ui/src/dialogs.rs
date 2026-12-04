@@ -687,8 +687,8 @@ impl Render for DialogView {
         // `ConfirmAsync` and `ShowMessageAsync`: Margin 16, the text wrapping, then the buttons, 14 or 12 apart.
         // `ShowAsync`: a DockPanel with Margin 16, the buttons docked at the bottom 12 below the form.
         let content = match &self.body {
-            Body::Confirm { text, .. } => div().p(px(16.0)).flex().flex_col().gap(px(14.0)).child(div().child(text.clone())).child(buttons),
-            Body::Message { text } => div().p(px(16.0)).flex().flex_col().gap(px(12.0)).child(div().child(text.clone())).child(buttons),
+            Body::Confirm { text, .. } => div().p(px(16.0)).flex().flex_col().gap(px(14.0)).child(div().child(sharex_ui::line_text::wrapping(text.clone()))).child(buttons),
+            Body::Message { text } => div().p(px(16.0)).flex().flex_col().gap(px(12.0)).child(div().child(sharex_ui::line_text::wrapping(text.clone()))).child(buttons),
             Body::Form { content, .. } => div().p(px(16.0)).flex().flex_col().child(content.clone()).child(buttons.mt(px(12.0))),
         };
         let _ = window;

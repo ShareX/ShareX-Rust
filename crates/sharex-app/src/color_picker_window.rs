@@ -256,6 +256,10 @@ impl ColorPickerWindow {
         let mut subscriptions = Vec::new();
         for field in Field::ALL {
             let state = cx.new(|cx| InputState::new(window, cx));
+            // The name and the hex code are `TextBox`es; every other box is a `NumericUpDown`.
+            if !matches!(field, Field::Name | Field::Hex) {
+                sharex_ui::text_undo::number_box(&state, cx);
+            }
             subscriptions.push(cx.subscribe_in(&state, window, move |this: &mut Self, _, e: &InputEvent, window, cx| {
                 // `InputState::set_value` emits no Change, so the window's own writes don't come back here
                 // (`_updatingControls` in C#).

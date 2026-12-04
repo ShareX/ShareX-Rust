@@ -58,7 +58,8 @@ enum BackendState {
 
 struct Hotkeys {
     backend: BackendState,
-    last_trigger: Option<(usize, Instant)>,
+    /// When a hotkey last passed the repeat limit, whichever hotkey it was ([`passes_repeat_limit`]).
+    last_trigger: Option<Instant>,
     session_type: SessionType,
     compositor: Compositor,
 }
@@ -356,6 +357,7 @@ pub fn register_all(cx: &mut App) {
             }
             registered.clear();
             failed.clear();
+            let mut needs_permission = false;
             for (index, hk) in hotkeys.iter().enumerate() {
                 let info = hk.hotkey_info;
                 let Some(hotkey) = to_hotkey(&info) else { continue };
@@ -366,9 +368,14 @@ pub fn register_all(cx: &mut App) {
                     }
                     Err(e) => {
                         log::warn!("hotkey {} could not be registered: {e}", info.display());
+                        needs_permission |= needs_permission_for(&e);
                         failed.push(info);
                     }
                 }
+            }
+            // A media key needs macOS's Accessibility permission (#17): macOS shows its own prompt, once a run.
+            if needs_permission {
+                crate::sys::request_hotkey_permission();
             }
         }
         BackendState::Portal { handle, by_id, .. } => {
@@ -381,6 +388,50 @@ pub fn register_all(cx: &mut App) {
         }
         BackendState::TriggerOnly => {}
     }
+}
+
+/// Whether [`show_failed`] warns: off with `-NoHotkeys` (`StartupOptions.IgnoreHotkeyWarning`).
+static WARN_ON_FAILURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Sets whether hotkeys that fail to register are reported ([`show_failed`]) for the rest of the run.
+pub fn set_warn_on_failure(warn: bool) {
+    WARN_ON_FAILURE.store(warn, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `HotkeyManager.ShowFailedHotkeys`: after registering, a warning lists the hotkeys the system refused, a line each
+/// as `[keys] task`. Only where registration can fail by key (the global hotkey backend); not with `-NoHotkeys`.
+pub fn show_failed(cx: &mut App) {
+    if !WARN_ON_FAILURE.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let failed = match cx.try_global::<Hotkeys>().map(|s| &s.backend) {
+        Some(BackendState::GlobalHotkey { failed, .. }) if !failed.is_empty() => failed.clone(),
+        _ => return,
+    };
+    let hotkeys = &AppState::get(cx).hotkeys.hotkeys;
+    let lines: Vec<String> = failed
+        .iter()
+        .map(|info| {
+            let task = hotkeys.iter().find(|h| h.hotkey_info == *info).map(|h| h.task_settings.display_name()).unwrap_or_default();
+            format!("[{}] {task}", info.display())
+        })
+        .collect();
+    use sharex_l10n::{main as m, tr};
+    let title = format!("ShareX - {}", tr(m::HotkeyManager_ShowFailedHotkeys_Hotkey_registration_failed));
+    let message = crate::message_box::MessageBox::new(failed_hotkeys_text(&lines), title, crate::message_box::Buttons::Ok).icon(crate::message_box::Icon::Warning);
+    crate::message_box::show(message, None, |_, _, _| {}, cx);
+}
+
+/// The text of [`show_failed`]: "Unable to register hotkey(s):" and the failed hotkeys' `lines`.
+fn failed_hotkeys_text(lines: &[String]) -> String {
+    use sharex_l10n::{main as m, tr};
+    let word = if lines.len() > 1 { tr(m::HotkeyManager_ShowFailedHotkeys_hotkeys) } else { tr(m::HotkeyManager_ShowFailedHotkeys_hotkey) };
+    tr(m::HotkeyManager_ShowFailedHotkeys_Unable_to_register_hotkey).replace("{0}", word).replace("{1}", &lines.join("\n"))
+}
+
+/// Whether a hotkey failed for want of a permission the system grants: on macOS, a media key's event tap.
+fn needs_permission_for(e: &global_hotkey::Error) -> bool {
+    matches!(e, global_hotkey::Error::FailedToWatchMediaKeyEvent)
 }
 
 /// `hk` without its keys, so it keeps its place (the triggers go by index) but isn't registered.
@@ -465,25 +516,31 @@ fn trigger_index(index: usize, cx: &mut App) {
             return;
         }
     }
-    // `DisableHotkeysOnFullscreen`: nothing while a full screen application (a game, a video) is in front.
-    if config.disable_hotkeys_on_fullscreen && sharex_tools::inspect_window::is_active_window_fullscreen() {
-        return;
-    }
+    let fullscreen_blocks = config.disable_hotkeys_on_fullscreen;
     if !cx.has_global::<Hotkeys>() {
         return;
     }
     let state = cx.global_mut::<Hotkeys>();
     let now = Instant::now();
-    if let Some((last, at)) = state.last_trigger
-        && last == index
-        && now.duration_since(at) < repeat_limit
-    {
+    if !passes_repeat_limit(state.last_trigger, now, repeat_limit) {
         return;
     }
-    state.last_trigger = Some((index, now));
+    state.last_trigger = Some(now);
+    // `DisableHotkeysOnFullscreen`: nothing while a full screen application (a game, a video) is in front. The press
+    // still counts for the repeat limit, as the host checks the limit before `HotkeyManager` sees the press.
+    if fullscreen_blocks && sharex_tools::inspect_window::is_active_window_fullscreen() {
+        return;
+    }
     sharex_capture::profile::start("hotkey received");
     let Some(hotkey) = AppState::get(cx).hotkeys.hotkeys.get(index).cloned() else { return };
     crate::jobs::execute_job(hotkey.task_settings.job, Some(hotkey.task_settings), cx);
+}
+
+/// `WindowsHotkeyHost.CheckRepeatLimitTime`: a hotkey press counts only when `limit` has passed since the last press
+/// that counted, whichever hotkey either was, so holding a hotkey (or pressing two in a row) runs a job at most once
+/// per `HotkeyRepeatLimit` milliseconds.
+fn passes_repeat_limit(last: Option<Instant>, now: Instant, limit: Duration) -> bool {
+    last.is_none_or(|at| now.duration_since(at) >= limit)
 }
 
 /// A hotkey's registration state (`HotkeyStatus`).
@@ -566,6 +623,23 @@ pub fn shutdown(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_failed_hotkeys_warning_names_one_or_many() {
+        let one = super::failed_hotkeys_text(&["[Print Screen] Capture entire screen".into()]);
+        assert!(one.starts_with("Unable to register hotkey:"), "{one}");
+        assert!(one.contains("[Print Screen] Capture entire screen"));
+        let many = super::failed_hotkeys_text(&["[A] a".into(), "[B] b".into()]);
+        assert!(many.starts_with("Unable to register hotkeys:"), "{many}");
+        assert!(many.contains("[A] a\n[B] b"));
+    }
+
+    /// Only a media key's event tap asks for a permission (#17); a key another app holds does not.
+    #[test]
+    fn only_a_media_key_failure_asks_for_the_permission() {
+        assert!(super::needs_permission_for(&global_hotkey::Error::FailedToWatchMediaKeyEvent));
+        assert!(!super::needs_permission_for(&global_hotkey::Error::FailedToRegister("taken".into())));
+    }
+
+    #[test]
     fn only_the_toggle_is_registered_while_hotkeys_are_disabled() {
         use sharex_core::HotkeyType;
         assert!(super::registers(HotkeyType::RectangleRegion, false));
@@ -576,6 +650,18 @@ mod tests {
     use super::*;
     use sharex_core::input_key::InputKey;
     use sharex_core::HotkeyType;
+
+    #[test]
+    fn the_repeat_limit_is_one_timer_for_every_hotkey() {
+        let limit = Duration::from_millis(500);
+        let t0 = Instant::now();
+        assert!(passes_repeat_limit(None, t0, limit));
+        // Any hotkey within the limit of the last press that counted is dropped, not only the same one
+        // (`WindowsHotkeyHost.CheckRepeatLimitTime` keeps one stopwatch for the host).
+        assert!(!passes_repeat_limit(Some(t0), t0 + Duration::from_millis(100), limit));
+        assert!(!passes_repeat_limit(Some(t0), t0 + Duration::from_millis(499), limit));
+        assert!(passes_repeat_limit(Some(t0), t0 + Duration::from_millis(500), limit));
+    }
 
     #[test]
     fn backend_selection_follows_session_plan() {

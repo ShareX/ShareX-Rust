@@ -6,13 +6,24 @@
 //! 19, 18, 19, 19, 18... device pixels a line at 100%, where `StyledText` gives 19 every line, so a long message drifts
 //! a line in 30 (#1080). [`LineText`] lays out the same shaped lines as `StyledText` and paints them at the unrounded
 //! line height, or at `StyledText`'s rounded one when asked to.
+//!
+//! A paragraph with right-to-left text breaks in logical order ([`crate::bidi::break_lines`], #1291), where GPUI would
+//! break it by where the glyphs sit from the left; [`wrapping`] gives such text a [`LineText`] and leaves other text to
+//! GPUI's own `StyledText`.
 
 use crate::layout_round;
 use gpui::{
-    App, Bounds, Element, ElementId, GlobalElementId, HighlightStyle, InspectorElementId, LayoutId, Pixels,
-    SharedString, Size, Style, TextRun, TextStyle, WhiteSpace, Window, WrappedLine, px,
+    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, HighlightStyle, InspectorElementId, IntoElement as _,
+    LayoutId, Pixels, SharedString, Size, Style, TextRun, TextStyle, WhiteSpace, Window, WrappedLine, px,
 };
 use std::{cell::RefCell, ops::Range, rc::Rc};
+
+/// `text` as a wrapped label: a [`LineText`] (lines the rounded line height apart, as `StyledText` places them) when it
+/// has right-to-left text, so its lines break in reading order (#1291); otherwise GPUI's `StyledText`, unchanged.
+pub fn wrapping(text: impl Into<SharedString>) -> AnyElement {
+    let text: SharedString = text.into();
+    if crate::bidi::has_right_to_left(&text) { LineText::new(text).into_any_element() } else { text.into_any_element() }
+}
 
 /// The height of `rows` lines `line_height` apart at `scale`: up to whole device pixels, as Avalonia rounds a
 /// `TextBlock`'s desired size.
@@ -114,6 +125,36 @@ fn runs(text: &str, style: &TextStyle, highlights: &[(Range<usize>, HighlightSty
     runs
 }
 
+/// `runs` cut to the bytes `range`.
+fn clip_runs(runs: &[TextRun], range: Range<usize>) -> Vec<TextRun> {
+    let mut clipped = Vec::new();
+    let mut start = 0;
+    for run in runs {
+        let end = start + run.len;
+        let (from, to) = (start.max(range.start), end.min(range.end));
+        if from < to {
+            clipped.push(TextRun { len: to - from, ..run.clone() });
+        }
+        start = end;
+    }
+    clipped
+}
+
+/// `text` shaped into lines, wrapped at `wrap_width` if any: right-to-left paragraphs broken in logical order first
+/// ([`crate::bidi::break_lines`]), each of their lines then laid out alone.
+fn shape(text: &SharedString, font_size: Pixels, runs: &[TextRun], wrap_width: Option<Pixels>, window: &Window) -> Vec<WrappedLine> {
+    let system = window.text_system();
+    let text = match wrap_width {
+        Some(width) => crate::bidi::break_lines(text, f32::from(width), |range| {
+            let runs = clip_runs(runs, range.clone());
+            f32::from(system.layout_line(&text[range], font_size, &runs, None).width)
+        })
+        .map_or_else(|| text.clone(), SharedString::from),
+        None => text.clone(),
+    };
+    system.shape_text(text, font_size, runs, wrap_width, None).map(|l| l.into_vec()).unwrap_or_default()
+}
+
 impl Element for LineText {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -146,7 +187,7 @@ impl Element for LineText {
             } else {
                 None
             };
-            let lines = window.text_system().shape_text(text.clone(), font_size, &runs, wrap_width, None).map(|l| l.into_vec()).unwrap_or_default();
+            let lines = shape(&text, font_size, &runs, wrap_width, window);
             // As `StyledText` measures: the widest line, then up to a whole pixel.
             let mut size = Size::<Pixels>::default();
             let mut widest = px(0.0);
@@ -181,7 +222,7 @@ impl Element for LineText {
                 let wraps = style.white_space == WhiteSpace::Normal;
                 let runs = runs(&self.text, &style, &self.highlights);
                 let wrap_width = wraps.then_some(bounds.size.width);
-                window.text_system().shape_text(self.text.clone(), font_size, &runs, wrap_width, None).map(|l| l.into_vec()).unwrap_or_default()
+                shape(&self.text, font_size, &runs, wrap_width, window)
             }
         };
         *self.layout.0.borrow_mut() = Some(Placed { lines, line_height, bounds });
@@ -202,7 +243,7 @@ impl Element for LineText {
 
 #[cfg(test)]
 mod tests {
-    use super::{block_height, pick_measurement, row_top};
+    use super::{block_height, clip_runs, pick_measurement, row_top};
 
     /// Segoe UI's line height: (2210 + 514) / 2048 of the font size.
     const SEGOE: f32 = 2724.0 / 2048.0;
@@ -247,5 +288,16 @@ mod tests {
         assert_eq!(pick_measurement(&[(Some(300.0), 290.0)], 420.0, slack), None);
         // Text that doesn't wrap: its one measurement.
         assert_eq!(pick_measurement(&[(None, 120.0)], 121.0, slack), Some(0));
+    }
+
+    #[test]
+    fn runs_are_cut_to_a_range() {
+        let run = |len| gpui::TextRun { len, font: gpui::font("Inter"), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let runs = [run(3), run(4), run(5)];
+        let lens = |range| clip_runs(&runs, range).iter().map(|r| r.len).collect::<Vec<_>>();
+        assert_eq!(lens(0..12), [3, 4, 5]);
+        assert_eq!(lens(2..8), [1, 4, 1]);
+        assert_eq!(lens(3..7), [4]);
+        assert_eq!(lens(5..5), Vec::<usize>::new());
     }
 }

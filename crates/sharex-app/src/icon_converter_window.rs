@@ -516,7 +516,7 @@ impl Render for IconConverterWindow {
                     .flex()
                     .items_center()
                     .gap(px(12.0))
-                    .child(div().flex_1().min_w_0().font_weight(FontWeight::NORMAL).child(self.status.clone()))
+                    .child(div().flex_1().min_w_0().font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(self.status.clone())))
                     .child(
                         sharex_ui::a11y::name(sharex_ui::controls::button_frame("icon-convert", &p, false, !can_convert), tr(s::IconConverterWindow_Convert))
                             .min_h(px(40.0))

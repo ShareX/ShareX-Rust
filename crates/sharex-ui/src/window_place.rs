@@ -91,24 +91,24 @@ pub fn pointer_screen(cx: &App) -> Option<TargetScreen> {
     Some(TargetScreen { display: cx.primary_display().map(|d| d.id()), monitor: Some(monitor) })
 }
 
-/// A screen a window can be placed on by a remembered position (`ApplySavedWindowState`): its bounds in GPUI pixels and
-/// the screen it is.
+/// A screen a window can be placed on by a remembered position (`ApplySavedWindowState`): its bounds in the unit a
+/// position is remembered in ([`remembered_position`]) and the screen it is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlacementScreen {
     pub bounds: (f32, f32, f32, f32),
     pub target: TargetScreen,
 }
 
-/// The screens a window can be placed on by position (`Screens.All`): GPUI's displays, and on X11, where GPUI has one
-/// display for the whole desktop, its monitors (RandR) in GPUI pixels.
+/// The screens a window can be placed on by position (`Screens.All`): GPUI's displays in GPUI pixels, and on X11, where
+/// GPUI has one display for the whole desktop, its monitors (RandR) in desktop pixels, the unit Avalonia remembers a
+/// position in there (`PixelPoint`).
 pub fn placement_screens(cx: &App) -> Vec<PlacementScreen> {
     let displays = cx.displays();
     if let Some((monitors, display)) = crate::sys::monitors().zip(cx.primary_display().or_else(|| displays.first().cloned())) {
-        let scale = crate::sys::desktop_scale(display.bounds());
         return monitors
             .iter()
             .map(|&(x, y, w, h)| PlacementScreen {
-                bounds: (x as f32 / scale, y as f32 / scale, w as f32 / scale, h as f32 / scale),
+                bounds: (x as f32, y as f32, w as f32, h as f32),
                 target: TargetScreen { display: Some(display.id()), monitor: Some((x, y, w, h)) },
             })
             .collect();
@@ -145,30 +145,141 @@ pub fn opens_centered_on(bounds: Bounds<Pixels>, owner: (i32, i32, i32, i32)) ->
     startup(bounds, Startup::CenterOwner(owner))
 }
 
-/// `bounds` for a window that opens at a remembered position (`ApplySavedWindowState`: `WindowStartupLocation.Manual`
-/// and `Position`), whose origin is that position in GPUI pixels as [`remembered_position`] gave it. On X11 the window's
-/// frame's top left corner is put there before the window is mapped ([`Startup::Manual`]), as Avalonia's X11 backend
-/// does; GPUI there creates the window at the origin it is given but leaves it to the window manager, which places it
-/// where it likes (#1243). Returns `bounds`; nothing changes on the other platforms.
-pub fn opens_at_saved_position(bounds: Bounds<Pixels>, cx: &App) -> Bounds<Pixels> {
-    let Some(display) = cx.primary_display().or_else(|| cx.displays().first().cloned()) else { return bounds };
-    if crate::sys::monitors().is_none() {
-        return bounds;
+/// Bounds of client `size` for a window that opens at a remembered position (`ApplySavedWindowState`:
+/// `WindowStartupLocation.Manual` and `Position`), `position` as [`remembered_position`] gave it. On X11 that is the
+/// frame's top left corner in desktop pixels, which is put there before the window is mapped ([`Startup::Manual`]), as
+/// Avalonia's X11 backend does; GPUI there creates the window at the origin it is given but leaves it to the window
+/// manager, which places it where it likes (#1243). Elsewhere it is the origin of GPUI's bounds, given as it is.
+pub fn opens_at_saved_position(position: (i32, i32), size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
+    let (x, y) = position;
+    let gpui_px = |scale: f32| Bounds { origin: gpui::point(gpui::px(x as f32 / scale), gpui::px(y as f32 / scale)), size };
+    let display = cx.primary_display().or_else(|| cx.displays().first().cloned());
+    match display.filter(|_| crate::sys::monitors().is_some()) {
+        Some(display) => startup(gpui_px(crate::sys::desktop_scale(display.bounds())), Startup::Manual(position)),
+        None => gpui_px(1.0),
     }
-    let scale = crate::sys::desktop_scale(display.bounds());
-    let desktop = |v: Pixels| (f32::from(v) * scale).round() as i32;
-    startup(bounds, Startup::Manual((desktop(bounds.origin.x), desktop(bounds.origin.y))))
 }
 
-/// The position to remember for a window (Avalonia's `Window.Position`, saved by `SaveWindowState`) in GPUI pixels,
-/// where GPUI's own bounds don't give it: on X11, its frame's top left corner, which is where Avalonia's X11 backend puts
-/// the position and where [`opens_at_saved_position`] puts it back. GPUI's X11 backend takes its bounds' origin from
-/// each `ConfigureNotify`, which for a window in a frame is the client area's place inside the frame, so that origin
-/// can't be saved there. `None` elsewhere, where the caller keeps the origin of GPUI's bounds as before.
-pub fn remembered_position(window: &gpui::Window) -> Option<(f32, f32)> {
-    let (x, y, _, _) = crate::sys::frame_rect(window)?;
-    let scale = window.scale_factor();
-    (scale > 0.0).then(|| (x as f32 / scale, y as f32 / scale))
+/// [`opens_at_saved_position`] where `ApplySavedWindowState` puts a window that keeps a `WindowState` (History, Image
+/// history, OCR): at its remembered `location` when that isn't (0,0) (`Location.IsEmpty`) and is on a screen
+/// ([`placement_screens`], `Screens.ScreenFromPoint`); `None` leaves the window where it starts.
+pub fn at_saved_location(location: (i32, i32), size: Size<Pixels>, cx: &App) -> Option<Bounds<Pixels>> {
+    let screens: Vec<_> = placement_screens(cx).iter().map(|s| s.bounds).collect();
+    saved_location_on_screen(location, &screens).then(|| opens_at_saved_position(location, size, cx))
+}
+
+/// Where the main window's `RestoreWindowBounds` puts it, a window of client `size` that draws its own title bar: at
+/// its remembered `location` when that isn't (0,0) (`Point.IsEmpty`) and the window there meets a screen (`IsOnScreen`:
+/// its rectangle intersects one). On Windows `location` is the frame's top left corner in desktop pixels, as Avalonia
+/// keeps `Position` and [`remembered_frame_position`] gives it, and the screens are the monitors' work areas; GPUI is
+/// given the client origin that puts the frame there ([`client_origin`]). On X11 it is placed as
+/// [`opens_at_saved_position`] does. Elsewhere `location` is GPUI's own origin. `None` leaves the window where it starts.
+pub fn at_saved_frame_position_with_own_title_bar(location: (i32, i32), size: Size<Pixels>, cx: &App) -> Option<Bounds<Pixels>> {
+    if location == (0, 0) {
+        return None;
+    }
+    let metrics: Vec<DisplayMetrics> = cx.displays().iter().filter_map(|d| crate::sys::display_metrics(d.id(), d.visible_bounds())).map(DisplayMetrics::own_title_bar).collect();
+    if metrics.is_empty() {
+        return at_saved_location_meeting_a_screen(location, size, cx);
+    }
+    let client = (f32::from(size.width), f32::from(size.height));
+    let on = |m: &&DisplayMetrics| {
+        let (w, h) = frame_size(**m, client);
+        let (ax, ay, aw, ah) = m.area;
+        rect_meets_a_screen((location.0 as f32, location.1 as f32, w as f32, h as f32), &[(ax as f32, ay as f32, aw as f32, ah as f32)])
+    };
+    let m = *metrics.iter().find(on)?;
+    let (x, y) = client_origin(m, location);
+    let (w, h) = (client_length(client.0, m.scale), client_length(client.1, m.scale));
+    Some(Bounds::new(gpui::point(gpui::px(x), gpui::px(y)), gpui::size(gpui::px(w), gpui::px(h))))
+}
+
+/// The position to remember for a window that [`at_saved_frame_position_with_own_title_bar`] puts back: on Windows its
+/// frame's top left corner in desktop pixels (`GetWindowRect`, Avalonia's `Position`), on X11 [`remembered_position`];
+/// `None` elsewhere, where the caller keeps the origin of GPUI's bounds.
+pub fn remembered_frame_position(window: &gpui::Window) -> Option<(i32, i32)> {
+    remembered_position(window).or_else(|| crate::native::window_rect(window).map(|(x, y, _, _)| (x, y)))
+}
+
+/// [`opens_at_saved_position`] at a remembered `location` when that isn't (0,0) and the window there, of client `size`,
+/// meets a screen (`IsOnScreen`); for [`at_saved_frame_position_with_own_title_bar`] where the frame isn't known before
+/// the window opens.
+fn at_saved_location_meeting_a_screen(location: (i32, i32), size: Size<Pixels>, cx: &App) -> Option<Bounds<Pixels>> {
+    let screens: Vec<_> = placement_screens(cx).iter().map(|s| s.bounds).collect();
+    // On X11 a position is in desktop pixels, so the size is too.
+    let scale = crate::sys::monitors().zip(cx.primary_display().or_else(|| cx.displays().first().cloned())).map_or(1.0, |(_, d)| crate::sys::desktop_scale(d.bounds()));
+    let rect = (location.0 as f32, location.1 as f32, f32::from(size.width) * scale, f32::from(size.height) * scale);
+    (location != (0, 0) && rect_meets_a_screen(rect, &screens)).then(|| opens_at_saved_position(location, size, cx))
+}
+
+/// Whether `rect` (x, y, width, height) shares an area with one of `screens` (`PixelRect.Intersects`: touching edges
+/// don't count).
+pub(crate) fn rect_meets_a_screen(rect: (f32, f32, f32, f32), screens: &[(f32, f32, f32, f32)]) -> bool {
+    let (x, y, w, h) = rect;
+    screens.iter().any(|&(sx, sy, sw, sh)| x < sx + sw && sx < x + w && y < sy + sh && sy < y + h)
+}
+
+/// Whether a remembered `location` is used: it isn't (0,0) and a screen's bounds hold it (right and bottom edges out).
+pub(crate) fn saved_location_on_screen(location: (i32, i32), screens: &[(f32, f32, f32, f32)]) -> bool {
+    let (x, y) = (location.0 as f32, location.1 as f32);
+    location != (0, 0) && screens.iter().any(|&(sx, sy, sw, sh)| x >= sx && y >= sy && x < sx + sw && y < sy + sh)
+}
+
+/// The position to remember for a window (Avalonia's `Window.Position`, saved by `SaveWindowState`) where GPUI's own
+/// bounds don't give it: on X11, its frame's top left corner in desktop pixels, as Avalonia's X11 backend keeps it (a
+/// `PixelPoint`) and where [`opens_at_saved_position`] puts it back. Desktop pixels keep every position exactly at any
+/// scale (an odd one at 2x has no whole GPUI pixel), and read the positions C# wrote. GPUI's X11 backend takes its
+/// bounds' origin from each `ConfigureNotify`, which for a window in a frame is the client area's place inside the
+/// frame, so that origin can't be saved there. `None` elsewhere, where the caller keeps the origin of GPUI's bounds.
+pub fn remembered_position(window: &gpui::Window) -> Option<(i32, i32)> {
+    crate::sys::frame_rect(window).map(|(x, y, _, _)| (x, y))
+}
+
+/// A window's normal placement to remember where GPUI keeps no restore rectangle (X11): its position
+/// ([`remembered_position`]) and client size, while it is neither maximized nor full screen. `None` otherwise, and on
+/// the other platforms, where GPUI's bounds give it.
+pub fn normal_placement(window: &gpui::Window) -> Option<((i32, i32), Size<Pixels>)> {
+    let position = remembered_position(window)?;
+    (!is_maximized(window) && !window.is_fullscreen()).then(|| (position, window.bounds().size))
+}
+
+/// A normal placement as `SaveNormalWindowSize` stores it: the position and the size, whole pixels.
+pub type SavedNormal = ((i32, i32), (i32, i32));
+
+/// What `SaveNormalWindowSize` keeps of a window as it moves and resizes, and whether it is maximized, sampled where
+/// GPUI keeps no restore rectangle and its maximized state can lag the window manager's (X11) ([`Self::sample`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TrackedPlacement {
+    /// The last normal placement seen: the frame's position (desktop pixels) and the client size (GPUI pixels).
+    pub normal: Option<((i32, i32), Size<Pixels>)>,
+    pub maximized: bool,
+}
+
+impl TrackedPlacement {
+    /// A window that opens maximized or not; its normal placement isn't known yet.
+    pub fn opening(maximized: bool) -> Self {
+        TrackedPlacement { normal: None, maximized }
+    }
+
+    /// Samples the window on X11 (`OnResized`, `OnPositionChanged`): a normal window's placement, and whether it is
+    /// maximized. Returns `false`, and changes nothing, elsewhere.
+    pub fn sample(&mut self, window: &gpui::Window) -> bool {
+        let Some(position) = remembered_position(window) else { return false };
+        self.maximized = is_maximized(window);
+        if !self.maximized && !window.is_fullscreen() {
+            self.normal = Some((position, window.bounds().size));
+        }
+        true
+    }
+
+    /// `SaveWindowState`: the normal position and size to remember (`None` keeps the saved ones: the window was never
+    /// seen normal), the size rounded as `SaveNormalWindowSize` does (`Math.Round`, halves to even), and whether it is
+    /// maximized.
+    pub fn to_save(&self) -> (Option<SavedNormal>, bool) {
+        let round = |v: Pixels| f32::from(v).round_ties_even() as i32;
+        let normal = self.normal.map(|(position, size)| (position, (round(size.width), round(size.height))));
+        (normal, self.maximized)
+    }
 }
 
 /// Whether the window is maximized, for remembering its normal placement: on X11 as the window manager has it now
@@ -455,6 +566,47 @@ mod tests {
         assert_eq!(unframed_origin(Startup::Manual((1700, 900)), &screens, (1500, 920)), Some((1700, 900)));
         assert_eq!(unframed_origin(Startup::Manual((-200, 10)), &screens, (1500, 920)), Some((-200, 10)));
         assert_eq!(unframed_origin(Startup::Manual((5, 6)), &[], (1500, 920)), Some((5, 6)));
+    }
+
+    #[test]
+    fn a_saved_location_is_used_when_it_is_set_and_on_a_screen() {
+        // Two 1920x1080 monitors at 2x in desktop pixels, as X11 lists them; the position is the frame's corner there.
+        let screens = [(0.0, 0.0, 1920.0, 1080.0), (1920.0, 0.0, 1920.0, 1080.0)];
+        assert!(saved_location_on_screen((1001, 37), &screens));
+        assert!(saved_location_on_screen((3839, 1079), &screens));
+        // `Location.IsEmpty`, the right and bottom edges, and a monitor that went.
+        assert!(!saved_location_on_screen((0, 0), &screens));
+        assert!(!saved_location_on_screen((3840, 10), &screens));
+        assert!(!saved_location_on_screen((10, 1080), &screens));
+        assert!(!saved_location_on_screen((-5, 10), &screens));
+        assert!(!saved_location_on_screen((5, 6), &[]));
+    }
+
+    #[test]
+    fn a_window_meets_a_screen_when_any_of_it_is_on_one() {
+        let screens = [(0.0, 0.0, 1920.0, 1080.0), (1920.0, 0.0, 1920.0, 1080.0)];
+        // Partly off the left edge, or with only its right part on screen, is still on screen (`IsOnScreen`).
+        assert!(rect_meets_a_screen((-800.0, 100.0, 900.0, 700.0), &screens));
+        assert!(rect_meets_a_screen((3800.0, 1000.0, 900.0, 700.0), &screens));
+        // Touching an edge, or on a monitor that went, is not.
+        assert!(!rect_meets_a_screen((-900.0, 100.0, 900.0, 700.0), &screens));
+        assert!(!rect_meets_a_screen((3840.0, 100.0, 900.0, 700.0), &screens));
+        assert!(!rect_meets_a_screen((100.0, 1080.0, 900.0, 700.0), &screens));
+        assert!(!rect_meets_a_screen((100.0, 100.0, 900.0, 700.0), &[]));
+    }
+
+    #[test]
+    fn a_tracked_placement_saves_the_last_normal_one_seen() {
+        // Opened maximized and never seen normal: the saved position and size stay, and it stays maximized.
+        let opened = TrackedPlacement::opening(true);
+        assert_eq!(opened.to_save(), (None, true));
+        // A normal window at an odd desktop position (2x): kept exactly. An odd client size at 2x rounds its half to
+        // even, as `Math.Round` does.
+        let normal = TrackedPlacement { normal: Some(((1001, 37), gpui::size(gpui::px(650.5), gpui::px(401.5)))), maximized: false };
+        assert_eq!(normal.to_save(), (Some(((1001, 37), (650, 402))), false));
+        // Maximized after that: the normal placement is kept for the next time it opens.
+        let maximized = TrackedPlacement { maximized: true, ..normal };
+        assert_eq!(maximized.to_save(), (Some(((1001, 37), (650, 402))), true));
     }
 
     #[test]

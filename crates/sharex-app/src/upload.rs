@@ -834,6 +834,10 @@ fn finish(
                 sharex_core::shell::open_url(&target);
             }
         }
+        // `TaskHelpers.OpenQRCode(Info.Result.ToString())`: the QR code window with the URL.
+        if after.contains(AfterUploadTasks::ShowQRCode) {
+            crate::qr_code_window::show(crate::qr_code_window::Start::Text(url.clone()), cx);
+        }
     }
     let kind = match item.data_kind {
         DataKind::Image => "Image",

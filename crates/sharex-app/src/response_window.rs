@@ -663,7 +663,7 @@ impl ResponseWindow {
             // so the text card sits 8 lower than on the other two pages (measured on the reference: 226 against 218).
             // Shown, it is a plain `TextBlock`: 13px SemiBold on an 18px line, wrapped.
             .child(div().when_some(self.format_error.clone(), |d, err| {
-                d.line_height(line_box(13.0, line_height)).text_color(hsla(p.task_cancel_border)).child(SharedString::from(err))
+                d.line_height(line_box(13.0, line_height)).text_color(hsla(p.task_cancel_border)).child(sharex_ui::line_text::wrapping(SharedString::from(err)))
             }))
             .child(editor_card(&self.response_text, false, p))
             .into_any_element()

@@ -667,7 +667,7 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
             let (for_curve, for_channel, changed_curve) = (settings.clone(), channel.clone(), changed.clone());
             form.full(move |_, _, _| curve_control(for_curve.clone(), for_channel.clone(), histogram, changed_curve.clone(), state.clone()));
             form.gap_before_next(6.0);
-            form.full(|_, _, _| div().text_size(px(11.0)).child(tr(s::AdjustmentEditor_CurvesHint)).into_any_element());
+            form.full(|_, _, _| div().text_size(px(11.0)).child(sharex_ui::line_text::wrapping(tr(s::AdjustmentEditor_CurvesHint))).into_any_element());
             form.gap_before_next(6.0);
             let (for_reset, reset_channel, changed_reset) = (settings.clone(), channel.clone(), changed.clone());
             form.full(move |_, _, cx| {
@@ -1078,6 +1078,7 @@ fn replace_color_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSett
                     let add: Rc<dyn Fn(Color, &mut App)> = Rc::new(move |c, cx| {
                         let _ = editor.update(cx, |v, _, cx| {
                             v.settings.swatches.push(crate::color_panels::setting_hex(c));
+                            v.panels_refreshed(crate::text_editing::Refresh::All);
                             cx.notify();
                         });
                     });

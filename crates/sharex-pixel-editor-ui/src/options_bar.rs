@@ -175,6 +175,8 @@ impl PixelEditorWindow {
                 .map(|item| {
                     let Item::Number { value, min, max, set, .. } = item else { return None };
                     let state = cx.new(|cx| InputState::new(window, cx).default_value(value.to_string()));
+                    // `NumericUpDown`: leaving it or Enter writes its text back, which clears its undo steps.
+                    sharex_ui::text_undo::number_box(&state, cx);
                     let (min, max, set): (i32, i32, OnInt) = (*min, *max, set.clone());
                     // `NumericUpDown`: each change of the text that is a number in the range is stored at once; the
                     // box shows whole numbers (`FormatString = "0"`) and stores `(int)Value`.

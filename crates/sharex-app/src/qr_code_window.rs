@@ -88,6 +88,7 @@ impl QrCodeWindow {
         // `TextBoxLinkHighlighter` over the content box: its URLs underlined in `ShareX.Brush.Link`.
         sharex_ui::text_links::underline(&text, cx);
         let size_box = cx.new(|cx| gpui::component::input::InputState::new(window, cx).default_value("0"));
+        sharex_ui::text_undo::number_box(&size_box, cx);
         let subs = vec![
             // `OnTextChanged`.
             cx.subscribe(&text, |this: &mut Self, _, e: &InputEvent, cx| {
