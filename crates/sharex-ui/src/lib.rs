@@ -225,7 +225,7 @@ pub mod fonts {
     /// Inter's vertical metrics, so the box only changes the look of its dots (#698). The kit still lays out, selects,
     /// hides from the clipboard and from assistive technology as it does with any masked box.
     pub const PASSWORD_MASK: &str = "ShareX Password Mask";
-    /// The file of [`PASSWORD_MASK`], under the SIL Open Font License like Inter.
+    /// The file of [`PASSWORD_MASK`], a modified Inter under the same SIL Open Font License (`assets/fonts/Inter-LICENSE.txt`).
     pub static PASSWORD_MASK_FILE: &[u8] = include_bytes!("../assets/fonts/ShareXPasswordMask.ttf");
 
     struct Loaded;
