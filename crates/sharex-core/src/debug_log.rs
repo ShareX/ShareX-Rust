@@ -124,11 +124,24 @@ pub fn log_panics() {
         };
         let thread = std::thread::current();
         let text = panic_message(thread.name(), info.payload_as_str().unwrap_or("Box<dyn Any>"), info.location(), &backtrace.to_string());
-        // A panic while the log is locked (inside a listener or the file write) must not wait for that lock.
-        match LOG.try_lock() {
-            Ok(mut log) => log.write_line(Local::now(), &text),
-            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().write_line(Local::now(), &text),
-            Err(std::sync::TryLockError::WouldBlock) => eprintln!("{text}"),
+        // Another thread may hold the log for a moment (a file write, the Debug log window's listener), so the lock is
+        // tried for up to 100 ms. A panic while this thread holds it (inside a listener or the file write) never gets
+        // it, and goes to the console after that instead of waiting for ever.
+        let mut written = false;
+        for _ in 0..50 {
+            match LOG.try_lock() {
+                Ok(mut log) => log.write_line(Local::now(), &text),
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().write_line(Local::now(), &text),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    continue;
+                }
+            }
+            written = true;
+            break;
+        }
+        if !written {
+            eprintln!("{text}");
         }
         previous(info);
     }));
@@ -137,17 +150,14 @@ pub fn log_panics() {
 /// The log message for a panic: `ERROR: Unhandled exception:`, as an error that reaches `DebugHelper.WriteException`
 /// is written, then the thread, the message, where it happened and the backtrace when there is one.
 fn panic_message(thread: Option<&str>, message: &str, location: Option<&std::panic::Location>, backtrace: &str) -> String {
-    let mut text = format!("ERROR: Unhandled exception:
-thread '{}' panicked", thread.unwrap_or("<unnamed>"));
+    let mut text = format!("ERROR: Unhandled exception:\nthread '{}' panicked", thread.unwrap_or("<unnamed>"));
     if let Some(l) = location {
         text.push_str(&format!(" at {}:{}:{}", l.file(), l.line(), l.column()));
     }
-    text.push_str(&format!(":
-{message}"));
+    text.push_str(&format!(":\n{message}"));
     let backtrace = backtrace.trim_end();
     if !backtrace.is_empty() && backtrace != "disabled backtrace" && backtrace != "unsupported backtrace" {
-        text.push_str(&format!("
-{backtrace}"));
+        text.push_str(&format!("\n{backtrace}"));
     }
     text
 }
@@ -166,15 +176,9 @@ mod tests {
     fn a_panic_is_written_as_an_unhandled_exception() {
         let location = std::panic::Location::caller();
         let text = panic_message(Some("main"), "index out of bounds", Some(location), "disabled backtrace");
-        assert_eq!(text, format!("ERROR: Unhandled exception:
-thread 'main' panicked at {}:{}:{}:
-index out of bounds", location.file(), location.line(), location.column()));
-        let text = panic_message(None, "boom", None, "   0: sharex::main
-");
-        assert_eq!(text, "ERROR: Unhandled exception:
-thread '<unnamed>' panicked:
-boom
-   0: sharex::main");
+        assert_eq!(text, format!("ERROR: Unhandled exception:\nthread 'main' panicked at {}:{}:{}:\nindex out of bounds", location.file(), location.line(), location.column()));
+        let text = panic_message(None, "boom", None, "   0: sharex::main\n");
+        assert_eq!(text, "ERROR: Unhandled exception:\nthread '<unnamed>' panicked:\nboom\n   0: sharex::main");
     }
 
     #[test]
