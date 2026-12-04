@@ -2656,9 +2656,12 @@ mod tests {
 
     #[test]
     fn resolve_ffmpeg_path_prefers_override_then_tools_then_path() {
+        // An override must be absolute on this platform: `/custom/...` has no drive on Windows, so
+        // `absolute_path` (like `Path.GetFullPath`) puts it on the current drive.
+        let custom = std::env::temp_dir().join("custom").join("bin").join("ffmpeg");
         let mut opts = FFmpegOptions {
             override_cli_path: true,
-            cli_path: "/custom/bin/ffmpeg".into(),
+            cli_path: custom.to_string_lossy().into_owned(),
             ..FFmpegOptions::default()
         };
         let resolved = resolve_ffmpeg_path_with(
@@ -2669,7 +2672,7 @@ mod tests {
             Some(OsStr::new("/usr/bin")),
             |_| true,
         );
-        assert_eq!(resolved, PathBuf::from("/custom/bin/ffmpeg"));
+        assert_eq!(resolved, custom);
 
         opts.override_cli_path = false;
         let resolved_personal_tools = resolve_ffmpeg_path_with(
