@@ -564,6 +564,17 @@ pub fn default_options_view(window: &mut Window, cx: &mut App) -> Entity<MouseHi
     cx.new(|cx| MouseHighlighterSettings::new(get, set, Rc::new(|_| true), true, window, cx))
 }
 
+/// `RefreshState`: the toggle reads Start or Stop, or, while a recording holds the highlighter, whether the user's
+/// highlighting stays on after it (Keep after recording) or not (Stop after recording).
+fn toggle_label(recording: bool, manually_active: bool) -> sharex_l10n::Key {
+    match (recording, manually_active) {
+        (true, true) => t::MouseHighlighter_StopAfterRecording,
+        (true, false) => t::MouseHighlighter_KeepAfterRecording,
+        (false, true) => t::MouseHighlighter_Stop,
+        (false, false) => t::MouseHighlighter_Start,
+    }
+}
+
 /// `MouseHighlighterWindow`: the Start / Stop button, the recording tip and the settings, one window at a time.
 pub struct MouseHighlighterWindow {
     settings: Entity<MouseHighlighterSettings>,
@@ -576,8 +587,7 @@ impl Render for MouseHighlighterWindow {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let active = crate::mouse_highlighter::is_active(cx);
-        // `RefreshState`: Start or Stop (screen recording isn't ported, so the recording texts don't show).
-        let label = tr(if active { t::MouseHighlighter_Stop } else { t::MouseHighlighter_Start });
+        let label = tr(toggle_label(crate::mouse_highlighter::is_recording_active(cx), active));
         let toggle = sharex_ui::a11y::name(sharex_ui::dialog::button("mh-toggle", &p), label).child(label).on_click(cx.listener(|_, _, _, cx| {
             let options = AppState::get(cx).config.default_task_settings.tools().mouse_highlighter_options;
             crate::mouse_highlighter::toggle(&options, cx);
@@ -651,6 +661,14 @@ pub fn show(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_toggle_says_what_happens_after_a_recording_while_one_holds_the_highlighter() {
+        assert_eq!(toggle_label(false, false), t::MouseHighlighter_Start);
+        assert_eq!(toggle_label(false, true), t::MouseHighlighter_Stop);
+        assert_eq!(toggle_label(true, false), t::MouseHighlighter_KeepAfterRecording);
+        assert_eq!(toggle_label(true, true), t::MouseHighlighter_StopAfterRecording);
+    }
 
     #[test]
     fn color_picker_has_alpha_and_no_eyedropper() {
