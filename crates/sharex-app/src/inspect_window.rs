@@ -5,7 +5,7 @@
 //!
 //! Other applications' windows are read on Windows, macOS and X11 (see `sharex_tools::inspect_window`), as
 //! sharex-session's plan for the window list says. A Wayland session has no backend yet, so the window opens there with
-//! an empty list and without the Pick buttons (D148).
+//! an empty list and without the Pick buttons (D149).
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
@@ -41,7 +41,7 @@ pub struct Property {
 }
 
 /// The properties `UpdateWindowInfo` lists, in order: the ten of a Win32 window; on X11 the instance name after the
-/// class name, and the window type and state atoms in place of the styles; on macOS no styles (D141, D148).
+/// class name, and the window type and state atoms in place of the styles; on macOS no styles (D141, D149).
 pub fn properties(d: &WindowDetails) -> Vec<Property> {
     properties_for(d, iw::style_rows())
 }
@@ -500,14 +500,14 @@ impl InspectWindow {
             .flex()
             .items_center()
             .gap(px(8.0))
-            // Not where this session can't read other applications' windows (Wayland, D148).
+            // Not where this session can't read other applications' windows (Wayland, D149).
             .when(self.lists_windows, |bar| {
                 bar.child(
                     toolbar_button("pick-window", i::REGION, tr(t::InspectWindowWindow_Pick_window), false, true, p)
                         .on_click(cx.listener(|this, _, window, cx| this.start_picking(true, window, cx))),
                 )
             })
-            // Not where there are no controls to pick inside a window (X11, D148).
+            // Not where there are no controls to pick inside a window (X11, D149).
             .when(self.lists_windows && iw::can_pick_controls(), |bar| {
                 bar.child(
                     toolbar_button("pick-control", i::POINTER, tr(t::InspectWindowWindow_Pick_control), false, true, p)
