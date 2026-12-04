@@ -483,7 +483,7 @@ impl AnimatedGifMakerWindow {
                 });
             }))
             .child(row(tr(s::AnimatedGifMakerWindow_Repeat_count), self.numeric(false, self.loop_animation, p, cx).into_any_element()))
-            .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(s::AnimatedGifMakerWindow_Zero_repeats_forever)));
+            .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(tr(s::AnimatedGifMakerWindow_Zero_repeats_forever))));
         let output = self.output.as_ref().filter(|o| o.is_file()).map(|o| {
             let path = o.clone();
             tool_panel(p)
@@ -509,7 +509,7 @@ impl AnimatedGifMakerWindow {
             .gap(px(12.0))
             .child(animation)
             .children(output)
-            .when(!self.message.trim().is_empty(), |d| d.child(tool_panel(p).child(div().text_color(hsla(p.text_secondary)).child(self.message.clone()))))
+            .when(!self.message.trim().is_empty(), |d| d.child(tool_panel(p).child(div().text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(self.message.clone())))))
     }
 
     fn preview_panel(&self, p: &Palette) -> impl IntoElement {

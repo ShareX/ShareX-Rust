@@ -458,7 +458,7 @@ impl ClipboardViewerWindow {
             .justify_center()
             .gap(px(if icon_size > 40.0 { 10.0 } else { 8.0 }))
             .child(icon(key, icon_size, p.text_secondary))
-            .child(div().max_w(px(360.0)).text_center().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text.into()))
+            .child(div().max_w(px(360.0)).text_center().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(text)))
     }
 
     fn formats_panel(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {

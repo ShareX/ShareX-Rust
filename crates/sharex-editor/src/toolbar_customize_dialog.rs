@@ -293,7 +293,7 @@ impl Render for ToolbarCustomizationDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
         let p = Theme::get(cx).palette.clone();
-        let caption = |text: String| div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(text);
+        let caption = |text: String| div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(text));
         let hover = hsla(p.control_background_hover);
         let button = |id: &'static str, label: &'static str, h: f32| {
             div()
@@ -498,7 +498,7 @@ impl Render for ToolbarCustomizationDialog {
                     .flex()
                     .items_center()
                     .gap(px(5.0))
-                    .child(div().flex_1().text_color(hsla(Rgba8::rgb(0xE81123))).children(validation))
+                    .child(div().flex_1().text_color(hsla(Rgba8::rgb(0xE81123))).children(validation.map(sharex_ui::line_text::wrapping)))
                     .child(
                         button("toolbar-ok", tr(s::ToolbarCustomizationDialogView_OK), 40.0)
                             .when(!can_save, |d| d.opacity(0.35))

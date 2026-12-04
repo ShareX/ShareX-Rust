@@ -667,7 +667,7 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
             let (for_curve, for_channel, changed_curve) = (settings.clone(), channel.clone(), changed.clone());
             form.full(move |_, _, _| curve_control(for_curve.clone(), for_channel.clone(), histogram, changed_curve.clone(), state.clone()));
             form.gap_before_next(6.0);
-            form.full(|_, _, _| div().text_size(px(11.0)).child(tr(s::AdjustmentEditor_CurvesHint)).into_any_element());
+            form.full(|_, _, _| div().text_size(px(11.0)).child(sharex_ui::line_text::wrapping(tr(s::AdjustmentEditor_CurvesHint))).into_any_element());
             form.gap_before_next(6.0);
             let (for_reset, reset_channel, changed_reset) = (settings.clone(), channel.clone(), changed.clone());
             form.full(move |_, _, cx| {

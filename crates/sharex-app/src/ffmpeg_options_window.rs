@@ -1574,7 +1574,7 @@ impl FfmpegOptionsWindow {
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(p.text))
-                            .child(summary),
+                            .child(sharex_ui::line_text::wrapping(summary)),
                     )
                     .child(hint_text(hint, p)),
             );
@@ -2293,7 +2293,7 @@ fn hint_text(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
         .text_size(px(12.0))
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(p.text_secondary))
-        .child(text.into())
+        .child(sharex_ui::line_text::wrapping(text))
 }
 
 impl Render for FfmpegOptionsWindow {

@@ -33,8 +33,9 @@ mod linux_platform;
 #[cfg(target_os = "macos")]
 mod macos_dialogs;
 mod dialog_types;
-// Used by GPUI's text system wrapper on Windows (`windows.rs`); tested on every platform.
-#[cfg_attr(not(windows), allow(dead_code))]
+// Used by GPUI's text system wrappers on Windows (`windows.rs`, the reordering) and Linux (`linux_platform.rs`, the
+// left-to-right marks), each its own part; tested on every platform.
+#[allow(dead_code)]
 mod bidi_layout;
 pub mod native;
 

@@ -128,14 +128,14 @@ fn action_button(id: &'static str, text: &'static str, primary: bool, command: &
             .text_color(hsla(fg))
             .hover(move |s| s.bg(hsla(start)))
             .active(|s| s.opacity(0.85))
-            .child(text)
+            .child(sharex_ui::line_text::wrapping(text))
     } else {
         base.scaled_border(2.0)
             .border_color(hsla(c::SECONDARY_BORDER))
             .text_color(hsla(c::TEXT))
             .hover(|s| s.bg(hsla(c::HOVER)).border_color(hsla(c::SECONDARY_BORDER_HOVER)))
             .active(|s| s.bg(hsla(c::PRESSED)))
-            .child(text)
+            .child(sharex_ui::line_text::wrapping(text))
     }
 }
 
@@ -154,7 +154,7 @@ fn link_button(id: &'static str, icon_key: &'static str, text: &str, command: &'
         .active(|s| s.bg(hsla(c::PRESSED)))
         .on_click(cx.listener(move |v, _, window, cx| v.execute(command, window, cx)))
         .child(icon(icon_key, 16.0, c::TEXT))
-        .child(div().flex_1().min_w_0().child(text.replace("...", "")))
+        .child(div().flex_1().min_w_0().child(sharex_ui::line_text::wrapping(text.replace("...", ""))))
 }
 
 /// A template button: the theme's plain `Button` (1px outline, radius 4, 24 high) with 7,2 padding and 0,0,4,4 margin.

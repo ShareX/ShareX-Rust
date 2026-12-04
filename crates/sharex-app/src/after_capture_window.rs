@@ -756,7 +756,7 @@ impl AfterCaptureWindow {
 
     /// The left card: the goals, the tasks the goal needs, the destination, the extras and the after upload tasks.
     fn options_card(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let caption = |text: &'static str| div().line_height(px(LINE)).font_weight(FontWeight::NORMAL).child(text);
+        let caption = |text: &'static str| div().line_height(px(LINE)).font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(text));
         let mut goals = div().flex().flex_col();
         for goal in self.goals.clone() {
             goals = goals.child(self.goal_option(goal, p, cx));

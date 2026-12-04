@@ -205,7 +205,7 @@ impl Render for IconPackPrompt {
                     .flex_col()
                     .gap(px(2.0))
                     .child(text_block(19.0, lh).text_color(hsla(p.text)).child(tr(m::IconPackPrompt_Title)))
-                    .child(text_block(13.0, lh).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::IconPackPrompt_Subtitle))),
+                    .child(text_block(13.0, lh).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(tr(m::IconPackPrompt_Subtitle)))),
             );
         let cards = div()
             .mx(px(18.0))
@@ -221,7 +221,7 @@ impl Render for IconPackPrompt {
             .flex()
             .items_center()
             .gap(px(16.0))
-            .child(text_block(11.0, lh).flex_1().min_w_0().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(m::IconPackPrompt_ChangeLater)))
+            .child(text_block(11.0, lh).flex_1().min_w_0().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(tr(m::IconPackPrompt_ChangeLater))))
             // `MinHeight="38"`, but the app `Button` style fixes the height at 40.
             .child(primary_button("pack-continue", tr(m::AfterCaptureWindow_Continue), 8.0, 40.0, 20.0, 6.0, &p).on_click(cx.listener(|this, _, window, cx| this.continue_(window, cx))));
 
