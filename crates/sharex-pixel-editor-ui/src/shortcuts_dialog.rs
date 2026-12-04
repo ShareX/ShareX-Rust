@@ -17,6 +17,7 @@ use sharex_ui::hsla;
 
 use crate::commands;
 use crate::window::PixelEditorWindow;
+use sharex_ui::text_undo::SetText as _;
 
 /// The command rows' boxes, by command id.
 type Boxes = Rc<RefCell<Vec<(&'static str, Entity<InputState>)>>>;
@@ -218,7 +219,7 @@ impl PixelEditorWindow {
             on_click: Rc::new(move |window, cx| {
                 for (id, input) in for_reset.borrow().iter() {
                     let standard = commands::get(id).and_then(|c| c.gesture).unwrap_or("").to_owned();
-                    input.update(cx, |s, cx| s.set_value(standard, window, cx));
+                    input.set_text(standard, window, cx);
                 }
             }),
         };

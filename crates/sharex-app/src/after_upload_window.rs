@@ -404,15 +404,15 @@ impl AfterUploadWindow {
         }
     }
 
-    fn open_file(&self) {
+    fn open_file(&self, cx: &mut App) {
         if let Some(path) = &self.task.file_path {
-            sharex_core::shell::open_path(path);
+            crate::tasks::open_file(path, cx);
         }
     }
 
-    fn open_folder(&self) {
+    fn open_folder(&self, cx: &mut App) {
         if let Some(path) = &self.task.file_path {
-            sharex_core::shell::show_in_explorer(path);
+            crate::tasks::open_folder_with_file(path, cx);
         }
     }
 
@@ -688,10 +688,20 @@ impl AfterUploadWindow {
         let url = self.task.url.as_deref().is_some_and(|u| !u.is_empty());
         let button = |id: &'static str, key: &'static str, tip: &'static str, enabled: bool| IconButton::new(id, key).icon_size(15.0).tooltip(tip).disabled(!enabled);
         let entity = cx.entity().downgrade();
-        let run = move |f: fn(&Self)| {
+        let run = {
+            let entity = entity.clone();
+            move |f: fn(&Self)| {
+                let entity = entity.clone();
+                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    let _ = entity.update(cx, |v, _| f(v));
+                }
+            }
+        };
+        // The ones that may show a message box, which needs the app.
+        let run_cx = move |f: fn(&Self, &mut App)| {
             let entity = entity.clone();
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                let _ = entity.update(cx, |v, _| f(v));
+                let _ = entity.update(cx, |v, cx| f(v, cx));
             }
         };
         div()
@@ -702,8 +712,8 @@ impl AfterUploadWindow {
             .child(button("after-upload-copy-image", i::IMAGE, tr(m::AfterUploadWindow_CopyImage), self.preview.is_some()).on_click(run(Self::copy_image)))
             .child(button("after-upload-copy-link", i::COPY, tr(m::AfterUploadWindow_CopySelectedFormat), !self.formats.is_empty()).on_click(run(Self::copy_selected)))
             .child(button("after-upload-open-link", i::EXTERNAL_LINK, tr(m::AfterUploadWindow_OpenLink), url).on_click(run(Self::open_link)))
-            .child(button("after-upload-open-file", i::FILE, tr(m::AfterUploadWindow_OpenFile), self.file_exists).on_click(run(Self::open_file)))
-            .child(button("after-upload-open-folder", i::FOLDER, tr(m::AfterUploadWindow_OpenContainingFolder), self.file_exists).on_click(run(Self::open_folder)))
+            .child(button("after-upload-open-file", i::FILE, tr(m::AfterUploadWindow_OpenFile), self.file_exists).on_click(run_cx(Self::open_file)))
+            .child(button("after-upload-open-folder", i::FOLDER, tr(m::AfterUploadWindow_OpenContainingFolder), self.file_exists).on_click(run_cx(Self::open_folder)))
             .child(div().flex_1())
             .child(
                 sharex_ui::a11y::name(sharex_ui::dialog::button("after-upload-close", p), tr(m::AfterUploadWindow_Close))

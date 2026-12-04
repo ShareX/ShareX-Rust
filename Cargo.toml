@@ -78,11 +78,12 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 
-# GPUI's Linux crate with two ShareX changes (docs/rust/DEPENDENCIES.md): it stays on the first Wayland seat (with a
-# second one, ShareX ignored the keyboard and mouse), and it hands drags with no files to ShareX, for dropped text
-# (#436). Move it to each new gpui-pre version; drop it once gpui-pre fixes Zed's issue 66735 and reports such drops.
+# GPUI's Linux crate with three ShareX changes (docs/rust/DEPENDENCIES.md): it stays on the first Wayland seat (with a
+# second one, ShareX ignored the keyboard and mouse), it hands drags with no files to ShareX, for dropped text (#436),
+# and it reads dropped file lists whole, also when the drop comes before the list (#254). Move it to each new gpui-pre
+# version; drop it once gpui-pre fixes Zed's issue 66735, reports such drops and reads file lists whole.
 [patch.crates-io]
-gpui-pre-linux = { git = "https://github.com/ShareX/gpui-pre-linux", rev = "d353bfa3a123ffa2ea42e32b3de3b8728e66b741" }
+gpui-pre-linux = { git = "https://github.com/ShareX/gpui-pre-linux", rev = "efd946b14eae99c7ea5c4f8b8305c75f26e3e113" }
 
 [profile.dev]
 # Keep workspace crates at opt-level 0 for fast incremental UI rebuilds; hot imaging/rendering workspace crates and
