@@ -9,7 +9,7 @@ touched. States: `not started`, `in progress`, `working`, `checked` (compared ag
 | Session detection and backend plan (`sharex-session`) | Jaex | working, tested on 9 recorded desktops | probe Wayland globals; add fixtures from real GNOME, KDE and Sway sessions | 2026-11-20 |
 | Native Wayland capture (`ext-image-copy-capture`, `wlr-screencopy`, KWin, portal) | Jaex | not started (xcap and the portal today) | spike and TTIO measure, R005 | 2026-11-20 |
 | Region overlay on Wayland (layer-shell, per-output surfaces) | Jaex | not started (GPUI windows today) | decide GPUI or own renderer for the overlay (R004 §11.1 item 7) | 2026-11-20 |
-| Global hotkeys on Linux (GlobalShortcuts portal, trigger client) | Jaex | not started | `sharex-ipc` and the trigger binary | 2026-11-20 |
+| Global hotkeys on Linux (GlobalShortcuts portal, trigger client) | Jaex | working: X11 grabs, the GlobalShortcuts portal with Hyprland binding sync, and `sharex-trigger`, shipped in the release packages (HK-04) | test on KDE and GNOME Wayland | 2026-12-05 |
 | Windows | Michael | builds; main window, Image Editor and Region Capture checked at 100% scaling | multi-monitor and mixed DPI | 2026-11-20 |
 | macOS | Michael | builds in CI | first run on a Mac | 2026-11-20 |
 | Visual parity tooling (`benchmarking/parity`) | Michael | working: `compare`, `align`, `batch` (composites, zoomed crops, row alignment, `report.md`) and `publish` (one sticky PR comment, run locally) | per-platform capture step and a folder of reference screenshots (#190) | 2026-11-20 |
