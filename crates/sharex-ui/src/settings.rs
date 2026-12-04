@@ -170,7 +170,8 @@ impl Row {
     }
 
     /// A `Button.compact` after a [`Row::size`]'s boxes, labelled `text`, that runs `action` (Reset, which puts both
-    /// back to their defaults). The boxes then show what it stored.
+    /// back to their defaults). The boxes then show what it stored, except one that was emptied while it already held
+    /// that value: it stays empty, as C#'s does, since its binding pushes no value that didn't change (D079).
     pub fn reset(self, text: impl Into<SharedString>, action: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         match self {
             Row::Size { label, width, height, enabled, .. } => Row::Size { label, width, height, reset: Some((text.into(), Rc::new(action))), enabled },
@@ -418,6 +419,8 @@ impl Row {
                         out.push(spec.text(cx));
                     }
                 }
+                // The `×` is a `TextBlock` of its own, which C#'s search reads too.
+                out.push(CROSS.to_string());
                 out.extend(reset.as_ref().map(|(l, _)| l.to_string()));
             }
             Row::Buttons { buttons, .. } | Row::TextButtons { buttons, .. } => out.extend(buttons.iter().map(|(l, _)| l.to_string())),
@@ -2381,14 +2384,14 @@ mod tests {
         let spec = |v: f64| NumberSpec::new(50.0, 500.0, move |_| v, |_, _| {});
         let row = Row::size("Thumbnail size:", spec(200.0), spec(150.0)).reset("Reset", |_, _| {});
         assert!(matches!(&row, Row::Size { reset: Some((r, _)), .. } if r == "Reset"));
-        // The search reads the label, both boxes' values and the button, as C#'s reads every text in the card.
+        // The search reads the label, both boxes' values, the × and the button, as C#'s reads every text in the card.
         let mut texts = Vec::new();
         cx.update(|cx| row.search_texts(Some(cx), &mut texts));
-        assert_eq!(texts, ["Thumbnail size:", "200", "150", "Reset"]);
+        assert_eq!(texts, ["Thumbnail size:", "200", "150", "×", "Reset"]);
         // Without `cx`, only the text that doesn't follow the settings.
         texts.clear();
         row.search_texts(None, &mut texts);
-        assert_eq!(texts, ["Thumbnail size:", "Reset"]);
+        assert_eq!(texts, ["Thumbnail size:", "×", "Reset"]);
         assert_eq!(row.control_name(), "Thumbnail size:");
         let row = row.enabled_when(|_| false);
         cx.update(|cx| assert!(!row.is_enabled(cx)));
