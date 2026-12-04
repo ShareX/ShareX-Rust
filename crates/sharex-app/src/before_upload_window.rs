@@ -423,7 +423,7 @@ impl BeforeUploadWindow {
                     .gap(px(2.0))
                     // Avalonia rounds each line up to whole pixels: 25.3 to 26 and 17.3 to 18.
                     .child(div().text_size(px(19.0)).line_height(px(26.0)).text_color(hsla(p.accent_text)).child(tr(m::BeforeUploadWindow_Heading)))
-                    .child(div().line_height(px(LINE)).child(prompt(&self.file_name, destination))),
+                    .child(div().line_height(px(LINE)).child(sharex_ui::line_text::wrapping(prompt(&self.file_name, destination)))),
             )
     }
 
@@ -497,7 +497,7 @@ impl BeforeUploadWindow {
                         .items_center()
                         .gap(px(8.0))
                         .child(icon(i::FILE_TEXT, 48.0, faded))
-                        .child(div().max_w(px(320.0)).line_height(px(LINE)).text_center().text_color(hsla(p.text_secondary)).child(text)),
+                        .child(div().max_w(px(320.0)).line_height(px(LINE)).text_center().text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(text))),
                 );
         };
         let render = preview.render.clone();

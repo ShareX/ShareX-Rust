@@ -123,7 +123,7 @@ impl Render for OAuthListenerWindow {
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(div().font_weight(FontWeight::NORMAL).child(tr(u::OAuthListenerWindow_Waiting_for_authorization_in_your_browser_to_complete)))
+            .child(div().font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(tr(u::OAuthListenerWindow_Waiting_for_authorization_in_your_browser_to_complete))))
             .child(sharex_ui::progress::indeterminate_bar_width(self.opened.elapsed(), bar_width, 5.0, &p, window));
         let cancel = content_text(dialog_button("cancel", tr(u::OAuthListenerWindow_Cancel), 96.0, false, true, &p).h(px(32.0)))
             .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)));

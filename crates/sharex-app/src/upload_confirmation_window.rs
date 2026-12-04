@@ -285,7 +285,7 @@ impl Render for UploadConfirmationWindow {
                     .flex_col()
                     .gap(px(14.0))
                     // The message's row is as tall as its text.
-                    .child(sharex_ui::size_to_content::text_block(15.0, lh).font_weight(FontWeight::NORMAL).child(self.texts.message.clone()))
+                    .child(sharex_ui::size_to_content::text_block(15.0, lh).font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(self.texts.message.clone())))
                     .child(sharex_ui::form::check_box("dont-show-again", self.texts.dont_show_again, checked, true, &p, move |on, _, cx| {
                         let _ = this.update(cx, |v, cx| {
                             v.dont_show_again = on;

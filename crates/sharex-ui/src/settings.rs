@@ -1910,7 +1910,7 @@ fn status_banner(text: String, busy: Option<std::time::Duration>, p: &sharex_the
         .text_color(hsla(p.text))
         .flex()
         .children(bar)
-        .child(div().flex_1().min_w_0().ml(px(8.0)).child(text))
+        .child(div().flex_1().min_w_0().ml(px(8.0)).child(crate::line_text::wrapping(text)))
         .into_any_element()
 }
 

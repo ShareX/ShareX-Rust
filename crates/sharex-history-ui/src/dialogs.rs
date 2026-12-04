@@ -338,7 +338,7 @@ impl HistoryView {
                                     cx.notify();
                                 })).font_weight(FontWeight::SEMIBOLD).self_start().my(px(0.0))),
                         )
-                        .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(status.clone()))
+                        .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(status.clone())))
                         .child(
                             buttons()
                                 .child(text_button("import-confirm", tr(s::HistoryWindows_Import), can_import, &p).when(can_import, |b| b.on_click(cx.listener(|this, _, _, cx| this.start_import(cx)))))
@@ -443,7 +443,7 @@ impl HistoryView {
                     .flex_col()
                     .gap(px(12.0))
                     .child(heading(title))
-                    .child(div().font_weight(FontWeight::NORMAL).child(message.clone()))
+                    .child(div().font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(message.clone())))
                     .children(input.as_ref().map(|i| sharex_ui::fields::text_box_for(&gpui::Focusable::focus_handle(i, cx), true, &p).child(div().flex_1().child(sharex_ui::text_menu::input(crate::widgets::input(i), i)))))
                     .child(
                         buttons()

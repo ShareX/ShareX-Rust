@@ -747,7 +747,7 @@ impl MainWindow {
                             .line_height(px(19.0))
                             .text_color(hsla(p.text_secondary))
                             .text_center()
-                            .child(description),
+                            .child(sharex_ui::line_text::wrapping(description)),
                     ),
             )
     }

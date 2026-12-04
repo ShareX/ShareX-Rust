@@ -1098,7 +1098,7 @@ impl OcrWindow {
                         .justify_center()
                         .gap(px(10.0))
                         .child(icon(i::WARNING, 34.0, p.task_cancel_border))
-                        .child(div().font_weight(FontWeight::NORMAL).text_size(px(13.0)).text_center().child(self.error.clone())),
+                        .child(div().font_weight(FontWeight::NORMAL).text_size(px(13.0)).text_center().child(sharex_ui::line_text::wrapping(self.error.clone()))),
                 )
             });
         // `MinHeight="34"` rows (42.5 device pixels at 125%, which Avalonia rounds up to 43) in a `StackPanel

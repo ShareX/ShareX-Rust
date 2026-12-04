@@ -797,7 +797,7 @@ impl Render for HotkeySettingsWindow {
                                     .child(icon(i::RESET, 20.0, p.accent_icon))
                                     .child(div().text_size(px(15.0)).child(tr(m::HotkeySettingsWindow_ResetHotkeysQuestion))),
                             )
-                            .child(div().font_weight(FontWeight::NORMAL).child(tr(m::HotkeySettingsWindow_ResetHotkeysDescription)))
+                            .child(div().font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(tr(m::HotkeySettingsWindow_ResetHotkeysDescription))))
                             .child(
                                 div()
                                     .flex()
