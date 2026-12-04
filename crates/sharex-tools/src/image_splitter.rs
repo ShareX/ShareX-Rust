@@ -104,10 +104,10 @@ pub fn split_image(image: &RgbaImage, rows: u32, columns: u32) -> Result<Vec<Spl
 /// `$"{originalFileName}{i + 1}.png"`: the name legacy writes piece `piece_index` (0-based) under,
 /// always PNG, with no padding and no separator between the name and the number.
 pub fn piece_file_name(original_file_path: &Path, piece_index: u32) -> String {
-    let original_file_name = original_file_path
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy();
+    // `Path.GetFileNameWithoutExtension` drops from the last dot, so a dotfile (`.hidden`) has an empty name, where
+    // `file_stem` keeps it whole.
+    let name = original_file_path.file_name().unwrap_or_default().to_string_lossy();
+    let original_file_name = name.rfind('.').map_or(&*name, |dot| &name[..dot]);
     format!("{original_file_name}{}.png", piece_index + 1)
 }
 
@@ -330,6 +330,9 @@ mod tests {
             piece_file_name(Path::new("no_extension"), 2),
             "no_extension3.png"
         );
+        // A dotfile's whole name is its extension (#147).
+        assert_eq!(piece_file_name(Path::new("/pics/.hidden"), 0), "1.png");
+        assert_eq!(piece_file_name(Path::new(".hidden.png"), 0), ".hidden1.png");
 
         // `Path.Combine(outputFolder, ...)`.
         let path = piece_output_path(Path::new("/out"), original, 3);
