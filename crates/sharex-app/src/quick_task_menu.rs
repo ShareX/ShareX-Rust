@@ -173,13 +173,14 @@ pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) +
         // Windows; the menu window opens on its monitor, so this does not move it across monitors.
         crate::platform::make_menu_popup(window, true, rect, cx);
         // The same on X11 (nothing elsewhere), as a pinned image is (#1166, #1169): no frame, off the taskbar, on top,
-        // focused by the window manager so the menu takes the keys, and moved to its place, which the window manager
-        // doesn't take from GPUI.
+        // moved to its place, which the window manager doesn't take from GPUI, and activated, so the menu takes the
+        // keys whether or not the window manager focuses a new window (GPUI's X11 windows ignore `focus`).
         sharex_ui::native::make_frameless(window, true);
         if let Some(rect) = rect
             && sharex_ui::native::wm_places_windows(window)
         {
             crate::platform::set_placed_window_rect(window, rect, cx);
+            window.activate_window();
         }
         cx.new(|_| QuickTaskMenuWindow { menu })
     });
@@ -218,7 +219,7 @@ fn place(menu: &Entity<FlyoutMenu>, size: gpui::Size<Pixels>, anchor: gpui::Poin
     // As wide as the menu lays out on that monitor, whatever the scale of the window that rendered last.
     let size = gpui::size(menu.read(cx).size_at(screen.scale, cx).width, size.height);
     // The window's own size places it, so it slides into the work area exactly.
-    let (width, height) = window_size(size, menu.read(cx).device_height(screen.scale, cx), screen.scale, screen.work.height);
+    let (width, height) = window_size(size, menu.read(cx).device_height(screen.scale, cx), screen.scale, work.3);
     let (x, y) = menu_origin(cursor, (width, height), ((width as f32 / 2.0).round() as i32, device(anchor.y)), work);
     let logical = gpui::size(size.width, px(height as f32 / screen.scale));
     let (bounds, display) = crate::actions_toolbar::placement((x, y), logical, cx)?;
