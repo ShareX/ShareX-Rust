@@ -4,8 +4,9 @@
 //! exist and are not the same task. Dropping on a zone combines the dragged image and that thumbnail's image in that
 //! orientation (`TaskHelpers.CombineImages`), with the default task settings.
 //!
-//! The window hears of its own drag from its drop target ([`sharex_ui::drop_target::DropEvent::OwnOver`]), which only
-//! Windows has; elsewhere a task's file can't be dragged out yet (#422), so there is nothing to combine.
+//! The window hears of its own drag from its drop target on Windows ([`sharex_ui::drop_target::DropEvent::OwnOver`]),
+//! and as a GPUI file drag that it started itself on X11 and Wayland (`MainWindow::render`). On macOS a task's file
+//! can't be dragged out yet (#422), so there is nothing to combine.
 
 use sharex_ui::border::ScaledBorder;
 use super::MainWindow;
