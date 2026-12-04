@@ -71,6 +71,9 @@ pub struct MonitorInfo {
     pub scale_factor: f32,
     /// Bounds in the platform's logical desktop coordinates, to match with UI displays.
     pub logical: (f32, f32, f32, f32),
+    /// The system's id of the monitor (xcap's `Monitor::id`; on macOS the `CGDirectDisplayID`, which GPUI's display
+    /// ids are too), 0 when unknown.
+    pub id: u32,
 }
 
 /// A visible top-level window.
@@ -232,7 +235,7 @@ fn monitor_infos(list: &[xcap::Monitor]) -> Result<Vec<MonitorInfo>> {
         let scale = m.scale_factor().unwrap_or(1.0);
         let raw = (m.x()?, m.y()?, m.width()?, m.height()?);
         let (bounds, logical) = monitor_geometry(std::env::consts::OS, raw, scale, max_scale);
-        out.push(MonitorInfo { name: m.name().unwrap_or_default(), primary: m.is_primary().unwrap_or(false), bounds, scale_factor: scale, logical });
+        out.push(MonitorInfo { id: m.id().unwrap_or(0), name: m.name().unwrap_or_default(), primary: m.is_primary().unwrap_or(false), bounds, scale_factor: scale, logical });
     }
     Ok(out)
 }
@@ -480,8 +483,8 @@ mod tests {
     #[test]
     fn compose_places_and_resizes_monitors() {
         let infos = [
-            MonitorInfo { name: "a".into(), primary: true, bounds: PixelRect { x: -20, y: 0, width: 20, height: 10 }, scale_factor: 1.0, logical: (0.0, 0.0, 0.0, 0.0) },
-            MonitorInfo { name: "b".into(), primary: false, bounds: PixelRect { x: 0, y: -4, width: 16, height: 12 }, scale_factor: 1.0, logical: (0.0, 0.0, 0.0, 0.0) },
+            MonitorInfo { id: 0, name: "a".into(), primary: true, bounds: PixelRect { x: -20, y: 0, width: 20, height: 10 }, scale_factor: 1.0, logical: (0.0, 0.0, 0.0, 0.0) },
+            MonitorInfo { id: 0, name: "b".into(), primary: false, bounds: PixelRect { x: 0, y: -4, width: 16, height: 12 }, scale_factor: 1.0, logical: (0.0, 0.0, 0.0, 0.0) },
         ];
         let shots = vec![noise(20, 10, 1), noise(8, 6, 2)];
         let bounds = infos[0].bounds.union(&infos[1].bounds);
@@ -543,7 +546,7 @@ mod tests {
     }
 
     fn monitor(logical: (f32, f32, f32, f32), bounds: PixelRect) -> MonitorInfo {
-        MonitorInfo { name: String::new(), primary: false, bounds, scale_factor: 1.5, logical }
+        MonitorInfo { id: 0, name: String::new(), primary: false, bounds, scale_factor: 1.5, logical }
     }
 
     /// Two 2560 x 1440 monitors side by side at 1.5x: xcap says 1706 wide, so the second starts at round(1706 * 1.5)

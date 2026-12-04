@@ -87,6 +87,8 @@ pub struct LogicalRect {
 /// What GPUI reports for a display.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GpuiDisplay {
+    /// GPUI's id of the display.
+    pub id: u64,
     pub bounds: LogicalRect,
     pub working_area: LogicalRect,
 }
@@ -1194,7 +1196,7 @@ mod tests {
         // Monitors are listed by number, whatever order Windows enumerates them in.
         assert!(report.text.find("Monitor 1 (primary)").unwrap() < report.text.find(&format!("{NL}Monitor 2{NL}")).unwrap());
         assert_eq!(report.monitors.iter().map(|m| m.number).collect::<Vec<_>>(), vec![1, 2]);
-        let gpui = GpuiDisplay {
+        let gpui = GpuiDisplay { id: 0,
             bounds: LogicalRect { x: 1280.0, y: -133.33, width: 1706.67, height: 960.0 },
             working_area: LogicalRect { x: 1280.0, y: -133.33, width: 1706.67, height: 928.5 },
         };
