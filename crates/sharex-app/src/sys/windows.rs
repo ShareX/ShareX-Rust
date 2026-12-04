@@ -10,6 +10,20 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList, TBPF_NOPROGRESS};
 
+/// The user's UI language (`CultureInfo.CurrentUICulture`): the user's locale name, `en` when there is none.
+pub fn system_language() -> String {
+    unsafe extern "system" {
+        fn GetUserDefaultLocaleName(name: *mut u16, len: i32) -> i32;
+    }
+    let mut buf = [0u16; 85];
+    // SAFETY: `buf` is writable for the length passed; the call writes at most that many characters.
+    let n = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
+    if n > 1 {
+        return String::from_utf16_lossy(&buf[..n as usize - 1]);
+    }
+    "en".into()
+}
+
 /// The system accent color (`UIColorType.Accent`), or `None` where `UISettings` is unavailable.
 pub fn system_accent_color() -> Option<Rgba8> {
     let settings = UISettings::new().ok()?;
