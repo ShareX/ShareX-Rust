@@ -374,15 +374,16 @@ impl QualityForm {
                             cx.notify();
                         }
                     }
-                    // `NumericUpDown` shows the value it took (clamped to its range) once it loses the focus.
-                    InputEvent::Blur => {
+                    // `NumericUpDown` shows the value it took (clamped to its range) once it loses the focus. GPUI also
+                    // blurs when the window is deactivated, where Avalonia keeps the focus: the box is left as it is.
+                    InputEvent::Blur if !gpui::Focusable::focus_handle(input.read(cx), cx).is_focused(window) => {
                         let shown = q.get().to_string();
                         if input.read(cx).value().trim() != shown {
                             input.update(cx, |state, cx| state.set_value(shown, window, cx));
                         }
                     }
                     // Enter goes on to the dialog, whose default button takes it.
-                    InputEvent::PressEnter { .. } | InputEvent::Focus => {}
+                    InputEvent::Blur | InputEvent::PressEnter { .. } | InputEvent::Focus => {}
                 }
             });
             QualityForm { quality, input, slider_focus: cx.focus_handle().tab_stop(true), slider: Default::default(), _change: change }
