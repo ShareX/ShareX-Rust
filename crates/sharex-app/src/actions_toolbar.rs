@@ -324,7 +324,10 @@ pub(crate) fn placement_on(m: &sharex_capture::MonitorInfo, physical: (i32, i32)
     let scale = m.scale_factor.max(0.1);
     let displays = cx.displays();
     let all: Vec<Bounds<Pixels>> = displays.iter().map(|d| d.bounds()).collect();
-    let display = crate::notification::match_display(m.logical, &all).map(|i| displays[i].clone());
+    let ids: Vec<u64> = displays.iter().map(|d| u64::from(d.id())).collect();
+    let display = crate::notification::display_by_id(m.id, &ids, crate::sys::DISPLAY_IDS_ARE_CAPTURE_IDS)
+        .or_else(|| crate::notification::match_display(m.logical, &all))
+        .map(|i| displays[i].clone());
     let base = display.as_ref().map_or(point(px(m.logical.0), px(m.logical.1)), |d| d.bounds().origin);
     let origin = point(base.x + px((physical.0 - m.bounds.x) as f32 / scale), base.y + px((physical.1 - m.bounds.y) as f32 / scale));
     (Bounds::new(origin, size), display.map(|d| d.id()))

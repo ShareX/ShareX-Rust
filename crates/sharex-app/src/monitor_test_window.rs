@@ -806,7 +806,7 @@ mod tests {
     }
 
     fn monitor(x: i32, primary: bool) -> MonitorInfo {
-        MonitorInfo { name: String::new(), primary, bounds: PixelRect { x, y: 0, width: 100, height: 100 }, scale_factor: 1.0, logical: (x as f32, 0.0, 100.0, 100.0) }
+        MonitorInfo { id: 0, name: String::new(), primary, bounds: PixelRect { x, y: 0, width: 100, height: 100 }, scale_factor: 1.0, logical: (x as f32, 0.0, 100.0, 100.0) }
     }
 
     #[test]
