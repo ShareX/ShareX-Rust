@@ -208,7 +208,7 @@ fn main() {
     let _socket_cleanup = listener.as_ref().map(sys::Listener::cleanup);
 
     let restart_args = raw_args.clone();
-    sharex_ui::application().run(move |cx| {
+    sharex_ui::run(move |cx| {
         gpui::init(cx);
         if let Some(detected) = forwarded_errors {
             sharex_app::show_forwarded_startup_errors(detected, cx);

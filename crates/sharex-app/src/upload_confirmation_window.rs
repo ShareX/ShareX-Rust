@@ -349,6 +349,51 @@ impl Render for UploadConfirmationWindow {
 mod tests {
     use super::*;
 
+    /// Prompts asked for at launch (`sharex -silent <folder>`) open in the order asked, before the platform's first
+    /// callback, which on X11 runs with GPUI's client borrowed (#1277). The test platform can't open windows, so each
+    /// prompt answers Cancel and the queue moves on to the next.
+    #[test]
+    fn prompts_asked_at_launch_open_in_order_before_a_borrowed_platform_callback() {
+        let (platform, opened, borrowed) = crate::sys::test_platform::SilentStartupPlatform::with_borrowed_callback();
+        let application = gpui::Application::with_platform(platform);
+        // Stands for GPUI's window callback, which runs an update and so flushes whatever effects wait.
+        application.on_reopen(sharex_ui::launch::flush_effects);
+        let answers = Rc::new(RefCell::new(Vec::new()));
+        let answers_in = answers.clone();
+        sharex_ui::launch::run_on(application, move |cx| {
+            for kind in [Kind::MultiUpload(12), Kind::LargeFile, Kind::MultiUpload(30)] {
+                let answer = ask(kind, cx);
+                let answers = answers_in.clone();
+                cx.spawn(async move |_| {
+                    if let Ok(answer) = answer.recv().await {
+                        answers.borrow_mut().push((kind, answer.confirmed));
+                    }
+                })
+                .detach();
+            }
+        });
+        assert_eq!(borrowed.borrow().as_slice(), &[] as &[&str], "display reads or windows inside the borrowed callback");
+        let multi = Kind::MultiUpload(12).texts().title;
+        let large = Kind::LargeFile.texts().title;
+        assert_eq!(opened.borrow().as_slice(), &[multi.clone(), large, multi]);
+        assert_eq!(
+            answers.borrow().as_slice(),
+            &[(Kind::MultiUpload(12), false), (Kind::LargeFile, false), (Kind::MultiUpload(30), false)]
+        );
+    }
+
+    /// The same prompts started the way GPUI starts a launch callback, without [`sharex_ui::launch::run_on`], are left
+    /// for the platform's first callback: the panic of #1277 on X11.
+    #[test]
+    fn without_the_launch_flush_prompts_open_inside_a_borrowed_platform_callback() {
+        let (platform, opened, borrowed) = crate::sys::test_platform::SilentStartupPlatform::with_borrowed_callback();
+        let application = gpui::Application::with_platform(platform);
+        application.on_reopen(sharex_ui::launch::flush_effects);
+        application.run(|cx| drop(ask(Kind::MultiUpload(12), cx)));
+        assert_eq!(opened.borrow().len(), 1);
+        assert!(borrowed.borrow().contains(&"open_window"), "{:?}", borrowed.borrow());
+    }
+
     #[test]
     fn the_large_file_limit_follows_the_units() {
         assert_eq!(large_file_limit(100, false), Some(100_000_000));
