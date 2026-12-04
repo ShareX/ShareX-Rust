@@ -35,6 +35,8 @@ mod linux_open;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod x11;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod x11_record;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod linux_platform;
 #[cfg(target_os = "macos")]
 mod macos_dialogs;
