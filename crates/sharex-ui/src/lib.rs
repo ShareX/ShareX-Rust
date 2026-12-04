@@ -2,6 +2,7 @@
 //! ShareX controls (`ShareX.Avalonia/Theming/ControlStyles.axaml`).
 
 pub mod a11y;
+pub mod bidi;
 pub mod auto_complete;
 pub mod border;
 pub mod code_menu;

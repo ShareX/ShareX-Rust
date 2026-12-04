@@ -702,7 +702,7 @@ impl MainWindow {
                         .child(div().text_size(px(19.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(tr(m::MainWindow_ShareXHotkeys))),
                 )
                 // `TextWrapping="Wrap"`, centred: a long translation takes a second line.
-                .child(div().mx(px(8.0)).mb(px(8.0)).min_h(px(18.0)).text_center().text_color(hsla(p.text_secondary)).child(tr(m::MainWindow_HotkeyHint)))
+                .child(div().mx(px(8.0)).mb(px(8.0)).min_h(px(18.0)).text_center().text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(tr(m::MainWindow_HotkeyHint))))
                 .child(rows),
         )
     }

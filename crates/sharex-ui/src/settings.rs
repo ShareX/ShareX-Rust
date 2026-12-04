@@ -19,7 +19,7 @@ use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaSt
 use gpui::component::Sizable as _;
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
     Window,
 };
 use sharex_theme::Rgba8;
@@ -1341,7 +1341,8 @@ pub fn labeled_row(label: impl Into<SharedString>, label_width: f32, color: gpui
     let label: SharedString = label.into();
     // One row takes its tip, once.
     let tip = ROW_TIP.with(|t| t.borrow_mut().take());
-    let shown = ColumnLabel { text: label.clone(), width: label_width };
+    // Right-to-left text breaks its lines in reading order (#1269, #1291).
+    let shown = crate::line_text::wrapping(label.clone());
     let text = match &tip {
         Some(tip) if tip.shown => {
             let (id, text) = (SharedString::from(format!("{}-label", tip.key)), tip.text.clone());
@@ -1366,52 +1367,6 @@ pub fn labeled_row(label: impl Into<SharedString>, label_width: f32, color: gpui
         .child(div().w(px(label_width)).flex_none().font_weight(FontWeight::NORMAL).text_color(color).child(text))
         .child(control)
         .into_any_element()
-}
-
-/// A label in a column `width` wide. GPUI wraps a shaped line by where its glyphs are from the left, which cuts
-/// right-to-left text in the wrong places and draws part of it outside the column (#1269), so such text gets its
-/// lines here ([`wrap_words`]). Other text GPUI wraps itself.
-#[derive(IntoElement)]
-struct ColumnLabel {
-    text: SharedString,
-    width: f32,
-}
-
-impl RenderOnce for ColumnLabel {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        if !right_to_left(&self.text) {
-            return self.text;
-        }
-        let style = window.text_style();
-        let size = style.font_size.to_pixels(window.rem_size());
-        let shaper = window.text_system();
-        let width = |line: &str| f32::from(shaper.layout_line(line, size, &[style.to_run(line.len())], None).width);
-        SharedString::from(wrap_words(&self.text, self.width, width))
-    }
-}
-
-/// Whether `text` has right-to-left letters (Hebrew, Arabic and their presentation forms).
-fn right_to_left(text: &str) -> bool {
-    text.chars().any(|c| matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFC}'))
-}
-
-/// `text` in lines no wider than `width` by `measure`, broken at spaces. A wider word keeps a line to itself.
-fn wrap_words(text: &str, width: f32, mut measure: impl FnMut(&str) -> f32) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    for word in text.split(' ') {
-        match lines.last_mut() {
-            Some(line) => {
-                let longer = format!("{line} {word}");
-                if measure(&longer) > width {
-                    lines.push(word.to_string());
-                } else {
-                    *line = longer;
-                }
-            }
-            None => lines.push(word.to_string()),
-        }
-    }
-    lines.join("\n")
 }
 
 /// A settings `TextBox`'s input while the box is `enabled` or not. A disabled `TextBox` shows its text in
@@ -2092,20 +2047,6 @@ fn tree_chevron(color: Rgba8, expanded: bool) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn right_to_left_labels_wrap_in_reading_order() {
-        // One unit a character.
-        let wrap = |text: &str, width: f32| wrap_words(text, width, |line| line.chars().count() as f32);
-        assert_eq!(wrap("aa bb cc", 8.0), "aa bb cc");
-        assert_eq!(wrap("aa bb cc", 5.0), "aa bb\ncc");
-        assert_eq!(wrap("aaaaaaa bb", 5.0), "aaaaaaa\nbb");
-        assert_eq!(wrap("", 5.0), "");
-        assert!(right_to_left("\u{639}\u{646}\u{62F}:"));
-        assert!(right_to_left("\u{5E9}\u{5DC}"));
-        assert!(!right_to_left("Bei linkem Doppelklick:"));
-        assert!(!right_to_left("\u{65E5}\u{672C}\u{8A9E}"));
-    }
 
     #[gpui::test]
     fn a_row_tooltip_sees_whether_the_row_inside_it_is_enabled(cx: &mut gpui::TestAppContext) {
