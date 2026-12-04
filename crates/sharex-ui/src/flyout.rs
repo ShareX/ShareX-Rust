@@ -905,6 +905,13 @@ impl FlyoutMenu {
         }
     }
 
+    /// `MenuItem.Open()` on item `index` of this level from code (the tray menu's Capture item with
+    /// `TrayAutoExpandCaptureMenu`): its submenu opens with the item highlighted and nothing in the submenu, as a click
+    /// on it does. Nothing happens for an item without a submenu.
+    pub fn open_submenu(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.press_submenu(index, cx);
+    }
+
     /// A click on a submenu item of this level opens its submenu.
     fn press_submenu(&mut self, index: usize, cx: &mut Context<Self>) {
         let root = self.shared.borrow().root.clone();
