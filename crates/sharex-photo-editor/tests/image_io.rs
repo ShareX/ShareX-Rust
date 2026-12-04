@@ -105,6 +105,10 @@ fn encoders_still_write_what_csharp_writes() {
         let source = if opaque { image_io::flatten_onto(&translucent, Color::rgb(30, 60, 90)) } else { translucent };
         let path = dir.join(name);
         image_io::save_bitmap(&source, &path, 90, name == "lossless.webp").expect(name);
+        // The JPEG's tolerance would let 4:4:4 through; lossy WebP has none, so its pixels already show it is lossy.
+        if name == "jpeg.jpg" {
+            assert_eq!(jpeg_sampling(&std::fs::read(&path).unwrap()), [0x22, 0x11, 0x11], "{name} is 4:2:0");
+        }
         let ours = image_io::decode_image(&path).expect(name);
         let cs = &goldens.iter().find(|(n, _)| *n == format!("decode/cs_{name}")).expect("golden").1;
         let d = diff(ours.data(), &cs.rgba);
