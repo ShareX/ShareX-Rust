@@ -1099,6 +1099,14 @@ impl Render for ActionsToolbarWindow {
         div()
             .id("actions-toolbar")
             .track_focus(&self.focus)
+            // The toolbar menu opens in a window of its own, which may leave the keyboard focus here (X11, where the
+            // window manager gives the bar the focus as it is clicked): Escape closes that menu, as in the main window.
+            .on_key_down(|e: &gpui::KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" && crate::tray_menu::is_open(cx) {
+                    crate::tray_menu::close(cx);
+                    cx.stop_propagation();
+                }
+            })
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             // `Window.Background` and the frame both use the toolbar brush.
