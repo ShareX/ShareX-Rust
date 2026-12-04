@@ -27,6 +27,17 @@ pub(crate) fn desktop_wallpaper() -> Option<crate::DesktopWallpaper> {
     windows::desktop_wallpaper().map(|path| crate::DesktopWallpaper { path, layout: crate::WallpaperLayout::Fill })
 }
 
+/// The monitors' friendly names by device name (`Screen.DisplayName`); Windows only, empty elsewhere.
+#[cfg(target_os = "windows")]
+pub(crate) fn monitor_display_names() -> Vec<(String, String)> {
+    windows::display_names::monitor_display_names()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn monitor_display_names() -> Vec<(String, String)> {
+    Vec::new()
+}
+
 /// The last lookup, served at once on Linux and macOS, where a lookup runs the desktop's tools.
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(crate) mod wallpaper_cache;

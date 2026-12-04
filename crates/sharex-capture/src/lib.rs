@@ -210,6 +210,12 @@ fn close_monitor_gaps(infos: &mut [MonitorInfo]) {
     }
 }
 
+/// The monitors' friendly names (`Screen.DisplayName`, "DELL U2720Q") by their device names (`MonitorInfo::name`,
+/// `\\.\DISPLAY2`), where the system gives them (Windows); empty elsewhere.
+pub fn monitor_display_names() -> Vec<(String, String)> {
+    sys::monitor_display_names()
+}
+
 /// Lists the monitors.
 pub fn monitors() -> Result<Vec<MonitorInfo>> {
     if let Some(monitors) = sys::fallback_monitors() {
