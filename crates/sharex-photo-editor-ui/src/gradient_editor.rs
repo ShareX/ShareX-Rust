@@ -60,6 +60,27 @@ pub(crate) struct GradientEditorView {
     stop_focus: Vec<(FocusHandle, FocusHandle)>,
     add_focus: FocusHandle,
     editor: WindowHandle<PhotoEditorWindow>,
+    /// The heights of the content's children and of the stop rows, for the gaps their `StackPanel`s leave.
+    content_rows: sharex_ui::layout_round::Measured,
+    stop_heights: sharex_ui::layout_round::Measured,
+}
+
+/// The children of a vertical `StackPanel` with `spacing`, with the gaps Avalonia leaves between them at the window's
+/// scale: each child's origin rounds from the unrounded sum before it, so at 125% the 10 between the Gradient
+/// Editor's parts is 13, 13, 12, 13 device pixels where a flex gap leaves 12 each (#1407). The panel's own height is
+/// that sum rounded up.
+fn stack_panel(measured: &sharex_ui::layout_round::Measured, children: Vec<gpui::AnyElement>, spacing: f32, scale: f32) -> gpui::Div {
+    let count = children.len();
+    let gaps = measured.gaps(count, spacing, scale);
+    let heights: Option<Vec<f32>> = (0..count).map(|i| measured.size(i)).collect();
+    let trailing = heights.map_or(0.0, |h| {
+        let (gaps, extent) = sharex_ui::layout_round::stack(&h, spacing, scale);
+        (extent - h.iter().sum::<f32>() - gaps.iter().sum::<f32>()).max(0.0)
+    });
+    div().flex().flex_col().pb(px(trailing)).children(children.into_iter().enumerate().map(|(i, child)| {
+        let gap = if i == 0 { 0.0 } else { gaps[i - 1] };
+        div().relative().flex().flex_col().mt(px(gap)).child(child).child(measured.probe(i, false)).into_any_element()
+    }))
 }
 
 impl GradientEditorView {
@@ -80,6 +101,8 @@ impl GradientEditorView {
             stop_focus: Vec::new(),
             add_focus: cx.focus_handle().tab_stop(true),
             editor,
+            content_rows: Default::default(),
+            stop_heights: Default::default(),
         })
     }
 
@@ -115,7 +138,8 @@ impl GradientEditorView {
             let view = cx.entity().downgrade();
             let row = div()
                 .id(SharedString::from(format!("pe-gradient-preset-{i}")))
-                .min_h(px(22.0))
+                // `ListBoxItem` rounds its height up: 28 device pixels at 125%.
+                .min_h(controls::up(22.0))
                 .px(px(8.0))
                 .pt(px(1.0))
                 .pb(px(3.0))
@@ -189,7 +213,7 @@ impl GradientEditorView {
         let mut rows = Vec::new();
         for (i, stop) in stops.iter().enumerate() {
             let (gradient, view, editor) = (self.gradient.clone(), cx.entity().downgrade(), self.editor);
-            let swatch = div().w(px(28.0)).h(px(18.0)).scaled_border(1.0).border_color(hsla(GRAY)).bg(hsla(color8(stop.color)));
+            let swatch = div().w(controls::up(28.0)).h(controls::up(18.0)).scaled_border(1.0).border_color(hsla(GRAY)).bg(hsla(color8(stop.color)));
             let (color_focus, delete_focus) = self.stop_focus[i].clone();
             let color = controls::button_frame(SharedString::from(format!("pe-gradient-stop-color-{i}")), tr(s::GradientEditorDialog_StopColor), None)
                 .track_focus(&color_focus)
@@ -270,16 +294,18 @@ impl Render for GradientEditorView {
             v.rebuild_stops();
             cx.notify();
         }));
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(tr(s::GradientEditorDialog_Presets))
-            .child(list)
-            .child(self.name_form.clone())
-            .child(self.preview())
-            .child(div().flex().flex_col().gap(px(6.0)).children(rows))
-            .child(div().flex().child(sharex_ui::focus::tab_stop(add, true, &palette)))
+        // `StackPanel { Spacing = 10 }`, the stop rows a `StackPanel { Spacing = 6 }` in it.
+        let scale = window.scale_factor();
+        let stops = stack_panel(&self.stop_heights, rows, 6.0, scale);
+        let children = vec![
+            div().child(tr(s::GradientEditorDialog_Presets)).into_any_element(),
+            list.into_any_element(),
+            self.name_form.clone().into_any_element(),
+            self.preview().into_any_element(),
+            stops.into_any_element(),
+            div().flex().child(sharex_ui::focus::tab_stop(add, true, &palette)).into_any_element(),
+        ];
+        stack_panel(&self.content_rows, children, 10.0, scale)
     }
 }
 

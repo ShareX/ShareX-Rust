@@ -1068,9 +1068,10 @@ fn replace_preview_size(width: i32, height: i32) -> (i32, i32) {
     (((width as f32 * scale) as i32).max(1), ((height as f32 * scale) as i32).max(1))
 }
 
-/// A 40 x 18 swatch with a grey outline (`ReplaceColorEditor.Swatch`).
+/// A 40 x 18 swatch with a grey outline (`ReplaceColorEditor.Swatch`), rounded up as a desired size is (23 device
+/// pixels high at 125%).
 fn swatch(color: Color) -> gpui::Div {
-    div().flex_none().w(px(40.0)).h(px(18.0)).scaled_border(1.0).border_color(hsla(sharex_theme::Rgba8::rgb(0x808080))).bg(hsla(sharex_theme::Rgba8 { r: color.r, g: color.g, b: color.b, a: color.a }))
+    div().flex_none().w(crate::controls::up(40.0)).h(crate::controls::up(18.0)).scaled_border(1.0).border_color(hsla(sharex_theme::Rgba8::rgb(0x808080))).bg(hsla(sharex_theme::Rgba8 { r: color.r, g: color.g, b: color.b, a: color.a }))
 }
 
 /// `ReplaceColorEditor`: the sampling tools and colour, Fuzziness, the preview of the selection or the image (which
@@ -1201,13 +1202,14 @@ fn replace_color_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSett
                 .id("pe-replace-preview")
                 .relative()
                 .flex_none()
-                .w(px(w))
-                .h(px(h))
+                // Its size rounds up as a desired size does: 135 is 203 device pixels at 150%.
+                .w(crate::controls::up(w))
+                .h(crate::controls::up(h))
                 .bg(gpui::black())
                 .cursor(gpui::CursorStyle::Crosshair)
                 .tip_styled(tr(s::ReplaceColorEditor_ClickToSample), crate::window::tooltip_style())
                 .child(gpui::canvas(move |b, _, _| for_bounds.set(b), |_, _, _, _| {}).absolute().size_full())
-                .children(shown.borrow().current().map(|image| gpui::img(gpui::ImageSource::Render(image)).absolute().inset_0().w(px(w)).h(px(h))))
+                .children(shown.borrow().current().map(|image| gpui::img(gpui::ImageSource::Render(image)).absolute().inset_0().size_full()))
                 .on_any_mouse_down(cx.listener(move |_, e: &gpui::MouseDownEvent, _, cx| {
                     let b = bounds.get();
                     let (x, y, w, h) = (f32::from(e.position.x - b.origin.x), f32::from(e.position.y - b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
@@ -1234,11 +1236,12 @@ fn replace_color_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSett
                 let glyph = div().flex_none().size(px(14.0)).rounded_full().flex().items_center().justify_center().map(|d| {
                     if on { d.bg(hsla(accent)).child(div().size(px(6.0)).rounded_full().bg(gpui::black())) } else { d.scaled_border(1.0).border_color(hsla(sharex_theme::Rgba8::rgb(0x8A8A8A))) }
                 });
-                // A radio button 22 high, its 14 px circle centred in a 20 px box 2 before the text (measured).
+                // A radio button 22 high (rounded up: 28 device pixels at 125%), its 14 px circle centred in a 20 px
+                // box 2 before the text (measured).
                 let radio = div()
                     .id(id)
                     .track_focus(&focus[if image { 5 } else { 4 }])
-                    .h(px(22.0))
+                    .h(crate::controls::up(22.0))
                     .flex()
                     .items_center()
                     .gap(px(2.0))
@@ -1255,13 +1258,19 @@ fn replace_color_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSett
                 sharex_ui::focus::tab_stop(radio, true, &palette)
             };
             let on_image = show_image.get();
-            // `StackPanel { Spacing = 6 }`: the frame, then the two radio buttons centred 16 apart.
+            // `StackPanel { Spacing = 6 }`: the frame, then the two radio buttons centred 16 apart. Its height is the
+            // unrounded sum rounded up: 169 + 7.5 + 28 is 205 device pixels at 125%, a pixel under the radios.
+            let scale = window.scale_factor();
+            let sizes = [f32::from(crate::controls::up(h)), f32::from(crate::controls::up(22.0))];
+            let (gaps, extent) = sharex_ui::layout_round::stack(&sizes, 6.0, scale);
+            let trailing = (extent - sizes.iter().sum::<f32>() - gaps[0]).max(0.0);
             div()
                 .flex_1()
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(gaps[0]))
+                .pb(px(trailing))
                 .child(frame)
                 .child(div().flex().gap(px(16.0)).child(radio("pe-replace-selection", s::ReplaceColorEditor_Selection, !on_image, false, cx)).child(radio("pe-replace-image", s::ReplaceColorEditor_Image, on_image, true, cx)))
                 .into_any_element()
@@ -1285,9 +1294,10 @@ fn header_row(text: &'static str) -> AnyElement {
     div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(sharex_theme::Rgba8::rgb(0xEDEDED))).child(text).into_any_element()
 }
 
-/// A `Border.hsep`: a 1 px divider 4 in from each side and 4 above and below.
+/// A `Border.hsep`: a 1 px divider 4 in from each side and 4 above and below. Its height rounds up as a desired size
+/// does, and the fill covers it: 2 device rows at 125% and 150% (#1407), where GPUI would round 1.25 down to 1.
 fn hsep_row() -> AnyElement {
-    div().flex_1().mx(px(4.0)).my(px(4.0)).h(px(1.0)).bg(hsla(sharex_theme::photo_editor::colors::DIVIDER)).into_any_element()
+    div().flex_1().mx(px(4.0)).my(px(4.0)).h(crate::controls::up(1.0)).bg(hsla(sharex_theme::photo_editor::colors::DIVIDER)).into_any_element()
 }
 
 /// Fluent's `Expander`: a 48-high header with the text and a chevron, the content under it while open.

@@ -759,7 +759,14 @@ impl FormView {
                     .into_any_element()
             }
             // The grid cell holds it to the form's width, where it wraps (`MaxWidth = 380` within the cell).
-            Control::Note(text) => div().min_w_0().max_w(px(380.0)).text_color(hsla(c::TEXT_DIM)).child(sharex_ui::line_text::wrapping(text.clone())).into_any_element(),
+            // A `TextBlock`: at least its line, rounded up to device pixels (20 at 125%, where GPUI's line rounds to 19).
+            Control::Note(text) => div()
+                .min_w_0()
+                .max_w(px(380.0))
+                .min_h(controls::up(12.0 * sharex_ui::Theme::get(cx).line_height))
+                .text_color(hsla(c::TEXT_DIM))
+                .child(sharex_ui::line_text::wrapping(text.clone()))
+                .into_any_element(),
             Control::Color { value, title } => {
                 let argb = value.get();
                 let fill = Rgba8 { r: (argb >> 16) as u8, g: (argb >> 8) as u8, b: argb as u8, a: (argb >> 24) as u8 };
