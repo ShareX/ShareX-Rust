@@ -608,7 +608,9 @@ fn has_state(x: &X, id: u32, state: u32) -> bool {
 /// isn't an X window.
 pub fn is_maximized(window: &Window) -> Option<bool> {
     let (x, id) = target(window)?;
-    Some(has_state(x, id, x.atoms._NET_WM_STATE_MAXIMIZED_VERT) && has_state(x, id, x.atoms._NET_WM_STATE_MAXIMIZED_HORZ))
+    let reply = x.conn.get_property(false, id, x.atoms._NET_WM_STATE, AtomEnum::ATOM, 0, 64).ok()?.reply().ok()?;
+    let states: Vec<u32> = reply.value32().map(|v| v.collect()).unwrap_or_default();
+    Some(states.contains(&x.atoms._NET_WM_STATE_MAXIMIZED_VERT) && states.contains(&x.atoms._NET_WM_STATE_MAXIMIZED_HORZ))
 }
 
 /// Keeps the window above the others (`_NET_WM_STATE_ABOVE`) or not. Returns whether the window is an X window.

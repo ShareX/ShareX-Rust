@@ -673,9 +673,11 @@ impl PhotoEditorWindow {
             let (x, y) = frame.unwrap_or((f32::from(b.origin.x), f32::from(b.origin.y)));
             WindowShown::Normal(x, y, f32::from(b.size.width), f32::from(b.size.height))
         };
+        // On X11 GPUI's state can lag the maximized geometry it already reports: the window manager's is read.
+        let x11_maximized = frame.is_some() && sharex_ui::window_place::is_maximized(window);
         match window.window_bounds() {
-            WindowBounds::Windowed(b) => layout::save_window_state(&mut self.settings, normal(b)),
-            WindowBounds::Maximized(b) => {
+            WindowBounds::Windowed(b) if !x11_maximized => layout::save_window_state(&mut self.settings, normal(b)),
+            WindowBounds::Windowed(b) | WindowBounds::Maximized(b) => {
                 // GPUI keeps the bounds a maximized window restores to, which `SaveNormalWindowPlacement` stored while
                 // it was normal; on X11 those are the maximized bounds, so the last normal placement seen is kept.
                 let restore = if frame.is_some() { self.normal_placement } else { Some(normal(b)) };
