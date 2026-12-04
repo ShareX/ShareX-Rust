@@ -21,6 +21,17 @@ mod xdg_desktop_portal;
 // Built for tests everywhere, so its color conversion is tested on every system.
 #[cfg(any(target_os = "macos", test))]
 mod appkit;
+#[cfg(target_os = "macos")]
+mod macos_accessibility;
+#[cfg(target_os = "macos")]
+pub use macos_accessibility::request_hotkey_permission;
+
+/// Asks for what hotkeys on media keys need, where the system asks for it (macOS's Accessibility permission). Returns
+/// whether they have it; elsewhere nothing is needed.
+#[cfg(not(target_os = "macos"))]
+pub fn request_hotkey_permission() -> bool {
+    true
+}
 #[cfg(not(windows))]
 pub use other::*;
 
