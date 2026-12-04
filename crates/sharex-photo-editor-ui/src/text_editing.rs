@@ -60,14 +60,17 @@ impl LayerFocus {
 /// box's `TextChanged` and the type options don't), so until then they show the document as it was before the click:
 /// no row for the new layer in the Layers panel, and the layer that was active before it marked and shown in the
 /// panels (measured on the C# Photo editor: only Background until a commit; after Escape the layer is gone anyway).
-/// Our panels are drawn from the document each frame, so they leave the layer's row out for as long as the layers and
-/// the history are as the editing left them: a change recorded in the history (`Commit` and `AfterHistoryChange` end
-/// in `RefreshPanels`) or a change to the layers shows them as they are from then on. A click in the Layers panel
-/// doesn't (`SelectLayer` keeps its rows), nor does a snapshot or the history brush's source.
+/// Our panels are drawn from the document each frame, so they leave the layer's row out until C# would rebuild them:
+/// a change recorded in the history (`Commit` and `AfterHistoryChange` end in `RefreshPanels`), a change to the layers,
+/// a panel's own `RefreshPanels` ([`PanelFreeze::refreshed`]: a mask thumbnail, a channel or a path clicked), a group's
+/// expander (the panel's `Refresh`) or a change to the dock's groups (`PanelDock.Rebuild` refreshes every panel shown)
+/// shows them as they are from then on. A click in a row doesn't (`SelectLayer` keeps the rows), nor does a snapshot or
+/// the history brush's source.
 ///
 /// Only the Layers panel and the tab show the focus as it was (Background marked, its blend, opacity and locks in the
 /// header), until the focus changes: their controls act as C#'s do (the header's boxes on the active layer, its lock
-/// buttons on the layer they were drawn for, a row on its layer). The other panels show the document as it is, since
+/// buttons on the layer they were drawn for, a row on its layer). The tab is C#'s `RefreshTabs`, which runs with
+/// `RefreshPanels` and when the zoom or the documents open change. The other panels show the document as it is, since
 /// their controls act on the active layer where C#'s act on the layer they were made for (D136).
 #[derive(Clone, Debug)]
 pub(crate) struct PanelFreeze {
@@ -77,8 +80,14 @@ pub(crate) struct PanelFreeze {
     after: LayerFocus,
     layers: Vec<(LayerId, usize)>,
     history: HistoryMark,
-    /// The layers or the history changed: the row shows from then on.
-    shown_since: std::cell::Cell<bool>,
+    view: ViewMark,
+    /// `RefreshPanels` would have run, or the layers or the history changed: the Layers panel and the tab show the
+    /// document as it is from then on.
+    refreshed: std::cell::Cell<bool>,
+    /// The Layers panel alone was rebuilt (a group's expander, the dock).
+    panel_refreshed: std::cell::Cell<bool>,
+    /// The tabs alone were rebuilt (the zoom, the documents open).
+    tab_refreshed: std::cell::Cell<bool>,
 }
 
 /// Whether panel `id` shows the layers as before a new type layer while its text is edited ([`PanelFreeze`]): only the
@@ -95,9 +104,18 @@ fn history_mark(doc: &PhotoDocument) -> HistoryMark {
     (h.entries().len(), h.index(), h.current().map(|e| e.id()))
 }
 
+/// What else C# rebuilds the Layers panel or the tabs on: the dock's groups (their panels, the tab selected, collapsed)
+/// for the panel; the active document's zoom and the documents open for the tabs.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ViewMark {
+    pub dock: Vec<(Vec<String>, Option<String>, bool)>,
+    pub zoom: f64,
+    pub documents: Vec<u64>,
+}
+
 impl PanelFreeze {
-    /// For the new `layer`, just added to `doc`, which had `before` until then.
-    pub(crate) fn new(doc: &PhotoDocument, layer: LayerId, before: LayerFocus) -> Self {
+    /// For the new `layer`, just added to `doc`, which had `before` until then, with the window as `view`.
+    pub(crate) fn new(doc: &PhotoDocument, layer: LayerId, before: LayerFocus, view: ViewMark) -> Self {
         PanelFreeze {
             document: doc.id(),
             layer,
@@ -105,23 +123,52 @@ impl PanelFreeze {
             after: LayerFocus::of(doc),
             layers: doc.layer_list_top_down(),
             history: history_mark(doc),
-            shown_since: std::cell::Cell::new(false),
+            view,
+            refreshed: Default::default(),
+            panel_refreshed: Default::default(),
+            tab_refreshed: Default::default(),
         }
     }
 
-    /// The layer the Layers panel leaves out, while `doc`'s layers and history are as the editing left them, and the
-    /// focus it and the tab show instead of the document's own while that is as the editing left it.
-    pub(crate) fn shown(&self, doc: &PhotoDocument) -> Option<(LayerId, Option<&LayerFocus>)> {
-        let unchanged = !self.shown_since.get()
-            && doc.id() == self.document
-            && history_mark(doc) == self.history
-            && doc.layer_list_top_down() == self.layers;
-        if !unchanged {
-            self.shown_since.set(true);
+    /// C# would rebuild the panels and the tabs (`RefreshPanels`), or with `all` false the Layers panel alone (its
+    /// `Refresh`).
+    pub(crate) fn refreshed(&self, all: bool) {
+        if all { &self.refreshed } else { &self.panel_refreshed }.set(true);
+    }
+
+    /// Notes what would have rebuilt the Layers panel or the tabs, with `doc` and the window as `view` now. The tabs
+    /// draw every frame, so a dock that changes and changes back while the Layers panel is hidden counts.
+    pub(crate) fn observe(&self, doc: &PhotoDocument, view: &ViewMark) {
+        if doc.id() != self.document || history_mark(doc) != self.history || doc.layer_list_top_down() != self.layers {
+            self.refreshed.set(true);
+        }
+        if view.dock != self.view.dock {
+            self.panel_refreshed.set(true);
+        }
+        if view.zoom != self.view.zoom || view.documents != self.view.documents {
+            self.tab_refreshed.set(true);
+        }
+    }
+
+    /// The focus shown instead of `doc`'s, while that is as the editing left it.
+    fn focus(&self, doc: &PhotoDocument) -> Option<&LayerFocus> {
+        (LayerFocus::of(doc) == self.after).then_some(&self.before)
+    }
+
+    /// The layer the Layers panel leaves out while it hasn't been rebuilt, with the window as `view`, and the focus it
+    /// shows instead of the document's.
+    pub(crate) fn shown(&self, doc: &PhotoDocument, view: &ViewMark) -> Option<(LayerId, Option<&LayerFocus>)> {
+        self.observe(doc, view);
+        (!self.refreshed.get() && !self.panel_refreshed.get()).then(|| (self.layer, self.focus(doc)))
+    }
+
+    /// The focus the document's tab shows instead of the document's, while the tabs haven't been rebuilt.
+    pub(crate) fn tab(&self, doc: &PhotoDocument, view: &ViewMark) -> Option<&LayerFocus> {
+        self.observe(doc, view);
+        if self.refreshed.get() || self.tab_refreshed.get() {
             return None;
         }
-        let focus = (LayerFocus::of(doc) == self.after).then_some(&self.before);
-        Some((self.layer, focus))
+        self.focus(doc)
     }
 }
 
@@ -183,13 +230,39 @@ fn area_span(width: f32, fits: bool) -> (f32, f32) {
 }
 
 impl PhotoEditorWindow {
-    /// While a new type layer of document `i` is edited, the layer the Layers panel leaves out and the focus it and the
-    /// tab show instead of the document's ([`PanelFreeze`]).
-    pub(crate) fn frozen_panels(&self, i: usize) -> Option<(LayerId, Option<&LayerFocus>)> {
+    /// The window as [`PanelFreeze`] sees it, for document `i`.
+    pub(crate) fn view_mark(&self, i: usize) -> ViewMark {
+        ViewMark {
+            dock: self.dock.layout.iter().map(|g| (g.panels.clone(), g.selected.clone(), g.collapsed)).collect(),
+            zoom: self.docs[i].view.zoom,
+            documents: self.docs.iter().map(|d| d.id).collect(),
+        }
+    }
+
+    fn panel_freeze(&self, i: usize) -> Option<&PanelFreeze> {
         if self.active != Some(i) {
             return None;
         }
-        self.text_editing.as_ref()?.panels.as_ref()?.shown(&self.docs[i].doc)
+        self.text_editing.as_ref()?.panels.as_ref()
+    }
+
+    /// While a new type layer of document `i` is edited, the layer the Layers panel leaves out and the focus it shows
+    /// instead of the document's ([`PanelFreeze`]).
+    pub(crate) fn frozen_layers(&self, i: usize) -> Option<(LayerId, Option<&LayerFocus>)> {
+        self.panel_freeze(i)?.shown(&self.docs[i].doc, &self.view_mark(i))
+    }
+
+    /// The focus document `i`'s tab shows instead of the document's, while a new type layer of it is edited.
+    pub(crate) fn frozen_tab(&self, i: usize) -> Option<&LayerFocus> {
+        self.panel_freeze(i)?.tab(&self.docs[i].doc, &self.view_mark(i))
+    }
+
+    /// C# would rebuild the panels and the tabs (`RefreshPanels`), or with `all` false the Layers panel alone: a new
+    /// type layer being edited shows from then on ([`PanelFreeze`]).
+    pub(crate) fn panels_refreshed(&self, all: bool) {
+        if let Some(freeze) = self.text_editing.as_ref().and_then(|e| e.panels.as_ref()) {
+            freeze.refreshed(all);
+        }
     }
 
     /// The text layer being edited, as the document has it now.
@@ -422,9 +495,9 @@ mod tests {
     fn the_panels_show_no_new_type_layer_until_its_editing_ends() {
         let (mut doc, background, id, before) = new_type_layer();
         assert_eq!(doc.active_layer, Some(id), "the document makes the new layer the active one");
-        let freeze = PanelFreeze::new(&doc, id, before.clone());
+        let freeze = PanelFreeze::new(&doc, id, before.clone(), ViewMark::default());
         // The panels leave the new layer out and show Background as the active layer.
-        let (hidden, shown) = freeze.shown(&doc).expect("frozen while the document is as the editing left it");
+        let (hidden, shown) = freeze.shown(&doc, &ViewMark::default()).expect("frozen while the document is as the editing left it");
         assert_eq!((hidden, shown), (id, Some(&before)));
         assert_eq!(before.active, Some(background));
         // The panels are drawn with the old focus, which goes back afterwards.
@@ -437,37 +510,83 @@ mod tests {
         if let Some(LayerContent::Text(t)) = doc.find_layer_mut(id).map(|l| &mut l.content) {
             t.text = "abc".into();
         }
-        assert!(freeze.shown(&doc).is_some());
+        assert!(freeze.shown(&doc, &ViewMark::default()).is_some());
         // A snapshot or the history brush's source refresh only the History panel in C#: still frozen.
         let snapshot = doc.create_snapshot(None);
         doc.history_mut().set_source(Some(snapshot));
-        assert!(freeze.shown(&doc).is_some());
+        assert!(freeze.shown(&doc, &ViewMark::default()).is_some());
     }
 
     #[test]
     fn any_other_change_to_the_layers_or_the_history_shows_them_as_they_are_from_then_on() {
         // Escape removes the new layer.
         let (mut doc, _, id, before) = new_type_layer();
-        let freeze = PanelFreeze::new(&doc, id, before);
+        let freeze = PanelFreeze::new(&doc, id, before, ViewMark::default());
         doc.remove_layer(id);
-        assert!(freeze.shown(&doc).is_none());
+        assert!(freeze.shown(&doc, &ViewMark::default()).is_none());
         // Another layer added.
         let (mut doc, _, id, before) = new_type_layer();
-        let freeze = PanelFreeze::new(&doc, id, before);
+        let freeze = PanelFreeze::new(&doc, id, before, ViewMark::default());
         doc.add_layer(sharex_photo_editor::Layer::text("Other", TextContent::default()), Some(id));
-        assert!(freeze.shown(&doc).is_none());
+        assert!(freeze.shown(&doc, &ViewMark::default()).is_none());
         // Another document.
-        assert!(freeze.shown(&PhotoDocument::new(10, 10)).is_none());
+        assert!(freeze.shown(&PhotoDocument::new(10, 10), &ViewMark::default()).is_none());
         // A change recorded in the history that leaves the layers as they were (Background's eye), and once shown, the
         // row stays even when the document looks as the editing left it again.
         let (mut doc, background, id, before) = new_type_layer();
-        let freeze = PanelFreeze::new(&doc, id, before);
+        let freeze = PanelFreeze::new(&doc, id, before, ViewMark::default());
         doc.find_layer_mut(background).expect("background").visible = false;
         doc.commit("Hide Layer");
-        assert!(freeze.shown(&doc).is_none());
+        assert!(freeze.shown(&doc, &ViewMark::default()).is_none());
         doc.undo();
         doc.find_layer_mut(background).expect("background").visible = true;
-        assert!(freeze.shown(&doc).is_none());
+        assert!(freeze.shown(&doc, &ViewMark::default()).is_none());
+    }
+
+    #[test]
+    fn a_rebuild_of_the_panels_or_the_dock_shows_the_layers_as_they_are() {
+        let view = ViewMark { dock: vec![(vec!["layers".into(), "channels".into()], Some("layers".into()), false)], zoom: 1.0, documents: vec![1] };
+        // `RefreshPanels` (a mask thumbnail, a channel or a path clicked): the panel and the tab.
+        let (doc, _, id, before) = new_type_layer();
+        let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
+        assert!(freeze.shown(&doc, &view).is_some() && freeze.tab(&doc, &view).is_some());
+        freeze.refreshed(true);
+        assert!(freeze.shown(&doc, &view).is_none() && freeze.tab(&doc, &view).is_none());
+        // The Layers panel's own `Refresh` (a group's expander): the panel alone.
+        let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
+        freeze.refreshed(false);
+        assert!(freeze.shown(&doc, &view).is_none());
+        assert_eq!(freeze.tab(&doc, &view), Some(&before));
+        // `PanelDock.Rebuild` (a tab picked, a group collapsed, a panel moved or closed): the panels, also after the dock
+        // is back as it was.
+        let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
+        let mut other = view.clone();
+        other.dock[0].1 = Some("channels".into());
+        assert!(freeze.shown(&doc, &other).is_none());
+        assert!(freeze.shown(&doc, &view).is_none());
+        assert_eq!(freeze.tab(&doc, &other), Some(&before));
+        // Also when the Layers panel isn't drawn meanwhile (Channels picked in its group, then Layers): the tabs, drawn
+        // every frame, see the dock change.
+        let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
+        assert_eq!(freeze.tab(&doc, &other), Some(&before));
+        assert!(freeze.shown(&doc, &view).is_none());
+    }
+
+    #[test]
+    fn the_tab_shows_the_focus_as_it_was_until_the_tabs_are_rebuilt() {
+        let view = ViewMark { dock: Vec::new(), zoom: 1.0, documents: vec![1, 2] };
+        let (doc, background, id, before) = new_type_layer();
+        let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
+        assert_eq!(freeze.tab(&doc, &view).map(|f| f.active), Some(Some(background)));
+        // `RefreshTabs` on a zoom: from then on, at any zoom, and the Layers panel keeps its rows.
+        let zoomed = ViewMark { zoom: 2.0, ..view.clone() };
+        assert!(freeze.tab(&doc, &zoomed).is_none());
+        assert!(freeze.tab(&doc, &view).is_none());
+        assert!(freeze.shown(&doc, &view).is_some());
+        // And on another document closed.
+        let freeze = PanelFreeze::new(&doc, id, before, view.clone());
+        assert!(freeze.tab(&doc, &ViewMark { documents: vec![1], ..view.clone() }).is_none());
+        assert!(freeze.shown(&doc, &view).is_some());
     }
 
     #[test]
@@ -482,9 +601,9 @@ mod tests {
     fn a_click_in_the_layers_panel_keeps_the_row_out_and_shows_the_focus_it_makes() {
         // `SelectLayer` refreshes the header and the other panels, not the Layers panel's rows.
         let (mut doc, background, id, before) = new_type_layer();
-        let freeze = PanelFreeze::new(&doc, id, before);
+        let freeze = PanelFreeze::new(&doc, id, before, ViewMark::default());
         crate::layers_panel::select_layer(&mut doc, background, false, false);
-        assert_eq!(freeze.shown(&doc), Some((id, None)));
+        assert_eq!(freeze.shown(&doc, &ViewMark::default()), Some((id, None)));
         assert_eq!(doc.active_layer, Some(background));
     }
 }

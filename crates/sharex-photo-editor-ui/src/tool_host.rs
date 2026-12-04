@@ -309,7 +309,7 @@ impl EditorHost for Host<'_> {
         if is_new
             && let (Some(before), Some(i)) = (self.before.clone(), self.doc)
         {
-            editor.panels = Some(crate::text_editing::PanelFreeze::new(&self.w.docs[i].doc, layer, before));
+            editor.panels = Some(crate::text_editing::PanelFreeze::new(&self.w.docs[i].doc, layer, before, self.w.view_mark(i)));
         }
         self.w.text_editing = Some(editor);
         self.fx.text_box = Some(true);

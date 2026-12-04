@@ -380,15 +380,15 @@ impl PhotoEditorWindow {
     /// The header (`header`): the blend combo, Opacity and its box over Lock with its buttons, Fill and its box.
     fn layers_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let has_doc = self.active.is_some();
-        let active = self.active_doc().and_then(|d| d.active()).map(|l| (l.blend_mode, l.is_group(), [l.lock_transparency, l.lock_pixels, l.lock_position, l.lock_all], l.id()));
-        let blend = self.blend_combo(active.map(|a| a.0), active.is_some_and(|a| a.1), window, cx);
+        let active = self.active_doc().and_then(|d| d.active()).map(|l| (l.blend_mode, [l.lock_transparency, l.lock_pixels, l.lock_position, l.lock_all], l.id()));
+        let blend = self.blend_combo(active.map(|a| a.0), window, cx);
         let opacity = self.percent_box(Percent::Opacity, has_doc, window, cx);
         let fill = self.percent_box(Percent::Fill, has_doc, window, cx);
         let percent = || label("%").text_color(hsla(c::TEXT_DIM));
         // `RefreshHeader` adds the lock buttons only for an active layer, each changing the layer it was made for (the
         // panel shows the one active before a new type layer while its text is edited, `PanelFreeze`); the blend combo
         // and the boxes change the document's active layer when they change, as C#'s do.
-        let locks = active.map(|a| (a.2, a.3)).map(|(on, id)| {
+        let locks = active.map(|a| (a.1, a.2)).map(|(on, id)| {
             let buttons = [
                 (s::LayersPanel_LockTransparentPixels, icons::LOCK_TRANSPARENCY),
                 (s::LayersPanel_LockImagePixels, icons::LOCK_PIXELS),
@@ -427,7 +427,7 @@ impl PhotoEditorWindow {
     }
 
     /// The blend combo (`_blend`, at least 110 wide, stretched) and its list when open.
-    fn blend_combo(&mut self, mode: Option<LayerBlendMode>, group: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn blend_combo(&mut self, mode: Option<LayerBlendMode>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let items = blend_items();
         let selected = mode.and_then(|m| items.iter().position(|i| *i == m));
         let text = mode.map(|m| tr(m.name_key()).to_string()).unwrap_or_default();
@@ -439,7 +439,7 @@ impl PhotoEditorWindow {
         let select: crate::combo_list::Select = Rc::new(sharex_ui::fields::by_value(cx, move |v: &mut Self, j: usize, _, cx| {
             v.layers.blend_open = false;
             if let Some(m) = blend_items().get(j).copied() {
-                v.set_blend_mode(m, group, cx);
+                v.set_blend_mode(m, cx);
             }
             cx.notify();
         }));
@@ -456,14 +456,12 @@ impl PhotoEditorWindow {
         crate::combo_list::element(spec, self.layers.blend_width.clone(), set_open, select, window, cx).flex_1().min_w(px(110.0)).into_any_element()
     }
 
-    /// A blend mode picked in the list: Pass Through is for groups only; a change is recorded.
-    fn set_blend_mode(&mut self, mode: LayerBlendMode, group: bool, cx: &mut Context<Self>) {
-        if mode == LayerBlendMode::PassThrough && !group {
-            return;
-        }
+    /// A blend mode picked in the list, for the document's active layer as it is then (`_blend.SelectionChanged`):
+    /// Pass Through is for groups only; a change is recorded.
+    fn set_blend_mode(&mut self, mode: LayerBlendMode, cx: &mut Context<Self>) {
         let Some(entry) = self.active_entry_mut() else { return };
         let Some(layer) = entry.doc.active_mut() else { return };
-        if layer.blend_mode == mode {
+        if mode == LayerBlendMode::PassThrough && !layer.is_group() || layer.blend_mode == mode {
             return;
         }
         layer.blend_mode = mode;
@@ -900,6 +898,8 @@ fn layer_row(
                     {
                         g.expanded = !g.expanded;
                     }
+                    // The panel's own `Refresh`.
+                    v.panels_refreshed(false);
                     cx.notify();
                 })),
         );
@@ -961,6 +961,7 @@ fn layer_row(
                     } else {
                         doc.active_layer = Some(id);
                         doc.editing_mask = true;
+                        v.panels_refreshed(true);
                         cx.notify();
                     }
                 })),
