@@ -178,6 +178,13 @@ pub fn disable_update_check_policy() -> bool {
     *POLICY.get_or_init(|| system_option_boolean("DisableUpdateCheck"))
 }
 
+/// The `DisableLogging` system option (`SystemOptions.DisableLogging`), read from the registry once per run: no log
+/// file is written. Never set off Windows, which has no registry.
+pub fn disable_logging_policy() -> bool {
+    static POLICY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *POLICY.get_or_init(|| system_option_boolean("DisableLogging"))
+}
+
 /// A time zone the system lists (`TimeZoneInfo` from `GetSystemTimeZones`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemTimeZone {
