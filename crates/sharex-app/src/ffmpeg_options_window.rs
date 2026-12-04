@@ -60,6 +60,12 @@ fn windows_wording(platform: CapturePlatform) -> bool {
     platform == CapturePlatform::Windows
 }
 
+/// Whether the Get recorder devices button is shown. It links to the installer of ShareX's DirectShow recorder devices
+/// (screen-capture-recorder and virtual-audio-capturer), which exist only on Windows.
+fn offers_recorder_devices(platform: CapturePlatform) -> bool {
+    platform == CapturePlatform::Windows
+}
+
 /// The FFmpeg options text for `platform`: `windows` on Windows, `unix` elsewhere.
 fn ffmpeg_text(platform: CapturePlatform, windows: sharex_l10n::Key, unix: sharex_l10n::Key) -> &'static str {
     tr(if windows_wording(platform) { windows } else { unix })
@@ -1545,14 +1551,16 @@ impl FfmpegOptionsWindow {
                     .gap(px(10.0))
                     .child(icon(i::INFO, 16.0, p.accent_start))
                     .child(div().flex_1().min_w_0().child(hint_text(self.model.device_status.clone(), p)))
-                    .child(
-                        sharex_ui::a11y::name(
-                            dialog::button("ffmpeg-get-recorder-devices", p),
-                            tr(sc::FFmpegOptionsWindow_Get_recorder_devices),
+                    .when(offers_recorder_devices(self.model.platform), |card| {
+                        card.child(
+                            sharex_ui::a11y::name(
+                                dialog::button("ffmpeg-get-recorder-devices", p),
+                                tr(sc::FFmpegOptionsWindow_Get_recorder_devices),
+                            )
+                            .child(tr(sc::FFmpegOptionsWindow_Get_recorder_devices))
+                            .on_click(|_, _, _| sharex_core::shell::open_url(RECORDER_DEVICES_URL)),
                         )
-                        .child(tr(sc::FFmpegOptionsWindow_Get_recorder_devices))
-                        .on_click(|_, _, _| sharex_core::shell::open_url(RECORDER_DEVICES_URL)),
-                    ),
+                    }),
             );
 
         div()
@@ -2550,6 +2558,14 @@ mod tests {
                 model.apply_discovered_devices(std::path::Path::new("/nonexistent/ffmpeg"), Ok(FfmpegDevices::default()));
             }
             assert_eq!(model.command_preview().contains("-f gdigrab"), platform == CapturePlatform::Windows, "{platform:?}");
+        }
+    }
+
+    #[test]
+    fn only_windows_offers_the_recorder_devices() {
+        assert!(offers_recorder_devices(CapturePlatform::Windows));
+        for platform in [CapturePlatform::MacOs, CapturePlatform::LinuxX11, CapturePlatform::LinuxWayland] {
+            assert!(!offers_recorder_devices(platform), "{platform:?}");
         }
     }
 
