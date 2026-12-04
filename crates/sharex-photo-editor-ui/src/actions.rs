@@ -270,7 +270,25 @@ impl PhotoEditorWindow {
         if Self::dialog_open(window, cx) || self.tools.busy || self.tools.pointer_down {
             return;
         }
-        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.execute_command(id, window, cx)));
+        self.run_reporting(id, window, cx, |v, window, cx| v.execute_command(id, window, cx));
+    }
+
+    /// A command a panel's button calls itself rather than through `Execute` (the Layers panel's footer:
+    /// `EditorCommands.DeleteLayers(Editor)`, `NewLayer`, `NewGroup`, `AddMask`, `LayerStyle`, `ToggleLinkLayers`, and its
+    /// flyout's adjustment layers): it runs whether or not its `CanExecute` holds, and text being edited stays open
+    /// (#1293). The command may then delete or move the layer being edited; the editing copes, as C#'s box does when it
+    /// is left on a layer that is no longer the document's ([`sharex_photo_editor::tools::TextEditing`]). The panel is
+    /// disabled without a document, so nothing runs then.
+    pub(crate) fn run_from_panel(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if Self::dialog_open(window, cx) || self.tools.busy || self.tools.pointer_down || self.active.is_none() {
+            return;
+        }
+        self.run_reporting(id, window, cx, |v, window, cx| v.run_command(id, window, cx));
+    }
+
+    /// Runs `f` for command `id`, reporting a failure as `Execute`'s try/catch does.
+    fn run_reporting(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>)) {
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self, window, cx)));
         if let Err(panic) = run {
             let reason = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
             let text = crate::commands::get(id).map(|c| c.text.replace("...", "")).unwrap_or_else(|| id.to_string());
@@ -290,6 +308,11 @@ impl PhotoEditorWindow {
         if !matches!(id, "edit.undo" | "edit.redo" | "edit.stepBackward" | "edit.stepForward") {
             self.end_text_editing_now(true, window, cx);
         }
+        self.run_command(id, window, cx);
+    }
+
+    /// The command itself (`command.Execute(this)`).
+    fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((get, set)) = toggle(id) {
             let on = get(&self.settings);
             set(&mut self.settings, !on);
