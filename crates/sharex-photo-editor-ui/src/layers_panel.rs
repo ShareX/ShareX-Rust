@@ -70,8 +70,11 @@ pub(crate) struct LayersPanel {
     opacity: Entity<InputState>,
     fill: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
-    /// The document and layer the boxes were last set for (`RefreshHeader`).
+    /// The document and layer the boxes were last set for (`RefreshHeader`), or typed into.
     shown_for: Option<(u64, LayerId)>,
+    /// The boxes' values (`NumericUpDown.Value`), opacity then fill: as last set or typed, `None` while a box is empty.
+    /// A change fires against these, not against a layer (the one shown may not be the active one, `PanelFreeze`).
+    values: [Option<f64>; 2],
     blend_open: bool,
     drag: Option<LayerDrag>,
     /// Each row's bounds as last drawn, top to bottom (read by the drag and the drop line), the ones this frame's layout
@@ -102,7 +105,10 @@ impl LayersPanel {
                 cx.subscribe_in(&state, window, move |v, state, e: &InputEvent, window, cx| match e {
                     // `NumericUpDown`: text that is a number in the range is the value at once.
                     InputEvent::Change => {
-                        if let Ok(n) = state.read(cx).value().trim().parse::<f64>()
+                        let text = state.read(cx).value().trim().to_string();
+                        if text.is_empty() {
+                            v.layers.values[which as usize] = None;
+                        } else if let Ok(n) = text.parse::<f64>()
                             && (0.0..=100.0).contains(&n)
                         {
                             v.set_layer_percent(which, n, cx);
@@ -123,6 +129,7 @@ impl LayersPanel {
             fill,
             _subscriptions: subscriptions,
             shown_for: None,
+            values: [None; 2],
             blend_open: false,
             drag: None,
             rows: Default::default(),
@@ -308,10 +315,9 @@ impl PhotoEditorWindow {
 
     /// The opacity or fill box changed to `value` percent.
     fn set_layer_percent(&mut self, which: Percent, value: f64, cx: &mut Context<Self>) {
-        // `ValueChanged` fires when the value differs from the one shown (the rounded percentage), which may be another
-        // layer's while a new type layer's text is edited.
-        let shown = self.header_layer().map(|l| if which == Percent::Opacity { l.opacity } else { l.fill_opacity });
-        if shown.is_some_and(|v| (v as f64 * 100.0).round() == value) {
+        // `ValueChanged` fires when the box's value changes (from empty too), and sets the active layer's, which may not
+        // be the layer the box was set for while a new type layer's text is edited.
+        if std::mem::replace(&mut self.layers.values[which as usize], Some(value)) == Some(value) {
             return;
         }
         let Some(entry) = self.active_entry_mut() else { return };
@@ -322,17 +328,30 @@ impl PhotoEditorWindow {
         };
         *field = (value / 100.0) as f32;
         self.commit_layers(if which == Percent::Opacity { s::LayersPanel_OpacityChange } else { s::LayersPanel_FillOpacityChange }, cx);
+        // The box now shows the layer it changed: its typed text stays while it has the keyboard (the commit may show
+        // another layer in the header, `PanelFreeze`).
+        self.layers.shown_for = self.active.and_then(|i| self.docs[i].doc.active_layer.map(|l| (self.docs[i].id, l)));
     }
 
     /// Up and Down in a number box: the value by 1 within 0 to 100 (`Increment`).
     fn step_layer_percent(&mut self, which: Percent, up: bool, window: &mut Window, cx: &mut Context<Self>) {
         let state = if which == Percent::Opacity { self.layers.opacity.clone() } else { self.layers.fill.clone() };
-        // `NumericUpDown` doesn't spin while its text isn't a value in its range (`SetValidSpinDirection`).
-        let Some(now) = state.read(cx).value().trim().parse::<f64>().ok().filter(|n| (0.0..=100.0).contains(n)) else { return };
+        // `NumericUpDown` doesn't spin while its text isn't a value in its range (`SetValidSpinDirection`); from an empty
+        // box, Up goes to its Minimum and Down to its Maximum (`OnIncrement`, `OnDecrement`).
+        let text = state.read(cx).value().trim().to_string();
+        let now = if text.is_empty() {
+            None
+        } else {
+            let Some(n) = text.parse::<f64>().ok().filter(|n| (0.0..=100.0).contains(n)) else { return };
+            Some(n)
+        };
         if self.active_doc().and_then(|d| d.active()).is_none() {
             return;
         }
-        let next = (now + if up { 1.0 } else { -1.0 }).clamp(0.0, 100.0);
+        let next = match now {
+            Some(now) => (now + if up { 1.0 } else { -1.0 }).clamp(0.0, 100.0),
+            None => if up { 0.0 } else { 100.0 },
+        };
         state.update(cx, |s, cx| s.set_value(format!("{next}"), window, cx));
         self.set_layer_percent(which, next, cx);
     }
@@ -342,11 +361,14 @@ impl PhotoEditorWindow {
         let now = self.active.and_then(|i| self.docs[i].doc.active_layer.map(|l| (self.docs[i].id, l)));
         let values = self.active_doc().and_then(|d| d.active()).map(|l| ((l.opacity * 100.0).round(), (l.fill_opacity * 100.0).round()));
         let same_layer = now == self.layers.shown_for;
-        for (state, value) in [(self.layers.opacity.clone(), values.map(|v| v.0)), (self.layers.fill.clone(), values.map(|v| v.1))] {
+        for (k, (state, value)) in [(self.layers.opacity.clone(), values.map(|v| v.0)), (self.layers.fill.clone(), values.map(|v| v.1))].into_iter().enumerate() {
             let text = value.map(|v| format!("{v}")).unwrap_or_default();
             let typing = state.read(cx).focus_handle(cx).is_focused(window);
-            if (!typing || !same_layer) && state.read(cx).value().trim() != text {
-                state.update(cx, |s, cx| s.set_value(text, window, cx));
+            if !typing || !same_layer {
+                self.layers.values[k] = value.map(f64::from);
+                if state.read(cx).value().trim() != text {
+                    state.update(cx, |s, cx| s.set_value(text, window, cx));
+                }
             }
         }
         self.layers.shown_for = now;
