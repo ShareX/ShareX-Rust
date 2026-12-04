@@ -258,18 +258,23 @@ pub fn is_active_window_fullscreen() -> bool {
     false
 }
 
-/// A process's name and executable: `/proc/<pid>/comm`, which the kernel cuts to 15 bytes, or the executable's file
-/// name where that starts with it (`Process.ProcessName`), and `/proc/<pid>/exe` (`MainModule.FileName`).
+/// A process's name and its executable's file name: `/proc/<pid>/comm`, which the kernel cuts to 15 bytes, or the
+/// executable's file name where that starts with it (`Process.ProcessName`), and the file name of `/proc/<pid>/exe`
+/// (`WindowInfo.ProcessFileName`).
 fn process(pid: u32) -> (String, String) {
     let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
     let exe = std::fs::read_link(format!("/proc/{pid}/exe")).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    (process_name(comm.trim_end_matches('\n'), &exe), exe)
+    let file = exe_file_name(&exe);
+    (process_name(comm.trim_end_matches('\n'), file), file.to_string())
 }
 
-fn process_name(comm: &str, exe: &str) -> String {
+/// The file name of an executable's path; one replaced while it runs reads "name (deleted)".
+fn exe_file_name(exe: &str) -> &str {
     let file = exe.rsplit('/').next().unwrap_or_default();
-    // An executable replaced while it runs reads "name (deleted)".
-    let file = file.strip_suffix(" (deleted)").unwrap_or(file);
+    file.strip_suffix(" (deleted)").unwrap_or(file)
+}
+
+fn process_name(comm: &str, file: &str) -> String {
     if comm.len() >= 15 && file.len() > comm.len() && file.starts_with(comm) { file.to_string() } else { comm.to_string() }
 }
 
@@ -347,10 +352,12 @@ mod tests {
 
     #[test]
     fn names_processes_by_comm_unless_it_was_cut() {
-        assert_eq!(process_name("xterm", "/usr/bin/xterm"), "xterm");
-        assert_eq!(process_name("bash", "/usr/bin/python3.12"), "bash");
-        assert_eq!(process_name("gnome-system-mo", "/usr/bin/gnome-system-monitor"), "gnome-system-monitor");
-        assert_eq!(process_name("gnome-system-mo", "/usr/bin/gnome-system-monitor (deleted)"), "gnome-system-monitor");
+        assert_eq!(exe_file_name("/usr/bin/xterm"), "xterm");
+        assert_eq!(exe_file_name("/usr/bin/gnome-system-monitor (deleted)"), "gnome-system-monitor");
+        assert_eq!(exe_file_name(""), "");
+        assert_eq!(process_name("xterm", "xterm"), "xterm");
+        assert_eq!(process_name("bash", "python3.12"), "bash");
+        assert_eq!(process_name("gnome-system-mo", "gnome-system-monitor"), "gnome-system-monitor");
         assert_eq!(process_name("gnome-system-mo", ""), "gnome-system-mo");
     }
 

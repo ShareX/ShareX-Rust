@@ -200,6 +200,7 @@ pub fn details(handle: Handle) -> WindowDetails {
         ex_style,
         top_most: ex_style & WS_EX_TOPMOST != 0,
         opacity: opacity(h),
+        ..Default::default()
     }
 }
 
