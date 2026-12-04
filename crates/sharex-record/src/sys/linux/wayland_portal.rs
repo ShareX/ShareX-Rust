@@ -221,6 +221,11 @@ impl PortalScreenCastCapturer {
         })
     }
 
+    /// Whether the PipeWire stream has ended, for example because sharing was stopped.
+    pub fn is_disconnected(&self) -> bool {
+        self.shared.disconnected.load(Ordering::Acquire)
+    }
+
     pub fn stream_dimensions(&self) -> (u32, u32) {
         if let Ok(guard) = self.shared.latest.lock()
             && let Some(frame) = guard.as_ref()
