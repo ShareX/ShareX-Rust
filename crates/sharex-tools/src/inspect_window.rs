@@ -1,8 +1,9 @@
 //! Inspect window (`ShareX.Tools/Tools/InspectWindow`): the properties of a window or control picked on screen or
 //! chosen from the list of visible windows, and its always-on-top and opacity settings.
 //!
-//! Reading and changing other applications' windows is Windows only (`InspectWindowService` and `WindowInfo` call
-//! user32 directly, as ShareX does); elsewhere the list is empty and nothing can be picked.
+//! ShareX reads and changes other applications' windows through user32 only (`InspectWindowService` and `WindowInfo`).
+//! macOS (#1138) and Linux on X11 have their own backends in `sys::inspect_window`; on Wayland the list is empty and
+//! nothing can be picked.
 
 use image::RgbaImage;
 
@@ -60,9 +61,37 @@ pub struct WindowDetails {
     pub client_rectangle: Rect,
     pub style: u32,
     pub ex_style: u32,
+    /// X11: the instance half of `WM_CLASS` (`class_name` is its class half).
+    pub instance_name: String,
+    /// X11: the `_NET_WM_WINDOW_TYPE` atoms, by name.
+    pub window_types: Vec<String>,
+    /// X11: the `_NET_WM_STATE` atoms, by name.
+    pub window_states: Vec<String>,
     pub top_most: bool,
     /// `WindowInfo.Opacity`: 255 unless the window is layered.
     pub opacity: u8,
+}
+
+/// What the Inspect window shows in place of the window styles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StyleRows {
+    /// Window styles and Extended window styles (Windows).
+    Win32,
+    /// Instance name, Window type and Window state (X11).
+    X11,
+    /// Nothing: the system has no such properties to read (macOS).
+    None,
+}
+
+/// The rows this system's windows have in place of Win32 styles.
+pub fn style_rows() -> StyleRows {
+    crate::sys::inspect_window::STYLE_ROWS
+}
+
+/// Whether Pick control can pick a control inside a window (Windows); elsewhere it would pick the window, so only
+/// Pick window is offered (X11). macOS keeps both buttons (#1332).
+pub fn can_pick_controls() -> bool {
+    crate::sys::inspect_window::CAN_PICK_CONTROLS
 }
 
 /// The visible top-level windows with a title, sorted by title as the user's language sorts text, ignoring case
@@ -86,8 +115,8 @@ pub fn icon(handle: Handle) -> Option<RgbaImage> {
     if handle == 0 { None } else { crate::sys::inspect_window::icon(handle) }
 }
 
-/// Whether Always on top and Opacity can change another application's window: on Windows; macOS doesn't let one
-/// application change another's window level or alpha (#1138), so there they only show what the window has.
+/// Whether Always on top and Opacity can change another application's window: on Windows and X11; macOS doesn't let
+/// one application change another's window level or alpha (#1138), so there they are not shown.
 pub fn can_change_windows() -> bool {
     crate::sys::inspect_window::CAN_CHANGE_WINDOWS
 }

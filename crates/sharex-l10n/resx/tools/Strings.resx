@@ -68,4 +68,15 @@
   <data name="VideoTrimmer_PlaybackErrorOther" xml:space="preserve">
     <value>ShareX could not play this video. {0}</value>
   </data>
+  <!-- The Inspect window's rows for an X11 window in place of the Win32 styles (DIFFERENCES.md D143): the instance
+       half of WM_CLASS and the _NET_WM_WINDOW_TYPE and _NET_WM_STATE atoms. -->
+  <data name="InspectWindowViewModel_Instance_name" xml:space="preserve">
+    <value>Instance name</value>
+  </data>
+  <data name="InspectWindowViewModel_Window_type" xml:space="preserve">
+    <value>Window type</value>
+  </data>
+  <data name="InspectWindowViewModel_Window_state" xml:space="preserve">
+    <value>Window state</value>
+  </data>
 </root>

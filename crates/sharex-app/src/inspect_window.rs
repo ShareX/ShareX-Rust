@@ -3,8 +3,8 @@
 //! top-level window's always-on-top and opacity can be changed. Every call opens a new window
 //! (`ToolsIntegration.ShowInspectWindowWindow`).
 //!
-//! Reading other applications' windows is Windows only (see `sharex_tools::inspect_window`); elsewhere the window
-//! opens with an empty list and picking finds nothing.
+//! Other applications' windows are read on Windows, macOS and X11 (see `sharex_tools::inspect_window`); on Wayland
+//! the window opens with an empty list and picking finds nothing.
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
@@ -21,7 +21,7 @@ use sharex_capture::MonitorInfo;
 use sharex_icons::app as i;
 use sharex_l10n::{tools as t, tr};
 use sharex_theme::{Palette, Rgba8};
-use sharex_tools::inspect_window::{self as iw, Handle, ListedWindow, WindowDetails};
+use sharex_tools::inspect_window::{self as iw, Handle, ListedWindow, StyleRows, WindowDetails};
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::fields::{by_value, combo, toolbar_button};
 use sharex_ui::scroll_bar::ScrollBarExt;
@@ -37,22 +37,43 @@ pub struct Property {
     pub multiline: bool,
 }
 
-/// The ten properties `UpdateWindowInfo` lists, in order.
+/// The properties `UpdateWindowInfo` lists, in order: the ten of a Win32 window; on X11 the instance name after the
+/// class name, and the window type and state atoms in place of the styles; on macOS no styles (D141, D143).
 pub fn properties(d: &WindowDetails) -> Vec<Property> {
+    properties_for(d, iw::style_rows())
+}
+
+fn properties_for(d: &WindowDetails, rows: StyleRows) -> Vec<Property> {
     let rectangle_format = tr(t::InspectWindowViewModel_Rectangle_format);
     let p = |name, value: String| Property { name: tr(name), value, multiline: false };
-    vec![
+    let lines = |name, value: String| Property { name: tr(name), value, multiline: true };
+    let mut list = vec![
         p(t::InspectWindowViewModel_Window_handle, iw::format_handle(d.handle)),
         p(t::InspectWindowViewModel_Window_title, d.title.clone()),
         p(t::InspectWindowViewModel_Class_name, d.class_name.clone()),
+    ];
+    if rows == StyleRows::X11 {
+        list.push(p(t::InspectWindowViewModel_Instance_name, d.instance_name.clone()));
+    }
+    list.extend([
         p(t::InspectWindowViewModel_Process_name, d.process_name.clone()),
         p(t::InspectWindowViewModel_Process_file_name, d.process_file_name.clone()),
         p(t::InspectWindowViewModel_Process_identifier, d.process_id.map(|id| id.to_string()).unwrap_or_default()),
         p(t::InspectWindowViewModel_Window_rectangle, iw::format_rectangle(d.rectangle, rectangle_format)),
         p(t::InspectWindowViewModel_Client_rectangle, iw::format_rectangle(d.client_rectangle, rectangle_format)),
-        Property { name: tr(t::InspectWindowViewModel_Window_styles), value: iw::format_window_styles(d.style), multiline: true },
-        Property { name: tr(t::InspectWindowViewModel_Extended_window_styles), value: iw::format_window_styles(d.ex_style), multiline: true },
-    ]
+    ]);
+    match rows {
+        StyleRows::Win32 => list.extend([
+            lines(t::InspectWindowViewModel_Window_styles, iw::format_window_styles(d.style)),
+            lines(t::InspectWindowViewModel_Extended_window_styles, iw::format_window_styles(d.ex_style)),
+        ]),
+        StyleRows::X11 => list.extend([
+            lines(t::InspectWindowViewModel_Window_type, d.window_types.join("\n")),
+            lines(t::InspectWindowViewModel_Window_state, d.window_states.join("\n")),
+        ]),
+        StyleRows::None => {}
+    }
+    list
 }
 
 /// `ClipboardText`: each property's name and value on two lines, a blank line between properties.
@@ -71,6 +92,16 @@ pub fn selected_subtitle(d: &WindowDetails) -> String {
         (true, _) => d.class_name.clone(),
         (false, true) => d.process_name.clone(),
         (false, false) => format!("{}  |  {}", d.process_name, d.class_name),
+    }
+}
+
+/// This window's handle as `sharex_tools::inspect_window` knows windows: the `HWND`, or the X11 window id.
+fn own_handle(window: &Window) -> Handle {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok().map(|h| h.as_raw()) {
+        Some(RawWindowHandle::Xlib(h)) => h.window as Handle,
+        Some(RawWindowHandle::Xcb(h)) => h.window.get() as Handle,
+        _ => platform::native_handle(window),
     }
 }
 
@@ -93,7 +124,7 @@ pub fn show(cx: &mut App) {
         window.focus(&focus, cx);
         cx.new(|cx| {
             let mut this = InspectWindow {
-                own_handle: platform::native_handle(window),
+                own_handle: own_handle(window),
                 windows: Vec::new(),
                 list_load: None,
                 list_open: false,
@@ -311,7 +342,7 @@ impl InspectWindow {
         }
     }
 
-    /// The top bar: Pick window, Pick control and the Select window list.
+    /// The top bar: Pick window, Pick control (where there are controls to pick) and the Select window list.
     fn toolbar(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         // `SelectWindow` clears `SelectedListItem`, so the list never has a selection.
         let names: Vec<SharedString> = self.windows.iter().map(|w| SharedString::from(w.window.display_name())).collect();
@@ -361,10 +392,13 @@ impl InspectWindow {
                 toolbar_button("pick-window", i::REGION, tr(t::InspectWindowWindow_Pick_window), false, true, p)
                     .on_click(cx.listener(|this, _, window, cx| this.start_picking(true, window, cx))),
             )
-            .child(
-                toolbar_button("pick-control", i::POINTER, tr(t::InspectWindowWindow_Pick_control), false, true, p)
-                    .on_click(cx.listener(|this, _, window, cx| this.start_picking(false, window, cx))),
-            )
+            // Not where there are no controls to pick inside a window (X11, D143).
+            .when(iw::can_pick_controls(), |bar| {
+                bar.child(
+                    toolbar_button("pick-control", i::POINTER, tr(t::InspectWindowWindow_Pick_control), false, true, p)
+                        .on_click(cx.listener(|this, _, window, cx| this.start_picking(false, window, cx))),
+                )
+            })
             .child(list)
     }
 
@@ -926,12 +960,13 @@ mod tests {
             ex_style: 0x0000_0100,
             top_most: false,
             opacity: 255,
+            ..Default::default()
         }
     }
 
     #[test]
     fn lists_the_ten_properties() {
-        let list = properties(&notepad());
+        let list = properties_for(&notepad(), StyleRows::Win32);
         let names: Vec<&str> = list.iter().map(|p| p.name).collect();
         assert_eq!(
             names,
@@ -954,6 +989,48 @@ mod tests {
         assert_eq!(list[7].value, "");
         assert!(list[8].multiline && list[9].multiline && !list[0].multiline);
         assert_eq!(list[9].value, "WS_EX_WINDOWEDGE");
+    }
+
+    #[test]
+    fn lists_an_x11_windows_class_instance_type_and_state() {
+        let d = WindowDetails {
+            handle: 0x0040_000A,
+            title: "xterm".into(),
+            class_name: "XTerm".into(),
+            instance_name: "xterm".into(),
+            process_name: "xterm".into(),
+            process_file_name: "/usr/bin/xterm".into(),
+            process_id: Some(4242),
+            rectangle: Rect { x: 9, y: 26, width: 484, height: 316 },
+            client_rectangle: Rect { x: 10, y: 48, width: 482, height: 293 },
+            window_types: vec!["_NET_WM_WINDOW_TYPE_NORMAL".into()],
+            window_states: vec!["_NET_WM_STATE_ABOVE".into(), "_NET_WM_STATE_FOCUSED".into()],
+            opacity: 255,
+            ..Default::default()
+        };
+        let list = properties_for(&d, StyleRows::X11);
+        let rows: Vec<(&str, &str, bool)> = list.iter().map(|p| (p.name, p.value.as_str(), p.multiline)).collect();
+        assert_eq!(
+            rows,
+            [
+                ("Window handle", "0x0040000A", false),
+                ("Window title", "xterm", false),
+                ("Class name", "XTerm", false),
+                ("Instance name", "xterm", false),
+                ("Process name", "xterm", false),
+                ("Process file name", "/usr/bin/xterm", false),
+                ("Process identifier", "4242", false),
+                ("Window rectangle", "X: 9  Y: 26  |  Width: 484  Height: 316", false),
+                ("Client rectangle", "X: 10  Y: 48  |  Width: 482  Height: 293", false),
+                ("Window type", "_NET_WM_WINDOW_TYPE_NORMAL", true),
+                ("Window state", "_NET_WM_STATE_ABOVE\n_NET_WM_STATE_FOCUSED", true),
+            ]
+        );
+        assert!(clipboard_text(&list).ends_with("Window state\n_NET_WM_STATE_ABOVE\n_NET_WM_STATE_FOCUSED"));
+        // macOS: no style rows at all.
+        let mac: Vec<&str> = properties_for(&notepad(), StyleRows::None).iter().map(|p| p.name).collect();
+        assert_eq!(mac.len(), 8);
+        assert_eq!(mac.last(), Some(&"Client rectangle"));
     }
 
     #[test]
