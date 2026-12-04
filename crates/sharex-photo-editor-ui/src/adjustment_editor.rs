@@ -221,16 +221,9 @@ fn curve_control(settings: Rc<RefCell<AdjustmentSettings>>, channel: Rc<Cell<usi
             let b = gpui::Bounds::new(gpui::point(frame.origin.x + px(1.0), frame.origin.y + px(1.0)), gpui::size(frame.size.width - px(2.0), frame.size.height - px(2.0)));
             bounds.set(b);
             window.paint_quad(gpui::fill(b, hsla(sharex_theme::Rgba8::rgb(0x1E1E1E))));
-            let mut sorted = histogram;
-            sorted.sort_unstable_by(|a, b| b.cmp(a));
-            let max = sorted[2].max(1) as f32;
             let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-            let bars = hsla(sharex_theme::Rgba8 { r: 200, g: 200, b: 200, a: 80 });
-            for (i, v) in histogram.iter().enumerate() {
-                let bh = (*v as f32 / max).min(1.0) * h;
-                let origin = gpui::point(b.origin.x + px(i as f32 * w / 256.0), b.origin.y + px(h - bh));
-                window.paint_quad(gpui::fill(gpui::Bounds::new(origin, gpui::size(px(w / 256.0 + 0.5), px(bh))), bars));
-            }
+            // The bars `Bounds.Width / 256 + 0.5` wide, in 80-alpha grey.
+            paint_histogram(&histogram, b, |bar| bar + 0.5, sharex_theme::Rgba8 { r: 200, g: 200, b: 200, a: 80 }, window);
             // The grid: quarters across and down, and the diagonal. A 1 px line on a pixel edge covers half of the two
             // pixels beside it, as Avalonia draws it.
             let grid = hsla(sharex_theme::Rgba8 { r: 255, g: 255, b: 255, a: 60 });
@@ -368,21 +361,76 @@ fn histogram(values: [i32; 256], height: f32) -> AnyElement {
         |_, _, _| (),
         move |bounds, _, window, _| {
             window.paint_quad(gpui::fill(bounds, hsla(sharex_theme::Rgba8::rgb(0x202020))));
-            let mut sorted = values;
-            sorted.sort_unstable_by(|a, b| b.cmp(a));
-            let max = (sorted[2]).max(1) as f32;
-            let bar = f32::from(bounds.size.width) / 256.0;
-            for (i, v) in values.iter().enumerate() {
-                let h = (*v as f32 / max).min(1.0) * f32::from(bounds.size.height);
-                let origin = gpui::point(bounds.origin.x + px(i as f32 * bar), bounds.origin.y + bounds.size.height - px(h));
-                window.paint_quad(gpui::fill(gpui::Bounds::new(origin, gpui::size(px(bar.max(1.0)), px(h))), hsla(sharex_theme::Rgba8::rgb(0xB0B0B0))));
-            }
+            // The bars `Max(1, Bounds.Width / 256)` wide.
+            paint_histogram(&values, bounds, |bar| bar.max(1.0), sharex_theme::Rgba8::rgb(0xB0B0B0), window);
         },
     )
     .w_full()
     .min_w(px(256.0))
     .h(px(height))
     .into_any_element()
+}
+
+/// A device-pixel column of a histogram bar: rows `from..to` above the box's bottom (whole device pixels), covered
+/// `alpha` of the way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HistogramCell {
+    x: i32,
+    from: f32,
+    to: f32,
+    alpha: f32,
+}
+
+/// A histogram's bars in `bounds`, as [`histogram_cells`] works them out, in `color`.
+fn paint_histogram(values: &[i32; 256], bounds: gpui::Bounds<gpui::Pixels>, bar_width: impl Fn(f32) -> f32, color: sharex_theme::Rgba8, window: &mut Window) {
+    let scale = window.scale_factor();
+    let left = f32::from(bounds.origin.x) * scale;
+    let bottom = f32::from(bounds.origin.y + bounds.size.height) * scale;
+    let width = f32::from(bounds.size.width) * scale;
+    let cells = histogram_cells(values, width, f32::from(bounds.size.height) * scale, left, bar_width(width / 256.0));
+    for cell in cells {
+        let origin = gpui::point(px(cell.x as f32 / scale), px((bottom - cell.to) / scale));
+        let size = gpui::size(px(1.0 / scale), px((cell.to - cell.from) / scale));
+        let alpha = (f32::from(color.a) * cell.alpha).round() as u8;
+        window.paint_quad(gpui::fill(gpui::Bounds::new(origin, size), hsla(color.with_alpha(alpha))));
+    }
+}
+
+/// The bars of `HistogramControl.Render` and `CurveControl.Render` in device pixels: bar `i` is `bar_width` wide from
+/// `i * width / 256`, as tall as its count over the third-highest (at most the box), and drawn antialiased as Skia
+/// fills a rectangle: a column the bar only partly covers, and the row its top ends in, take the covered fraction as
+/// alpha. The bars are drawn in order over each other (Levels' are 1.75 px wide at 100%, Curves' 1.5, so neighbours
+/// share a column). GPUI would snap a fractional quad to whole pixels instead.
+fn histogram_cells(values: &[i32; 256], width: f32, height: f32, left: f32, bar_width: f32) -> Vec<HistogramCell> {
+    let mut sorted = *values;
+    sorted.sort_unstable_by(|a, b| b.cmp(a));
+    let max = sorted[2].max(1) as f32;
+    let bar = width / 256.0;
+    let mut cells = Vec::new();
+    for (i, v) in values.iter().enumerate() {
+        let h = (*v as f32 / max).min(1.0) * height;
+        if h <= 0.0 {
+            continue;
+        }
+        let x0 = left + i as f32 * bar;
+        let x1 = x0 + bar_width;
+        let full = h.floor();
+        let part = h - full;
+        let mut col = x0.floor();
+        while col < x1 {
+            let cover = (x1.min(col + 1.0) - x0.max(col)).clamp(0.0, 1.0);
+            if cover > 0.0 {
+                if full > 0.0 {
+                    cells.push(HistogramCell { x: col as i32, from: 0.0, to: full, alpha: cover });
+                }
+                if part > 0.0 {
+                    cells.push(HistogramCell { x: col as i32, from: full, to: full + 1.0, alpha: cover * part });
+                }
+            }
+            col += 1.0;
+        }
+    }
+    cells
 }
 
 /// `AdjustmentEditor.Build`: the form for `settings`' kind, `changed` after every change. `histograms` are the image's
@@ -1506,6 +1554,29 @@ impl PhotoEditorWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn histogram_bars_are_antialiased_as_skia_fills_them() {
+        // 448 device px wide: bars 1.75 wide, every count the same, so every bar is the box's full 10 rows.
+        let cells = histogram_cells(&[5; 256], 448.0, 10.0, 0.0, 1.75);
+        // Bar 0 covers column 0 and 3/4 of column 1; bar 1 the last 1/4 of column 1, columns 2 and 3 to 0.5.
+        assert_eq!(&cells[..2], &[HistogramCell { x: 0, from: 0.0, to: 10.0, alpha: 1.0 }, HistogramCell { x: 1, from: 0.0, to: 10.0, alpha: 0.75 }]);
+        assert_eq!(&cells[2..5], &[
+            HistogramCell { x: 1, from: 0.0, to: 10.0, alpha: 0.25 },
+            HistogramCell { x: 2, from: 0.0, to: 10.0, alpha: 1.0 },
+            HistogramCell { x: 3, from: 0.0, to: 10.0, alpha: 0.5 },
+        ]);
+        // A bar 2.5 rows tall: two full rows and half of the third; an empty level draws nothing.
+        let mut values = [0; 256];
+        values[0] = 4;
+        values[1] = 4;
+        values[2] = 4;
+        values[3] = 1;
+        let cells = histogram_cells(&values, 256.0, 10.0, 0.0, 1.0);
+        let bar3: Vec<_> = cells.iter().filter(|c| c.x == 3).copied().collect();
+        assert_eq!(bar3, [HistogramCell { x: 3, from: 0.0, to: 2.0, alpha: 1.0 }, HistogramCell { x: 3, from: 2.0, to: 3.0, alpha: 0.5 }]);
+        assert!(cells.iter().all(|c| c.x < 4));
+    }
 
     #[test]
     fn the_lut_picker_lists_lut_files_then_all() {

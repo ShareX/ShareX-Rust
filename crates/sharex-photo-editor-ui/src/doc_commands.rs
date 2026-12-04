@@ -117,7 +117,7 @@ fn set_copied_style(style: Option<LayerStyle>) {
 
 /// Whether the module runs `id`.
 pub fn ports(id: &str) -> bool {
-    PORTED.contains(&id) || adjustment_layer_kind(id).is_some()
+    PORTED.contains(&id) || adjustment_layer_kind(id).is_some() || crate::commands::anti_alias_of(id).is_some()
 }
 
 fn alignment(id: &str) -> Option<LayerAlignment> {
@@ -217,7 +217,7 @@ pub fn is_checked(id: &str, doc: Option<&PhotoDocument>) -> Option<bool> {
         "layer.mask.toggle" => Some(doc.and_then(|d| d.active()).is_some_and(|l| !l.mask_enabled)),
         "select.quickMask" => Some(doc.is_some_and(|d| d.quick_mask)),
         "type.horizontal" | "type.vertical" => Some(doc.and_then(crate::type_commands::is_vertical) == Some(id == "type.vertical")),
-        _ => None,
+        _ => crate::commands::anti_alias_of(id).map(|mode| doc.and_then(crate::type_commands::anti_alias) == Some(mode)),
     }
 }
 
@@ -542,7 +542,10 @@ impl PhotoEditorWindow {
                 "type.convertToShape" => crate::type_commands::convert_to_shape(doc),
                 "type.createWorkPath" => crate::type_commands::create_work_path(doc),
                 "paths.fromSelection" => crate::panel_commands::selection_to_path(doc),
-                _ => CommandOutcome::Nothing,
+                _ => match crate::commands::anti_alias_of(id) {
+                    Some(mode) => crate::type_commands::set_anti_alias(doc, mode),
+                    None => CommandOutcome::Nothing,
+                },
             }
         };
         self.outcome(outcome, window, cx);
@@ -606,30 +609,58 @@ impl PhotoEditorWindow {
     }
 
     /// `EditDocumentAsync`: a whole-document edit on a copy, swapped in only when it did something, the view fitted to
-    /// the result. `edit` returns false when it found nothing to do. (The reference runs documents of 3 million layer
-    /// pixels or more on a background thread behind its busy overlay, which comes with the dialogs, #122.)
-    pub(crate) fn edit_document(&mut self, action: &str, history: &str, edit: impl FnOnce(&mut PhotoDocument) -> Result<bool, String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// the result. `edit` returns false when it found nothing to do. Documents whose layers hold
+    /// [`BACKGROUND_EDIT_PIXELS`] pixels or more are edited on a background thread behind the busy overlay, with
+    /// "{history}..." as its message; the result is taken only if the document is still the active one.
+    pub(crate) fn edit_document(&mut self, action: &str, history: &str, edit: impl FnOnce(&mut PhotoDocument) -> Result<bool, String> + Send + 'static, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = self.active_entry() else { return };
-        let doc = &mut entry.doc;
+        let doc_id = entry.id;
+        let doc = &entry.doc;
         let before = doc.capture_state();
         let mut work = PhotoDocument::with_options(doc.width(), doc.height(), doc.resolution, false, None);
         work.restore_state(&before);
+        let pixels = work.root().surface_pixels();
         // The reference catches what the edit throws (out of memory, a size too big for a bitmap) and says so, the
         // document untouched; the edit runs on the copy, so nothing is half done.
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || edit(&mut work).map(|done| done.then(|| (work.capture_state(), (work.width(), work.height()))))));
-        let failed = |reason: &str| tr(s::EditorCommands_CouldNotActionReason).replacen("{0}", action, 1).replacen("{1}", reason, 1);
-        let after = match result {
+        let run = move || match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || edit(&mut work).map(|done| done.then_some(work)))) {
             // A canvas no bitmap can hold isn't taken: the reference's edit fails making it.
-            Ok(Ok(Some((_, (w, h))))) if !fits_bitmap(w, h) => return self.show_message(could_not(action), window, cx),
-            Ok(Ok(Some((after, _)))) => after,
-            Ok(Ok(None)) => return,
-            Ok(Err(reason)) => return self.show_message(failed(&reason), window, cx),
-            Err(panic) => {
-                let reason = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+            Ok(Ok(Some(work))) if !fits_bitmap(work.width(), work.height()) => EditResult::Failed(ALLOC_FAILED.to_string()),
+            Ok(Ok(Some(work))) => EditResult::Done(work.capture_state()),
+            Ok(Ok(None)) => EditResult::Nothing,
+            Ok(Err(reason)) => EditResult::Failed(reason),
+            Err(panic) => EditResult::Failed(panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()),
+        };
+        if pixels < BACKGROUND_EDIT_PIXELS {
+            let result = run();
+            return self.finish_edit_document(doc_id, action, history, result, window, cx);
+        }
+        let (action, history) = (action.to_string(), history.to_string());
+        let _ = self.begin_busy(&format!("{history}..."), window, cx);
+        let task = cx.background_executor().spawn(async move { run() });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |v, window, cx| {
+                v.end_busy(cx);
+                v.finish_edit_document(doc_id, &action, &history, result, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// `EditDocumentAsync`'s end: the failure said, or the edited state swapped in (the selected layers kept where
+    /// they still exist), the view fitted and the step recorded. A document closed or no longer active meanwhile takes
+    /// nothing, as the reference checks `w.Document` is still the one it edited.
+    fn finish_edit_document(&mut self, doc_id: u64, action: &str, history: &str, result: EditResult, window: &mut Window, cx: &mut Context<Self>) {
+        let after = match result {
+            EditResult::Done(after) => after,
+            EditResult::Nothing => return,
+            EditResult::Failed(reason) => {
                 let message = tr(s::EditorCommands_CouldNotActionReason).replacen("{0}", action, 1).replacen("{1}", &reason, 1);
                 return self.show_message(message, window, cx);
             }
         };
+        let Some(entry) = self.active_entry().filter(|e| e.id == doc_id) else { return };
+        let doc = &mut entry.doc;
         let selected: Vec<LayerId> = doc.selected_layer_ids.iter().copied().collect();
         doc.restore_state(&after);
         for id in selected {
@@ -674,6 +705,19 @@ impl PhotoEditorWindow {
         copy.title = format1(tr(s::LayerNames_Copy), source.display_name().trim_end_matches('*'));
         self.open_document(copy, Some(tr(s::EditorCommands_DuplicateImage)), cx);
     }
+}
+
+/// `BackgroundEditPixels`: from this many layer pixels (`Surfaces.Sum(s => s.Width * s.Height)`) a whole-document edit
+/// runs on a background thread behind the busy overlay.
+pub(crate) const BACKGROUND_EDIT_PIXELS: u64 = 3_000_000;
+
+/// What a whole-document edit came to (`EditDocumentAsync`'s `after` and `error`).
+pub(crate) enum EditResult {
+    Done(sharex_photo_editor::DocumentState),
+    /// The edit found nothing to do.
+    Nothing,
+    /// Why it failed (the exception's message).
+    Failed(String),
 }
 
 /// `Commit`'s `InvalidateCanvas`: a recorded change redraws the whole canvas (the core's commit records the state
