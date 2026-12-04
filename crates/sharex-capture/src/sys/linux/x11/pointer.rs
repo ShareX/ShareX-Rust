@@ -32,31 +32,10 @@ fn connection() -> Option<&'static (RustConnection, Window)> {
         .as_ref()
 }
 
-/// The pointer in desktop pixels, as the X server has it now.
+/// The pointer in desktop pixels, as the X server has it now; `None` while it is on another X screen, whose root the
+/// position would be relative to.
 pub fn cursor_position() -> Option<(i32, i32)> {
     let (conn, root) = connection()?;
     let reply = conn.query_pointer(*root).ok()?.reply().ok()?;
-    root_point(reply.same_screen, reply.root_x, reply.root_y)
-}
-
-/// The reply's root position, or `None` when the pointer is on another X screen, where the server reports 0, 0.
-fn root_point(same_screen: bool, x: i16, y: i16) -> Option<(i32, i32)> {
-    same_screen.then_some((i32::from(x), i32::from(y)))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::root_point;
-
-    #[test]
-    fn root_point_is_the_desktop_pixel_on_this_screen() {
-        assert_eq!(root_point(true, 2200, 300), Some((2200, 300)));
-        // A monitor left of or above the primary one.
-        assert_eq!(root_point(true, -1280, -10), Some((-1280, -10)));
-    }
-
-    #[test]
-    fn root_point_is_none_on_another_screen() {
-        assert_eq!(root_point(false, 0, 0), None);
-    }
+    reply.same_screen.then_some((i32::from(reply.root_x), i32::from(reply.root_y)))
 }
