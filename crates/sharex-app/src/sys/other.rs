@@ -94,7 +94,8 @@ pub fn system_language() -> String {
 /// (`uprv_getPOSIXIDForCategory(LC_MESSAGES)`): `LC_ALL`, then `LC_MESSAGES`, then `LANG`, with the codeset (`.UTF-8`)
 /// and modifier (`@euro`) dropped. `C`, `POSIX` or nothing gives English, as ICU's `en_US_POSIX` gives the invariant
 /// culture. An empty variable counts as unset, as POSIX and glibc's `setlocale` read them; ICU outside Solaris takes
-/// it as set when nothing has called `setlocale` yet (D151).
+/// it as set when nothing has called `setlocale` yet (D151). That is .NET on Linux; on macOS it reads the system's
+/// locale instead (#1417).
 fn messages_language(lc_all: Option<&str>, lc_messages: Option<&str>, lang: Option<&str>) -> String {
     let name = [lc_all, lc_messages, lang].into_iter().flatten().find(|v| !v.is_empty()).unwrap_or_default();
     let name = name.split(['.', '@']).next().unwrap_or_default();
