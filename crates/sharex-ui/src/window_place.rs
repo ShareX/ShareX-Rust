@@ -168,6 +168,24 @@ pub fn at_saved_location(location: (i32, i32), size: Size<Pixels>, cx: &App) -> 
     saved_location_on_screen(location, &screens).then(|| opens_at_saved_position(location, size, cx))
 }
 
+/// [`opens_at_saved_position`] where the main window's `RestoreWindowBounds` puts it: at its remembered `location`
+/// when that isn't (0,0) (`Point.IsEmpty`) and the window there, of client `size`, meets a screen (`IsOnScreen`: the
+/// rectangle intersects one). `None` leaves the window where it starts.
+pub fn at_saved_location_meeting_a_screen(location: (i32, i32), size: Size<Pixels>, cx: &App) -> Option<Bounds<Pixels>> {
+    let screens: Vec<_> = placement_screens(cx).iter().map(|s| s.bounds).collect();
+    // On X11 a position is in desktop pixels, so the size is too.
+    let scale = crate::sys::monitors().zip(cx.primary_display().or_else(|| cx.displays().first().cloned())).map_or(1.0, |(_, d)| crate::sys::desktop_scale(d.bounds()));
+    let rect = (location.0 as f32, location.1 as f32, f32::from(size.width) * scale, f32::from(size.height) * scale);
+    (location != (0, 0) && rect_meets_a_screen(rect, &screens)).then(|| opens_at_saved_position(location, size, cx))
+}
+
+/// Whether `rect` (x, y, width, height) shares an area with one of `screens` (`PixelRect.Intersects`: touching edges
+/// don't count).
+pub(crate) fn rect_meets_a_screen(rect: (f32, f32, f32, f32), screens: &[(f32, f32, f32, f32)]) -> bool {
+    let (x, y, w, h) = rect;
+    screens.iter().any(|&(sx, sy, sw, sh)| x < sx + sw && sx < x + w && y < sy + sh && sy < y + h)
+}
+
 /// Whether a remembered `location` is used: it isn't (0,0) and a screen's bounds hold it (right and bottom edges out).
 pub(crate) fn saved_location_on_screen(location: (i32, i32), screens: &[(f32, f32, f32, f32)]) -> bool {
     let (x, y) = (location.0 as f32, location.1 as f32);
@@ -529,6 +547,19 @@ mod tests {
         assert!(!saved_location_on_screen((10, 1080), &screens));
         assert!(!saved_location_on_screen((-5, 10), &screens));
         assert!(!saved_location_on_screen((5, 6), &[]));
+    }
+
+    #[test]
+    fn a_window_meets_a_screen_when_any_of_it_is_on_one() {
+        let screens = [(0.0, 0.0, 1920.0, 1080.0), (1920.0, 0.0, 1920.0, 1080.0)];
+        // Partly off the left edge, or with only its right part on screen, is still on screen (`IsOnScreen`).
+        assert!(rect_meets_a_screen((-800.0, 100.0, 900.0, 700.0), &screens));
+        assert!(rect_meets_a_screen((3800.0, 1000.0, 900.0, 700.0), &screens));
+        // Touching an edge, or on a monitor that went, is not.
+        assert!(!rect_meets_a_screen((-900.0, 100.0, 900.0, 700.0), &screens));
+        assert!(!rect_meets_a_screen((3840.0, 100.0, 900.0, 700.0), &screens));
+        assert!(!rect_meets_a_screen((100.0, 1080.0, 900.0, 700.0), &screens));
+        assert!(!rect_meets_a_screen((100.0, 100.0, 900.0, 700.0), &[]));
     }
 
     #[test]

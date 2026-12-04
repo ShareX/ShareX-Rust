@@ -95,6 +95,46 @@ pub struct MainWindow {
     topmost: bool,
     /// The window's `MinHeight`: the height that fits the navigation when it was last set ([`fitting_height`]).
     min_height: f32,
+    /// The window's normal placement as last sampled, where only sampling gives it (X11, `x11_sampled`).
+    placement: sharex_ui::window_place::TrackedPlacement,
+    x11_sampled: bool,
+}
+
+/// `RestoreWindowBounds`' client size: the remembered one (`MainFormSize`, unless empty) no smaller than the window's
+/// minimum, or the default width with the height that fits the navigation (`ConfigureWindowHeightFromNavigation`).
+fn opening_size(remember: bool, saved: (i32, i32), fitting_height: f32) -> (f32, f32) {
+    if remember && saved != (0, 0) {
+        ((saved.0 as f32).max(MIN_WIDTH), (saved.1 as f32).max(fitting_height))
+    } else {
+        (WINDOW_WIDTH, fitting_height)
+    }
+}
+
+impl MainWindow {
+    /// `SaveWindowBounds`: the position and client size of the window while it is neither maximized nor minimized,
+    /// kept in `MainFormPosition` and `MainFormSize` whether or not they are used, as ShareX keeps them.
+    fn remember_bounds(&mut self, window: &Window, cx: &mut App) {
+        let normal = if self.x11_sampled {
+            // X11: the frame's position in desktop pixels, which is where the window opens again.
+            self.placement.sample(window);
+            self.placement.to_save().0
+        } else {
+            if window.is_maximized() || window.is_fullscreen() || crate::sys::is_minimized(crate::platform::native_handle(window)) {
+                return;
+            }
+            let round = |v: gpui::Pixels| f32::from(v).round() as i32;
+            let (origin, client) = (window.bounds().origin, window.viewport_size());
+            Some(((round(origin.x), round(origin.y)), (round(client.width), round(client.height))))
+        };
+        let Some(((x, y), (width, height))) = normal else { return };
+        let (position, size) = (sharex_core::drawing::DPoint { x, y }, sharex_core::drawing::DSize { width, height });
+        let config = &AppState::get(cx).config;
+        if config.main_form_position != position || config.main_form_size != size {
+            let config = &mut AppState::get_mut(cx).config;
+            config.main_form_position = position;
+            config.main_form_size = size;
+        }
+    }
 }
 
 /// `ApplicationInfo.Title` with "Rust" after the name, so the port is easy to tell from the C# ShareX:
@@ -231,7 +271,15 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
     // At the scale of the display it opens on, where that is known before it opens; at 100% otherwise.
     let scale = sharex_ui::window_place::display_scale(None, cx).unwrap_or(1.0);
     let height = fitting_height(&Theme::get(cx).density, scale, cx);
-    let bounds = sharex_ui::window_place::centered_with_own_title_bar(None, size(px(WINDOW_WIDTH), px(height)), cx);
+    // `RestoreWindowBounds`: the remembered size and position, when they are kept and the position is on a screen.
+    let config = &AppState::get(cx).config;
+    let saved_size = config.main_form_size;
+    let (width, opening_height) = opening_size(config.remember_main_form_size, (saved_size.width, saved_size.height), height);
+    let client = size(px(width), px(opening_height));
+    let saved_position = config.remember_main_form_position.then_some((config.main_form_position.x, config.main_form_position.y));
+    let bounds = saved_position
+        .and_then(|position| sharex_ui::window_place::at_saved_location_meeting_a_screen(position, client, cx))
+        .unwrap_or_else(|| sharex_ui::window_place::centered_with_own_title_bar(None, client, cx));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some(crate::progress_ui::shown_title(cx).into()), appears_transparent: true, traffic_light_position: None }),
@@ -244,7 +292,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
         window.on_window_should_close(cx, closing);
         let task_list = task_list::TaskListView::new(&AppState::get(cx).config.task_list_view_column_widths);
         // The system's light or dark preference, on every system; it changes while the window is hidden too.
-        cx.new(|cx| {
+        let view = cx.new(|cx| {
             cx.observe_window_appearance(window, |_, _, cx| crate::theme::system_colors_changed(cx)).detach();
             // `ThumbnailPanel` is `Focusable`: a tab stop, and Tab into it puts the keyboard on a task.
             let focus = cx.focus_handle().tab_stop(true);
@@ -268,8 +316,21 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
                 combine: Default::default(),
                 topmost: false,
                 min_height: height,
+                placement: sharex_ui::window_place::TrackedPlacement::opening(false),
+                x11_sampled: false,
             }
-        })
+        });
+        // `SaveWindowBounds` on `PositionChanged` and `Resized`, on the next frame: a maximize can move the window
+        // before its state says so.
+        view.update(cx, |this, cx| {
+            this.x11_sampled = sharex_ui::native::wm_places_windows(window);
+            this.remember_bounds(window, cx);
+            cx.observe_window_bounds(window, |_, window, cx| {
+                cx.on_next_frame(window, |this: &mut MainWindow, window, cx| this.remember_bounds(window, cx));
+            })
+            .detach();
+        });
+        view
     })?;
     cx.global_mut::<MainWindowGlobal>().handle = Some(handle);
     drop::register(handle, cx);
@@ -1219,7 +1280,17 @@ mod icon_tests {
 
 #[cfg(test)]
 mod height_tests {
-    use super::reference_height;
+    use super::{opening_size, reference_height, MIN_WIDTH, WINDOW_WIDTH};
+
+    #[test]
+    fn the_window_opens_at_its_remembered_size_no_smaller_than_its_minimum() {
+        // Not remembered, or never saved (`Size.IsEmpty`): the default width and the navigation's height.
+        assert_eq!(opening_size(false, (1200, 900), 703.0), (WINDOW_WIDTH, 703.0));
+        assert_eq!(opening_size(true, (0, 0), 703.0), (WINDOW_WIDTH, 703.0));
+        assert_eq!(opening_size(true, (1200, 900), 703.0), (1200.0, 900.0));
+        // `Math.Max(MinWidth, ...)` and `Math.Max(MinHeight, ...)`.
+        assert_eq!(opening_size(true, (500, 400), 703.0), (MIN_WIDTH, 703.0));
+    }
 
     #[test]
     fn the_window_height_follows_the_reference_measure_at_each_scale() {
