@@ -40,8 +40,9 @@ pub struct HotkeySettingsWindow {
     show_snippet: bool,
     snippet_copied: bool,
     focus: FocusHandle,
-    /// The language the toolbar was last fitted to ([`toolbar_min_width`]).
+    /// The language the toolbar was last fitted to, and the window's minimum width for it ([`toolbar_min_width`]).
     language: &'static str,
+    min_width: f32,
 }
 
 #[derive(Default)]
@@ -117,7 +118,7 @@ pub fn open(cx: &mut App) {
         window.on_window_should_close(cx, closing);
         // The root takes the focus back when the focused control goes (the reset question's buttons), so Escape
         // and Tab still reach the window.
-        cx.new(|cx| HotkeySettingsWindow { selected: None, capturing: None, capture_ended: None, seen_while_capturing: None, task_menu: None, confirm_reset: false, show_snippet: false, snippet_copied: false, focus: sharex_ui::focus::initial_focus(window, cx), language: sharex_l10n::language() })
+        cx.new(|cx| HotkeySettingsWindow { selected: None, capturing: None, capture_ended: None, seen_while_capturing: None, task_menu: None, confirm_reset: false, show_snippet: false, snippet_copied: false, focus: sharex_ui::focus::initial_focus(window, cx), language: sharex_l10n::language(), min_width })
     });
     match result {
         Ok(handle) => cx.global_mut::<OpenWindow>().0 = Some(handle),
@@ -391,16 +392,25 @@ fn text_width(text: &str, family: &'static str, size: f32, window: &Window) -> f
 impl Render for HotkeySettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
-        // The language changed while the window is open (C# relabels it only after a restart): widen the window when
-        // the new toolbar no longer fits. Its minimum width stays the one it opened with.
+        // The language changed while the window is open (C# relabels it only after a restart): the minimum width
+        // follows the new toolbar, and the window widens when it no longer fits.
         if self.language != sharex_l10n::language() {
             self.language = sharex_l10n::language();
-            let width = px(toolbar_min_width(cx).max(MIN_WIDTH));
+            self.min_width = toolbar_min_width(cx).max(MIN_WIDTH);
+            let width = self.min_width;
             let viewport = window.viewport_size();
-            if viewport.width < width {
-                cx.defer_in(window, move |_, window, _| window.resize(gpui::size(width, viewport.height)));
-            }
+            cx.defer_in(window, move |_, window, _| {
+                // Before the resize, which the old minimum would clamp. Windows only: elsewhere the window keeps the
+                // minimum it opened with, and the toolbar wraps while it is narrower (below).
+                sharex_ui::set_min_size(window, width, 480.0);
+                if viewport.width < px(width) && !window.is_maximized() && !window.is_fullscreen() {
+                    window.resize(gpui::size(px(width), viewport.height));
+                }
+            });
         }
+        // Narrower than the toolbar only after a language change on a platform that keeps the opening minimum. The
+        // client size can be a device pixel under the logical width (Avalonia truncates it), which still fits.
+        let toolbar_wraps = f32::from(window.viewport_size().width) < self.min_width - 1.0;
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let state = AppState::get(cx);
@@ -423,6 +433,7 @@ impl Render for HotkeySettingsWindow {
             .rounded_bl(px(4.0))
             .rounded_br(px(4.0))
             .flex()
+            .when(toolbar_wraps, |d| d.flex_wrap())
             .gap(px(6.0))
             // `Grid ColumnSpacing="6"`: each column starts at the widths and spacings before it, rounded.
             .child(div().flex().children(widths.row(
