@@ -1402,22 +1402,13 @@ fn placement(config: &NotificationConfig, cx: &App) -> Placement {
             .or_else(|| match_display_tolerant(index, &logicals, &bounds))
             .map(|i| &displays[i]);
         // On X11 GPUI's visible bounds are the whole screen: the work area keeps the toast off the panels.
-        let origin = display.map_or(point(px(x), px(y)), |d| d.bounds().origin);
-        let area = crate::platform::logical_work_area(monitor, origin)
+        let area = crate::platform::logical_work_area(monitor)
             .or_else(|| display.map(|d| d.visible_bounds()))
             .unwrap_or_else(|| Bounds::new(point(px(x), px(y)), size(px(w), px(h))));
         return Placement { area, display: display.map(|d| d.id()), scale: monitor.scale_factor.max(0.1) };
     }
     let display = cx.primary_display();
-    let work = monitors
-        .iter()
-        .find(|m| m.primary)
-        .or(monitors.first())
-        .zip(display.as_ref())
-        .and_then(|(m, d)| crate::platform::logical_work_area(m, d.bounds().origin));
-    let area = work
-        .or_else(|| display.as_ref().map(|d| d.visible_bounds()))
-        .unwrap_or_else(|| Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(720.0))));
+    let area = display.as_ref().map(|d| d.visible_bounds()).unwrap_or_else(|| Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(720.0))));
     Placement { area, display: display.map(|d| d.id()), scale: 1.0 }
 }
 

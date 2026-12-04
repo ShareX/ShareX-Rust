@@ -276,13 +276,22 @@ pub fn work_area_on(monitor: (i32, i32, i32, i32), work: Option<(i32, i32, i32, 
 
 /// The work area of `monitor` in GPUI's logical pixels, for a window that places itself in it (the notification, the
 /// Drag and drop window): GPUI's `visible_bounds` is the whole screen on X11, so a bottom panel covers what is placed
-/// against the edge. `origin` is where the monitor's display starts in logical pixels. `None` where the desktop gives no
-/// work area (Windows and macOS, whose `visible_bounds` is it already; Wayland) or the monitor has no panel: the caller
-/// keeps the display's own.
-pub fn logical_work_area(monitor: &sharex_capture::MonitorInfo, origin: gpui::Point<gpui::Pixels>) -> Option<gpui::Bounds<gpui::Pixels>> {
+/// against the edge. In the monitor's own logical coordinates: GPUI's X11 display is the whole screen, so its origin is
+/// not the monitor's. `None` where the desktop gives no work area (Windows and macOS, whose `visible_bounds` is it
+/// already; Wayland) or the monitor has no panel: the caller keeps the display's own.
+pub fn logical_work_area(monitor: &sharex_capture::MonitorInfo) -> Option<gpui::Bounds<gpui::Pixels>> {
+    let work = sharex_ui::native::work_area()?;
     let bounds = (monitor.bounds.x, monitor.bounds.y, monitor.bounds.width as i32, monitor.bounds.height as i32);
-    let work = work_area_on(bounds, sharex_ui::native::work_area());
-    logical_area(bounds, work, origin, monitor.scale_factor).map(|(x, y, w, h)| gpui::Bounds::new(gpui::point(gpui::px(x), gpui::px(y)), gpui::size(gpui::px(w), gpui::px(h))))
+    let origin = gpui::point(gpui::px(monitor.logical.0), gpui::px(monitor.logical.1));
+    logical_area(bounds, work_area_on(bounds, Some(work)), origin, monitor.scale_factor)
+        .map(|(x, y, w, h)| gpui::Bounds::new(gpui::point(gpui::px(x), gpui::px(y)), gpui::size(gpui::px(w), gpui::px(h))))
+}
+
+/// [`logical_work_area`] of the primary monitor; nothing is enumerated where the desktop gives no work area.
+pub fn primary_logical_work_area() -> Option<gpui::Bounds<gpui::Pixels>> {
+    sharex_ui::native::work_area()?;
+    let monitors = sharex_capture::monitors().ok()?;
+    monitors.iter().find(|m| m.primary).or(monitors.first()).and_then(logical_work_area)
 }
 
 /// `work`, a part of the monitor `bounds` in desktop pixels, in logical pixels from the display's `origin`; `None`
