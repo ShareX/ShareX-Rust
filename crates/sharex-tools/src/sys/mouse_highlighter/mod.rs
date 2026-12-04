@@ -23,19 +23,19 @@ mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{MouseInput, Overlay};
 
-#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+#[cfg(any(test, target_os = "linux"))]
 mod input_buffer;
-#[cfg(any(test, all(unix, not(target_os = "macos"))))]
+#[cfg(any(test, target_os = "linux"))]
 mod x11_frame;
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(target_os = "linux")]
 mod x11;
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(target_os = "linux")]
 pub use x11::{MouseInput, Overlay};
 
-#[cfg(not(any(target_os = "windows", all(unix, not(target_os = "macos")))))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub use other::{MouseInput, Overlay};
 
-#[cfg(not(any(target_os = "windows", all(unix, not(target_os = "macos")))))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 mod other {
     use super::RawButtonEvent;
     use crate::mouse_highlighter::Rect;
