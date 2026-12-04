@@ -120,39 +120,44 @@ fn check_frames(sprite: &Sprite, frames: &[i32]) -> Result<()> {
     Ok(())
 }
 
-/// `EncodeImage`: the image as PNG, or as JPEG (flattened on white, at `quality` from 1 to 100) or WebP when the
-/// extension says so. WebP is written lossless, where C# writes it lossy at `quality` (`DIFFERENCES.md` D065).
+/// `EncodeImage`: the image as PNG, or as JPEG (flattened on white) or WebP at `quality` when the extension says so.
+/// JPEG and WebP go through the Image converter's encoders, which write them as Skia does in C#: JPEG at 4:2:0 with
+/// libjpeg's averaged chroma, WebP lossy through libwebp with Skia's settings (the same bytes).
 pub fn encode_image(buffer: &PixelBuffer, extension: &str, quality: i32) -> Result<Vec<u8>> {
+    use sharex_tools::image_converter::{ConvertOptions, ImageConverterOutputFormat, JpegSubsampling, encode_to_vec};
+
     let (width, height) = (buffer.width() as u32, buffer.height() as u32);
+    // SkiaSharp's `Encode(format, quality)` takes 0 to 100; libjpeg counts 0 as 1, which the JPEG encoder does too.
+    let quality = quality.clamp(0, 100) as u8;
     match extension.to_lowercase().as_str() {
         ".jpg" | ".jpeg" => {
-            // JPEG has no alpha: Skia draws the straight colours over white.
-            let mut rgb = Vec::new();
-            rgb.try_reserve_exact(buffer.pixels().len() * 3).ok().context("not enough memory to encode the image")?;
+            // JPEG has no alpha: Skia draws the straight colours over white, and the encoder gets the opaque result.
+            let mut rgba = Vec::new();
+            rgba.try_reserve_exact(buffer.pixels().len() * 4).ok().context("not enough memory to encode the image")?;
             for &p in buffer.pixels() {
                 let a = argb::a(p);
                 let over_white = |c: i32| (mul_div255_round(c, a) + 255 - a) as u8;
-                rgb.extend_from_slice(&[over_white(argb::r(p)), over_white(argb::g(p)), over_white(argb::b(p))]);
+                rgba.extend_from_slice(&[over_white(argb::r(p)), over_white(argb::g(p)), over_white(argb::b(p)), 255]);
             }
-            let mut out = Vec::new();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100) as u8).encode(
-                &rgb,
-                width,
-                height,
-                image::ExtendedColorType::Rgb8,
-            )?;
-            Ok(out)
+            let image = image::RgbaImage::from_raw(width, height, rgba).context("the image is not one buffer")?;
+            let options = ConvertOptions {
+                format: ImageConverterOutputFormat::Jpeg,
+                quality,
+                jpeg_subsampling: JpegSubsampling::Downsample420,
+                ..ConvertOptions::default()
+            };
+            encode_to_vec(&image, &options)
         }
         ".webp" => {
-            let mut out = Vec::new();
-            image::ImageEncoder::write_image(
-                image::codecs::webp::WebPEncoder::new_lossless(&mut out),
-                &codec::to_rgba(buffer),
-                width,
-                height,
-                image::ExtendedColorType::Rgba8,
-            )?;
-            Ok(out)
+            // Skia hands libwebp the straight (unpremultiplied) colours as they are.
+            let image = image::RgbaImage::from_raw(width, height, codec::to_rgba(buffer)).context("the image is not one buffer")?;
+            let options = ConvertOptions {
+                format: ImageConverterOutputFormat::Webp,
+                quality,
+                webp_lossless: false,
+                ..ConvertOptions::default()
+            };
+            encode_to_vec(&image, &options)
         }
         _ => codec::encode_png(buffer),
     }

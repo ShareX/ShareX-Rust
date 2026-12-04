@@ -21,8 +21,8 @@
 //!   reproduced, so a semi-transparent pixel keeps its straight colour in PNG and WebP output.
 //! - The written bytes are this crate's encoders, not Skia's. PNG honours the filter choice (the
 //!   `AllFilters` entry maps to the encoder's per-row adaptive pick) and the exact zlib level 0-9;
-//!   JPEG honours quality through libjpeg's quantization scaling and the 4:2:0, 4:2:2 or 4:4:4
-//!   subsampling, averaging chroma as libjpeg does (`jpeg-encoder`); lossy WebP is libwebp's at the
+//!   JPEG is written as libjpeg-turbo writes it for Skia (the `jpeg` module), at the quality and with the
+//!   4:2:0, 4:2:2 or 4:4:4 subsampling, so it has the same bytes as C#'s; lossy WebP is libwebp's at the
 //!   quality with Skia's settings (method 3), and lossless
 //!   WebP is exact (VP8L). The lossless compression-effort option is accepted and recorded, as the
 //!   window sends it, but the lossless encoder has no effort knob.
@@ -40,6 +40,8 @@ use image::{
 use std::fs;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
+
+mod jpeg;
 
 /// The largest dimension a preview may have (`ImageConverterService.MaxPreviewDimension`).
 pub const MAX_PREVIEW_DIMENSION: u32 = 1600;
@@ -661,23 +663,19 @@ fn encode_jpeg<W: Write>(
     writer: &mut W,
 ) -> Result<()> {
     let (width, height) = image.dimensions();
-    let (Ok(w), Ok(h)) = (u16::try_from(width), u16::try_from(height)) else {
+    if u16::try_from(width).is_err() || u16::try_from(height).is_err() {
         bail!("failed to encode the image as JPEG: {width}x{height} is larger than JPEG's 65535x65535");
-    };
+    }
     // Math.Clamp(quality, 0, 100) on the way into libjpeg's scaling, where 0 counts as 1.
-    let quality = options.quality.clamp(1, 100);
+    let quality = options.quality.min(100);
     let flattened = flatten_background(image, options.background_color);
-    let rgb = DynamicImage::ImageRgba8(flattened).to_rgb8();
-    let mut encoder = jpeg_encoder::Encoder::new(&mut *writer, quality);
-    encoder.set_sampling_factor(match options.jpeg_subsampling {
-        JpegSubsampling::Downsample420 => jpeg_encoder::SamplingFactor::R_4_2_0,
-        JpegSubsampling::Downsample422 => jpeg_encoder::SamplingFactor::R_4_2_2,
-        JpegSubsampling::Downsample444 => jpeg_encoder::SamplingFactor::R_4_4_4,
-    });
-    // Skia's libjpeg-turbo averages each block of chroma samples (`h2v2_downsample`, `h2v1_downsample`); the
-    // encoder's default takes the block's top-left sample.
-    encoder.set_chroma_subsampling_method(jpeg_encoder::ChromaSubsamplingMethod::Average);
-    encoder.encode(rgb.as_raw(), w, h, jpeg_encoder::ColorType::Rgb).with_context(|| "failed to encode the image as JPEG")
+    let sampling = match options.jpeg_subsampling {
+        JpegSubsampling::Downsample420 => jpeg::Sampling::Halved,
+        JpegSubsampling::Downsample422 => jpeg::Sampling::HalvedAcross,
+        JpegSubsampling::Downsample444 => jpeg::Sampling::Whole,
+    };
+    let bytes = jpeg::encode(&flattened, sampling, quality).with_context(|| "failed to encode the image as JPEG")?;
+    writer.write_all(&bytes).with_context(|| "failed to write the JPEG image")
 }
 
 /// `ImageConverterService.Encode`'s WebP branch over `SKWebpEncoderOptions`. The image keeps its
