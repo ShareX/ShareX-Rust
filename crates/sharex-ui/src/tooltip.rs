@@ -18,9 +18,10 @@
 //! opens a popup window of its own that can reach past the window's edges; the wheel closes it; and moving straight
 //! from one control to the next waits the full delay again, where Avalonia shows the next tooltip at once
 //! (`BetweenShowDelay`): GPUI fixes an element's delay when it is drawn and tells it nothing about other tooltips.
-//! A press closes an element's tooltip, or keeps one waiting to open shut, until the pointer leaves the element, as
-//! Avalonia's does, so a right click doesn't open the tooltip over the context menu (`PressLog`, #1412); Avalonia
-//! opens it again once the menu closes, which GPUI has no event for.
+//! A press closes an element's tooltip (GPUI does that) and keeps one that was waiting to open, or comes due within
+//! 250 ms of the press, shut until the pointer leaves the element, as Avalonia's does, so a right click doesn't open
+//! the tooltip over the context menu (`PressLog`, #1412). A tooltip the pointer starts waiting for later opens again
+//! without the pointer leaving, and Avalonia opens it again once the menu closes, which GPUI has no event for.
 
 use crate::border::ScaledBorder;
 use crate::fonts::TextFont as _;
@@ -487,7 +488,8 @@ impl Global for TipPresses {}
 struct ShutTip;
 
 impl Render for ShutTip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        crate::border::set_scale(window);
         gpui::Empty
     }
 }
@@ -525,7 +527,7 @@ fn attach<E: StatefulInteractiveElement>(mut element: E, text: SharedString, loo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{point, Modifiers, MouseButton};
+    use gpui::{point, InteractiveElement as _, Modifiers, MouseButton};
 
     thread_local! {
         /// Each tooltip [`attach`]'s builder made: `true` opened, `false` shut by a press.
@@ -535,7 +537,8 @@ mod tests {
     struct Target;
 
     impl Render for Target {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::border::set_scale(window);
             div().size_full().child(div().id("target").w(px(50.0)).h(px(50.0)).tip("Tip"))
         }
     }
