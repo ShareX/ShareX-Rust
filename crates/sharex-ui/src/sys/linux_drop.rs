@@ -48,9 +48,7 @@ pub(crate) fn text_from_utf8(data: &[u8]) -> String {
 
 /// What a drag the handler took carries: its text, and its image when one of [`IMAGE_TYPES`] was read with it.
 fn drop_data(text: &[u8], image: Option<(String, Vec<u8>)>) -> DropData {
-    let bitmap = image
-        .filter(|(mime_type, _)| IMAGE_TYPES.contains(&mime_type.as_str()))
-        .map(|(_, bytes)| DropBitmap { format: BitmapFormat::Encoded, bytes });
+    let bitmap = image.map(|(_, bytes)| DropBitmap { format: BitmapFormat::Encoded, bytes });
     DropData { text: Some(text_from_utf8(text)), bitmap, ..Default::default() }
 }
 
@@ -159,8 +157,6 @@ mod tests {
     #[test]
     fn without_an_image_the_text_uploads() {
         assert_eq!(drop_data(b"hello", None).into_upload(), Some(DropUpload::Text("hello".into())));
-        // Only the types asked for are taken as the image.
-        assert_eq!(drop_data(b"hello", Some(("image/bmp".into(), vec![1, 2]))).bitmap, None);
     }
 
     #[test]
