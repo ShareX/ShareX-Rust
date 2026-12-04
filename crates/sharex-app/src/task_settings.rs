@@ -100,6 +100,64 @@ fn s(key: Key) -> SharedString {
     tr(key).into()
 }
 
+/// A monitor for the toast monitor list (`DesktopScreen`): its device name, friendly name (empty when unknown),
+/// whether it is the primary one, and its bounds (x, y, width, height).
+#[derive(Clone, Debug, PartialEq)]
+struct ToastScreen {
+    device: String,
+    display_name: String,
+    primary: bool,
+    bounds: (i32, i32, u32, u32),
+}
+
+/// An entry of the toast monitor list (`ToastMonitorChoice`): the `ToastWindowMonitor` value, the device name it keeps
+/// and its text.
+#[derive(Clone, Debug, PartialEq)]
+struct ToastMonitorChoice {
+    monitor: &'static str,
+    device: String,
+    title: String,
+}
+
+/// `GetMonitorNumber`: the digits a device name ends in (`\\.\DISPLAY2` is 2), else the whole name.
+fn monitor_number(device: &str) -> String {
+    let digits = device.len() - device.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    if digits > 0 { device[device.len() - digits..].to_string() } else { device.to_string() }
+}
+
+/// `ToastMonitorCombo`'s entries: Active monitor, Primary monitor, the other monitors by number, and the saved monitor
+/// when it isn't connected. `saved` is the setting's `(ToastWindowMonitor, ToastWindowMonitorDeviceName)`.
+fn toast_monitor_choices(screens: &[ToastScreen], saved: &(String, String)) -> Vec<ToastMonitorChoice> {
+    let named = |monitor: &'static str| ToastMonitorChoice { monitor, device: String::new(), title: text::enum_description("ToastWindowMonitor", monitor).to_string() };
+    let mut choices = vec![named("ActiveMonitor"), named("PrimaryMonitor")];
+    // The primary monitor has its own entry already.
+    let mut others: Vec<&ToastScreen> = screens.iter().filter(|s| !s.primary && !s.device.is_empty()).collect();
+    others.sort_by_key(|s| format!("{:0>4}", monitor_number(&s.device)));
+    for screen in others {
+        let name = if screen.display_name.is_empty() { &screen.device } else { &screen.display_name };
+        let (x, y, w, h) = screen.bounds;
+        let title = tr(m::TaskSettingsWindow_ToastMonitorScreen0123)
+            .replace("{0}", &monitor_number(&screen.device))
+            .replace("{1}", name)
+            .replace("{2}", &format!("{w}x{h}"))
+            .replace("{3}", &format!("{x}, {y}"));
+        choices.push(ToastMonitorChoice { monitor: "SpecificMonitor", device: screen.device.clone(), title });
+    }
+    // A saved monitor stays selectable while it is disconnected, so opening the settings doesn't discard it.
+    let (monitor, device) = saved;
+    if monitor == "SpecificMonitor" && !device.is_empty() && !choices.iter().any(|c| c.device.eq_ignore_ascii_case(device)) {
+        let title = tr(m::TaskSettingsWindow_ToastMonitorNotConnected0).replace("{0}", &monitor_number(device));
+        choices.push(ToastMonitorChoice { monitor: "SpecificMonitor", device: device.clone(), title });
+    }
+    choices
+}
+
+/// The entry the setting selects: the same `ToastWindowMonitor`, and for a specific monitor the same device; else
+/// the first (Active monitor).
+fn toast_monitor_index(choices: &[ToastMonitorChoice], monitor: &str, device: &str) -> usize {
+    choices.iter().position(|c| c.monitor == monitor && (c.monitor != "SpecificMonitor" || c.device.eq_ignore_ascii_case(device))).unwrap_or(0)
+}
+
 /// When a row of a hotkey's (or the default) task settings is enabled: `EnabledCard`, while its section is the target's
 /// own (`UseDefault...` off, or the default task settings), and with `check`, `BindEnabled` on a check box of the
 /// shown settings (`(path, invert)`: enabled while it is ticked, or unticked with `invert`).
@@ -214,6 +272,50 @@ impl Pages {
                 v.as_str().and_then(|s| names.iter().position(|n| *n == s)).or_else(|| v.as_u64().map(|i| i as usize)).unwrap_or(0)
             },
             move |i, cx| t.set(path, Value::String(names[i].to_string()), cx),
+        );
+        match section {
+            Some(flag) => row.enabled_when(move |cx| t.overrides(flag, cx)),
+            None => row,
+        }
+    }
+
+    /// `ToastMonitorCombo`: Active monitor, Primary monitor, then each other monitor connected now as "Monitor 2: name
+    /// (size at position)", and a monitor saved but not connected as "Monitor 2 (not connected)", so opening the
+    /// settings keeps it. Choosing one sets `ToastWindowMonitor` and `ToastWindowMonitorDeviceName` together.
+    fn toast_monitor_combo(&self, section: Option<&'static str>, cx: &App) -> Row {
+        const MONITOR: &str = "GeneralSettings.ToastWindowMonitor";
+        const DEVICE: &str = "GeneralSettings.ToastWindowMonitorDeviceName";
+        let t = self.t;
+        let names = sharex_capture::monitor_display_names();
+        let screens: Vec<ToastScreen> = sharex_capture::monitors()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| {
+                let display_name = names.iter().find(|(device, _)| device.eq_ignore_ascii_case(&m.name)).map(|(_, n)| n.clone()).unwrap_or_default();
+                ToastScreen { device: m.name, display_name, primary: m.primary, bounds: (m.bounds.x, m.bounds.y, m.bounds.width, m.bounds.height) }
+            })
+            .collect();
+        let saved = move |cx: &App| {
+            let monitor = t.get(MONITOR, cx).as_str().unwrap_or("ActiveMonitor").to_string();
+            let device = t.get(DEVICE, cx).as_str().unwrap_or_default().to_string();
+            (monitor, device)
+        };
+        // The list as the page opens, as `ToastMonitorCombo` builds it once.
+        let choices = std::rc::Rc::new(toast_monitor_choices(&screens, &saved(cx)));
+        let titles = choices.iter().map(|c| SharedString::from(c.title.clone())).collect();
+        let (get, set) = (choices.clone(), choices);
+        let row = Row::combo(
+            tr(m::TaskSettingsWindow_Monitor),
+            titles,
+            move |cx| {
+                let (monitor, device) = saved(cx);
+                toast_monitor_index(&get, &monitor, &device)
+            },
+            move |i, cx| {
+                let Some(choice) = set.get(i) else { return };
+                t.set(MONITOR, Value::String(choice.monitor.to_string()), cx);
+                t.set(DEVICE, Value::String(choice.device.clone()), cx);
+            },
         );
         match section {
             Some(flag) => row.enabled_when(move |cx| t.overrides(flag, cx)),
@@ -432,7 +534,7 @@ impl Pages {
         Card::new(s(m::TaskSettingsWindow_UploaderAccounts), rows)
     }
 
-    fn notifications_page(&self, ui: &Entity<TaskSettingsUiState>, buttons: &Entity<notification_buttons::NotificationButtonsState>) -> Page {
+    fn notifications_page(&self, ui: &Entity<TaskSettingsUiState>, buttons: &Entity<notification_buttons::NotificationButtonsState>, cx: &App) -> Page {
         const SECTION: &str = "UseDefaultGeneralSettings";
         let g = Some(SECTION);
         let toast = || self.own_and(SECTION, "GeneralSettings.ShowToastNotificationAfterTaskCompleted", false);
@@ -459,8 +561,7 @@ impl Pages {
                     g,
                 )
                 .enabled_when(toast()),
-                self.combo(m::TaskSettingsWindow_Monitor, "GeneralSettings.ToastWindowMonitor", "ToastWindowMonitor", &["ActiveMonitor", "PrimaryMonitor", "SpecificMonitor"], g)
-                    .enabled_when(toast()),
+                self.toast_monitor_combo(g, cx).enabled_when(toast()),
                 self.size_number(m::TaskSettingsWindow_Width, "GeneralSettings.ToastWindowSize", true, 100.0, 2000.0).enabled_when(toast()),
                 self.size_number(m::TaskSettingsWindow_Height, "GeneralSettings.ToastWindowSize", false, 50.0, 2000.0).enabled_when(toast()),
                 self.combo(m::TaskSettingsWindow_LeftClickAction, "GeneralSettings.ToastWindowLeftClickAction", "ToastClickAction", TOAST_ACTIONS, g).enabled_when(toast()),
@@ -2244,7 +2345,7 @@ fn pages(
         pages.push(p.task_page(&UploaderAccounts::of(&AppState::get(cx).uploaders)));
     }
     pages.push(parent("general", i::SETTINGS, m::TaskSettingsWindow_General, p.override_card(m::TaskSettingsWindow_OverrideGeneralSettings, "UseDefaultGeneralSettings", None)));
-    pages.push(child(p.notifications_page(ui, notification_buttons)));
+    pages.push(child(p.notifications_page(ui, notification_buttons, cx)));
     pages.push(p.image_page(ui, cx));
     pages.push(child(p.image_effects_page()));
     pages.push(child(p.thumbnail_page()));
@@ -2372,6 +2473,35 @@ fn index_or_first(index: i32, count: usize) -> usize {
 mod tests {
     use super::*;
     use chrono::TimeZone as _;
+
+    #[test]
+    fn the_toast_monitor_list_names_each_other_monitor_and_keeps_a_disconnected_one() {
+        let screen = |device: &str, name: &str, primary: bool, bounds| ToastScreen { device: device.into(), display_name: name.into(), primary, bounds };
+        let screens = [
+            screen(r"\\.\DISPLAY1", "Main", true, (0, 0, 1920, 1080)),
+            screen(r"\\.\DISPLAY10", "", false, (-1280, 0, 1280, 1024)),
+            screen(r"\\.\DISPLAY2", "DELL U2720Q", false, (1920, 0, 3840, 2160)),
+        ];
+        let saved = |m: &str, d: &str| (m.to_string(), d.to_string());
+        let choices = toast_monitor_choices(&screens, &saved("ActiveMonitor", ""));
+        let titles: Vec<&str> = choices.iter().map(|c| c.title.as_str()).collect();
+        // The primary monitor only as "Primary monitor"; the others by number, 2 before 10, the device name without a
+        // friendly one.
+        assert_eq!(titles.len(), 4);
+        assert_eq!(titles[2], "Monitor 2: DELL U2720Q (3840x2160 at 1920, 0)");
+        assert_eq!(titles[3], r"Monitor 10: \\.\DISPLAY10 (1280x1024 at -1280, 0)");
+        assert_eq!(choices[2].device, r"\\.\DISPLAY2");
+        // A saved monitor that went is listed, and selected.
+        let gone = toast_monitor_choices(&screens, &saved("SpecificMonitor", r"\\.\DISPLAY7"));
+        assert_eq!(gone.last().unwrap().title, "Monitor 7 (not connected)");
+        assert_eq!(toast_monitor_index(&gone, "SpecificMonitor", r"\\.\display7"), 4);
+        // The setting selects its entry; an unknown device falls back to Active monitor.
+        assert_eq!(toast_monitor_index(&choices, "PrimaryMonitor", ""), 1);
+        assert_eq!(toast_monitor_index(&choices, "SpecificMonitor", r"\\.\DISPLAY10"), 3);
+        assert_eq!(toast_monitor_index(&choices, "SpecificMonitor", r"\\.\DISPLAY9"), 0);
+        assert_eq!(monitor_number("DP-1"), "1");
+        assert_eq!(monitor_number("eDP"), "eDP");
+    }
 
     #[test]
     fn a_hotkeys_screenshots_folder_has_a_browse_button_enabled_with_its_override() {

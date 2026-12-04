@@ -157,6 +157,7 @@ fn history_task(id: u64, task: &RecentTask) -> TaskItem {
         shortened_url: opt(&task.shortened_url),
         progress: None,
         upload_cancel: None,
+        downloading: false,
         upload_result: None,
     }
 }
