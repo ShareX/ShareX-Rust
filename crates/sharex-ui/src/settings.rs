@@ -1221,7 +1221,7 @@ impl SettingsView {
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
                 let state = self.input(&key, value.clone(), set.clone(), get.clone(), false, None, window, cx);
                 // A button (Browse) changed the value: show it. Only a change of the stored value counts, so text
-                // being composed in the box (IME) is left alone. The value is already stored, and `set_value` sends
+                // being composed in the box (IME) is left alone. The value is already stored, and `set_text` sends
                 // no change event.
                 let synced = self.synced.entry(key.clone()).or_insert_with(|| value.clone());
                 if *synced != value {
