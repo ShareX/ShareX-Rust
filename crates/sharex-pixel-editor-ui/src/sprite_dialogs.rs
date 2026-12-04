@@ -269,15 +269,19 @@ impl PixelEditorWindow {
     }
 }
 
-/// Canvas Size's anchors: nine 24px icon buttons 1 apart, each with an 8px square, the chosen one checked.
+/// Canvas Size's anchors: nine 24px icon buttons, each with a 1px margin, holding an 8px square, the chosen one checked.
+/// At 125% and 150% each length is rounded on its own, as Avalonia rounds a margin and a size: at 150% the buttons are
+/// 36 device pixels with 2 round each, 40 apart.
 fn anchors(anchor: &Rc<Cell<(i32, i32)>>, cx: &mut Context<FormView>) -> AnyElement {
     let chosen = anchor.get();
+    let scale = sharex_ui::border::scale();
+    let (button, margin, square) = (sharex_ui::layout_round::round_up(24.0, scale), sharex_ui::layout_round::round(1.0, scale), sharex_ui::layout_round::round_up(8.0, scale));
     let rows = (0..3).map(|ay| {
         div().flex().children((0..3).map(|ax| {
             let anchor = anchor.clone();
-            controls::icon_button(("px-canvas-anchor", (ay * 3 + ax) as usize), "", sharex_icons::app::CHECK, 0.0, (24.0, 24.0), (ax, ay) == chosen)
-                .m(px(1.0))
-                .child(div().size(px(8.0)).bg(hsla(c::TEXT)))
+            controls::icon_button(("px-canvas-anchor", (ay * 3 + ax) as usize), "", sharex_icons::app::CHECK, 0.0, (button, button), (ax, ay) == chosen)
+                .m(px(margin))
+                .child(div().size(px(square)).bg(hsla(c::TEXT)))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     anchor.set((ax, ay));
                     cx.notify();

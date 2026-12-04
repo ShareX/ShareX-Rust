@@ -34,6 +34,24 @@ const CHECK_GLYPH: Rgba8 = Rgba8::rgb(0x1E1E1E);
 /// The thumb's size (`Thumb Width="12" Height="12"`).
 const THUMB: f32 = 12.0;
 
+/// A control's `Height`, `MinHeight` or `Width` of `value` logical pixels as Avalonia lays it out at the current
+/// window's scale ([`sharex_ui::border::scale`]): up to whole device pixels (`layout_round::round_up`), where GPUI
+/// rounds a half toward zero. At 125% the theme's 22px fields are 28 device pixels in the reference and 27 in GPUI, so a
+/// dialog's rows drifted a pixel a row.
+pub fn up(value: f32) -> Pixels {
+    px(sharex_ui::layout_round::round_up(value, sharex_ui::border::scale()))
+}
+
+/// The height of the editor theme's `TextBox` holding one line of `font_size` text spaced `line_height` (the
+/// theme's), with a `MinHeight` of `min`, at `scale`: its 1px border and 1px vertical padding, each rounded on its own
+/// (halves to even), round the line's height rounded up, at least `min` rounded up. At 100% that is 20 (or `min`), at
+/// 125% 24 device pixels and at 150% 32, as measured on the reference's prompt (#1087's dialogs part).
+pub fn text_box_height(min: f32, font_size: f32, line_height: f32, scale: f32) -> f32 {
+    use sharex_ui::layout_round::{round, round_up};
+    let parts = 2.0 * round(1.0, scale) + 2.0 * round(1.0, scale) + round_up(font_size * line_height, scale);
+    round_up(min, scale).max(parts)
+}
+
 /// `Track`: the value at `x` in a track `left`..`left + width` wide with the thumb's width taken off, clamped to the
 /// range.
 pub fn slider_value_at(x: f32, left: f32, width: f32, min: f32, max: f32) -> f32 {
@@ -204,7 +222,8 @@ pub fn field(focus: &FocusHandle, window: &Window, cx: &App) -> gpui::Div {
     let p = sharex_theme::photo_editor::palette(&Theme::get(cx).palette);
     let focused = focus.is_focused(window);
     div()
-        .min_h(px(22.0))
+        .min_h(up(22.0))
+        // GPUI's 5px (7 device pixels at 150%) puts the text where the reference does; halves to even would be 8.
         .px(px(5.0))
         .flex()
         .items_center()
@@ -380,8 +399,8 @@ fn fluent_combo_glyph(color: Rgba8) -> impl IntoElement {
 fn combo(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32, glyph: gpui::AnyElement, hover: bool) -> gpui::Stateful<gpui::Div> {
     let text: SharedString = text.into();
     sharex_ui::a11y::name(frame_without_hover(id), text.clone())
-        .min_w(px(min_width))
-        .h(px(22.0))
+        .min_w(up(min_width))
+        .h(up(22.0))
         // Fluent's template draws the border beside the content, not round it: the 6 of padding counts from the
         // outer edge.
         .pl(px(5.0))
