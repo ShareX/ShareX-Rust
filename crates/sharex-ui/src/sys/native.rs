@@ -325,8 +325,8 @@ pub fn wm_places_windows(window: &Window) -> bool {
 /// The rectangle in desktop pixels of a window ShareX places itself because where it is belongs to what it does (a
 /// pinned image, and its options window over it), or that another window is centred on (an owner,
 /// [`crate::window_place::centered_on_owner`]): [`window_rect`], and on X11 too, from the X server, frame included.
-/// [`window_rect`] itself stays `None` on X11, so the code that moves windows by it on Windows (the actions toolbar,
-/// the recording bars) keeps leaving that to the window manager there. `None` on Wayland, which tells no client where
+/// [`window_rect`] itself stays `None` on X11, so the code that moves windows by it on Windows (the recording bars)
+/// keeps leaving that to the window manager there. `None` on Wayland, which tells no client where
 /// its windows are.
 pub fn placed_window_rect(window: &Window) -> Option<Rect> {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
