@@ -35,6 +35,9 @@ pub struct TaskItem {
     /// stops the upload while it runs.
     pub progress: Option<sharex_uploaders::Progress>,
     pub upload_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// The task downloads its file before it uploads (`Payload::Download`, set when the task starts), so its status is
+    /// "Downloading" while the file comes. A local file that waits on a warning is "Starting", not downloading.
+    pub downloading: bool,
     /// The full upload response (`TaskInfo.Result`), for inspecting in the Response window.
     pub upload_result: Option<sharex_uploaders::UploadResult>,
 }
@@ -294,6 +297,7 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         shortened_url: None,
         progress: None,
         upload_cancel: None,
+        downloading: false,
         upload_result: None,
     };
     let metadata = TaskMetadata { image_size: Some((image.width(), image.height())), ..metadata };
@@ -1228,6 +1232,7 @@ mod tests {
             shortened_url: None,
             progress: None,
             upload_cancel: None,
+            downloading: false,
             upload_result: None,
         }
     }

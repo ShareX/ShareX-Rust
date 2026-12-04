@@ -52,6 +52,7 @@ fn new_task(id: u64, file_name: String, file_path: Option<PathBuf>, kind: DataKi
         shortened_url: None,
         progress: None,
         upload_cancel: None,
+        downloading: false,
         upload_result: None,
     }
 }
@@ -612,6 +613,7 @@ pub(crate) fn begin_download_row(item: &mut TaskItem) -> Arc<std::sync::atomic::
     let cancel: Arc<std::sync::atomic::AtomicBool> = Arc::default();
     item.status = TaskStatus::Preparing;
     item.upload_cancel = Some(cancel.clone());
+    item.downloading = true;
     cancel
 }
 

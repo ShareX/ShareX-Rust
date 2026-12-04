@@ -189,7 +189,7 @@ fn start_now(
     cx: &mut App,
 ) {
     // The task is preparing, and can be stopped, from here on, also while a window below waits for an answer.
-    prepare(item_id, cx);
+    prepare(item_id, matches!(payload, Payload::Download { .. }), cx);
     if downloads_first(&payload)
         && let Payload::Download { url, path, kind, .. } = payload
     {
@@ -282,11 +282,13 @@ pub fn start_queued(cx: &mut App) {
     }
 }
 
-/// `Status = TaskStatus.Preparing` with a stop flag, which the upload keeps using once it begins.
-fn prepare(item_id: u64, cx: &mut App) {
+/// `Status = TaskStatus.Preparing` with a stop flag, which the upload keeps using once it begins. `downloading` marks a
+/// task that downloads its file first, which then shows "Downloading" rather than "Starting".
+fn prepare(item_id: u64, downloading: bool, cx: &mut App) {
     if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
         t.status = TaskStatus::Preparing;
         t.upload_cancel.get_or_insert_with(Default::default);
+        t.downloading = downloading;
     }
     crate::main_window::refresh(cx);
 }
@@ -1232,6 +1234,7 @@ mod tests {
             shortened_url: None,
             progress: None,
             upload_cancel: None,
+            downloading: false,
             upload_result: None,
         }
     }
