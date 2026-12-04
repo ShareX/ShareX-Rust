@@ -13,7 +13,7 @@ pub mod selection;
 mod transparent;
 
 pub use transparent::select_transparent_region;
-pub use overlay::{image_scale, layer_shell_unsupported, match_displays, overlay_style, overlay_window_kind, overlay_window_options, session_is_wayland, OverlayStyle};
+pub use overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_displays, overlay_bounds, overlay_style, overlay_window_kind, overlay_window_options, session_is_wayland, OverlayStyle};
 
 use gpui::{
     canvas, div, point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Corners, CursorStyle,
@@ -2155,14 +2155,13 @@ fn start_with(
         .collect();
     let monitor_rects: Vec<(f32, f32, f32, f32)> = monitors.iter().map(|m| m.logical).collect();
     let matched = match_displays(&monitor_rects, &display_rects);
-    let mut style = overlay_style(std::env::consts::OS, session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref()));
+    let wayland = session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref());
+    let mut style = overlay_style(std::env::consts::OS, wayland);
+    let x_screens = displays_are_x_screens(std::env::consts::OS, wayland);
     let single_monitor = monitors.len() == 1;
     for (index, monitor) in monitors.iter().enumerate() {
         let display = matched[index].map(|i| &displays[i]);
-        let bounds = display.map(|d| d.bounds()).unwrap_or_else(|| {
-            let (x, y, w, h) = monitor.logical;
-            Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
-        });
+        let bounds = overlay_bounds(monitor.logical, display.map(|d| d.bounds()), x_screens);
         // Layer surfaces: the output's logical size (`monitor.logical`, never 0x0). GPUI's `wl_output` bounds use
         // the integer scale, so under a fractional scale `monitor.logical` is the real logical rect.
         let layer_bounds = {

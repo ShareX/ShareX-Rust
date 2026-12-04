@@ -51,6 +51,17 @@ pub fn create_dir_all_owner_only(dir: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Restricts the existing directory `dir` to its owner (`0700`) on Unix. Nothing on Windows.
+pub fn set_owner_only_dir_permissions(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return unix::set_owner_only_dir_permissions(dir);
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
 /// Creates a brand-new writable file at `path` (`create_new`), with owner-only permissions (`0600`) on Unix.
 pub fn create_owner_only_file(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
