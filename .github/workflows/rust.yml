@@ -78,10 +78,6 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Check third-party notices are current
-        if: runner.os == 'Linux'
-        run: python3 scripts/third-party-notices.py --check
-
       - name: Choose packages
         id: packages
         if: (github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:full')) || github.event_name == 'push'
@@ -119,6 +115,10 @@ jobs:
         with:
           prefix-key: v2-ci
           save-if: ${{ github.ref == 'refs/heads/rust' }}
+
+      - name: Check third-party notices are current
+        if: runner.os == 'Linux'
+        run: python3 scripts/third-party-notices.py --check
 
       # `cargo test` builds libs, test binaries and binaries; `--lib --tests --bins` skips compiling examples that have no tests.
       - name: Test

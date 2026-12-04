@@ -224,6 +224,10 @@ else
     done
   fi
 
+  # Everyone can read what is installed: files copied from a build cache made under a strict umask keep its mode, and a
+  # .deb or .rpm would then install them readable by root only.
+  chmod -R u+rwX,go+rX "$staging/app"
+
   source_app="$staging/app"
   icon_source="$repo/assets/icon.png"
   license_source="$repo/LICENSE.txt"
