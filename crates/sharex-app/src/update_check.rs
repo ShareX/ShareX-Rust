@@ -21,7 +21,6 @@ use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{content_text, hsla, icon, Theme};
 use sharex_uploaders::http::{self, Body, Job, Method};
 use std::cmp::Ordering;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::time::Duration;
 
 use crate::migration_report::{close, dialog_button};
@@ -321,24 +320,110 @@ pub fn check_in_background(cx: &mut App, done: impl FnOnce(UpdateStatus, &mut Ap
     .detach();
 }
 
-static STARTUP_CHECKED: AtomicBool = AtomicBool::new(false);
+/// `GitHubUpdateManager.UpdateCheckInterval`.
+const AUTO_CHECK_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
 /// `AllowAutoUpdate = !SystemOptions.DisableUpdateCheck && AutoCheckUpdate`.
 fn should_auto_check(config: &sharex_core::settings::ApplicationConfig) -> bool {
     !config.disable_update_check() && config.auto_check_update
 }
 
-/// The check at startup (`GitHubUpdateManager.ConfigureAutoUpdate`): when `AutoCheckUpdate` is on, once per run, in the
-/// background. Silent when up to date or offline; a newer version opens the update window.
+/// `GitHubUpdateManager`'s timer and state for this run.
+#[derive(Default)]
+struct AutoUpdate {
+    /// Which timer runs; a timer whose number is no longer this one stops at its next tick (`Dispose`).
+    timer: u64,
+    running: bool,
+    /// `AutoUpdateEnabled = false`: an update window the timer opened was closed without opening the release page,
+    /// so the timer opens no other one this run.
+    declined: bool,
+    /// `firstUpdateCheck` is over: later update windows open without taking the focus (`ShowActivated`).
+    checked_once: bool,
+}
+impl gpui::Global for AutoUpdate {}
+
+/// `ConfigureAutoUpdate` at startup, and again whenever the settings change (`ApplicationSettingsRuntime.Apply`):
+/// with `AutoCheckUpdate` on, a check now and then every hour, in the background. Silent when up to date or offline;
+/// a newer version opens the update window.
 pub fn auto_check(cx: &mut App) {
-    if !should_auto_check(&AppState::get(cx).config) || STARTUP_CHECKED.swap(true, AtomicOrdering::Relaxed) {
+    configure_auto_check(cx);
+    let mut allowed = should_auto_check(&AppState::get(cx).config);
+    cx.observe_global::<AppState>(move |cx| {
+        let now = should_auto_check(&AppState::get(cx).config);
+        if now != allowed {
+            allowed = now;
+            configure_auto_check(cx);
+        }
+    })
+    .detach();
+}
+
+fn configure_auto_check(cx: &mut App) {
+    let allowed = should_auto_check(&AppState::get(cx).config);
+    let state = cx.default_global::<AutoUpdate>();
+    if !allowed {
+        state.running = false;
+        state.timer += 1;
+        return;
+    }
+    if state.running {
+        return;
+    }
+    state.running = true;
+    state.timer += 1;
+    let timer = state.timer;
+    cx.spawn(async move |cx| {
+        loop {
+            let current = cx.update(|cx| cx.try_global::<AutoUpdate>().is_some_and(|s| s.timer == timer));
+            if !current {
+                break;
+            }
+            cx.update(timer_tick);
+            cx.background_executor().timer(AUTO_CHECK_INTERVAL).await;
+        }
+    })
+    .detach();
+}
+
+/// `TimerCallback`: a check, unless the person declined an update this run or the update window is open.
+fn timer_tick(cx: &mut App) {
+    if cx.global::<AutoUpdate>().declined || update_window_open(cx) {
         return;
     }
     check_in_background(cx, |status, cx| {
-        if let UpdateStatus::Available(release) = status {
-            show(release, cx);
+        let activate = !cx.global::<AutoUpdate>().checked_once;
+        cx.global_mut::<AutoUpdate>().checked_once = true;
+        if let UpdateStatus::Available(release) = status
+            && !cx.global::<AutoUpdate>().declined
+        {
+            open_window(release, Opener::Timer { activate }, cx);
         }
     });
+}
+
+/// Whether the update window is open (`UpdateMessageWindow.IsOpen`). A handle to a closed window fails to update.
+fn update_window_open(cx: &mut App) -> bool {
+    match cx.try_global::<OpenUpdateWindow>().and_then(|w| w.0) {
+        Some(handle) => handle.update(cx, |_, _, _| ()).is_ok(),
+        None => false,
+    }
+}
+
+/// Who opens the update window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Opener {
+    /// The About window's link: activated, and closing it changes nothing.
+    Person,
+    /// The hourly check (`StartAsync(updateChecker, firstUpdateCheck)`): only the first one takes the focus, and closing
+    /// it without opening the release page stops the checks for this run.
+    Timer { activate: bool },
+}
+
+impl Opener {
+    /// Whether the window takes the focus (`ShowActivated`).
+    fn takes_focus(self) -> bool {
+        self != Opener::Timer { activate: false }
+    }
 }
 
 /// The text of the Current/Latest version lines (`UpdateMessageWindow.BuildMessage`).
@@ -354,11 +439,16 @@ pub fn version_lines(current: &str, release: &Release) -> (String, String) {
 /// Opens the update window for `release`: the versions, the release notes and a button that opens the release page
 /// in the browser.
 pub fn show(release: Release, cx: &mut App) {
+    open_window(release, Opener::Person, cx);
+}
+
+fn open_window(release: Release, opener: Opener, cx: &mut App) {
+    let activate = opener.takes_focus();
     // One update window at a time (`UpdateMessageWindow.IsOpen`): the startup check and the About link share it. A
     // handle to a closed window fails to update, which counts as closed.
     cx.default_global::<OpenUpdateWindow>();
     if let Some(handle) = cx.global::<OpenUpdateWindow>().0
-        && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
+        && handle.update(cx, |_, window, _| if activate { window.activate_window() }).is_ok()
     {
         return;
     }
@@ -372,16 +462,31 @@ pub fn show(release: Release, cx: &mut App) {
         titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
         is_resizable: false,
         app_id: Some("ShareX".into()),
+        focus: activate,
         ..Default::default()
     };
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
-        window.activate_window();
-        cx.new(|cx| UpdateWindow {
-            release,
-            focus: sharex_ui::focus::initial_focus(window, cx),
-            height: Rc::new(Cell::new(0.0)),
-            fit: Rc::new(RefCell::new(Fit::default())),
+        if activate {
+            window.activate_window();
+        }
+        cx.new(|cx| {
+            if matches!(opener, Opener::Timer { .. }) {
+                // `if (StartAsync(...) == DialogResult.No) AutoUpdateEnabled = false`: closed any way but Open release page.
+                cx.on_release(|this: &mut UpdateWindow, cx| {
+                    if !this.opened_release_page {
+                        cx.default_global::<AutoUpdate>().declined = true;
+                    }
+                })
+                .detach();
+            }
+            UpdateWindow {
+                opened_release_page: false,
+                release,
+                focus: sharex_ui::focus::initial_focus(window, cx),
+                height: Rc::new(Cell::new(0.0)),
+                fit: Rc::new(RefCell::new(Fit::default())),
+            }
         })
     });
     match opened {
@@ -402,6 +507,8 @@ const WIDTH: f32 = 400.0;
 const NOTES_MAX_HEIGHT: f32 = 240.0;
 
 struct UpdateWindow {
+    /// Open release page was clicked (`DialogResult.Yes`).
+    opened_release_page: bool,
     release: Release,
     focus: FocusHandle,
     /// The content's natural height, measured each frame, and the window fitted to it.
@@ -471,7 +578,8 @@ impl Render for UpdateWindow {
             .gap(px(7.0))
             .child(
                 content_text(dialog_button("open-release", tr(m::UpdateMessageWindow_OpenReleasePage), 96.0, true, true, &p)).on_click(cx.listener(
-                    move |_, _, window, cx| {
+                    move |this, _, window, cx| {
+                        this.opened_release_page = true;
                         crate::menus::open_url(&url);
                         close(window, cx);
                     },
@@ -530,6 +638,14 @@ impl Render for UpdateWindow {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    #[test]
+    fn only_the_first_hourly_update_window_takes_the_focus() {
+        assert!(Opener::Person.takes_focus());
+        assert!(Opener::Timer { activate: true }.takes_focus());
+        assert!(!Opener::Timer { activate: false }.takes_focus());
+        assert_eq!(AUTO_CHECK_INTERVAL, Duration::from_secs(3600));
+    }
 
     const T: Duration = Duration::from_secs(5);
 

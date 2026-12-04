@@ -84,6 +84,20 @@ fn apply(taskbar: &ITaskbarList3, hwnd: HWND, progress: TaskbarProgress) -> wind
     }
 }
 
+/// `RegisterApplicationRestart("-silent")`: when an installer (Restart Manager) or a restart of Windows closes ShareX,
+/// Windows starts it again in the tray. The reference registers when `WM_QUERYENDSESSION` says the session closes
+/// the app (`ENDSESSION_CLOSEAPP`); GPUI answers that message itself, so this registers at start, which Windows uses
+/// only then. Not after a crash or a hang, which the reference never registered for.
+pub fn register_restart_after_update_or_reboot() {
+    use windows_sys::Win32::System::Recovery::{RegisterApplicationRestart, RESTART_NO_CRASH, RESTART_NO_HANG};
+    let args: Vec<u16> = "-silent".encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `args` is a NUL-terminated UTF-16 string that outlives the call, which copies it.
+    let result = unsafe { RegisterApplicationRestart(args.as_ptr(), RESTART_NO_CRASH | RESTART_NO_HANG) };
+    if result < 0 {
+        log::warn!("RegisterApplicationRestart failed: 0x{result:08X}");
+    }
+}
+
 /// Sets the progress on the taskbar button of the window with this native handle (`TaskbarManager`).
 pub fn set_taskbar_progress(native_handle: isize, progress: TaskbarProgress) {
     if native_handle == 0 {
