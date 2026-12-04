@@ -67,6 +67,11 @@ impl Decimal {
         Decimal { mantissa: v as i128, scale: 0 }
     }
 
+    /// `mantissa / 10^scale` (`with_scale(10, 1)` is `1.0`), the way C# writes `1.0m`.
+    pub const fn with_scale(mantissa: i64, scale: u32) -> Self {
+        Decimal { mantissa: mantissa as i128, scale }
+    }
+
     /// The mantissa at a larger `scale`, if it fits.
     fn widen(self, scale: u32) -> Option<i128> {
         10i128.checked_pow(scale - self.scale).and_then(|f| self.mantissa.checked_mul(f))
@@ -619,6 +624,42 @@ mod tests {
         let mut b = NumberBox::new(1.0, 0.0, 10.0);
         b.typed("2.5");
         assert_eq!(b.spin(true, Decimal::whole(1)).map(|(_, t)| t).as_deref(), Some("3.5"));
+    }
+
+    #[test]
+    fn a_step_of_one_point_zero_keeps_its_scale_as_avalonias_default_increment_does() {
+        let one = Decimal::with_scale(10, 1);
+        assert_eq!(one.to_string(), "1.0");
+        assert_eq!(one, Decimal::whole(1));
+        // Avalonia's `NumericUpDown.Increment` defaults to `1.0m`: 150 stepped up shows 151.0, and down 149.0.
+        let mut b = NumberBox::new(150.0, 1.0, 10000.0);
+        assert_eq!(b.spin(true, one), Some((151.0, "151.0".into())));
+        assert_eq!(b.spin(false, one), Some((150.0, "150.0".into())));
+        assert_eq!(b.spin(false, one), Some((149.0, "149.0".into())));
+        // The stored number is the same one as a step of 1 stores.
+        let mut whole = NumberBox::new(150.0, 1.0, 10000.0);
+        assert_eq!(whole.spin(true, Decimal::whole(1)), Some((151.0, "151".into())));
+        // Typed `150` is a decimal with no digits after the point, and the step adds one.
+        let mut b = NumberBox::new(7.0, 1.0, 10000.0);
+        assert_eq!(b.typed("150"), Some(150.0));
+        assert_eq!(b.spin(true, one), Some((151.0, "151.0".into())));
+        // Typed `2.50` keeps its two digits, which a step of 1.0 keeps too.
+        assert_eq!(b.typed("2.50"), Some(2.5));
+        assert_eq!(b.spin(true, one), Some((3.5, "3.50".into())));
+        // A setting changed elsewhere (Reset) shows as the stored number, with no digits after the point.
+        assert_eq!(b.render(150.0, false).as_deref(), Some("150"));
+        // Empty: up goes to the minimum and down to the maximum, as the range was written (`Minimum="1"`).
+        b.typed("");
+        assert_eq!(b.spin(true, one), Some((1.0, "1".into())));
+        b.typed("");
+        assert_eq!(b.spin(false, one), Some((10000.0, "10000".into())));
+        // A step that reaches the end shows the end's own scale, and up is stopped there.
+        let mut b = NumberBox::new(499.0, 50.0, 500.0);
+        assert_eq!(b.spin(true, one), Some((500.0, "500.0".into())));
+        assert!(!b.can_spin(true));
+        // A step past the end lands on the end as written.
+        let mut b = NumberBox::new(499.5, 50.0, 500.0);
+        assert_eq!(b.spin(true, one), Some((500.0, "500".into())));
     }
 
     #[test]
