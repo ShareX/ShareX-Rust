@@ -34,6 +34,37 @@ impl DockHost for PhotoEditorWindow {
 
     /// A panel's body; the panels other than History come with their parts of #122.
     fn panel_body(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // While a new type layer's text is edited, the panels show the document as before the click that made it.
+        let frozen = self.active.and_then(|i| {
+            let freeze = self.text_editing.as_ref()?.panels.as_ref()?;
+            freeze.shown(&self.docs[i].doc).map(|(layer, focus)| (i, layer, focus.clone()))
+        });
+        let Some((i, layer, focus)) = frozen else { return self.panel_content(id, window, cx) };
+        let live = focus.swap_into(&mut self.docs[i].doc);
+        self.layers.hidden_row = Some(layer);
+        let body = self.panel_content(id, window, cx);
+        self.layers.hidden_row = None;
+        live.swap_into(&mut self.docs[i].doc);
+        body
+    }
+
+    fn dock_texts(&self) -> DockTexts {
+        DockTexts {
+            menu_icon: icons::PANEL_MENU,
+            menu_tip: tr(s::PanelDock_PanelMenuTip),
+            move_to_group: tr(s::PanelDock_MoveToGroupWith),
+            move_to_new_group: tr(s::PanelDock_MoveToNewGroup),
+            expand: tr(s::PanelDock_ExpandPanelGroup),
+            collapse: tr(s::PanelDock_CollapsePanelGroup),
+            close_panel: tr(s::EditorCommands_Close),
+            last: LastItem::CloseTabGroup(tr(s::PanelDock_CloseTabGroup)),
+        }
+    }
+}
+
+impl PhotoEditorWindow {
+    /// A panel's body as drawn from the document.
+    fn panel_content(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match id {
             "history" => self.history_panel(cx).into_any_element(),
             "layers" => self.layers_panel(window, cx),
@@ -47,19 +78,6 @@ impl DockHost for PhotoEditorWindow {
             "brushes" => self.brushes_panel_view(window, cx),
             "properties" => self.properties_panel(window, cx),
             _ => div().flex_1().into_any_element(),
-        }
-    }
-
-    fn dock_texts(&self) -> DockTexts {
-        DockTexts {
-            menu_icon: icons::PANEL_MENU,
-            menu_tip: tr(s::PanelDock_PanelMenuTip),
-            move_to_group: tr(s::PanelDock_MoveToGroupWith),
-            move_to_new_group: tr(s::PanelDock_MoveToNewGroup),
-            expand: tr(s::PanelDock_ExpandPanelGroup),
-            collapse: tr(s::PanelDock_CollapsePanelGroup),
-            close_panel: tr(s::EditorCommands_Close),
-            last: LastItem::CloseTabGroup(tr(s::PanelDock_CloseTabGroup)),
         }
     }
 }

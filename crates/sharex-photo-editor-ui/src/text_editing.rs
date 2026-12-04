@@ -8,10 +8,12 @@ use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, Subscription, Window, div, px};
-use sharex_photo_editor::layer::LayerContent;
+use sharex_photo_editor::document::PhotoDocument;
+use sharex_photo_editor::layer::{LayerContent, LayerId};
 use sharex_photo_editor::text::{TextAlignment, TextContent};
 use sharex_photo_editor::tools::TextEditing;
 use sharex_ui::hsla;
+use std::collections::HashSet;
 
 use crate::window::PhotoEditorWindow;
 
@@ -19,12 +21,67 @@ use crate::window::PhotoEditorWindow;
 pub(crate) struct TextEditor {
     pub(crate) core: TextEditing,
     pub(crate) input: Option<Entity<TextareaState>>,
+    /// For a new layer, what the panels showed before the click that made it ([`PanelFreeze`]).
+    pub(crate) panels: Option<PanelFreeze>,
     _subscription: Option<Subscription>,
 }
 
 impl TextEditor {
     pub(crate) fn new(core: TextEditing) -> Self {
-        TextEditor { core, input: None, _subscription: None }
+        TextEditor { core, input: None, panels: None, _subscription: None }
+    }
+}
+
+/// Which layers the panels mark: the active one, the selected ones and whether the mask is being edited.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LayerFocus {
+    active: Option<LayerId>,
+    selected: HashSet<LayerId>,
+    editing_mask: bool,
+}
+
+impl LayerFocus {
+    pub(crate) fn of(doc: &PhotoDocument) -> Self {
+        LayerFocus { active: doc.active_layer, selected: doc.selected_layer_ids.clone(), editing_mask: doc.editing_mask }
+    }
+
+    /// Puts this focus in `doc`, and gives back the one `doc` had.
+    pub(crate) fn swap_into(self, doc: &mut PhotoDocument) -> LayerFocus {
+        let had = LayerFocus::of(doc);
+        doc.active_layer = self.active;
+        doc.selected_layer_ids = self.selected;
+        doc.editing_mask = self.editing_mask;
+        had
+    }
+}
+
+/// The panels while a new type layer's text is edited. C# adds the layer and makes it the active one when the editing
+/// begins, but refreshes the panels only when it ends (`EndTextEditing` calls `RefreshPanels`; `BeginTextEditing`, the
+/// box's `TextChanged` and the type options don't), so until then they show the document as it was before the click:
+/// no row for the new layer in the Layers panel, and the layer that was active before it marked and shown in the
+/// panels (measured on the C# Photo editor: only Background until a commit; after Escape the layer is gone anyway).
+/// Our panels are drawn from the document each frame, so they leave the layer out and show the old focus for as long
+/// as the document is as the editing left it. Anything else that changes the layers or their focus (an undo, a click
+/// in the Layers panel) shows them as they are, as the `RefreshPanels` after it does in C#.
+#[derive(Clone, Debug)]
+pub(crate) struct PanelFreeze {
+    document: u64,
+    layer: LayerId,
+    before: LayerFocus,
+    after: LayerFocus,
+    layers: Vec<(LayerId, usize)>,
+}
+
+impl PanelFreeze {
+    /// For the new `layer`, just added to `doc`, which had `before` until then.
+    pub(crate) fn new(doc: &PhotoDocument, layer: LayerId, before: LayerFocus) -> Self {
+        PanelFreeze { document: doc.id(), layer, before, after: LayerFocus::of(doc), layers: doc.layer_list_top_down() }
+    }
+
+    /// The layer the panels leave out and the focus they show, while `doc` is as the editing left it.
+    pub(crate) fn shown(&self, doc: &PhotoDocument) -> Option<(LayerId, &LayerFocus)> {
+        let unchanged = doc.id() == self.document && LayerFocus::of(doc) == self.after && doc.layer_list_top_down() == self.layers;
+        unchanged.then_some((self.layer, &self.before))
     }
 }
 
@@ -242,5 +299,61 @@ mod tests {
         // A tiny zoom keeps the inline font at 4 at least.
         text.vertical = false;
         assert_eq!(placement(&text, to_screen, 0.01).font_size, 4.0);
+    }
+
+    /// A document with its Background, and a new type layer added over it as the Type tool adds one, with the focus
+    /// the panels showed before.
+    fn new_type_layer() -> (PhotoDocument, LayerId, LayerId, LayerFocus) {
+        let mut doc = PhotoDocument::new(10, 10);
+        let background = doc.root().children()[0].id();
+        doc.active_layer = Some(background);
+        let before = LayerFocus::of(&doc);
+        let layer = sharex_photo_editor::Layer::text("Layer", TextContent::default());
+        let id = layer.id();
+        doc.add_layer(layer, None);
+        (doc, background, id, before)
+    }
+
+    #[test]
+    fn the_panels_show_no_new_type_layer_until_its_editing_ends() {
+        let (mut doc, background, id, before) = new_type_layer();
+        assert_eq!(doc.active_layer, Some(id), "the document makes the new layer the active one");
+        let freeze = PanelFreeze::new(&doc, id, before.clone());
+        // The panels leave the new layer out and show Background as the active layer.
+        let (hidden, shown) = freeze.shown(&doc).expect("frozen while the document is as the editing left it");
+        assert_eq!((hidden, shown), (id, &before));
+        assert_eq!(shown.active, Some(background));
+        // The panels are drawn with the old focus, which goes back afterwards.
+        let after = LayerFocus::of(&doc);
+        let live = shown.clone().swap_into(&mut doc);
+        assert_eq!(doc.active_layer, Some(background));
+        live.swap_into(&mut doc);
+        assert_eq!(LayerFocus::of(&doc), after);
+        // Typing changes the layer's text, not the layers or their focus: still frozen.
+        if let Some(LayerContent::Text(t)) = doc.find_layer_mut(id).map(|l| &mut l.content) {
+            t.text = "abc".into();
+        }
+        assert!(freeze.shown(&doc).is_some());
+    }
+
+    #[test]
+    fn any_other_change_to_the_layers_shows_them_as_they_are() {
+        // Escape removes the new layer.
+        let (mut doc, _, id, before) = new_type_layer();
+        let freeze = PanelFreeze::new(&doc, id, before);
+        doc.remove_layer(id);
+        assert!(freeze.shown(&doc).is_none());
+        // A click in the Layers panel makes another layer the active one.
+        let (mut doc, background, id, before) = new_type_layer();
+        let freeze = PanelFreeze::new(&doc, id, before);
+        crate::layers_panel::select_layer(&mut doc, background, false, false);
+        assert!(freeze.shown(&doc).is_none());
+        // Another layer added.
+        let (mut doc, _, id, before) = new_type_layer();
+        let freeze = PanelFreeze::new(&doc, id, before);
+        doc.add_layer(sharex_photo_editor::Layer::text("Other", TextContent::default()), Some(id));
+        assert!(freeze.shown(&doc).is_none());
+        // Another document.
+        assert!(freeze.shown(&PhotoDocument::new(10, 10)).is_none());
     }
 }

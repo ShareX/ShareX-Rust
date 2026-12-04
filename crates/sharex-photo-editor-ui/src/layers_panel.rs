@@ -86,6 +86,9 @@ pub(crate) struct LayersPanel {
     /// The blend combo's drawn width: its list is at least as wide.
     blend_width: Rc<Cell<f32>>,
     scroll: ScrollHandle,
+    /// The new type layer being edited, which has no row until the editing ends
+    /// ([`crate::text_editing::PanelFreeze`]); set only while the panels are drawn.
+    pub(crate) hidden_row: Option<LayerId>,
 }
 
 impl LayersPanel {
@@ -130,6 +133,7 @@ impl LayersPanel {
             adjust: Default::default(),
             blend_width: Default::default(),
             scroll: ScrollHandle::new(),
+            hidden_row: None,
         }
     }
 
@@ -515,7 +519,8 @@ impl PhotoEditorWindow {
         if let Some(i) = self.active {
             let entry = &mut self.docs[i];
             let (doc, thumbs) = (&entry.doc, &mut entry.thumbs);
-            let list = doc.layer_list_top_down();
+            let hidden = self.layers.hidden_row;
+            let list: Vec<(LayerId, usize)> = doc.layer_list_top_down().into_iter().filter(|(l, _)| Some(*l) != hidden).collect();
             let shown: std::collections::HashSet<LayerId> = list.iter().map(|(l, _)| *l).collect();
             let masked: std::collections::HashSet<LayerId> = list.iter().filter(|(l, _)| doc.find_layer(*l).is_some_and(|l| l.mask.is_some())).map(|(l, _)| *l).collect();
             thumbs.retain(&shown, &masked);
