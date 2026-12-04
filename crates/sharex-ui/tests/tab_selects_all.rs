@@ -132,6 +132,7 @@ fn undo_after_typing_over_the_selection_gives_the_old_text(cx: &mut gpui::TestAp
     cx.run_until_parked();
 
     press("tab", cx);
+    assert!(!cx.update(|_, cx| sharex_ui::text_undo::can_undo(&height, cx)), "selecting is not an undo step");
     cx.simulate_input("7");
     cx.run_until_parked();
     let undo = format!("{}-z", cx.update(|_, cx| sharex_ui::text_undo::secondary(cx)));
