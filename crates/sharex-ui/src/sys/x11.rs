@@ -55,8 +55,8 @@ struct X {
     /// The windows made frameless ([`make_frameless`]): they have no frame even before the window manager has read
     /// that, which it may do after it framed them as it mapped them.
     frameless: Mutex<HashSet<u32>>,
-    /// The windows [`set_topmost`] last kept above the others.
-    above: Mutex<HashSet<u32>>,
+    /// The windows [`set_topmost`] was called for, with whether it last kept them above the others.
+    above: Mutex<HashMap<u32, bool>>,
     /// The windows that can't be resized ([`fixed_size_open`]), with whether they can be minimized.
     fixed: Mutex<HashMap<u32, bool>>,
     /// The frameless windows [`set_window_rect`] has had the window manager take in again ([`retake`]).
@@ -80,7 +80,7 @@ fn x() -> Option<&'static X> {
                 estimates_frames,
                 frames_asked: Mutex::new(HashSet::new()),
                 frameless: Mutex::new(HashSet::new()),
-                above: Mutex::new(HashSet::new()),
+                above: Mutex::new(HashMap::new()),
                 fixed: Mutex::new(HashMap::new()),
                 retaken: Mutex::new(HashSet::new()),
             })
@@ -332,7 +332,7 @@ pub(crate) fn place_before_map(window: &dyn gpui::PlatformWindow, bounds: Bounds
             let _ = x.conn.change_property32(PropMode::REPLACE, id, x.atoms._NET_WM_WINDOW_TYPE, AtomEnum::ATOM, &[x.atoms._NET_WM_WINDOW_TYPE_NORMAL]);
         }
         // An owner kept above the others puts the window in that layer too, as on Windows ([`set_owner`]).
-        if has_state(x, owner, x.atoms._NET_WM_STATE_ABOVE) {
+        if keeps_above(x, owner) {
             change_state(x, id, true, [x.atoms._NET_WM_STATE_ABOVE, 0]);
         }
     }
@@ -581,10 +581,13 @@ pub(crate) fn fixed_size_closed(id: u32) {
     if let Ok(mut fixed) = x.fixed.lock() {
         fixed.remove(&id);
     }
-    for set in [&x.frameless, &x.retaken, &x.above, &x.frames_asked] {
+    for set in [&x.frameless, &x.retaken, &x.frames_asked] {
         if let Ok(mut set) = set.lock() {
             set.remove(&id);
         }
+    }
+    if let Ok(mut above) = x.above.lock() {
+        above.remove(&id);
     }
 }
 
@@ -656,7 +659,7 @@ fn retake(x: &X, id: u32) -> bool {
     // fullscreen.
     let had_focus = wait_for(Duration::from_millis(50), || focused(x, id));
     let mut states = vec![x.atoms._NET_WM_STATE_SKIP_TASKBAR, x.atoms._NET_WM_STATE_SKIP_PAGER];
-    if x.above.lock().is_ok_and(|above| above.contains(&id)) {
+    if x.above.lock().is_ok_and(|above| above.get(&id) == Some(&true)) {
         states.push(x.atoms._NET_WM_STATE_ABOVE);
     }
     let unmapped = UnmapNotifyEvent { response_type: UNMAP_NOTIFY_EVENT, sequence: 0, event: x.root, window: id, from_configure: false };
@@ -711,6 +714,15 @@ fn change_state(x: &X, id: u32, add: bool, states: [u32; 2]) -> bool {
     sent && x.conn.flush().is_ok()
 }
 
+/// Whether the window is kept above the others: as [`set_topmost`] last asked for a window of ShareX's, which the window
+/// manager may not show yet (or ever: i3 ignores it), else as its `_NET_WM_STATE` says.
+fn keeps_above(x: &X, id: u32) -> bool {
+    match x.above.lock().ok().and_then(|above| above.get(&id).copied()) {
+        Some(asked) => asked,
+        None => has_state(x, id, x.atoms._NET_WM_STATE_ABOVE),
+    }
+}
+
 /// Whether the window has `state` in its `_NET_WM_STATE`.
 fn has_state(x: &X, id: u32, state: u32) -> bool {
     x.conn
@@ -730,11 +742,14 @@ pub fn is_maximized(window: &Window) -> Option<bool> {
     Some(states.contains(&x.atoms._NET_WM_STATE_MAXIMIZED_VERT) && states.contains(&x.atoms._NET_WM_STATE_MAXIMIZED_HORZ))
 }
 
-/// Keeps the window above the others (`_NET_WM_STATE_ABOVE`) or not. Returns whether the window is an X window.
+/// Keeps the window above the others (`_NET_WM_STATE_ABOVE`) or not. A window opened right after as its own
+/// ([`set_owner`]) takes that layer from what was asked here, not from the window's state, which the window manager
+/// changes after this returns (i3 never does): the Actions toolbar's editor opens as the bar leaves the top (#1413).
+/// Returns whether the window is an X window.
 pub fn set_topmost(window: &Window, topmost: bool) -> bool {
     let Some((x, id)) = target(window) else { return false };
     if let Ok(mut above) = x.above.lock() {
-        if topmost { above.insert(id) } else { above.remove(&id) };
+        above.insert(id, topmost);
     }
     if !change_state(x, id, topmost, [x.atoms._NET_WM_STATE_ABOVE, 0]) {
         log::warn!("keeping X window {id:#x} on top failed");
@@ -784,7 +799,7 @@ pub fn set_owner(window: &Window, owner: u32) {
         return;
     }
     let _ = x.conn.change_property32(PropMode::REPLACE, id, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[owner]);
-    if has_state(x, owner, x.atoms._NET_WM_STATE_ABOVE) {
+    if keeps_above(x, owner) {
         change_state(x, id, true, [x.atoms._NET_WM_STATE_ABOVE, 0]);
     }
     let _ = x.conn.flush();

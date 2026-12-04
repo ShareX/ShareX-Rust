@@ -467,7 +467,8 @@ fn change_topmost(bar: WindowHandle<ActionsToolbarWindow>, change: TopmostChange
         let topmost = topmost_after(change, stay_on_top, view.topmost);
         if topmost != view.topmost {
             view.topmost = topmost;
-            crate::platform::set_topmost(window, topmost);
+            // On X11 too (`_NET_WM_STATE_ABOVE`), where the bar is a window the window manager stacks.
+            sharex_ui::native::set_placed_topmost(window, topmost);
         }
     });
 }
@@ -518,8 +519,10 @@ fn open(cx: &mut App) {
         window_decorations: Some(WindowDecorations::Client),
         is_resizable: false,
         is_minimizable: false,
-        // A popup: no taskbar button (`ShowInTaskbar="False"`).
-        kind: WindowKind::PopUp,
+        // A popup: no taskbar button (`ShowInTaskbar="False"`). On Linux a normal window, made frameless below: on X11
+        // a popup is override-redirect, which the window manager doesn't stack, so it stayed above every window and
+        // above its own editor whatever Stay on top said (#1413).
+        kind: sharex_ui::native::frameless_kind(),
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
@@ -530,6 +533,10 @@ fn open(cx: &mut App) {
         if !topmost {
             crate::platform::set_topmost(window, false);
         }
+        // The same on X11 (nothing elsewhere), as Avalonia's X11 backend gives a window without decorations and
+        // `ShowInTaskbar="False"`: no frame, off the taskbar and the pager, above the others only with Stay on top. Its
+        // size is fixed (`set_placed_window_rect` below), so a tiling window manager floats it.
+        sharex_ui::native::make_frameless(window, topmost);
         // Closed by the system (Alt+F4): the same close as the menu's, after this event, so GPUI removes the window
         // itself and revokes its drop target before the window is destroyed.
         window.on_window_should_close(cx, |_, cx| {
@@ -589,8 +596,8 @@ impl ActionsToolbarWindow {
     }
 
     /// `ClampAndSavePosition`: keeps the bar in the work area of its monitor and remembers where it is. Moving the
-    /// window needs desktop coordinates, which Windows and X11 give (the bar is a popup there, which no window manager
-    /// keeps on the screen); elsewhere the position is only remembered.
+    /// window needs desktop coordinates, which Windows and X11 give (no window manager keeps a frameless window that
+    /// places itself on the screen there); elsewhere the position is only remembered.
     fn clamp_and_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.position_ready {
             return;
@@ -703,7 +710,8 @@ impl ActionsToolbarWindow {
         let style = tooltip_style(self.hovered == Some(TITLE_KEY), cx);
         let tip = sharex_ui::tooltip::measure_styled(&text, &style, window, cx);
         let (anchor_y, anchor_h) = (self.item_inset, self.item_height);
-        let (bounds, physical, display_id) = match crate::platform::window_rect(window) {
+        // Desktop pixels on X11 too: there the bar's GPUI bounds are relative to the window manager's frame.
+        let (bounds, physical, display_id) = match crate::platform::placed_window_rect(window) {
             Some((wx, wy, _, _)) => {
                 let s = window.scale_factor();
                 let anchor = (wx as f32 + anchor_x * s, wy as f32 + anchor_y * s, anchor_w * s, anchor_h * s);
@@ -1091,6 +1099,14 @@ impl Render for ActionsToolbarWindow {
         div()
             .id("actions-toolbar")
             .track_focus(&self.focus)
+            // The toolbar menu opens in a window of its own, which may leave the keyboard focus here (X11, where the
+            // window manager gives the bar the focus as it is clicked): Escape closes that menu, as in the main window.
+            .on_key_down(|e: &gpui::KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" && crate::tray_menu::is_open(cx) {
+                    crate::tray_menu::close(cx);
+                    cx.stop_propagation();
+                }
+            })
             .map(sharex_ui::focus::tab_navigation)
             .size_full()
             // `Window.Background` and the frame both use the toolbar brush.

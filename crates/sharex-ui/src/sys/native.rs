@@ -473,6 +473,20 @@ impl TakenKeyboard {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         super::x11::give_back_keyboard_focus(self.window, self.previous);
     }
+
+    /// Moves the keyboard to another of the same capture's overlays (`window`: the one a press landed on, with one
+    /// overlay per monitor), keeping the window to give it back to. X sends the keys to the window with the input
+    /// focus, so without this a text box on another monitor's overlay got its keys through the first overlay.
+    pub fn move_to(&mut self, window: &mut Window) {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if let Some(id) = super::x11::owner(window).filter(|id| *id != self.window) {
+            if super::x11::take_keyboard_focus(window).is_some() {
+                self.window = id;
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        let _ = window;
+    }
 }
 
 /// Gives a full-screen overlay (`WindowKind::PopUp`: the screen color picker, the ruler, the monitor test) the keyboard
