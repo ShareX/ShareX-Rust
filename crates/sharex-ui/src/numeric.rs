@@ -337,6 +337,8 @@ pub struct NumberBox {
     single: bool,
     /// The setting is a `decimal` read from the settings file ([`NumberBox::json_decimal`]).
     json_decimal: bool,
+    /// The box's binding reads the setting back after a change ([`NumberBox::read_back`]).
+    read_back: bool,
     /// The setting's value as the box last knew it: what it opened with, what typing or the spinner stored, or a
     /// change it took from somewhere else.
     seen: f64,
@@ -346,7 +348,7 @@ impl NumberBox {
     /// A box over a setting that holds `stored`, for numbers `min..=max`.
     pub fn new(stored: f64, min: f64, max: f64) -> Self {
         let (min, max) = (Decimal::from_f64(min), Decimal::from_f64(max));
-        NumberBox { value: Some(Decimal::from_f64(stored)), min, max: max.max(min), refused: false, editing: false, single: false, json_decimal: false, seen: stored }
+        NumberBox { value: Some(Decimal::from_f64(stored)), min, max: max.max(min), refused: false, editing: false, single: false, json_decimal: false, read_back: false, seen: stored }
     }
 
     /// The setting is a `float`: its value is taken as `(decimal)value` ([`Decimal::from_f32`]), so a box over 0.3f
@@ -362,6 +364,15 @@ impl NumberBox {
     pub fn json_decimal(mut self) -> Self {
         self.json_decimal = true;
         self.value = Some(self.decimal(self.seen));
+        self
+    }
+
+    /// The box is bound to a view-model property that returns the setting (`public decimal UploadLimit { get =>
+    /// Settings.UploadLimit; set => SetSetting(...) }`): the property raises a change when the stored `int` changed, and
+    /// the binding then puts what the getter returns into `Value` ([`NumberBox::spun`]). A bound value that keeps what
+    /// it was given (Task and Destination settings) doesn't read back.
+    pub fn read_back(mut self) -> Self {
+        self.read_back = true;
         self
     }
 
@@ -425,6 +436,25 @@ impl NumberBox {
     /// that is no change from somewhere else, so the box keeps its own value.
     pub fn stored_here(&mut self, stored: f64) {
         self.seen = stored;
+    }
+
+    /// A spinner button stored a number, which the setting now holds as `stored`, and the box shows `text`: the text to
+    /// show after the binding has read the setting back. When the stored number changed, the binding puts it into
+    /// `Value` (an `int` setting keeps 3 of 3.5, and `13` replaces `13.0`): the box shows it at once if it is another
+    /// number than the step gave, and the plain `13` once the box is left. Typed text isn't replaced this way: typing
+    /// `250.5` stores 250 and leaves the box on `250.5`.
+    pub fn spun(&mut self, stored: f64, text: String) -> String {
+        let changed = stored != self.seen && !(stored.is_nan() && self.seen.is_nan());
+        self.seen = stored;
+        if self.read_back && changed {
+            let plain = self.decimal(stored);
+            let other = self.value != Some(plain);
+            self.value = Some(plain);
+            if other {
+                return plain.to_string();
+            }
+        }
+        text
     }
 
     /// The text to put in the box on a render where the setting holds `stored` and the box is `editing` (focused in
@@ -624,6 +654,47 @@ mod tests {
         let mut b = NumberBox::new(1.0, 0.0, 10.0);
         b.typed("2.5");
         assert_eq!(b.spin(true, Decimal::whole(1)).map(|(_, t)| t).as_deref(), Some("3.5"));
+    }
+
+    #[test]
+    fn a_box_that_reads_its_setting_back_shows_the_plain_number_once_left_and_when_a_step_lands_between() {
+        let one = Decimal::with_scale(10, 1);
+        // Measured on the C# Application settings (#1371): 12 stepped up shows 13.0, and once the box is left it shows 13.
+        let mut b = NumberBox::new(12.0, 0.0, 100.0).read_back();
+        let (stored, text) = b.spin(true, one).unwrap();
+        assert_eq!(b.spun(stored, text).as_str(), "13.0");
+        assert_eq!(b.render(13.0, true), None);
+        assert_eq!(b.render(13.0, false).as_deref(), Some("13"));
+        // The next step is from 13.
+        assert_eq!(b.spin(true, one).map(|(_, t)| t).as_deref(), Some("14.0"));
+        // 251.5 typed stores 251; up gives 252.5, which the setting keeps as 252, and the box then shows 252.
+        let mut b = NumberBox::new(200.0, 50.0, 500.0).read_back();
+        assert_eq!(b.typed("251.5"), Some(251.5));
+        b.stored_here(251.0);
+        let (_, text) = b.spin(true, one).unwrap();
+        assert_eq!(b.spun(252.0, text), "252");
+        // A box that doesn't read back keeps the step's own form.
+        let mut b = NumberBox::new(12.0, 0.0, 100.0);
+        let (stored, text) = b.spin(true, one).unwrap();
+        assert_eq!(b.spun(stored, text), "13.0");
+        assert_eq!(b.render(13.0, true), None);
+        assert_eq!(b.render(13.0, false).as_deref(), Some("13.0"));
+        // A step that stores nothing new (the setting already held it) leaves the box as it is.
+        let mut b = NumberBox::new(5.0, 0.0, 5.0).read_back();
+        assert_eq!(b.spin(true, one), None);
+    }
+
+    #[test]
+    fn a_disabled_spinner_button_leaves_the_boxs_text_as_it_is() {
+        // At the end of the range the button is disabled and steps nothing (#1371, DIFFERENCES D148).
+        let one = Decimal::with_scale(10, 1);
+        let mut b = NumberBox::new(4.0, 0.0, 5.0).read_back();
+        let (stored, text) = b.spin(true, one).unwrap();
+        assert_eq!(b.spun(stored, text), "5.0");
+        assert!(!b.can_spin(true));
+        assert_eq!(b.spin(true, one), None);
+        assert_eq!(b.render(5.0, true), None);
+        assert_eq!(b.text(), "5");
     }
 
     #[test]

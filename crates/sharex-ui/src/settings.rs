@@ -50,8 +50,9 @@ pub enum Row {
     /// A multi-line text box ([`Row::text_area`]).
     TextArea { label: Option<SharedString>, get: Get<String>, set: Set<String>, min_height: f32, enabled: Option<Get<bool>> },
     /// `step`: what a spinner button adds (`Increment`, 1 unless [`Row::step`] sets it). `single`: the setting is a
-    /// `float` ([`Row::single`]).
-    Number { label: SharedString, min: f64, max: f64, step: Decimal, single: bool, get: Get<f64>, set: Set<f64>, suffix: Option<SharedString>, enabled: Option<Get<bool>> },
+    /// `float` ([`Row::single`]). `read_back`: the box's binding reads the setting back after a change
+    /// ([`Row::read_back`]).
+    Number { label: SharedString, min: f64, max: f64, step: Decimal, single: bool, read_back: bool, get: Get<f64>, set: Set<f64>, suffix: Option<SharedString>, enabled: Option<Get<bool>> },
     /// A width and a height on one row ([`Row::size`]): the label, two number boxes with a `×` between them, and a
     /// `Button.compact` after them that resets both ([`Row::reset`]).
     Size { label: SharedString, width: NumberSpec, height: NumberSpec, reset: Option<(SharedString, Action)>, enabled: Option<Get<bool>> },
@@ -91,6 +92,8 @@ pub struct NumberSpec {
     pub step: Decimal,
     /// The setting is a `float` ([`Row::single`]).
     pub single: bool,
+    /// The box's binding reads the setting back after a change ([`Row::read_back`]).
+    pub read_back: bool,
     pub get: Get<f64>,
     pub set: Set<f64>,
 }
@@ -105,6 +108,12 @@ impl NumberSpec {
     /// `NumericUpDown.Increment`'s default, `1.0m`: one digit after the point.
     pub const DEFAULT_INCREMENT: Decimal = Decimal::with_scale(10, 1);
 
+    /// The same spec with a binding that reads the setting back ([`Row::read_back`]).
+    pub fn read_back(mut self) -> Self {
+        self.read_back = true;
+        self
+    }
+
     /// The same spec stepping by Avalonia's default `Increment` ([`Row::default_increment`]).
     pub fn default_increment(mut self) -> Self {
         self.step = Self::DEFAULT_INCREMENT;
@@ -118,7 +127,7 @@ impl NumberSpec {
 
     /// An integer setting from `min` to `max`, stepped by 1.
     pub fn new(min: f64, max: f64, get: impl Fn(&App) -> f64 + 'static, set: impl Fn(f64, &mut App) + 'static) -> Self {
-        Self { min, max, step: Decimal::whole(1), single: false, get: Rc::new(get), set: Rc::new(set) }
+        Self { min, max, step: Decimal::whole(1), single: false, read_back: false, get: Rc::new(get), set: Rc::new(set) }
     }
 }
 
@@ -169,7 +178,7 @@ impl Row {
     }
 
     pub fn number(label: impl Into<SharedString>, min: f64, max: f64, get: impl Fn(&App) -> f64 + 'static, set: impl Fn(f64, &mut App) + 'static) -> Self {
-        Row::Number { label: label.into(), min, max, step: Decimal::whole(1), single: false, get: Rc::new(get), set: Rc::new(set), suffix: None, enabled: None }
+        Row::Number { label: label.into(), min, max, step: Decimal::whole(1), single: false, read_back: false, get: Rc::new(get), set: Rc::new(set), suffix: None, enabled: None }
     }
 
     /// A width and a height on one row (`Grid ColumnDefinitions="180,130,Auto,130,Auto"`: the label, the width's
@@ -198,7 +207,7 @@ impl Row {
     /// ([`Row::default_increment`]).
     pub fn step_decimal(self, step: Decimal) -> Self {
         match self {
-            Row::Number { label, min, max, single, get, set, suffix, enabled, .. } => Row::Number { label, min, max, step, single, get, set, suffix, enabled },
+            Row::Number { label, min, max, single, read_back, get, set, suffix, enabled, .. } => Row::Number { label, min, max, step, single, read_back, get, set, suffix, enabled },
             r => r,
         }
     }
@@ -208,8 +217,8 @@ impl Row {
     /// The panel measures the hint at any width, so it stays on one line and isn't cut at the card's edge.
     pub fn suffix(self, text: impl Into<SharedString>) -> Self {
         match self {
-            Row::Number { label, min, max, step, single, get, set, enabled, .. } => {
-                Row::Number { label, min, max, step, single, get, set, suffix: Some(text.into()), enabled }
+            Row::Number { label, min, max, step, single, read_back, get, set, enabled, .. } => {
+                Row::Number { label, min, max, step, single, read_back, get, set, suffix: Some(text.into()), enabled }
             }
             r => r,
         }
@@ -221,10 +230,22 @@ impl Row {
         self.step_decimal(NumberSpec::DEFAULT_INCREMENT)
     }
 
+    /// A number box whose binding reads the setting back after a change (a view-model property such as
+    /// `public decimal UploadLimit { get => Settings.UploadLimit; set => SetSetting(...) }`, which raises a change only
+    /// when the stored `int` changed): a step that changes it replaces the box's value with the number the setting
+    /// holds, so the box shows `13.0` after stepping from 12 and `13` once it is left ([`NumberBox::read_back`]). A
+    /// bound value that keeps what it was given (Task and Destination settings) doesn't.
+    pub fn read_back(self) -> Self {
+        match self {
+            Row::Number { label, min, max, step, single, get, set, suffix, enabled, .. } => Row::Number { label, min, max, step, single, read_back: true, get, set, suffix, enabled },
+            r => r,
+        }
+    }
+
     /// A number box over a `float` setting, whose value the box takes as `(decimal)value` ([`NumberBox::single`]).
     pub fn single(self) -> Self {
         match self {
-            Row::Number { label, min, max, step, get, set, suffix, enabled, .. } => Row::Number { label, min, max, step, single: true, get, set, suffix, enabled },
+            Row::Number { label, min, max, step, read_back, get, set, suffix, enabled, .. } => Row::Number { label, min, max, step, single: true, read_back, get, set, suffix, enabled },
             r => r,
         }
     }
@@ -362,7 +383,7 @@ impl Row {
             Row::Menu { label, icon, text, menu, min_width, .. } => Row::Menu { label, icon, text, menu, min_width, enabled: e },
             Row::Text { label, get, set, password, code_menu, .. } => Row::Text { label, get, set, password, code_menu, enabled: e },
             Row::TextArea { label, get, set, min_height, .. } => Row::TextArea { label, get, set, min_height, enabled: e },
-            Row::Number { label, min, max, step, single, get, set, suffix, .. } => Row::Number { label, min, max, step, single, get, set, suffix, enabled: e },
+            Row::Number { label, min, max, step, single, read_back, get, set, suffix, .. } => Row::Number { label, min, max, step, single, read_back, get, set, suffix, enabled: e },
             Row::Size { label, width, height, reset, .. } => Row::Size { label, width, height, reset, enabled: e },
             Row::Buttons { buttons, .. } => Row::Buttons { buttons, enabled: e },
             Row::Color { label, get, set, .. } => Row::Color { label, get, set, enabled: e },
@@ -978,16 +999,17 @@ impl SettingsView {
         let p = Theme::get(cx).palette.clone();
         let d = self.density.clone().unwrap_or_else(|| Theme::get(cx).density.clone());
         let on_change = self.on_change.clone();
-        let NumberSpec { min, max, step: increment, single, get, set } = spec;
+        let NumberSpec { min, max, step: increment, single, read_back, get, set } = spec;
         let value = get(cx);
-        let (min, max, increment, single) = (*min, *max, *increment, *single);
+        let (min, max, increment, single, read_back) = (*min, *max, *increment, *single, *read_back);
         // `NumericUpDown`'s own value beside its text ([`crate::numeric`]).
         let number = self
             .numbers
             .entry(key.to_string())
             .or_insert_with(|| {
                 let b = NumberBox::new(value, min, max);
-                Rc::new(RefCell::new(if single { b.single() } else { b }))
+                let b = if single { b.single() } else { b };
+                Rc::new(RefCell::new(if read_back { b.read_back() } else { b }))
             })
             .clone();
         let set_text: Set<String> = {
@@ -1029,8 +1051,9 @@ impl SettingsView {
                 let spun = number.borrow_mut().spin(up, increment);
                 let Some((v, text)) = spun else { return };
                 set(v, cx);
-                // The box shows what it stepped to, even where the setting keeps it in another form.
-                number.borrow_mut().stored_here(get(cx));
+                // The box shows what it stepped to, even where the setting keeps it in another form, unless its
+                // binding reads the setting back ([`NumberBox::spun`]).
+                let text = number.borrow_mut().spun(get(cx), text);
                 on_change(cx);
                 state.update(cx, |s, cx| s.set_value(text, window, cx));
             }
@@ -1053,7 +1076,16 @@ impl SettingsView {
             .child(crate::text_menu::input(crate::a11y::text_input(frame_input(&state), name).text_center().readonly(!enabled), &state))
             .child(reveal_input(&state, cx));
         // `NumericUpDown.form-control`: width 130, height `NumberBoxHeight` (40), a spinner on the right.
-        let number_box = crate::form::number_box_spin(key, enabled, spin_dirs, 130.0, input, step(true), step(false), &p, &d);
+        // A press on a button that steps takes the focus into the box, as Avalonia's `NumericUpDown` does: the box
+        // that had it is left, and shows its value (a box stepped from 12 shows 13 once another one is stepped).
+        let press = |up: bool| {
+            let (step, state) = (step(up), state.clone());
+            move |e: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                state.update(cx, |s, cx| s.focus(window, cx));
+                step(e, window, cx);
+            }
+        };
+        let number_box = crate::form::number_box_spin(key, enabled, spin_dirs, 130.0, input, press(true), press(false), &p, &d);
         spin.apply(div().id(SharedString::from(format!("{key}-number"))), gpui::Role::SpinButton, on_step)
             .flex()
             .child(with_suffix(number_box.into_any_element(), suffix, &p))
@@ -1201,9 +1233,9 @@ impl SettingsView {
                     .into_any_element();
                 labeled(label, div().flex_1().flex().child(control).into_any_element(), true)
             }
-            Row::Number { label, min, max, step, single, get, set, suffix, enabled } => {
+            Row::Number { label, min, max, step, single, read_back, get, set, suffix, enabled } => {
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
-                let spec = NumberSpec { min: *min, max: *max, step: *step, single: *single, get: get.clone(), set: set.clone() };
+                let spec = NumberSpec { min: *min, max: *max, step: *step, single: *single, read_back: *read_back, get: get.clone(), set: set.clone() };
                 let control = self.number_box(&key, row.control_name(), &spec, suffix.clone(), enabled, window, cx);
                 labeled(&Some(label.clone()), control, false)
             }

@@ -26,10 +26,11 @@ fn other_check(label: sharex_l10n::Key, path: &'static str, default: bool) -> Ro
 }
 
 /// A number box in Application settings. C#'s `NumericUpDown`s there set no `Increment`, so they take Avalonia's default of
-/// `1.0m`, and 150 stepped up shows `151.0` ([`Row::default_increment`], #1371). Every number row of this page is made
-/// here.
+/// `1.0m`, and 150 stepped up shows `151.0` ([`Row::default_increment`], #1371). They are bound to view-model
+/// properties that return the setting, which replaces the box's value after a step ([`Row::read_back`]). Every number
+/// row of this page is made here.
 fn number(label: impl Into<SharedString>, min: f64, max: f64, get: impl Fn(&App) -> f64 + 'static, set: impl Fn(f64, &mut App) + 'static) -> Row {
-    Row::number(label, min, max, get, set).default_increment()
+    Row::number(label, min, max, get, set).default_increment().read_back()
 }
 
 fn other_number(label: sharex_l10n::Key, path: &'static str, min: f64, max: f64, default: i64) -> Row {
@@ -117,8 +118,8 @@ fn size_string(bytes: u64, binary: bool) -> String {
 /// `NumericUpDown`s), and Reset, which puts them back to 200 × 150 (`ResetThumbnailSize`). Each change resizes the
 /// thumbnails live, as C# does.
 fn thumbnail_size_row() -> Row {
-    let width = NumberSpec::new(50.0, 500.0, |cx| AppState::get(cx).config.thumbnail_size.width as f64, |v, cx| AppState::get_mut(cx).config.thumbnail_size.width = v as i32).default_increment();
-    let height = NumberSpec::new(50.0, 500.0, |cx| AppState::get(cx).config.thumbnail_size.height as f64, |v, cx| AppState::get_mut(cx).config.thumbnail_size.height = v as i32).default_increment();
+    let width = NumberSpec::new(50.0, 500.0, |cx| AppState::get(cx).config.thumbnail_size.width as f64, |v, cx| AppState::get_mut(cx).config.thumbnail_size.width = v as i32).default_increment().read_back();
+    let height = NumberSpec::new(50.0, 500.0, |cx| AppState::get(cx).config.thumbnail_size.height as f64, |v, cx| AppState::get_mut(cx).config.thumbnail_size.height = v as i32).default_increment().read_back();
     Row::size(tr(m::ApplicationSettingsWindow_ThumbnailSizeLabel), width, height).reset(tr(m::ApplicationSettingsWindow_Reset), |_, cx| reset_thumbnail_size(&mut AppState::get_mut(cx).config))
 }
 
@@ -897,11 +898,12 @@ mod increment_tests {
         // None of the 13 `NumericUpDown`s in ApplicationSettingsWindow.axaml sets `Increment`, so each takes `1.0m` and
         // shows `151.0` after a step from 150 (#1371).
         let row = other_number(m::ApplicationSettingsWindow_DropSize, "DropSize", 1.0, 100.0, 150);
-        assert!(matches!(&row, Row::Number { step, .. } if step.to_string() == "1.0"));
+        assert!(matches!(&row, Row::Number { step, read_back: true, .. } if step.to_string() == "1.0"));
         let row = number("n", 0.0, 5.0, |_| 0.0, |_, _| {});
         assert!(matches!(&row, Row::Number { step, .. } if step.to_string() == "1.0"));
         let Row::Size { width, height, .. } = thumbnail_size_row() else { panic!("the thumbnail size is a size row") };
         assert_eq!((width.step.to_string(), height.step.to_string()), ("1.0".into(), "1.0".into()));
+        assert!(width.read_back && height.read_back);
     }
 
     #[test]
