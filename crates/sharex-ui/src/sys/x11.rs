@@ -730,7 +730,10 @@ pub fn is_maximized(window: &Window) -> Option<bool> {
     Some(states.contains(&x.atoms._NET_WM_STATE_MAXIMIZED_VERT) && states.contains(&x.atoms._NET_WM_STATE_MAXIMIZED_HORZ))
 }
 
-/// Keeps the window above the others (`_NET_WM_STATE_ABOVE`) or not. Returns whether the window is an X window.
+/// Keeps the window above the others (`_NET_WM_STATE_ABOVE`) or not. The window manager does that after this returns,
+/// so for a window it has, this waits until its `_NET_WM_STATE` says so, up to 50 ms: a window opened right after as
+/// its own ([`set_owner`]) takes that layer from it, and would read the old state otherwise (the Actions toolbar's
+/// editor, which opens as the bar leaves the top, #1413). Returns whether the window is an X window.
 pub fn set_topmost(window: &Window, topmost: bool) -> bool {
     let Some((x, id)) = target(window) else { return false };
     if let Ok(mut above) = x.above.lock() {
@@ -738,6 +741,8 @@ pub fn set_topmost(window: &Window, topmost: bool) -> bool {
     }
     if !change_state(x, id, topmost, [x.atoms._NET_WM_STATE_ABOVE, 0]) {
         log::warn!("keeping X window {id:#x} on top failed");
+    } else if wm_has_window(wm_state(x, id)) && !wait_for(Duration::from_millis(50), || has_state(x, id, x.atoms._NET_WM_STATE_ABOVE) == topmost) {
+        log::debug!("X window {id:#x} isn't {} yet", if topmost { "on top" } else { "off the top" });
     }
     true
 }
