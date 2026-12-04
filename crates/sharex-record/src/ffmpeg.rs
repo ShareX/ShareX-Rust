@@ -13,6 +13,7 @@ use sharex_core::enums::{
 };
 use sharex_core::settings::FFmpegOptions;
 use sharex_session::{Os, SessionProfile, SessionType};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -68,19 +69,6 @@ impl CapturePlatform {
             Self::MacOs => DEVICE_AVFOUNDATION,
             Self::LinuxX11 => DEVICE_X11_GRAB,
             Self::LinuxWayland => DEVICE_RAWVIDEO_PIPE,
-        }
-    }
-
-    /// The source a saved `VideoSource` records with here. `gdigrab` (the stored default, so every fresh or Windows
-    /// settings file has it) and `ddagrab` are Windows screen grabbers and mean this platform's screen source elsewhere;
-    /// anything else is kept. The setting itself is not changed.
-    pub fn effective_video_source(self, saved: &str) -> &str {
-        let windows_grabber = saved.eq_ignore_ascii_case(FFmpegOptions::DEVICE_GDI_GRAB)
-            || saved.eq_ignore_ascii_case(FFmpegOptions::DEVICE_DDA_GRAB);
-        if windows_grabber && self != Self::Windows {
-            self.default_video_source()
-        } else {
-            saved
         }
     }
 }
@@ -232,19 +220,45 @@ pub fn probe_ffmpeg_version(ffmpeg_path: &Path) -> Result<String> {
     }
 }
 
-/// Whether this FFmpeg refuses `-thread_queue_size` before an input (FFmpeg n9.1 does, taking it for outputs only), which would
-/// fail every recording whose arguments carry it as C# writes them. Only option parsing is needed, so the input is a
-/// path that cannot exist.
+/// How long the `-thread_queue_size` probe may take before it is given up.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Whether this FFmpeg refuses `-thread_queue_size` before an input (FFmpeg n9.1 does, taking it for outputs only),
+/// which would fail every recording whose arguments carry it as C# writes them. Asked once per FFmpeg path; a probe
+/// that fails or times out is not remembered and leaves the arguments alone.
 fn rejects_input_thread_queue_size(ffmpeg_path: &Path) -> bool {
-    Command::new(ffmpeg_path)
+    static ANSWERS: Mutex<BTreeMap<PathBuf, bool>> = Mutex::new(BTreeMap::new());
+    if let Some(answer) = ANSWERS.lock().unwrap().get(ffmpeg_path) {
+        return *answer;
+    }
+    let Some(answer) = probe_input_thread_queue_size(ffmpeg_path, PROBE_TIMEOUT) else {
+        return false;
+    };
+    ANSWERS.lock().unwrap().insert(ffmpeg_path.to_path_buf(), answer);
+    answer
+}
+
+/// Only option parsing is needed, so the input is a path that cannot exist.
+fn probe_input_thread_queue_size(ffmpeg_path: &Path, timeout: Duration) -> Option<bool> {
+    let mut child = Command::new(ffmpeg_path)
         .args(["-hide_banner", "-thread_queue_size", "1024", "-i", "sharex-probe/missing"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .output()
-        .is_ok_and(|output| {
-            String::from_utf8_lossy(&output.stderr).contains("Option thread_queue_size")
-        })
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + timeout;
+    while child.try_wait().ok()?.is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let mut stderr = String::new();
+    child.stderr.take()?.read_to_string(&mut stderr).ok()?;
+    Some(stderr.contains("Option thread_queue_size"))
 }
 
 /// Removes `-thread_queue_size <n>` before the inputs; one after the last input is an output option.
@@ -789,7 +803,8 @@ pub(crate) trait RawFrameSource: Send {
 }
 
 type SharedFrameSource = Arc<Mutex<Box<dyn RawFrameSource>>>;
-type FrameSourceOpener = fn(&RecordingOptions) -> Result<Box<dyn RawFrameSource>>;
+/// Opens the frame source, with the size of what it captures (a window's, for a window target).
+type FrameSourceOpener = fn(&RecordingOptions) -> Result<(Box<dyn RawFrameSource>, (u32, u32))>;
 
 /// The `-video_size` of the capture input: even where the codec needs it, and at least 2 x 2.
 fn capture_size_rect(ffmpeg: &FFmpegOptions, area: PixelRect) -> PixelRect {
@@ -1735,6 +1750,10 @@ pub fn encode_two_pass_video(
 pub const DEFAULT_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 
 struct ProcessSummary {
+    /// Why the screen frames stopped early. The segment is only usable when `complete`.
+    capture_error: Option<String>,
+    /// FFmpeg wrote the segment out.
+    complete: bool,
     video_frames: u64,
     stderr_log: String,
 }
@@ -1809,6 +1828,8 @@ impl RunningFfmpeg {
                 }
             }
             ProcessSummary {
+                capture_error: None,
+                complete: true,
                 video_frames: parser.video_frames,
                 stderr_log: full_log,
             }
@@ -1894,20 +1915,30 @@ impl RunningFfmpeg {
         };
 
         let _ = self.stdin.lock().unwrap().take();
-        // A capture error ends the input early, so it is the one to report.
-        if let Some(feeder) = self.feeder.take() {
-            feeder.join()?;
-        }
-        let summary = self
+        // A capture error ends the input early; FFmpeg still writes out what it got.
+        let capture_error = self
+            .feeder
+            .take()
+            .and_then(|feeder| feeder.join().err())
+            .map(|err| format!("{err:#}"));
+        let mut summary = self
             .reader_handle
             .take()
             .and_then(|h| h.join().ok())
             .unwrap_or(ProcessSummary {
+                capture_error: None,
+                complete: true,
                 video_frames: 0,
                 stderr_log: String::new(),
             });
 
+        summary.capture_error = capture_error;
         if !status.success() {
+            // Without frames FFmpeg fails too; the earlier segments are still good.
+            if summary.capture_error.is_some() {
+                summary.complete = false;
+                return Ok(summary);
+            }
             let tail = summary
                 .stderr_log
                 .lines()
@@ -1992,6 +2023,8 @@ pub struct FfmpegRecorder {
     frame_source_opener: Option<FrameSourceOpener>,
     frame_source: Option<SharedFrameSource>,
     input_thread_queue: bool,
+    window_size: Option<(u32, u32)>,
+    capture_lost: Option<String>,
     completed_segments: Vec<PathBuf>,
     temp_files: Vec<PathBuf>,
     total_video_frames: u64,
@@ -2034,6 +2067,8 @@ impl FfmpegRecorder {
             frame_source_opener: None,
             frame_source: None,
             input_thread_queue: true,
+            window_size: None,
+            capture_lost: None,
             completed_segments: Vec::new(),
             temp_files: Vec::new(),
             total_video_frames: 0,
@@ -2096,7 +2131,11 @@ impl FfmpegRecorder {
     fn capture_rect(&self) -> PixelRect {
         match self.options.target {
             RecordingTarget::Region(r) => r,
-            RecordingTarget::Window(_) => PixelRect::new(0, 0, 1280, 720),
+            RecordingTarget::Window(_) => {
+                // Known when ShareX captures the window itself; the grabbers get a fixed size.
+                let (width, height) = self.window_size.unwrap_or((1280, 720));
+                PixelRect::new(0, 0, width, height)
+            }
         }
     }
 
@@ -2105,6 +2144,26 @@ impl FfmpegRecorder {
         self.ffmpeg.is_video_source_selected()
             && resolve_video_input(self.platform, &self.ffmpeg.video_source)
                 == ResolvedVideoInput::RawVideoPipe
+    }
+
+    /// Whether the recording pass runs the user's commands (`build_ffmpeg_args`).
+    fn runs_custom_commands(&self) -> bool {
+        !self.two_pass
+            && self.ffmpeg.use_custom_commands
+            && !self.ffmpeg.custom_commands.trim().is_empty()
+    }
+
+    /// Takes a finished segment. A lost screen capture is logged, and nothing more is recorded after it.
+    fn keep_segment(&mut self, summary: ProcessSummary, seg_path: PathBuf) {
+        self.total_video_frames = self.total_video_frames.saturating_add(summary.video_frames);
+        if summary.complete && seg_path.is_file() {
+            self.completed_segments.push(seg_path);
+        }
+        if let Some(err) = summary.capture_error {
+            log::error!("FFmpeg recording ended early: {err}");
+            self.callbacks.emit_diagnostic(format!("Recording ended early: {err}"));
+            self.capture_lost = Some(err);
+        }
     }
 
     fn next_segment_path(&mut self) -> PathBuf {
@@ -2133,6 +2192,9 @@ impl FfmpegRecorder {
     }
 
     fn spawn_segment(&mut self) -> Result<()> {
+        if self.capture_lost.is_some() {
+            return Ok(());
+        }
         let remaining_duration = if self.options.duration > Duration::ZERO {
             let elapsed = self.clock.elapsed();
             let remaining = self.options.duration.saturating_sub(elapsed);
@@ -2162,10 +2224,7 @@ impl FfmpegRecorder {
         };
         let mut args = build_ffmpeg_args(&cmd, false)?;
         // Custom commands are the user's own and run as written.
-        let custom = !self.two_pass
-            && self.ffmpeg.use_custom_commands
-            && !self.ffmpeg.custom_commands.trim().is_empty();
-        if !self.input_thread_queue && !custom {
+        if !self.input_thread_queue {
             args = without_input_thread_queue_size(args);
         }
         let rawvideo = uses_rawvideo_stdin_pipe(&cmd) && args_read_stdin(&args);
@@ -2246,9 +2305,16 @@ impl RecorderBackend for FfmpegRecorder {
             && let Some(open) = self.frame_source_opener
             && self.wants_frames()
         {
-            self.frame_source = Some(Arc::new(Mutex::new(open(&self.options)?)));
+            let (source, size) = open(&self.options)?;
+            self.frame_source = Some(Arc::new(Mutex::new(source)));
+            if matches!(self.options.target, RecordingTarget::Window(_)) {
+                self.window_size = Some(size);
+            }
         }
-        self.input_thread_queue = !rejects_input_thread_queue_size(&self.ffmpeg_path);
+        // Not asked on Windows, whose arguments stay as C# writes them, or for custom commands.
+        if self.platform != CapturePlatform::Windows && !self.runs_custom_commands() {
+            self.input_thread_queue = !rejects_input_thread_queue_size(&self.ffmpeg_path);
+        }
         self.prepared = true;
         Ok(())
     }
@@ -2279,10 +2345,7 @@ impl RecorderBackend for FfmpegRecorder {
                 Some(&self.abort_requested),
                 Some(&self.stop_requested),
             )?;
-            self.total_video_frames = self.total_video_frames.saturating_add(summary.video_frames);
-            if seg_path.is_file() {
-                self.completed_segments.push(seg_path);
-            }
+            self.keep_segment(summary, seg_path);
         }
         self.paused = true;
         Ok(())
@@ -2353,13 +2416,7 @@ impl RecorderBackend for FfmpegRecorder {
                 Some(&self.stop_requested),
             );
             match res {
-                Ok(summary) => {
-                    self.total_video_frames =
-                        self.total_video_frames.saturating_add(summary.video_frames);
-                    if seg_path.is_file() {
-                        self.completed_segments.push(seg_path);
-                    }
-                }
+                Ok(summary) => self.keep_segment(summary, seg_path),
                 Err(err) => {
                     self.clock.stop();
                     self.recording = false;
@@ -2384,7 +2441,10 @@ impl RecorderBackend for FfmpegRecorder {
         if self.completed_segments.is_empty() {
             self.finished = true;
             self.cleanup_temp_files(true);
-            bail!("FFmpeg did not produce a recording output file.");
+            match &self.capture_lost {
+                Some(err) => bail!("{err}"),
+                None => bail!("FFmpeg did not produce a recording output file."),
+            }
         }
 
         let merged_path = if self.completed_segments.len() == 1 {
@@ -3298,6 +3358,119 @@ esac
         assert!(!wayland.iter().any(|a| a == "-shortest"));
     }
 
+    /// Copies stdin to the last argument when that is an absolute path (the output), so the option probe writes nothing.
+    const COPY_STDIN_FFMPEG: &str = "#!/bin/sh\nfor out; do :; done\ncase \"$out\" in /*) cat > \"$out\" ;; esac\n";
+
+    #[test]
+    fn a_window_target_records_at_the_size_of_the_captured_window() {
+        if sharex_session::Os::current() == Os::Windows {
+            return;
+        }
+        let dir = temp_dir("window");
+        let fake_ffmpeg = dir.join("ffmpeg");
+        std::fs::write(&fake_ffmpeg, COPY_STDIN_FFMPEG).unwrap();
+        assert!(Command::new("chmod")
+            .args(["+x", &fake_ffmpeg.to_string_lossy()])
+            .status()
+            .unwrap()
+            .success());
+
+        let opts = RecordingOptions {
+            output_path: dir.join("window.webm"),
+            target: RecordingTarget::Window(1),
+            frames_per_second: 30,
+            ..RecordingOptions::default()
+        };
+        let ffmpeg_opts = FFmpegOptions {
+            video_codec: FFmpegVideoCodec::libvpx_vp9,
+            ..FFmpegOptions::default()
+        };
+        let mut recorder = FfmpegRecorder::new(opts, ffmpeg_opts, false, RecorderCallbacks::default())
+            .unwrap()
+            .with_ffmpeg_path(&fake_ffmpeg)
+            .with_platform(CapturePlatform::LinuxWayland);
+        recorder.frame_source_opener = Some(|_| Ok((Box::new(CountingFrames(0)), (640, 480))));
+        recorder.prepare().unwrap();
+        assert_eq!(recorder.capture_rect(), PixelRect::new(0, 0, 640, 480));
+        recorder.start().unwrap();
+        thread::sleep(Duration::from_millis(100));
+        recorder.request_stop();
+        recorder.wait().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Hands out two frames, then fails as a screen capture that stopped being shared does.
+    struct FailingFrames(u8);
+
+    impl RawFrameSource for FailingFrames {
+        fn capture_frame(
+            &mut self,
+            _region: PixelRect,
+            _width: u32,
+            _height: u32,
+            bgra: &mut [u8],
+            _timeout: Duration,
+            _stop: &Arc<AtomicBool>,
+        ) -> Result<bool> {
+            if self.0 >= 2 {
+                bail!("sharing stopped");
+            }
+            self.0 += 1;
+            bgra.fill(self.0);
+            Ok(true)
+        }
+    }
+
+    #[test]
+    fn a_lost_screen_capture_keeps_what_was_recorded() {
+        if sharex_session::Os::current() == Os::Windows {
+            return;
+        }
+        let dir = temp_dir("lost");
+        let fake_ffmpeg = dir.join("ffmpeg");
+        std::fs::write(&fake_ffmpeg, COPY_STDIN_FFMPEG).unwrap();
+        assert!(Command::new("chmod")
+            .args(["+x", &fake_ffmpeg.to_string_lossy()])
+            .status()
+            .unwrap()
+            .success());
+
+        let out_path = dir.join("lost.webm");
+        let opts = RecordingOptions {
+            output_path: out_path.clone(),
+            target: RecordingTarget::Region(PixelRect::new(0, 0, 4, 4)),
+            frames_per_second: 30,
+            ..RecordingOptions::default()
+        };
+        let ffmpeg_opts = FFmpegOptions {
+            video_codec: FFmpegVideoCodec::libvpx_vp9,
+            ..FFmpegOptions::default()
+        };
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let sink = messages.clone();
+        let callbacks = RecorderCallbacks {
+            on_diagnostic: Some(Arc::new(move |m| sink.lock().unwrap().push(m))),
+            on_encoding_progress: None,
+        };
+        let mut recorder = FfmpegRecorder::new(opts, ffmpeg_opts, false, callbacks)
+            .unwrap()
+            .with_ffmpeg_path(&fake_ffmpeg)
+            .with_platform(CapturePlatform::LinuxWayland)
+            .with_frame_source(Box::new(FailingFrames(0)));
+        recorder.start().unwrap();
+        thread::sleep(Duration::from_millis(300));
+        // Pausing and resuming after the loss must not start a segment that would fail the whole recording.
+        recorder.pause().unwrap();
+        recorder.resume(None).unwrap();
+        recorder.request_stop();
+        recorder.wait().unwrap();
+
+        assert!(!std::fs::read(&out_path).unwrap().is_empty());
+        let messages = messages.lock().unwrap();
+        assert!(messages.iter().any(|m| m.contains("sharing stopped")), "{messages:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The raw video input gets frames at the recording's rate until the recording stops.
     #[test]
     fn the_raw_video_pipe_is_fed_screen_frames_until_stopped() {
@@ -3307,7 +3480,7 @@ esac
         let dir = temp_dir("feed");
         let fake_ffmpeg = dir.join("ffmpeg");
         // Copies stdin to the last argument, the output file.
-        std::fs::write(&fake_ffmpeg, "#!/bin/sh\nfor out; do :; done\ncat > \"$out\"\n").unwrap();
+        std::fs::write(&fake_ffmpeg, COPY_STDIN_FFMPEG).unwrap();
         assert!(Command::new("chmod")
             .args(["+x", &fake_ffmpeg.to_string_lossy()])
             .status()
@@ -3405,6 +3578,14 @@ esac
         };
         assert!(probe("new", "Option thread_queue_size (...) cannot be applied to input url sharex-probe/missing"));
         assert!(!probe("old", "sharex-probe/missing: No such file or directory"));
+
+        // The answer is remembered per path, and a probe that hangs is given up.
+        std::fs::write(dir.join("new"), "#!/bin/sh\nexit 1\n").unwrap();
+        assert!(rejects_input_thread_queue_size(&dir.join("new")));
+        let hangs = dir.join("hangs");
+        std::fs::write(&hangs, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        assert!(Command::new("chmod").args(["+x", &hangs.to_string_lossy()]).status().unwrap().success());
+        assert_eq!(probe_input_thread_queue_size(&hangs, Duration::from_millis(100)), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

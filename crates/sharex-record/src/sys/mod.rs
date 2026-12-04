@@ -42,7 +42,7 @@ pub(crate) fn create_native_recorder(
 /// The screen frames FFmpeg reads on stdin when it cannot grab the screen itself.
 pub(crate) fn open_raw_frame_source(
     options: &RecordingOptions,
-) -> Result<Box<dyn crate::ffmpeg::RawFrameSource>> {
+) -> Result<(Box<dyn crate::ffmpeg::RawFrameSource>, (u32, u32))> {
     #[cfg(target_os = "linux")]
     {
         linux::open_raw_frame_source(options)

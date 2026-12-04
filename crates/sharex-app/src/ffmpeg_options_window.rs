@@ -425,12 +425,11 @@ impl FfmpegOptionsModel {
 
     /// Ensures the currently saved video/audio sources remain selectable even if disconnected or platform-foreign.
     fn ensure_selected_sources_present(&mut self) {
-        let effective = self.platform.effective_video_source(&self.options.video_source);
-        if !effective.is_empty()
+        if !self.options.video_source.is_empty()
             && !self
                 .video_sources
                 .iter()
-                .any(|d| d.value.eq_ignore_ascii_case(effective))
+                .any(|d| d.value.eq_ignore_ascii_case(&self.options.video_source))
         {
             self.video_sources.push(FfmpegCaptureDevice::new(
                 self.options.video_source.clone(),
@@ -451,21 +450,10 @@ impl FfmpegOptionsModel {
     }
 
     pub fn selected_video_source_index(&self) -> usize {
-        let effective = self.platform.effective_video_source(&self.options.video_source);
         self.video_sources
             .iter()
-            .position(|d| d.value.eq_ignore_ascii_case(effective))
+            .position(|d| d.value.eq_ignore_ascii_case(&self.options.video_source))
             .unwrap_or(0)
-    }
-
-    /// Stores the picked video source. Picking the one already shown keeps the saved value, so a Windows settings file
-    /// keeps its `gdigrab`.
-    pub fn select_video_source(&mut self, index: usize) {
-        if index != self.selected_video_source_index()
-            && let Some(device) = self.video_sources.get(index)
-        {
-            self.options.video_source = device.value.clone();
-        }
     }
 
     pub fn selected_audio_source_index(&self) -> usize {
@@ -1462,9 +1450,11 @@ impl FfmpegOptionsWindow {
             window,
             cx,
             |this, idx, window, cx| {
-                this.model.select_video_source(idx);
-                this.sync_command_preview(window, cx);
-                this.emit_save(cx);
+                if let Some(dev) = this.model.video_sources.get(idx) {
+                    this.model.options.video_source = dev.value.clone();
+                    this.sync_command_preview(window, cx);
+                    this.emit_save(cx);
+                }
             },
         );
         let audio_combo = self.render_combo(
@@ -2582,29 +2572,5 @@ mod tests {
             let text = tr(key);
             assert!(!text.contains(".exe") && !text.contains("DirectShow"), "{text}");
         }
-    }
-
-    #[test]
-    fn a_windows_screen_grabber_shows_as_the_platform_source_and_stays_saved() {
-        for platform in [CapturePlatform::MacOs, CapturePlatform::LinuxX11, CapturePlatform::LinuxWayland] {
-            for saved in [FFmpegOptions::DEVICE_GDI_GRAB, FFmpegOptions::DEVICE_DDA_GRAB] {
-                let opts = FFmpegOptions { video_source: saved.into(), ..FFmpegOptions::default() };
-                let json = serde_json::to_string(&opts).unwrap();
-                let mut model = FfmpegOptionsModel::new(opts, 30, 0.0, true, platform);
-                model.apply_discovered_devices(std::path::Path::new("/nonexistent/ffmpeg"), Ok(FfmpegDevices::default()));
-
-                let selected = model.selected_video_source_index();
-                assert_eq!(model.video_sources[selected].value, platform.default_video_source());
-                assert!(model.video_sources.iter().all(|d| d.value != saved && !d.title.contains("(saved)")));
-                // Neither opening the window nor picking the entry already shown rewrites the file.
-                model.select_video_source(selected);
-                assert_eq!(serde_json::to_string(&model.options).unwrap(), json);
-                // Picking another entry does.
-                model.select_video_source(0);
-                assert_eq!(model.options.video_source, FFmpegOptions::DEVICE_NONE);
-            }
-        }
-        let model = FfmpegOptionsModel::new(FFmpegOptions::default(), 30, 0.0, true, CapturePlatform::Windows);
-        assert_eq!(model.video_sources[model.selected_video_source_index()].value, FFmpegOptions::DEVICE_GDI_GRAB);
     }
 }

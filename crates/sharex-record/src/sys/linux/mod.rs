@@ -298,9 +298,9 @@ fn open_capturer(options: &RecordingOptions) -> Result<(ActiveCapturer, u32, u32
 /// FFmpeg mode's frames, from the same capture ladder the native recorder uses.
 pub(crate) fn open_raw_frame_source(
     options: &RecordingOptions,
-) -> Result<Box<dyn RawFrameSource>> {
-    let (capturer, _, _) = open_capturer(options)?;
-    Ok(Box::new(capturer))
+) -> Result<(Box<dyn RawFrameSource>, (u32, u32))> {
+    let (capturer, width, height) = open_capturer(options)?;
+    Ok((Box::new(capturer), (width, height)))
 }
 
 impl RawFrameSource for ActiveCapturer {
@@ -313,6 +313,12 @@ impl RawFrameSource for ActiveCapturer {
         timeout: Duration,
         stop: &Arc<AtomicBool>,
     ) -> Result<bool> {
+        // The portal keeps handing out its last frame after sharing ends, which would record a still picture.
+        if let Self::WaylandPortal(portal) = self
+            && portal.is_disconnected()
+        {
+            bail!("The screen is no longer being shared.");
+        }
         ActiveCapturer::capture_frame(self, region, width, height, bgra, timeout, stop)
     }
 }
