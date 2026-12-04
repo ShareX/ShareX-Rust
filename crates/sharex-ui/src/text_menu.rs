@@ -245,6 +245,9 @@ enum Origin {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Place {
     At(Point<Pixels>),
+    /// Below these bounds, centred on them ([`keyboard_position`]), for the menu's width as it is laid out: a menu
+    /// is measured before its first draw at 100% metrics, which away from 100% is off by a pixel or two (#1330).
+    Below(Bounds<Pixels>),
     RightOfBox,
     RightOfText,
 }
@@ -255,9 +258,9 @@ enum Place {
 /// places it against its `PlacementTarget`, the box), and right of what was right-clicked otherwise:
 /// `ContextRequested` places it against its source, the text's `TextPresenter` for a right-click on the text, the
 /// template's `Border` (the whole box) for one in the padding.
-fn place(origin: Origin, code: bool, keyboard: Point<Pixels>) -> Place {
+fn place(origin: Origin, code: bool, keyboard: Place) -> Place {
     match origin {
-        Origin::Keyboard => Place::At(keyboard),
+        Origin::Keyboard => keyboard,
         Origin::Text(_) if code => Place::RightOfText,
         Origin::Text(at) | Origin::Frame(at) if !code => Place::At(at),
         Origin::Frame(_) | Origin::Focus => Place::RightOfBox,
@@ -930,7 +933,6 @@ fn open(slot: &Entity<Slot>, target: &Target, kind: &Kind, origin: Origin, view:
         (target.keep_selection)(menu_focus, cx);
     }
     let keyboard = {
-        let width = menu.read(cx).size(cx).width;
         // Below the box, its frame when it has one (a centred text area is shorter than its box), centred on the
         // input (a numeric box's frame holds its spin buttons too).
         let s = slot.read(cx);
@@ -938,7 +940,7 @@ fn open(slot: &Entity<Slot>, target: &Target, kind: &Kind, origin: Origin, view:
             (Some(input), Some(frame)) => Some(Bounds::from_corners(point(input.left(), frame.top()), point(input.right(), frame.bottom()))),
             (input, frame) => input.or(frame),
         });
-        anchor.map_or_else(|| window.mouse_position(), |b| keyboard_position(b, width))
+        anchor.map_or_else(|| Place::At(window.mouse_position()), Place::Below)
     };
     let open = OpenMenu { place: place(origin, code, keyboard), menu, code: if code { (target.value)(cx) } else { None } };
     slot.update(cx, |s, _| s.menu = Some(open));
@@ -972,6 +974,7 @@ fn run(command: Command, focus: FocusHandle, restore: Option<Option<FocusHandle>
 fn menu_position(place: Place, slot: &Slot, text_area: Option<Bounds<Pixels>>, menu: Size<Pixels>, viewport: Size<Pixels>) -> Point<Pixels> {
     let target = match place {
         Place::At(at) => return at,
+        Place::Below(target) => return keyboard_position(target, menu.width),
         Place::RightOfBox => slot.frame.or(slot.bounds),
         Place::RightOfText => text_area.or(slot.frame).or(slot.bounds),
     };
@@ -1142,6 +1145,10 @@ impl Element for TextBoxMenu {
         }
         let layer = slot.read(cx).menu.clone().map(|open| {
             let menu_size = open.menu.read(cx).size(cx);
+            if matches!(open.place, Place::Below(_)) && !open.menu.read(cx).laid_out() {
+                // Centred on the width it is measured at until it is drawn; once drawn, on the width it was laid out at.
+                window.on_next_frame(|window, _| window.refresh());
+            }
             let position = menu_position(open.place, slot.read(cx), (self.target.text_area)(cx), menu_size, window.viewport_size());
             let context_menu = !matches!(self.kind, Kind::Flyout);
             let mut layer = menu_layer(position, &open, slot.downgrade(), view, context_menu, window);
@@ -1487,17 +1494,31 @@ mod tests {
     #[test]
     fn where_each_menu_opens_from() {
         let at = point(px(10.0), px(20.0));
-        let keys = point(px(1.0), px(2.0));
+        let keys = Place::Below(Bounds::new(point(px(1.0), px(2.0)), size(px(30.0), px(20.0))));
         // Cut, Copy and Paste, and the variables menus: at the pointer, or below the box for the keyboard.
         assert_eq!(place(Origin::Text(at), false, keys), Place::At(at));
         assert_eq!(place(Origin::Frame(at), false, keys), Place::At(at));
-        assert_eq!(place(Origin::Keyboard, false, keys), Place::At(keys));
+        assert_eq!(place(Origin::Keyboard, false, keys), keys);
         // A code menu: right of the box for the focus and a left click or a right-click in the padding, right of the
         // text for a right-click on it, below the box for the keyboard.
         assert_eq!(place(Origin::Focus, true, keys), Place::RightOfBox);
         assert_eq!(place(Origin::Frame(at), true, keys), Place::RightOfBox);
         assert_eq!(place(Origin::Text(at), true, keys), Place::RightOfText);
-        assert_eq!(place(Origin::Keyboard, true, keys), Place::At(keys));
+        assert_eq!(place(Origin::Keyboard, true, keys), keys);
+    }
+
+    #[test]
+    fn from_the_keyboard_it_is_centred_on_the_width_it_is_laid_out_at() {
+        // #1330: at 125% the canvas text box's flyout measures 126 wide before its first draw and lays out at 124; it
+        // is centred on the box with the width it has (box 561 to 891 in device pixels, measured).
+        let b = Bounds::new(point(px(448.8), px(400.0)), size(px(264.0), px(40.0)));
+        let slot = Slot::default();
+        let viewport = size(px(1200.0), px(800.0));
+        for width in [126.0, 124.0] {
+            let p = menu_position(Place::Below(b), &slot, None, size(px(width), px(94.0)), viewport);
+            assert_eq!(p, keyboard_position(b, px(width)));
+            assert!((f32::from(p.x) + width / 2.0 - f32::from(b.center().x)).abs() < 1e-3, "{width}");
+        }
     }
 
     #[test]
