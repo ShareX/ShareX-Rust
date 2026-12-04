@@ -14,6 +14,7 @@ mod wayland_portal;
 mod wayland_screencopy;
 mod x11_xshm;
 
+use crate::ffmpeg::RawFrameSource;
 use crate::sys::linux::audio::AudioCaptureStream;
 use crate::sys::linux::camera::V4l2CameraCapture;
 use crate::sys::linux::encoder::LinuxEncoderSink;
@@ -190,106 +191,129 @@ impl LinuxNativeRecorder {
             worker: None,
         }
     }
+}
 
-    fn open_capturer(&self) -> Result<(ActiveCapturer, u32, u32)> {
-        let mut profile = SessionProfile::detect();
-        if profile.session_type == SessionType::Wayland && profile.wayland_globals.is_none() {
-            profile.wayland_globals = probe_wayland_globals();
-        }
-        let overrides = Overrides::from_process();
-        let ladder = resolve_capture_ladder(&profile, &overrides, self.options.target);
+/// Opens the first capture rung of this session that works, with the size its frames have.
+fn open_capturer(options: &RecordingOptions) -> Result<(ActiveCapturer, u32, u32)> {
+    let mut profile = SessionProfile::detect();
+    if profile.session_type == SessionType::Wayland && profile.wayland_globals.is_none() {
+        profile.wayland_globals = probe_wayland_globals();
+    }
+    let overrides = Overrides::from_process();
+    let ladder = resolve_capture_ladder(&profile, &overrides, options.target);
 
-        let mut errors = Vec::new();
-        for backend in ladder {
-            match backend {
-                Backend::ExtImageCopyCapture => {
-                    if matches!(self.options.target, RecordingTarget::Window(_)) {
-                        errors.push("ext-image-copy-capture: window target requires portal stream".into());
-                        continue;
-                    }
-                    match WaylandScreencopyCapturer::open(
-                        DirectWaylandProtocol::ExtImageCopyCapture,
-                        self.options.include_cursor,
-                    ) {
-                        Ok(cap) => {
-                            let RecordingTarget::Region(r) = self.options.target else {
-                                unreachable!();
-                            };
-                            return Ok((ActiveCapturer::WaylandDirect(cap), r.width, r.height));
-                        }
-                        Err(err) => errors.push(format!("ext-image-copy-capture: {err:#}")),
-                    }
+    let mut errors = Vec::new();
+    for backend in ladder {
+        match backend {
+            Backend::ExtImageCopyCapture => {
+                if matches!(options.target, RecordingTarget::Window(_)) {
+                    errors.push("ext-image-copy-capture: window target requires portal stream".into());
+                    continue;
                 }
-                Backend::WlrScreencopy => {
-                    if matches!(self.options.target, RecordingTarget::Window(_)) {
-                        errors.push("wlr-screencopy: window target requires portal stream".into());
-                        continue;
+                match WaylandScreencopyCapturer::open(
+                    DirectWaylandProtocol::ExtImageCopyCapture,
+                    options.include_cursor,
+                ) {
+                    Ok(cap) => {
+                        let RecordingTarget::Region(r) = options.target else {
+                            unreachable!();
+                        };
+                        return Ok((ActiveCapturer::WaylandDirect(cap), r.width, r.height));
                     }
-                    match WaylandScreencopyCapturer::open(
-                        DirectWaylandProtocol::WlrScreencopy,
-                        self.options.include_cursor,
-                    ) {
-                        Ok(cap) => {
-                            let RecordingTarget::Region(r) = self.options.target else {
-                                unreachable!();
-                            };
-                            return Ok((ActiveCapturer::WaylandDirect(cap), r.width, r.height));
-                        }
-                        Err(err) => errors.push(format!("wlr-screencopy: {err:#}")),
-                    }
-                }
-                Backend::PortalScreenCast => {
-                    match PortalScreenCastCapturer::open(
-                        self.options.target,
-                        self.options.include_cursor,
-                        self.options.frames_per_second,
-                    ) {
-                        Ok(cap) => {
-                            let (w, h) = match self.options.target {
-                                RecordingTarget::Region(r) => (r.width, r.height),
-                                RecordingTarget::Window(_) => {
-                                    let (sw, sh) = cap.stream_dimensions();
-                                    if sw < 2 || sh < 2 {
-                                        errors.push("portal-screencast: stream reported empty dimensions".into());
-                                        continue;
-                                    }
-                                    (sw, sh)
-                                }
-                            };
-                            return Ok((ActiveCapturer::WaylandPortal(cap), w, h));
-                        }
-                        Err(err) => errors.push(format!("portal-screencast: {err:#}")),
-                    }
-                }
-                Backend::XShm => {
-                    match X11XShmCapturer::open(self.options.target, self.options.include_cursor) {
-                        Ok(cap) => match cap.target_dimensions() {
-                            Ok((w, h)) if w >= 2 && h >= 2 => {
-                                return Ok((ActiveCapturer::X11(cap), w, h));
-                            }
-                            Ok((w, h)) => {
-                                errors.push(format!("xshm: target dimensions {w}x{h} too small"));
-                            }
-                            Err(err) => errors.push(format!("xshm: {err:#}")),
-                        },
-                        Err(err) => errors.push(format!("xshm: {err:#}")),
-                    }
-                }
-                Backend::FfmpegCli => {
-                    // Handled by the separate FFmpeg CLI recorder (#592).
-                }
-                other => {
-                    errors.push(format!("{}: unsupported native Linux record backend", other.name()));
+                    Err(err) => errors.push(format!("ext-image-copy-capture: {err:#}")),
                 }
             }
+            Backend::WlrScreencopy => {
+                if matches!(options.target, RecordingTarget::Window(_)) {
+                    errors.push("wlr-screencopy: window target requires portal stream".into());
+                    continue;
+                }
+                match WaylandScreencopyCapturer::open(
+                    DirectWaylandProtocol::WlrScreencopy,
+                    options.include_cursor,
+                ) {
+                    Ok(cap) => {
+                        let RecordingTarget::Region(r) = options.target else {
+                            unreachable!();
+                        };
+                        return Ok((ActiveCapturer::WaylandDirect(cap), r.width, r.height));
+                    }
+                    Err(err) => errors.push(format!("wlr-screencopy: {err:#}")),
+                }
+            }
+            Backend::PortalScreenCast => {
+                match PortalScreenCastCapturer::open(
+                    options.target,
+                    options.include_cursor,
+                    options.frames_per_second,
+                ) {
+                    Ok(cap) => {
+                        let (w, h) = match options.target {
+                            RecordingTarget::Region(r) => (r.width, r.height),
+                            RecordingTarget::Window(_) => {
+                                let (sw, sh) = cap.stream_dimensions();
+                                if sw < 2 || sh < 2 {
+                                    errors.push("portal-screencast: stream reported empty dimensions".into());
+                                    continue;
+                                }
+                                (sw, sh)
+                            }
+                        };
+                        return Ok((ActiveCapturer::WaylandPortal(cap), w, h));
+                    }
+                    Err(err) => errors.push(format!("portal-screencast: {err:#}")),
+                }
+            }
+            Backend::XShm => {
+                match X11XShmCapturer::open(options.target, options.include_cursor) {
+                    Ok(cap) => match cap.target_dimensions() {
+                        Ok((w, h)) if w >= 2 && h >= 2 => {
+                            return Ok((ActiveCapturer::X11(cap), w, h));
+                        }
+                        Ok((w, h)) => {
+                            errors.push(format!("xshm: target dimensions {w}x{h} too small"));
+                        }
+                        Err(err) => errors.push(format!("xshm: {err:#}")),
+                    },
+                    Err(err) => errors.push(format!("xshm: {err:#}")),
+                }
+            }
+            Backend::FfmpegCli => {
+                // Handled by the separate FFmpeg CLI recorder (#592).
+            }
+            other => {
+                errors.push(format!("{}: unsupported native Linux record backend", other.name()));
+            }
         }
+    }
 
-        let detail = if errors.is_empty() {
-            "no native Linux capture backend matched the current session".to_string()
-        } else {
-            errors.join("; ")
-        };
-        bail!("Failed to open any native Linux capture backend ({detail}).")
+    let detail = if errors.is_empty() {
+        "no native Linux capture backend matched the current session".to_string()
+    } else {
+        errors.join("; ")
+    };
+    bail!("Failed to open any native Linux capture backend ({detail}).")
+}
+
+/// FFmpeg mode's frames, from the same capture ladder the native recorder uses.
+pub(crate) fn open_raw_frame_source(
+    options: &RecordingOptions,
+) -> Result<Box<dyn RawFrameSource>> {
+    let (capturer, _, _) = open_capturer(options)?;
+    Ok(Box::new(capturer))
+}
+
+impl RawFrameSource for ActiveCapturer {
+    fn capture_frame(
+        &mut self,
+        region: PixelRect,
+        width: u32,
+        height: u32,
+        bgra: &mut [u8],
+        timeout: Duration,
+        stop: &Arc<AtomicBool>,
+    ) -> Result<bool> {
+        ActiveCapturer::capture_frame(self, region, width, height, bgra, timeout, stop)
     }
 }
 
@@ -300,7 +324,7 @@ impl RecorderBackend for LinuxNativeRecorder {
         }
         self.options.validate()?;
 
-        let (capturer, raw_w, raw_h) = self.open_capturer()?;
+        let (capturer, raw_w, raw_h) = open_capturer(&self.options)?;
         let (out_w, out_h) = if self.options.is_gif() {
             (raw_w, raw_h)
         } else {
