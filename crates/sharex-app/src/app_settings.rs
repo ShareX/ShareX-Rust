@@ -12,7 +12,7 @@ use sharex_core::text::enum_description;
 use sharex_core::*;
 use sharex_icons::app as i;
 use sharex_l10n::{helpers as h, main as m, tr};
-use sharex_ui::settings::{Card, Page, Row};
+use sharex_ui::settings::{Card, NumberSpec, Page, Row};
 use serde_json::Value;
 
 macro_rules! check {
@@ -104,6 +104,20 @@ fn size_string(bytes: u64, binary: bool) -> String {
         u += 1;
     }
     format!("{} {}", v.round(), units[u])
+}
+
+/// Main window > Thumbnail view's Thumbnail size: the width and height boxes on one row (50 to 500, as C#'s
+/// `NumericUpDown`s), and Reset, which puts them back to 200 × 150 (`ResetThumbnailSize`). Each change resizes the
+/// thumbnails live, as C# does.
+fn thumbnail_size_row() -> Row {
+    let width = NumberSpec::new(50.0, 500.0, |cx| AppState::get(cx).config.thumbnail_size.width as f64, |v, cx| AppState::get_mut(cx).config.thumbnail_size.width = v as i32);
+    let height = NumberSpec::new(50.0, 500.0, |cx| AppState::get(cx).config.thumbnail_size.height as f64, |v, cx| AppState::get_mut(cx).config.thumbnail_size.height = v as i32);
+    Row::size(tr(m::ApplicationSettingsWindow_ThumbnailSizeLabel), width, height).reset(tr(m::ApplicationSettingsWindow_Reset), |_, cx| reset_thumbnail_size(&mut AppState::get_mut(cx).config))
+}
+
+/// `ResetThumbnailSize`: 200 × 150, the default.
+fn reset_thumbnail_size(config: &mut settings::ApplicationConfig) {
+    config.thumbnail_size = settings::ApplicationConfig::default().thumbnail_size;
 }
 
 fn hotkey_type_names() -> Vec<SharedString> {
@@ -483,10 +497,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
                     vec![
                         check!(m::ApplicationSettingsWindow_ShowTitle, show_thumbnail_title),
                         enum_combo!(m::ApplicationSettingsWindow_TitleLocationLabel, ThumbnailTitleLocation, thumbnail_title_location),
-                        Row::number(tr(m::ApplicationSettingsWindow_ThumbnailSizeLabel), 50.0, 500.0, |cx| AppState::get(cx).config.thumbnail_size.width as f64, |v, cx| {
-                            AppState::get_mut(cx).config.thumbnail_size.width = v as i32
-                        }),
-                        Row::number("", 50.0, 500.0, |cx| AppState::get(cx).config.thumbnail_size.height as f64, |v, cx| AppState::get_mut(cx).config.thumbnail_size.height = v as i32),
+                        thumbnail_size_row(),
                         enum_combo!(m::ApplicationSettingsWindow_ThumbnailClickActionLabel, ThumbnailViewClickAction, thumbnail_click_action),
                     ],
                 )
@@ -847,5 +858,25 @@ mod preview_tests {
         config.use_custom_screenshots_path = true;
         config.custom_screenshots_path = "/shots/a\0b".into();
         assert_eq!(screenshots_folder_preview(&paths(), &config, "Error:"), "Error: Null character in path.");
+    }
+}
+
+#[cfg(test)]
+mod thumbnail_size_tests {
+    use super::*;
+
+    #[test]
+    fn reset_puts_the_thumbnail_size_back_to_200_by_150() {
+        // `ResetThumbnailSize`: `new Size(200, 150)`.
+        let mut config = settings::ApplicationConfig { thumbnail_size: sharex_core::drawing::DSize { width: 321, height: 99 }, ..Default::default() };
+        reset_thumbnail_size(&mut config);
+        assert_eq!((config.thumbnail_size.width, config.thumbnail_size.height), (200, 150));
+    }
+
+    #[test]
+    fn the_thumbnail_size_is_one_row_with_a_reset_button() {
+        // C# has one `Grid` for the label, both boxes and Reset (#1357), where Rust had two number rows.
+        let row = thumbnail_size_row();
+        assert!(matches!(&row, Row::Size { width, height, reset: Some(_), .. } if (width.min, width.max, height.min, height.max) == (50.0, 500.0, 50.0, 500.0)));
     }
 }
