@@ -16,6 +16,9 @@ anyhow.workspace = true
 log.workspace = true
 # The save dialog's result (`save_dialog::SaveReceiver`), the same channel GPUI's own prompts answer on.
 futures-channel = "0.3"
+# Right-to-left text on Windows (#1284): the bidi levels and visual order (UAX #9) of the lines GPUI's DirectWrite
+# text system lays out, whose right-to-left runs it leaves in logical order.
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["std", "hardcoded-data"] }
 
 [target.'cfg(windows)'.dependencies]
 # ShareX's cursors (`sys/windows.rs`): GPUI's platform is wrapped, so its trait's types and the window handle are named.
