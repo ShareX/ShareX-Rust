@@ -645,8 +645,9 @@ impl InspectWindow {
                 .child(section_heading(tr(t::InspectWindowWindow_Window_settings).to_string()))
                 .child(
                     // `ToggleSwitch` with the same On and Off content beside the switch.
+                    // Keyed by the window, so a press on one window's switch ends when another is shown.
                     sharex_ui::form::switch_with_content(
-                        "always-on-top",
+                        ("always-on-top", handle as u64),
                         tr(t::InspectWindowWindow_Always_on_top),
                         // SemiBold, as the C# switch draws its content (measured), whatever its `FontWeight`.
                         div().font_weight(FontWeight::SEMIBOLD).child(tr(t::InspectWindowWindow_Always_on_top)),
@@ -672,7 +673,8 @@ impl InspectWindow {
                         )
                         // Fluent's horizontal slider: 50px high with its own 2px track, as on the Image watermark window.
                         .child(
-                            sharex_ui::slider::Slider::new("opacity", opacity, 10.0, 100.0)
+                            // Keyed by the window, so a drag on one window's slider ends when another is shown.
+                            sharex_ui::slider::Slider::new(("opacity", handle as u64), opacity, 10.0, 100.0)
                                 .name(tr(t::InspectWindowWindow_Opacity))
                                 .step(10.0)
                                 .width(266.0)
