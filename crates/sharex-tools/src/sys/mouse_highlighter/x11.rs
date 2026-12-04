@@ -8,12 +8,11 @@
 //!   thread asks the server for the pointer (`QueryPointer`) once per batch of motion and at each button. The X Record
 //!   extension would carry positions too, but needs a second connection kept in a blocking request and is turned off
 //!   on some servers; XInput 2 is in every X server since 2009.
-//! - Overlay (`MouseHighlighterOverlayWindow`): an override-redirect window per monitor, the size of the monitor, on
-//!   the 32-bit ARGB visual, with an empty input shape (Shape 1.1), so every click passes through it, kept above the
-//!   other windows. It stays mapped; each frame writes the effects' pixels and clears the last frame's, so a window
-//!   manager or compositor never sees it come and go. Without a compositing manager (no `_NET_WM_CM_Sn` owner) an
-//!   ARGB window is drawn opaque, so the window's bounding shape is cut to the effects' well covered pixels, drawn in
-//!   their own color.
+//! - Overlay (`MouseHighlighterOverlayWindow`): an override-redirect window per monitor on the 32-bit ARGB visual,
+//!   with an empty input shape (Shape 1.1), so every click passes through it. As on Windows, each frame moves and
+//!   sizes it to the effects and raises it above the other windows, and it is unmapped while there are none. Without
+//!   a compositing manager (no `_NET_WM_CM_Sn` owner) an ARGB window is drawn opaque, so the window's bounding shape
+//!   is cut to the effects' well covered pixels, drawn in their own color.
 
 use super::input_buffer::InputBuffer;
 use super::x11_frame::{self, ByteOrder};
@@ -27,7 +26,7 @@ use x11rb::connection::{Connection as _, RequestConnection as _};
 use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
 use x11rb::protocol::xinput::{self, ConnectionExt as _, XIEventMask};
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, ClipOrdering, ColormapAlloc, ConfigureWindowAux, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask,
+    AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ClipOrdering, ColormapAlloc, ConfigureWindowAux, ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask,
     ImageFormat, ImageOrder, Mapping, PropMode, Rectangle, StackMode, VisualClass, Window, WindowClass,
 };
 use x11rb::protocol::Event;
@@ -239,21 +238,30 @@ impl Drop for Display {
     }
 }
 
-/// `MouseHighlighterOverlayWindow`: a transparent, click-through, override-redirect window over one monitor.
+/// `MouseHighlighterOverlayWindow`: a transparent, click-through, override-redirect window on one monitor, moved and
+/// sized to the effects each frame and unmapped while there are none, as the Windows overlay is. Never as large as
+/// its monitor while idle: GNOME's window manager counts a monitor-sized override-redirect window as a fullscreen one.
 pub struct Overlay {
     display: Arc<Display>,
     window: Window,
     gc: u32,
     screen: Rect,
     composited: bool,
-    /// The last frame's place in the window, cleared by the next one.
-    drawn: Option<Rect>,
+    mapped: bool,
     frames: u32,
     pixels: Vec<u8>,
 }
 
 /// How often, in frames, the overlay looks for a compositing manager that started or stopped.
 const COMPOSITOR_CHECK_FRAMES: u32 = 60;
+
+fn i16_of(v: i32) -> i16 {
+    v.clamp(i16::MIN.into(), i16::MAX.into()) as i16
+}
+
+fn u16_of(v: i32) -> u16 {
+    v.clamp(1, u16::MAX.into()) as u16
+}
 
 impl Overlay {
     pub fn new(screen: Rect) -> anyhow::Result<Overlay> {
@@ -267,22 +275,10 @@ impl Overlay {
             .colormap(display.colormap)
             .override_redirect(1)
             .event_mask(EventMask::NO_EVENT);
-        c.create_window(
-            32,
-            window,
-            display.root,
-            screen.x.clamp(i16::MIN.into(), i16::MAX.into()) as i16,
-            screen.y.clamp(i16::MIN.into(), i16::MAX.into()) as i16,
-            screen.width.min(u16::MAX.into()) as u16,
-            screen.height.min(u16::MAX.into()) as u16,
-            0,
-            WindowClass::INPUT_OUTPUT,
-            display.visual,
-            &attributes,
-        )?
-        .check()
-        .context("could not create the overlay window")?;
-        let mut overlay = Overlay { display: display.clone(), window, gc: 0, screen, composited: display.composited(), drawn: None, frames: 0, pixels: Vec::new() };
+        c.create_window(32, window, display.root, i16_of(screen.x), i16_of(screen.y), 1, 1, 0, WindowClass::INPUT_OUTPUT, display.visual, &attributes)?
+            .check()
+            .context("could not create the overlay window")?;
+        let mut overlay = Overlay { display: display.clone(), window, gc: 0, screen, composited: true, mapped: false, frames: 0, pixels: Vec::new() };
         // From here on the window is destroyed when `overlay` is dropped.
         let title = "ShareX - Mouse highlighter overlay";
         c.change_property8(PropMode::REPLACE, window, AtomEnum::WM_NAME, AtomEnum::STRING, title.as_bytes())?;
@@ -294,12 +290,9 @@ impl Overlay {
         c.change_property32(PropMode::REPLACE, window, display.atom("_COMPTON_SHADOW")?, AtomEnum::CARDINAL, &[0])?;
         // Clicks go through: an empty input shape.
         c.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, window, 0, 0, &[])?.check().context("could not make the overlay click-through")?;
-        if !overlay.composited {
-            c.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, window, 0, 0, &[])?;
-        }
         overlay.gc = c.generate_id()?;
         c.create_gc(overlay.gc, window, &CreateGCAux::new().graphics_exposures(0))?;
-        c.map_window(window)?;
+        overlay.set_composited(display.composited())?;
         c.flush()?;
         display.check_errors()?;
         Ok(overlay)
@@ -309,60 +302,69 @@ impl Overlay {
         self.screen
     }
 
-    /// `Refresh`: shows `pixmap` (premultiplied RGBA) at `bounds` (desktop pixels) and clears the last frame, or only
-    /// clears it with nothing to show.
+    /// `Refresh`: shows `pixmap` (premultiplied RGBA) at `bounds` (desktop pixels), or unmaps the window with nothing
+    /// to show.
     pub fn show(&mut self, frame: Option<(Rect, &tiny_skia::Pixmap)>) -> anyhow::Result<()> {
         self.display.check_errors()?;
         self.frames = self.frames.wrapping_add(1);
         if self.frames.is_multiple_of(COMPOSITOR_CHECK_FRAMES) {
-            self.follow_compositor()?;
+            let composited = self.display.composited();
+            if composited != self.composited {
+                self.set_composited(composited)?;
+            }
         }
-        let frame = frame.filter(|(b, _)| b.width > 0 && b.height > 0);
-        let at = frame.map(|(b, p)| (Rect::new(b.x - self.screen.x, b.y - self.screen.y, p.width() as i32, p.height() as i32), p));
-        let now = at.and_then(|(r, _)| x11_frame::local_rect(r, Rect::new(0, 0, self.screen.width, self.screen.height)));
-        let Some(area) = x11_frame::union(self.drawn, now) else { return Ok(()) };
         let c = &self.display.connection;
-        let source = at.map(|(r, p)| (r, p.data(), p.width() as usize * 4));
-        x11_frame::z_image(area, source, self.display.order, !self.composited, &mut self.pixels);
-        let rows = x11_frame::rows_per_request(area.width, self.display.max_request);
-        let row_bytes = area.width as usize * 4;
-        let mut y = 0;
-        while y < area.height {
-            let h = rows.min(area.height - y);
-            let data = &self.pixels[y as usize * row_bytes..][..h as usize * row_bytes];
-            c.put_image(ImageFormat::Z_PIXMAP, self.window, self.gc, area.width as u16, h as u16, area.x as i16, (area.y + y) as i16, 0, 32, data)?;
-            y += h;
-        }
+        let frame = frame.filter(|(b, p)| b.width > 0 && b.height > 0 && p.width() > 0 && p.height() > 0);
+        let Some((bounds, pixmap)) = frame else {
+            if self.mapped {
+                c.unmap_window(self.window)?;
+                c.flush()?;
+                self.mapped = false;
+            }
+            return Ok(());
+        };
+        let (w, h) = (bounds.width.min(pixmap.width() as i32), bounds.height.min(pixmap.height() as i32));
+        let area = Rect::new(0, 0, w, h);
+        let stride = pixmap.width() as usize * 4;
         if !self.composited {
-            // Shown only where the effects cover the screen well; the rest of the window is cut away.
-            let spans = at.map(|(r, p)| x11_frame::opaque_spans(r, p.data(), p.width() as usize * 4)).unwrap_or_default();
+            // Shown only where the effects cover the screen well, cut before the window grows so nothing else shows.
+            let spans = x11_frame::opaque_spans(area, pixmap.data(), stride);
             c.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, self.window, 0, 0, &rectangles(&spans))?;
         }
-        if now.is_some() {
-            // Above the windows raised since, as `HWND_TOPMOST` keeps the Windows overlay.
-            c.configure_window(self.window, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?;
+        // Above the windows raised since, as `HWND_TOPMOST` keeps the Windows overlay.
+        let place = ConfigureWindowAux::new().x(i32::from(i16_of(bounds.x))).y(i32::from(i16_of(bounds.y))).width(u32::from(u16_of(w))).height(u32::from(u16_of(h))).stack_mode(StackMode::ABOVE);
+        c.configure_window(self.window, &place)?;
+        if !self.mapped {
+            c.map_window(self.window)?;
+            self.mapped = true;
+        }
+        x11_frame::z_image(area, Some((area, pixmap.data(), stride)), self.display.order, !self.composited, &mut self.pixels);
+        let rows = x11_frame::rows_per_request(w, self.display.max_request);
+        let row_bytes = w as usize * 4;
+        let mut y = 0;
+        while y < h {
+            let n = rows.min(h - y);
+            let data = &self.pixels[y as usize * row_bytes..][..n as usize * row_bytes];
+            c.put_image(ImageFormat::Z_PIXMAP, self.window, self.gc, w as u16, n as u16, 0, y as i16, 0, 32, data)?;
+            y += n;
         }
         c.flush()?;
-        self.drawn = now;
         Ok(())
     }
 
-    /// A compositing manager that started blends the window's alpha itself; one that stopped leaves the bounding
-    /// shape to cut it.
-    fn follow_compositor(&mut self) -> anyhow::Result<()> {
-        let composited = self.display.composited();
-        if composited == self.composited {
-            return Ok(());
-        }
+    /// With a compositing manager the window's alpha is blended and new area starts transparent. Without one the
+    /// bounding shape (set each frame) cuts the window to the effects, and new area keeps what is on screen until it
+    /// is drawn, rather than showing the black of a cleared ARGB window.
+    fn set_composited(&mut self, composited: bool) -> anyhow::Result<()> {
         self.composited = composited;
         let c = &self.display.connection;
         if composited {
             c.shape_mask(SO::SET, SK::BOUNDING, self.window, 0, 0, x11rb::NONE)?;
+            c.change_window_attributes(self.window, &ChangeWindowAttributesAux::new().background_pixel(0))?;
         } else {
             c.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, self.window, 0, 0, &[])?;
+            c.change_window_attributes(self.window, &ChangeWindowAttributesAux::new().background_pixmap(x11rb::NONE))?;
         }
-        // The next frame draws the whole effect again, in the new way.
-        self.drawn = Some(Rect::new(0, 0, self.screen.width, self.screen.height));
         Ok(())
     }
 }

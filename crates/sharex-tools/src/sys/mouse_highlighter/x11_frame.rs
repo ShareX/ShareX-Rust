@@ -1,10 +1,10 @@
-//! The X11 overlay's pure parts: which X button is which highlighter button, where a frame lands in a monitor's
-//! window, and its pixels as the X server takes them (a 32-bit ARGB visual, or opaque spans for a window shape when no
-//! compositing manager runs).
+//! The X11 overlay's pure parts: which X button is which highlighter button, and a frame's pixels as the X server
+//! takes them (a 32-bit ARGB visual, or opaque spans for a window shape when no compositing manager runs).
 
 use crate::mouse_highlighter::{Button, Rect};
 
 /// Why the X11 highlighter doesn't start on a Wayland session, shown after `MouseHighlighter_StartFailed`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub const WAYLAND_REFUSAL: &str = "Wayland doesn't let an app see the mouse or draw over other apps' windows; it works on X11.";
 
 /// Whether the session is Wayland, where the highlighter refuses to start: GPUI draws on Wayland when `WAYLAND_DISPLAY`
@@ -31,27 +31,6 @@ pub fn logical_button(physical: u32, map: &[u8]) -> Option<Button> {
         2 => Some(Button::Middle),
         3 => Some(Button::Secondary),
         _ => None,
-    }
-}
-
-/// `bounds` (desktop pixels) in the window of the monitor at `screen`, cut to it; `None` when nothing is left.
-pub fn local_rect(bounds: Rect, screen: Rect) -> Option<Rect> {
-    let x = (bounds.x - screen.x).max(0);
-    let y = (bounds.y - screen.y).max(0);
-    let r = (bounds.x + bounds.width - screen.x).min(screen.width);
-    let b = (bounds.y + bounds.height - screen.y).min(screen.height);
-    (r > x && b > y).then(|| Rect::new(x, y, r - x, b - y))
-}
-
-/// The smallest rectangle holding both.
-pub fn union(a: Option<Rect>, b: Option<Rect>) -> Option<Rect> {
-    match (a, b) {
-        (Some(a), Some(b)) => {
-            let (x, y) = (a.x.min(b.x), a.y.min(b.y));
-            let (r, bottom) = ((a.x + a.width).max(b.x + b.width), (a.y + a.height).max(b.y + b.height));
-            Some(Rect::new(x, y, r - x, bottom - y))
-        }
-        (a, b) => a.or(b),
     }
 }
 
@@ -156,26 +135,6 @@ mod tests {
         assert_eq!(logical_button(2, &[1, 0, 3]), None);
         assert_eq!(logical_button(3, &[1]), Some(Button::Secondary));
         assert_eq!(logical_button(1, &[]), Some(Button::Primary));
-    }
-
-    #[test]
-    fn frames_land_in_their_monitors_window() {
-        let right = Rect::new(1920, 0, 1280, 1024);
-        assert_eq!(local_rect(Rect::new(1900, 10, 50, 50), right), Some(Rect::new(0, 10, 30, 50)));
-        assert_eq!(local_rect(Rect::new(1900, 10, 20, 50), right), None);
-        let left = Rect::new(-1280, -200, 1280, 1024);
-        assert_eq!(local_rect(Rect::new(-40, -210, 50, 50), left), Some(Rect::new(1240, 0, 40, 40)));
-        assert_eq!(local_rect(Rect::new(-1280, -200, 1280, 1024), left), Some(Rect::new(0, 0, 1280, 1024)));
-    }
-
-    #[test]
-    fn the_union_holds_the_last_frame_to_clear_it() {
-        let a = Some(Rect::new(10, 10, 20, 20));
-        let b = Some(Rect::new(25, 5, 10, 10));
-        assert_eq!(union(a, b), Some(Rect::new(10, 5, 25, 25)));
-        assert_eq!(union(a, None), a);
-        assert_eq!(union(None, b), b);
-        assert_eq!(union(None, None), None);
     }
 
     #[test]
