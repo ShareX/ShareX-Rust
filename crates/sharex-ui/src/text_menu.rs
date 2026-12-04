@@ -327,7 +327,8 @@ struct Target {
     snapshot: Rc<dyn Fn(&App) -> Option<Snapshot>>,
     select: Rc<dyn Fn(Selection, &mut App)>,
     keep_selection: Rc<dyn Fn(Option<FocusHandle>, &mut App)>,
-    /// The visible text area, once the input has been laid out.
+    /// The input's text area, once it has been laid out. It may run past the box's slot on the right
+    /// ([`KIT_CARET_ROOM`]): take the visible part with [`Target::text_area_in`].
     text_area: Rc<dyn Fn(&App) -> Option<Bounds<Pixels>>>,
     /// The text.
     value: Rc<dyn Fn(&App) -> Option<SharedString>>,
@@ -338,6 +339,12 @@ struct Target {
 }
 
 impl Target {
+    /// The visible text area: the input's text area ([`Target::text_area`]) within `slot`, the box's bounds as laid out
+    /// last.
+    fn text_area_in(&self, slot: Option<Bounds<Pixels>>, cx: &App) -> Option<Bounds<Pixels>> {
+        visible_text_area((self.text_area)(cx), slot)
+    }
+
     fn new<M: InputModeKind>(state: &Entity<InputBaseState<M>>) -> Self {
         let (focus, read, select, keep) = (state.downgrade(), state.downgrade(), state.downgrade(), state.downgrade());
         let (area, value, insert) = (state.downgrade(), state.downgrade(), state.downgrade());
@@ -632,14 +639,14 @@ fn frame_press(slot: gpui::WeakEntity<Slot>, target: Target, input: Bounds<Pixel
             return;
         }
         // A press on the text is GPUI Kit's.
-        if (target.text_area)(cx).unwrap_or(input).contains(&e.position) {
+        if target.text_area_in(Some(input), cx).unwrap_or(input).contains(&e.position) {
             return;
         }
         // Beside the text: a left press goes to the input at the nearest point of its text, as if it were on it. A
         // right-click there is the frame's: on the text it also opens the flyout at the pointer and moves nothing.
         if part == Part::Text && e.button == MouseButton::Left {
             window.prevent_default();
-            let text = (target.text_area)(cx).unwrap_or(input);
+            let text = target.text_area_in(Some(input), cx).unwrap_or(input);
             let press = MouseDownEvent { position: point_in_text(text, e.position), ..e.clone() };
             forward(target.entity, vec![PlatformInput::MouseDown(press)], window, cx);
             return;
@@ -739,11 +746,60 @@ impl RenderOnce for WatermarkedInput {
         if let Some(watermark) = &watermark {
             self.state.update(cx, |s, cx| s.set_placeholder(watermark.clone(), window, cx));
         }
+        let rtl = gpui::base::LayoutDirection::global(cx).is_rtl();
+        let room = caret_room(self.state.read(cx).presentation().is_multi_line(), input.style().text.text_align, rtl);
+        // The input's width, if it has one of its own, goes to the clip, which takes the input's place.
+        let width = if room > 0.0 { input.style().size.width.take() } else { None };
+        if room > 0.0 {
+            input = input.flex_basis(px(0.0)).flex_grow(1.0).flex_shrink(1.0).min_w_0().mr(px(-room));
+        }
         let element = RenderOnce::render(input, window, cx).into_any_element();
         if watermark.is_some() {
             self.state.update(cx, |s, cx| s.set_placeholder(SharedString::default(), window, cx));
         }
-        element
+        if room == 0.0 {
+            return element;
+        }
+        let mut clip = gpui::div().flex().overflow_hidden();
+        clip.style().size.width = Some(width.unwrap_or_else(|| gpui::relative(1.0).into()));
+        clip.child(element).into_any_element()
+    }
+}
+
+/// GPUI Kit's `RIGHT_MARGIN` (gpui-base 0.12, `input/base/element.rs`): a single-line input with its text on the left
+/// keeps its caret this far inside its right edge, and scrolls its text left to make room
+/// (`TextElement::layout_cursors`, `element.rs:1499`, and `InputBaseState::scroll_to_with_padding`, `state.rs:3316`).
+const KIT_RIGHT_MARGIN: f32 = 10.0;
+
+/// GPUI Kit's caret width (`CURSOR_WIDTH`, `input/base/blink_cursor.rs`).
+const KIT_CURSOR_WIDTH: f32 = 1.0;
+
+/// How much wider than its slot a single-line input with its text on the left is laid out, under a clip at the slot's
+/// edge ([`WatermarkedInput`]). With GPUI Kit's [`KIT_RIGHT_MARGIN`], a box whose text area is narrower than a
+/// character and that margin (the Image combiner's Wrap after and Spacing at the window's size: 12px for the text) had
+/// a typed digit scrolled out to the left, a sliver of it showing (#1389), and any box scrolled a text that came
+/// within 10px of its right edge though it fitted. A `TextBox` scrolls only when the caret would leave it. With this
+/// room the kit's margin ends a caret's width before the slot's edge: a text that fits never scrolls, and a longer one
+/// scrolls just enough to show the caret at the edge.
+const KIT_CARET_ROOM: f32 = KIT_RIGHT_MARGIN - KIT_CURSOR_WIDTH;
+
+/// The room ([`KIT_CARET_ROOM`]) an input gets past its slot: only a single-line one with its text on the left
+/// (`align`, its start edge when unset: the right one in a right-to-left layout). GPUI Kit keeps no margin for
+/// right-aligned text and only the caret's width for centred text, and a multi-line input wraps at its own width.
+fn caret_room(multi_line: bool, align: Option<gpui::TextAlign>, rtl: bool) -> f32 {
+    let left = match align {
+        Some(align) => align == gpui::TextAlign::Left,
+        None => !rtl,
+    };
+    if left && !multi_line { KIT_CARET_ROOM } else { 0.0 }
+}
+
+/// The part of an input's text area (`text_area`, the kit's own bounds for it) inside its box's `slot`: what shows, as
+/// the input can run [`KIT_CARET_ROOM`] past its slot.
+fn visible_text_area(text_area: Option<Bounds<Pixels>>, slot: Option<Bounds<Pixels>>) -> Option<Bounds<Pixels>> {
+    match (text_area, slot) {
+        (Some(text), Some(slot)) => Some(text.intersect(&slot)),
+        (text, _) => text,
     }
 }
 
@@ -1064,7 +1120,7 @@ impl Element for TextBoxMenu {
             let beside = Rc::new(move |e: &MouseDownEvent, cx: &App| {
                 matches!(e.button, MouseButton::Left | MouseButton::Right)
                     && input.contains(&e.position)
-                    && !(target.text_area)(cx).unwrap_or(input).contains(&e.position)
+                    && !target.text_area_in(Some(input), cx).unwrap_or(input).contains(&e.position)
                     && (target.snapshot)(cx).is_some_and(|now| !now.disabled)
             });
             *f.link.borrow_mut() = Some(Link { input: bounds, beside, press: frame_press(slot.downgrade(), self.target.clone(), bounds) });
@@ -1147,7 +1203,8 @@ impl Element for TextBoxMenu {
         }
         let layer = slot.read(cx).menu.clone().map(|open| {
             let menu_size = open.menu.read(cx).size(cx);
-            let position = menu_position(open.place, slot.read(cx), (self.target.text_area)(cx), menu_size, window.viewport_size());
+            let text_area = self.target.text_area_in(slot.read(cx).bounds, cx);
+            let position = menu_position(open.place, slot.read(cx), text_area, menu_size, window.viewport_size());
             let context_menu = !matches!(self.kind, Kind::Flyout);
             let mut layer = menu_layer(position, &open, slot.downgrade(), view, context_menu, window);
             layer.prepaint_as_root(point(px(0.0), px(0.0)), size(AvailableSpace::MinContent, AvailableSpace::MinContent), window, cx);
@@ -1238,7 +1295,8 @@ impl Element for TextBoxMenu {
             if e.pressed_button != Some(MouseButton::Left) || !(target.focus)(cx).is_some_and(|f| f.is_focused(window)) {
                 return;
             }
-            let Some(text) = (target.text_area)(cx).or(slot.read(cx).bounds) else { return };
+            let bounds = slot.read(cx).bounds;
+            let Some(text) = target.text_area_in(bounds, cx).or(bounds) else { return };
             let visible = slot.read(cx).visible.unwrap_or(text);
             let Some((press, to)) = drag_start(text, visible, e.position, e.modifiers) else { return };
             forward(target.entity, vec![PlatformInput::MouseDown(press), PlatformInput::MouseMove(to)], window, cx);
@@ -1633,6 +1691,34 @@ mod tests {
     fn an_empty_text_area_takes_every_point_to_its_origin() {
         let empty = Bounds::new(point(px(10.0), px(10.0)), size(px(0.0), px(0.0)));
         assert_eq!(point_in_text(empty, point(px(40.0), px(2.0))), point(px(10.0), px(10.0)));
+    }
+
+    /// Only a single-line input with its text on the left gets room past its slot (#1389): GPUI Kit keeps its caret
+    /// margin for that one only.
+    #[test]
+    fn only_a_single_line_input_with_left_text_gets_caret_room() {
+        use gpui::TextAlign::{Center, Left, Right};
+        assert_eq!(caret_room(false, None, false), 9.0);
+        assert_eq!(caret_room(false, Some(Left), false), 9.0);
+        assert_eq!(caret_room(false, Some(Left), true), 9.0);
+        // Unset, the text starts on the right in a right-to-left layout.
+        assert_eq!(caret_room(false, None, true), 0.0);
+        assert_eq!(caret_room(false, Some(Right), false), 0.0);
+        assert_eq!(caret_room(false, Some(Center), false), 0.0);
+        assert_eq!(caret_room(true, None, false), 0.0);
+    }
+
+    /// The text area of an input with room runs past its slot; what shows, and takes presses as text, is the part
+    /// inside the slot.
+    #[test]
+    fn the_visible_text_area_stops_at_the_slot() {
+        let slot = Bounds::new(point(px(100.0), px(50.0)), size(px(12.0), px(20.0)));
+        let text = Bounds::new(point(px(100.0), px(50.0)), size(px(21.0), px(20.0)));
+        assert_eq!(visible_text_area(Some(text), Some(slot)), Some(slot));
+        // Without room, or before the box is laid out, it is the input's own.
+        assert_eq!(visible_text_area(Some(slot), Some(slot)), Some(slot));
+        assert_eq!(visible_text_area(Some(text), None), Some(text));
+        assert_eq!(visible_text_area(None, Some(slot)), None);
     }
 
     #[test]
