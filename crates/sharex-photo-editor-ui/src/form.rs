@@ -123,6 +123,8 @@ struct Row {
     section: usize,
     /// Other room above the row than the form's spacing (a control stacked with the form, `StackPanel { Spacing }`).
     gap_before: Option<f32>,
+    /// The rows above are a panel of their own, which this row follows: their height rounds up before the gap.
+    after_panel: bool,
 }
 
 /// An image a form row shows that is made again from time to time: a replaced one leaves the window's sprite atlas at
@@ -171,6 +173,7 @@ pub struct FormView {
     /// The section new rows go in, and the extra room above the next row.
     section: usize,
     next_gap: Option<f32>,
+    next_after_panel: bool,
     /// The images its rows show, dropped with the form.
     images: Vec<Rc<RefCell<FormImage>>>,
     /// The window's shortcuts, which a closed combo's keys go to first (a form in the editor's window).
@@ -186,7 +189,7 @@ impl FormView {
     /// A form filled by `build`, in the dialog's window.
     pub fn build(window: &mut Window, cx: &mut App, build: impl FnOnce(&mut FormView, &mut Window, &mut Context<FormView>)) -> Entity<FormView> {
         cx.new(|cx| {
-            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_widths: Vec::new(), section: 0, next_gap: None, images: Vec::new(), shortcuts: None, heights: Default::default() };
+            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_widths: Vec::new(), section: 0, next_gap: None, next_after_panel: false, images: Vec::new(), shortcuts: None, heights: Default::default() };
             build(&mut form, window, cx);
             form
         })
@@ -366,7 +369,8 @@ impl FormView {
 
     fn push(&mut self, label: Option<SharedString>, control: Control) -> usize {
         let gap_before = std::mem::take(&mut self.next_gap);
-        self.rows.push(Row { label, control, listeners: Vec::new(), hidden: false, disabled: false, label_width: None, section: self.section, gap_before });
+        let after_panel = std::mem::take(&mut self.next_after_panel);
+        self.rows.push(Row { label, control, listeners: Vec::new(), hidden: false, disabled: false, label_width: None, section: self.section, gap_before, after_panel });
         self.rows.len() - 1
     }
 
@@ -384,6 +388,14 @@ impl FormView {
     /// `gap` above the next row instead of the form's row spacing (a control in a `StackPanel` with the form).
     pub fn gap_before_next(&mut self, gap: f32) {
         self.next_gap = Some(gap);
+    }
+
+    /// [`gap_before_next`](Self::gap_before_next) where the rows made so far are a panel of their own that the next row
+    /// follows in an outer `StackPanel` (the Preview check under an adjustment's editor): Avalonia rounds that panel's
+    /// height up before it adds the gap.
+    pub fn panel_gap_before_next(&mut self, gap: f32) {
+        self.next_gap = Some(gap);
+        self.next_after_panel = true;
     }
 
     /// `gap` above row `row` instead of the form's row spacing.
@@ -923,18 +935,20 @@ impl Render for FormView {
         // A label's `TextBlock`: one line, its height rounded up to device pixels.
         let label_height = sharex_ui::layout_round::round_up(12.0 * sharex_ui::Theme::get(cx).line_height, scale);
         let shown: Vec<usize> = (0..self.rows.len()).filter(|i| !self.rows[*i].hidden).collect();
-        // Where each shown row starts in the grid, from the heights laid out last frame (`None` until measured).
-        let mut start = Some(0.0f32);
+        // The room above each shown row (the grid's spacing, or a stack's for a control stacked with the form), and with
+        // the heights laid out last frame where each row starts and what the panel leaves under the last one.
+        let spacings: Vec<f32> = shown.iter().enumerate().map(|(k, i)| if k == 0 { 0.0 } else { self.rows[*i].gap_before.unwrap_or(ROW_GAP) }).collect();
+        let heights: Option<Vec<f32>> = (0..shown.len()).map(|k| self.heights.size(k)).collect();
+        let after_panel: Vec<bool> = shown.iter().map(|i| self.rows[*i].after_panel).collect();
+        let placed = heights.as_deref().map(|h| row_offsets(h, &spacings, &after_panel, scale));
         let rows: Vec<AnyElement> = shown
             .into_iter()
             .enumerate()
             .map(|(k, i)| {
                 let control = self.control(i, window, cx);
-                let gap_before = self.rows[i].gap_before;
-                let gap = if k == 0 { 0.0 } else { gap_before.unwrap_or(ROW_GAP) };
-                let row_start = start.map(|s| s + gap);
-                let height = self.heights.size(k);
-                start = row_start.zip(height).map(|(s, h)| s + h);
+                let gap = placed.as_ref().map_or(spacings[k], |(gaps, _, _)| gaps[k]);
+                let row_start = placed.as_ref().map(|(_, starts, _)| starts[k]);
+                let height = heights.as_ref().map(|h| h[k]);
                 let row = match self.rows[i].label.clone() {
                     Some(label) => {
                         let label_width = label_widths.get(self.rows[i].section).copied().unwrap_or(0.0);
@@ -942,8 +956,8 @@ impl Render for FormView {
                         // even): at 125% 10px is 12 or 13 device pixels by the label column's width.
                         let column_gap = sharex_ui::layout_round::margin_at(label_width, COLUMN_GAP, scale);
                         // The label is centred in its row (`VerticalAlignment.Center`), its origin rounded from the row's
-                        // start in the grid, as Avalonia arranges it: at 150% 4.5 device pixels is 4 in one row and 5 in
-                        // the next. Until the row is measured, flex centres it.
+                        // start, as Avalonia arranges it: at 150% 4.5 device pixels is 4 in one row and 5 in the next.
+                        // Until the rows are measured, flex centres it.
                         let label = div().flex_none().w(px(label_width)).whitespace_nowrap().child(label);
                         let label = match row_start.zip(height) {
                             Some((s, h)) => label.self_start().mt(px(sharex_ui::layout_round::margin_at(s, ((h - label_height) / 2.0).max(0.0), scale))),
@@ -960,14 +974,43 @@ impl Render for FormView {
                     }
                     None => div().relative().flex().child(control).child(self.heights.probe(k, false)).into_any_element(),
                 };
-                match gap_before {
-                    Some(gap) if gap != ROW_GAP => div().mt(px(gap - ROW_GAP)).child(row).into_any_element(),
-                    _ => row,
-                }
+                if gap > 0.0 { div().mt(px(gap)).child(row).into_any_element() } else { row }
             })
             .collect();
-        div().flex().flex_col().gap(px(ROW_GAP)).children(rows)
+        let trailing = placed.as_ref().map_or(0.0, |(_, _, trailing)| *trailing);
+        div().flex().flex_col().pb(px(trailing)).children(rows)
     }
+}
+
+/// Where a form's rows go at `scale`, as Avalonia arranges a panel's children: each row's slot starts at the sum of the
+/// rows' heights (whole device pixels) and the spacings before it, unrounded, and its origin rounds to the nearest
+/// device pixel (halves to even); the panel is as high as that sum rounded up. So at 125% a 6px spacing (7.5 device
+/// pixels) after a 322 pixel plot is 7 or 8 by what came before it, and a 10px one leaves a device pixel more under the
+/// last row now and then (#1087). Returns the gap to author above each row (0 above the first), each row's start, and
+/// the room under the last row. A row `after_panel` follows the rows above it as a panel of their own, whose height
+/// rounds up first. At 100% the gaps are the spacings and nothing is left under.
+fn row_offsets(heights: &[f32], spacings: &[f32], after_panel: &[bool], scale: f32) -> (Vec<f32>, Vec<f32>, f32) {
+    let s = f64::from(scale);
+    let (mut offset, mut end) = (0.0_f64, 0.0_f64);
+    let (mut gaps, mut starts) = (Vec::with_capacity(heights.len()), Vec::with_capacity(heights.len()));
+    for (k, height) in heights.iter().enumerate() {
+        let device = (f64::from(*height) * s).round();
+        if after_panel.get(k).copied().unwrap_or(false) {
+            offset = round_up_device(offset * s).max(end) / s;
+        }
+        offset += f64::from(spacings.get(k).copied().unwrap_or(0.0));
+        let origin = if k == 0 { 0.0 } else { (offset * s).round_ties_even() };
+        gaps.push(((origin - end) / s) as f32);
+        starts.push((origin / s) as f32);
+        end = origin + device;
+        offset += device / s;
+    }
+    (gaps, starts, ((round_up_device(offset * s).max(end) - end) / s) as f32)
+}
+
+/// A desired size of `device` pixels rounded up to whole ones, past `f64` noise.
+fn round_up_device(device: f64) -> f64 {
+    if (device - device.round()).abs() < 1e-3 { device.round() } else { device.ceil() }
 }
 
 #[cfg(test)]
@@ -984,5 +1027,46 @@ mod tests {
         shown.set(None);
         assert!(shown.current().is_none());
         assert_eq!(shown.retired.len(), 2);
+    }
+
+    /// `row_offsets` in device pixels: the gaps, the starts and the room under the last row.
+    fn device(heights: &[f32], spacings: &[f32], scale: f32) -> (Vec<f32>, Vec<f32>, f32) {
+        let logical: Vec<f32> = heights.iter().map(|h| h / scale).collect();
+        let (gaps, starts, trailing) = row_offsets(&logical, spacings, &[], scale);
+        let d = |v: f32| (v * scale * 1000.0).round() / 1000.0;
+        (gaps.into_iter().map(d).collect(), starts.into_iter().map(d).collect(), d(trailing))
+    }
+
+    #[test]
+    fn rows_round_their_origins_from_the_unrounded_sum() {
+        // Curves at 125%, as measured on the reference: the 28 device pixel channel row, the 322 pixel plot and the
+        // hint, 6 apart (7.5): the plot at 35.5 -> 36, the hint at 22.4 + 6 + 257.6 + 6 = 292, 365 exactly, 7 under it.
+        assert_eq!(device(&[28.0, 322.0, 20.0], &[0.0, 6.0, 6.0], 1.25), (vec![0.0, 8.0, 7.0], vec![0.0, 36.0, 365.0], 0.0));
+        // Hue/Saturation's Preview check 10 (12.5) under a 174 pixel editor: at 186.5 -> 186, and the panel 226.5 high
+        // rounds up to 227, a device pixel under the 40 pixel check.
+        assert_eq!(device(&[174.0, 40.0], &[0.0, 10.0], 1.25), (vec![0.0, 12.0], vec![0.0, 186.0], 1.0));
+        // The grid's 8px spacing is whole device pixels at 125% and 150%: rows as they are.
+        assert_eq!(device(&[28.0, 28.0, 28.0], &[0.0, 8.0, 8.0], 1.25), (vec![0.0, 10.0, 10.0], vec![0.0, 38.0, 76.0], 0.0));
+        assert_eq!(device(&[33.0, 33.0], &[0.0, 8.0], 1.5), (vec![0.0, 12.0], vec![0.0, 45.0], 0.0));
+        // A row after a panel of its own starts from that panel's rounded-up height: 28 and 25 device pixels 6 apart end at
+        // 60.5, a panel 61 high, and 18 under it is 83.5 -> 84; added on unrounded, 18 is 83.
+        let rows = [28.0 / 1.25, 25.0 / 1.25, 40.0 / 1.25];
+        let gap = |after: &[bool]| (row_offsets(&rows, &[0.0, 6.0, 18.0], after, 1.25).0[2] * 1.25).round();
+        assert_eq!(gap(&[false, false, true]), 23.0);
+        assert_eq!(gap(&[]), 22.0);
+        // At 100% nothing moves.
+        assert_eq!(row_offsets(&[22.0, 32.0, 22.0], &[0.0, 8.0, 10.0], &[], 1.0), (vec![0.0, 8.0, 10.0], vec![0.0, 30.0, 72.0], 0.0));
+    }
+
+    #[test]
+    fn a_text_box_is_its_rounded_parts_or_its_minimum() {
+        let d = |v: f32, s: f32| (v * s * 1000.0).round() / 1000.0;
+        // Segoe UI 12 at 1.33: 15.96. The prompt's box: 20 at 100%, 24 device pixels at 125% and 32 at 150%.
+        assert_eq!(controls::text_box_height(0.0, 12.0, 1.33, 1.0), 20.0);
+        assert_eq!(d(controls::text_box_height(0.0, 12.0, 1.33, 1.25), 1.25), 24.0);
+        assert_eq!(d(controls::text_box_height(0.0, 12.0, 1.33, 1.5), 1.5), 32.0);
+        // The theme's 22px `MinHeight` wins: 28 and 33.
+        assert_eq!(d(controls::text_box_height(22.0, 12.0, 1.33, 1.25), 1.25), 28.0);
+        assert_eq!(d(controls::text_box_height(22.0, 12.0, 1.33, 1.5), 1.5), 33.0);
     }
 }

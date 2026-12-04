@@ -216,9 +216,11 @@ fn curve_control(settings: Rc<RefCell<AdjustmentSettings>>, channel: Rc<Cell<usi
         move |outer: gpui::Bounds<gpui::Pixels>, window: &mut Window, _: &mut App| {
             // The canvas reaches 4 past the box on every side, so the points' squares show whole at its edges; the box's
             // 1 px gray border is drawn here, under them, as the control draws over its `Border`.
+            // The border is rounded on its own, as a Border's thickness is: 2 device pixels at 150%.
+            let border = px(sharex_ui::border::width_at(1.0, window.scale_factor()));
             let frame = gpui::Bounds::new(gpui::point(outer.origin.x + px(4.0), outer.origin.y + px(4.0)), gpui::size(outer.size.width - px(8.0), outer.size.height - px(8.0)));
-            window.paint_quad(gpui::outline(frame, hsla(sharex_theme::Rgba8::rgb(0x808080)), gpui::BorderStyle::Solid));
-            let b = gpui::Bounds::new(gpui::point(frame.origin.x + px(1.0), frame.origin.y + px(1.0)), gpui::size(frame.size.width - px(2.0), frame.size.height - px(2.0)));
+            window.paint_quad(gpui::quad(frame, px(0.0), gpui::transparent_black(), border, hsla(sharex_theme::Rgba8::rgb(0x808080)), gpui::BorderStyle::Solid));
+            let b = gpui::Bounds::new(gpui::point(frame.origin.x + border, frame.origin.y + border), gpui::size(frame.size.width - border * 2.0, frame.size.height - border * 2.0));
             bounds.set(b);
             window.paint_quad(gpui::fill(b, hsla(sharex_theme::Rgba8::rgb(0x1E1E1E))));
             let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
@@ -342,14 +344,17 @@ fn curve_control(settings: Rc<RefCell<AdjustmentSettings>>, channel: Rc<Cell<usi
         for_drag.set(Some(index));
         window.refresh();
     };
+    // The 256px plot in its 1px `Border`, each rounded on its own: 322 device pixels at 125%, 388 at 150%.
+    let scale = sharex_ui::border::scale();
+    let side = sharex_ui::layout_round::round_up(256.0, scale) + 2.0 * sharex_ui::border::width_at(1.0, scale);
     div()
         .id("pe-adjust-curve")
         .flex_none()
-        .w(crate::controls::up(258.0))
-        .h(crate::controls::up(258.0))
+        .w(px(side))
+        .h(px(side))
         .cursor_crosshair()
         .relative()
-        .child(gpui::canvas(|_, _, _| (), move |b, _, window, cx| paint(b, window, cx)).absolute().top(px(-4.0)).left(px(-4.0)).w(px(266.0)).h(px(266.0)))
+        .child(gpui::canvas(|_, _, _| (), move |b, _, window, cx| paint(b, window, cx)).absolute().top(px(-4.0)).left(px(-4.0)).w(px(side + 8.0)).h(px(side + 8.0)))
         // `OnPointerPressed` takes any button.
         .on_any_mouse_down(press)
         .into_any_element()
@@ -719,7 +724,8 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
             let (for_curve, for_channel, changed_curve) = (settings.clone(), channel.clone(), changed.clone());
             form.full(move |_, _, _| curve_control(for_curve.clone(), for_channel.clone(), histogram, changed_curve.clone(), state.clone()));
             form.gap_before_next(6.0);
-            form.full(|_, _, _| div().text_size(px(11.0)).child(sharex_ui::line_text::wrapping(tr(s::AdjustmentEditor_CurvesHint))).into_any_element());
+            // A `TextBlock`: its line's height rounded up to device pixels (19 at 125%, where GPUI's line rounds to 18).
+            form.full(|_, _, cx| div().text_size(px(11.0)).min_h(crate::controls::up(11.0 * sharex_ui::Theme::get(cx).line_height)).child(sharex_ui::line_text::wrapping(tr(s::AdjustmentEditor_CurvesHint))).into_any_element());
             form.gap_before_next(6.0);
             let (for_reset, reset_channel, changed_reset) = (settings.clone(), channel.clone(), changed.clone());
             form.full(move |_, _, cx| {
@@ -1521,7 +1527,7 @@ impl PhotoEditorWindow {
                 FormView::build(window, cx, move |form, window, cx| {
                     build(form, for_form, for_changed.clone(), Some(histograms), host, window, cx);
                     // `StackPanelWith(editor, preview)`: the Preview check 10 under the editor (and the room it leaves).
-                    form.gap_before_next(10.0 + trailing_gap(kind));
+                    form.panel_gap_before_next(10.0 + trailing_gap(kind));
                     let row = form.check(tr(s::EditorCommands_Preview), for_preview.clone());
                     let (on, changed) = (for_preview.clone(), for_changed.clone());
                     form.on_change(row, move |_, _, cx| {

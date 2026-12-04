@@ -223,7 +223,8 @@ pub fn field(focus: &FocusHandle, window: &Window, cx: &App) -> gpui::Div {
     let focused = focus.is_focused(window);
     div()
         .min_h(up(22.0))
-        .px(px(sharex_ui::layout_round::round(5.0, sharex_ui::border::scale())))
+        // GPUI's 5px (7 device pixels at 150%) puts the text where the reference does; halves to even would be 8.
+        .px(px(5.0))
         .flex()
         .items_center()
         .rounded(px(2.0))
