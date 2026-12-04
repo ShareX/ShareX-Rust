@@ -493,21 +493,22 @@ fn selection_rects(layout: &LineTextLayout, range: Range<usize>, height: f32) ->
                         unwrapped.runs[..b.run_ix].iter().map(|run| run.glyphs.len()).sum::<usize>() + b.glyph_ix
                     }))
                     .collect();
+                // Right-to-left text's glyphs are in visual order, not byte order, and a row then holds bytes from
+                // anywhere in the line: its glyphs decide what it highlights.
+                let ordered = glyphs.windows(2).all(|w| w[0].0 <= w[1].0);
                 for (r, &row_start) in rows.iter().enumerate() {
-                    let row_end = rows.get(r + 1).copied().unwrap_or(line.len());
-                    let start = range.start.max(line_start + row_start);
-                    let end = range.end.min(line_start + row_end);
+                    let bytes = row_bytes(ordered, &rows, r, line.len());
+                    let start = range.start.max(line_start + bytes.start);
+                    let end = range.end.min(line_start + bytes.end);
                     if start < end {
                         let y = top + px(crate::line_text::row_top(r, f32::from(line_height)));
                         let row_glyphs = &glyphs[row_firsts[r]..row_firsts.get(r + 1).copied().unwrap_or(glyphs.len())];
                         let row_end_x = glyphs.get(row_firsts.get(r + 1).copied().unwrap_or(usize::MAX)).map_or(f32::from(unwrapped.width), |g| g.1);
-                        let ordered = row_glyphs.windows(2).all(|w| w[0].0 <= w[1].0);
                         let x = |i: usize| f32::from(unwrapped.x_for_index(i));
                         let origin = if ordered { x(row_start) } else { row_glyphs.first().map_or(0.0, |g| g.1) };
                         let spans = if ordered {
                             vec![(x(start - line_start), x(end - line_start))]
                         } else {
-                            // Right-to-left text: the glyphs are in visual order, not byte order.
                             visual_spans(row_glyphs, row_end_x, start - line_start..end - line_start)
                         };
                         for (left, right) in spans {
@@ -524,6 +525,15 @@ fn selection_rects(layout: &LineTextLayout, range: Range<usize>, height: f32) ->
             rects
         })
         .unwrap_or_default()
+}
+
+/// The bytes of a line (`len` long) that row `r` may show, the rows starting at the bytes `rows`: its own when the
+/// line's glyphs are in byte order, else any (right-to-left text, wrapped in visual order).
+fn row_bytes(ordered: bool, rows: &[usize], r: usize, len: usize) -> Range<usize> {
+    match ordered {
+        true => rows[r]..rows.get(r + 1).copied().unwrap_or(len),
+        false => 0..len,
+    }
 }
 
 /// The x spans the selected bytes `range` cover in a row whose glyphs (byte index and x, in the order they are painted)
@@ -799,6 +809,10 @@ mod tests {
         assert_eq!(visual_spans(&[(2, 0.0), (0, 6.0), (0, 6.4)], 12.0, 0..1), vec![(6.0, 12.0)]);
         let mixed = [(0, 0.0), (1, 10.0), (2, 20.0), (9, 25.0), (7, 35.0), (5, 40.0), (3, 50.0)];
         assert_eq!(visual_spans(&mixed, 60.0, 1..7), vec![(10.0, 25.0), (40.0, 60.0)]);
+        // Wrapped before byte 2, "שלום"'s first row shows ם and ו (bytes 6 and 4): Select All highlights both.
+        let all = row_bytes(false, &[0, 2], 0, 8);
+        assert_eq!(visual_spans(&shalom[..2], 19.24, all), vec![(0.0, 19.24)]);
+        assert_eq!(row_bytes(true, &[0, 2], 0, 8), 0..2);
     }
 
     #[test]
