@@ -6,6 +6,7 @@
 
 use crate::toolbar_customize::{CustomizeModel, Slot};
 use crate::toolbar_items::{Hotkey, ToolbarLayout, MAX_SPACER_WIDTH};
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Window,
@@ -317,6 +318,10 @@ impl Render for ToolbarCustomizationDialog {
         for (i, slot) in toolbar_slots.iter().enumerate() {
             row = row.child(self.toolbar_slot(i, slot, &p, cx));
         }
+        // The slots' `ItemsControl` has no sideways scroller in C#; Shift and the wheel move this one 50px a notch, and
+        // the plain wheel goes on to the dialog's `LayoutScrollViewer`.
+        let strip_scroll = sharex_ui::focus::keyed_scroll("toolbar-drop", window, cx);
+        let body_scroll = sharex_ui::focus::keyed_scroll("toolbar-customization-body", window, cx);
         let toolbar = div()
             .id("toolbar-drop")
             .min_h(px(50.0))
@@ -326,6 +331,8 @@ impl Render for ToolbarCustomizationDialog {
             .border_color(hsla(p.border))
             .bg(hsla(p.background_toolbar))
             .overflow_x_scroll()
+            .track_scroll(&strip_scroll)
+            .child(sharex_ui::scroll_bar::horizontal(&strip_scroll).wheel_only())
             .drag_over::<DragSlot>(move |s, _, _, _| s.border_color(hsla(Rgba8::rgb(0x0078D7))).bg(hover))
             .on_drop(cx.listener(|this, d: &DragSlot, _, cx| this.drop_on_toolbar(d, None, cx)))
             .child(row);
@@ -476,6 +483,7 @@ impl Render for ToolbarCustomizationDialog {
                     .id("toolbar-customization-body")
                     .flex_1()
                     .overflow_y_scroll()
+                    .track_scroll(&body_scroll)
                     .child(
                         div()
                             .m(px(14.0))
@@ -486,7 +494,9 @@ impl Render for ToolbarCustomizationDialog {
                             .child(toolbar)
                             .child(caption(tr(s::ToolbarCustomizationDialogView_AvailableItems).to_string()).mt(px(4.0)))
                             .child(palette),
-                    ),
+                    )
+                    // `LayoutScrollViewer`: vertical bar `Auto`, a wheel notch 50px.
+                    .vertical_scroll_bar(&body_scroll, cx),
             )
             .children(details)
             .child(
