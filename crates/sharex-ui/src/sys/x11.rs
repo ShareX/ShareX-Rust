@@ -14,7 +14,7 @@ use x11rb::connection::Connection as _;
 use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, Gravity, MapState, PropMode,
+    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, Gravity, InputFocus, MapState, PropMode,
     UnmapNotifyEvent, UNMAP_NOTIFY_EVENT,
 };
 use x11rb::rust_connection::RustConnection;
@@ -805,6 +805,58 @@ pub fn set_owner(window: &Window, owner: u32) {
     let _ = x.conn.flush();
 }
 
+/// Gives an override-redirect window (GPUI's `PopUp`: the full-screen overlays) the keyboard focus (`SetInputFocus`)
+/// and returns the window that had it, for [`give_back_keyboard_focus`]. No window manager focuses such a window, and
+/// GPUI's X11 backend leaves `WindowOptions.focus` and `activate_window` to the window manager (`_NET_ACTIVE_WINDOW`), so
+/// without this the overlay's keys (Escape) go to the window that had the focus. GPUI maps the window on its own
+/// connection, so this waits up to 100 ms for it to be viewable. `None` when it isn't an X window or can't be focused.
+pub fn take_keyboard_focus(window: &Window) -> Option<u32> {
+    let (x, id) = target(window)?;
+    let previous = x.conn.get_input_focus().ok()?.reply().ok()?.focus;
+    let until = Instant::now() + Duration::from_millis(100);
+    while !viewable(x, id) {
+        if Instant::now() >= until {
+            log::warn!("X window {id:#x} isn't viewable, so it can't take the keyboard");
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // When the overlay goes before the focus is given back, the server gives it to the overlay's parent, the root.
+    let set = x.conn.set_input_focus(InputFocus::PARENT, id, x11rb::CURRENT_TIME).ok()?.check();
+    if let Err(e) = set {
+        log::warn!("giving X window {id:#x} the keyboard failed: {e}");
+        return None;
+    }
+    log::debug!("X window {id:#x} took the keyboard from {previous:#x}");
+    Some(previous)
+}
+
+/// Gives the keyboard focus back to `previous`, the window that had it before [`take_keyboard_focus`], as Windows
+/// activates the window under a closed one, when the focus is still on `window` (or fell back to the root as `window`
+/// went) and `previous` is still on screen. `PointerRoot` and `None` are given back as they were.
+pub fn give_back_keyboard_focus(window: u32, previous: u32) {
+    let Some(x) = x() else { return };
+    let Some(now) = x.conn.get_input_focus().ok().and_then(|c| c.reply().ok()).map(|r| r.focus) else { return };
+    if !gives_keyboard_back(now, window, x.root, previous) || (!focus_value(previous) && !viewable(x, previous)) {
+        return;
+    }
+    if x.conn.set_input_focus(InputFocus::PARENT, previous, x11rb::CURRENT_TIME).is_err() || x.conn.flush().is_err() {
+        log::warn!("giving the keyboard back to X window {previous:#x} failed");
+    }
+}
+
+/// `None` (0) or `PointerRoot` (1): a focus that names no window.
+fn focus_value(w: u32) -> bool {
+    w == u32::from(InputFocus::NONE) || w == u32::from(InputFocus::POINTER_ROOT)
+}
+
+/// Whether the keyboard goes back to `previous` when the focus is `now`: only while it is still the overlay's
+/// (`window`), or fell to the root or to no window as the overlay went; a window the user (or the window manager) gave
+/// it to since keeps it.
+fn gives_keyboard_back(now: u32, window: u32, root: u32, previous: u32) -> bool {
+    now != previous && (now == window || now == root || focus_value(now))
+}
+
 /// The pointer's position in desktop pixels, on X11.
 pub fn pointer_position() -> Option<(i32, i32)> {
     pointer().map(|(at, _)| at)
@@ -866,6 +918,21 @@ pub fn is_x11(window: &Window) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keyboard_goes_back_only_while_the_overlay_or_nobody_has_it() {
+        let (overlay, root, xterm, other) = (0x40_0027, 0x1e3, 0xe0_000c, 0xa0_0001);
+        // Still on the overlay, or fallen to the root, PointerRoot or None as it went.
+        for now in [overlay, root, 1, 0] {
+            assert!(gives_keyboard_back(now, overlay, root, xterm), "{now:#x}");
+        }
+        // Someone else took it since, or it is already back.
+        assert!(!gives_keyboard_back(other, overlay, root, xterm));
+        assert!(!gives_keyboard_back(xterm, overlay, root, xterm));
+        // A PointerRoot focus from before is given back as it was.
+        assert!(gives_keyboard_back(overlay, overlay, root, 1));
+        assert!(!gives_keyboard_back(1, overlay, root, 1));
+    }
 
     #[test]
     fn a_fixed_size_is_min_equal_to_max_in_steps_of_a_pixel() {
