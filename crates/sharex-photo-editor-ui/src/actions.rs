@@ -438,6 +438,8 @@ impl PhotoEditorWindow {
                 if let Some(i) = self.active {
                     self.docs[i].doc.history_mut().purge();
                 }
+                // `w.RefreshPanels()`, also when the history's place reads the same afterwards (#1297).
+                self.panels_refreshed(crate::text_editing::Refresh::All);
                 cx.notify();
             }
             "color.swap" => {
