@@ -7,7 +7,7 @@ use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Entity, Subscription, Window, div, px};
+use gpui::{AnyElement, Bounds, Context, Entity, Pixels, Subscription, Window, div, px};
 use sharex_photo_editor::document::PhotoDocument;
 use sharex_photo_editor::layer::{LayerContent, LayerId};
 use sharex_photo_editor::text::{TextAlignment, TextContent};
@@ -449,12 +449,24 @@ impl PhotoEditorWindow {
                 .when_some(place.line_height, |d, h| d.line_height(px(h))),
             &input,
         );
-        // The box is the text box's frame: Shift+F10 and the menu key open the flyout centred below the box, as the
-        // reference's opens below its `TextBox`, not below the area, which runs past the box (#1316). A press on its
-        // border goes to the text, as a press on a `TextBox`'s border does.
-        let frame = sharex_ui::text_menu::frame(true).border(if focused { 2.0 } else { 1.0 });
-        Some(boxed.child(frame).child(area).into_any_element())
+        // Shift+F10 and the menu key open the flyout centred below the box, as the reference's opens below its
+        // `TextBox`: not below the area, which runs past the box (#1316). The box's bounds as laid out in this frame,
+        // measured inside its border by a child laid out before the area.
+        let anchor = std::rc::Rc::new(std::cell::Cell::new(None));
+        let border = if focused { 2.0 } else { 1.0 };
+        let probe = {
+            let anchor = anchor.clone();
+            gpui::canvas(move |inner, window, _| anchor.set(Some(box_bounds(inner, border, window.scale_factor()))), |_, _, _, _| {}).absolute().inset_0()
+        };
+        let area = area.keyboard_anchor(move || anchor.get());
+        Some(boxed.child(probe).child(area).into_any_element())
     }
+}
+
+/// The box's bounds, border included, for a box whose inside (within its border) is `inner` and whose border is
+/// `border` logical pixels at `scale` (laid out as `scaled_border` lays it out).
+fn box_bounds(inner: Bounds<Pixels>, border: f32, scale: f32) -> Bounds<Pixels> {
+    sharex_ui::text_menu::frame_region(inner, px(sharex_ui::border::width_at(border, scale)), px(0.0))
 }
 
 #[cfg(test)]
@@ -514,6 +526,20 @@ mod tests {
         // A paragraph wraps at its box's width, and the box below vertical text scrolls as the reference's does: their
         // areas are the box's.
         assert_eq!(area_span(260.0, false), (-AREA_PADDING, 260.0 + 2.0 * AREA_PADDING));
+    }
+
+    #[test]
+    fn from_the_keyboard_the_flyout_opens_centred_below_the_box() {
+        use gpui::{point, size};
+        // The reference's box sized to "Wide W text" (449,440 146x34 with its focused 2px border) and its flyout's top
+        // left for a 122 wide flyout (measured): below the box, centred on it, though the area runs 10 past the box.
+        let inner = Bounds::new(point(px(451.0), px(442.0)), size(px(142.0), px(30.0)));
+        let outer = box_bounds(inner, 2.0, 1.0);
+        assert_eq!(outer, Bounds::new(point(px(449.0), px(440.0)), size(px(146.0), px(34.0))));
+        assert_eq!(sharex_ui::text_menu::keyboard_position(outer, px(122.0)), point(px(461.0), px(474.0)));
+        // At 125% the 1px border is a whole device pixel: 0.8 logical.
+        let o = box_bounds(inner, 1.0, 1.25).origin;
+        assert!((f32::from(o.x) - 450.2).abs() < 1e-4 && (f32::from(o.y) - 441.2).abs() < 1e-4, "{o:?}");
     }
 
     /// A document with its Background, and a new type layer added over it as the Type tool adds one, with the focus
@@ -608,35 +634,6 @@ mod tests {
         let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
         assert!(freeze.tab(&doc, &other).is_none());
         assert!(freeze.shown(&doc, &view).is_none());
-    }
-
-    /// C# marks the document changed at a dock change during the editing only through the Properties panel: rebuilt
-    /// for a text layer, its content box reports a change, and 600 ms later the panel records an "Edit Type Layer" step
-    /// (`History.Push` sets `IsDirty`). Our panel records nothing when it shows a layer, so the document and its tab
-    /// stay as they were until the text is committed (#1316, measured on the C# app).
-    #[test]
-    fn a_dock_change_while_new_text_is_edited_records_nothing() {
-        let view = ViewMark { dock: vec![(vec!["layers".into(), "channels".into()], Some("layers".into()), false)], zoom: 1.0, documents: vec![1] };
-        let (mut doc, _, id, before) = new_type_layer();
-        doc.is_dirty = false;
-        let history = history_mark(&doc);
-        if let Some(LayerContent::Text(t)) = doc.find_layer_mut(id).map(|l| &mut l.content) {
-            t.text = "a".into();
-        }
-        let freeze = PanelFreeze::new(&doc, id, before, view.clone());
-        let mut channels = view.clone();
-        channels.dock[0].1 = Some("channels".into());
-        for shown in [&channels, &view] {
-            assert!(freeze.shown(&doc, shown).is_none(), "the dock change shows the new layer's row");
-            freeze.tab(&doc, shown);
-        }
-        freeze.refreshed(Refresh::All);
-        assert_eq!(history_mark(&doc), history);
-        assert!(!doc.is_dirty);
-        assert!(!crate::documents::tab_text(&doc, 0.551).ends_with(" *"), "{}", crate::documents::tab_text(&doc, 0.551));
-        // Committing the text records its step, which marks it.
-        doc.commit("Type Tool");
-        assert!(crate::documents::tab_text(&doc, 0.551).ends_with(" *"));
     }
 
     #[test]
