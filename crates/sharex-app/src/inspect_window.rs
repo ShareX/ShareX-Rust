@@ -259,6 +259,8 @@ impl InspectWindow {
     fn update_window_info(&mut self, handle: Handle, is_top_level: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = Some((handle, is_top_level));
         self.run(Job::Read { handle, is_top_level }, window, cx);
+        // The settings of the window shown hide until this read lands (`settings`).
+        cx.notify();
     }
 
     /// Queues `job` and starts the background worker that runs the queue in order, unless it is running.
@@ -354,22 +356,26 @@ impl InspectWindow {
         self.selected == Some((target.handle, target.is_top_level))
     }
 
-    /// `OnIsTopMostChanged`, in the background: on X11 the window manager takes a moment to change the state.
-    fn set_top_most(&mut self, value: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// The shown target when it is `handle`, a top-level window, and the window selected last: the one whose settings
+    /// a control drawn for `handle` may change.
+    fn settings_target(&mut self, handle: Handle) -> Option<&mut Target> {
         let selected = self.selected;
-        let Some(t) = self.target.as_mut().filter(|t| t.is_top_level && selected == Some((t.handle, t.is_top_level))) else { return };
+        self.target.as_mut().filter(|t| t.handle == handle && t.is_top_level && selected == Some((t.handle, t.is_top_level)))
+    }
+
+    /// `OnIsTopMostChanged` for the window the switch was drawn for, in the background: on X11 the window manager takes
+    /// a moment to change the state.
+    fn set_top_most(&mut self, handle: Handle, value: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = self.settings_target(handle) else { return };
         t.is_top_most = value;
-        let handle = t.handle;
         self.run(Job::TopMost(handle, value), window, cx);
         cx.notify();
     }
 
-    /// `OnOpacityChanged`, in the background.
-    fn set_opacity(&mut self, value: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let selected = self.selected;
-        let Some(t) = self.target.as_mut().filter(|t| t.is_top_level && selected == Some((t.handle, t.is_top_level))) else { return };
+    /// `OnOpacityChanged` for the window the slider was drawn for, in the background.
+    fn set_opacity(&mut self, handle: Handle, value: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(t) = self.settings_target(handle) else { return };
         t.opacity = value;
-        let handle = t.handle;
         self.run(Job::Opacity(handle, value), window, cx);
         cx.notify();
     }
@@ -627,8 +633,9 @@ impl InspectWindow {
     fn settings(&self, p: &Palette, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         // Not while another window's read is waiting: the settings would change the window shown, not the one selected.
         let t = self.target.as_ref().filter(|t| t.is_top_level && iw::can_change_windows() && self.shows_selected(t))?;
-        let (top_most, opacity) = (t.is_top_most, t.opacity);
-        let on_opacity = sharex_ui::fields::by_value(cx, |this: &mut Self, v: f32, window, cx| this.set_opacity(v, window, cx));
+        let (handle, top_most, opacity) = (t.handle, t.is_top_most, t.opacity);
+        // Each control changes the window it was drawn for, which a later frame may no longer show.
+        let on_opacity = sharex_ui::fields::by_value(cx, move |this: &mut Self, v: f32, window, cx| this.set_opacity(handle, v, window, cx));
         Some(
             panel(p)
                 .p(px(16.0))
@@ -646,7 +653,7 @@ impl InspectWindow {
                         top_most,
                         true,
                         p,
-                        cx.listener(move |this, _, window, cx| this.set_top_most(!top_most, window, cx)),
+                        cx.listener(move |this, _, window, cx| this.set_top_most(handle, !top_most, window, cx)),
                     ),
                 )
                 .child(
