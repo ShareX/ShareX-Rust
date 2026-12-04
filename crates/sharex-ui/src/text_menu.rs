@@ -245,6 +245,9 @@ enum Origin {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Place {
     At(Point<Pixels>),
+    /// Below these bounds, centred on them ([`keyboard_position`]) with the width the menu is laid out at: a menu is
+    /// measured before its first draw at 100% metrics, which away from 100% is off by a pixel or two (#1330).
+    Below(Bounds<Pixels>),
     RightOfBox,
     RightOfText,
 }
@@ -255,9 +258,9 @@ enum Place {
 /// places it against its `PlacementTarget`, the box), and right of what was right-clicked otherwise:
 /// `ContextRequested` places it against its source, the text's `TextPresenter` for a right-click on the text, the
 /// template's `Border` (the whole box) for one in the padding.
-fn place(origin: Origin, code: bool, keyboard: Point<Pixels>) -> Place {
+fn place(origin: Origin, code: bool, keyboard: Place) -> Place {
     match origin {
-        Origin::Keyboard => Place::At(keyboard),
+        Origin::Keyboard => keyboard,
         Origin::Text(_) if code => Place::RightOfText,
         Origin::Text(at) | Origin::Frame(at) if !code => Place::At(at),
         Origin::Frame(_) | Origin::Focus => Place::RightOfBox,
@@ -930,7 +933,6 @@ fn open(slot: &Entity<Slot>, target: &Target, kind: &Kind, origin: Origin, view:
         (target.keep_selection)(menu_focus, cx);
     }
     let keyboard = {
-        let width = menu.read(cx).size(cx).width;
         // Below the box, its frame when it has one (a centred text area is shorter than its box), centred on the
         // input (a numeric box's frame holds its spin buttons too).
         let s = slot.read(cx);
@@ -938,7 +940,7 @@ fn open(slot: &Entity<Slot>, target: &Target, kind: &Kind, origin: Origin, view:
             (Some(input), Some(frame)) => Some(Bounds::from_corners(point(input.left(), frame.top()), point(input.right(), frame.bottom()))),
             (input, frame) => input.or(frame),
         });
-        anchor.map_or_else(|| window.mouse_position(), |b| keyboard_position(b, width))
+        anchor.map_or_else(|| Place::At(window.mouse_position()), Place::Below)
     };
     let open = OpenMenu { place: place(origin, code, keyboard), menu, code: if code { (target.value)(cx) } else { None } };
     slot.update(cx, |s, _| s.menu = Some(open));
@@ -968,17 +970,20 @@ fn run(command: Command, focus: FocusHandle, restore: Option<Option<FocusHandle>
     });
 }
 
-/// Where an open flyout's top left is in this frame, for a menu of size `menu`: a code menu follows its box.
-fn menu_position(place: Place, slot: &Slot, text_area: Option<Bounds<Pixels>>, menu: Size<Pixels>, viewport: Size<Pixels>) -> Point<Pixels> {
+/// Where an open flyout is in this frame, for a menu of size `menu`: a point, and the menu's corner or edge placed on
+/// it (its top left, or the middle of its top edge below a box). A code menu follows its box.
+fn menu_position(place: Place, slot: &Slot, text_area: Option<Bounds<Pixels>>, menu: Size<Pixels>, viewport: Size<Pixels>) -> (Point<Pixels>, gpui::Anchor) {
     let target = match place {
-        Place::At(at) => return at,
+        Place::At(at) => return (at, gpui::Anchor::TopLeft),
+        // GPUI centres it on the point with the width it lays it out at, in the same frame.
+        Place::Below(target) => return (keyboard_position(target, px(0.0)), gpui::Anchor::TopCenter),
         Place::RightOfBox => slot.frame.or(slot.bounds),
         Place::RightOfText => text_area.or(slot.frame).or(slot.bounds),
     };
-    let Some(target) = target else { return point(px(0.0), px(0.0)) };
+    let Some(target) = target else { return (point(px(0.0), px(0.0)), gpui::Anchor::TopLeft) };
     // A menu taller than the window scrolls, 4px from its edges.
     let menu = size(menu.width, menu.height.min(viewport.height - px(8.0)));
-    right_edge_aligned_top(target, menu, viewport, px(4.0))
+    (right_edge_aligned_top(target, menu, viewport, px(4.0)), gpui::Anchor::TopLeft)
 }
 
 /// The open flyout, over a window-wide layer ([`crate::dismiss::window_layer`]) that closes it on a press of any button
@@ -986,7 +991,7 @@ fn menu_position(place: Place, slot: &Slot, text_area: Option<Bounds<Pixels>>, m
 /// the press. A variables or code menu is a ShareX `ContextMenu`, which lets it through
 /// (`OverlayDismissEventPassThrough`): a click on another box focuses it, a right-click on one opens its menu, and a
 /// click on a code menu's own box closes the menu and opens it again.
-fn menu_layer(position: Point<Pixels>, open: &OpenMenu, slot: gpui::WeakEntity<Slot>, view: gpui::EntityId, context_menu: bool, window: &Window) -> AnyElement {
+fn menu_layer((position, anchor): (Point<Pixels>, gpui::Anchor), open: &OpenMenu, slot: gpui::WeakEntity<Slot>, view: gpui::EntityId, context_menu: bool, window: &Window) -> AnyElement {
     let kind = if context_menu { crate::dismiss::Kind::ContextMenu } else { crate::dismiss::Kind::Popup };
     let menu = open.menu.clone();
     let drops_focus = !context_menu && outside_press_drops_focus(window.window_handle().window_id());
@@ -1003,7 +1008,7 @@ fn menu_layer(position: Point<Pixels>, open: &OpenMenu, slot: gpui::WeakEntity<S
             close(&slot, view, cx)
         }))
         // Flipped or pushed in where it doesn't fit, as a popup is.
-        .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(open.menu.clone())).with_priority(MENU_PRIORITY))
+        .child(gpui::deferred(gpui::anchored().position(position).anchor(anchor).snap_to_window_with_margin(px(4.0)).child(open.menu.clone())).with_priority(MENU_PRIORITY))
         .into_any_element()
 }
 
@@ -1487,17 +1492,31 @@ mod tests {
     #[test]
     fn where_each_menu_opens_from() {
         let at = point(px(10.0), px(20.0));
-        let keys = point(px(1.0), px(2.0));
+        let keys = Place::Below(Bounds::new(point(px(1.0), px(2.0)), size(px(30.0), px(20.0))));
         // Cut, Copy and Paste, and the variables menus: at the pointer, or below the box for the keyboard.
         assert_eq!(place(Origin::Text(at), false, keys), Place::At(at));
         assert_eq!(place(Origin::Frame(at), false, keys), Place::At(at));
-        assert_eq!(place(Origin::Keyboard, false, keys), Place::At(keys));
+        assert_eq!(place(Origin::Keyboard, false, keys), keys);
         // A code menu: right of the box for the focus and a left click or a right-click in the padding, right of the
         // text for a right-click on it, below the box for the keyboard.
         assert_eq!(place(Origin::Focus, true, keys), Place::RightOfBox);
         assert_eq!(place(Origin::Frame(at), true, keys), Place::RightOfBox);
         assert_eq!(place(Origin::Text(at), true, keys), Place::RightOfText);
-        assert_eq!(place(Origin::Keyboard, true, keys), Place::At(keys));
+        assert_eq!(place(Origin::Keyboard, true, keys), keys);
+    }
+
+    #[test]
+    fn from_the_keyboard_it_is_centred_on_the_width_it_is_laid_out_at() {
+        // #1330: at 125% the canvas text box's flyout measures 126 wide before its first draw and lays out at 124; it
+        // is centred on the box with the width it has (box 561 to 891 in device pixels, measured).
+        let b = Bounds::new(point(px(448.8), px(400.0)), size(px(264.0), px(40.0)));
+        let slot = Slot::default();
+        let viewport = size(px(1200.0), px(800.0));
+        // GPUI centres it on the box's bottom centre with the width it lays it out at, whatever it was measured at.
+        for width in [126.0, 124.0] {
+            let (p, anchor) = menu_position(Place::Below(b), &slot, None, size(px(width), px(94.0)), viewport);
+            assert_eq!((p, anchor), (point(b.center().x, b.bottom()), gpui::Anchor::TopCenter));
+        }
     }
 
     #[test]
