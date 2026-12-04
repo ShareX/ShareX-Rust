@@ -1220,7 +1220,10 @@ impl PhotoEditorWindow {
                         }
                     }))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |v, _, window, cx| v.request_close(i, Box::new(|_, _, _, _| {}), window, cx)))
-                    .child(div().whitespace_nowrap().text_color(hsla(if active { c::WHITE } else { c::TAB_INACTIVE_TEXT })).child(documents::tab_text(&entry.doc, entry.view.zoom)))
+                    .child(div().whitespace_nowrap().text_color(hsla(if active { c::WHITE } else { c::TAB_INACTIVE_TEXT })).child(match self.frozen_panels(i) {
+                        Some((_, focus)) => documents::tab_text_for(&entry.doc, entry.view.zoom, focus.active, focus.editing_mask),
+                        None => documents::tab_text(&entry.doc, entry.view.zoom),
+                    }))
                     .child(close)
                     .into_any_element(),
             );

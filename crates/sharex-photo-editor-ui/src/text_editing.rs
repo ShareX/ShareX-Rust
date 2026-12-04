@@ -35,9 +35,9 @@ impl TextEditor {
 /// Which layers the panels mark: the active one, the selected ones and whether the mask is being edited.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LayerFocus {
-    active: Option<LayerId>,
+    pub(crate) active: Option<LayerId>,
     selected: HashSet<LayerId>,
-    editing_mask: bool,
+    pub(crate) editing_mask: bool,
 }
 
 impl LayerFocus {
@@ -120,7 +120,43 @@ pub(crate) fn placement(text: &TextContent, doc_to_screen: impl Fn(f32, f32) -> 
     }
 }
 
+/// The text area's editor padding at its left and right (`Size::XSmall`).
+const AREA_PADDING: f32 = 4.0;
+
+/// GPUI Kit's `RIGHT_MARGIN`: a text area that doesn't wrap keeps this much room past its longest line, and scrolls
+/// its text by what it lacks; its bar sees that scroll and this much more (`EditorScrollbarLayout::new`).
+const KIT_MARGIN: f32 = 10.0;
+
+/// Where the text area starts, from the box's left edge, and how wide it is, in a box `width` wide (its text's room)
+/// with its text aligned `align`.
+///
+/// The area pads its text by [`AREA_PADDING`], which it takes back so the text sits where the box's does. A box sized
+/// to its text (`fits`: inline and not a paragraph, as `TextBox` sizes to its text) leaves less than
+/// [`KIT_MARGIN`] past the text, so GPUI Kit would scroll the text a little and show a thumb for that, where the
+/// reference's box never scrolls (#1254). There the area has [`KIT_MARGIN`] more room, on the side away from the
+/// text's alignment (half on each side when it is centred), outside the box, which clips it: the text stays where it
+/// is and nothing scrolls. A paragraph's box wraps at its own width, and the box below vertical text is a fixed 260
+/// that scrolls as the reference's does.
+fn area_span(width: f32, align: TextAlignment, fits: bool) -> (f32, f32) {
+    let (before, after) = match (fits, align) {
+        (false, _) => (0.0, 0.0),
+        (true, TextAlignment::Center) => (KIT_MARGIN / 2.0, KIT_MARGIN / 2.0),
+        (true, TextAlignment::Right) => (KIT_MARGIN, 0.0),
+        (true, _) => (0.0, KIT_MARGIN),
+    };
+    (-(AREA_PADDING + before), width + 2.0 * AREA_PADDING + before + after)
+}
+
 impl PhotoEditorWindow {
+    /// While a new type layer of document `i` is edited, the layer the panels and the tab leave out and the focus they
+    /// show ([`PanelFreeze`]).
+    pub(crate) fn frozen_panels(&self, i: usize) -> Option<(LayerId, &LayerFocus)> {
+        if self.active != Some(i) {
+            return None;
+        }
+        self.text_editing.as_ref()?.panels.as_ref()?.shown(&self.docs[i].doc)
+    }
+
     /// The text layer being edited, as the document has it now.
     /// The layer as the document has it, or as last seen once it has left the document (C#'s box stays).
     fn edited_text(&self) -> Option<&TextContent> {
@@ -258,12 +294,13 @@ impl PhotoEditorWindow {
         let height = (lines * line_height).max(place.min_height - 2.0);
         // The smallest size pads least (4 across, none down), which the area's place takes back so the text sits where
         // the reference's does (measured); its text size is the box's (the area's style comes last).
-        // It is wider than the box by a caret and its right padding, clipped by the box, so its text never scrolls.
+        // It is wider than the box, clipped by it, so its text never scrolls ([`area_span`]).
         // ShareX's text box flyout on a right press, as every text box has it.
+        let (left, area_width) = area_span(width, align, place.width.is_none());
         let area = sharex_ui::text_menu::textarea(
             gpui::component::Sizable::with_size(Textarea::new(&input).appearance(false), gpui::component::Size::XSmall)
-                .w(px(width + 8.0))
-                .ml(px(-4.0))
+                .w(px(area_width))
+                .ml(px(left))
                 .mt(px(2.0))
                 .min_h(px(height))
                 .text_size(px(place.font_size))
@@ -299,6 +336,47 @@ mod tests {
         // A tiny zoom keeps the inline font at 4 at least.
         text.vertical = false;
         assert_eq!(placement(&text, to_screen, 0.01).font_size, 4.0);
+    }
+
+    /// How far GPUI Kit scrolls the text of an area that doesn't wrap, and the range its bar sees beyond that, for a
+    /// line `line` wide in a text room `room` wide (`TextElement::prepaint`'s scroll size, `EditorScrollbarLayout::new`;
+    /// as `sharex_ui::scroll_bar`'s tests model it).
+    fn kit_scroll(line: f32, room: f32, align: TextAlignment) -> (f32, f32) {
+        let scroll_w = match align {
+            TextAlignment::Left | TextAlignment::Justify if line + KIT_MARGIN > room => line + KIT_MARGIN,
+            _ => line,
+        };
+        let text = (scroll_w - room).max(0.0);
+        let bar = (scroll_w + AREA_PADDING + KIT_MARGIN) - (room + AREA_PADDING);
+        (text, bar.max(0.0))
+    }
+
+    #[test]
+    fn a_box_sized_to_its_text_never_scrolls_nor_shows_a_thumb() {
+        // An "i", a "W" (17 wide in the box measured for #1254), a word, a long line; the box is the text and 8 (its
+        // border and caret), at least 20 wide.
+        for line in [4.0f32, 17.0, 96.0, 1800.0] {
+            let width = (line + 8.0).max(20.0);
+            for align in [TextAlignment::Left, TextAlignment::Center, TextAlignment::Right] {
+                // As it was: unless the 20 left room, the thumb showed (and left-aligned text scrolled 2px).
+                let before = kit_scroll(line, width, align);
+                assert_eq!(before.1 > 0.0, width == line + 8.0, "{line} {align:?}: {before:?}");
+                let (left, area) = area_span(width, align, true);
+                let room = area - 2.0 * AREA_PADDING;
+                assert_eq!(kit_scroll(line, room, align), (0.0, 0.0), "{line} {align:?}");
+                // The text's room keeps the box's place for its alignment: its start, middle or end.
+                let start = left + AREA_PADDING;
+                let (box_at, room_at) = match align {
+                    TextAlignment::Center => (width / 2.0, start + room / 2.0),
+                    TextAlignment::Right => (width, start + room),
+                    _ => (0.0, start),
+                };
+                assert_eq!(room_at, box_at, "{line} {align:?}");
+            }
+        }
+        // A paragraph wraps at its box's width, and the box below vertical text scrolls as the reference's does: their
+        // areas are the box's.
+        assert_eq!(area_span(260.0, TextAlignment::Left, false), (-AREA_PADDING, 260.0 + 2.0 * AREA_PADDING));
     }
 
     /// A document with its Background, and a new type layer added over it as the Type tool adds one, with the focus
