@@ -73,6 +73,8 @@ struct ScreenColorPicker {
     close_watch: Option<gpui::Subscription>,
     /// A Wayland layer surface is in use: window points map to capture pixels through the window's real size.
     layer: bool,
+    /// The keyboard the focused window took on X11, given back as the picker closes.
+    keyboard: Option<sharex_ui::native::TakenKeyboard>,
 }
 
 impl ScreenColorPicker {
@@ -108,6 +110,7 @@ impl ScreenColorPicker {
         self.close_watch.take();
         let handles: Vec<AnyWindowHandle> = self.slots.values().map(|(_, h)| *h).collect();
         let done = self.done.take();
+        let keyboard = self.keyboard.take();
         cx.defer(move |cx| {
             cx.default_global::<PickerOpen>().0 = false;
             // Deliver the result before closing the overlays: GPUI's Wayland `write_to_clipboard` needs one of the
@@ -117,6 +120,9 @@ impl ScreenColorPicker {
             }
             for h in handles {
                 let _ = h.update(cx, |_, window, _| window.remove_window());
+            }
+            if let Some(keyboard) = keyboard {
+                keyboard.give_back();
             }
         });
     }
@@ -393,6 +399,7 @@ fn try_open(options: ScreenColorPickerOptions, done: Done, cx: &mut App) -> Resu
             closing: false,
             close_watch: None,
             layer: style == OverlayStyle::LayerShell,
+            keyboard: None,
         };
         // `OnLoaded`: the preview at the pointer straight away.
         if let Some(p) = pointer {
@@ -428,6 +435,8 @@ fn try_open(options: ScreenColorPickerOptions, done: Done, cx: &mut App) -> Resu
                 if focus {
                     let focus = s.read(cx).focus.clone();
                     window.focus(&focus, cx);
+                    let keyboard = sharex_ui::native::take_overlay_keyboard(window);
+                    s.update(cx, |st, _| st.keyboard = keyboard);
                 }
                 s.clone()
             })

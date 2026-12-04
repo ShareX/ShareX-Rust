@@ -112,6 +112,8 @@ pub fn show(cx: &mut App) {
             window.activate_window();
             let focus = view.read(cx).focus.clone();
             window.focus(&focus, cx);
+            let keyboard = sharex_ui::native::take_overlay_keyboard(window);
+            view.update(cx, |v, _| v.keyboard = keyboard);
             view
         })
     };
@@ -248,7 +250,17 @@ pub struct MonitorTestWindow {
     rendering: bool,
     /// The mouse button pressed on the pattern, so its release acts (`InitialPressMouseButton`).
     surface_press: Option<MouseButton>,
+    /// The keyboard the window took on X11, given back as it closes.
+    keyboard: Option<sharex_ui::native::TakenKeyboard>,
     _focus_lost: Subscription,
+}
+
+impl Drop for MonitorTestWindow {
+    fn drop(&mut self) {
+        if let Some(keyboard) = self.keyboard.take() {
+            keyboard.give_back();
+        }
+    }
 }
 
 impl MonitorTestWindow {
@@ -266,6 +278,7 @@ impl MonitorTestWindow {
             image: None,
             rendering: false,
             surface_press: None,
+            keyboard: None,
             _focus_lost: focus_lost,
         }
     }

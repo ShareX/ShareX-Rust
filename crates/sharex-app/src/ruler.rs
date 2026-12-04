@@ -44,6 +44,8 @@ struct RulerOverlay {
     close_watch: Option<gpui::Subscription>,
     /// A Wayland layer surface is in use: window points map to capture pixels through the window's real size.
     layer: bool,
+    /// The keyboard the focused window took on X11, given back as the ruler closes.
+    keyboard: Option<sharex_ui::native::TakenKeyboard>,
 }
 
 /// The colors a frame is drawn with.
@@ -179,9 +181,13 @@ impl RulerOverlay {
         // Nothing left to watch: drop the subscription.
         self.close_watch.take();
         let handles: Vec<AnyWindowHandle> = self.slots.values().map(|(_, h)| *h).collect();
+        let keyboard = self.keyboard.take();
         cx.defer(move |cx| {
             for h in handles {
                 let _ = h.update(cx, |_, window, _| window.remove_window());
+            }
+            if let Some(keyboard) = keyboard {
+                keyboard.give_back();
             }
         });
     }
@@ -505,7 +511,7 @@ fn try_open(cx: &mut App) -> anyhow::Result<()> {
             ruler.pointer_moved(Point::new(x, y));
         }
         let geometry = Geometry::new(ruler.screen().bounds(), &monitors);
-        RulerOverlay { ruler, monitors: monitors.clone(), geometry, slots: HashMap::new(), focus: cx.focus_handle(), status: None, status_generation: 0, closing: false, close_watch: None, layer: style == OverlayStyle::LayerShell }
+        RulerOverlay { ruler, monitors: monitors.clone(), geometry, slots: HashMap::new(), focus: cx.focus_handle(), status: None, status_generation: 0, closing: false, close_watch: None, layer: style == OverlayStyle::LayerShell, keyboard: None }
     });
     let displays = cx.displays();
     let display_rects: Vec<(f32, f32, f32, f32)> = displays
@@ -535,6 +541,8 @@ fn try_open(cx: &mut App) -> anyhow::Result<()> {
                 if focus {
                     let focus = s.read(cx).focus.clone();
                     window.focus(&focus, cx);
+                    let keyboard = sharex_ui::native::take_overlay_keyboard(window);
+                    s.update(cx, |st, _| st.keyboard = keyboard);
                 }
                 s.clone()
             })
