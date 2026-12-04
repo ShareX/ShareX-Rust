@@ -117,11 +117,7 @@ impl LayersPanel {
                     // own value (`FormatString = "0"`), or nothing when it has none: an emptied box stays empty until the
                     // header is set again (#1295). GPUI also blurs when the window is deactivated, where Avalonia keeps
                     // the focus: the box is left as it is then.
-                    InputEvent::Blur => {
-                        if !state.read(cx).focus_handle(cx).is_focused(window) {
-                            v.box_left(which, window, cx);
-                        }
-                    }
+                    InputEvent::Blur if !state.read(cx).focus_handle(cx).is_focused(window) => v.box_left(which, window, cx),
                     _ => {}
                 })
             })
