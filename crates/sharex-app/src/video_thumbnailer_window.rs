@@ -265,7 +265,9 @@ impl VideoThumbnailerWindow {
             .iter()
             .map(|n| {
                 let value = n.clamp(n.get(&options)).to_string();
-                cx.new(|cx| InputState::new(window, cx).default_value(value))
+                let state = cx.new(|cx| InputState::new(window, cx).default_value(value));
+                sharex_ui::text_undo::number_box(&state, cx);
+                state
             })
             .collect();
         let suffix = cx.new(|cx| InputState::new(window, cx).default_value(options.filename_suffix.clone()));

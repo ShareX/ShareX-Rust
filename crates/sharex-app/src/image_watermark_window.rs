@@ -225,6 +225,8 @@ impl ImageWatermarkWindow {
         let text_input = cx.new(|cx| InputState::new(window, cx).default_value(text));
         let text_size_input = cx.new(|cx| InputState::new(window, cx).default_value(format!("{}", options.text_size)));
         let margin_input = cx.new(|cx| InputState::new(window, cx).default_value(options.margin.to_string()));
+        sharex_ui::text_undo::number_box(&text_size_input, cx);
+        sharex_ui::text_undo::number_box(&margin_input, cx);
         let file_name_input = cx.new(|cx| InputState::new(window, cx).default_value(watermark::DEFAULT_OUTPUT_FILE_NAME));
         let subscriptions = vec![
             // `OnWatermarkTextChanged`: `NotifyOptionsChanged`.

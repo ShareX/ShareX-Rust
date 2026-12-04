@@ -233,6 +233,8 @@ impl ImageThumbnailerWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let width_input = cx.new(|cx| InputState::new(window, cx).default_value(thumbnailer::DEFAULT_WIDTH.to_string()));
         let height_input = cx.new(|cx| InputState::new(window, cx).default_value(thumbnailer::DEFAULT_HEIGHT.to_string()));
+        sharex_ui::text_undo::number_box(&width_input, cx);
+        sharex_ui::text_undo::number_box(&height_input, cx);
         let file_name_input = cx.new(|cx| InputState::new(window, cx).default_value(thumbnailer::DEFAULT_OUTPUT_FILE_NAME));
         let subscriptions = vec![
             cx.subscribe_in(&width_input, window, |this: &mut Self, state, e: &InputEvent, window, cx| this.dimension_event(true, state, e, window, cx)),
