@@ -8,7 +8,7 @@
 // transforms.bin, transforms.txt, project_cs.sxpe and project_cs.txt, and project_rs.txt from the Rust-written
 // project_rs.sxpe when it is there; io/cs_* with image_io.bin and image_io.txt (decoding io/rs_* too). "bench"
 // instead prints the time to flatten a few document sizes and to rotate, resize and flip a 1920 x 1080 one; "cut"
-// "glyphs", "families" and "heif" write only Part15's, Part16's, Part17's or Part18's files.
+// "glyphs", "families" and "heif" write only Part15's, Part16's, Part17's or Part18's files, and "io" only Part6's.
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
@@ -36,6 +36,11 @@ if (args.Length > 1 && args[1] == "bench")
 
 string output = args.Length > 0 ? args[0] : ".";
 Directory.CreateDirectory(output);
+if (args.Length > 1 && args[1] == "io")
+{
+    Part6.Write(output);
+    return;
+}
 if (args.Length > 1 && args[1] == "cut")
 {
     Part15.Write(output);
