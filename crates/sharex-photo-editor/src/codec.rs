@@ -73,7 +73,9 @@ fn decode(bytes: &[u8], orient: bool) -> Result<Pixmap, String> {
     if wide && let Some(pixmap) = decode_cut_png(bytes) {
         return Ok(pixmap);
     }
-    match decode_whole(bytes, format, orient) {
+    // A JPEG cut off part way keeps the rows Skia's codec decoded; the rest is transparent (#931).
+    let keep_rows = if format == Some(image::ImageFormat::Jpeg) { crate::cut_off_jpeg::jpeg_kept_rows(bytes) } else { None };
+    match decode_rows(bytes, format, orient, keep_rows) {
         // Skia's PNG codec opens a file cut off part way with the rows it read.
         Err(e) if png && !wide => decode_cut_png(bytes).ok_or(e),
         result => result,
@@ -81,6 +83,12 @@ fn decode(bytes: &[u8], orient: bool) -> Result<Pixmap, String> {
 }
 
 fn decode_whole(bytes: &[u8], format: Option<image::ImageFormat>, orient: bool) -> Result<Pixmap, String> {
+    decode_rows(bytes, format, orient, None)
+}
+
+/// [`decode_whole`], with only the top `keep_rows` rows of the decoded image kept (the rest transparent), before the
+/// EXIF orientation turns it, as `SkCodec` fills what it did not decode before `Decode` orients the bitmap.
+fn decode_rows(bytes: &[u8], format: Option<image::ImageFormat>, orient: bool, keep_rows: Option<u32>) -> Result<Pixmap, String> {
     use image::ImageDecoder;
     // Skia opens an icon at its largest entry; the `image` crate would choose by the directory's bit counts.
     let icon;
@@ -103,6 +111,13 @@ fn decode_whole(bytes: &[u8], format: Option<image::ImageFormat>, orient: bool) 
     let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
     let orientation = if orient { decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms) } else { image::metadata::Orientation::NoTransforms };
     let mut image = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
+    if let Some(keep) = keep_rows {
+        let mut rgba = image.into_rgba8();
+        let width = rgba.width() as usize;
+        let start = (keep as usize).min(rgba.height() as usize) * width * 4;
+        rgba.as_mut()[start..].fill(0);
+        image = image::DynamicImage::ImageRgba8(rgba);
+    }
     image.apply_orientation(orientation);
     let decoded = image.into_rgba8();
     let (w, h) = decoded.dimensions();

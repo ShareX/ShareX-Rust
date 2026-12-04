@@ -1333,7 +1333,7 @@ impl UploadersConfig {
 
     pub fn save(&mut self, path: &std::path::Path, backup_folder: Option<&std::path::Path>) -> anyhow::Result<()> {
         self.application_version = sharex_core::settings::SHAREX_VERSION.into();
-        if self.legacy_secrets.is_empty() && !crate::sys::HAS_DPAPI {
+        if self.legacy_secrets.is_empty() && !crate::legacy_secrets::protects() {
             // The legacy file keeps its OAuth secrets and tokens, as C# ShareX writes them (SC-01).
             let _legacy = crate::oauth::legacy_file_guard();
             return sharex_core::settings::save_private(self, path, backup_folder);
@@ -1341,6 +1341,8 @@ impl UploadersConfig {
         let (file, refreshed) = crate::legacy_secrets::prepare_save(self)?;
         let _legacy = crate::oauth::legacy_file_guard();
         sharex_core::settings::save_private(&file, path, backup_folder)?;
+        // A value kept in the secret store that changed was stored under a new id: the old entry goes.
+        crate::legacy_secrets::forget_replaced(&self.legacy_secrets, &refreshed);
         self.legacy_secrets = refreshed;
         Ok(())
     }
@@ -1350,7 +1352,7 @@ impl UploadersConfig {
     /// encrypted again, so a password or a token that was entered is never written in plain text. Serialize it with
     /// [`crate::oauth::legacy_file_guard`] held, as [`Self::save`] and the settings export do.
     pub fn as_saved(&self) -> serde_json::Result<Self> {
-        if self.legacy_secrets.is_empty() && !crate::sys::HAS_DPAPI {
+        if self.legacy_secrets.is_empty() && !crate::legacy_secrets::protects() {
             // Nothing to write back and nothing to encrypt: the settings as they are.
             return Ok(self.clone());
         }

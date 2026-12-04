@@ -32,6 +32,8 @@ mod x11;
 mod linux_platform;
 #[cfg(target_os = "macos")]
 mod macos_dialogs;
+#[cfg(target_os = "macos")]
+mod macos_keypad;
 mod dialog_types;
 // Used by GPUI's text system wrappers on Windows (`windows.rs`, the reordering) and Linux (`linux_platform.rs`, the
 // left-to-right marks), each its own part; tested on every platform.
@@ -44,14 +46,18 @@ pub mod native;
 /// `key` while the event is being dispatched, where GPUI names them otherwise; `None` for any other key.
 /// - X11 and Wayland: GPUI's names already tell them from the main keyboard's +, -, * and /, so this is `None`.
 /// - Windows: GPUI names them "+", "-", "*" and "/" like the main keyboard's, so the thread's key state tells them apart.
-/// - macOS: GPUI names them like the main keyboard's and keeps the `NSEvent`'s keypad flag to itself; reading it means
-///   asking AppKit for the current event, which isn't done yet, so the keypad keys are left alone there.
+/// - macOS: GPUI names them like the main keyboard's and keeps the `NSEvent` to itself, so AppKit's current event's key
+///   code tells them apart (#819).
 pub(crate) fn keypad_operator(key: &str) -> Option<&'static str> {
     #[cfg(windows)]
     {
         windows_keypad::keypad_operator(key)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_keypad::keypad_operator(key)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = key;
         None

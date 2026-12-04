@@ -40,6 +40,7 @@ pub mod items;
 mod json;
 mod codec;
 mod cut_off;
+mod cut_off_jpeg;
 mod sys;
 pub mod kinds;
 pub mod layer;

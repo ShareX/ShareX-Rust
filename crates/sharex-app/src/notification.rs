@@ -492,6 +492,16 @@ pub fn target_monitor(monitors: &[MonitorChoice], monitor: ToastWindowMonitor, d
     chosen.or(primary)
 }
 
+/// The GPUI display (by `display_ids`, in the displays' order) whose id is the monitor's `id`, where both name
+/// displays by the same system id (`shared`: [`crate::sys::DISPLAY_IDS_ARE_CAPTURE_IDS`], macOS). GPUI puts every macOS
+/// display at origin 0, so this is what tells two displays of the same size apart there (#376).
+pub fn display_by_id(id: u32, display_ids: &[u64], shared: bool) -> Option<usize> {
+    if !shared || id == 0 {
+        return None;
+    }
+    display_ids.iter().position(|&d| d == u64::from(id))
+}
+
 /// The GPUI display of a monitor (`logical`: x, y, width, height), by its bounds. macOS reports every display at
 /// origin 0, so there a display of the same size is taken when it is the only one.
 pub fn match_display(logical: (f32, f32, f32, f32), displays: &[Bounds<Pixels>]) -> Option<usize> {
@@ -1386,7 +1396,10 @@ fn placement(config: &NotificationConfig, cx: &App) -> Placement {
         let (x, y, w, h) = monitor.logical;
         let logicals: Vec<_> = monitors.iter().map(|m| m.logical).collect();
         let bounds: Vec<_> = displays.iter().map(|d| d.bounds()).collect();
-        let display = match_display_tolerant(index, &logicals, &bounds).map(|i| &displays[i]);
+        let ids: Vec<u64> = displays.iter().map(|d| u64::from(d.id())).collect();
+        let display = display_by_id(monitor.id, &ids, crate::sys::DISPLAY_IDS_ARE_CAPTURE_IDS)
+            .or_else(|| match_display_tolerant(index, &logicals, &bounds))
+            .map(|i| &displays[i]);
         let area = display.map(|d| d.visible_bounds()).unwrap_or_else(|| Bounds::new(point(px(x), px(y)), size(px(w), px(h))));
         return Placement { area, display: display.map(|d| d.id()), scale: monitor.scale_factor.max(0.1) };
     }
@@ -2262,6 +2275,11 @@ mod tests {
         assert_eq!(match_display((1512.0, 0.0, 1920.0, 1080.0), &mac), Some(1));
         let twins = [b(0.0, 0.0, 1920.0, 1080.0), b(0.0, 0.0, 1920.0, 1080.0)];
         assert_eq!(match_display((1920.0, 0.0, 1920.0, 1080.0), &twins), None);
+        // By id, where GPUI and capture share them (macOS), the twins are told apart (#376); elsewhere ids say nothing.
+        assert_eq!(display_by_id(722, &[69, 722], true), Some(1));
+        assert_eq!(display_by_id(722, &[69, 722], false), None);
+        assert_eq!(display_by_id(0, &[0, 722], true), None);
+        assert_eq!(display_by_id(5, &[69, 722], true), None);
         assert_eq!(match_display((0.0, 0.0, 800.0, 600.0), &windows), None);
     }
 
