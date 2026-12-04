@@ -70,8 +70,12 @@ pub(crate) struct LayersPanel {
     opacity: Entity<InputState>,
     fill: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
-    /// The document and layer the boxes were last set for (`RefreshHeader`).
+    /// The document and layer the boxes were last set for (`RefreshHeader`), or typed into.
     shown_for: Option<(u64, LayerId)>,
+    /// The boxes' values (`NumericUpDown.Value`, a `decimal`) as [`decimal_key`]s, opacity then fill: as last set or
+    /// typed, `None` while a box is empty. A change fires against these, not against a layer (the one shown may not be
+    /// the active one, `PanelFreeze`).
+    values: [Option<String>; 2],
     blend_open: bool,
     drag: Option<LayerDrag>,
     /// Each row's bounds as last drawn, top to bottom (read by the drag and the drop line), the ones this frame's layout
@@ -86,6 +90,9 @@ pub(crate) struct LayersPanel {
     /// The blend combo's drawn width: its list is at least as wide.
     blend_width: Rc<Cell<f32>>,
     scroll: ScrollHandle,
+    /// The new type layer being edited, which has no row until the editing ends
+    /// ([`crate::text_editing::PanelFreeze`]); set only while the panels are drawn.
+    pub(crate) hidden_row: Option<LayerId>,
 }
 
 impl LayersPanel {
@@ -99,10 +106,12 @@ impl LayersPanel {
                 cx.subscribe_in(&state, window, move |v, state, e: &InputEvent, window, cx| match e {
                     // `NumericUpDown`: text that is a number in the range is the value at once.
                     InputEvent::Change => {
-                        if let Ok(n) = state.read(cx).value().trim().parse::<f64>()
-                            && (0.0..=100.0).contains(&n)
-                        {
-                            v.set_layer_percent(which, n, cx);
+                        // Only a box with no text at all has no value: blanks are text that isn't a number.
+                        let text = state.read(cx).value().to_string();
+                        if text.is_empty() {
+                            v.layers.values[which as usize] = None;
+                        } else if let Some(n) = box_value(&text) {
+                            v.set_layer_percent(which, n, decimal_key(&text), cx);
                         }
                     }
                     // `OnLostFocus` shows the value again.
@@ -120,6 +129,7 @@ impl LayersPanel {
             fill,
             _subscriptions: subscriptions,
             shown_for: None,
+            values: [None, None],
             blend_open: false,
             drag: None,
             rows: Default::default(),
@@ -130,6 +140,7 @@ impl LayersPanel {
             adjust: Default::default(),
             blend_width: Default::default(),
             scroll: ScrollHandle::new(),
+            hidden_row: None,
         }
     }
 
@@ -303,44 +314,68 @@ impl PhotoEditorWindow {
     }
 
     /// The opacity or fill box changed to `value` percent.
-    fn set_layer_percent(&mut self, which: Percent, value: f64, cx: &mut Context<Self>) {
+    fn set_layer_percent(&mut self, which: Percent, value: f64, key: String, cx: &mut Context<Self>) {
+        // `ValueChanged` fires when the box's value changes (from empty too), and sets the active layer's, which may not
+        // be the layer the box was set for while a new type layer's text is edited.
+        if self.layers.values[which as usize].as_ref() == Some(&key) {
+            return;
+        }
+        self.layers.values[which as usize] = Some(key);
         let Some(entry) = self.active_entry_mut() else { return };
         let Some(layer) = entry.doc.active_mut() else { return };
         let field = match which {
             Percent::Opacity => &mut layer.opacity,
             Percent::Fill => &mut layer.fill_opacity,
         };
-        // `ValueChanged` fires when the value differs from the one shown (the rounded percentage).
-        if (*field as f64 * 100.0).round() == value {
-            return;
-        }
-        *field = (value / 100.0) as f32;
+        // `(float)v / 100`: the value made a float first.
+        *field = value as f32 / 100.0;
+        let stored = *field;
         self.commit_layers(if which == Percent::Opacity { s::LayersPanel_OpacityChange } else { s::LayersPanel_FillOpacityChange }, cx);
+        // The box now shows the layer it changed: its typed text stays while it has the keyboard (the commit may show
+        // another layer in the header, `PanelFreeze`), and its value is the layer's rounded (halves to even), as
+        // `RefreshHeader` sets it.
+        self.layers.shown_for = self.active.and_then(|i| self.docs[i].doc.active_layer.map(|l| (self.docs[i].id, l)));
+        self.layers.values[which as usize] = Some(decimal_key(&format!("{}", f64::from(stored * 100.0).round_ties_even())));
     }
 
     /// Up and Down in a number box: the value by 1 within 0 to 100 (`Increment`).
     fn step_layer_percent(&mut self, which: Percent, up: bool, window: &mut Window, cx: &mut Context<Self>) {
         let state = if which == Percent::Opacity { self.layers.opacity.clone() } else { self.layers.fill.clone() };
-        // `NumericUpDown` doesn't spin while its text isn't a value in its range (`SetValidSpinDirection`).
-        let Some(now) = state.read(cx).value().trim().parse::<f64>().ok().filter(|n| (0.0..=100.0).contains(n)) else { return };
+        // `NumericUpDown` doesn't spin while its text isn't a value in its range (`SetValidSpinDirection`); from an empty
+        // box, Up goes to its Minimum and Down to its Maximum (`OnIncrement`, `OnDecrement`).
+        let text = state.read(cx).value().to_string();
+        let now = if text.is_empty() {
+            None
+        } else {
+            let Some(n) = box_value(&text) else { return };
+            Some(n)
+        };
         if self.active_doc().and_then(|d| d.active()).is_none() {
             return;
         }
-        let next = (now + if up { 1.0 } else { -1.0 }).clamp(0.0, 100.0);
-        state.update(cx, |s, cx| s.set_value(format!("{next}"), window, cx));
-        self.set_layer_percent(which, next, cx);
+        let next = match now {
+            Some(now) => (now + if up { 1.0 } else { -1.0 }).clamp(0.0, 100.0),
+            None => if up { 0.0 } else { 100.0 },
+        };
+        let text = format!("{next}");
+        state.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+        self.set_layer_percent(which, next, decimal_key(&text), cx);
     }
 
     /// `RefreshHeader`'s boxes: the active layer's values, unless a box is being typed in for the same layer.
     fn sync_layer_boxes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.active.and_then(|i| self.docs[i].doc.active_layer.map(|l| (self.docs[i].id, l)));
-        let values = self.active_doc().and_then(|d| d.active()).map(|l| ((l.opacity * 100.0).round(), (l.fill_opacity * 100.0).round()));
+        // `Math.Round`: halves to even.
+        let values = self.active_doc().and_then(|d| d.active()).map(|l| (f64::from(l.opacity * 100.0).round_ties_even(), f64::from(l.fill_opacity * 100.0).round_ties_even()));
         let same_layer = now == self.layers.shown_for;
-        for (state, value) in [(self.layers.opacity.clone(), values.map(|v| v.0)), (self.layers.fill.clone(), values.map(|v| v.1))] {
+        for (k, (state, value)) in [(self.layers.opacity.clone(), values.map(|v| v.0)), (self.layers.fill.clone(), values.map(|v| v.1))].into_iter().enumerate() {
             let text = value.map(|v| format!("{v}")).unwrap_or_default();
             let typing = state.read(cx).focus_handle(cx).is_focused(window);
-            if (!typing || !same_layer) && state.read(cx).value().trim() != text {
-                state.update(cx, |s, cx| s.set_value(text, window, cx));
+            if !typing || !same_layer {
+                self.layers.values[k] = value.map(|v| decimal_key(&format!("{v}")));
+                if state.read(cx).value().trim() != text {
+                    state.update(cx, |s, cx| s.set_value(text, window, cx));
+                }
             }
         }
         self.layers.shown_for = now;
@@ -376,27 +411,29 @@ impl PhotoEditorWindow {
     /// The header (`header`): the blend combo, Opacity and its box over Lock with its buttons, Fill and its box.
     fn layers_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let has_doc = self.active.is_some();
-        let active = self.active_doc().and_then(|d| d.active()).map(|l| (l.blend_mode, l.is_group(), [l.lock_transparency, l.lock_pixels, l.lock_position, l.lock_all]));
-        let blend = self.blend_combo(active.map(|a| a.0), active.is_some_and(|a| a.1), window, cx);
+        let active = self.active_doc().and_then(|d| d.active()).map(|l| (l.blend_mode, [l.lock_transparency, l.lock_pixels, l.lock_position, l.lock_all], l.id()));
+        let blend = self.blend_combo(active.map(|a| a.0), window, cx);
         let opacity = self.percent_box(Percent::Opacity, has_doc, window, cx);
         let fill = self.percent_box(Percent::Fill, has_doc, window, cx);
         let percent = || label("%").text_color(hsla(c::TEXT_DIM));
-        // `RefreshHeader` adds the lock buttons only for an active layer.
-        let locks = active.map(|a| a.2).map(|on| {
+        // `RefreshHeader` adds the lock buttons only for an active layer, each changing the layer it was made for (the
+        // panel shows the one active before a new type layer while its text is edited, `PanelFreeze`); the blend combo
+        // and the boxes change the document's active layer when they change, as C#'s do.
+        let locks = active.map(|a| (a.1, a.2)).map(|(on, id)| {
             let buttons = [
                 (s::LayersPanel_LockTransparentPixels, icons::LOCK_TRANSPARENCY),
                 (s::LayersPanel_LockImagePixels, icons::LOCK_PIXELS),
                 (s::LayersPanel_LockPosition, icons::LOCK_POSITION),
                 (s::LayersPanel_LockAll, icons::LOCK),
             ];
-            buttons.into_iter().enumerate().map(move |(n, (tip, key))| (n, tr(tip), key, on[n]))
+            buttons.into_iter().enumerate().map(move |(n, (tip, key))| (n, tr(tip), key, on[n], id))
         });
-        let locks = div().flex_1().min_w_0().flex().items_center().children(locks.into_iter().flatten().map(|(n, tip, key, checked)| {
+        let locks = div().flex_1().min_w_0().flex().items_center().children(locks.into_iter().flatten().map(|(n, tip, key, checked, id)| {
             controls::icon_button(("pe-layer-lock", n), tip, key, 16.0, (24.0, 22.0), checked)
                 .tip_styled(tip, crate::window::tooltip_style())
                 .on_click(cx.listener(move |v, _, _, cx| {
                     let Some(entry) = v.active_entry_mut() else { return };
-                    let Some(layer) = entry.doc.active_mut() else { return };
+                    let Some(layer) = entry.doc.find_layer_mut(id) else { return };
                     let field = match n {
                         0 => &mut layer.lock_transparency,
                         1 => &mut layer.lock_pixels,
@@ -421,7 +458,7 @@ impl PhotoEditorWindow {
     }
 
     /// The blend combo (`_blend`, at least 110 wide, stretched) and its list when open.
-    fn blend_combo(&mut self, mode: Option<LayerBlendMode>, group: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn blend_combo(&mut self, mode: Option<LayerBlendMode>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let items = blend_items();
         let selected = mode.and_then(|m| items.iter().position(|i| *i == m));
         let text = mode.map(|m| tr(m.name_key()).to_string()).unwrap_or_default();
@@ -433,7 +470,7 @@ impl PhotoEditorWindow {
         let select: crate::combo_list::Select = Rc::new(sharex_ui::fields::by_value(cx, move |v: &mut Self, j: usize, _, cx| {
             v.layers.blend_open = false;
             if let Some(m) = blend_items().get(j).copied() {
-                v.set_blend_mode(m, group, cx);
+                v.set_blend_mode(m, cx);
             }
             cx.notify();
         }));
@@ -450,14 +487,28 @@ impl PhotoEditorWindow {
         crate::combo_list::element(spec, self.layers.blend_width.clone(), set_open, select, window, cx).flex_1().min_w(px(110.0)).into_any_element()
     }
 
-    /// A blend mode picked in the list: Pass Through is for groups only; a change is recorded.
-    fn set_blend_mode(&mut self, mode: LayerBlendMode, group: bool, cx: &mut Context<Self>) {
-        if mode == LayerBlendMode::PassThrough && !group {
+    /// The layer the header shows: the document's active one, or while a new type layer's text is edited the one that
+    /// was active before it (`PanelFreeze`).
+    fn header_layer(&self) -> Option<&Layer> {
+        let i = self.active?;
+        let doc = &self.docs[i].doc;
+        match self.frozen_layers(i) {
+            Some((_, Some(focus))) => focus.active.and_then(|id| doc.find_layer(id)),
+            _ => doc.active(),
+        }
+    }
+
+    /// A blend mode picked in the list, for the document's active layer as it is then (`_blend.SelectionChanged`):
+    /// Pass Through is for groups only; a change is recorded.
+    fn set_blend_mode(&mut self, mode: LayerBlendMode, cx: &mut Context<Self>) {
+        // `SelectionChanged` fires when the item differs from the one shown, which may be another layer's while a new
+        // type layer's text is edited.
+        if self.header_layer().is_some_and(|l| l.blend_mode == mode) {
             return;
         }
         let Some(entry) = self.active_entry_mut() else { return };
         let Some(layer) = entry.doc.active_mut() else { return };
-        if layer.blend_mode == mode {
+        if mode == LayerBlendMode::PassThrough && !layer.is_group() {
             return;
         }
         layer.blend_mode = mode;
@@ -515,7 +566,8 @@ impl PhotoEditorWindow {
         if let Some(i) = self.active {
             let entry = &mut self.docs[i];
             let (doc, thumbs) = (&entry.doc, &mut entry.thumbs);
-            let list = doc.layer_list_top_down();
+            let hidden = self.layers.hidden_row;
+            let list: Vec<(LayerId, usize)> = doc.layer_list_top_down().into_iter().filter(|(l, _)| Some(*l) != hidden).collect();
             let shown: std::collections::HashSet<LayerId> = list.iter().map(|(l, _)| *l).collect();
             let masked: std::collections::HashSet<LayerId> = list.iter().filter(|(l, _)| doc.find_layer(*l).is_some_and(|l| l.mask.is_some())).map(|(l, _)| *l).collect();
             thumbs.retain(&shown, &masked);
@@ -589,6 +641,7 @@ impl PhotoEditorWindow {
         if e.button == MouseButton::Right {
             if !is_selected(&self.docs[i].doc, id) {
                 select_layer(&mut self.docs[i].doc, id, false, false);
+                self.panels_refreshed(crate::text_editing::Refresh::Tabs);
             }
             self.open_layer_menu(e.position, window, cx);
             cx.notify();
@@ -603,6 +656,8 @@ impl PhotoEditorWindow {
         }
         let m = e.modifiers;
         select_layer(&mut self.docs[i].doc, id, m.control, m.shift);
+        // `SelectLayer` ends in `RefreshPanelsExcept(this)`.
+        self.panels_refreshed(crate::text_editing::Refresh::Tabs);
         self.layers.drag = Some(LayerDrag { doc: self.docs[i].id, layer: id, start_y: f32::from(e.position.y), dragging: false, drop: None, over_trash: false });
         cx.notify();
     }
@@ -893,6 +948,8 @@ fn layer_row(
                     {
                         g.expanded = !g.expanded;
                     }
+                    // The panel's own `Refresh`.
+                    v.panels_refreshed(crate::text_editing::Refresh::LayersPanel);
                     cx.notify();
                 })),
         );
@@ -954,6 +1011,7 @@ fn layer_row(
                     } else {
                         doc.active_layer = Some(id);
                         doc.editing_mask = true;
+                        v.panels_refreshed(crate::text_editing::Refresh::All);
                         cx.notify();
                     }
                 })),
@@ -1031,8 +1089,62 @@ fn layer_row(
         .into_any_element()
 }
 
+/// A number box's text as its value, when it is a number from 0 to 100: as a `decimal` (`ValidateValue`), so
+/// `100.000000000000001` is out of range though an f64 reads it as 100.
+pub(crate) fn box_value(text: &str) -> Option<f64> {
+    let n = text.trim().parse::<f64>().ok().filter(|n| (0.0..=100.0).contains(n))?;
+    let key = decimal_key(text);
+    let (int, frac) = key.split_once('.').unwrap_or((&key, ""));
+    let over = int == "100" && !frac.is_empty();
+    (!key.starts_with('-') && !over).then_some(n)
+}
+
+/// A number box's text as its `decimal` value compares: plain digits with no leading zeros before the point nor
+/// trailing zeros after it, so `50.0` and `050` are `50` and `50.000000000000001` isn't (an f64 can't tell it from 50).
+/// Other forms (an exponent) fall back to the number as an f64 prints it.
+pub(crate) fn decimal_key(text: &str) -> String {
+    let t = text.trim();
+    let (negative, digits) = match t.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, t.strip_prefix('+').unwrap_or(t)),
+    };
+    let (int, frac) = digits.split_once('.').unwrap_or((digits, ""));
+    let plain = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if int.is_empty() && frac.is_empty() || !plain(int) || !plain(frac) {
+        return t.parse::<f64>().map(|v| format!("{v}")).unwrap_or_else(|_| t.to_string());
+    }
+    let int = match int.trim_start_matches('0') {
+        "" => "0",
+        int => int,
+    };
+    let frac = frac.trim_end_matches('0');
+    let body = if frac.is_empty() { int.to_string() } else { format!("{int}.{frac}") };
+    if negative && body != "0" { format!("-{body}") } else { body }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_box_value_compares_as_a_decimal() {
+        use super::decimal_key as key;
+        for (a, b) in [("50", "50.0"), ("50", "050"), ("50", " 50 "), ("0", "-0"), ("0", ".0"), ("47.4", "47.40"), ("17", "+17")] {
+            assert_eq!(key(a), key(b), "{a} {b}");
+        }
+        for (a, b) in [("50", "50.000000000000001"), ("47", "47.4"), ("14", "14.5")] {
+            assert_ne!(key(a), key(b), "{a} {b}");
+        }
+        assert_eq!(key("5e1"), "50");
+        use super::box_value as value;
+        assert_eq!(value("100"), Some(100.0));
+        assert_eq!(value("100.000"), Some(100.0));
+        assert_eq!(value("0"), Some(0.0));
+        assert_eq!(value("-0"), Some(0.0));
+        assert_eq!(value("47.4"), Some(47.4));
+        for out in ["100.000000000000001", "-0.000000000000001", "101", "-1", "", " ", "abc"] {
+            assert_eq!(value(out), None, "{out}");
+        }
+    }
+
     use super::*;
     use sharex_photo_editor::geometry::PointI;
     use sharex_photo_editor::surface::Surface;
