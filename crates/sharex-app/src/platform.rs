@@ -274,6 +274,41 @@ pub fn work_area_on(monitor: (i32, i32, i32, i32), work: Option<(i32, i32, i32, 
     if right > left && bottom > top { (left, top, right - left, bottom - top) } else { monitor }
 }
 
+/// The work area of `monitor` in GPUI's logical pixels, for a window that places itself in it (the notification, the
+/// Drag and drop window): GPUI's `visible_bounds` is the whole screen on X11, so a bottom panel covers what is placed
+/// against the edge. In the monitor's own logical coordinates: GPUI's X11 display is the whole screen, so its origin is
+/// not the monitor's. `None` where the desktop gives no work area (Windows and macOS, whose `visible_bounds` is it
+/// already; Wayland) or the monitor has no panel: the caller keeps the display's own.
+pub fn logical_work_area(monitor: &sharex_capture::MonitorInfo) -> Option<gpui::Bounds<gpui::Pixels>> {
+    let work = sharex_ui::native::work_area()?;
+    let bounds = (monitor.bounds.x, monitor.bounds.y, monitor.bounds.width as i32, monitor.bounds.height as i32);
+    let origin = gpui::point(gpui::px(monitor.logical.0), gpui::px(monitor.logical.1));
+    logical_area(bounds, work_area_on(bounds, Some(work)), origin, monitor.scale_factor)
+        .map(|(x, y, w, h)| gpui::Bounds::new(gpui::point(gpui::px(x), gpui::px(y)), gpui::size(gpui::px(w), gpui::px(h))))
+}
+
+/// [`logical_work_area`] of the primary monitor; nothing is enumerated where the desktop gives no work area.
+pub fn primary_logical_work_area() -> Option<gpui::Bounds<gpui::Pixels>> {
+    sharex_ui::native::work_area()?;
+    let monitors = sharex_capture::monitors().ok()?;
+    monitors.iter().find(|m| m.primary).or(monitors.first()).and_then(logical_work_area)
+}
+
+/// `work`, a part of the monitor `bounds` in desktop pixels, in logical pixels from the display's `origin`; `None`
+/// when it is the whole monitor.
+fn logical_area(bounds: (i32, i32, i32, i32), work: (i32, i32, i32, i32), origin: gpui::Point<gpui::Pixels>, scale: f32) -> Option<(f32, f32, f32, f32)> {
+    if work == bounds {
+        return None;
+    }
+    let scale = scale.max(0.1);
+    Some((
+        f32::from(origin.x) + (work.0 - bounds.0) as f32 / scale,
+        f32::from(origin.y) + (work.1 - bounds.1) as f32 / scale,
+        work.2 as f32 / scale,
+        work.3 as f32 / scale,
+    ))
+}
+
 /// Whether a mouse button is down right now (Windows), for closing menus on a click anywhere.
 pub fn any_mouse_button_down() -> bool {
     #[cfg(target_os = "windows")]
@@ -302,7 +337,21 @@ pub fn small_icon_size() -> (u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::work_area_on;
+    use super::{logical_area, work_area_on};
+    use gpui::{point, px};
+
+    #[test]
+    fn a_work_area_in_logical_pixels_starts_where_the_display_does() {
+        // One 1920x1080 screen with a 25 px panel along the bottom (the openbox margin of the issue): the toast's
+        // bottom edge must end at 1055, not 1080.
+        assert_eq!(logical_area((0, 0, 1920, 1080), (0, 0, 1920, 1055), point(px(0.0), px(0.0)), 1.0), Some((0.0, 0.0, 1920.0, 1055.0)));
+        // The second of two monitors of different sizes: the work area is cut to it and shifted by its display's origin.
+        assert_eq!(logical_area((1920, 0, 1280, 1024), (1920, 30, 1280, 994), point(px(1920.0), px(0.0)), 1.0), Some((1920.0, 30.0, 1280.0, 994.0)));
+        // At 2x the display's logical pixels are half the desktop pixels.
+        assert_eq!(logical_area((0, 0, 3840, 2160), (0, 0, 3840, 2110), point(px(0.0), px(0.0)), 2.0), Some((0.0, 0.0, 1920.0, 1055.0)));
+        // No panel on this monitor (or no work area at all): the display's own area stays.
+        assert_eq!(logical_area((0, 0, 1920, 1080), (0, 0, 1920, 1080), point(px(0.0), px(0.0)), 1.0), None);
+    }
 
     #[test]
     fn the_work_area_is_cut_to_the_monitor() {
