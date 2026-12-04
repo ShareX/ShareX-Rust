@@ -59,8 +59,16 @@ pub type ImageAction = std::rc::Rc<dyn Fn(image::RgbaImage, &mut App)>;
 /// Asks the host for a screenshot; it calls back with the image, or `None` when the capture was cancelled.
 pub type CaptureRequest = std::rc::Rc<dyn Fn(Box<dyn FnOnce(Option<image::RgbaImage>, &mut App)>, &mut App)>;
 
+/// `SaveImageRequested`: the host saves the image, to the editor's file or, without one, where it chooses, and
+/// returns where; `None` when nothing was saved.
+pub type SaveRequest = std::rc::Rc<dyn Fn(image::RgbaImage, Option<PathBuf>, &mut App) -> Option<PathBuf>>;
+
+/// `SaveImageAsRequested`: the host asks where to save (its own dialog) and saves there, then calls back with the
+/// path, or `None` when the dialog was cancelled or the save failed.
+pub type SaveAsRequest = std::rc::Rc<dyn Fn(image::RgbaImage, Option<PathBuf>, Box<dyn FnOnce(Option<PathBuf>, &mut App)>, &mut App)>;
+
 /// The services of `ImageEditorCallbacks`: each is offered (its button or menu item enabled or shown) only when the
-/// host gives it.
+/// host gives it. Copy, save and save as fall back to the editor's own without the host's.
 #[derive(Clone, Default)]
 pub struct HostServices {
     pub pin: Option<ImageAction>,
@@ -68,6 +76,10 @@ pub struct HostServices {
     pub upload: Option<ImageAction>,
     pub capture_region: Option<CaptureRequest>,
     pub capture_fullscreen: Option<CaptureRequest>,
+    /// `CopyImageRequested`: the host's copy, with its clipboard settings.
+    pub copy: Option<ImageAction>,
+    pub save: Option<SaveRequest>,
+    pub save_as: Option<SaveAsRequest>,
 }
 
 impl std::fmt::Debug for HostServices {
@@ -76,6 +88,9 @@ impl std::fmt::Debug for HostServices {
             .field("pin", &self.pin.is_some())
             .field("print", &self.print.is_some())
             .field("upload", &self.upload.is_some())
+            .field("copy", &self.copy.is_some())
+            .field("save", &self.save.is_some())
+            .field("save_as", &self.save_as.is_some())
             .field("capture_region", &self.capture_region.is_some())
             .field("capture_fullscreen", &self.capture_fullscreen.is_some())
             .finish()
@@ -935,6 +950,14 @@ impl EditorView {
 
     pub fn copy_to_clipboard(&mut self, cx: &mut Context<Self>) {
         let image = self.exported();
+        // `HasHostCopyHandler`: the host copies it, as the rest of ShareX copies images.
+        if let Some(copy) = self.config.services.copy.clone() {
+            copy(image, cx);
+            if !self.editor.options.auto_close_editor_on_task {
+                self.notify(Some(sharex_icons::app::CLIPBOARD), tr(s::MainViewModel_ImageCopiedToClipboard), cx);
+            }
+            return;
+        }
         match arboard::Clipboard::new().and_then(|mut c| {
             c.set_image(arboard::ImageData { width: image.width() as usize, height: image.height() as usize, bytes: image.into_raw().into() })
         }) {
@@ -1144,6 +1167,27 @@ impl EditorView {
     }
 
     fn save_then(&mut self, save_as: bool, close: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // `HasHostSaveHandler`: the host saves, to the file or, without one, a new file in its screenshots folder.
+        if !save_as && let Some(save) = self.config.services.save.clone() {
+            if let Some(path) = save(self.exported(), self.file_path.clone(), cx) {
+                self.saved_to(path, window, cx);
+                if close {
+                    self.close_now(window, cx);
+                }
+            }
+            return;
+        }
+        // `HasHostSaveAsHandler`: the host asks where, in its own save dialog.
+        if save_as && let Some(save_as) = self.config.services.save_as.clone() {
+            let this = cx.entity().downgrade();
+            let handle = window.window_handle();
+            let done = Box::new(move |path: Option<PathBuf>, cx: &mut App| {
+                let Some(path) = path else { return };
+                let _ = handle.update(cx, |_, window, cx| this.update(cx, |v, cx| v.saved_to(path, window, cx)));
+            });
+            save_as(self.exported(), self.file_path.clone(), done, cx);
+            return;
+        }
         let target = if save_as { None } else { self.file_path.clone() };
         match target {
             Some(path) => {
@@ -1179,17 +1223,32 @@ impl EditorView {
         }
     }
 
+    /// The host saved the image to `path`: it is the editor's file now, with nothing left unsaved
+    /// (`vm.ImageFilePath = savedPath; vm.IsDirty = false`), and `ShowSaveNotification` says where.
+    fn saved_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.saved_edits = self.editor.edit_count();
+        self.saved_notification(&path, cx);
+        self.file_path = Some(path);
+        window.set_window_title(&self.title());
+        cx.notify();
+    }
+
+    /// `ShowSaveNotification`: "Image saved to file" and the path, unless the editor closes after the action.
+    fn saved_notification(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        if !self.editor.options.auto_close_editor_on_task {
+            let line = tr(s::MainViewModel_FilePathFormat).replace("{0}", &path.display().to_string());
+            self.notify(Some(sharex_icons::app::SAVE), &format!("{}
+{line}", tr(s::MainViewModel_ImageSavedToFile)), cx);
+        }
+    }
+
     fn write_to(&mut self, path: PathBuf, cx: &mut Context<Self>) -> bool {
         let image = self.exported();
         let result = sharex_imaging::save_image(&image, &path);
         match result {
             Ok(()) => {
                 self.saved_edits = self.editor.edit_count();
-                if !self.editor.options.auto_close_editor_on_task {
-                    let line = tr(s::MainViewModel_FilePathFormat).replace("{0}", &path.display().to_string());
-                    self.notify(Some(sharex_icons::app::SAVE), &format!("{}
-{line}", tr(s::MainViewModel_ImageSavedToFile)), cx);
-                }
+                self.saved_notification(&path, cx);
                 true
             }
             Err(e) => {
