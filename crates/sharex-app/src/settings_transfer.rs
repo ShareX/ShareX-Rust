@@ -168,7 +168,7 @@ fn current_files(state: &AppState) -> [PathBuf; 4] {
     [
         state.paths.application_config_file(),
         state.paths.hotkeys_config_file(hotkeys),
-        state.paths.uploaders_config_file(uploaders),
+        state.paths.uploaders_config_file_for(&state.config),
         state.paths.file_type_routes_file(uploaders),
     ]
 }
@@ -226,7 +226,12 @@ pub fn apply_import(state: &mut AppState, prepared: PreparedImport, secrets: &dy
         }
         None => None,
     };
-    let targets = current_files(state);
+    let mut targets = current_files(state);
+    // The uploaders go where the settings in use after the import read them: a backup can turn the machine-specific
+    // uploaders file on or off (`UseMachineSpecificUploadersConfig`).
+    if let Some((config, _)) = &application {
+        targets[2] = state.paths.uploaders_config_file_for(config);
+    }
     let [application_file, hotkeys_file, uploaders_file, _] = targets.clone();
 
     // 1. Back up every target that exists, whether the backup replaces it or not.
@@ -333,10 +338,13 @@ fn undo_sealing(secrets: &dyn SecretStore, sealed: &[(String, Option<String>)]) 
 /// cannot be saved the files are put back and nothing changes.
 pub fn reset(state: &mut AppState) -> Result<Outcome, TransferError> {
     let mut outcome = Outcome::default();
-    let [application_file, hotkeys_file, uploaders_file, _] = current_files(state);
+    let [application_file, hotkeys_file, _, _] = current_files(state);
     let mut config = ApplicationConfig::default();
     config.custom_hotkeys_config_path = state.config.custom_hotkeys_config_path.clone();
     config.custom_uploaders_config_path = state.config.custom_uploaders_config_path.clone();
+    // The uploaders file the default settings read (`UploadersConfigFilePath` after `LoadApplicationConfig`): the
+    // shared one, even when a machine-specific one was in use, which stays as it is.
+    let uploaders_file = state.paths.uploaders_config_file_for(&config);
     let mut hotkeys = HotkeysConfig::default();
     let mut uploaders = UploadersConfig::default();
     if !state.paths.sandbox {
@@ -719,6 +727,22 @@ mod tests {
         // A fresh start sees the reset settings and the same destinations.
         let again = state(&dir, false);
         assert!(again.config.show_tray && again.routes.snapshot().instances.len() == 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reset_with_a_machine_specific_uploaders_file_resets_the_shared_one_the_defaults_read() {
+        let dir = temp_dir("reset-machine-uploaders");
+        let Some(machine) = sharex_core::paths::machine_specific_uploaders_config_name(&sharex_core::sys::machine_name()) else { return };
+        std::fs::write(dir.join("ApplicationConfig.json"), r#"{"ApplicationVersion":"22.4.0","UseMachineSpecificUploadersConfig":true}"#).unwrap();
+        std::fs::write(dir.join("UploadersConfig.json"), r#"{"ImgurThumbnailType":"Large_Thumbnail"}"#).unwrap();
+        std::fs::write(dir.join(&machine), r#"{"ImgurThumbnailType":"Large_Thumbnail"}"#).unwrap();
+        let mut current = state(&dir, false);
+        reset(&mut current).unwrap();
+        assert!(!current.config.use_machine_specific_uploaders_config);
+        // A fresh start reads the shared file, which no longer holds the old settings; the machine's own stays.
+        assert!(!std::fs::read_to_string(dir.join("UploadersConfig.json")).unwrap().contains("Large_Thumbnail"));
+        assert!(std::fs::read_to_string(dir.join(&machine)).unwrap().contains("Large_Thumbnail"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

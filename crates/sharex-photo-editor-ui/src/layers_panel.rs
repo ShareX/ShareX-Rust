@@ -1004,7 +1004,7 @@ impl PhotoEditorWindow {
     /// Opens a menu at `at` in the dock's menu slot: a context menu, or a button's flyout (`Popup` light dismiss).
     pub(crate) fn open_flyout(&mut self, at: Point<Pixels>, entries: Vec<FlyoutEntry>, context: bool, cx: &mut Context<Self>) {
         let entries = Rc::new(entries);
-        let look = crate::menu_bar::menu_look(cx);
+        let look = if context { crate::menu_bar::context_menu_look(cx) } else { crate::menu_bar::menu_look(cx) };
         let close_view = cx.entity().downgrade();
         let menu = cx.new(move |_| {
             FlyoutMenu::new(

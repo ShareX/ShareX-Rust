@@ -219,6 +219,16 @@ pub mod fonts {
         include_bytes!("../assets/fonts/Inter-Bold.ttf"),
     ];
 
+    /// The font a password box draws its mask in while it has text: C#'s `PasswordChar="●"` (U+25CF) in Inter. GPUI
+    /// Kit's masked input draws a fixed U+2022 (•) per character and has no setting for it; this font, built from
+    /// Inter by `scripts/password-mask-font.py`, draws U+2022 as Inter's ● with its advance and has Inter's vertical
+    /// metrics, so the box only changes the look of its dots (#698). It also keeps Inter's `m`, which GPUI's macOS and
+    /// Linux text systems ask every font for. The kit still lays out, selects and hides the value from the clipboard and
+    /// from assistive technology as it does in any masked box.
+    pub const PASSWORD_MASK: &str = "ShareX Password Mask";
+    /// The file of [`PASSWORD_MASK`], a modified Inter under the same SIL Open Font License (`assets/fonts/Inter-LICENSE.txt`).
+    pub static PASSWORD_MASK_FILE: &[u8] = include_bytes!("../assets/fonts/ShareXPasswordMask.ttf");
+
     struct Loaded;
     impl gpui::Global for Loaded {}
 
@@ -227,7 +237,8 @@ pub mod fonts {
         if cx.has_global::<Loaded>() {
             return;
         }
-        if let Err(e) = cx.text_system().add_fonts(FILES.iter().map(|f| Cow::Borrowed(*f)).collect()) {
+        let files = FILES.iter().chain([&PASSWORD_MASK_FILE]).map(|f| Cow::Borrowed(*f)).collect();
+        if let Err(e) = cx.text_system().add_fonts(files) {
             log::error!("loading the bundled fonts failed: {e:#}");
         }
         cx.set_global(Loaded);

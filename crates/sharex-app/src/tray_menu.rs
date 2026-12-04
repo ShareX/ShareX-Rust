@@ -296,9 +296,19 @@ pub fn show(physical: (i32, i32), cx: &mut App) {
         return;
     }
     let menu = cx.new(|_| FlyoutMenu::new("tray-menu", crate::menus::tray_menu, |_, cx| close(cx)).to_window_edges());
-    if let Some(place) = place_at(physical) {
-        open_menu(place, menu, cx);
+    let Some(place) = place_at(physical) else { return };
+    open_menu(place, menu.clone(), cx);
+    // `TrayAutoExpandCaptureMenu`: the first item's submenu (Capture) opens with the menu.
+    if crate::state::AppState::get(cx).config.tray_auto_expand_capture_menu
+        && let Some(index) = first_item(&crate::menus::tray_menu(cx))
+    {
+        menu.update(cx, |menu, cx| menu.open_submenu(index, cx));
     }
+}
+
+/// The first item of a menu, past any separators (`menu.Items.OfType<MenuItem>().FirstOrDefault()`).
+fn first_item(entries: &[FlyoutEntry]) -> Option<usize> {
+    entries.iter().position(|e| matches!(e, FlyoutEntry::Item(_)))
 }
 
 /// Opens a `ContextMenu` style menu in the same popup window, for windows too small to hold their own context menu
@@ -447,6 +457,14 @@ fn to_logical(physical: (i32, i32)) -> Option<Point<Pixels>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_item_is_past_any_separators() {
+        let capture = || FlyoutEntry::parent("Capture", "", |_| Vec::new());
+        assert_eq!(first_item(&[capture(), FlyoutEntry::Separator]), Some(0));
+        assert_eq!(first_item(&[FlyoutEntry::Separator, capture()]), Some(1));
+        assert_eq!(first_item(&[FlyoutEntry::Separator]), None);
+    }
 
     #[test]
     fn only_windows_keeps_the_menu_window() {

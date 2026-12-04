@@ -40,7 +40,7 @@ pub fn try_run(args: &[String]) -> Option<i32> {
     let backup = paths.backup_folder();
     let app_config: ApplicationConfig = settings::load(&paths.application_config_file(), Some(&backup));
     let custom_dir = app_config.custom_uploaders_config_path.as_deref().unwrap_or("");
-    let uploaders_path = paths.uploaders_config_file(custom_dir);
+    let uploaders_path = paths.uploaders_config_file_for(&app_config);
     let uploaders = UploadersConfig::load(&uploaders_path, Some(&backup));
     let routes_store = RouteStore::load(paths.file_type_routes_file(custom_dir), paths.sandbox);
     let secret_store = PlatformSecretStore::for_personal_folder(&paths.personal_folder);

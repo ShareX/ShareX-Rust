@@ -398,6 +398,8 @@ pub struct Slot {
     /// A left press that began in the box, whose release opens a code menu wherever it is.
     left_press: bool,
     bounds: Option<Bounds<Pixels>>,
+    /// The box a flyout opened from the keyboard goes below, when it isn't the input ([`TextBoxMenu::keyboard_anchor`]).
+    anchor: Option<Bounds<Pixels>>,
     /// The text box part of the frame the box is in ([`frame_region`]), if it is in one.
     frame: Option<Bounds<Pixels>>,
     /// What of the window the box is drawn in (its scroll viewers' clip), where a press can reach it.
@@ -688,6 +690,7 @@ pub struct TextBoxMenu {
     element: Option<AnyElement>,
     target: Target,
     kind: Kind,
+    anchor: Option<Rc<dyn Fn() -> Option<Bounds<Pixels>>>>,
 }
 
 /// An `Input` with the text box flyout. Its [`crate::fields::watermark`], if it has one, reaches assistive technology
@@ -726,6 +729,7 @@ impl RenderOnce for WatermarkedInput {
         if input.style().text.color.is_none() {
             input = input.text_color(window.text_style().color);
         }
+        input = password_mask(input, self.state.read(cx));
         let watermark = crate::a11y::take_watermark(self.state.entity_id()).filter(|w| !w.is_empty() && self.state.read(cx).value().is_empty());
         // The `Input` is rendered here whether or not there is a watermark: as a component of its own it would add its
         // own id scope, and the editor's node would change identity when the box empties or fills.
@@ -737,6 +741,18 @@ impl RenderOnce for WatermarkedInput {
             self.state.update(cx, |s, cx| s.set_placeholder(SharedString::default(), window, cx));
         }
         element
+    }
+}
+
+/// A password box with text draws its mask in [`crate::fonts::PASSWORD_MASK`], so each character shows as C#'s `●`
+/// where GPUI Kit's masked input draws `•` (#698). Only the font changes: the kit still draws the mask, never the
+/// text, and keeps the value from the clipboard and from assistive technology. An empty box keeps its font for the
+/// placeholder.
+fn password_mask(input: Input, state: &InputState) -> Input {
+    if state.presentation().is_masked() && state.text().len() > 0 {
+        crate::fonts::TextFont::text_font(input, crate::fonts::PASSWORD_MASK)
+    } else {
+        input
     }
 }
 
@@ -753,7 +769,15 @@ pub fn textarea(textarea: Textarea, state: &Entity<TextareaState>) -> TextBoxMen
 
 impl TextBoxMenu {
     fn new(target: Target, child: impl FnOnce(Rc<dyn Fn(&mut Window, &mut App)>) -> AnyElement + 'static) -> Self {
-        TextBoxMenu { child: Some(Box::new(child)), element: None, target, kind: Kind::Flyout }
+        TextBoxMenu { child: Some(Box::new(child)), element: None, target, kind: Kind::Flyout, anchor: None }
+    }
+
+    /// Opens the flyout from the keyboard below `anchor`'s box, centred on it, instead of below the input: for a text
+    /// box drawn around an input that runs past it (the Photo editor's canvas text box, whose text area has room
+    /// outside the box so it never scrolls). `anchor` gives the box's bounds as laid out last, border included.
+    pub fn keyboard_anchor(mut self, anchor: impl Fn() -> Option<Bounds<Pixels>> + 'static) -> Self {
+        self.anchor = Some(Rc::new(anchor));
+        self
     }
 
     /// Shows this menu instead of Cut, Copy and Paste: a ShareX `ContextMenu` of variables set as the box's
@@ -910,10 +934,10 @@ fn open(slot: &Entity<Slot>, target: &Target, kind: &Kind, origin: Origin, view:
         // Below the box, its frame when it has one (a centred text area is shorter than its box), centred on the
         // input (a numeric box's frame holds its spin buttons too).
         let s = slot.read(cx);
-        let anchor = match (s.bounds, s.frame) {
+        let anchor = s.anchor.or(match (s.bounds, s.frame) {
             (Some(input), Some(frame)) => Some(Bounds::from_corners(point(input.left(), frame.top()), point(input.right(), frame.bottom()))),
             (input, frame) => input.or(frame),
-        };
+        });
         anchor.map_or_else(|| window.mouse_position(), |b| keyboard_position(b, width))
     };
     let open = OpenMenu { place: place(origin, code, keyboard), menu, code: if code { (target.value)(cx) } else { None } };
@@ -1041,8 +1065,10 @@ impl Element for TextBoxMenu {
             *f.link.borrow_mut() = Some(Link { input: bounds, beside, press: frame_press(slot.downgrade(), self.target.clone(), bounds) });
             f.region
         });
+        let anchor = self.anchor.as_ref().and_then(|anchor| anchor());
         slot.update(cx, |s, _| {
             s.bounds = Some(bounds);
+            s.anchor = anchor;
             s.frame = frame;
             s.visible = Some(window.content_mask().bounds);
         });
@@ -1322,6 +1348,29 @@ mod tests {
             assert!(flyout_look(third, cx).is_none());
             assert!(!outside_press_drops_focus(third));
         });
+    }
+
+    /// A password box with text draws its dots in the mask font (C#'s `●`, #698); an empty one keeps its font for the
+    /// placeholder, and a box that isn't a password never gets it.
+    #[gpui::test]
+    fn a_password_box_with_text_draws_its_mask_in_the_mask_font(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            gpui::init(cx);
+            crate::Theme::init(cx, sharex_theme::ThemeKind::Dark);
+        });
+        let window = cx.update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty)).unwrap());
+        window
+            .update(cx, |_, window, cx| {
+                let family = |masked: bool, text: &str, window: &mut Window, cx: &mut App| {
+                    let state = cx.new(|cx| InputState::new(window, cx).masked(masked).default_value(text.to_string()));
+                    let mut input = password_mask(Input::new(&state), state.read(cx));
+                    input.style().text.font_family.clone()
+                };
+                assert_eq!(family(true, "secret", window, cx), Some(crate::fonts::PASSWORD_MASK.into()));
+                assert_eq!(family(true, "", window, cx), None);
+                assert_eq!(family(false, "secret", window, cx), None);
+            })
+            .unwrap();
     }
 
     /// Any look: the test only checks which window gets it.
