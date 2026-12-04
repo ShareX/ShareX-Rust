@@ -1049,6 +1049,8 @@ impl SettingsView {
                     Rc::new(move || number.borrow_mut().entered())
                 };
                 let state = self.input(&key, number.borrow().text(), set_text, stored, false, Some(on_enter), window, cx);
+                // Leaving it or Enter writes its text back, which clears its undo steps.
+                crate::text_undo::number_box(&state, cx);
                 // Left (Tab, a click elsewhere, the window deactivated, as Avalonia clears the focus then), the box
                 // shows its value, so a number that was refused or written in another form doesn't stay. A change
                 // made elsewhere waits while the box is being edited.
