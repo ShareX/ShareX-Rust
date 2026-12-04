@@ -64,6 +64,7 @@ pub fn open_editor_window(
         window_bounds: Some(WindowBounds::Maximized(bounds)),
         titlebar: Some(TitlebarOptions { title: None, appears_transparent: false, traffic_light_position: None }),
         window_min_size: Some(size(px(640.0), px(360.0))),
+        app_id: Some("ShareX".into()),
         ..Default::default()
     };
     gpui::open_window(window_options, cx, |window, cx| {
@@ -107,6 +108,7 @@ pub fn open_editor_task(
         window_bounds: Some(WindowBounds::Maximized(bounds)),
         titlebar: Some(TitlebarOptions { title: None, appears_transparent: false, traffic_light_position: None }),
         window_min_size: Some(size(px(640.0), px(360.0))),
+        app_id: Some("ShareX".into()),
         ..Default::default()
     };
     gpui::open_window(window_options, cx, |window, cx| {
