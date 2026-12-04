@@ -184,6 +184,23 @@ pub fn keyboard_position(text_box: Bounds<Pixels>, menu_width: Pixels) -> Point<
     point(text_box.center().x - menu_width / 2.0, text_box.bottom())
 }
 
+/// The box a flyout opened from the keyboard is placed against ([`keyboard_position`]), for an input laid out at
+/// `input` in a frame whose text box part is `frame` ([`frame_region`]): the frame's height (a centred text area is
+/// shorter than its box), and across, the input as far as the frame shows it. That is the input itself when the frame
+/// holds more than the text box (a numeric box's spin buttons), and the frame where the input runs past it, clipped
+/// (the Photo editor's canvas text box gives its text area room outside the box so it never scrolls, #1316).
+pub(crate) fn keyboard_anchor(input: Option<Bounds<Pixels>>, frame: Option<Bounds<Pixels>>) -> Option<Bounds<Pixels>> {
+    match (input, frame) {
+        (Some(input), Some(frame)) => {
+            let (left, right) = (input.left().max(frame.left()), input.right().min(frame.right()));
+            // An input wholly outside its frame (not a layout that happens) keeps its own span.
+            let (left, right) = if left < right { (left, right) } else { (input.left(), input.right()) };
+            Some(Bounds::from_corners(point(left, frame.top()), point(right, frame.bottom())))
+        }
+        (input, frame) => input.or(frame),
+    }
+}
+
 /// Where a drag from a text box's frame selects to while the pointer is at `pointer`, for a text whose visible area is
 /// `text`: the nearest point inside it, as `OnPointerMoved` holds the point inside the presenter and
 /// `TextLayout.HitTestPoint` takes the nearest line and the nearest character on it. A point on the right or bottom
@@ -504,18 +521,29 @@ pub fn beside_text<E: InteractiveElement>(element: E) -> E {
 /// ([`crate::fields::text_box_with`], [`crate::form::text_box_frame`] and the editable combo) add it already; a
 /// frame built by hand needs one. A disabled frame's press goes nowhere.
 pub fn frame(enabled: bool) -> FrameTarget {
-    FrameTarget { enabled, drop_down: 0.0 }
+    FrameTarget { enabled, drop_down: 0.0, border: crate::form::TEXT_BOX_BORDER }
 }
 
 /// [`frame`] for an editable combo, whose drop-down column at the right is the combo's.
 pub(crate) fn combo_frame(drop_down: f32) -> FrameTarget {
-    FrameTarget { enabled: true, drop_down }
+    FrameTarget { enabled: true, drop_down, border: crate::form::TEXT_BOX_BORDER }
 }
 
 /// See [`frame`].
 pub struct FrameTarget {
     enabled: bool,
     drop_down: f32,
+    /// The frame's border, in logical pixels, as its parent lays it out (`scaled_border`).
+    border: f32,
+}
+
+impl FrameTarget {
+    /// For a frame whose border isn't a text box's 1 logical pixel (a box that draws a thicker one while it has the
+    /// focus): the frame's text box part takes in the whole border, and a flyout opened from the keyboard goes below it.
+    pub fn border(mut self, logical: f32) -> Self {
+        self.border = logical;
+        self
+    }
 }
 
 impl Element for FrameTarget {
@@ -537,7 +565,7 @@ impl Element for FrameTarget {
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, _: &mut App) -> Self::PrepaintState {
         // An absolute child is laid out inside its parent's border: the border is the text box's too.
-        let border = px(crate::form::laid_out_border(crate::form::TEXT_BOX_BORDER, window.scale_factor()));
+        let border = px(crate::form::laid_out_border(self.border, window.scale_factor()));
         let region = frame_region(bounds, border, px(self.drop_down));
         let hitbox = window.insert_hitbox(region, HitboxBehavior::Normal);
         let link = Rc::new(RefCell::new(None));
@@ -907,14 +935,9 @@ fn open(slot: &Entity<Slot>, target: &Target, kind: &Kind, origin: Origin, view:
     }
     let keyboard = {
         let width = menu.read(cx).size(cx).width;
-        // Below the box, its frame when it has one (a centred text area is shorter than its box), centred on the
-        // input (a numeric box's frame holds its spin buttons too).
+        // Below the box, its frame when it has one, centred on the input as far as the frame shows it.
         let s = slot.read(cx);
-        let anchor = match (s.bounds, s.frame) {
-            (Some(input), Some(frame)) => Some(Bounds::from_corners(point(input.left(), frame.top()), point(input.right(), frame.bottom()))),
-            (input, frame) => input.or(frame),
-        };
-        anchor.map_or_else(|| window.mouse_position(), |b| keyboard_position(b, width))
+        keyboard_anchor(s.bounds, s.frame).map_or_else(|| window.mouse_position(), |b| keyboard_position(b, width))
     };
     let open = OpenMenu { place: place(origin, code, keyboard), menu, code: if code { (target.value)(cx) } else { None } };
     slot.update(cx, |s, _| s.menu = Some(open));
@@ -1393,6 +1416,27 @@ mod tests {
     fn from_the_keyboard_it_opens_below_the_box_centred_on_it() {
         let b = Bounds::new(point(px(100.0), px(50.0)), size(px(200.0), px(32.0)));
         assert_eq!(keyboard_position(b, px(120.0)), point(px(140.0), px(82.0)));
+    }
+
+    #[test]
+    fn from_the_keyboard_it_centres_on_the_input_as_far_as_its_frame_shows_it() {
+        let r = |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        // No frame: the input; no input: the frame.
+        assert_eq!(keyboard_anchor(Some(r(10.0, 20.0, 100.0, 22.0)), None), Some(r(10.0, 20.0, 100.0, 22.0)));
+        assert_eq!(keyboard_anchor(None, Some(r(8.0, 18.0, 104.0, 26.0))), Some(r(8.0, 18.0, 104.0, 26.0)));
+        // A centred single-line input in a taller frame: the frame's height, the input's span.
+        assert_eq!(keyboard_anchor(Some(r(10.0, 24.0, 100.0, 18.0)), Some(r(8.0, 18.0, 104.0, 30.0))), Some(r(10.0, 18.0, 100.0, 30.0)));
+        // A numeric box: the frame holds the spin buttons beside the input, which keeps its span.
+        assert_eq!(keyboard_anchor(Some(r(10.0, 20.0, 60.0, 22.0)), Some(r(9.0, 19.0, 90.0, 24.0))), Some(r(10.0, 19.0, 60.0, 24.0)));
+        // The canvas text box (C#: the box 449,440 146x34, its flyout's top left 461,474 for 122 wide): the text area
+        // starts its padding before the box and runs 10 past it, clipped. The flyout centres on the box.
+        let canvas_box = r(449.0, 440.0, 146.0, 34.0);
+        let area = r(449.0 + 1.0 - 4.0, 442.0, 146.0 - 2.0 + 8.0 + 10.0, 30.0);
+        let anchor = keyboard_anchor(Some(area), Some(canvas_box)).unwrap();
+        assert_eq!(anchor, canvas_box);
+        assert_eq!(keyboard_position(anchor, px(122.0)), point(px(461.0), px(474.0)));
+        // An input wholly outside its frame keeps its own span.
+        assert_eq!(keyboard_anchor(Some(r(200.0, 20.0, 50.0, 22.0)), Some(r(8.0, 18.0, 104.0, 26.0))), Some(r(200.0, 18.0, 50.0, 26.0)));
     }
 
     // The C# Task settings' capture name pattern box: 430x32 at (479, 111) in a 950x720 window; its menu of five

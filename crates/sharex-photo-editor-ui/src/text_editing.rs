@@ -449,7 +449,11 @@ impl PhotoEditorWindow {
                 .when_some(place.line_height, |d, h| d.line_height(px(h))),
             &input,
         );
-        Some(boxed.child(area).into_any_element())
+        // The box is the text box's frame: Shift+F10 and the menu key open the flyout centred below the box, as the
+        // reference's opens below its `TextBox`, not below the area, which runs past the box (#1316). A press on its
+        // border goes to the text, as a press on a `TextBox`'s border does.
+        let frame = sharex_ui::text_menu::frame(true).border(if focused { 2.0 } else { 1.0 });
+        Some(boxed.child(frame).child(area).into_any_element())
     }
 }
 
