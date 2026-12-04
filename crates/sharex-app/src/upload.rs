@@ -745,7 +745,19 @@ impl UploadRefusal {
 
 /// `SystemOptions.DisableUpload` and `ApplicationConfig.DisableUpload`.
 pub(crate) fn disable_upload_flags(cx: &App) -> (bool, bool) {
-    (sharex_core::sys::system_option_boolean("DisableUpload"), AppState::get(cx).config.disable_upload)
+    (sharex_core::sys::disable_upload_policy(), AppState::get(cx).config.disable_upload)
+}
+
+/// Whether the menus leave out their upload entries: the `DisableUpload` system policy (`MainMenuBuilder`'s
+/// `uploadsEnabled`), or the Disable upload setting (D149).
+pub(crate) fn upload_menus_hidden(cx: &App) -> bool {
+    let (system_disabled, setting_disabled) = disable_upload_flags(cx);
+    menus_hide_uploads(system_disabled, setting_disabled)
+}
+
+/// [`upload_menus_hidden`] for the policy and the setting.
+fn menus_hide_uploads(system_disabled: bool, setting_disabled: bool) -> bool {
+    system_disabled || setting_disabled
 }
 
 /// Whether a window may offer an upload: neither flag is on.
@@ -756,7 +768,7 @@ pub(crate) fn upload_offered(system_disabled: bool, setting_disabled: bool) -> b
 /// The text `IsUploadAllowed` would show, for an upload with no window (`sharex upload`). `None` when uploads are
 /// allowed.
 pub fn disabled_upload_message(setting_disabled: bool) -> Option<&'static str> {
-    refusal(sharex_core::sys::system_option_boolean("DisableUpload"), setting_disabled).map(UploadRefusal::message)
+    refusal(sharex_core::sys::disable_upload_policy(), setting_disabled).map(UploadRefusal::message)
 }
 
 /// The system policy wins, then the setting.
@@ -1650,6 +1662,15 @@ mod tests {
         for (system, setting) in [(true, false), (false, true), (true, true)] {
             assert!(!upload_offered(system, setting), "{system} {setting}");
         }
+    }
+
+    #[test]
+    fn the_policy_and_the_setting_both_hide_the_upload_menus() {
+        assert!(!menus_hide_uploads(false, false));
+        // `SystemOptions.DisableUpload`, as in C#.
+        assert!(menus_hide_uploads(true, false));
+        // The Disable upload setting too, which C# leaves the menus showing for (D149).
+        assert!(menus_hide_uploads(false, true));
     }
 
     #[test]

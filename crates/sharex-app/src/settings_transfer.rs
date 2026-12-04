@@ -306,7 +306,7 @@ pub fn apply_import(state: &mut AppState, prepared: PreparedImport, secrets: &dy
     }
     // 5. The running settings, after the changes ShareX makes to settings it loads (`LoadAllSettings` runs the
     // backward compatibility tasks).
-    let upload_disabled = sharex_core::sys::system_option_boolean("DisableUpload");
+    let upload_disabled = sharex_core::sys::disable_upload_policy();
     if let Some((config, _)) = application {
         state.config = config;
         sharex_core::settings::compat::application_config(&mut state.config, upload_disabled);
@@ -386,7 +386,7 @@ pub fn reset(state: &mut AppState) -> Result<Outcome, TransferError> {
     state.uploaders = uploaders;
     // `ResetSettings` loads the new files, which runs the backward compatibility tasks: with the `DisableUpload`
     // policy the default after capture tasks lose the upload.
-    let upload_disabled = sharex_core::sys::system_option_boolean("DisableUpload");
+    let upload_disabled = sharex_core::sys::disable_upload_policy();
     sharex_core::settings::compat::application_config(&mut state.config, upload_disabled);
     sharex_core::settings::compat::hotkeys_config(&mut state.hotkeys, &state.config.application_version, upload_disabled);
     Ok(outcome)

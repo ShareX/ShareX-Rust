@@ -61,7 +61,7 @@ impl AppState {
         let backup = paths.backup_folder();
         // `HelpersOptions.ShareXSpecialFolders`: `%ShareXImageEffects%` in image effect paths.
         sharex_core::paths::set_sharex_special_folders(vec![("ShareXImageEffects".into(), paths.image_effects_folder())]);
-        let upload_disabled = sharex_core::sys::system_option_boolean("DisableUpload");
+        let upload_disabled = sharex_core::sys::disable_upload_policy();
         let mut config: ApplicationConfig = settings::load(&paths.application_config_file(), Some(&backup));
         settings::compat::application_config(&mut config, upload_disabled);
         let hotkeys_path = paths.hotkeys_config_file(config.custom_hotkeys_config_path.as_deref().unwrap_or(""));
