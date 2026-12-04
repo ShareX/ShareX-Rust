@@ -10,8 +10,9 @@
 //! opening their editors, did that at start-up when the portal's answer came in before anything else updated the app.
 //!
 //! [`run`] flushes the queue as the launch callback returns, while no platform state is borrowed, so the jobs queued at
-//! launch run in the order they were queued, right after it, on every platform. Every other path that queues effects
-//! (window events, foreground tasks, observers) already runs inside an update, which flushes the queue when it ends.
+//! launch run in the order they were queued, right after it, on every platform. While ShareX runs, the other paths that
+//! queue effects (window events, foreground tasks, observers) run inside an update, which flushes the queue when it
+//! ends; GPUI's quit observers run outside one, but GPUI flushes what they queue as it shuts down.
 
 use gpui::{App, AppContext as _, Application};
 
