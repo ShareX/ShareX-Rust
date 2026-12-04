@@ -72,9 +72,10 @@ pub(crate) struct LayersPanel {
     _subscriptions: Vec<Subscription>,
     /// The document and layer the boxes were last set for (`RefreshHeader`), or typed into.
     shown_for: Option<(u64, LayerId)>,
-    /// The boxes' values (`NumericUpDown.Value`), opacity then fill: as last set or typed, `None` while a box is empty.
-    /// A change fires against these, not against a layer (the one shown may not be the active one, `PanelFreeze`).
-    values: [Option<f64>; 2],
+    /// The boxes' values (`NumericUpDown.Value`, a `decimal`) as [`decimal_key`]s, opacity then fill: as last set or
+    /// typed, `None` while a box is empty. A change fires against these, not against a layer (the one shown may not be
+    /// the active one, `PanelFreeze`).
+    values: [Option<String>; 2],
     blend_open: bool,
     drag: Option<LayerDrag>,
     /// Each row's bounds as last drawn, top to bottom (read by the drag and the drop line), the ones this frame's layout
@@ -112,7 +113,7 @@ impl LayersPanel {
                         } else if let Ok(n) = text.trim().parse::<f64>()
                             && (0.0..=100.0).contains(&n)
                         {
-                            v.set_layer_percent(which, n, cx);
+                            v.set_layer_percent(which, n, decimal_key(&text), cx);
                         }
                     }
                     // `OnLostFocus` shows the value again.
@@ -130,7 +131,7 @@ impl LayersPanel {
             fill,
             _subscriptions: subscriptions,
             shown_for: None,
-            values: [None; 2],
+            values: [None, None],
             blend_open: false,
             drag: None,
             rows: Default::default(),
@@ -315,12 +316,13 @@ impl PhotoEditorWindow {
     }
 
     /// The opacity or fill box changed to `value` percent.
-    fn set_layer_percent(&mut self, which: Percent, value: f64, cx: &mut Context<Self>) {
+    fn set_layer_percent(&mut self, which: Percent, value: f64, key: String, cx: &mut Context<Self>) {
         // `ValueChanged` fires when the box's value changes (from empty too), and sets the active layer's, which may not
         // be the layer the box was set for while a new type layer's text is edited.
-        if std::mem::replace(&mut self.layers.values[which as usize], Some(value)) == Some(value) {
+        if self.layers.values[which as usize].as_ref() == Some(&key) {
             return;
         }
+        self.layers.values[which as usize] = Some(key);
         let Some(entry) = self.active_entry_mut() else { return };
         let Some(layer) = entry.doc.active_mut() else { return };
         let field = match which {
@@ -335,7 +337,7 @@ impl PhotoEditorWindow {
         // another layer in the header, `PanelFreeze`), and its value is the layer's rounded (halves to even), as
         // `RefreshHeader` sets it.
         self.layers.shown_for = self.active.and_then(|i| self.docs[i].doc.active_layer.map(|l| (self.docs[i].id, l)));
-        self.layers.values[which as usize] = Some(f64::from(stored * 100.0).round_ties_even());
+        self.layers.values[which as usize] = Some(decimal_key(&format!("{}", f64::from(stored * 100.0).round_ties_even())));
     }
 
     /// Up and Down in a number box: the value by 1 within 0 to 100 (`Increment`).
@@ -357,8 +359,9 @@ impl PhotoEditorWindow {
             Some(now) => (now + if up { 1.0 } else { -1.0 }).clamp(0.0, 100.0),
             None => if up { 0.0 } else { 100.0 },
         };
-        state.update(cx, |s, cx| s.set_value(format!("{next}"), window, cx));
-        self.set_layer_percent(which, next, cx);
+        let text = format!("{next}");
+        state.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+        self.set_layer_percent(which, next, decimal_key(&text), cx);
     }
 
     /// `RefreshHeader`'s boxes: the active layer's values, unless a box is being typed in for the same layer.
@@ -371,7 +374,7 @@ impl PhotoEditorWindow {
             let text = value.map(|v| format!("{v}")).unwrap_or_default();
             let typing = state.read(cx).focus_handle(cx).is_focused(window);
             if !typing || !same_layer {
-                self.layers.values[k] = value.map(f64::from);
+                self.layers.values[k] = value.map(|v| decimal_key(&format!("{v}")));
                 if state.read(cx).value().trim() != text {
                     state.update(cx, |s, cx| s.set_value(text, window, cx));
                 }
@@ -1088,8 +1091,43 @@ fn layer_row(
         .into_any_element()
 }
 
+/// A number box's text as its `decimal` value compares: plain digits with no leading zeros before the point nor
+/// trailing zeros after it, so `50.0` and `050` are `50` and `50.000000000000001` isn't (an f64 can't tell it from 50).
+/// Other forms (an exponent) fall back to the number as an f64 prints it.
+pub(crate) fn decimal_key(text: &str) -> String {
+    let t = text.trim();
+    let (negative, digits) = match t.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, t.strip_prefix('+').unwrap_or(t)),
+    };
+    let (int, frac) = digits.split_once('.').unwrap_or((digits, ""));
+    let plain = |part: &str| part.bytes().all(|b| b.is_ascii_digit());
+    if int.is_empty() && frac.is_empty() || !plain(int) || !plain(frac) {
+        return t.parse::<f64>().map(|v| format!("{v}")).unwrap_or_else(|_| t.to_string());
+    }
+    let int = match int.trim_start_matches('0') {
+        "" => "0",
+        int => int,
+    };
+    let frac = frac.trim_end_matches('0');
+    let body = if frac.is_empty() { int.to_string() } else { format!("{int}.{frac}") };
+    if negative && body != "0" { format!("-{body}") } else { body }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_box_value_compares_as_a_decimal() {
+        use super::decimal_key as key;
+        for (a, b) in [("50", "50.0"), ("50", "050"), ("50", " 50 "), ("0", "-0"), ("0", ".0"), ("47.4", "47.40"), ("17", "+17")] {
+            assert_eq!(key(a), key(b), "{a} {b}");
+        }
+        for (a, b) in [("50", "50.000000000000001"), ("47", "47.4"), ("14", "14.5")] {
+            assert_ne!(key(a), key(b), "{a} {b}");
+        }
+        assert_eq!(key("5e1"), "50");
+    }
+
     use super::*;
     use sharex_photo_editor::geometry::PointI;
     use sharex_photo_editor::surface::Surface;
