@@ -58,7 +58,8 @@ enum BackendState {
 
 struct Hotkeys {
     backend: BackendState,
-    last_trigger: Option<(usize, Instant)>,
+    /// When a hotkey last passed the repeat limit, whichever hotkey it was ([`passes_repeat_limit`]).
+    last_trigger: Option<Instant>,
     session_type: SessionType,
     compositor: Compositor,
 }
@@ -465,25 +466,31 @@ fn trigger_index(index: usize, cx: &mut App) {
             return;
         }
     }
-    // `DisableHotkeysOnFullscreen`: nothing while a full screen application (a game, a video) is in front.
-    if config.disable_hotkeys_on_fullscreen && sharex_tools::inspect_window::is_active_window_fullscreen() {
-        return;
-    }
+    let fullscreen_blocks = config.disable_hotkeys_on_fullscreen;
     if !cx.has_global::<Hotkeys>() {
         return;
     }
     let state = cx.global_mut::<Hotkeys>();
     let now = Instant::now();
-    if let Some((last, at)) = state.last_trigger
-        && last == index
-        && now.duration_since(at) < repeat_limit
-    {
+    if !passes_repeat_limit(state.last_trigger, now, repeat_limit) {
         return;
     }
-    state.last_trigger = Some((index, now));
+    state.last_trigger = Some(now);
+    // `DisableHotkeysOnFullscreen`: nothing while a full screen application (a game, a video) is in front. The press
+    // still counts for the repeat limit, as the host checks the limit before `HotkeyManager` sees the press.
+    if fullscreen_blocks && sharex_tools::inspect_window::is_active_window_fullscreen() {
+        return;
+    }
     sharex_capture::profile::start("hotkey received");
     let Some(hotkey) = AppState::get(cx).hotkeys.hotkeys.get(index).cloned() else { return };
     crate::jobs::execute_job(hotkey.task_settings.job, Some(hotkey.task_settings), cx);
+}
+
+/// `WindowsHotkeyHost.CheckRepeatLimitTime`: a hotkey press counts only when `limit` has passed since the last press
+/// that counted, whichever hotkey either was, so holding a hotkey (or pressing two in a row) runs a job at most once
+/// per `HotkeyRepeatLimit` milliseconds.
+fn passes_repeat_limit(last: Option<Instant>, now: Instant, limit: Duration) -> bool {
+    last.is_none_or(|at| now.duration_since(at) >= limit)
 }
 
 /// A hotkey's registration state (`HotkeyStatus`).
@@ -576,6 +583,18 @@ mod tests {
     use super::*;
     use sharex_core::input_key::InputKey;
     use sharex_core::HotkeyType;
+
+    #[test]
+    fn the_repeat_limit_is_one_timer_for_every_hotkey() {
+        let limit = Duration::from_millis(500);
+        let t0 = Instant::now();
+        assert!(passes_repeat_limit(None, t0, limit));
+        // Any hotkey within the limit of the last press that counted is dropped, not only the same one
+        // (`WindowsHotkeyHost.CheckRepeatLimitTime` keeps one stopwatch for the host).
+        assert!(!passes_repeat_limit(Some(t0), t0 + Duration::from_millis(100), limit));
+        assert!(!passes_repeat_limit(Some(t0), t0 + Duration::from_millis(499), limit));
+        assert!(passes_repeat_limit(Some(t0), t0 + Duration::from_millis(500), limit));
+    }
 
     #[test]
     fn backend_selection_follows_session_plan() {
