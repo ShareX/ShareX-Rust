@@ -40,6 +40,8 @@ pub struct HotkeySettingsWindow {
     show_snippet: bool,
     snippet_copied: bool,
     focus: FocusHandle,
+    /// The language the toolbar was last fitted to ([`toolbar_min_width`]).
+    language: &'static str,
 }
 
 #[derive(Default)]
@@ -65,10 +67,11 @@ const SNIPPET_LABEL: &str = "Snippet";
 /// whatever the scale: German is 744 wide at 100%, 930 device pixels (744 x 1.25) at 125% and 1116 at 150%, measured
 /// on the reference (#1286), where rounding at 125% would make it 743.
 fn toolbar_required_width(labels: &[f32]) -> f32 {
-    let button = |text: f32| (13.0 + 7.0 + text.ceil()).ceil() + 2.0 * 9.0 + 2.0 * 1.0;
+    // At 100% each label rounds up to a whole pixel and every other length is one already.
+    let button = |text: f32| 13.0 + 7.0 + text.ceil() + 2.0 * 9.0 + 2.0 * 1.0;
     let buttons = labels.len() + 2;
     let toolbar = labels.iter().map(|w| button(*w)).sum::<f32>() + 2.0 * 34.0 + 6.0 * buttons as f32 + 2.0 * 8.0 + 2.0 * 1.0;
-    (toolbar + 2.0 * 10.0).ceil()
+    toolbar + 2.0 * 10.0
 }
 
 /// [`toolbar_required_width`] for the labels the window shows in the current language, and the Wayland snippet button
@@ -114,7 +117,7 @@ pub fn open(cx: &mut App) {
         window.on_window_should_close(cx, closing);
         // The root takes the focus back when the focused control goes (the reset question's buttons), so Escape
         // and Tab still reach the window.
-        cx.new(|cx| HotkeySettingsWindow { selected: None, capturing: None, capture_ended: None, seen_while_capturing: None, task_menu: None, confirm_reset: false, show_snippet: false, snippet_copied: false, focus: sharex_ui::focus::initial_focus(window, cx) })
+        cx.new(|cx| HotkeySettingsWindow { selected: None, capturing: None, capture_ended: None, seen_while_capturing: None, task_menu: None, confirm_reset: false, show_snippet: false, snippet_copied: false, focus: sharex_ui::focus::initial_focus(window, cx), language: sharex_l10n::language() })
     });
     match result {
         Ok(handle) => cx.global_mut::<OpenWindow>().0 = Some(handle),
@@ -388,6 +391,16 @@ fn text_width(text: &str, family: &'static str, size: f32, window: &Window) -> f
 impl Render for HotkeySettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
+        // The language changed while the window is open (C# relabels it only after a restart): widen the window when
+        // the new toolbar no longer fits. Its minimum width stays the one it opened with.
+        if self.language != sharex_l10n::language() {
+            self.language = sharex_l10n::language();
+            let width = px(toolbar_min_width(cx).max(MIN_WIDTH));
+            let viewport = window.viewport_size();
+            if viewport.width < width {
+                cx.defer_in(window, move |_, window, _| window.resize(gpui::size(width, viewport.height)));
+            }
+        }
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let state = AppState::get(cx);
