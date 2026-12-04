@@ -39,6 +39,21 @@ pub(crate) fn create_native_recorder(
     }
 }
 
+/// The screen frames FFmpeg reads on stdin when it cannot grab the screen itself.
+pub(crate) fn open_raw_frame_source(
+    options: &RecordingOptions,
+) -> Result<(Box<dyn crate::ffmpeg::RawFrameSource>, (u32, u32))> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::open_raw_frame_source(options)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = options;
+        anyhow::bail!("The raw video pipe source is only available on Linux.")
+    }
+}
+
 pub(crate) fn list_system_audio_devices() -> Result<Vec<AudioDevice>> {
     #[cfg(target_os = "windows")]
     {
