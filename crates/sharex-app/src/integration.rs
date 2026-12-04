@@ -38,8 +38,7 @@ pub enum ShellMenu {
 pub enum FileType {
     /// `.sxcu`, imported with `-CustomUploader`.
     CustomUploader,
-    /// `.sxie`, imported with `-ImageEffect`. Not registered at startup yet (`STARTUP_FILE_TYPES`).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// `.sxie`, imported with `-ImageEffect`.
     ImageEffect,
 }
 
@@ -454,9 +453,8 @@ pub mod file_manager {
     }
 }
 
-/// The file types registered at startup. `.sxie` waits until `-ImageEffect` imports the file: registering it now
-/// would take a working association away from an installed ShareX.
-const STARTUP_FILE_TYPES: [FileType; 1] = [FileType::CustomUploader];
+/// The file types registered at startup: `.sxcu` and `.sxie`, as `RegisterMissingExtensions` does.
+const STARTUP_FILE_TYPES: [FileType; 2] = [FileType::CustomUploader, FileType::ImageEffect];
 
 /// Whether startup registers the file types: not in portable mode, as in the C# app, and not in sandbox mode or
 /// in debug builds (D006), which would take the file types over from an installed ShareX.
@@ -736,8 +734,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn startup_registers_only_sxcu_and_not_when_portable_sandboxed_or_a_debug_build() {
-        assert_eq!(STARTUP_FILE_TYPES, [FileType::CustomUploader]);
+    fn startup_registers_sxcu_and_sxie_but_not_when_portable_sandboxed_or_a_debug_build() {
+        assert_eq!(STARTUP_FILE_TYPES, [FileType::CustomUploader, FileType::ImageEffect]);
         assert!(registers_file_types_at_startup(false, false, false));
         assert!(!registers_file_types_at_startup(true, false, false));
         assert!(!registers_file_types_at_startup(false, true, false));
