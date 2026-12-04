@@ -26,6 +26,7 @@ use sharex_ui::controls::button_icon;
 use sharex_ui::flyout::{FlyoutEntry, FlyoutMenu};
 use sharex_ui::{combo, dialog, fields, form, hsla, icon, Theme};
 use std::sync::Arc;
+use sharex_ui::text_undo::SetText as _;
 
 /// `AdvancedColorPickerControl Width="342" Height="300"`.
 const AREA_WIDTH: f32 = 342.0;
@@ -331,7 +332,7 @@ impl ColorPickerWindow {
             }
             let text = field_text(field, self.color);
             if state.read(cx).value() != text.as_str() {
-                state.update(cx, |s, cx| s.set_value(text, window, cx));
+                state.set_text(text, window, cx);
             }
         }
     }

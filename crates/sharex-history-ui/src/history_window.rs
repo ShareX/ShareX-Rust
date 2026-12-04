@@ -31,6 +31,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
+use sharex_ui::text_undo::SetText as _;
 
 const ROW_HEIGHT: f32 = 34.0;
 /// The window's content margin (`Margin="10,0,10,10"`) and the gap between the list and the preview.
@@ -847,7 +848,7 @@ impl HistoryView {
 
     pub(crate) fn set_input(&mut self, state: &Entity<InputState>, value: &str, window: &mut Window, cx: &mut Context<Self>) {
         let value = value.to_string();
-        state.update(cx, |s, cx| s.set_value(value, window, cx));
+        state.set_text(value, window, cx);
     }
 
     pub(crate) fn reset_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {

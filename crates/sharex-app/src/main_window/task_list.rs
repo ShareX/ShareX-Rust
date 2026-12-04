@@ -235,10 +235,10 @@ pub(super) enum OpenCommand {
 }
 
 impl OpenCommand {
-    fn run(self) {
+    fn run(self, cx: &mut gpui::App) {
         match self {
             OpenCommand::Url(url) => sharex_core::shell::open_url(&url),
-            OpenCommand::File(path) => sharex_core::shell::open_path(&path),
+            OpenCommand::File(path) => crate::tasks::open_file(&path, cx),
         }
     }
 }
@@ -495,7 +495,7 @@ impl MainWindow {
                 if e.click_count == 2 && !this.selection.suppress_click {
                     let command = AppState::get(cx).tasks.iter().find(|t| t.id == id).and_then(try_open_command);
                     if let Some(command) = command {
-                        command.run();
+                        command.run(cx);
                     }
                 }
             }))

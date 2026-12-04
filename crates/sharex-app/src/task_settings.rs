@@ -34,6 +34,7 @@ use sharex_ui::{accent_gradient, hsla, Theme};
 use sharex_uploaders::UploaderService;
 use std::collections::HashMap;
 use std::rc::Rc;
+use sharex_ui::text_undo::SetText as _;
 
 #[path = "task_settings_actions.rs"]
 mod actions;
@@ -604,7 +605,7 @@ impl Pages {
             // The browse button set the path: the box shows it, unless it is being typed in.
             let focus = gpui::Focusable::focus_handle(&input, cx);
             if input.read(cx).value().as_ref() != current.as_str() && !focus.is_focused(window) {
-                input.update(cx, |s, cx| s.set_value(current, window, cx));
+                input.set_text(current, window, cx);
             }
             sharex_ui::focus::skip_input(&input, !enabled, cx);
             let check = sharex_ui::form::check_box(SharedString::from(format!("{use_path}-check")), tr(label), checked, card_enabled, &p, move |v, window, cx| {
@@ -1210,7 +1211,7 @@ impl Pages {
                                     ed.extensions_input.clone()
                                 });
                                 if let Some(input) = input_opt {
-                                    input.update(cx, |s, cx| s.set_value(ext_text, window, cx));
+                                    input.set_text(ext_text, window, cx);
                                 }
                                 cx.refresh_windows();
                             })
@@ -1319,7 +1320,7 @@ impl Pages {
                         ed.extensions_input.clone()
                     });
                     if let (Some(f), Some(input)) = (next_filter, input_to_sync) {
-                        input.update(cx, |s, cx| s.set_value(f.get_extensions(), window, cx));
+                        input.set_text(f.get_extensions(), window, cx);
                     }
                     crate::main_window::refresh(cx);
                     cx.refresh_windows();
@@ -2029,7 +2030,7 @@ fn number_control(
     if let Some(text) = shown
         && state.read(cx).value().as_ref() != text
     {
-        state.update(cx, |s, cx| s.set_value(text, window, cx));
+        state.set_text(text, window, cx);
     }
     let step = sharex_ui::numeric::Decimal::from_f64(spec.step);
     let step_btn = |up: bool| {
@@ -2039,7 +2040,7 @@ fn number_control(
             let Some((next, text)) = spun else { return };
             set(next, cx);
             number.borrow_mut().stored_here(get(cx));
-            state.update(cx, |s, cx| s.set_value(text, window, cx));
+            state.set_text(text, window, cx);
             crate::main_window::refresh(cx);
             cx.refresh_windows();
         }

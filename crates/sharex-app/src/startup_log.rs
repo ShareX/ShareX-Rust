@@ -119,6 +119,59 @@ pub(crate) fn command_line(args: impl IntoIterator<Item = OsString>) -> String {
         .join(" ")
 }
 
+/// What `ApplicationDiagnostics.WriteStartupFlags` lists, each `true` when it applies to this run.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct StartupFlags {
+    /// `ApplicationInfo.Dev`: always, as the version says `Dev`.
+    pub dev: bool,
+    /// `-multi` or `-m`.
+    pub multi_instance: bool,
+    pub portable: bool,
+    /// `-silent` or `-s` (not the Minimize to tray on start setting).
+    pub silent_run: bool,
+    pub sandbox: bool,
+    /// `-NoHotkeys`.
+    pub ignore_hotkey_warning: bool,
+    pub disable_update_check: bool,
+    pub disable_upload: bool,
+    pub disable_logging: bool,
+}
+
+/// `WriteStartupFlags`: `Flags: Dev, Portable, ...` in that order, or nothing when none applies.
+pub(crate) fn flags_line(f: StartupFlags) -> Option<String> {
+    let names = [
+        (f.dev, "Dev"),
+        (f.multi_instance, "MultiInstance"),
+        (f.portable, "Portable"),
+        (f.silent_run, "SilentRun"),
+        (f.sandbox, "Sandbox"),
+        (f.ignore_hotkey_warning, "IgnoreHotkeyWarning"),
+        (f.disable_update_check, "DisableUpdateCheck"),
+        (f.disable_upload, "DisableUpload"),
+        (f.disable_logging, "DisableLogging"),
+    ];
+    let set: Vec<&str> = names.iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect();
+    (!set.is_empty()).then(|| format!("Flags: {}", set.join(", ")))
+}
+
+/// Writes the `Flags:` line for this run (`Program.Run` writes it after creating the application folders).
+pub(crate) fn write_flags(options: &crate::StartOptions, paths: &AppPaths) {
+    let flags = StartupFlags {
+        dev: true,
+        multi_instance: options.commands.iter().any(|c| c.is_command && (c.check_command("multi") || c.check_command("m"))),
+        portable: paths.portable,
+        silent_run: options.silent,
+        sandbox: paths.sandbox,
+        ignore_hotkey_warning: options.ignore_hotkey_warning,
+        disable_update_check: sharex_core::sys::disable_update_check_policy(),
+        disable_upload: sharex_core::sys::disable_upload_policy(),
+        disable_logging: sharex_core::sys::disable_logging_policy(),
+    };
+    if let Some(line) = flags_line(flags) {
+        log::info!("{line}");
+    }
+}
+
 /// Writes the lines for a run that uses `paths`.
 pub(crate) fn write(paths: &AppPaths, detection_method: Option<String>) {
     let startup = Startup {
@@ -139,6 +192,18 @@ pub(crate) fn write(paths: &AppPaths, detection_method: Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_flags_line_lists_what_applies_in_the_csharp_order() {
+        assert_eq!(flags_line(StartupFlags::default()), None);
+        let flags = StartupFlags { dev: true, portable: true, silent_run: true, disable_upload: true, disable_logging: true, ..Default::default() };
+        assert_eq!(flags_line(flags).as_deref(), Some("Flags: Dev, Portable, SilentRun, DisableUpload, DisableLogging"));
+        let all = StartupFlags { dev: true, multi_instance: true, portable: true, silent_run: true, sandbox: true, ignore_hotkey_warning: true, disable_update_check: true, disable_upload: true, disable_logging: true };
+        assert_eq!(
+            flags_line(all).as_deref(),
+            Some("Flags: Dev, MultiInstance, Portable, SilentRun, Sandbox, IgnoreHotkeyWarning, DisableUpdateCheck, DisableUpload, DisableLogging")
+        );
+    }
 
     #[test]
     fn the_startup_lines_name_the_rust_and_gpui_versions() {

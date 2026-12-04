@@ -17,6 +17,7 @@ use sharex_icons::app as i;
 use sharex_l10n::{tools as t, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+use sharex_ui::text_undo::SetText as _;
 
 /// `ColorView IsAlphaEnabled="True" IsAlphaVisible="True"` in the `Button`'s `Flyout`
 /// (`MouseHighlighterSettingsControl.cs:137`, `:152`); it has no screen color picker.
@@ -242,7 +243,7 @@ impl MouseHighlighterSettings {
         if let Some((_, b)) = self.numbers.get_mut(&n) {
             b.stored_here(stored);
         }
-        state.update(cx, |s, cx| s.set_value(text, window, cx));
+        state.set_text(text, window, cx);
     }
 
     fn toggle_picker(&mut self, target: ColorTarget, e: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -464,7 +465,7 @@ impl Render for MouseHighlighterSettings {
             if number.render(n.get(&o), editing).is_some() {
                 let text = n.shown(number);
                 if state.read(cx).value() != text.as_str() {
-                    state.update(cx, |s, cx| s.set_value(text, window, cx));
+                    state.set_text(text, window, cx);
                 }
             }
         }

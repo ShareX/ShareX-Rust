@@ -19,6 +19,7 @@ use sharex_ui::controls::button_frame;
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{fields, hsla, icon, Theme};
 use std::path::{Path, PathBuf};
+use sharex_ui::text_undo::SetText as _;
 
 /// `ToolsIntegration.ShowMetadataWindow(filePath)`: opens a new window on `file`, or asks for one.
 pub fn show(file: Option<PathBuf>, cx: &mut App) {
@@ -346,7 +347,7 @@ impl MetadataWindow {
     fn open_file(&mut self, file: &Path, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.open_file(file) {
             // `SearchText = string.Empty`: `set_value` sends no Change, so the state was cleared first.
-            self.search_input.update(cx, |s, cx| s.set_value("", window, cx));
+            self.search_input.set_text("", window, cx);
             self.load(window, cx);
         }
     }

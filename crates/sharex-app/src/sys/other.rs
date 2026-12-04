@@ -29,6 +29,9 @@ mod no_accent {
 #[cfg(not(unix))]
 pub use no_accent::*;
 
+/// Asks the system to start ShareX again after an update or a restart closed it: Windows only, as in the reference.
+pub fn register_restart_after_update_or_reboot() {}
+
 /// The taskbar button's progress: nothing outside Windows, as in the reference.
 pub fn set_taskbar_progress(_native_handle: isize, _progress: super::TaskbarProgress) {}
 
@@ -79,4 +82,50 @@ pub fn wheel_lines_per_notch() -> f32 {
 /// Whether the taskbar is light; the tray follows the system theme here, so `None`.
 pub fn light_taskbar() -> Option<bool> {
     None
+}
+
+/// The user's UI language (`CultureInfo.CurrentUICulture`): the locale the environment names for messages.
+pub fn system_language() -> String {
+    let var = |name: &str| std::env::var(name).ok();
+    messages_language(var("LC_ALL").as_deref(), var("LC_MESSAGES").as_deref(), var("LANG").as_deref())
+}
+
+/// The language of the messages locale, in the order .NET's `CurrentUICulture` gets it from ICU's default locale
+/// (`uprv_getPOSIXIDForCategory(LC_MESSAGES)`): `LC_ALL`, then `LC_MESSAGES`, then `LANG`, with the codeset (`.UTF-8`)
+/// and modifier (`@euro`) dropped. `C`, `POSIX` or nothing gives English, as ICU's `en_US_POSIX` gives the invariant
+/// culture. An empty variable counts as unset, as POSIX and glibc's `setlocale` read them; ICU outside Solaris takes
+/// it as set when nothing has called `setlocale` yet (D151). That is .NET on Linux; on macOS it reads the system's
+/// locale instead (#1417).
+fn messages_language(lc_all: Option<&str>, lc_messages: Option<&str>, lang: Option<&str>) -> String {
+    let name = [lc_all, lc_messages, lang].into_iter().flatten().find(|v| !v.is_empty()).unwrap_or_default();
+    let name = name.split(['.', '@']).next().unwrap_or_default();
+    if name.is_empty() || name == "C" || name == "POSIX" {
+        return "en".into();
+    }
+    name.replace('_', "-")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::messages_language;
+
+    #[test]
+    fn messages_language_follows_icu_order() {
+        assert_eq!(messages_language(None, None, Some("de_DE.UTF-8")), "de-DE");
+        assert_eq!(messages_language(Some("ja_JP.UTF-8"), Some("fr_FR.UTF-8"), Some("de_DE.UTF-8")), "ja-JP");
+        // LC_MESSAGES comes before LANG.
+        assert_eq!(messages_language(None, Some("fr_FR.UTF-8"), Some("de_DE.UTF-8")), "fr-FR");
+        // An empty variable counts as unset.
+        assert_eq!(messages_language(Some(""), Some(""), Some("de_DE.UTF-8")), "de-DE");
+        assert_eq!(messages_language(None, None, Some("de_DE@euro")), "de-DE");
+        assert_eq!(messages_language(None, None, Some("pt_BR.utf8")), "pt-BR");
+    }
+
+    #[test]
+    fn posix_locale_is_english() {
+        assert_eq!(messages_language(None, None, None), "en");
+        assert_eq!(messages_language(None, None, Some("C.UTF-8")), "en");
+        assert_eq!(messages_language(Some("POSIX"), None, Some("de_DE.UTF-8")), "en");
+        assert_eq!(messages_language(Some("C"), Some("fr_FR.UTF-8"), None), "en");
+    }
 }

@@ -17,6 +17,7 @@ use gpui::{
     Styled, Subscription, Window,
 };
 use sharex_theme::Rgba8;
+use crate::text_undo::SetText as _;
 
 /// `HelpersOptions.RecentColorsMax`.
 pub const MAX_RECENT_COLORS: usize = 32;
@@ -382,7 +383,7 @@ impl ColorPicker {
             return;
         }
         self.syncing = true;
-        self.hex.update(cx, |s, cx| s.set_value(text, window, cx));
+        self.hex.set_text(text, window, cx);
         self.syncing = false;
     }
 

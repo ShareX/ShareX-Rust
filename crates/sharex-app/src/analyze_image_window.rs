@@ -24,6 +24,7 @@ use sharex_ui::{fields, form, hsla, icon, Theme};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use sharex_ui::text_undo::SetText as _;
 
 const PRESET_POPUP: &str = "analyze-image-preset";
 
@@ -320,7 +321,7 @@ impl AnalyzeImageWindow {
     fn set_result(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         let shown = text.replace("\r\n", "\n");
         self.result_text = text;
-        self.result.update(cx, |s, cx| s.set_value(shown, window, cx));
+        self.result.set_text(shown, window, cx);
     }
 
     /// `AnalyzeAsync`.
@@ -436,7 +437,7 @@ impl AnalyzeImageWindow {
         if let Some(text) = presets().get(index) {
             self.preset = Some(index);
             // `OnSelectedPresetChanged`: the preset becomes the prompt.
-            self.prompt.update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
+            self.prompt.set_text(text.to_string(), window, cx);
             self.options.input = text.to_string();
             update_options(&self.task, cx, |o| o.input = text.to_string());
         }

@@ -62,6 +62,9 @@ workspace `Cargo.toml`.
 | `objc2-app-kit`, `objc2-uniform-type-identifiers` (`sharex-ui`) | macOS `NSOpenPanel` and `NSSavePanel` with titles, start folders, and file types (#852, #1046). | Reuses the exact `0.3.2` / `0.6` `objc2` bindings already in `sharex-record` and `Cargo.lock`; adds no new packages. |
 | `objc2`, `objc2-app-kit`, `objc2-foundation`, `block2` (`sharex-app`, macOS) | The system accent color for "Follow system accent color" (`NSColor.controlAccentColor` converted to sRGB under `NSApp.effectiveAppearance`) and its change notification (`NSSystemColorsDidChangeNotification`), as Avalonia's native `PlatformSettings` reads them (#301). | The same versions `sharex-ui` and `sharex-record` use, and GPUI's macOS build already turns on every feature listed, so nothing new is compiled. MIT. |
 
+The third-party notices that ship in `Licenses/` are written by `scripts/third-party-notices.py` (Python 3 and `cargo
+metadata`, #1354), so no licence tool such as `cargo-about` is added. A new dependency needs the file regenerated.
+
 Rejected or deferred:
 
 - **GPU paths for annotations** (GPUI `paint_path`): fast, but the antialiasing and stroking would differ from the
