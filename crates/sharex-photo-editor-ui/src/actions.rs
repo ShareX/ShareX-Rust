@@ -9,7 +9,7 @@ use gpui::{Context, Window};
 use sharex_l10n::{photo_editor as s, tr};
 use sharex_photo_editor::items::ChannelView;
 
-/// The commands this part runs. A command not listed shows disabled until its part is ported.
+/// The window's own commands (the document's are `doc_commands::PORTED`); every command C# registers has a port.
 pub const PORTED: &[&str] = &[
     "edit.preferences",
     "edit.shortcuts",
@@ -183,7 +183,7 @@ pub(crate) fn ported(id: &str) -> bool {
 }
 
 impl PhotoEditorWindow {
-    /// `CanExecute`: whether the command runs now. A command whose part isn't ported yet never does.
+    /// `CanExecute`: whether the command runs now.
     pub(crate) fn can_execute(&self, id: &str) -> bool {
         if crate::doc_commands::ports(id) {
             return crate::doc_commands::can_execute(id, self.active_doc());
@@ -251,14 +251,13 @@ impl PhotoEditorWindow {
         if let Some(checked) = crate::doc_commands::is_checked(id, self.active_doc()) {
             return Some(checked);
         }
-        // The commands C# registers with an `isChecked`, whose parts come later, still show their check column.
+        // The window's commands C# registers with an `isChecked`.
         Some(match id {
             "window.tools" => self.settings.toolbar_visible,
             "window.toolsTwoColumns" => self.settings.toolbar_two_columns,
             "window.options" => self.settings.options_visible,
             "window.dock" => self.settings.right_dock_visible,
             _ if id.starts_with("window.panel.") => crate::dock::is_visible(&self.dock.layout, &id["window.panel.".len()..]),
-            _ if id.starts_with("type.aa.") => false,
             _ => return None,
         })
     }
@@ -648,6 +647,13 @@ mod tests {
         }
         assert!(toggle("view.rulers").is_some() && toggle("view.zoomIn").is_none());
         assert_eq!(channel("view.channel.green"), Some(ChannelView::Green));
+    }
+
+    /// Every command C# registers has a port that runs it: none is left disabled for want of one.
+    #[test]
+    fn every_registered_command_is_ported() {
+        let missing: Vec<&str> = crate::commands::all().iter().map(|c| c.id.as_str()).filter(|id| !ported(id)).collect();
+        assert!(missing.is_empty(), "not ported: {missing:?}");
     }
 
     #[test]
