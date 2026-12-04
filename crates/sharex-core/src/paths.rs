@@ -448,6 +448,21 @@ pub fn default_personal_folder() -> PathBuf {
 /// The file that holds a custom personal folder path. It lives outside the settings so ShareX can find them.
 pub const PERSONAL_PATH_CONFIG_FILE_NAME: &str = "PersonalPath.cfg";
 
+/// `HelpersOptions.LastSaveDirectory`: the folder an image was last saved to from a save dialog, for this run.
+static LAST_SAVE_DIRECTORY: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// The folder an image was last saved to with a save dialog in this run, while it still exists
+/// (`Directory.Exists(HelpersOptions.LastSaveDirectory)`).
+pub fn last_save_directory() -> Option<PathBuf> {
+    let dir = LAST_SAVE_DIRECTORY.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()?;
+    dir.is_dir().then_some(dir)
+}
+
+/// Remembers `dir` as [`last_save_directory`].
+pub fn set_last_save_directory(dir: &Path) {
+    *LAST_SAVE_DIRECTORY.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dir.to_path_buf());
+}
+
 /// `SettingManager.UploadersConfigFileName`.
 pub const UPLOADERS_CONFIG_FILE_NAME: &str = "UploadersConfig.json";
 
