@@ -1063,12 +1063,6 @@ impl FlyoutMenu {
         if self.prefer_left { fits_left || !fits_right } else { !fits_right && fits_left }
     }
 
-    /// Whether the menu has been laid out, so [`FlyoutMenu::size`] gives the size it was laid out at rather than one
-    /// measured before its first draw (a menu with its own look is measured at 100% metrics).
-    pub fn laid_out(&self) -> bool {
-        self.bounds.get().is_some()
-    }
-
     /// Whether one of the menu's rows (at any level) has the keyboard focus, rather than the menu itself.
     pub fn row_focused(&self) -> bool {
         self.shared.borrow().nav.focus().is_some()

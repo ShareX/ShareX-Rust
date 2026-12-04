@@ -245,8 +245,8 @@ enum Origin {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Place {
     At(Point<Pixels>),
-    /// Below these bounds, centred on them ([`keyboard_position`]), for the menu's width as it is laid out: a menu
-    /// is measured before its first draw at 100% metrics, which away from 100% is off by a pixel or two (#1330).
+    /// Below these bounds, centred on them ([`keyboard_position`]) with the width the menu is laid out at: a menu is
+    /// measured before its first draw at 100% metrics, which away from 100% is off by a pixel or two (#1330).
     Below(Bounds<Pixels>),
     RightOfBox,
     RightOfText,
@@ -971,17 +971,18 @@ fn run(command: Command, focus: FocusHandle, restore: Option<Option<FocusHandle>
 }
 
 /// Where an open flyout's top left is in this frame, for a menu of size `menu`: a code menu follows its box.
-fn menu_position(place: Place, slot: &Slot, text_area: Option<Bounds<Pixels>>, menu: Size<Pixels>, viewport: Size<Pixels>) -> Point<Pixels> {
+fn menu_position(place: Place, slot: &Slot, text_area: Option<Bounds<Pixels>>, menu: Size<Pixels>, viewport: Size<Pixels>) -> (Point<Pixels>, gpui::Anchor) {
     let target = match place {
-        Place::At(at) => return at,
-        Place::Below(target) => return keyboard_position(target, menu.width),
+        Place::At(at) => return (at, gpui::Anchor::TopLeft),
+        // GPUI centres it on the point with the width it lays it out at, in the same frame.
+        Place::Below(target) => return (keyboard_position(target, px(0.0)), gpui::Anchor::TopCenter),
         Place::RightOfBox => slot.frame.or(slot.bounds),
         Place::RightOfText => text_area.or(slot.frame).or(slot.bounds),
     };
-    let Some(target) = target else { return point(px(0.0), px(0.0)) };
+    let Some(target) = target else { return (point(px(0.0), px(0.0)), gpui::Anchor::TopLeft) };
     // A menu taller than the window scrolls, 4px from its edges.
     let menu = size(menu.width, menu.height.min(viewport.height - px(8.0)));
-    right_edge_aligned_top(target, menu, viewport, px(4.0))
+    (right_edge_aligned_top(target, menu, viewport, px(4.0)), gpui::Anchor::TopLeft)
 }
 
 /// The open flyout, over a window-wide layer ([`crate::dismiss::window_layer`]) that closes it on a press of any button
@@ -989,7 +990,7 @@ fn menu_position(place: Place, slot: &Slot, text_area: Option<Bounds<Pixels>>, m
 /// the press. A variables or code menu is a ShareX `ContextMenu`, which lets it through
 /// (`OverlayDismissEventPassThrough`): a click on another box focuses it, a right-click on one opens its menu, and a
 /// click on a code menu's own box closes the menu and opens it again.
-fn menu_layer(position: Point<Pixels>, open: &OpenMenu, slot: gpui::WeakEntity<Slot>, view: gpui::EntityId, context_menu: bool, window: &Window) -> AnyElement {
+fn menu_layer((position, anchor): (Point<Pixels>, gpui::Anchor), open: &OpenMenu, slot: gpui::WeakEntity<Slot>, view: gpui::EntityId, context_menu: bool, window: &Window) -> AnyElement {
     let kind = if context_menu { crate::dismiss::Kind::ContextMenu } else { crate::dismiss::Kind::Popup };
     let menu = open.menu.clone();
     let drops_focus = !context_menu && outside_press_drops_focus(window.window_handle().window_id());
@@ -1006,7 +1007,7 @@ fn menu_layer(position: Point<Pixels>, open: &OpenMenu, slot: gpui::WeakEntity<S
             close(&slot, view, cx)
         }))
         // Flipped or pushed in where it doesn't fit, as a popup is.
-        .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(open.menu.clone())).with_priority(MENU_PRIORITY))
+        .child(gpui::deferred(gpui::anchored().position(position).anchor(anchor).snap_to_window_with_margin(px(4.0)).child(open.menu.clone())).with_priority(MENU_PRIORITY))
         .into_any_element()
 }
 
@@ -1145,10 +1146,6 @@ impl Element for TextBoxMenu {
         }
         let layer = slot.read(cx).menu.clone().map(|open| {
             let menu_size = open.menu.read(cx).size(cx);
-            if matches!(open.place, Place::Below(_)) && !open.menu.read(cx).laid_out() {
-                // Centred on the width it is measured at until it is drawn; once drawn, on the width it was laid out at.
-                window.on_next_frame(|window, _| window.refresh());
-            }
             let position = menu_position(open.place, slot.read(cx), (self.target.text_area)(cx), menu_size, window.viewport_size());
             let context_menu = !matches!(self.kind, Kind::Flyout);
             let mut layer = menu_layer(position, &open, slot.downgrade(), view, context_menu, window);
@@ -1514,10 +1511,10 @@ mod tests {
         let b = Bounds::new(point(px(448.8), px(400.0)), size(px(264.0), px(40.0)));
         let slot = Slot::default();
         let viewport = size(px(1200.0), px(800.0));
+        // GPUI centres it on the box's bottom centre with the width it lays it out at, whatever it was measured at.
         for width in [126.0, 124.0] {
-            let p = menu_position(Place::Below(b), &slot, None, size(px(width), px(94.0)), viewport);
-            assert_eq!(p, keyboard_position(b, px(width)));
-            assert!((f32::from(p.x) + width / 2.0 - f32::from(b.center().x)).abs() < 1e-3, "{width}");
+            let (p, anchor) = menu_position(Place::Below(b), &slot, None, size(px(width), px(94.0)), viewport);
+            assert_eq!((p, anchor), (point(b.center().x, b.bottom()), gpui::Anchor::TopCenter));
         }
     }
 

@@ -521,7 +521,9 @@ impl PhotoEditorWindow {
                 .ml(px(left))
                 .mt(px(top))
                 .mb(px(bottom))
-                .min_h(px(lines * line_height))
+                // At least the box's inside, so a press anywhere in a taller box (a paragraph's, the one below vertical
+                // text) is on the text; the margins cancel, so the box keeps its height.
+                .min_h(px((lines * line_height).max(place.min_height - 2.0 * border1)))
                 .text_size(px(place.font_size))
                 .when_some(place.line_height, |d, h| d.line_height(px(h))),
             &input,
