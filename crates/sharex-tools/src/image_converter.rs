@@ -21,19 +21,16 @@
 //!   reproduced, so a semi-transparent pixel keeps its straight colour in PNG and WebP output.
 //! - The written bytes are this crate's encoders, not Skia's. PNG honours the filter choice (the
 //!   `AllFilters` entry maps to the encoder's per-row adaptive pick) and the exact zlib level 0-9;
-//!   JPEG honours quality through libjpeg's quantization scaling but always writes 4:4:4, because the
-//!   only JPEG encoder available subsamples nothing (legacy's 4:2:0 default and the 4:2:2/4:4:4
-//!   options are kept as data for the window); lossless WebP is exact (VP8L) but lossy WebP is refused
-//!   with an error, because `image-webp` encodes only losslessly and this crate may not grow
-//!   dependencies. The lossless compression-effort option is accepted and recorded, as the window
-//!   sends it, but the encoder has no effort knob.
+//!   JPEG honours quality through libjpeg's quantization scaling and the 4:2:0, 4:2:2 or 4:4:4
+//!   subsampling (`jpeg-encoder`); lossy WebP is libwebp's at the quality, as Skia's is, and lossless
+//!   WebP is exact (VP8L). The lossless compression-effort option is accepted and recorded, as the
+//!   window sends it, but the lossless encoder has no effort knob.
 //! - Two tie-breaks .NET leaves unspecified are made deterministic: equal flat-run candidates leave
 //!   the heap by insertion order, and the k-d tree sorts equal colours by palette order.
 //! - `GIFQuality::Adaptive`'s multi-frame `AddFrame` API is not ported: the converter quantizes one
 //!   image at a time, as `CreatePreview` and `ConvertImages` call it.
 
 use anyhow::{Context, Result, bail, ensure};
-use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::codecs::webp::WebPEncoder;
 use image::{
@@ -306,9 +303,7 @@ impl Default for PngFilter {
     }
 }
 
-/// The JPEG chroma subsampling (`SKJpegEncoderDownsample`). This crate's JPEG encoder subsamples
-/// nothing (4:4:4), so the choice is kept as the window's data and recorded here, but every mode's
-/// output is 4:4:4 until an encoder that honours subsampling is available.
+/// The JPEG chroma subsampling (`SKJpegEncoderDownsample`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JpegSubsampling {
     /// 4:2:0, the legacy default.
@@ -658,37 +653,43 @@ fn encode_png<W: Write>(image: &RgbaImage, options: &ConvertOptions, writer: &mu
 
 /// `ImageConverterService.Encode`'s JPEG branch over `SkiaImageHelpers.GetJPEGEncoderOptions`: flatten
 /// onto the background, then encode at the quality, which the encoder scales with libjpeg's own
-/// algorithm. The subsampling choice is recorded in the options, but this encoder always writes 4:4:4.
+/// algorithm, and the chroma subsampling.
 fn encode_jpeg<W: Write>(
     image: &RgbaImage,
     options: &ConvertOptions,
     writer: &mut W,
 ) -> Result<()> {
-    // Math.Clamp(quality, 0, 100) on the way into the encoder's libjpeg scaling.
-    let quality = options.quality.min(100);
+    let (width, height) = image.dimensions();
+    let (Ok(w), Ok(h)) = (u16::try_from(width), u16::try_from(height)) else {
+        bail!("failed to encode the image as JPEG: {width}x{height} is larger than JPEG's 65535x65535");
+    };
+    // Math.Clamp(quality, 0, 100) on the way into libjpeg's scaling, where 0 counts as 1.
+    let quality = options.quality.clamp(1, 100);
     let flattened = flatten_background(image, options.background_color);
-    JpegEncoder::new_with_quality(&mut *writer, quality)
-        .write_image(
-            DynamicImage::ImageRgba8(flattened).to_rgb8().as_raw(),
-            image.width(),
-            image.height(),
-            ExtendedColorType::Rgb8,
-        )
-        .with_context(|| "failed to encode the image as JPEG")
+    let rgb = DynamicImage::ImageRgba8(flattened).to_rgb8();
+    let mut encoder = jpeg_encoder::Encoder::new(&mut *writer, quality);
+    encoder.set_sampling_factor(match options.jpeg_subsampling {
+        JpegSubsampling::Downsample420 => jpeg_encoder::SamplingFactor::R_4_2_0,
+        JpegSubsampling::Downsample422 => jpeg_encoder::SamplingFactor::R_4_2_2,
+        JpegSubsampling::Downsample444 => jpeg_encoder::SamplingFactor::R_4_4_4,
+    });
+    encoder.encode(rgb.as_raw(), w, h, jpeg_encoder::ColorType::Rgb).with_context(|| "failed to encode the image as JPEG")
 }
 
 /// `ImageConverterService.Encode`'s WebP branch over `SKWebpEncoderOptions`. The image keeps its
-/// alpha. Lossless goes through this crate's exact VP8L encoder; lossy is refused, because the image
-/// dependency encodes only lossless WebP and this crate may not grow dependencies to reach libwebp.
+/// alpha. Lossy goes through libwebp at the quality, as Skia's encoder does; lossless through the
+/// exact VP8L encoder of `image`.
 fn encode_webp<W: Write>(
     image: &RgbaImage,
     options: &ConvertOptions,
     writer: &mut W,
 ) -> Result<()> {
     if !options.webp_lossless {
-        bail!(
-            "lossy WebP output is not available: sharex-tools' image dependency encodes only lossless WebP"
-        );
+        let quality = f32::from(options.quality.min(100));
+        let encoded = webp::Encoder::from_rgba(image.as_raw(), image.width(), image.height())
+            .encode_simple(false, quality)
+            .map_err(|e| anyhow::anyhow!("failed to encode the image as WebP: {e:?}"))?;
+        return writer.write_all(&encoded).with_context(|| "failed to write the WebP image");
     }
     WebPEncoder::new_lossless(&mut *writer)
         .write_image(
@@ -2896,7 +2897,10 @@ mod tests {
         source.put_pixel(1, 1, RED);
 
         let path = folder.join("out.jpg");
-        save(&source, &path, &options(ImageConverterOutputFormat::Jpeg)).unwrap();
+        // 4:4:4, so the 2x2 block's colours are not averaged together.
+        let mut settings = options(ImageConverterOutputFormat::Jpeg);
+        settings.jpeg_subsampling = JpegSubsampling::Downsample444;
+        save(&source, &path, &settings).unwrap();
 
         let saved = image::open(&path).unwrap();
         assert_eq!(saved.color(), ColorType::Rgb8); // JPEG has no alpha.
@@ -2913,7 +2917,7 @@ mod tests {
     }
 
     #[test]
-    fn save_writes_lossless_webp_and_refuses_lossy() {
+    fn save_writes_lossless_and_lossy_webp() {
         let folder = temp_folder("webp");
         let mut source = RgbaImage::new(3, 2);
         source.put_pixel(0, 0, RED);
@@ -2938,13 +2942,53 @@ mod tests {
             }
         }
 
-        // Lossy WebP has no encoder in this crate's dependencies, so it is an error, not a silent
-        // substitute.
+        // Lossy WebP (#157): a VP8 bitstream with an alpha chunk, close to the source, and smaller
+        // at a lower quality.
         settings.webp_lossless = false;
-        let error = save(&source, &folder.join("lossy.webp"), &settings)
-            .unwrap_err()
-            .to_string();
-        assert!(error.contains("lossy WebP"), "{error}");
+        let photo = RgbaImage::from_fn(64, 64, |x, y| Rgba([(x * 4) as u8, (y * 4) as u8, ((x ^ y) * 4) as u8, if x < 8 { 0 } else { 255 }]));
+        let lossy = |quality: u8| {
+            let mut settings = settings;
+            settings.quality = quality;
+            let path = folder.join(format!("lossy{quality}.webp"));
+            save(&photo, &path, &settings).unwrap();
+            fs::read(&path).unwrap()
+        };
+        let (high, low) = (lossy(90), lossy(10));
+        assert_eq!(&high[..4], b"RIFF");
+        assert_eq!(&high[8..12], b"WEBP");
+        assert_eq!(&high[12..16], b"VP8X", "a lossy image with alpha has the extended header");
+        assert!(high.windows(4).any(|w| w == b"VP8 "), "lossy, not VP8L");
+        assert!(low.len() < high.len(), "{} >= {}", low.len(), high.len());
+        let saved = image::load_from_memory(&high).unwrap().to_rgba8();
+        assert_eq!(saved.dimensions(), (64, 64));
+        assert_eq!(saved.get_pixel(0, 10)[3], 0, "alpha kept");
+        let p = saved.get_pixel(40, 20);
+        assert!(p[0].abs_diff(160) < 16 && p[1].abs_diff(80) < 16 && p[3] == 255, "{p:?}");
+    }
+
+    /// The sampling factors of a baseline JPEG's three components, from its SOF0 marker.
+    fn jpeg_sampling(bytes: &[u8]) -> Vec<u8> {
+        let at = bytes.windows(2).position(|w| w == [0xFF, 0xC0]).expect("SOF0");
+        (0..3).map(|i| bytes[at + 11 + i * 3]).collect()
+    }
+
+    /// `SKJpegEncoderDownsample`: 4:2:0 (the default), 4:2:2 and 4:4:4 are written as chosen (#157).
+    #[test]
+    fn save_writes_jpeg_with_the_chosen_subsampling() {
+        let folder = temp_folder("jpeg-subsampling");
+        let image = RgbaImage::from_fn(32, 32, |x, y| Rgba([(x * 8) as u8, (y * 8) as u8, 128, 255]));
+        let mut settings = options(ImageConverterOutputFormat::Jpeg);
+        let mut sizes = Vec::new();
+        for (subsampling, luma) in [(JpegSubsampling::Downsample420, 0x22), (JpegSubsampling::Downsample422, 0x21), (JpegSubsampling::Downsample444, 0x11)] {
+            settings.jpeg_subsampling = subsampling;
+            let path = folder.join(format!("{luma:x}.jpg"));
+            save(&image, &path, &settings).unwrap();
+            let bytes = fs::read(&path).unwrap();
+            assert_eq!(jpeg_sampling(&bytes), [luma, 0x11, 0x11], "{subsampling:?}");
+            assert_eq!(image::load_from_memory(&bytes).unwrap().dimensions(), (32, 32));
+            sizes.push(bytes.len());
+        }
+        assert!(sizes[0] < sizes[2], "4:2:0 is smaller than 4:4:4: {sizes:?}");
     }
 
     #[test]
