@@ -2,6 +2,10 @@
 //! double quotes, so names with spaces stay one argument; a file name that itself contains a quote may be split by Nemo
 //! (D007). Nemo does not unescape `%%` in `Exec`, so the executable's path is quoted without doubling `%`, and a path
 //! with a `%` is refused by the caller.
+//!
+//! The upload action takes any selection with `Extensions=any;`, which Nemo matches for files and folders alike. A list
+//! with `dir` or `none` in it is not read as "any of these": Nemo 6.4 then hid the action for every file that has an
+//! extension (checked with Nemo 6.4.5, 4 Dec 2026), so it was offered for folders only.
 
 use super::{desktop_quote_with, exec_line_with, header, Action};
 use std::path::Path;
@@ -12,7 +16,7 @@ pub fn file_name(action: Action) -> String {
 
 pub fn build(exe: &Path, action: Action, label: &str) -> String {
     let (selection, filter) = match action {
-        Action::Upload => ("notnone", "Extensions=any;none;dir;\n"),
+        Action::Upload => ("notnone", "Extensions=any;\n"),
         Action::EditImage => ("s", "Mimetypes=image/*;\n"),
     };
     format!(
@@ -31,7 +35,7 @@ mod tests {
     fn the_upload_action_is_written_exactly() {
         assert_eq!(
             build(Path::new("/opt/Share X/sharex"), Action::Upload, "Upload with ShareX"),
-            "# Created by ShareX\n# ShareX-Action: upload\n[Nemo Action]\nName=Upload with ShareX\nComment=Upload with ShareX\nExec=\"/opt/Share X/sharex\" %F\nQuote=double\nSelection=notnone\nExtensions=any;none;dir;\n"
+            "# Created by ShareX\n# ShareX-Action: upload\n[Nemo Action]\nName=Upload with ShareX\nComment=Upload with ShareX\nExec=\"/opt/Share X/sharex\" %F\nQuote=double\nSelection=notnone\nExtensions=any;\n"
         );
         assert_eq!(file_name(Action::Upload), "sharex-upload.nemo_action");
     }
