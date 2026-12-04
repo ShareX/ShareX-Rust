@@ -136,6 +136,18 @@ impl Row {
         }
     }
 
+    /// A hint beside a number box, in the same row: a `TextBlock.hint` after the `NumericUpDown` in a
+    /// `StackPanel Orientation="Horizontal" Spacing="5"` (Application settings > Upload's "0 disables the limit").
+    /// The panel measures the hint at any width, so it stays on one line and isn't cut at the card's edge.
+    pub fn suffix(self, text: impl Into<SharedString>) -> Self {
+        match self {
+            Row::Number { label, min, max, step, single, get, set, enabled, .. } => {
+                Row::Number { label, min, max, step, single, get, set, suffix: Some(text.into()), enabled }
+            }
+            r => r,
+        }
+    }
+
     /// A number box over a `float` setting, whose value the box takes as `(decimal)value` ([`NumberBox::single`]).
     pub fn single(self) -> Self {
         match self {
@@ -1093,13 +1105,11 @@ impl SettingsView {
                     .child(crate::text_menu::input(crate::a11y::text_input(frame_input(&state), row.control_name()).text_center().readonly(!enabled), &state))
                     .child(reveal_input(&state, cx));
                 // `NumericUpDown.form-control`: width 130, height `NumberBoxHeight` (40), a spinner on the right.
+                let number_box = crate::form::number_box_spin(&key, enabled, spin_dirs, 130.0, input, step(true), step(false), &p, &d);
                 let control = spin
                     .apply(div().id(SharedString::from(format!("{key}-number"))), gpui::Role::SpinButton, on_step)
                     .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(crate::form::number_box_spin(&key, enabled, spin_dirs, 130.0, input, step(true), step(false), &p, &d))
-                    .children(suffix.clone().map(|s| hint(s, &p)))
+                    .child(with_suffix(number_box.into_any_element(), suffix.clone(), &p))
                     .into_any_element();
                 labeled(&Some(label.clone()), control, false)
             }
@@ -1370,6 +1380,14 @@ pub fn labeled_row(label: impl Into<SharedString>, label_width: f32, color: gpui
         .child(row_label(label_width, color).child(text))
         .child(control)
         .into_any_element()
+}
+
+/// A number box with its suffix ([`Row::suffix`]) after it: C#'s `StackPanel Orientation="Horizontal" Spacing="5"` of
+/// the `NumericUpDown` and a `TextBlock.hint` (`VerticalAlignment="Center"`). A horizontal `StackPanel` measures its
+/// children at any width, so the hint keeps its one line however little room the row leaves and runs past the card
+/// rather than wrapping or being cut (no translation of Application settings > Upload's hint comes near that).
+fn with_suffix(number_box: AnyElement, suffix: Option<SharedString>, p: &sharex_theme::Palette) -> gpui::Div {
+    div().flex().items_center().gap(px(5.0)).child(number_box).children(suffix.map(|s| hint(s, p).flex_none().whitespace_nowrap()))
 }
 
 /// The label column of a settings row, for its label to go in: `width` wide, the label in `FontWeight.Normal`.
@@ -2136,6 +2154,50 @@ mod tests {
             // The column keeps its width, so the control starts where it does beside a short label.
             assert_eq!(x, control_x + px(width - 210.0), "{label:?} keeps its column");
         }
+    }
+
+    /// A 130x40 number box with `suffix` after it, in a row `width` wide.
+    struct Suffixed(Option<&'static str>, f32);
+
+    impl Render for Suffixed {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::border::set_scale(window);
+            let number_box = div().w(px(130.0)).h(px(40.0)).into_any_element();
+            let p = sharex_theme::Palette::dark();
+            div().w(px(self.1)).flex().items_start().child(with_suffix(number_box, self.0.map(SharedString::from), &p).debug_selector(|| "suffixed".into()))
+        }
+    }
+
+    fn suffixed_size(suffix: Option<&'static str>, width: f32, cx: &mut gpui::TestAppContext) -> gpui::Size<gpui::Pixels> {
+        let (_, cx) = cx.add_window_view(|_, _| Suffixed(suffix, width));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.debug_bounds("suffixed").expect("the box is drawn").size
+    }
+
+    #[gpui::test]
+    fn a_number_boxs_suffix_is_beside_it_on_one_line(cx: &mut gpui::TestAppContext) {
+        // Application settings > Upload (#1347): the hint is 5px after the box, in the box's row.
+        let alone = suffixed_size(None, 600.0, cx);
+        assert_eq!((alone.width, alone.height), (px(130.0), px(40.0)));
+        assert_eq!(suffixed_size(Some(""), 600.0, cx).width, px(135.0));
+        // A hint longer than the row leaves keeps its one line and its width, as in C#'s horizontal `StackPanel`.
+        let long = "0 deaktiviert das Limit, with far more words than the 200px row has room for";
+        let wide = suffixed_size(Some(long), 2000.0, cx);
+        assert!(wide.width > px(300.0), "the hint is measured: {wide:?}");
+        assert_eq!(suffixed_size(Some(long), 200.0, cx), wide);
+        assert_eq!(wide.height, px(40.0), "the hint doesn't make the row taller");
+    }
+
+    #[gpui::test]
+    fn a_suffix_goes_on_a_number_row_and_the_search_reads_it(cx: &mut gpui::TestAppContext) {
+        let number = Row::number("Simultaneous upload limit:", 0.0, 25.0, |_| 0.0, |_, _| {}).suffix("0 disables the limit");
+        assert!(matches!(&number, Row::Number { suffix: Some(s), .. } if s == "0 disables the limit"));
+        // The search reads every text in the C# card, the hint beside the box too.
+        let mut texts = Vec::new();
+        cx.update(|cx| number.search_texts(Some(cx), &mut texts));
+        assert!(texts.iter().any(|t| t == "0 disables the limit"), "{texts:?}");
+        // Other rows have no suffix and stay as they are.
+        assert!(matches!(Row::check("Check", |_| false, |_, _| {}).suffix("x"), Row::Check { .. }));
     }
 
     #[test]
