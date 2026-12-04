@@ -7,7 +7,7 @@
 use crate::window_place::{Screen, Startup};
 use gpui::{Bounds, Pixels, Window};
 use raw_window_handle::HasWindowHandle;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use x11rb::connection::Connection as _;
@@ -57,6 +57,10 @@ struct X {
     frameless: Mutex<HashSet<u32>>,
     /// The windows [`set_topmost`] last kept above the others.
     above: Mutex<HashSet<u32>>,
+    /// The windows that can't be resized ([`fixed_size_open`]), with whether they can be minimized.
+    fixed: Mutex<HashMap<u32, bool>>,
+    /// The frameless windows [`set_window_rect`] has had the window manager take in again ([`retake`]).
+    retaken: Mutex<HashSet<u32>>,
 }
 
 /// The connection, made on first use; `None` when the X server can't be reached.
@@ -69,7 +73,17 @@ fn x() -> Option<&'static X> {
             let atoms = Atoms::new(&conn)?.reply()?;
             let supported = conn.get_property(false, root, atoms._NET_SUPPORTED, AtomEnum::ATOM, 0, 1024)?.reply()?;
             let estimates_frames = supported.value32().is_some_and(|mut v| v.any(|a| a == atoms._NET_REQUEST_FRAME_EXTENTS));
-            Ok(X { conn, root, atoms, estimates_frames, frames_asked: Mutex::new(HashSet::new()), frameless: Mutex::new(HashSet::new()), above: Mutex::new(HashSet::new()) })
+            Ok(X {
+                conn,
+                root,
+                atoms,
+                estimates_frames,
+                frames_asked: Mutex::new(HashSet::new()),
+                frameless: Mutex::new(HashSet::new()),
+                above: Mutex::new(HashSet::new()),
+                fixed: Mutex::new(HashMap::new()),
+                retaken: Mutex::new(HashSet::new()),
+            })
         };
         connect().map_err(|e| log::warn!("X11 window operations are off: {e:#}")).ok()
     })
@@ -419,17 +433,18 @@ pub fn set_window_rect(window: &Window, rect: Rect) -> bool {
     let Some((x, id)) = target(window) else { return false };
     let (cx, cy, cw, ch) = client_request(rect, frame_extents(x, id));
     let mut hints = WmSizeHints::get_normal_hints(&x.conn, id).ok().and_then(|c| c.reply().ok()).flatten().unwrap_or_default();
-    let was_fixed = is_fixed_size(hints.min_size, hints.max_size);
     hints.position = Some((WmSizeHintsSpecification::UserSpecified, cx, cy));
     hints.size = Some((WmSizeHintsSpecification::UserSpecified, cw, ch));
     hints.win_gravity = Some(Gravity::NORTH_WEST);
     let frameless = x.frameless.lock().is_ok_and(|f| f.contains(&id));
-    if frameless {
+    if frameless || is_fixed(x, id) {
         // A fixed size, as Avalonia gives a window that can't be resized (`CanResize="False"`): window managers offer no
-        // resizing for it, and tiling ones (i3) float it rather than tile it.
-        hints.min_size = Some((cw, ch));
-        hints.max_size = Some((cw, ch));
+        // resizing for it, and tiling ones (i3) float it rather than tile it. The new size, so the window manager
+        // doesn't hold the window to the old one.
+        hints = fixed_size_hints(hints, (cw, ch));
     }
+    // A frameless window is taken in again once, the first time it is placed.
+    let retaking = frameless && x.retaken.lock().is_ok_and(|mut r| r.insert(id));
     let configure = ConfigureWindowAux::new().x(cx).y(cy).width(cw as u32).height(ch as u32);
     let sent = hints.set_normal_hints(&x.conn, id).is_ok() && x.conn.configure_window(id, &configure).is_ok();
     if !sent || x.conn.flush().is_err() {
@@ -438,7 +453,7 @@ pub fn set_window_rect(window: &Window, rect: Rect) -> bool {
     }
     // Asked again once the window manager has it back: i3 floats it 2 x 18 px off its hinted place (the room for a
     // border and title it then leaves out, as the window has none). The window manager handles the request after the map.
-    if frameless && !was_fixed && retake(x, id) && (x.conn.configure_window(id, &configure).is_err() || x.conn.flush().is_err()) {
+    if retaking && retake(x, id) && (x.conn.configure_window(id, &configure).is_err() || x.conn.flush().is_err()) {
         log::warn!("moving X window {id:#x} failed");
     }
     let arrived = || wait_for(Duration::from_millis(50), || rect_of(x, id).is_none_or(|now| now == rect));
@@ -465,10 +480,112 @@ pub(crate) fn client_placed_at_request(asked: Rect, got: Rect, (left, _, top, _)
     ((left, top) != (0, 0) && got == (asked.0 - left, asked.1 - top, asked.2, asked.3)).then_some((left, top))
 }
 
-/// Whether size hints with this minimum and maximum make a window's size fixed (min = max), which is what makes a
-/// tiling window manager float it.
-pub(crate) fn is_fixed_size(min: Option<(i32, i32)>, max: Option<(i32, i32)>) -> bool {
-    min.is_some() && min == max
+/// `hints` with the size fixed at `size` (device pixels), as Avalonia's `UpdateSizeHints` gives a window that can't be
+/// resized: the minimum and the maximum both that size (`PMinSize`, `PMaxSize`), steps of one pixel (`PResizeInc`).
+/// Window managers offer no resizing for it, and tiling ones (i3) float it rather than tile it. What else the hints say
+/// (the place and size asked for, the gravity) is kept.
+pub(crate) fn fixed_size_hints(mut hints: WmSizeHints, size: (i32, i32)) -> WmSizeHints {
+    hints.min_size = Some(size);
+    hints.max_size = Some(size);
+    hints.size_increment = Some((1, 1));
+    hints
+}
+
+/// `_MOTIF_WM_HINTS` for a window that can't be resized, as Avalonia's `UpdateMotifHints` writes it: functions and
+/// decorations both given (flags 3), every function but resizing and maximizing (Avalonia's `CanMaximize` is false
+/// whenever `CanResize` is), and minimizing only when the window can be minimized; the frame's border, title and menu
+/// with the same buttons, or no frame at all for a window that draws its own or has none.
+pub(crate) fn fixed_motif_hints(framed: bool, minimizable: bool) -> [u32; 5] {
+    // MWM_FUNC_MOVE, _MINIMIZE, _CLOSE; MWM_DECOR_BORDER, _TITLE, _MENU, _MINIMIZE.
+    let (mut functions, mut decorations) = (4 | 8 | 32, 2 | 8 | 16 | 32);
+    if !minimizable {
+        functions &= !8;
+        decorations &= !32;
+    }
+    if !framed {
+        decorations = 0;
+    }
+    // MWM_HINTS_FUNCTIONS | MWM_HINTS_DECORATIONS, then the input mode and the status, unused.
+    [1 | 2, functions, decorations, 0, 0]
+}
+
+/// Whether the window was opened as one that can't be resized ([`fixed_size_open`]).
+fn is_fixed(x: &X, id: u32) -> bool {
+    x.fixed.lock().is_ok_and(|f| f.contains_key(&id))
+}
+
+/// Gives a window GPUI has just made with `is_resizable: false`, not mapped yet, a fixed size at the size it was made
+/// with ([`fixed_size_hints`]), as Avalonia's X11 backend does before it maps a window that can't be resized
+/// (`CanResize="False"`). GPUI's X11 backend reads only the minimum size from the window's parameters, so without this
+/// a tiling window manager tiled such a window when it had no owner (the upload confirmations on i3, #1258). An
+/// override-redirect window (GPUI's pop-up) is left alone, as Avalonia leaves it: no window manager reads its hints.
+/// Returns the X window when it is one that got the hints, for [`fixed_size_resize`], [`fixed_size_decorations`] and
+/// [`fixed_size_closed`].
+pub(crate) fn fixed_size_open(window: &dyn gpui::PlatformWindow, minimizable: bool) -> Option<u32> {
+    let id = window_id(window)?;
+    let x = x()?;
+    let attributes = x.conn.get_window_attributes(id).ok()?.reply().ok()?;
+    if attributes.override_redirect {
+        return None;
+    }
+    let geometry = x.conn.get_geometry(id).ok()?.reply().ok()?;
+    if let Ok(mut fixed) = x.fixed.lock() {
+        fixed.insert(id, minimizable);
+    }
+    if !set_fixed_size(x, id, (i32::from(geometry.width), i32::from(geometry.height))) {
+        log::warn!("fixing the size of X window {id:#x} failed");
+    }
+    Some(id)
+}
+
+/// Fixes a window's size at `size` in its size hints, read back and written again so the rest stays.
+fn set_fixed_size(x: &X, id: u32, size: (i32, i32)) -> bool {
+    let hints = WmSizeHints::get_normal_hints(&x.conn, id).ok().and_then(|c| c.reply().ok()).flatten().unwrap_or_default();
+    fixed_size_hints(hints, size).set_normal_hints(&x.conn, id).is_ok()
+}
+
+/// Fixes a window that can't be resized at its new size `size` (device pixels) before GPUI resizes it, as Avalonia's
+/// `Resize` updates the size hints before it configures the window: the window manager would hold it to the old size
+/// otherwise, as the hints ask (a window that sizes to its content and grows after it is shown). Waits until the X
+/// server has the hints, as GPUI resizes the window on a connection of its own.
+pub(crate) fn fixed_size_resize(id: u32, size: (i32, i32)) {
+    let Some(x) = x() else { return };
+    if !set_fixed_size(x, id, size) || !sync(x) {
+        log::warn!("fixing the size of X window {id:#x} at {}x{} failed", size.0, size.1);
+    }
+}
+
+/// Writes a window's `_MOTIF_WM_HINTS` for a window that can't be resized ([`fixed_motif_hints`]) after GPUI wrote its
+/// own (all decorations, every function), `framed` when the window manager draws its frame.
+pub(crate) fn fixed_size_decorations(id: u32, framed: bool) {
+    let Some(x) = x() else { return };
+    write_motif_hints(x, id, framed);
+}
+
+fn write_motif_hints(x: &X, id: u32, framed: bool) -> bool {
+    let minimizable = x.fixed.lock().ok().and_then(|f| f.get(&id).copied()).unwrap_or(true);
+    let hints = fixed_motif_hints(framed, minimizable);
+    x.conn.change_property32(PropMode::REPLACE, id, x.atoms._MOTIF_WM_HINTS, x.atoms._MOTIF_WM_HINTS, &hints).is_ok()
+}
+
+/// Waits until the X server has what was sent on ShareX's connection, before GPUI maps a window on its own.
+pub(crate) fn before_map() {
+    if let Some(x) = x() {
+        sync(x);
+    }
+}
+
+/// Forgets a window that can't be resized once it is gone, as X may give its id to another window.
+pub(crate) fn fixed_size_closed(id: u32) {
+    let Some(x) = x() else { return };
+    if let Ok(mut fixed) = x.fixed.lock() {
+        fixed.remove(&id);
+    }
+    for set in [&x.frameless, &x.retaken, &x.above, &x.frames_asked] {
+        if let Ok(mut set) = set.lock() {
+            set.remove(&id);
+        }
+    }
 }
 
 /// Whether a `WM_STATE` property (its first value, `None` when the window has none) says a window manager has the
@@ -637,9 +754,15 @@ pub fn make_frameless(window: &Window) -> bool {
     // that reads them only then (a tiling one) takes it in again once `set_window_rect` has fixed its size (`retake`).
     let managed = x.conn.get_property(false, id, x.atoms.WM_STATE, x.atoms.WM_STATE, 0, 2).ok().and_then(|c| c.reply().ok()).is_some_and(|r| r.value_len > 0);
     log::debug!("making X window {id:#x} frameless, already managed: {managed}");
-    // flags: MWM_HINTS_DECORATIONS; functions, decorations (none), input mode, status.
-    let hints = [2u32, 0, 0, 0, 0];
-    let framed = x.conn.change_property32(PropMode::REPLACE, id, x.atoms._MOTIF_WM_HINTS, x.atoms._MOTIF_WM_HINTS, &hints).is_ok();
+    let framed = if is_fixed(x, id) {
+        // No decorations, and the functions of a window that can't be resized, as Avalonia gives a window without
+        // system decorations.
+        write_motif_hints(x, id, false)
+    } else {
+        // flags: MWM_HINTS_DECORATIONS; functions, decorations (none), input mode, status.
+        let hints = [2u32, 0, 0, 0, 0];
+        x.conn.change_property32(PropMode::REPLACE, id, x.atoms._MOTIF_WM_HINTS, x.atoms._MOTIF_WM_HINTS, &hints).is_ok()
+    };
     let listed = change_state(x, id, true, [x.atoms._NET_WM_STATE_SKIP_TASKBAR, x.atoms._NET_WM_STATE_SKIP_PAGER]);
     if !framed || !listed {
         log::warn!("making X window {id:#x} frameless failed");
@@ -730,12 +853,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_fixed_size_is_min_equal_to_max() {
+    fn a_fixed_size_is_min_equal_to_max_in_steps_of_a_pixel() {
         // GPUI's own hints: no minimum, the GPU's texture size as the maximum.
-        assert!(!is_fixed_size(None, Some((16384, 16384))));
-        assert!(!is_fixed_size(Some((424, 324)), Some((16384, 16384))));
-        assert!(is_fixed_size(Some((424, 324)), Some((424, 324))));
-        assert!(!is_fixed_size(None, None));
+        let gpui = WmSizeHints { max_size: Some((16384, 16384)), ..WmSizeHints::default() };
+        let fixed = fixed_size_hints(gpui, (424, 324));
+        assert_eq!((fixed.min_size, fixed.max_size, fixed.size_increment), (Some((424, 324)), Some((424, 324)), Some((1, 1))));
+        // The place and size asked for before the map (`PPosition`, `PSize`) stay, and a new size replaces the old.
+        let placed = WmSizeHints {
+            position: Some((WmSizeHintsSpecification::ProgramSpecified, 748, 378)),
+            size: Some((WmSizeHintsSpecification::ProgramSpecified, 424, 324)),
+            ..fixed
+        };
+        let grown = fixed_size_hints(placed, (424, 360));
+        assert_eq!((grown.min_size, grown.max_size), (Some((424, 360)), Some((424, 360))));
+        assert!(matches!(grown.position, Some((WmSizeHintsSpecification::ProgramSpecified, 748, 378))));
+        assert!(matches!(grown.size, Some((WmSizeHintsSpecification::ProgramSpecified, 424, 324))));
+        assert!(grown.base_size.is_none() && grown.aspect.is_none() && grown.win_gravity.is_none());
+    }
+
+    #[test]
+    fn a_fixed_size_window_has_avalonias_motif_hints() {
+        // Avalonia 12.2 with `CanResize="False"`: move, minimize and close; border, title, menu and minimize.
+        assert_eq!(fixed_motif_hints(true, true), [3, 4 | 8 | 32, 2 | 8 | 16 | 32, 0, 0]);
+        // `CanMinimize="False"` takes the minimize function and button away too.
+        assert_eq!(fixed_motif_hints(true, false), [3, 4 | 32, 2 | 8 | 16, 0, 0]);
+        // No frame (`SystemDecorations="None"`, or a window that draws its own): the same functions, no decorations.
+        assert_eq!(fixed_motif_hints(false, true), [3, 4 | 8 | 32, 0, 0, 0]);
+        assert_eq!(fixed_motif_hints(false, false), [3, 4 | 32, 0, 0, 0]);
     }
 
     #[test]
