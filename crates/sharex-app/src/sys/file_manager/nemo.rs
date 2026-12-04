@@ -3,9 +3,9 @@
 //! (D007). Nemo does not unescape `%%` in `Exec`, so the executable's path is quoted without doubling `%`, and a path
 //! with a `%` is refused by the caller.
 //!
-//! The upload action takes any selection with `Extensions=any;`, which Nemo matches for files and folders alike. A list
-//! with `dir` or `none` in it is not read as "any of these": Nemo 6.4 then hid the action for every file that has an
-//! extension (checked with Nemo 6.4.5, 4 Dec 2026), so it was offered for folders only.
+//! The upload action takes any selection with `Extensions=any;`: Nemo reads `any` as "every file and folder" only when
+//! it is the list's one entry. In a longer list it is an ordinary suffix, so `any;none;dir;` offered the action for
+//! folders and files without an extension only, and never for `shot.png` (checked with Nemo 6.4.5, 4 Dec 2026).
 
 use super::{desktop_quote_with, exec_line_with, header, Action};
 use std::path::Path;
