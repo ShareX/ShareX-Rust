@@ -105,10 +105,11 @@ impl LayersPanel {
                 cx.subscribe_in(&state, window, move |v, state, e: &InputEvent, window, cx| match e {
                     // `NumericUpDown`: text that is a number in the range is the value at once.
                     InputEvent::Change => {
-                        let text = state.read(cx).value().trim().to_string();
+                        // Only a box with no text at all has no value: blanks are text that isn't a number.
+                        let text = state.read(cx).value().to_string();
                         if text.is_empty() {
                             v.layers.values[which as usize] = None;
-                        } else if let Ok(n) = text.parse::<f64>()
+                        } else if let Ok(n) = text.trim().parse::<f64>()
                             && (0.0..=100.0).contains(&n)
                         {
                             v.set_layer_percent(which, n, cx);
@@ -329,8 +330,9 @@ impl PhotoEditorWindow {
         *field = (value / 100.0) as f32;
         self.commit_layers(if which == Percent::Opacity { s::LayersPanel_OpacityChange } else { s::LayersPanel_FillOpacityChange }, cx);
         // The box now shows the layer it changed: its typed text stays while it has the keyboard (the commit may show
-        // another layer in the header, `PanelFreeze`).
+        // another layer in the header, `PanelFreeze`), and its value is the layer's rounded, as `RefreshHeader` sets it.
         self.layers.shown_for = self.active.and_then(|i| self.docs[i].doc.active_layer.map(|l| (self.docs[i].id, l)));
+        self.layers.values[which as usize] = Some(f64::from((value / 100.0) as f32 * 100.0).round());
     }
 
     /// Up and Down in a number box: the value by 1 within 0 to 100 (`Increment`).
@@ -338,11 +340,11 @@ impl PhotoEditorWindow {
         let state = if which == Percent::Opacity { self.layers.opacity.clone() } else { self.layers.fill.clone() };
         // `NumericUpDown` doesn't spin while its text isn't a value in its range (`SetValidSpinDirection`); from an empty
         // box, Up goes to its Minimum and Down to its Maximum (`OnIncrement`, `OnDecrement`).
-        let text = state.read(cx).value().trim().to_string();
+        let text = state.read(cx).value().to_string();
         let now = if text.is_empty() {
             None
         } else {
-            let Some(n) = text.parse::<f64>().ok().filter(|n| (0.0..=100.0).contains(n)) else { return };
+            let Some(n) = text.trim().parse::<f64>().ok().filter(|n| (0.0..=100.0).contains(n)) else { return };
             Some(n)
         };
         if self.active_doc().and_then(|d| d.active()).is_none() {
