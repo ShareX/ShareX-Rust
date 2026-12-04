@@ -879,9 +879,15 @@ impl AppPaths {
         self.personal_folder.join("Logs")
     }
 
-    /// `AppPaths.LogsFilePath`: `Logs/ShareX-Log-yyyy-MM.txt`, or none in the sandbox, which writes nothing.
+    /// `AppPaths.LogsFilePath`: `Logs/ShareX-Log-yyyy-MM.txt`, or none in the sandbox, which writes nothing, or when
+    /// the `DisableLogging` system policy is set.
     pub fn log_file(&self) -> Option<PathBuf> {
-        (!self.sandbox).then(|| {
+        self.log_file_unless(crate::sys::disable_logging_policy())
+    }
+
+    /// [`Self::log_file`] with the `DisableLogging` policy given.
+    fn log_file_unless(&self, logging_disabled: bool) -> Option<PathBuf> {
+        (!self.sandbox && !logging_disabled).then(|| {
             self.logs_folder()
                 .join(crate::debug_log::file_name(chrono::Local::now()))
         })
@@ -1493,6 +1499,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn no_log_file_in_the_sandbox_or_with_the_disable_logging_policy() {
+        let paths = AppPaths { personal_folder: PathBuf::from("p"), portable: false, sandbox: false };
+        assert!(paths.log_file_unless(false).is_some_and(|f| f.starts_with(Path::new("p").join("Logs"))));
+        assert_eq!(paths.log_file_unless(true), None);
+        assert_eq!(AppPaths { sandbox: true, ..paths }.log_file_unless(false), None);
     }
 
     #[test]
