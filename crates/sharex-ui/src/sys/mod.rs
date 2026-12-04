@@ -71,24 +71,25 @@ pub(crate) fn prompt_for_new_path(
     directory: &std::path::Path,
     suggested_name: Option<&str>,
     types: &[crate::save_dialog::FileType],
+    title: Option<&str>,
     cx: &gpui::App,
 ) -> crate::save_dialog::SaveReceiver {
     #[cfg(windows)]
     {
         let _ = cx;
-        windows_save::prompt_for_new_path(directory, suggested_name, types)
+        windows_save::prompt_for_new_path(directory, suggested_name, types, title)
     }
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
-        linux_save::prompt_for_new_path(directory, suggested_name, types, cx)
+        linux_save::prompt_for_new_path(directory, suggested_name, types, title, cx)
     }
     #[cfg(target_os = "macos")]
     {
-        macos_dialogs::prompt_for_new_path(directory, suggested_name, types, cx)
+        macos_dialogs::prompt_for_new_path(directory, suggested_name, types, title, cx)
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd", target_os = "macos")))]
     {
-        let _ = types;
+        let _ = (types, title);
         cx.prompt_for_new_path(directory, suggested_name)
     }
 }
