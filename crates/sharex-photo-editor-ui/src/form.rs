@@ -178,7 +178,8 @@ pub struct FormView {
     images: Vec<Rc<RefCell<FormImage>>>,
     /// The window's shortcuts, which a closed combo's keys go to first (a form in the editor's window).
     shortcuts: Option<Shortcuts>,
-    /// The shown rows' heights as laid out last frame, for where a label goes in its row at 125% and 150%.
+    /// Each row's height as laid out last frame, by row index (a hidden row keeps its last one), for where the rows and
+    /// their labels go at 125% and 150%.
     heights: sharex_ui::layout_round::Measured,
 }
 
