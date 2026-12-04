@@ -500,6 +500,20 @@ pub fn mouse_button_down() -> Option<bool> {
     }
 }
 
+/// Whether the pointer is over what the window shows (X11's hit test, which follows [`set_shown_region`]). `None`
+/// elsewhere.
+pub fn pointer_over(window: &Window) -> Option<bool> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        super::x11::pointer_over(window)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = window;
+        None
+    }
+}
+
 /// Notes that the window about to open with `bounds` (as given to `open_window`) shows only the pixel at `at` (logical
 /// pixels in the window, best where the pointer is) until [`set_shown_region`] says what it shows: on X11 without a
 /// compositing manager, where it is mapped cut down to that pixel. Elsewhere nothing.

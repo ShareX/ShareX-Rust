@@ -773,7 +773,7 @@ pub(crate) fn note_unshown(bounds: Bounds<Pixels>, at: gpui::Point<Pixels>) {
 /// and GPUI never draws it. With a compositing manager the window stays whole ([`set_shown_region`]).
 pub(crate) fn hide_before_map(window: &dyn gpui::PlatformWindow, bounds: Bounds<Pixels>) {
     let noted = UNSHOWN.lock().ok().and_then(|mut unshown| {
-        let at = unshown.iter().rposition(|(b, _, _)| *b == bounds)?;
+        let at = unshown.iter().rposition(|(b, _, noted)| *b == bounds && noted.elapsed() < Duration::from_secs(10))?;
         Some(unshown.remove(at))
     });
     let Some((_, at, _)) = noted else { return };
@@ -783,7 +783,9 @@ pub(crate) fn hide_before_map(window: &dyn gpui::PlatformWindow, bounds: Bounds<
         return;
     }
     let scale = window.scale_factor();
-    let pixel = Rectangle { x: clamp_i16((f32::from(at.x) * scale) as i32), y: clamp_i16((f32::from(at.y) * scale) as i32), width: 1, height: 1 };
+    // Inside the window, or the server cuts it away: the pointer can be on a panel outside the work area.
+    let inside = |v: Pixels, extent: Pixels| ((f32::from(v) * scale) as i32).clamp(0, ((f32::from(extent) * scale) as i32 - 1).max(0));
+    let pixel = Rectangle { x: clamp_i16(inside(at.x, bounds.size.width)), y: clamp_i16(inside(at.y, bounds.size.height)), width: 1, height: 1 };
     let set = x.conn.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, id, 0, 0, &[pixel]).is_ok();
     if !set || !sync(x) {
         log::warn!("hiding X window {id:#x} before its map failed");
@@ -862,6 +864,14 @@ pub(crate) fn rounded_rect(rect: Rect, radius: f32) -> Vec<Rect> {
     // The bottom corners mirror the top ones.
     rects.extend(top.iter().rev().map(|&(rx, ry, rw, rh)| (rx, y + h - (ry - y) - rh, rw, rh)));
     rects
+}
+
+/// Whether the pointer is over what the window shows, by the X server's own hit test, which follows its bounding shape
+/// and its place on the screen. `None` when it isn't an X window.
+pub fn pointer_over(window: &Window) -> Option<bool> {
+    let (x, id) = target(window)?;
+    let reply = x.conn.query_pointer(x.root).ok()?.reply().ok()?;
+    Some(reply.child == id)
 }
 
 /// Whether a mouse button (left, middle or right) is down, as the X server has it now, on X11.
