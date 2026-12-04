@@ -620,8 +620,7 @@ mod tests {
         let (left, top, bottom) = area_margins(b1, b2);
         assert!(top + bottom == 0.0 && (b1 + top - 3.6).abs() < 1e-4 && (b1 + left - (1.6 - AREA_PADDING)).abs() < 1e-4, "{left} {top}");
         // A box for a small line is the theme's `MinHeight` (22), a paragraph's box its own box's height.
-        let mut text = TextContent::default();
-        text.font_size = 10.0;
+        let mut text = TextContent { font_size: 10.0, ..Default::default() };
         assert_eq!(placement(&text, |x, y| (x, y), 1.0).min_height, 22.0);
         text.box_size = sharex_photo_editor::geometry::Size::new(100.0, 15.0);
         assert!(text.is_paragraph());
@@ -640,10 +639,12 @@ mod tests {
     #[test]
     fn the_box_stays_where_it_was_placed_until_the_view_changes() {
         // Centred text clicked at x 100 on a document at 100%: the block's left is the click while the text is empty.
-        let mut text = TextContent::default();
-        text.font_size = 20.0;
-        text.alignment = TextAlignment::Center;
-        text.position = sharex_photo_editor::geometry::Point::new(100.0, 50.0);
+        let mut text = TextContent {
+            font_size: 20.0,
+            alignment: TextAlignment::Center,
+            position: sharex_photo_editor::geometry::Point::new(100.0, 50.0),
+            ..Default::default()
+        };
         let view = (1.0, 0.0, 0.0);
         let at = |text: &TextContent, scale: f32, shift: f32| placement(text, move |x, y| (x * scale + shift, y * scale + shift), scale);
         let start = placed_at(None, view, &at(&text, 1.0, 0.0));
