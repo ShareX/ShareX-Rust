@@ -701,7 +701,7 @@ impl PhotoEditorWindow {
             cx.stop_propagation();
             v.step_layer_percent(which, up, window, cx);
         });
-        // While the box has the keyboard, a press anywhere else in the window takes it away: the box commits first
+        // While the box has the keyboard, a left press anywhere else in the window takes it away: the box commits first
         // ([`PhotoEditorWindow::box_left`]).
         let press_away = focus.is_focused(window).then(|| {
             let view = cx.entity().downgrade();
@@ -709,7 +709,9 @@ impl PhotoEditorWindow {
                 |_, _, _| (),
                 move |bounds, _, window, _| {
                     window.on_mouse_event(move |e: &gpui::MouseDownEvent, phase, window, cx| {
-                        if phase != gpui::DispatchPhase::Capture || bounds.contains(&e.position) {
+                        // Avalonia moves the focus only on a left press; another press that takes it in GPUI leaves the
+                        // commit to the blur.
+                        if phase != gpui::DispatchPhase::Capture || e.button != MouseButton::Left || bounds.contains(&e.position) {
                             return;
                         }
                         let _ = view.update(cx, |v, cx| {
