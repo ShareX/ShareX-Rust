@@ -14,7 +14,7 @@ use x11rb::connection::Connection as _;
 use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, Gravity, MapState, PropMode,
+    AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, Gravity, InputFocus, MapState, PropMode,
     UnmapNotifyEvent, UNMAP_NOTIFY_EVENT,
 };
 use x11rb::rust_connection::RustConnection;
@@ -841,6 +841,26 @@ fn desktop_work_area(x: &X, desktop: usize) -> Option<Rect> {
     let (areas, _) = areas.as_chunks::<4>();
     let area = areas.get(desktop).or_else(|| areas.first())?;
     Some((area[0] as i32, area[1] as i32, area[2] as i32, area[3] as i32))
+}
+
+/// Gives an override-redirect window (GPUI's popups) the keyboard: no window manager focuses one and GPUI doesn't
+/// either, so its keys would go to the window that had the focus. GPUI maps the window on its own connection, so this
+/// waits up to 100 ms for it to be on screen. Returns whether the window got the focus.
+pub fn focus_override_redirect(window: &Window) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    let deadline = Instant::now() + Duration::from_millis(100);
+    while !viewable(x, id) {
+        if Instant::now() >= deadline {
+            log::debug!("X window {id:#x} wasn't on screen in time to take the keyboard");
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Back to the parent (the root window) when it goes.
+    if x.conn.set_input_focus(InputFocus::PARENT, id, x11rb::CURRENT_TIME).is_err() || !sync(x) {
+        return false;
+    }
+    x.conn.get_input_focus().ok().and_then(|c| c.reply().ok()).is_some_and(|f| f.focus == id)
 }
 
 /// Whether the window is an X window: the window manager decides where a new one goes.

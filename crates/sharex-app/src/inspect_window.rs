@@ -924,6 +924,13 @@ fn pick_point(instruction: &'static str, cx: &mut App, done: impl FnOnce(Option<
                 state.update(cx, |st, _| {
                     st.slots.insert(any.window_id(), (index, any));
                 });
+                // On X11 the picker is an override-redirect window, which nobody gives the keyboard, so Esc would
+                // reach the window that had it (the main window, whose Esc closes it).
+                if index == focused {
+                    cx.defer(move |cx| {
+                        let _ = any.update(cx, |_, window, _| platform::focus_popup(window));
+                    });
+                }
             }
             Err(e) => {
                 // Close the pickers already open and give the Inspect window back.
