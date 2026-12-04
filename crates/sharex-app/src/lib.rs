@@ -147,6 +147,8 @@ pub struct StartOptions {
     pub commands: Vec<CliCommand>,
     /// `-silent` or `-s`: start without showing the main window.
     pub silent: bool,
+    /// `-NoHotkeys` (`StartupOptions.IgnoreHotkeyWarning`): no message about hotkeys that could not be registered.
+    pub ignore_hotkey_warning: bool,
     /// `-task <name>`: workflow name whose `TaskSettings` is used for positional uploads.
     pub task: Option<String>,
     /// `-workflow <name>`: workflow name(s) to execute.
@@ -303,6 +305,8 @@ impl StartOptions {
             if cmd.is_command {
                 if cmd.check_command("silent") || cmd.check_command("s") {
                     o.silent = true;
+                } else if cmd.check_command("NoHotkeys") {
+                    o.ignore_hotkey_warning = true;
                 } else if cmd.check_command("task") {
                     if let Some(name) = cmd.parameter.as_deref().filter(|s| !s.is_empty())
                         && o.task.is_none()
@@ -776,6 +780,9 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
     // `RecentManager.InitItems`, before the main window lists its tasks.
     recent_tasks::init(cx);
     hotkeys::init(cx);
+    // `UpdateHotkeys(..., !StartupOptions.IgnoreHotkeyWarning)`.
+    hotkeys::set_warn_on_failure(!options.ignore_hotkey_warning);
+    hotkeys::show_failed(cx);
     quit_on_stop_signals(cx);
     tray::init(cx);
     // Without a tray icon a silent start would leave no way to reach ShareX.
@@ -1113,6 +1120,9 @@ mod tests {
 
         let slash = StartOptions::parse(vec!["/s".into()]);
         assert!(slash.silent);
+        assert!(!slash.ignore_hotkey_warning);
+        assert!(StartOptions::parse(vec!["-NoHotkeys".into()]).ignore_hotkey_warning);
+        assert!(StartOptions::parse(vec!["/nohotkeys".into()]).ignore_hotkey_warning);
 
         let double_dash = StartOptions::parse(vec![
             "--silent".into(),

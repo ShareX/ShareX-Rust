@@ -390,6 +390,45 @@ pub fn register_all(cx: &mut App) {
     }
 }
 
+/// Whether [`show_failed`] warns: off with `-NoHotkeys` (`StartupOptions.IgnoreHotkeyWarning`).
+static WARN_ON_FAILURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Sets whether hotkeys that fail to register are reported ([`show_failed`]) for the rest of the run.
+pub fn set_warn_on_failure(warn: bool) {
+    WARN_ON_FAILURE.store(warn, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `HotkeyManager.ShowFailedHotkeys`: after registering, a warning lists the hotkeys the system refused, a line each
+/// as `[keys] task`. Only where registration can fail by key (the global hotkey backend); not with `-NoHotkeys`.
+pub fn show_failed(cx: &mut App) {
+    if !WARN_ON_FAILURE.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let failed = match cx.try_global::<Hotkeys>().map(|s| &s.backend) {
+        Some(BackendState::GlobalHotkey { failed, .. }) if !failed.is_empty() => failed.clone(),
+        _ => return,
+    };
+    let hotkeys = &AppState::get(cx).hotkeys.hotkeys;
+    let lines: Vec<String> = failed
+        .iter()
+        .map(|info| {
+            let task = hotkeys.iter().find(|h| h.hotkey_info == *info).map(|h| h.task_settings.display_name()).unwrap_or_default();
+            format!("[{}] {task}", info.display())
+        })
+        .collect();
+    use sharex_l10n::{main as m, tr};
+    let title = format!("ShareX - {}", tr(m::HotkeyManager_ShowFailedHotkeys_Hotkey_registration_failed));
+    let message = crate::message_box::MessageBox::new(failed_hotkeys_text(&lines), title, crate::message_box::Buttons::Ok).icon(crate::message_box::Icon::Warning);
+    crate::message_box::show(message, None, |_, _, _| {}, cx);
+}
+
+/// The text of [`show_failed`]: "Unable to register hotkey(s):" and the failed hotkeys' `lines`.
+fn failed_hotkeys_text(lines: &[String]) -> String {
+    use sharex_l10n::{main as m, tr};
+    let word = if lines.len() > 1 { tr(m::HotkeyManager_ShowFailedHotkeys_hotkeys) } else { tr(m::HotkeyManager_ShowFailedHotkeys_hotkey) };
+    tr(m::HotkeyManager_ShowFailedHotkeys_Unable_to_register_hotkey).replace("{0}", word).replace("{1}", &lines.join("\n"))
+}
+
 /// Whether a hotkey failed for want of a permission the system grants: on macOS, a media key's event tap.
 fn needs_permission_for(e: &global_hotkey::Error) -> bool {
     matches!(e, global_hotkey::Error::FailedToWatchMediaKeyEvent)
@@ -583,6 +622,16 @@ pub fn shutdown(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_failed_hotkeys_warning_names_one_or_many() {
+        let one = super::failed_hotkeys_text(&["[Print Screen] Capture entire screen".into()]);
+        assert!(one.starts_with("Unable to register hotkey:"), "{one}");
+        assert!(one.contains("[Print Screen] Capture entire screen"));
+        let many = super::failed_hotkeys_text(&["[A] a".into(), "[B] b".into()]);
+        assert!(many.starts_with("Unable to register hotkeys:"), "{many}");
+        assert!(many.contains("[A] a\n[B] b"));
+    }
+
     /// Only a media key's event tap asks for a permission (#17); a key another app holds does not.
     #[test]
     fn only_a_media_key_failure_asks_for_the_permission() {

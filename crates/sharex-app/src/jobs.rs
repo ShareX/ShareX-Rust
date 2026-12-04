@@ -932,8 +932,81 @@ pub fn editor_services(task: &TaskSettings) -> sharex_editor::HostServices {
         capture_region: Some(std::rc::Rc::new(move |done, cx| capture_region_image(&region_task, done, cx))),
         capture_fullscreen: Some(std::rc::Rc::new(move |done, cx| capture_fullscreen_image(&fullscreen_task, done, cx))),
         print: crate::sys::print::AVAILABLE.then(|| -> sharex_editor::ImageAction { std::rc::Rc::new(|image, cx| crate::print::print_image(std::sync::Arc::new(image), cx)) }),
-        ..Default::default()
+        copy: Some(std::rc::Rc::new(|image, _| {
+            // `CopyImageOnUiThread`: ShareX's copy, with the clipboard settings.
+            if let Err(e) = sharex_core::clipboard::copy_image(&image) {
+                log::error!("copying the image failed: {e:#}");
+            }
+        })),
+        save: Some({
+            let task = task.clone();
+            std::rc::Rc::new(move |image, path, cx| {
+                // `SaveImageRequested`: the editor's file, or a new one named and placed as the task names a capture.
+                let path = path.unwrap_or_else(|| editor_new_file_path(&task, cx));
+                match save_image_creating_folder(&image, &path) {
+                    Ok(()) => Some(path),
+                    Err(e) => {
+                        log::error!("saving the image failed: {e:#}");
+                        None
+                    }
+                }
+            })
+        }),
+        save_as: Some({
+            let task = task.clone();
+            std::rc::Rc::new(move |image, path, done, cx| {
+                // `SaveImageAsRequested`: `SaveImageFileDialog` starting at the editor's file, or the new file Save
+                // would make, in the last folder saved to while it exists.
+                let path = path.unwrap_or_else(|| editor_new_file_path(&task, cx));
+                editor_save_image_dialog(image, path, done, cx);
+            })
+        }),
     }
+}
+
+/// Where the editor's Save puts an image that has no file yet: the task's screenshots folder and a file name from its
+/// name pattern in its image format (`GetScreenshotsFolder`, `GetFileName(taskSettings, ImageFormat.GetFileExtension())`).
+fn editor_new_file_path(task: &TaskSettings, cx: &mut App) -> std::path::PathBuf {
+    let metadata = TaskMetadata::default();
+    let extension = crate::video_thumbnailer_window::format_extension(task.image().image_format);
+    let state = AppState::get_mut(cx);
+    let folder = sharex_core::task_helpers::get_screenshots_folder(&state.paths, &state.config, task, &metadata);
+    let name = sharex_core::task_helpers::get_file_name(&mut state.config, task, Some(extension), &metadata);
+    folder.join(name)
+}
+
+/// `SkiaImageHelpers.SaveImage`: the folder is made first (`CreateDirectoryFromFilePath`), then the image is written in
+/// the format its extension names.
+fn save_image_creating_folder(image: &image::RgbaImage, path: &std::path::Path) -> anyhow::Result<()> {
+    if let Some(folder) = path.parent().filter(|f| !f.as_os_str().is_empty()) {
+        std::fs::create_dir_all(folder)?;
+    }
+    sharex_imaging::save_image(image, path)
+}
+
+/// `SkiaImageHelpers.SaveImageFileDialog(img, filePath)`: every image format, starting in the last folder an image was
+/// saved to (`LastSaveDirectory`) or the file's own, with its name; the image is saved in the format the chosen name
+/// says. `done` gets the path, or `None` when the dialog was cancelled or the save failed.
+fn editor_save_image_dialog(image: image::RgbaImage, path: std::path::PathBuf, done: Box<dyn FnOnce(Option<std::path::PathBuf>, &mut App)>, cx: &mut App) {
+    let folder = sharex_core::paths::last_save_directory().or_else(|| path.parent().map(std::path::Path::to_path_buf)).unwrap_or_default();
+    let _ = std::fs::create_dir_all(&folder);
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+    let receiver = sharex_ui::save_dialog::prompt_for_new_path(&folder, name.as_deref(), &sharex_ui::save_dialog::image_types(), cx);
+    cx.spawn(async move |cx| {
+        let chosen = receiver.await.ok().and_then(Result::ok).flatten();
+        let saved = chosen.filter(|path| match save_image_creating_folder(&image, path) {
+            Ok(()) => true,
+            Err(e) => {
+                log::error!("saving the image failed: {e:#}");
+                false
+            }
+        });
+        if let Some(folder) = saved.as_deref().and_then(std::path::Path::parent) {
+            sharex_core::paths::set_last_save_directory(folder);
+        }
+        cx.update(|cx| done(saved, cx));
+    })
+    .detach();
 }
 
 /// A full screen screenshot for the editors (`GetScreenshot(taskSettings).CaptureFullscreen()`), with the cursor when
