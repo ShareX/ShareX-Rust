@@ -17,6 +17,8 @@ const SKIPPED_CRATES: &[(&str, &str)] = &[
 const ALLOWED: &[(&str, &str, &str)] = &[
     ("sharex-ui/src/lib.rs", ".font_family(", "self.font_family(family).font_features(features())"),
     ("sharex-ui/src/lib.rs", "gpui::font(", "Font { features: features(), ..gpui::font(family) }"),
+    // GPUI's text system wrapped on Windows: the pass-through, and one glyph's advance inside a cluster it mirrors (#1284).
+    ("sharex-ui/src/sys/windows.rs", ".advance(", "self.inner.advance(font_id, glyph_id)"),
 ];
 
 const PATTERNS: &[(&str, &str)] = &[

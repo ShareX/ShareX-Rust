@@ -33,6 +33,9 @@ mod linux_platform;
 #[cfg(target_os = "macos")]
 mod macos_dialogs;
 mod dialog_types;
+// Used by GPUI's text system wrapper on Windows (`windows.rs`); tested on every platform.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod bidi_layout;
 pub mod native;
 
 /// The numeric keypad's +, -, * or / (Avalonia's `Key.Add`, `Key.Subtract`, `Key.Multiply`, `Key.Divide`) as GPUI names
