@@ -559,7 +559,9 @@ pub fn pages(cx: &App) -> Vec<Page> {
                     |cx| !AppState::get(cx).config.other_bool("PrintSettings.ShowPrintDialog", true),
                     |v, cx| AppState::get_mut(cx).config.set_other("PrintSettings.ShowPrintDialog", Value::Bool(!v)),
                 ),
-                other_text(m::ApplicationSettingsWindow_DefaultPrinterOverrideLabel, "PrintSettings.DefaultPrinterOverride"),
+                // `DefaultPrinterOverrideVisible`: only while the Windows print dialog is skipped.
+                other_text(m::ApplicationSettingsWindow_DefaultPrinterOverrideLabel, "PrintSettings.DefaultPrinterOverride")
+                    .visible_when(|cx| !AppState::get(cx).config.other_bool("PrintSettings.ShowPrintDialog", true)),
             ])
             .spacing(6.0)],
         },
