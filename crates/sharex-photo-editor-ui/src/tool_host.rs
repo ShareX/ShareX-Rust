@@ -187,7 +187,11 @@ impl EditorHost for Host<'_> {
 
     fn invalidate_overlay(&mut self) {}
 
-    fn refresh_panels(&mut self) {}
+    /// `RefreshPanels`: the panels draw from the document each frame, but the Layers panel's header keeps its own state
+    /// until then, and a new type layer being edited shows from then on ([`PhotoEditorWindow::panels_refreshed`]).
+    fn refresh_panels(&mut self) {
+        self.w.panels_refreshed(crate::text_editing::Refresh::All);
+    }
 
     /// The options bar comes with #122 part 6c; it reads the active tool's options each frame.
     fn refresh_options(&mut self) {}

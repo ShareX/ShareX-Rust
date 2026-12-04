@@ -109,7 +109,7 @@ pub(crate) enum Refresh {
 
 /// Every layer, top first, with its depth, groups' children whether they're expanded or not: a group expanded or
 /// collapsed rebuilds the Layers panel alone ([`Refresh::LayersPanel`]).
-fn layer_tree(doc: &PhotoDocument) -> Vec<(LayerId, usize)> {
+pub(crate) fn layer_tree(doc: &PhotoDocument) -> Vec<(LayerId, usize)> {
     fn walk(group: &sharex_photo_editor::Layer, depth: usize, out: &mut Vec<(LayerId, usize)>) {
         for layer in group.children().iter().rev() {
             out.push((layer.id(), depth));
@@ -122,9 +122,9 @@ fn layer_tree(doc: &PhotoDocument) -> Vec<(LayerId, usize)> {
 }
 
 /// Where the history is: its states and the current one (not its snapshots or the history brush's source).
-type HistoryMark = (usize, i32, Option<u64>);
+pub(crate) type HistoryMark = (usize, i32, Option<u64>);
 
-fn history_mark(doc: &PhotoDocument) -> HistoryMark {
+pub(crate) fn history_mark(doc: &PhotoDocument) -> HistoryMark {
     let h = doc.history();
     (h.entries().len(), h.index(), h.current().map(|e| e.id()))
 }
@@ -289,7 +289,11 @@ impl PhotoEditorWindow {
     }
 
     /// C# would rebuild what `what` names: a new type layer being edited shows there from then on ([`PanelFreeze`]).
+    /// The Layers panel's header is set again then too, unless only the tabs are ([`crate::layers_panel`]'s `Header`).
     pub(crate) fn panels_refreshed(&self, what: Refresh) {
+        if what != Refresh::Tabs {
+            self.layers.header_refreshed();
+        }
         if let Some(freeze) = self.text_editing.as_ref().and_then(|e| e.panels.as_ref()) {
             freeze.refreshed(what);
         }
@@ -662,6 +666,32 @@ mod tests {
         freeze.refreshed(Refresh::Tabs);
         assert!(freeze.tab(&doc, &view).is_none());
         assert!(freeze.shown(&doc, &view).is_some());
+    }
+
+    #[test]
+    fn the_layers_footer_acts_on_the_new_type_layer_while_its_text_is_edited() {
+        // #1293: the footer runs the commands without ending the editing first. Its trash deletes the new layer itself
+        // (Background stays), and the panels show the layers as they are from then on.
+        let (mut doc, background, id, before) = new_type_layer();
+        let freeze = PanelFreeze::new(&doc, id, before.clone(), ViewMark::default());
+        doc.delete_layers();
+        assert!(doc.find_layer(id).is_none());
+        assert_eq!(doc.active_layer, Some(background));
+        assert!(freeze.shown(&doc, &ViewMark::default()).is_none());
+        // New Layer and New Group leave the layer being edited in the same layer tree, so the box's text still reaches it
+        // (`TextEditing` follows a layer while the tree's generation holds); the new layer is the active one.
+        for group in [false, true] {
+            let (mut doc, _, id, _) = new_type_layer();
+            let generation = doc.layers_generation();
+            if group {
+                doc.new_group();
+            } else {
+                doc.new_layer();
+            }
+            assert!(doc.find_layer(id).is_some());
+            assert_eq!(doc.layers_generation(), generation);
+            assert_ne!(doc.active_layer, Some(id));
+        }
     }
 
     #[test]
