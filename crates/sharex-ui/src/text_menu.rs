@@ -970,7 +970,8 @@ fn run(command: Command, focus: FocusHandle, restore: Option<Option<FocusHandle>
     });
 }
 
-/// Where an open flyout's top left is in this frame, for a menu of size `menu`: a code menu follows its box.
+/// Where an open flyout is in this frame, for a menu of size `menu`: a point, and the menu's corner or edge placed on
+/// it (its top left, or the middle of its top edge below a box). A code menu follows its box.
 fn menu_position(place: Place, slot: &Slot, text_area: Option<Bounds<Pixels>>, menu: Size<Pixels>, viewport: Size<Pixels>) -> (Point<Pixels>, gpui::Anchor) {
     let target = match place {
         Place::At(at) => return (at, gpui::Anchor::TopLeft),
