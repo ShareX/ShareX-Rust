@@ -284,7 +284,8 @@ fn anchor_grid(anchor: Rc<Cell<usize>>, cells: [AnchorCell; 9], cx: &mut Context
     let buttons = cells.into_iter().enumerate().map(|(i, content)| {
         let anchor = anchor.clone();
         let name = sharex_photo_editor::transforms::CanvasAnchor::name(ANCHORS[i]);
-        div().p(px(1.0)).w(px(32.0)).h(px(32.0)).child(
+        // `Margin = 1` round each button, rounded on its own: 2 device pixels at 150%.
+        div().p(px(sharex_ui::layout_round::round(1.0, sharex_ui::border::scale()))).w(px(32.0)).h(px(32.0)).child(
             crate::controls::button_frame(SharedString::from(format!("pe-anchor-{i}")), name, None)
                 .p_0()
                 .size_full()
