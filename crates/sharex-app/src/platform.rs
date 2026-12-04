@@ -266,7 +266,6 @@ pub fn work_area_at(point: (i32, i32)) -> Option<(i32, i32, i32, i32)> {
 
 /// The part of `monitor` inside the desktop's work area `work` (both x, y, width, height), or the whole monitor
 /// when there is no work area or it misses the monitor.
-#[cfg_attr(windows, allow(dead_code))]
 pub fn work_area_on(monitor: (i32, i32, i32, i32), work: Option<(i32, i32, i32, i32)>) -> (i32, i32, i32, i32) {
     let Some((wx, wy, ww, wh)) = work else { return monitor };
     let (mx, my, mw, mh) = monitor;
