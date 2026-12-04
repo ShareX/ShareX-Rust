@@ -65,7 +65,7 @@ impl AppState {
         let hotkeys_path = paths.hotkeys_config_file(config.custom_hotkeys_config_path.as_deref().unwrap_or(""));
         let hotkeys: HotkeysConfig = settings::load(&hotkeys_path, Some(&backup));
         let custom_uploaders_dir = config.custom_uploaders_config_path.as_deref().unwrap_or("");
-        let uploaders_path = paths.uploaders_config_file(custom_uploaders_dir);
+        let uploaders_path = paths.uploaders_config_file_for(&config);
         let uploaders = sharex_uploaders::UploadersConfig::load(&uploaders_path, Some(&backup));
         let routes_path = paths.file_type_routes_file(custom_uploaders_dir);
         let routes = sharex_uploaders::RouteStore::load(routes_path, paths.sandbox);
@@ -129,7 +129,7 @@ impl AppState {
             return;
         }
         let backup = self.paths.backup_folder();
-        let path = self.paths.uploaders_config_file(self.config.custom_uploaders_config_path.as_deref().unwrap_or(""));
+        let path = self.paths.uploaders_config_file_for(&self.config);
         if let Err(e) = self.uploaders.save(&path, Some(&backup)) {
             log::error!("saving uploader settings failed: {e:#}");
             self.save_failure = Some(save_failure_message(&e));
@@ -200,7 +200,7 @@ mod tests {
         let paths = AppPaths { personal_folder: dir.clone(), portable: false, sandbox: false };
         let mut state = AppState::load(paths.clone());
         // Make the target UploadersConfig path a directory so saving fails cleanly.
-        let uploaders_path = paths.uploaders_config_file("");
+        let uploaders_path = paths.uploaders_config_file("", false);
         std::fs::create_dir_all(&uploaders_path).unwrap();
 
         state.save_uploaders();

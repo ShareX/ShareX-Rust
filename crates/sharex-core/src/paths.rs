@@ -448,6 +448,17 @@ pub fn default_personal_folder() -> PathBuf {
 /// The file that holds a custom personal folder path. It lives outside the settings so ShareX can find them.
 pub const PERSONAL_PATH_CONFIG_FILE_NAME: &str = "PersonalPath.cfg";
 
+/// `SettingManager.UploadersConfigFileName`.
+pub const UPLOADERS_CONFIG_FILE_NAME: &str = "UploadersConfig.json";
+
+/// The machine-specific uploader settings file name for `machine` (`GetUploadersConfigFileName`):
+/// `UploadersConfig-<name>.json` with the name in lower case and stripped of characters a file name can't have
+/// (`FileHelpers.SanitizeFileName`); `None` when nothing is left, which keeps the shared file.
+pub fn machine_specific_uploaders_config_name(machine: &str) -> Option<String> {
+    let name = crate::name_parser::sanitize_file_name(&machine.to_lowercase());
+    (!name.is_empty()).then(|| format!("UploadersConfig-{name}.json"))
+}
+
 /// `PersonalPathManager.ConfigFilePath`: `PersonalPath.cfg` next to the executable if that file exists,
 /// otherwise in the default personal folder (`Documents/ShareX`).
 pub fn personal_path_config_file() -> PathBuf {
@@ -899,13 +910,32 @@ impl AppPaths {
         folder.join("HotkeysConfig.json")
     }
 
-    pub fn uploaders_config_file(&self, custom_folder: &str) -> PathBuf {
+    /// `UploadersConfigFilePath`: `UploadersConfig.json` in the custom folder or the personal folder. With
+    /// `machine_specific` (`UseMachineSpecificUploadersConfig`, `GetUploadersConfigFileName`) it is
+    /// `UploadersConfig-<machine name>.json` instead, which starts as a copy of `UploadersConfig.json` when there is
+    /// none yet (not in the sandbox, which writes nothing), so each computer sharing a synced folder keeps its own.
+    pub fn uploaders_config_file(&self, custom_folder: &str, machine_specific: bool) -> PathBuf {
         let folder = if custom_folder.trim().is_empty() {
             self.personal_folder.clone()
         } else {
             PathBuf::from(expand_folder_variables(custom_folder))
         };
-        folder.join("UploadersConfig.json")
+        let default = folder.join(UPLOADERS_CONFIG_FILE_NAME);
+        let Some(name) = machine_specific.then(|| machine_specific_uploaders_config_name(&crate::sys::machine_name())).flatten() else {
+            return default;
+        };
+        let path = folder.join(name);
+        if !self.sandbox && !path.exists() && default.exists() {
+            // A copy that fails (the file was made meanwhile, or the folder is read-only) leaves it to the load.
+            let _ = std::fs::copy(&default, &path);
+        }
+        path
+    }
+
+    /// [`Self::uploaders_config_file`] as the application settings `config` choose it: their custom folder and
+    /// `UseMachineSpecificUploadersConfig`, read again each time, as `UploadersConfigFilePath` is.
+    pub fn uploaders_config_file_for(&self, config: &crate::settings::ApplicationConfig) -> PathBuf {
+        self.uploaders_config_file(config.custom_uploaders_config_path.as_deref().unwrap_or(""), config.use_machine_specific_uploaders_config)
     }
 
     /// Shared file-extension routing table (`FileTypeRoutes.json`), stored beside `UploadersConfig.json`
@@ -1463,6 +1493,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn the_machine_specific_uploaders_file_is_named_after_the_machine() {
+        assert_eq!(machine_specific_uploaders_config_name("DESKTOP-AB12"), Some("UploadersConfig-desktop-ab12.json".into()));
+        // `SanitizeFileName` drops what a file name can't hold; nothing left keeps the shared file.
+        assert_eq!(machine_specific_uploaders_config_name(" My:PC* "), Some("UploadersConfig-mypc.json".into()));
+        assert_eq!(machine_specific_uploaders_config_name(""), None);
+        assert_eq!(machine_specific_uploaders_config_name("::"), None);
+    }
+
+    #[test]
+    fn the_machine_specific_uploaders_file_starts_as_a_copy_of_the_shared_one() {
+        let dir = temp_dir("machine-uploaders");
+        let paths = AppPaths { personal_folder: dir.clone(), portable: false, sandbox: false };
+        assert_eq!(paths.uploaders_config_file("", false), dir.join("UploadersConfig.json"));
+        let Some(name) = machine_specific_uploaders_config_name(&crate::sys::machine_name()) else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+        // Without a shared file there is nothing to copy.
+        assert_eq!(paths.uploaders_config_file("", true), dir.join(&name));
+        assert!(!dir.join(&name).exists());
+        // The sandbox copies nothing; otherwise the shared file is copied once and the copy kept after.
+        std::fs::write(dir.join("UploadersConfig.json"), "shared").unwrap();
+        let sandbox = AppPaths { sandbox: true, ..paths.clone() };
+        sandbox.uploaders_config_file("", true);
+        assert!(!dir.join(&name).exists());
+        paths.uploaders_config_file("", true);
+        assert_eq!(std::fs::read_to_string(dir.join(&name)).unwrap(), "shared");
+        std::fs::write(dir.join(&name), "own").unwrap();
+        paths.uploaders_config_file("", true);
+        assert_eq!(std::fs::read_to_string(dir.join(&name)).unwrap(), "own");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
