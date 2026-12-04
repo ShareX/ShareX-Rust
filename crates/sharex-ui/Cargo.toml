@@ -62,6 +62,8 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "block2",
     "objc2-uniform-type-identifiers",
     "NSApplication",
+    # The current key event's key code, for the numeric keypad (`sys/macos_keypad.rs`).
+    "NSEvent",
     "NSOpenPanel",
     "NSPanel",
     "NSResponder",
