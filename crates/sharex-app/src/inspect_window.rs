@@ -178,8 +178,9 @@ pub struct InspectWindow {
     /// The reads and changes of windows still to run in the background ([`queue_job`]), and whether one is running.
     jobs: VecDeque<Job>,
     working: bool,
-    /// The window the last read was asked for: a read of another window that ends later isn't shown.
-    selected: Option<Handle>,
+    /// The window the last read was asked for, and whether it is a top-level window: Refresh reads it again, and a read
+    /// of another window that ends later isn't shown.
+    selected: Option<(Handle, bool)>,
     list_open: bool,
     /// The row of the list the shown window was picked from: the list shows it while closed. C#'s `SelectWindow` clears
     /// `SelectedListItem` inside its own change, which the `ComboBox` ignores, so it keeps showing the row until the
@@ -256,7 +257,7 @@ impl InspectWindow {
     /// `UpdateWindowInfo`: reads the window again and shows it. The window is read in the background: on X11 every
     /// property is a round trip to the X server, and the icon can be megabytes.
     fn update_window_info(&mut self, handle: Handle, is_top_level: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.selected = Some(handle);
+        self.selected = Some((handle, is_top_level));
         self.run(Job::Read { handle, is_top_level }, window, cx);
     }
 
@@ -277,7 +278,7 @@ impl InspectWindow {
                     Job::Read { handle, is_top_level } => {
                         let (d, icon) = cx.background_executor().spawn(async move { (iw::details(handle), iw::icon(handle)) }).await;
                         let _ = this.update_in(cx, |this, window, cx| {
-                            if this.selected == Some(handle) {
+                            if this.selected.is_some_and(|(h, _)| h == handle) {
                                 this.show_window_info(handle, is_top_level, &d, icon, window, cx);
                             }
                         });
@@ -288,7 +289,7 @@ impl InspectWindow {
                         }
                         // ShareX ignores what `SetWindowPos` returns and shows the window's state either way.
                         let _ = this.update_in(cx, |this, window, cx| {
-                            if this.selected == Some(handle) {
+                            if this.selected.is_some_and(|(h, _)| h == handle) {
                                 this.refresh(window, cx);
                             }
                         });
@@ -341,9 +342,9 @@ impl InspectWindow {
     }
 
     /// `Refresh`.
+    /// `Refresh`: the window selected last, which may not be the one shown yet while its read is waiting.
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(t) = &self.target {
-            let (handle, is_top_level) = (t.handle, t.is_top_level);
+        if let Some((handle, is_top_level)) = self.selected {
             self.update_window_info(handle, is_top_level, window, cx);
         }
     }
@@ -966,12 +967,25 @@ fn bounding_rect(rects: impl Iterator<Item = PixelRect>) -> Option<PixelRect> {
     Some(PixelRect { x: left, y: top, width: (right - left) as u32, height: (bottom - top) as u32 })
 }
 
-/// The part of the desktop capture `screen` (its rectangle and image) that `monitor` shows.
+/// The part of the desktop capture `screen` (its rectangle and image) that `monitor` shows, as large as the monitor. A
+/// monitor the capture covers only in part (at a fractional scale the capture can place a monitor a pixel off) gets
+/// that part at its place, and the rest stays transparent; one it doesn't cover at all gets none.
 fn crop_monitor(screen: &(PixelRect, image::RgbaImage), monitor: PixelRect) -> Option<image::RgbaImage> {
     let (rect, image) = screen;
-    let (x, y) = (u32::try_from(monitor.x - rect.x).ok()?, u32::try_from(monitor.y - rect.y).ok()?);
-    (x + monitor.width <= image.width() && y + monitor.height <= image.height())
-        .then(|| image::imageops::crop_imm(image, x, y, monitor.width, monitor.height).to_image())
+    let left = monitor.x.max(rect.x);
+    let top = monitor.y.max(rect.y);
+    let right = (monitor.x + monitor.width as i32).min(rect.x + image.width() as i32);
+    let bottom = (monitor.y + monitor.height as i32).min(rect.y + image.height() as i32);
+    if right <= left || bottom <= top {
+        return None;
+    }
+    let part = image::imageops::crop_imm(image, (left - rect.x) as u32, (top - rect.y) as u32, (right - left) as u32, (bottom - top) as u32).to_image();
+    if part.dimensions() == (monitor.width, monitor.height) {
+        return Some(part);
+    }
+    let mut whole = image::RgbaImage::new(monitor.width, monitor.height);
+    image::imageops::replace(&mut whole, &part, i64::from(left - monitor.x), i64::from(top - monitor.y));
+    Some(whole)
 }
 
 /// Called with the picked desktop pixel, or `None` when picking was cancelled.
@@ -1338,6 +1352,7 @@ mod tests {
         let mut image = image::RgbaImage::new(all.width, all.height);
         image.put_pixel(0, 120, image::Rgba([1, 2, 3, 255]));
         image.put_pixel(1920, 0, image::Rgba([4, 5, 6, 255]));
+        image.put_pixel(1920, 1439, image::Rgba([7, 8, 9, 255]));
         let screen = (all, image);
         let l = crop_monitor(&screen, left).unwrap();
         assert_eq!((l.width(), l.height(), l.get_pixel(0, 0).0), (1920, 1080, [1, 2, 3, 255]));
@@ -1345,6 +1360,11 @@ mod tests {
         assert_eq!((r.width(), r.height(), r.get_pixel(0, 0).0), (2560, 1440, [4, 5, 6, 255]));
         // A monitor the capture doesn't cover has no backdrop.
         assert_eq!(crop_monitor(&screen, PixelRect { x: 2560, y: 0, width: 100, height: 100 }), None);
+        // One the capture ends a row short of keeps the rows it has, at their place.
+        let low = crop_monitor(&screen, PixelRect { x: 0, y: 1, width: 2560, height: 1440 }).unwrap();
+        assert_eq!((low.width(), low.height()), (2560, 1440));
+        assert_eq!(low.get_pixel(0, 1438).0, [7, 8, 9, 255]);
+        assert_eq!(low.get_pixel(0, 1439).0, [0, 0, 0, 0]);
     }
 
     #[test]
