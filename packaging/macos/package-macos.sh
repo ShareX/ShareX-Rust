@@ -100,7 +100,7 @@ if [ "$arch" = arm64 ]; then
 fi
 # Licences and notices: ONNX Runtime's on Apple silicon, and on both the Independent JPEG Group's acknowledgement for
 # the JPEG writer, written by sharex-tools' build script.
-[ -f "$build_out/Licenses/libjpeg-turbo_license.txt" ] || { echo "Missing $build_out/Licenses/libjpeg-turbo_license.txt (sharex-tools' build script writes it; see its build warnings)" >&2; exit 1; }
+[ -f "$build_out/Licenses/libjpeg-turbo_license.txt" ] || { echo "Missing $build_out/Licenses/libjpeg-turbo_license.txt (sharex-tools' build script writes it)" >&2; exit 1; }
 cp -a "$build_out/Licenses" "$app/Contents/Resources/Licenses"
 
 if [ -d "$build_out/Models" ]; then

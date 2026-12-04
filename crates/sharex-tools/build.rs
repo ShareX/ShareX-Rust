@@ -10,17 +10,9 @@ const README: &str = "src/image_converter/README.ijg";
 fn main() {
     println!("cargo:rerun-if-changed={README}");
     println!("cargo:rerun-if-changed=build.rs");
-    let Some(profile_dir) = profile_dir() else {
-        println!("cargo:warning=no target folder found for Licenses/libjpeg-turbo_license.txt");
-        return;
-    };
-    let readme = match fs::read_to_string(README) {
-        Ok(text) => text,
-        Err(e) => {
-            println!("cargo:warning=could not read {README}: {e}");
-            return;
-        }
-    };
+    // Every failure stops the build: a build whose notice is missing or cut short must not reach a package.
+    let profile_dir = profile_dir().expect("no target folder found for Licenses/libjpeg-turbo_license.txt");
+    let readme = fs::read_to_string(README).unwrap_or_else(|e| panic!("could not read {README}: {e}"));
     let notice = format!(
         "ShareX's JPEG writer is based in part on the work of the Independent JPEG Group.\n\nIt adapts code from \
          libjpeg-turbo (https://libjpeg-turbo.org), used under the IJG licence in libjpeg-turbo's README.ijg below.\n\n\
@@ -32,7 +24,7 @@ fn main() {
         return;
     }
     if let Err(e) = fs::create_dir_all(profile_dir.join("Licenses")).and_then(|()| fs::write(&target, notice)) {
-        println!("cargo:warning=could not write {}: {e}", target.display());
+        panic!("could not write {}: {e}", target.display());
     }
 }
 
