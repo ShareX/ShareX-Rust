@@ -249,6 +249,7 @@ if [ -n "$out" ]; then
   [ -f "$license_source" ] && cp -a "$license_source" "$staging/$name/LICENSE.txt"
   cp -a "${BASH_SOURCE[0]}" "$staging/$name/install.sh"
   chmod +x "$staging/$name/install.sh"
+  chmod -R u+rwX,go+rX "$staging/$name"
   tar -C "$staging" -czf "$out/$name.tar.gz" "$name"
   echo "Package: $out/$name.tar.gz"
   exit 0

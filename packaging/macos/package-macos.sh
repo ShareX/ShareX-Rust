@@ -123,9 +123,6 @@ cp -a "$repo/crates/sharex-native-messaging-host/assets/host-manifest-chrome.jso
 cp -a "$repo/crates/sharex-native-messaging-host/assets/host-manifest-firefox.json" "$app/Contents/MacOS/host-manifest-firefox.json"
 [ -f "$repo/LICENSE.txt" ] && cp -a "$repo/LICENSE.txt" "$app/Contents/MacOS/LICENSE.txt"
 
-# Files copied from a build cache made under a strict umask keep its mode; everyone can read an installed app.
-chmod -R u+rwX,go+rX "$app"
-
 # Build single-image 256x256 .icns (ic08 chunk) without Apple-only tooling.
 python3 - "$repo/assets/icon.png" "$app/Contents/Resources/ShareX.icns" <<'PY'
 import struct, sys
@@ -240,6 +237,10 @@ notarize() {
 }
 
 can_notarize() { [ -n "${MACOS_NOTARY_PROFILE:-}" ] || [ -n "${MACOS_NOTARY_KEY:-}" ]; }
+
+# Everyone can read an installed app, whatever the umask or the mode of the files copied from the build cache. Before
+# signing, once every file is in place.
+chmod -R u+rwX,go+rX "$app"
 
 if ! command -v codesign >/dev/null; then
   signed="NOT signed (non-macOS host)"

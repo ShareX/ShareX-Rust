@@ -105,7 +105,13 @@ OTHER = (
     (
         ".NET runtime",
         "The Pixel editor's list sort is ported from .NET, https://github.com/dotnet/runtime",
-        "packaging/licenses/dotnet-runtime.txt",
+        "packaging/licenses/dotnet.txt",
+    ),
+    (
+        ".NET Windows Forms cursors",
+        "The image editor's split, no-move and pan cursors are the files of Windows Forms, "
+        "https://github.com/dotnet/winforms",
+        "packaging/licenses/dotnet.txt",
     ),
     (
         "Unicode data",
@@ -155,7 +161,13 @@ def shipped_crates():
 
 def read(path):
     """The file's text with LF line ends and no trailing spaces, so every system writes the same bytes."""
-    text = path.read_bytes().decode("utf-8-sig", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    data = path.read_bytes()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        # Older licence files are in Windows-1252, where a copyright holder's accented name is one byte.
+        text = data.decode("cp1252", errors="replace")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     return "\n".join(line.rstrip() for line in text.split("\n")).strip("\n")
 
 

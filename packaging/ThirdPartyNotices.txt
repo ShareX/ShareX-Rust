@@ -415,6 +415,36 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
+.NET Windows Forms cursors
+================================================================================
+
+The image editor's split, no-move and pan cursors are the files of Windows Forms, https://github.com/dotnet/winforms
+
+The MIT License (MIT)
+
+Copyright (c) .NET Foundation and Contributors
+
+All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
 Unicode data
 ================================================================================
 
@@ -18484,10 +18514,10 @@ Alliance for Open Media Patent License 1.0
 
 2. Definitions.
 
-2.1. Affiliate.  �Affiliate� means an entity that directly or indirectly
+2.1. Affiliate.  “Affiliate” means an entity that directly or indirectly
      Controls, is Controlled by, or is under common Control of that party.
 
-2.2. Control. �Control� means direct or indirect control of more than 50% of
+2.2. Control. “Control” means direct or indirect control of more than 50% of
      the voting power to elect directors of that corporation, or for any other
      entity, the power to direct management of such entity.
 
@@ -18497,7 +18527,7 @@ Alliance for Open Media Patent License 1.0
 2.4. Encoder.  "Encoder" means any encoder that produces a bitstream that can
      be decoded by a Decoder only to the extent it produces such a bitstream.
 
-2.5. Final Deliverable.  �Final Deliverable� means the final version of a
+2.5. Final Deliverable.  “Final Deliverable” means the final version of a
      deliverable approved by the Alliance for Open Media as a Final
      Deliverable.
 
@@ -18506,9 +18536,9 @@ Alliance for Open Media Patent License 1.0
      Implementation also includes components of an Implementation only to the
      extent they are used as part of an Implementation.
 
-2.7. License. �License� means this license.
+2.7. License. “License” means this license.
 
-2.8. Licensee. �Licensee� means any person or entity who exercises patent
+2.8. Licensee. “Licensee” means any person or entity who exercises patent
      rights granted under this License.
 
 2.9. Licensor.  "Licensor" means (i) any Licensee that makes, sells, offers
@@ -18525,11 +18555,11 @@ Alliance for Open Media Patent License 1.0
       as if the Specification was a W3C Recommendation; or (ii) are infringed
       by the Reference Implementation.
 
-2.11. Reference Implementation. �Reference Implementation� means an Encoder
+2.11. Reference Implementation. “Reference Implementation” means an Encoder
       and/or Decoder released by the Alliance for Open Media as a Final
       Deliverable.
 
-2.12. Specification. �Specification� means the specification designated by
+2.12. Specification. “Specification” means the specification designated by
       the Alliance for Open Media as a Final Deliverable for which this
       License was issued.
 
