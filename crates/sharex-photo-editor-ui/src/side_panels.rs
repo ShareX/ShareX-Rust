@@ -230,7 +230,7 @@ impl PhotoEditorWindow {
                                 doc.channel_view = view;
                                 doc.invalidate(None);
                             }
-                            v.panels_refreshed(true);
+                            v.panels_refreshed(crate::text_editing::Refresh::All);
                             cx.notify();
                         }))
                         .into_any_element(),
@@ -339,7 +339,7 @@ impl PhotoEditorWindow {
             doc.channels[n].visible = true;
         }
         doc.invalidate(None);
-        self.panels_refreshed(true);
+        self.panels_refreshed(crate::text_editing::Refresh::All);
         cx.notify();
     }
 
@@ -446,7 +446,7 @@ impl PhotoEditorWindow {
             return;
         }
         self.docs[i].doc.active_path = if selected { None } else { Some(ActivePath::Work) };
-        self.panels_refreshed(true);
+        self.panels_refreshed(crate::text_editing::Refresh::All);
         cx.notify();
     }
 
@@ -476,7 +476,7 @@ impl PhotoEditorWindow {
             return;
         }
         self.docs[i].doc.active_path = if selected { None } else { Some(ActivePath::Saved(n)) };
-        self.panels_refreshed(true);
+        self.panels_refreshed(crate::text_editing::Refresh::All);
         cx.notify();
     }
 

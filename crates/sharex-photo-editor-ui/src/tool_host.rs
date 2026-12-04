@@ -503,6 +503,7 @@ impl PhotoEditorWindow {
         let add: std::rc::Rc<dyn Fn(sharex_photo_editor::color::Color, &mut gpui::App)> = std::rc::Rc::new(move |color, cx| {
             let _ = swatches.update(cx, |v, cx| {
                 v.settings.swatches.push(crate::color_panels::setting_hex(color));
+                v.panels_refreshed(crate::text_editing::Refresh::All);
                 cx.notify();
             });
         });

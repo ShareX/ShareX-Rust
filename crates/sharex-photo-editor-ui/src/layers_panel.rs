@@ -308,16 +308,18 @@ impl PhotoEditorWindow {
 
     /// The opacity or fill box changed to `value` percent.
     fn set_layer_percent(&mut self, which: Percent, value: f64, cx: &mut Context<Self>) {
+        // `ValueChanged` fires when the value differs from the one shown (the rounded percentage), which may be another
+        // layer's while a new type layer's text is edited.
+        let shown = self.header_layer().map(|l| if which == Percent::Opacity { l.opacity } else { l.fill_opacity });
+        if shown.is_some_and(|v| (v as f64 * 100.0).round() == value) {
+            return;
+        }
         let Some(entry) = self.active_entry_mut() else { return };
         let Some(layer) = entry.doc.active_mut() else { return };
         let field = match which {
             Percent::Opacity => &mut layer.opacity,
             Percent::Fill => &mut layer.fill_opacity,
         };
-        // `ValueChanged` fires when the value differs from the one shown (the rounded percentage).
-        if (*field as f64 * 100.0).round() == value {
-            return;
-        }
         *field = (value / 100.0) as f32;
         self.commit_layers(if which == Percent::Opacity { s::LayersPanel_OpacityChange } else { s::LayersPanel_FillOpacityChange }, cx);
     }
@@ -456,12 +458,28 @@ impl PhotoEditorWindow {
         crate::combo_list::element(spec, self.layers.blend_width.clone(), set_open, select, window, cx).flex_1().min_w(px(110.0)).into_any_element()
     }
 
+    /// The layer the header shows: the document's active one, or while a new type layer's text is edited the one that
+    /// was active before it (`PanelFreeze`).
+    fn header_layer(&self) -> Option<&Layer> {
+        let i = self.active?;
+        let doc = &self.docs[i].doc;
+        match self.frozen_layers(i) {
+            Some((_, Some(focus))) => focus.active.and_then(|id| doc.find_layer(id)),
+            _ => doc.active(),
+        }
+    }
+
     /// A blend mode picked in the list, for the document's active layer as it is then (`_blend.SelectionChanged`):
     /// Pass Through is for groups only; a change is recorded.
     fn set_blend_mode(&mut self, mode: LayerBlendMode, cx: &mut Context<Self>) {
+        // `SelectionChanged` fires when the item differs from the one shown, which may be another layer's while a new
+        // type layer's text is edited.
+        if self.header_layer().is_some_and(|l| l.blend_mode == mode) {
+            return;
+        }
         let Some(entry) = self.active_entry_mut() else { return };
         let Some(layer) = entry.doc.active_mut() else { return };
-        if mode == LayerBlendMode::PassThrough && !layer.is_group() || layer.blend_mode == mode {
+        if mode == LayerBlendMode::PassThrough && !layer.is_group() {
             return;
         }
         layer.blend_mode = mode;
@@ -594,6 +612,7 @@ impl PhotoEditorWindow {
         if e.button == MouseButton::Right {
             if !is_selected(&self.docs[i].doc, id) {
                 select_layer(&mut self.docs[i].doc, id, false, false);
+                self.panels_refreshed(crate::text_editing::Refresh::Tabs);
             }
             self.open_layer_menu(e.position, window, cx);
             cx.notify();
@@ -608,6 +627,8 @@ impl PhotoEditorWindow {
         }
         let m = e.modifiers;
         select_layer(&mut self.docs[i].doc, id, m.control, m.shift);
+        // `SelectLayer` ends in `RefreshPanelsExcept(this)`.
+        self.panels_refreshed(crate::text_editing::Refresh::Tabs);
         self.layers.drag = Some(LayerDrag { doc: self.docs[i].id, layer: id, start_y: f32::from(e.position.y), dragging: false, drop: None, over_trash: false });
         cx.notify();
     }
@@ -899,7 +920,7 @@ fn layer_row(
                         g.expanded = !g.expanded;
                     }
                     // The panel's own `Refresh`.
-                    v.panels_refreshed(false);
+                    v.panels_refreshed(crate::text_editing::Refresh::LayersPanel);
                     cx.notify();
                 })),
         );
@@ -961,7 +982,7 @@ fn layer_row(
                     } else {
                         doc.active_layer = Some(id);
                         doc.editing_mask = true;
-                        v.panels_refreshed(true);
+                        v.panels_refreshed(crate::text_editing::Refresh::All);
                         cx.notify();
                     }
                 })),

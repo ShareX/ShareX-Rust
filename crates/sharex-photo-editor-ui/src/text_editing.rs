@@ -62,10 +62,10 @@ impl LayerFocus {
 /// panels (measured on the C# Photo editor: only Background until a commit; after Escape the layer is gone anyway).
 /// Our panels are drawn from the document each frame, so they leave the layer's row out until C# would rebuild them:
 /// a change recorded in the history (`Commit` and `AfterHistoryChange` end in `RefreshPanels`), a change to the layers,
-/// a panel's own `RefreshPanels` ([`PanelFreeze::refreshed`]: a mask thumbnail, a channel or a path clicked), a group's
-/// expander (the panel's `Refresh`) or a change to the dock's groups (`PanelDock.Rebuild` refreshes every panel shown)
-/// shows them as they are from then on. A click in a row doesn't (`SelectLayer` keeps the rows), nor does a snapshot or
-/// the history brush's source.
+/// a panel's own `RefreshPanels` ([`PanelFreeze::refreshed`]: a mask thumbnail, a channel or a path clicked, a colour
+/// added to the swatches), a group's expander (the panel's `Refresh`) or a change to the dock's groups
+/// (`PanelDock.Rebuild` refreshes every panel shown) shows them as they are from then on. A click in a row doesn't
+/// (`SelectLayer` keeps the rows, and refreshes the tabs), nor does a snapshot or the history brush's source.
 ///
 /// Only the Layers panel and the tab show the focus as it was (Background marked, its blend, opacity and locks in the
 /// header), until the focus changes: their controls act as C#'s do (the header's boxes on the active layer, its lock
@@ -86,7 +86,7 @@ pub(crate) struct PanelFreeze {
     refreshed: std::cell::Cell<bool>,
     /// The Layers panel alone was rebuilt (a group's expander, the dock).
     panel_refreshed: std::cell::Cell<bool>,
-    /// The tabs alone were rebuilt (the zoom, the documents open).
+    /// The tabs alone were rebuilt (the zoom, the documents open, a row clicked).
     tab_refreshed: std::cell::Cell<bool>,
 }
 
@@ -94,6 +94,31 @@ pub(crate) struct PanelFreeze {
 /// Layers panel, whose controls act on what it shows as C#'s do.
 pub(crate) fn panel_freezes(id: &str) -> bool {
     id == "layers"
+}
+
+/// What C# rebuilds besides the panels a change in the history or the layers rebuilds ([`PanelFreeze::refreshed`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Refresh {
+    /// `RefreshPanels`: every panel shown and the tabs.
+    All,
+    /// The Layers panel's own `Refresh`.
+    LayersPanel,
+    /// `RefreshTabs` (with the other panels: `RefreshPanelsExcept` from the Layers panel).
+    Tabs,
+}
+
+/// Every layer, top first, with its depth, groups' children whether they're expanded or not: a group expanded or
+/// collapsed rebuilds the Layers panel alone ([`Refresh::LayersPanel`]).
+fn layer_tree(doc: &PhotoDocument) -> Vec<(LayerId, usize)> {
+    fn walk(group: &sharex_photo_editor::Layer, depth: usize, out: &mut Vec<(LayerId, usize)>) {
+        for layer in group.children().iter().rev() {
+            out.push((layer.id(), depth));
+            walk(layer, depth + 1, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(doc.root(), 0, &mut out);
+    out
 }
 
 /// Where the history is: its states and the current one (not its snapshots or the history brush's source).
@@ -121,7 +146,7 @@ impl PanelFreeze {
             layer,
             before,
             after: LayerFocus::of(doc),
-            layers: doc.layer_list_top_down(),
+            layers: layer_tree(doc),
             history: history_mark(doc),
             view,
             refreshed: Default::default(),
@@ -130,16 +155,20 @@ impl PanelFreeze {
         }
     }
 
-    /// C# would rebuild the panels and the tabs (`RefreshPanels`), or with `all` false the Layers panel alone (its
-    /// `Refresh`).
-    pub(crate) fn refreshed(&self, all: bool) {
-        if all { &self.refreshed } else { &self.panel_refreshed }.set(true);
+    /// C# would rebuild what `what` names.
+    pub(crate) fn refreshed(&self, what: Refresh) {
+        match what {
+            Refresh::All => &self.refreshed,
+            Refresh::LayersPanel => &self.panel_refreshed,
+            Refresh::Tabs => &self.tab_refreshed,
+        }
+        .set(true);
     }
 
     /// Notes what would have rebuilt the Layers panel or the tabs, with `doc` and the window as `view` now. The tabs
     /// draw every frame, so a dock that changes and changes back while the Layers panel is hidden counts.
     pub(crate) fn observe(&self, doc: &PhotoDocument, view: &ViewMark) {
-        if doc.id() != self.document || history_mark(doc) != self.history || doc.layer_list_top_down() != self.layers {
+        if doc.id() != self.document || history_mark(doc) != self.history || layer_tree(doc) != self.layers {
             self.refreshed.set(true);
         }
         if view.dock != self.view.dock {
@@ -257,11 +286,10 @@ impl PhotoEditorWindow {
         self.panel_freeze(i)?.tab(&self.docs[i].doc, &self.view_mark(i))
     }
 
-    /// C# would rebuild the panels and the tabs (`RefreshPanels`), or with `all` false the Layers panel alone: a new
-    /// type layer being edited shows from then on ([`PanelFreeze`]).
-    pub(crate) fn panels_refreshed(&self, all: bool) {
+    /// C# would rebuild what `what` names: a new type layer being edited shows there from then on ([`PanelFreeze`]).
+    pub(crate) fn panels_refreshed(&self, what: Refresh) {
         if let Some(freeze) = self.text_editing.as_ref().and_then(|e| e.panels.as_ref()) {
-            freeze.refreshed(all);
+            freeze.refreshed(what);
         }
     }
 
@@ -550,11 +578,11 @@ mod tests {
         let (doc, _, id, before) = new_type_layer();
         let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
         assert!(freeze.shown(&doc, &view).is_some() && freeze.tab(&doc, &view).is_some());
-        freeze.refreshed(true);
+        freeze.refreshed(Refresh::All);
         assert!(freeze.shown(&doc, &view).is_none() && freeze.tab(&doc, &view).is_none());
         // The Layers panel's own `Refresh` (a group's expander): the panel alone.
         let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
-        freeze.refreshed(false);
+        freeze.refreshed(Refresh::LayersPanel);
         assert!(freeze.shown(&doc, &view).is_none());
         assert_eq!(freeze.tab(&doc, &view), Some(&before));
         // `PanelDock.Rebuild` (a tab picked, a group collapsed, a panel moved or closed): the panels, also after the dock
@@ -586,6 +614,51 @@ mod tests {
         // And on another document closed.
         let freeze = PanelFreeze::new(&doc, id, before, view.clone());
         assert!(freeze.tab(&doc, &ViewMark { documents: vec![1], ..view.clone() }).is_none());
+        assert!(freeze.shown(&doc, &view).is_some());
+    }
+
+    #[test]
+    fn a_group_expanded_rebuilds_the_layers_panel_alone() {
+        let view = ViewMark::default();
+        let mut doc = PhotoDocument::new(10, 10);
+        let background = doc.root().children()[0].id();
+        let mut group = sharex_photo_editor::Layer::group("Group");
+        if let LayerContent::Group(g) = &mut group.content {
+            g.expanded = true;
+        }
+        let group_id = group.id();
+        doc.add_layer(group, None);
+        // Into the group, expanded and empty; then collapsed.
+        doc.add_layer(sharex_photo_editor::Layer::text("Inner", TextContent::default()), None);
+        assert_eq!(doc.find_layer(group_id).map(|g| g.children().len()), Some(1));
+        if let Some(LayerContent::Group(g)) = doc.find_layer_mut(group_id).map(|l| &mut l.content) {
+            g.expanded = false;
+        }
+        doc.active_layer = Some(background);
+        let before = LayerFocus::of(&doc);
+        let layer = sharex_photo_editor::Layer::text("Layer", TextContent::default());
+        let id = layer.id();
+        doc.add_layer(layer, None);
+        let freeze = PanelFreeze::new(&doc, id, before.clone(), view.clone());
+        if let Some(LayerContent::Group(g)) = doc.find_layer_mut(group_id).map(|l| &mut l.content) {
+            g.expanded = true;
+        }
+        // The expander's click says so ([`Refresh::LayersPanel`]); the tabs keep the focus as it was.
+        assert!(freeze.shown(&doc, &view).is_some(), "expanding isn't a change to the layers");
+        freeze.refreshed(Refresh::LayersPanel);
+        assert!(freeze.shown(&doc, &view).is_none());
+        assert_eq!(freeze.tab(&doc, &view), Some(&before));
+    }
+
+    #[test]
+    fn a_row_clicked_rebuilds_the_tabs_alone() {
+        // `SelectLayer` ends in `RefreshPanelsExcept(this)`: the tabs show the focus as it is, also when the click
+        // makes it the one the editing began with; the rows stay.
+        let view = ViewMark::default();
+        let (doc, _, id, before) = new_type_layer();
+        let freeze = PanelFreeze::new(&doc, id, before, view.clone());
+        freeze.refreshed(Refresh::Tabs);
+        assert!(freeze.tab(&doc, &view).is_none());
         assert!(freeze.shown(&doc, &view).is_some());
     }
 
