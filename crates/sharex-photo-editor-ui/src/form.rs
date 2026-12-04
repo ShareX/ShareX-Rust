@@ -939,7 +939,8 @@ impl Render for FormView {
         // The room above each shown row (the grid's spacing, or a stack's for a control stacked with the form), and with
         // the heights laid out last frame where each row starts and what the panel leaves under the last one.
         let spacings: Vec<f32> = shown.iter().enumerate().map(|(k, i)| if k == 0 { 0.0 } else { self.rows[*i].gap_before.unwrap_or(ROW_GAP) }).collect();
-        let heights: Option<Vec<f32>> = (0..shown.len()).map(|k| self.heights.size(k)).collect();
+        // By row, not by place: a row hidden or shown (Export As's Lossless check) doesn't lend its height to the next.
+        let heights: Option<Vec<f32>> = shown.iter().map(|i| self.heights.size(*i)).collect();
         let after_panel: Vec<bool> = shown.iter().map(|i| self.rows[*i].after_panel).collect();
         let placed = heights.as_deref().map(|h| row_offsets(h, &spacings, &after_panel, scale));
         let rows: Vec<AnyElement> = shown
@@ -970,12 +971,12 @@ impl Render for FormView {
                             .items_center()
                             .child(label)
                             .child(div().flex_1().min_w_0().ml(px(column_gap)).flex().child(control))
-                            .child(self.heights.probe(k, false))
+                            .child(self.heights.probe(i, false))
                             .into_any_element()
                     }
-                    None => div().relative().flex().child(control).child(self.heights.probe(k, false)).into_any_element(),
+                    None => div().relative().flex().child(control).child(self.heights.probe(i, false)).into_any_element(),
                 };
-                if gap > 0.0 { div().mt(px(gap)).child(row).into_any_element() } else { row }
+                if gap != 0.0 { div().mt(px(gap)).child(row).into_any_element() } else { row }
             })
             .collect();
         let trailing = placed.as_ref().map_or(0.0, |(_, _, trailing)| *trailing);
