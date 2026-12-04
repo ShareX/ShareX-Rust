@@ -28,6 +28,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use sharex_ui::text_undo::SetText as _;
 
 /// The hotkey whose own tools settings `task` uses, if any (`ToolsSettingsReference`).
 fn own_tools_hotkey(task: &TaskSettings, state: &AppState) -> Option<usize> {
@@ -147,7 +148,7 @@ impl VideoConverterWindow {
                 InputEvent::PressEnter { .. } | InputEvent::Blur => {
                     let v = this.options.video_quality_bitrate.clamp(BITRATE_RANGE.0, BITRATE_RANGE.1).to_string();
                     if state.read(cx).value() != v.as_str() {
-                        state.update(cx, |s, cx| s.set_value(v, window, cx));
+                        state.set_text(v, window, cx);
                     }
                 }
                 _ => {}
@@ -204,10 +205,10 @@ impl VideoConverterWindow {
         let folder = self.options.output_folder_path.trim().is_empty().then(|| path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
         let name = self.options.output_file_name.trim().is_empty().then(|| format!("{}-output", path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()));
         if let Some(f) = &folder {
-            self.folder.update(cx, |s, cx| s.set_value(f.clone(), window, cx));
+            self.folder.set_text(f.clone(), window, cx);
         }
         if let Some(n) = &name {
-            self.name.update(cx, |s, cx| s.set_value(n.clone(), window, cx));
+            self.name.set_text(n.clone(), window, cx);
         }
         self.output_info = None;
         self.status.clear();
@@ -246,7 +247,7 @@ impl VideoConverterWindow {
             if let Some(path) = paths.into_iter().next() {
                 let _ = this.update_in(cx, |this, window, cx| {
                     let text = path.to_string_lossy().into_owned();
-                    this.folder.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+                    this.folder.set_text(text.clone(), window, cx);
                     this.update(cx, |o| o.output_folder_path = text);
                 });
             }
@@ -367,7 +368,7 @@ impl VideoConverterWindow {
 
     fn step_bitrate(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) {
         let v = (self.options.video_quality_bitrate + if up { 100 } else { -100 }).clamp(BITRATE_RANGE.0, BITRATE_RANGE.1);
-        self.bitrate.update(cx, |s, cx| s.set_value(v.to_string(), window, cx));
+        self.bitrate.set_text(v.to_string(), window, cx);
         self.update(cx, |o| o.video_quality_bitrate = v);
     }
 

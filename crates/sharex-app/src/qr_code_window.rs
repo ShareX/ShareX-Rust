@@ -21,6 +21,7 @@ use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use sharex_ui::text_undo::SetText as _;
 
 /// What the window starts with (`QRCodeWindowOptions`).
 #[derive(Clone, Debug, Default)]
@@ -158,7 +159,7 @@ impl QrCodeWindow {
     /// `ApplyScanResultsAsync`: the texts found, a blank line between them.
     fn apply_scan(&mut self, results: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         let text = results.join("\r\n\r\n");
-        self.text.update(cx, |s, cx| s.set_value(text, window, cx));
+        self.text.set_text(text, window, cx);
         self.scanning = false;
         self.regenerate(cx);
         // After every scan, found or not (`PlayNotificationSoundAsync(ActionCompleted)`).
@@ -287,7 +288,7 @@ impl QrCodeWindow {
             let id = if up { "qr-size-up" } else { "qr-size-down" };
             sharex_ui::form::spin_button(id, up, on, p, cx.listener(move |this, _, window, cx| {
                 let next = if up { (this.size + 64).min(2048) } else { this.size.saturating_sub(64) };
-                this.size_box.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
+                this.size_box.set_text(next.to_string(), window, cx);
                 this.size = next;
                 this.regenerate(cx);
             }))

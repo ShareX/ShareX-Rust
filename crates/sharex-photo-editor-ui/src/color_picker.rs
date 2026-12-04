@@ -23,6 +23,7 @@ use sharex_theme::photo_editor::colors as c;
 use sharex_ui::{hsla, icon};
 
 use crate::controls;
+use sharex_ui::text_undo::SetText as _;
 
 const FIELD_SIZE: usize = 256;
 const STRIP_WIDTH: usize = 20;
@@ -457,7 +458,7 @@ impl ColorPickerView {
                     InputEvent::Blur => {
                         let value = v.box_values[id as usize];
                         if id.parse(input.read(cx).value().trim()) != Some(value) {
-                            input.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+                            input.set_text(value.to_string(), window, cx);
                         }
                         cx.notify();
                     }
@@ -557,14 +558,14 @@ impl ColorPickerView {
                 self.box_values[*id as usize] = value;
                 let text = value.to_string();
                 if input.read(cx).value().trim() != text {
-                    input.update(cx, |s, cx| s.set_value(text, window, cx));
+                    input.set_text(text, window, cx);
                 }
             }
             self.shown = Some(values);
         }
         self.keep.clear();
         if self.shown_hex != hex && !self.hex.read(cx).focus_handle(cx).is_focused(window) {
-            self.hex.update(cx, |s, cx| s.set_value(hex.clone(), window, cx));
+            self.hex.set_text(hex.clone(), window, cx);
             self.shown_hex = hex;
         }
     }
@@ -594,12 +595,12 @@ impl ColorPickerView {
                         cx.stop_propagation();
                         let (min, max) = id.range();
                         let next = (value + if e.keystroke.key == "up" { 1 } else { -1 }).clamp(min, max);
-                        keys.update(cx, |s, cx| s.set_value(next.to_string(), window, cx));
+                        keys.set_text(next.to_string(), window, cx);
                         v.box_changed(id, next, window, cx);
                     }
                     "enter" if id.parse(keys.read(cx).value().trim()).is_none() => {
                         cx.stop_propagation();
-                        keys.update(cx, |s, cx| s.set_value(value.to_string(), window, cx));
+                        keys.set_text(value.to_string(), window, cx);
                     }
                     _ => {}
                 }
