@@ -27,6 +27,12 @@ pub fn engine() -> &'static Mutex<TextEngine> {
     ENGINE.get_or_init(|| Mutex::new(TextEngine { fonts: FontSystem::new(), cache: SwashCache::new() }))
 }
 
+/// A copy of the system font database the shared engine loaded, so another crate (the Photo editor's text layers) can
+/// look fonts up without scanning and parsing every font file a second time (#701). The faces keep their ids.
+pub fn font_database() -> cosmic_text::fontdb::Database {
+    engine().lock().unwrap_or_else(|e| e.into_inner()).fonts.db().clone()
+}
+
 /// Text to lay out.
 #[derive(Clone, Debug)]
 pub struct TextSpec<'a> {
