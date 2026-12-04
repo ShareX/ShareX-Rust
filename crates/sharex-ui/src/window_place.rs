@@ -168,6 +168,57 @@ pub fn at_saved_location(location: (i32, i32), size: Size<Pixels>, cx: &App) -> 
     saved_location_on_screen(location, &screens).then(|| opens_at_saved_position(location, size, cx))
 }
 
+/// Where the main window's `RestoreWindowBounds` puts it, a window of client `size` that draws its own title bar: at
+/// its remembered `location` when that isn't (0,0) (`Point.IsEmpty`) and the window there meets a screen (`IsOnScreen`:
+/// its rectangle intersects one). On Windows `location` is the frame's top left corner in desktop pixels, as Avalonia
+/// keeps `Position` and [`remembered_frame_position`] gives it, and the screens are the monitors' work areas; GPUI is
+/// given the client origin that puts the frame there ([`client_origin`]). On X11 it is placed as
+/// [`opens_at_saved_position`] does. Elsewhere `location` is GPUI's own origin. `None` leaves the window where it starts.
+pub fn at_saved_frame_position_with_own_title_bar(location: (i32, i32), size: Size<Pixels>, cx: &App) -> Option<Bounds<Pixels>> {
+    if location == (0, 0) {
+        return None;
+    }
+    let metrics: Vec<DisplayMetrics> = cx.displays().iter().filter_map(|d| crate::sys::display_metrics(d.id(), d.visible_bounds())).map(DisplayMetrics::own_title_bar).collect();
+    if metrics.is_empty() {
+        return at_saved_location_meeting_a_screen(location, size, cx);
+    }
+    let client = (f32::from(size.width), f32::from(size.height));
+    let on = |m: &&DisplayMetrics| {
+        let (w, h) = frame_size(**m, client);
+        let (ax, ay, aw, ah) = m.area;
+        rect_meets_a_screen((location.0 as f32, location.1 as f32, w as f32, h as f32), &[(ax as f32, ay as f32, aw as f32, ah as f32)])
+    };
+    let m = *metrics.iter().find(on)?;
+    let (x, y) = client_origin(m, location);
+    let (w, h) = (client_length(client.0, m.scale), client_length(client.1, m.scale));
+    Some(Bounds::new(gpui::point(gpui::px(x), gpui::px(y)), gpui::size(gpui::px(w), gpui::px(h))))
+}
+
+/// The position to remember for a window that [`at_saved_frame_position_with_own_title_bar`] puts back: on Windows its
+/// frame's top left corner in desktop pixels (`GetWindowRect`, Avalonia's `Position`), on X11 [`remembered_position`];
+/// `None` elsewhere, where the caller keeps the origin of GPUI's bounds.
+pub fn remembered_frame_position(window: &gpui::Window) -> Option<(i32, i32)> {
+    remembered_position(window).or_else(|| crate::native::window_rect(window).map(|(x, y, _, _)| (x, y)))
+}
+
+/// [`opens_at_saved_position`] at a remembered `location` when that isn't (0,0) and the window there, of client `size`,
+/// meets a screen (`IsOnScreen`); for [`at_saved_frame_position_with_own_title_bar`] where the frame isn't known before
+/// the window opens.
+fn at_saved_location_meeting_a_screen(location: (i32, i32), size: Size<Pixels>, cx: &App) -> Option<Bounds<Pixels>> {
+    let screens: Vec<_> = placement_screens(cx).iter().map(|s| s.bounds).collect();
+    // On X11 a position is in desktop pixels, so the size is too.
+    let scale = crate::sys::monitors().zip(cx.primary_display().or_else(|| cx.displays().first().cloned())).map_or(1.0, |(_, d)| crate::sys::desktop_scale(d.bounds()));
+    let rect = (location.0 as f32, location.1 as f32, f32::from(size.width) * scale, f32::from(size.height) * scale);
+    (location != (0, 0) && rect_meets_a_screen(rect, &screens)).then(|| opens_at_saved_position(location, size, cx))
+}
+
+/// Whether `rect` (x, y, width, height) shares an area with one of `screens` (`PixelRect.Intersects`: touching edges
+/// don't count).
+pub(crate) fn rect_meets_a_screen(rect: (f32, f32, f32, f32), screens: &[(f32, f32, f32, f32)]) -> bool {
+    let (x, y, w, h) = rect;
+    screens.iter().any(|&(sx, sy, sw, sh)| x < sx + sw && sx < x + w && y < sy + sh && sy < y + h)
+}
+
 /// Whether a remembered `location` is used: it isn't (0,0) and a screen's bounds hold it (right and bottom edges out).
 pub(crate) fn saved_location_on_screen(location: (i32, i32), screens: &[(f32, f32, f32, f32)]) -> bool {
     let (x, y) = (location.0 as f32, location.1 as f32);
@@ -529,6 +580,19 @@ mod tests {
         assert!(!saved_location_on_screen((10, 1080), &screens));
         assert!(!saved_location_on_screen((-5, 10), &screens));
         assert!(!saved_location_on_screen((5, 6), &[]));
+    }
+
+    #[test]
+    fn a_window_meets_a_screen_when_any_of_it_is_on_one() {
+        let screens = [(0.0, 0.0, 1920.0, 1080.0), (1920.0, 0.0, 1920.0, 1080.0)];
+        // Partly off the left edge, or with only its right part on screen, is still on screen (`IsOnScreen`).
+        assert!(rect_meets_a_screen((-800.0, 100.0, 900.0, 700.0), &screens));
+        assert!(rect_meets_a_screen((3800.0, 1000.0, 900.0, 700.0), &screens));
+        // Touching an edge, or on a monitor that went, is not.
+        assert!(!rect_meets_a_screen((-900.0, 100.0, 900.0, 700.0), &screens));
+        assert!(!rect_meets_a_screen((3840.0, 100.0, 900.0, 700.0), &screens));
+        assert!(!rect_meets_a_screen((100.0, 1080.0, 900.0, 700.0), &screens));
+        assert!(!rect_meets_a_screen((100.0, 100.0, 900.0, 700.0), &[]));
     }
 
     #[test]
