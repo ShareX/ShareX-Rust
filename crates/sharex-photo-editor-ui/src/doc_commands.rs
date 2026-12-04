@@ -622,10 +622,18 @@ impl PhotoEditorWindow {
         let pixels = work.root().surface_pixels();
         // The reference catches what the edit throws (out of memory, a size too big for a bitmap) and says so, the
         // document untouched; the edit runs on the copy, so nothing is half done.
-        let run = move || match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || edit(&mut work).map(|done| done.then_some(work)))) {
+        // The state is captured inside the catch too: a panic on the background thread must still end the busy layer.
+        let run = move || match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            if !edit(&mut work)? {
+                return Ok(None);
+            }
             // A canvas no bitmap can hold isn't taken: the reference's edit fails making it.
-            Ok(Ok(Some(work))) if !fits_bitmap(work.width(), work.height()) => EditResult::Failed(ALLOC_FAILED.to_string()),
-            Ok(Ok(Some(work))) => EditResult::Done(work.capture_state()),
+            if !fits_bitmap(work.width(), work.height()) {
+                return Err(ALLOC_FAILED.to_string());
+            }
+            Ok(Some(work.capture_state()))
+        })) {
+            Ok(Ok(Some(after))) => EditResult::Done(Box::new(after)),
             Ok(Ok(None)) => EditResult::Nothing,
             Ok(Err(reason)) => EditResult::Failed(reason),
             Err(panic) => EditResult::Failed(panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default()),
@@ -652,7 +660,7 @@ impl PhotoEditorWindow {
     /// nothing, as the reference checks `w.Document` is still the one it edited.
     fn finish_edit_document(&mut self, doc_id: u64, action: &str, history: &str, result: EditResult, window: &mut Window, cx: &mut Context<Self>) {
         let after = match result {
-            EditResult::Done(after) => after,
+            EditResult::Done(after) => *after,
             EditResult::Nothing => return,
             EditResult::Failed(reason) => {
                 let message = tr(s::EditorCommands_CouldNotActionReason).replacen("{0}", action, 1).replacen("{1}", &reason, 1);
@@ -713,7 +721,7 @@ pub(crate) const BACKGROUND_EDIT_PIXELS: u64 = 3_000_000;
 
 /// What a whole-document edit came to (`EditDocumentAsync`'s `after` and `error`).
 pub(crate) enum EditResult {
-    Done(sharex_photo_editor::DocumentState),
+    Done(Box<sharex_photo_editor::DocumentState>),
     /// The edit found nothing to do.
     Nothing,
     /// Why it failed (the exception's message).
