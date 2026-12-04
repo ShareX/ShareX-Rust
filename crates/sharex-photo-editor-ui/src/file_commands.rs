@@ -417,6 +417,10 @@ impl Render for QualityForm {
                 };
                 cx.stop_propagation();
                 let v = (q.get() + delta).clamp(1, 100);
+                // At the end of the range the spinner doesn't spin (`ValidSpinDirection`): the text stays as typed.
+                if v == q.get() {
+                    return;
+                }
                 q.set(v);
                 input.update(cx, |state, cx| state.set_value(v.to_string(), window, cx));
                 cx.notify();
