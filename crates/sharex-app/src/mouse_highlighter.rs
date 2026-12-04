@@ -109,70 +109,130 @@ fn monitor_rects() -> anyhow::Result<Vec<Rect>> {
     Ok(rects)
 }
 
+/// `MouseHighlighterManager`'s state: the highlighting the user turned on (`_manualOptions`) and the one a screen
+/// recording holds while it records (`_recordingSession`), each with its options. The overlay runs while either is on,
+/// with the recording's options first (`ApplyState`).
 #[derive(Default)]
 struct MouseHighlighterGlobal {
     service: Option<Service>,
     frames: Option<Task<()>>,
+    manual: Option<MouseHighlighterOptions>,
+    recording: Option<MouseHighlighterOptions>,
 }
 
 impl Global for MouseHighlighterGlobal {}
 
-/// Whether it is on (`IsManuallyActive`).
+/// Whether the user turned it on (`IsManuallyActive`).
 pub fn is_active(cx: &App) -> bool {
-    cx.try_global::<MouseHighlighterGlobal>().is_some_and(|g| g.service.is_some())
+    cx.try_global::<MouseHighlighterGlobal>().is_some_and(|g| g.manual.is_some())
 }
 
-/// `MouseHighlighterManager.Toggle`: starts it with `options`, or stops it. A failure to start says why.
+/// Whether a screen recording holds it (`IsRecordingActive`).
+pub fn is_recording_active(cx: &App) -> bool {
+    cx.try_global::<MouseHighlighterGlobal>().is_some_and(|g| g.recording.is_some())
+}
+
+/// `MouseHighlighterManager.Toggle`: turns the user's highlighting on with `options`, or off (`SetManualActive`).
+/// While a recording holds the highlighter, this only decides whether it stays on after the recording. A failure to
+/// start says why and leaves it off.
 pub fn toggle(options: &MouseHighlighterOptions, cx: &mut App) {
-    if is_active(cx) {
-        stop(cx);
+    let global = cx.default_global::<MouseHighlighterGlobal>();
+    let previous = global.manual.take();
+    if previous.is_none() {
+        global.manual = Some(options.clone());
+    }
+    if let Err(e) = apply_state(cx) {
+        cx.default_global::<MouseHighlighterGlobal>().manual = previous;
+        log::warn!("could not start mouse highlighting: {e:#}");
+        start_failed(&e, cx);
+    }
+}
+
+/// `BeginRecordingAsync`: a screen recording holds the highlighter with `options` until [`end_recording`]. A failure to
+/// start says why; the recording goes on without it.
+pub fn begin_recording(options: &MouseHighlighterOptions, cx: &mut App) {
+    cx.default_global::<MouseHighlighterGlobal>().recording = Some(options.clone());
+    if let Err(e) = apply_state(cx) {
+        cx.default_global::<MouseHighlighterGlobal>().recording = None;
+        log::warn!("could not start mouse highlighting for the recording: {e:#}");
+        start_failed(&e, cx);
+    }
+    // `StateChanged`: the settings window's button says what it does while the recording holds it.
+    cx.refresh_windows();
+}
+
+/// The recording's hold ends (its lease disposed): the highlighter goes on only if the user turned it on.
+pub fn end_recording(cx: &mut App) {
+    let global = cx.default_global::<MouseHighlighterGlobal>();
+    if global.recording.take().is_some() {
+        // Stopping can't fail; keeping on the user's highlighting only updates the running overlay's options.
+        let _ = apply_state(cx);
+        cx.refresh_windows();
+    }
+}
+
+/// `ApplyState`: the overlay runs with the recording's options, else the user's, and stops without either.
+fn apply_state(cx: &mut App) -> anyhow::Result<()> {
+    let global = cx.default_global::<MouseHighlighterGlobal>();
+    let Some(options) = global.recording.clone().or_else(|| global.manual.clone()) else {
+        global.service = None;
+        global.frames = None;
+        return Ok(());
+    };
+    if let Some(service) = global.service.as_mut() {
+        service.highlighter.update_options(to_options(&options));
+        return Ok(());
+    }
+    let service = Service::start(&options)?;
+    let frames = cx.spawn(async move |cx| loop {
+        cx.background_executor().timer(FRAME).await;
+        let alive = cx.update(|cx| {
+            let result = match cx.default_global::<MouseHighlighterGlobal>().service.as_mut() {
+                Some(service) => service.frame(),
+                None => return false,
+            };
+            if let Err(e) = result {
+                // `StopOnError`: both the user's highlighting and the recording's hold end.
+                log::warn!("mouse highlighting failed: {e:#}");
+                stop(cx);
+                start_failed(&e, cx);
+                return false;
+            }
+            true
+        });
+        if !alive {
+            break;
+        }
+    });
+    let global = cx.default_global::<MouseHighlighterGlobal>();
+    global.service = Some(service);
+    global.frames = Some(frames);
+    Ok(())
+}
+
+/// `RefreshOptions`: the settings window changed the user's options. They apply to the running overlay unless a
+/// recording holds it with its own.
+pub fn refresh_options(options: &MouseHighlighterOptions, cx: &mut App) {
+    let global = cx.default_global::<MouseHighlighterGlobal>();
+    if global.manual.is_some() {
+        global.manual = Some(options.clone());
+    }
+    if global.recording.is_some() {
         return;
     }
-    match Service::start(options) {
-        Ok(service) => {
-            let frames = cx.spawn(async move |cx| loop {
-                cx.background_executor().timer(FRAME).await;
-                let alive = cx.update(|cx| {
-                    let result = match cx.default_global::<MouseHighlighterGlobal>().service.as_mut() {
-                        Some(service) => service.frame(),
-                        None => return false,
-                    };
-                    if let Err(e) = result {
-                        // `StopOnError`.
-                        log::warn!("mouse highlighting failed: {e:#}");
-                        stop(cx);
-                        start_failed(&e, cx);
-                        return false;
-                    }
-                    true
-                });
-                if !alive {
-                    break;
-                }
-            });
-            let global = cx.default_global::<MouseHighlighterGlobal>();
-            global.service = Some(service);
-            global.frames = Some(frames);
-        }
-        Err(e) => {
-            log::warn!("could not start mouse highlighting: {e:#}");
-            start_failed(&e, cx);
-        }
-    }
-}
-
-/// `RefreshOptions`: new options for a running highlighter.
-pub fn refresh_options(options: &MouseHighlighterOptions, cx: &mut App) {
-    if let Some(service) = cx.default_global::<MouseHighlighterGlobal>().service.as_mut() {
+    if let Some(service) = global.service.as_mut() {
         service.highlighter.update_options(to_options(options));
         // `DiscardPendingEvents`: presses from before the change don't come back with the new options.
         let _ = service.input.drain();
     }
 }
 
-/// Stops it: the hook is removed and the overlays closed (`Shutdown`).
+/// Stops it all, the user's highlighting and a recording's hold: the hook is removed and the overlays closed
+/// (`Shutdown`).
 pub fn stop(cx: &mut App) {
     let global = cx.default_global::<MouseHighlighterGlobal>();
+    global.manual = None;
+    global.recording = None;
     global.service = None;
     global.frames = None;
 }
