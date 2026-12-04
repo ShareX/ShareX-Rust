@@ -31,6 +31,8 @@ x11rb::atom_manager! {
         _NET_ACTIVE_WINDOW,
         _NET_WM_STATE,
         _NET_WM_STATE_ABOVE,
+        _NET_WM_STATE_MAXIMIZED_VERT,
+        _NET_WM_STATE_MAXIMIZED_HORZ,
         _NET_WM_STATE_SKIP_TASKBAR,
         _NET_WM_STATE_SKIP_PAGER,
         _NET_WORKAREA,
@@ -178,14 +180,18 @@ fn window_at(rect: Rect) -> Option<u32> {
     RECTS.lock().ok()?.iter().rev().find(|&&(r, _)| r == rect).map(|&(_, id)| id)
 }
 
-/// A window about to open that [`crate::window_place`] placed ([`note_startup`]).
-struct Pending {
+/// A window about to open that [`crate::window_place`] placed ([`note_startup`]) or opens maximized ([`note_maximized`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Pending {
     /// The bounds it asked GPUI to open the window with, which name the window when it opens.
-    bounds: Bounds<Pixels>,
-    startup: Startup,
+    pub bounds: Bounds<Pixels>,
+    /// Where it goes; `None` leaves that to the window manager.
+    pub startup: Option<Startup>,
+    /// Whether it opens maximized.
+    pub maximized: bool,
     /// The owner it is centred on, when known.
-    owner: Option<u32>,
-    noted: Instant,
+    pub owner: Option<u32>,
+    pub noted: Instant,
 }
 
 static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
@@ -195,13 +201,35 @@ static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
 pub(crate) fn note_startup(bounds: Bounds<Pixels>, startup: Startup) {
     let owner = match startup {
         Startup::CenterOwner(rect) => window_at(rect),
-        Startup::CenterScreen | Startup::CenterScreenOn(_) => None,
+        Startup::CenterScreen | Startup::CenterScreenOn(_) | Startup::Manual(_) => None,
     };
-    let Ok(mut pending) = PENDING.lock() else { return };
-    pending.retain(|p| p.noted.elapsed() < Duration::from_secs(10));
-    pending.push(Pending { bounds, startup, owner, noted: Instant::now() });
-    if pending.len() > 16 {
-        pending.remove(0);
+    if let Ok(mut pending) = PENDING.lock() {
+        add_note(&mut pending, bounds, Instant::now(), |p| p.startup.is_none(), |p| (p.startup, p.owner) = (Some(startup), owner));
+    }
+}
+
+/// Notes that the window about to open with `bounds` opens maximized ([`place_before_map`]).
+pub(crate) fn note_maximized(bounds: Bounds<Pixels>) {
+    if let Ok(mut pending) = PENDING.lock() {
+        add_note(&mut pending, bounds, Instant::now(), |p| !p.maximized, |p| p.maximized = true);
+    }
+}
+
+/// Adds to the newest note for a window opening with `bounds` when `open` says it still takes this part (one window can
+/// be both placed and maximized, noted in either order), else makes a new note, with `set`; drops the notes older than
+/// 10 s and keeps 16 at most.
+pub(crate) fn add_note(pending: &mut Vec<Pending>, bounds: Bounds<Pixels>, now: Instant, open: impl Fn(&Pending) -> bool, set: impl FnOnce(&mut Pending)) {
+    pending.retain(|p| now.duration_since(p.noted) < Duration::from_secs(10));
+    match pending.iter().rposition(|p| p.bounds == bounds) {
+        Some(at) if open(&pending[at]) => set(&mut pending[at]),
+        _ => {
+            let mut note = Pending { bounds, startup: None, maximized: false, owner: None, noted: now };
+            set(&mut note);
+            pending.push(note);
+            if pending.len() > 16 {
+                pending.remove(0);
+            }
+        }
     }
 }
 
@@ -247,21 +275,35 @@ pub(crate) fn working_area(monitor: Rect, work: Option<Rect>) -> Rect {
 
 /// Puts a window GPUI has just made, and not mapped yet, where [`crate::window_place`] noted it goes
 /// ([`note_startup`]), as Avalonia's X11 backend places a window before it maps it: it works out the top left corner
-/// ([`crate::window_place::unframed_origin`]), says in the size hints that the program asked for that place and size
-/// (`PPosition`, `PSize`), and moves the window there (`XConfigureWindow`); the window manager then puts the frame's top
-/// left corner there as it maps it. A window centred on its owner belongs to it (`WM_TRANSIENT_FOR`, as Avalonia's
-/// `SetParent`) of the normal type (Avalonia gives every window `_NET_WM_WINDOW_TYPE_NORMAL`), unless GPUI gave it a
-/// type of its own: a tiling window manager floats a window that has an owner, as it floats C#'s dialogs. An owner that
-/// isn't on screen is left out, as [`set_owner`] does. A window that wasn't noted is left to the window manager.
+/// ([`crate::window_place::unframed_origin`]; a remembered position as it is), says in the size hints that the program
+/// asked for that place and size (`PPosition`, `PSize`), and moves the window there (`XConfigureWindow`); the window
+/// manager then puts the frame's top left corner there as it maps it. A window centred on its owner belongs to it
+/// (`WM_TRANSIENT_FOR`, as Avalonia's `SetParent`) of the normal type (Avalonia gives every window
+/// `_NET_WM_WINDOW_TYPE_NORMAL`), unless GPUI gave it a type of its own: a tiling window manager floats a window that has
+/// an owner, as it floats C#'s dialogs. An owner that isn't on screen is left out, as [`set_owner`] does. A window that
+/// opens maximized ([`note_maximized`]) has `_NET_WM_STATE_MAXIMIZED_VERT` and `_HORZ` in its `_NET_WM_STATE`, which the
+/// window manager reads as it maps it (EWMH: a client sets the property itself on a window that isn't mapped), as
+/// Avalonia's `ChangeWMAtoms` does before the map; GPUI's own request (`zoom`) is a client message, which window managers
+/// ignore for a window they don't have yet (#1248). A window that wasn't noted is left to the window manager.
 pub(crate) fn place_before_map(window: &dyn gpui::PlatformWindow, bounds: Bounds<Pixels>) {
     let Some(id) = window_id(window) else { return };
     let Some(pending) = take_pending(bounds) else { return };
     let Some(x) = x() else { return };
+    if pending.maximized {
+        if !change_state(x, id, true, [x.atoms._NET_WM_STATE_MAXIMIZED_VERT, x.atoms._NET_WM_STATE_MAXIMIZED_HORZ]) {
+            log::warn!("opening X window {id:#x} maximized failed");
+        }
+        log::debug!("X window {id:#x} opens maximized");
+    }
+    let Some(startup) = pending.startup else {
+        sync(x);
+        return;
+    };
     let Some(geometry) = x.conn.get_geometry(id).ok().and_then(|c| c.reply().ok()) else { return };
     let size = (i32::from(geometry.width), i32::from(geometry.height));
     let screens = screens(x);
-    let Some((left, top)) = crate::window_place::unframed_origin(pending.startup, &screens, size) else {
-        log::debug!("no screen to place X window {id:#x} on ({:?}); the window manager places it", pending.startup);
+    let Some((left, top)) = crate::window_place::unframed_origin(startup, &screens, size) else {
+        log::debug!("no screen to place X window {id:#x} on ({startup:?}); the window manager places it");
         return;
     };
     let mut hints = WmSizeHints::get_normal_hints(&x.conn, id).ok().and_then(|c| c.reply().ok()).flatten().unwrap_or_default();
@@ -280,11 +322,18 @@ pub(crate) fn place_before_map(window: &dyn gpui::PlatformWindow, bounds: Bounds
             change_state(x, id, true, [x.atoms._NET_WM_STATE_ABOVE, 0]);
         }
     }
-    if !placed || x.conn.flush().is_err() {
+    if !placed || !sync(x) {
         log::warn!("placing X window {id:#x} failed");
         return;
     }
-    log::debug!("X window {id:#x} ({}x{}) placed at {left},{top} ({:?}, owner {owner:#x?}) before its map", size.0, size.1, pending.startup);
+    log::debug!("X window {id:#x} ({}x{}) placed at {left},{top} ({startup:?}, owner {owner:#x?}) before its map", size.0, size.1);
+}
+
+/// Waits until the X server has handled what was sent on ShareX's connection: GPUI maps the window on a connection of
+/// its own, and the server could take that map before the hints and the state set here otherwise. Returns whether it
+/// answered.
+fn sync(x: &X) -> bool {
+    x.conn.get_input_focus().ok().and_then(|c| c.reply().ok()).is_some()
 }
 
 /// Whether the window is on screen (mapped, and its parents too).
@@ -325,11 +374,13 @@ pub(crate) fn monitors() -> Option<Vec<Rect>> {
     Some(screens(x()?).iter().map(|s| s.bounds).collect())
 }
 
-/// Desktop pixels a GPUI pixel: the root window's width over that of GPUI's display, `display` (GPUI divides the X
-/// screen by its scale factor).
+/// Desktop pixels a GPUI pixel: the X screen's width over that of GPUI's display, `display` (GPUI divides the X screen
+/// by its scale factor). Both widths are the ones the X server gave as it connected (its setup): GPUI's display keeps
+/// that width when RandR resizes the screen (a monitor turned off), so the root window's width now would give another
+/// scale, and a remembered position on the monitor that went would seem to be on screen (#1243).
 pub(crate) fn desktop_scale(display: Bounds<Pixels>) -> Option<f32> {
     let x = x()?;
-    let width = x.conn.get_geometry(x.root).ok()?.reply().ok()?.width;
+    let width = x.conn.setup().roots.iter().find(|s| s.root == x.root)?.width_in_pixels;
     let logical = f32::from(display.size.width);
     (logical > 0.0 && width > 0).then(|| f32::from(width) / logical)
 }
@@ -552,6 +603,16 @@ fn has_state(x: &X, id: u32, state: u32) -> bool {
         .is_some_and(|r| r.value32().is_some_and(|mut v| v.any(|s| s == state)))
 }
 
+/// Whether the window manager has the window maximized now (both `_NET_WM_STATE_MAXIMIZED_VERT` and `_HORZ` in its
+/// `_NET_WM_STATE`, as GPUI reads them), read from the server rather than from the state GPUI last saw. `None` when it
+/// isn't an X window.
+pub fn is_maximized(window: &Window) -> Option<bool> {
+    let (x, id) = target(window)?;
+    let reply = x.conn.get_property(false, id, x.atoms._NET_WM_STATE, AtomEnum::ATOM, 0, 64).ok()?.reply().ok()?;
+    let states: Vec<u32> = reply.value32().map(|v| v.collect()).unwrap_or_default();
+    Some(states.contains(&x.atoms._NET_WM_STATE_MAXIMIZED_VERT) && states.contains(&x.atoms._NET_WM_STATE_MAXIMIZED_HORZ))
+}
+
 /// Keeps the window above the others (`_NET_WM_STATE_ABOVE`) or not. Returns whether the window is an X window.
 pub fn set_topmost(window: &Window, topmost: bool) -> bool {
     let Some((x, id)) = target(window) else { return false };
@@ -683,6 +744,34 @@ mod tests {
         assert!(!wm_has_window(Some(0)));
         assert!(wm_has_window(Some(1)));
         assert!(wm_has_window(Some(3)));
+    }
+
+    #[test]
+    fn a_window_both_placed_and_maximized_has_one_note() {
+        use gpui::{point, px, size};
+        let now = Instant::now();
+        let a = Bounds::new(point(px(100.0), px(50.0)), size(px(1500.0), px(920.0)));
+        let b = Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(720.0)));
+        let place = |p: &mut Vec<Pending>, bounds, startup| add_note(p, bounds, now, |n| n.startup.is_none(), |n| n.startup = Some(startup));
+        let maximize = |p: &mut Vec<Pending>, bounds| add_note(p, bounds, now, |n| !n.maximized, |n| n.maximized = true);
+        // Placed, then maximized (the Photo editor), or the other way round: one note with both.
+        let mut pending = Vec::new();
+        place(&mut pending, a, Startup::Manual((100, 50)));
+        maximize(&mut pending, a);
+        maximize(&mut pending, b);
+        place(&mut pending, b, Startup::CenterScreen);
+        assert_eq!(pending.len(), 2);
+        assert_eq!((pending[0].startup, pending[0].maximized), (Some(Startup::Manual((100, 50))), true));
+        assert_eq!((pending[1].startup, pending[1].maximized), (Some(Startup::CenterScreen), true));
+        // A second window with the same bounds gets a note of its own, taken after the first.
+        place(&mut pending, a, Startup::CenterScreen);
+        assert_eq!(pending.len(), 3);
+        assert_eq!((pending[2].startup, pending[2].maximized), (Some(Startup::CenterScreen), false));
+        // Notes older than 10 s go.
+        let later = now + Duration::from_secs(11);
+        add_note(&mut pending, b, later, |n| !n.maximized, |n| n.maximized = true);
+        assert_eq!(pending.len(), 1);
+        assert_eq!((pending[0].startup, pending[0].maximized), (None, true));
     }
 
     #[test]

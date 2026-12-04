@@ -145,10 +145,54 @@ pub fn opens_centered_on(bounds: Bounds<Pixels>, owner: (i32, i32, i32, i32)) ->
     startup(bounds, Startup::CenterOwner(owner))
 }
 
+/// `bounds` for a window that opens at a remembered position (`ApplySavedWindowState`: `WindowStartupLocation.Manual`
+/// and `Position`), whose origin is that position in GPUI pixels as [`remembered_position`] gave it. On X11 the window's
+/// frame's top left corner is put there before the window is mapped ([`Startup::Manual`]), as Avalonia's X11 backend
+/// does; GPUI there creates the window at the origin it is given but leaves it to the window manager, which places it
+/// where it likes (#1243). Returns `bounds`; nothing changes on the other platforms.
+pub fn opens_at_saved_position(bounds: Bounds<Pixels>, cx: &App) -> Bounds<Pixels> {
+    let Some(display) = cx.primary_display().or_else(|| cx.displays().first().cloned()) else { return bounds };
+    if crate::sys::monitors().is_none() {
+        return bounds;
+    }
+    let scale = crate::sys::desktop_scale(display.bounds());
+    let desktop = |v: Pixels| (f32::from(v) * scale).round() as i32;
+    startup(bounds, Startup::Manual((desktop(bounds.origin.x), desktop(bounds.origin.y))))
+}
+
+/// The position to remember for a window (Avalonia's `Window.Position`, saved by `SaveWindowState`) in GPUI pixels,
+/// where GPUI's own bounds don't give it: on X11, its frame's top left corner, which is where Avalonia's X11 backend puts
+/// the position and where [`opens_at_saved_position`] puts it back. GPUI's X11 backend takes its bounds' origin from
+/// each `ConfigureNotify`, which for a window in a frame is the client area's place inside the frame, so that origin
+/// can't be saved there. `None` elsewhere, where the caller keeps the origin of GPUI's bounds as before.
+pub fn remembered_position(window: &gpui::Window) -> Option<(f32, f32)> {
+    let (x, y, _, _) = crate::sys::frame_rect(window)?;
+    let scale = window.scale_factor();
+    (scale > 0.0).then(|| (x as f32 / scale, y as f32 / scale))
+}
+
+/// Whether the window is maximized, for remembering its normal placement: on X11 as the window manager has it now
+/// (GPUI's own state can lag the maximized geometry it has already reported, which would be taken for the normal
+/// placement), elsewhere as GPUI says.
+pub fn is_maximized(window: &gpui::Window) -> bool {
+    crate::sys::wm_maximized(window).unwrap_or_else(|| window.is_maximized())
+}
+
+/// `WindowBounds::Maximized(bounds)` for a window that opens maximized (`WindowState.Maximized`), restoring to
+/// `bounds`. On X11 the window's `_NET_WM_STATE` says so before it is mapped, as Avalonia's X11 backend does (the EWMH
+/// has a client set the property on a window that isn't mapped yet): GPUI asks the window manager to maximize it with
+/// a client message before the map, which window managers ignore for a window they don't have yet (#1248).
+pub fn maximized(bounds: Bounds<Pixels>) -> gpui::WindowBounds {
+    crate::sys::note_maximized(bounds);
+    gpui::WindowBounds::Maximized(bounds)
+}
+
 /// Where a window is placed as it opens (Avalonia's `WindowStartupLocation`), for the platforms where that is done
 /// after GPUI has made the window ([`crate::sys::note_startup`], X11).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Startup {
+    /// `Manual` at a remembered `Position`: the frame's top left corner, in desktop pixels.
+    Manual((i32, i32)),
     /// `CenterScreen`: on the screen that holds the window's position, (0,0) for a new window, else the primary one.
     CenterScreen,
     /// `CenterScreen` for a window that `DesktopServices.PlaceOnScreen` put on the monitor with these bounds (desktop
@@ -223,9 +267,12 @@ fn constrain(origin: (i32, i32), size: (i32, i32), area: (i32, i32, i32, i32)) -
 ///   primary screen, centred in its working area, and moved inside it if that left the window's corner off every screen.
 /// - `CenterOwner`: centred on the owner's frame, then inside the working area of the owner's screen where it fits.
 ///
+/// - `Manual`: the position as it is, on a screen or not (`ApplySavedWindowState` checked that it is on one).
+///
 /// `None` when there is no screen to place it on: the window is left where it is.
 pub fn unframed_origin(startup: Startup, screens: &[Screen], size: (i32, i32)) -> Option<(i32, i32)> {
     match startup {
+        Startup::Manual(position) => Some(position),
         Startup::CenterScreen => center_screen(screens, (0, 0), size),
         Startup::CenterScreenOn(monitor) => {
             // `window.Position = screen.WorkingArea.Position`: the new window's position, which `CenterScreen` then uses.
@@ -398,6 +445,16 @@ mod tests {
         assert!((device(650.0, 1.5) - 975.0).abs() < 1e-3);
         assert!((device(812.0 / 1.25, 1.25) - 812.0).abs() < 1e-3);
         assert_eq!(client_length(650.0, 1.0), 650.0);
+    }
+
+    #[test]
+    fn a_remembered_position_is_kept_as_it_is() {
+        // `WindowStartupLocation.Manual`: the frame's corner goes to the position, partly off a monitor or not, and
+        // with no screens listed too (`ApplySavedWindowState` checked it is on one).
+        let screens = [Screen { bounds: (0, 0, 1920, 1080), working_area: (0, 40, 1920, 1015), primary: true }];
+        assert_eq!(unframed_origin(Startup::Manual((1700, 900)), &screens, (1500, 920)), Some((1700, 900)));
+        assert_eq!(unframed_origin(Startup::Manual((-200, 10)), &screens, (1500, 920)), Some((-200, 10)));
+        assert_eq!(unframed_origin(Startup::Manual((5, 6)), &[], (1500, 920)), Some((5, 6)));
     }
 
     #[test]

@@ -211,13 +211,14 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
     let display_id = screen.and_then(|s| s.display);
     let window_size = size(px(place.width), px(place.height));
     let bounds = match (place.origin, screen) {
-        (Some((x, y)), _) => Bounds { origin: gpui::point(px(x), px(y)), size: window_size },
+        // `WindowStartupLocation.Manual` at the remembered position: put there before the map on X11.
+        (Some((x, y)), _) => sharex_ui::window_place::opens_at_saved_position(Bounds { origin: gpui::point(px(x), px(y)), size: window_size }, cx),
         (None, Some(screen)) => sharex_ui::window_place::centered_with_own_title_bar_on_screen(screen, window_size, cx),
         (None, None) => sharex_ui::window_place::centered_with_own_title_bar(None, window_size, cx),
     };
     let title = SharedString::from(tr(s::Window_Title));
     let options = WindowOptions {
-        window_bounds: Some(if place.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
+        window_bounds: Some(if place.maximized { sharex_ui::window_place::maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
         titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: true, traffic_light_position: None }),
         window_min_size: Some(size(px(pm::WINDOW_MIN_WIDTH), px(pm::WINDOW_MIN_HEIGHT))),
         app_id: Some("ShareX".into()),
@@ -271,12 +272,25 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             auto_save_generation: 0,
         });
         view.update(cx, |v, cx| {
-            v.track_placement(window);
+            // On X11 a window opening maximized isn't sampled yet: the window manager may have maximized it before GPUI
+            // has read its state, and the maximized frame would be taken for its normal placement.
+            let x11 = sharex_ui::window_place::remembered_position(window).is_some();
+            if !(place.maximized && x11) {
+                v.track_placement(window);
+            }
             // `Opened`: the auto-save timer starts, then the question about sprites left by an editor that crashed.
             v.restart_auto_save(cx);
             let this = cx.entity();
             window.on_next_frame(move |window, cx| this.update(cx, |v, cx| v.restore_recovered(window, cx)));
-            cx.observe_window_bounds(window, |v, window, _| v.track_placement(window)).detach();
+            // On X11 sampled on the next frame, as C# posts the save: a maximize's geometry may come before its state (#1243).
+            cx.observe_window_bounds(window, move |v, window, cx| {
+                if x11 {
+                    cx.on_next_frame(window, |v, window, _| v.track_placement(window));
+                } else {
+                    v.track_placement(window);
+                }
+            })
+            .detach();
             cx.subscribe_in(&zoom_box, window, |v, _, e: &InputEvent, window, cx| v.zoom_box_event(e, window, cx)).detach();
             // `_antsTimer`: the selection's marching ants move every 160 ms while the window is open.
             cx.spawn(async move |v, cx| {
@@ -442,14 +456,19 @@ impl PixelEditorWindow {
     }
 
     pub(crate) fn track_placement(&mut self, window: &Window) {
-        let rect = |b: Bounds<gpui::Pixels>| (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
+        // `Position` is the frame's top left corner; GPUI's origin is the client area's on X11 (#1243).
+        let frame = sharex_ui::window_place::remembered_position(window);
+        let rect = |b: Bounds<gpui::Pixels>| {
+            let (x, y) = frame.unwrap_or((f32::from(b.origin.x), f32::from(b.origin.y)));
+            (x, y, f32::from(b.size.width), f32::from(b.size.height))
+        };
         let bounds = match window.window_bounds() {
             WindowBounds::Windowed(b) => ReportedBounds::Windowed(rect(b)),
             WindowBounds::Maximized(b) => ReportedBounds::Maximized(rect(b)),
             WindowBounds::Fullscreen(_) => ReportedBounds::Fullscreen,
         };
         let reported = Reported::of(bounds, window.is_fullscreen());
-        self.placement.update(rect(window.bounds()), reported, window.scale_factor(), window.is_maximized());
+        self.placement.update(rect(window.bounds()), reported, window.scale_factor(), sharex_ui::window_place::is_maximized(window));
     }
 
     /// `SaveSettings`: the window's placement, then the file.
