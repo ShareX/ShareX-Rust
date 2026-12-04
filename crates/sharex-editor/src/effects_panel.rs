@@ -22,6 +22,7 @@ use sharex_l10n::{image_editor as s, tr};
 use sharex_theme::Palette;
 use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 use sharex_ui::hsla;
+use sharex_ui::scroll_bar::ScrollBarExt as _;
 use std::sync::Arc;
 
 /// The effect panel's width: 250 plus a 16px margin on both sides (`editor-sidebar.open`).
@@ -565,7 +566,9 @@ impl EditorView {
         let max_height = (f32::from(viewport.height) - 250.0).max(120.0);
 
         let hover = hsla(p.control_background_hover);
-        let mut list = div().id("effect-list").flex_1().overflow_y_scroll().child(div().h(px(8.0)));
+        // The browser's `ScrollViewer`: vertical bar `Auto`, a wheel notch 50px.
+        let list_scroll = sharex_ui::focus::keyed_scroll("effect-list", window, cx);
+        let mut list = div().id("effect-list").flex_1().overflow_y_scroll().track_scroll(&list_scroll).child(div().h(px(8.0)));
         for (gi, g) in groups.into_iter().enumerate() {
             let mut header = div().flex().items_center().gap(px(6.0)).mt(px(8.0)).mb(px(8.0)).ml(px(8.0)).child(
                 // `category-header`: 18px in the secondary text color, semibold as every TextBlock of the app.
@@ -628,7 +631,7 @@ impl EditorView {
             // the next header's text).
             list = list.child(div().mx(px(16.0)).mb(px(16.0)).child(header).child(items));
         }
-        list = list.child(div().h(px(8.0)));
+        let list = list.child(div().h(px(8.0))).vertical_scroll_bar(&list_scroll, cx);
 
         let search_box = search.map(|state| {
             // Its placeholder is the box's watermark (`PlaceholderText`, set to the effect count when the panel fills).
@@ -895,6 +898,8 @@ impl EditorView {
                     .on_click(cx.listener(|this, _, window, cx| this.apply_effect(window, cx))),
             );
 
+        // The right sidebar's `ScrollViewer` (EditorView): vertical bar `Auto`, a wheel notch 50px.
+        let scroll = sharex_ui::focus::keyed_scroll("effect-panel", window, cx);
         Some(
             div()
                 .id("effect-panel")
@@ -909,6 +914,7 @@ impl EditorView {
                 .when(self.anim.effect_panel.is_open(), |d| d.border_l_1())
                 .border_color(hsla(p.border))
                 .overflow_y_scroll()
+                .track_scroll(&scroll)
                 .child(
                     div()
                         .w(px(250.0))
@@ -932,6 +938,7 @@ impl EditorView {
                         .child(rows)
                         .child(buttons),
                 )
+                .vertical_scroll_bar(&scroll, cx)
                 .into_any_element(),
         )
     }

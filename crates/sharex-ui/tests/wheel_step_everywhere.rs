@@ -4,14 +4,12 @@
 //! (`ScrollBar::wheel_only`, `ScrollBarExt::wheel_step`), or `ScrollBar::own_wheel` where the C# control handles the
 //! wheel itself. A viewer is an element with `overflow_y_scroll`, `overflow_x_scroll` or `overflow_scroll`, or a
 //! `uniform_list`; its scroll handle is the one it tracks (`track_scroll`), and one of those calls must take the same
-//! handle in the same file.
-//!
-//! The Image editor (`sharex-editor`) is its own area and isn't scanned yet (#959).
+//! handle in the same file. The Image editor's canvas has its own bars and wheel (`scroll_bars.rs`, zoom on Ctrl).
 
 use std::path::{Path, PathBuf};
 
 /// The crates scanned, under `crates/`.
-const CRATES: &[&str] = &["sharex-ui", "sharex-app", "sharex-history-ui", "sharex-pixel-editor-ui", "sharex-photo-editor-ui"];
+const CRATES: &[&str] = &["sharex-ui", "sharex-app", "sharex-history-ui", "sharex-pixel-editor-ui", "sharex-photo-editor-ui", "sharex-editor"];
 
 /// Viewers left without the step, each with why: the file (relative to `crates/`), the viewer's element id (or its
 /// handle's name when it has no id), and the reason.
