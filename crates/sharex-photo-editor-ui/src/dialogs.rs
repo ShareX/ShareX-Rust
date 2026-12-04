@@ -361,7 +361,7 @@ impl Render for PromptForm {
             // 1px border either way, as `text_menu::frame` takes it for its press target.
             let field = div()
                 .w_full()
-                .min_h(px(100.0))
+                .min_h(crate::controls::up(100.0))
                 .rounded(px(2.0))
                 .bg(hsla(c::FIELD))
                 .text_color(hsla(c::TEXT))
@@ -392,11 +392,11 @@ impl Render for PromptForm {
             return div().flex().flex_col().gap(px(8.0)).child(self.label.clone()).child(field);
         }
         // The `TextBox`: 20 high (12px text, padding 5,1, a 1px outline), Fluent's 2px accent outline while it has
-        // the keyboard, measured on the reference at 100%.
+        // the keyboard, measured on the reference at 100%; at 125% and 150% its parts each rounded (24 and 32 high).
         let focused = gpui::Focusable::focus_handle(self.input.read(cx), cx).is_focused(window);
         let field = div()
             .w_full()
-            .h(px(20.0))
+            .h(px(crate::controls::text_box_height(0.0, 12.0, Theme::get(cx).line_height, window.scale_factor())))
             .rounded(px(2.0))
             .bg(hsla(c::FIELD))
             .text_color(hsla(c::TEXT))
@@ -633,8 +633,8 @@ pub fn pill_button(id: impl Into<gpui::ElementId>, text: String, primary: bool, 
     let p = sharex_theme::photo_editor::palette(&theme.palette);
     let base = div()
         .id(id)
-        .min_w(px(80.0))
-        .min_h(px(30.0))
+        .min_w(crate::controls::up(80.0))
+        .min_h(crate::controls::up(30.0))
         .px(px(16.0))
         .py(px(3.0))
         .rounded(px(15.0))

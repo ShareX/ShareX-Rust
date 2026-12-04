@@ -345,8 +345,8 @@ fn curve_control(settings: Rc<RefCell<AdjustmentSettings>>, channel: Rc<Cell<usi
     div()
         .id("pe-adjust-curve")
         .flex_none()
-        .w(px(258.0))
-        .h(px(258.0))
+        .w(crate::controls::up(258.0))
+        .h(crate::controls::up(258.0))
         .cursor_crosshair()
         .relative()
         .child(gpui::canvas(|_, _, _| (), move |b, _, window, cx| paint(b, window, cx)).absolute().top(px(-4.0)).left(px(-4.0)).w(px(266.0)).h(px(266.0)))
@@ -367,7 +367,7 @@ fn histogram(values: [i32; 256], height: f32) -> AnyElement {
     )
     .w_full()
     .min_w(px(256.0))
-    .h(px(height))
+    .h(crate::controls::up(height))
     .into_any_element()
 }
 

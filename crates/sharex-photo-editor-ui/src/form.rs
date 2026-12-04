@@ -98,7 +98,7 @@ enum Control {
     /// A check box, with its focus handle once drawn (a tab stop).
     Check { label: SharedString, value: Rc<Cell<bool>>, focus: Option<gpui::FocusHandle> },
     Combo(Combo),
-    /// A text box `height` high.
+    /// A text box at least `height` high (`MinHeight`), else as high as its line, padding and border.
     Text { input: Entity<InputState>, height: f32, _subscription: Subscription },
     /// `Form.Text(multiline: true)`: lines that wrap, at least 80 high.
     TextArea { state: Entity<TextareaState>, _subscription: Subscription },
@@ -175,6 +175,8 @@ pub struct FormView {
     images: Vec<Rc<RefCell<FormImage>>>,
     /// The window's shortcuts, which a closed combo's keys go to first (a form in the editor's window).
     shortcuts: Option<Shortcuts>,
+    /// The shown rows' heights as laid out last frame, for where a label goes in its row at 125% and 150%.
+    heights: sharex_ui::layout_round::Measured,
 }
 
 /// Runs a key as the window's shortcut, true when it was one.
@@ -184,7 +186,7 @@ impl FormView {
     /// A form filled by `build`, in the dialog's window.
     pub fn build(window: &mut Window, cx: &mut App, build: impl FnOnce(&mut FormView, &mut Window, &mut Context<FormView>)) -> Entity<FormView> {
         cx.new(|cx| {
-            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_widths: Vec::new(), section: 0, next_gap: None, images: Vec::new(), shortcuts: None };
+            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_widths: Vec::new(), section: 0, next_gap: None, images: Vec::new(), shortcuts: None, heights: Default::default() };
             build(&mut form, window, cx);
             form
         })
@@ -294,13 +296,13 @@ impl FormView {
     /// `AddRow(label, TextBox)` on one line: the first text box of a form takes the keyboard with its text selected.
     pub fn text(&mut self, label: impl Into<SharedString>, value: Rc<RefCell<String>>, window: &mut Window, cx: &mut Context<FormView>) -> usize {
         if self.rows.is_empty() {
-            let row = self.text_box(label, value, 20.0, window, cx);
+            let row = self.text_box(label, value, 0.0, window, cx);
             if let Some(Control::Text { input, .. }) = self.rows.get(row).map(|r| &r.control) {
                 self.focus_first = Some(input.clone());
             }
             return row;
         }
-        self.text_box(label, value, 20.0, window, cx)
+        self.text_box(label, value, 0.0, window, cx)
     }
 
     /// `AddRow(label, new TextBox())` in the Photo editor's dialogs: the theme's box, 22 high (`MinHeight`), which
@@ -608,8 +610,9 @@ impl FormView {
             let width = *row.label_width.get_or_insert_with(|| label_width(label, &font, size, window));
             widest[row.section] = widest[row.section].max(width);
         }
-        // Each column is as wide as its widest label, rounded up to whole pixels (layout rounding).
-        self.label_widths = widest.into_iter().map(f32::ceil).collect();
+        // Each column is as wide as its widest label, rounded up to whole device pixels (layout rounding).
+        let scale = window.scale_factor();
+        self.label_widths = widest.into_iter().map(|w| sharex_ui::layout_round::round_up(w, scale)).collect();
     }
 
     fn control(&mut self, index: usize, window: &mut Window, cx: &mut Context<FormView>) -> AnyElement {
@@ -657,7 +660,7 @@ impl FormView {
                     _ => check,
                 };
                 // Fluent's `CheckBox` is at least 32 high in a form.
-                div().min_h(px(32.0)).flex().items_center().child(check).into_any_element()
+                div().min_h(controls::up(32.0)).flex().items_center().child(check).into_any_element()
             }
             Control::Combo(combo) => {
                 // `DialogBuilder.Combo`: the editor's `ComboBox` with its list under it (`combo_list`), at least 160
@@ -702,12 +705,13 @@ impl FormView {
             }
             Control::Text { input, height, .. } => {
                 // Fluent's `TextBox`: 20 high as the prompt draws it (or the theme's 22), a 1px outline, a 2px accent
-                // one with the keyboard.
+                // one with the keyboard; at 125% and 150% its border, padding and line each rounded.
                 let focused = input.read(cx).focus_handle(cx).is_focused(window);
                 let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
+                let line_height = sharex_ui::Theme::get(cx).line_height;
                 div()
                     .w_full()
-                    .h(px(*height))
+                    .h(px(controls::text_box_height(*height, 12.0, line_height, window.scale_factor())))
                     .rounded(px(2.0))
                     .bg(hsla(c::FIELD))
                     .text_color(hsla(c::TEXT))
@@ -726,7 +730,7 @@ impl FormView {
                 let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
                 div()
                     .w_full()
-                    .min_h(px(80.0))
+                    .min_h(controls::up(80.0))
                     .rounded(px(2.0))
                     .bg(hsla(c::FIELD))
                     .text_color(hsla(c::TEXT))
@@ -765,8 +769,8 @@ impl FormView {
                     .id(id("color"))
                     .relative()
                     .flex_none()
-                    .w(px(48.0))
-                    .h(px(22.0))
+                    .w(controls::up(48.0))
+                    .h(controls::up(22.0))
                     .scaled_border(1.0)
                     .border_color(hsla(c::DIVIDER))
                     .cursor_pointer()
@@ -827,8 +831,8 @@ fn number_box(index: usize, number: &Number, window: &mut Window, cx: &mut Conte
     let mut frame = controls::field(&focus, window, cx)
         .id(SharedString::from(format!("form-number-{index}")))
         .flex_none()
-        .w(px(number.width))
-        .h(px(22.0))
+        .w(controls::up(number.width))
+        .h(controls::up(22.0))
         .overflow_hidden()
         // Up and Down spin before the input's own keys; Enter over text that isn't a value puts the value back and goes
         // no further, as `NumericUpDown` handles it when its commit fails, so the dialog's OK doesn't take it.
@@ -915,21 +919,46 @@ impl Render for FormView {
         }
         self.measure_labels(window);
         let label_widths = self.label_widths.clone();
+        let scale = window.scale_factor();
+        // A label's `TextBlock`: one line, its height rounded up to device pixels.
+        let label_height = sharex_ui::layout_round::round_up(12.0 * sharex_ui::Theme::get(cx).line_height, scale);
         let shown: Vec<usize> = (0..self.rows.len()).filter(|i| !self.rows[*i].hidden).collect();
+        // Where each shown row starts in the grid, from the heights laid out last frame (`None` until measured).
+        let mut start = Some(0.0f32);
         let rows: Vec<AnyElement> = shown
             .into_iter()
-            .map(|i| {
+            .enumerate()
+            .map(|(k, i)| {
                 let control = self.control(i, window, cx);
                 let gap_before = self.rows[i].gap_before;
+                let gap = if k == 0 { 0.0 } else { gap_before.unwrap_or(ROW_GAP) };
+                let row_start = start.map(|s| s + gap);
+                let height = self.heights.size(k);
+                start = row_start.zip(height).map(|(s, h)| s + h);
                 let row = match self.rows[i].label.clone() {
-                    Some(label) => div()
-                        .flex()
-                        .items_center()
-                        .gap(px(COLUMN_GAP))
-                        .child(div().flex_none().w(px(label_widths.get(self.rows[i].section).copied().unwrap_or(0.0))).whitespace_nowrap().child(label))
-                        .child(div().flex_1().min_w_0().flex().child(control))
-                        .into_any_element(),
-                    None => div().flex().child(control).into_any_element(),
+                    Some(label) => {
+                        let label_width = label_widths.get(self.rows[i].section).copied().unwrap_or(0.0);
+                        // The control's column starts after the label's and the spacing, the origin rounded (halves to
+                        // even): at 125% 10px is 12 or 13 device pixels by the label column's width.
+                        let column_gap = sharex_ui::layout_round::margin_at(label_width, COLUMN_GAP, scale);
+                        // The label is centred in its row (`VerticalAlignment.Center`), its origin rounded from the row's
+                        // start in the grid, as Avalonia arranges it: at 150% 4.5 device pixels is 4 in one row and 5 in
+                        // the next. Until the row is measured, flex centres it.
+                        let label = div().flex_none().w(px(label_width)).whitespace_nowrap().child(label);
+                        let label = match row_start.zip(height) {
+                            Some((s, h)) => label.self_start().mt(px(sharex_ui::layout_round::margin_at(s, ((h - label_height) / 2.0).max(0.0), scale))),
+                            None => label,
+                        };
+                        div()
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .child(label)
+                            .child(div().flex_1().min_w_0().ml(px(column_gap)).flex().child(control))
+                            .child(self.heights.probe(k, false))
+                            .into_any_element()
+                    }
+                    None => div().relative().flex().child(control).child(self.heights.probe(k, false)).into_any_element(),
                 };
                 match gap_before {
                     Some(gap) if gap != ROW_GAP => div().mt(px(gap - ROW_GAP)).child(row).into_any_element(),
