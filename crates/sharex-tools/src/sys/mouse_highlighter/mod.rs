@@ -1,6 +1,7 @@
 //! Mouse highlighter: the global mouse hook (`MouseHighlighterMouseHook`, `MouseHighlighterInputBuffer`) and the
-//! click-through overlay windows (`MouseHighlighterOverlayWindow`). `cfg(target_os)` picks the backend; ShareX has them
-//! on Windows only, so elsewhere starting the highlighter fails with a message, as ShareX's does.
+//! click-through overlay windows (`MouseHighlighterOverlayWindow`). `cfg(target_os)` picks the backend: ShareX has them
+//! on Windows only; this app has them on X11 too (`x11`, which refuses on a Wayland session at run time). On macOS
+//! starting the highlighter fails with a message, as ShareX's does everywhere but Windows.
 
 use crate::mouse_highlighter::Button;
 use std::time::Instant;
@@ -22,10 +23,19 @@ mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{MouseInput, Overlay};
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(any(test, target_os = "linux"))]
+mod input_buffer;
+#[cfg(any(test, target_os = "linux"))]
+mod x11_frame;
+#[cfg(target_os = "linux")]
+mod x11;
+#[cfg(target_os = "linux")]
+pub use x11::{MouseInput, Overlay};
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 pub use other::{MouseInput, Overlay};
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 mod other {
     use super::RawButtonEvent;
     use crate::mouse_highlighter::Rect;

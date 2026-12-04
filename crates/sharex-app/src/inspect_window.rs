@@ -38,7 +38,7 @@ pub struct Property {
 }
 
 /// The properties `UpdateWindowInfo` lists, in order: the ten of a Win32 window; on X11 the instance name after the
-/// class name, and the window type and state atoms in place of the styles; on macOS no styles (D141, D143).
+/// class name, and the window type and state atoms in place of the styles; on macOS no styles (D141, D148).
 pub fn properties(d: &WindowDetails) -> Vec<Property> {
     properties_for(d, iw::style_rows())
 }
@@ -392,7 +392,7 @@ impl InspectWindow {
                 toolbar_button("pick-window", i::REGION, tr(t::InspectWindowWindow_Pick_window), false, true, p)
                     .on_click(cx.listener(|this, _, window, cx| this.start_picking(true, window, cx))),
             )
-            // Not where there are no controls to pick inside a window (X11, D143).
+            // Not where there are no controls to pick inside a window (X11, D148).
             .when(iw::can_pick_controls(), |bar| {
                 bar.child(
                     toolbar_button("pick-control", i::POINTER, tr(t::InspectWindowWindow_Pick_control), false, true, p)

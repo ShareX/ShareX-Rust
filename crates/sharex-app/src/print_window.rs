@@ -241,6 +241,7 @@ impl PrintWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let margin = cx.new(|cx| InputState::new(window, cx).default_value(settings.margin.to_string()));
+        sharex_ui::text_undo::number_box(&margin, cx);
         let subscription = cx.subscribe_in(&margin, window, |this: &mut Self, input, e: &InputEvent, window, cx| match e {
             // `OnMarginChanged`: a valid number takes effect as it is typed.
             InputEvent::Change => {
