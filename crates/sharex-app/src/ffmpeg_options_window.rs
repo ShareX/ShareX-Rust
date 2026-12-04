@@ -24,7 +24,7 @@ use sharex_icons::app as i;
 use sharex_l10n::{screen_capture as sc, tr};
 use sharex_record::ffmpeg::{
     build_ffmpeg_command_preview, build_ffmpeg_custom_template, build_source_lists,
-    list_ffmpeg_devices, probe_ffmpeg_version, resolve_ffmpeg_path, CapturePlatform,
+    effective_video_source, list_ffmpeg_devices, probe_ffmpeg_version, resolve_ffmpeg_path, CapturePlatform,
     FfmpegCaptureDevice, FfmpegCommandOptions, FfmpegDevices,
 };
 use sharex_record::PixelRect;
@@ -352,14 +352,14 @@ impl FfmpegOptionsModel {
     }
 
     /// Resets encoding options to defaults while preserving `override_cli_path` and `cli_path`
-    /// (`FFmpegOptionsWindow.ResetOptionsAsync`).
+    /// (`FFmpegOptionsWindow.ResetOptionsAsync`). The video source goes back to the default `gdigrab`, as in C#, which
+    /// off Windows is shown and recorded as the session's own default (`effective_video_source`).
     pub fn reset_encoding_options(&mut self) {
         let override_cli_path = self.options.override_cli_path;
         let cli_path = self.options.cli_path.clone();
         self.options = FFmpegOptions {
             override_cli_path,
             cli_path,
-            video_source: self.platform.default_video_source().into(),
             ..FFmpegOptions::default()
         };
         self.reset_confirm_open = false;
@@ -423,13 +423,22 @@ impl FfmpegOptionsModel {
         }
     }
 
-    /// Ensures the currently saved video/audio sources remain selectable even if disconnected or platform-foreign.
+    /// The video source shown as selected: the saved one, or this platform's default for another platform's built-in
+    /// source (the default config's `gdigrab` off Windows), which is what a recording uses. The settings keep the
+    /// saved value until a source is picked.
+    fn shown_video_source(&self) -> &str {
+        effective_video_source(self.platform, &self.options.video_source)
+    }
+
+    /// Ensures the currently saved video/audio sources remain selectable even if disconnected.
     fn ensure_selected_sources_present(&mut self) {
-        if !self.options.video_source.is_empty()
+        // Another platform's built-in source is shown as this platform's default, which is always listed.
+        let video_source = self.shown_video_source().to_string();
+        if !video_source.is_empty()
             && !self
                 .video_sources
                 .iter()
-                .any(|d| d.value.eq_ignore_ascii_case(&self.options.video_source))
+                .any(|d| d.value.eq_ignore_ascii_case(&video_source))
         {
             self.video_sources.push(FfmpegCaptureDevice::new(
                 self.options.video_source.clone(),
@@ -450,9 +459,10 @@ impl FfmpegOptionsModel {
     }
 
     pub fn selected_video_source_index(&self) -> usize {
+        let shown = self.shown_video_source();
         self.video_sources
             .iter()
-            .position(|d| d.value.eq_ignore_ascii_case(&self.options.video_source))
+            .position(|d| d.value.eq_ignore_ascii_case(shown))
             .unwrap_or(0)
     }
 
@@ -2510,7 +2520,56 @@ mod tests {
         assert_eq!(model.options.video_codec, FFmpegVideoCodec::libx264);
         assert_eq!(model.options.x264_crf, 28);
         assert!(!model.options.use_custom_commands);
-        assert_eq!(model.options.video_source, ffmpeg::DEVICE_X11_GRAB);
+        // Back to the default gdigrab, as in C#, shown as this session's x11grab.
+        assert_eq!(model.options.video_source, FFmpegOptions::DEVICE_GDI_GRAB);
+        assert_eq!(model.video_sources[model.selected_video_source_index()].value, ffmpeg::DEVICE_X11_GRAB);
+    }
+
+    /// The value and the title of the video source the window shows as selected.
+    fn shown_source(model: &FfmpegOptionsModel) -> (&str, &str) {
+        let dev = &model.video_sources[model.selected_video_source_index()];
+        (&dev.value, &dev.title)
+    }
+
+    #[test]
+    fn the_default_video_source_is_shown_as_the_platforms_own() {
+        let cases = [
+            (CapturePlatform::Windows, FFmpegOptions::DEVICE_GDI_GRAB),
+            (CapturePlatform::MacOs, ffmpeg::DEVICE_AVFOUNDATION),
+            (CapturePlatform::LinuxX11, ffmpeg::DEVICE_X11_GRAB),
+            (CapturePlatform::LinuxWayland, ffmpeg::DEVICE_RAWVIDEO_PIPE),
+        ];
+        for (platform, shown) in cases {
+            let mut model = FfmpegOptionsModel::new(FFmpegOptions::default(), 30, 0.0, true, platform);
+            for _ in 0..2 {
+                assert_eq!(shown_source(&model).0, shown, "{platform:?}");
+                // No "gdigrab (saved)" entry off Windows, and the config keeps its value until a source is picked.
+                assert!(!model.video_sources.iter().any(|d| d.title.ends_with("(saved)")), "{platform:?}");
+                assert_eq!(model.options.video_source, FFmpegOptions::DEVICE_GDI_GRAB);
+                // The same after FFmpeg listed the devices.
+                model.apply_discovered_devices(std::path::Path::new("/nonexistent/ffmpeg"), Ok(FfmpegDevices::default()));
+            }
+            assert_eq!(model.command_preview().contains("-f gdigrab"), platform == CapturePlatform::Windows, "{platform:?}");
+        }
+    }
+
+    #[test]
+    fn another_platforms_saved_source_is_shown_as_this_platforms_default() {
+        let saved = |source: &str| FFmpegOptions { video_source: source.into(), ..FFmpegOptions::default() };
+        // A Windows config's DDA grab on X11, a Linux config's x11grab on Windows.
+        let model = FfmpegOptionsModel::new(saved("ddagrab"), 30, 0.0, true, CapturePlatform::LinuxX11);
+        assert_eq!(shown_source(&model).0, ffmpeg::DEVICE_X11_GRAB);
+        assert_eq!(model.options.video_source, "ddagrab");
+        let model = FfmpegOptionsModel::new(saved("x11grab"), 30, 0.0, true, CapturePlatform::Windows);
+        assert_eq!(shown_source(&model).0, FFmpegOptions::DEVICE_GDI_GRAB);
+        // A source this platform offers, and None, are shown as saved.
+        let model = FfmpegOptionsModel::new(saved("x11grab"), 30, 0.0, true, CapturePlatform::LinuxWayland);
+        assert_eq!(shown_source(&model).0, ffmpeg::DEVICE_X11_GRAB);
+        let model = FfmpegOptionsModel::new(saved(FFmpegOptions::DEVICE_NONE), 30, 0.0, true, CapturePlatform::LinuxX11);
+        assert_eq!(model.selected_video_source_index(), 0);
+        // A device that is not connected keeps its "(saved)" entry on every platform.
+        let model = FfmpegOptionsModel::new(saved("USB Camera"), 30, 0.0, true, CapturePlatform::LinuxX11);
+        assert_eq!(shown_source(&model), ("USB Camera", "USB Camera (saved)"));
     }
 
     #[test]

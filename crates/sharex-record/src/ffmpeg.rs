@@ -72,6 +72,27 @@ impl CapturePlatform {
     }
 }
 
+/// The video source a recording on `platform` uses for the saved `video_source`.
+///
+/// `FFmpegOptions` defaults to `gdigrab` on every platform, as in C#, where it is the only desktop source. A built-in
+/// desktop source of another platform (`gdigrab` or `ddagrab` off Windows, AVFoundation off macOS, `x11grab` or the raw
+/// pipe off Linux) stands for this platform's [`CapturePlatform::default_video_source`], so a fresh or copied config
+/// records the desktop instead of failing. The saved value is left as it is: a saved `gdigrab` follows the session
+/// (`x11grab` on X11, the raw pipe on Wayland). Anything else (none, a source this platform offers, a device name) is
+/// returned unchanged.
+pub fn effective_video_source(platform: CapturePlatform, video_source: &str) -> &str {
+    let lower = video_source.trim().to_ascii_lowercase();
+    let windows = lower == FFmpegOptions::DEVICE_GDI_GRAB || lower == FFmpegOptions::DEVICE_DDA_GRAB;
+    let mac = lower == DEVICE_AVFOUNDATION || lower.starts_with("avfoundation:");
+    let linux = lower == DEVICE_X11_GRAB || lower == DEVICE_RAWVIDEO_PIPE || lower == "pipe";
+    let foreign = match platform {
+        CapturePlatform::Windows => mac || linux,
+        CapturePlatform::MacOs => windows || linux,
+        CapturePlatform::LinuxX11 | CapturePlatform::LinuxWayland => windows || mac,
+    };
+    if foreign { platform.default_video_source() } else { video_source }
+}
+
 /// Cross-platform capture source identifier constants extending [`FFmpegOptions`].
 pub const DEVICE_X11_GRAB: &str = "x11grab";
 pub const DEVICE_RAWVIDEO_PIPE: &str = "rawvideo";
@@ -742,7 +763,8 @@ enum ResolvedVideoInput {
 }
 
 fn resolve_video_input(platform: CapturePlatform, video_source: &str) -> ResolvedVideoInput {
-    let src = video_source.trim();
+    // Another platform's built-in source is this platform's default by now, so each arm below is this platform's own.
+    let src = effective_video_source(platform, video_source).trim();
     if src.eq_ignore_ascii_case(DEVICE_RAWVIDEO_PIPE) || src.eq_ignore_ascii_case("pipe") {
         return ResolvedVideoInput::RawVideoPipe;
     }
@@ -755,20 +777,10 @@ fn resolve_video_input(platform: CapturePlatform, video_source: &str) -> Resolve
         return ResolvedVideoInput::AvFoundation;
     }
     if src.eq_ignore_ascii_case(FFmpegOptions::DEVICE_DDA_GRAB) {
-        return match platform {
-            CapturePlatform::Windows => ResolvedVideoInput::DdaGrab,
-            CapturePlatform::MacOs => ResolvedVideoInput::AvFoundation,
-            CapturePlatform::LinuxX11 => ResolvedVideoInput::X11Grab,
-            CapturePlatform::LinuxWayland => ResolvedVideoInput::RawVideoPipe,
-        };
+        return ResolvedVideoInput::DdaGrab;
     }
     if src.eq_ignore_ascii_case(FFmpegOptions::DEVICE_GDI_GRAB) {
-        return match platform {
-            CapturePlatform::Windows => ResolvedVideoInput::GdiGrab,
-            CapturePlatform::MacOs => ResolvedVideoInput::AvFoundation,
-            CapturePlatform::LinuxX11 => ResolvedVideoInput::X11Grab,
-            CapturePlatform::LinuxWayland => ResolvedVideoInput::RawVideoPipe,
-        };
+        return ResolvedVideoInput::GdiGrab;
     }
 
     match platform {
@@ -2411,6 +2423,54 @@ mod tests {
             |_| false,
         );
         assert_eq!(fallback, PathBuf::from("ffmpeg.exe"));
+    }
+
+    #[test]
+    fn another_platforms_video_source_records_with_this_platforms_default() {
+        use CapturePlatform::*;
+        // The default config's gdigrab, and the other built-in desktop sources, off their own platform.
+        let cases = [
+            (Windows, "gdigrab", "gdigrab"),
+            (Windows, "ddagrab", "ddagrab"),
+            (Windows, "x11grab", "gdigrab"),
+            (Windows, "rawvideo", "gdigrab"),
+            (Windows, "avfoundation:1", "gdigrab"),
+            (MacOs, "gdigrab", "avfoundation"),
+            (MacOs, "DDAGrab", "avfoundation"),
+            (MacOs, "x11grab", "avfoundation"),
+            (MacOs, "avfoundation:1", "avfoundation:1"),
+            (LinuxX11, "gdigrab", "x11grab"),
+            (LinuxX11, "ddagrab", "x11grab"),
+            (LinuxX11, "avfoundation", "x11grab"),
+            (LinuxX11, "rawvideo", "rawvideo"),
+            (LinuxWayland, "gdigrab", "rawvideo"),
+            (LinuxWayland, "avfoundation:0", "rawvideo"),
+            (LinuxWayland, "x11grab", "x11grab"),
+        ];
+        for (platform, saved, used) in cases {
+            assert_eq!(effective_video_source(platform, saved), used, "{platform:?} {saved}");
+        }
+        // None and device names are kept: they are not built-in sources of any platform.
+        for platform in [Windows, MacOs, LinuxX11, LinuxWayland] {
+            assert_eq!(effective_video_source(platform, FFmpegOptions::DEVICE_NONE), FFmpegOptions::DEVICE_NONE);
+            assert_eq!(effective_video_source(platform, "USB Camera"), "USB Camera");
+        }
+        assert_eq!(resolve_video_input(Windows, "USB Camera"), ResolvedVideoInput::Dshow);
+
+        // A recording from the default config uses each platform's own input.
+        let default_source = FFmpegOptions::default().video_source;
+        assert_eq!(default_source, FFmpegOptions::DEVICE_GDI_GRAB);
+        let input = |p| resolve_video_input(p, &default_source);
+        assert_eq!(input(Windows), ResolvedVideoInput::GdiGrab);
+        assert_eq!(input(MacOs), ResolvedVideoInput::AvFoundation);
+        assert_eq!(input(LinuxX11), ResolvedVideoInput::X11Grab);
+        assert_eq!(input(LinuxWayland), ResolvedVideoInput::RawVideoPipe);
+        // A copied Linux config on Windows records the desktop instead of failing on x11grab.
+        assert_eq!(resolve_video_input(Windows, "x11grab"), ResolvedVideoInput::GdiGrab);
+        let mut x11 = base_cmd(LinuxX11);
+        x11.ffmpeg.video_source = default_source.clone();
+        let joined = format_cli_args(&build_ffmpeg_args(&x11, false).unwrap());
+        assert!(joined.contains("-f x11grab") && !joined.contains("gdigrab"), "{joined}");
     }
 
     #[test]
