@@ -399,6 +399,40 @@ pub fn placed_owner(window: &Window) -> Option<Owner> {
     owner(window)
 }
 
+/// The keyboard focus a full-screen overlay took on X11 ([`take_overlay_keyboard`]), to give back as it closes.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
+pub struct TakenKeyboard {
+    window: u32,
+    previous: u32,
+}
+
+impl TakenKeyboard {
+    /// Gives the keyboard back to the window that had it, when the focus is still the overlay's (or fell to the root
+    /// as the overlay went), as Windows activates the window under a closed one.
+    pub fn give_back(self) {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        super::x11::give_back_keyboard_focus(self.window, self.previous);
+    }
+}
+
+/// Gives a full-screen overlay (`WindowKind::PopUp`: the screen color picker, the ruler, the monitor test) the keyboard
+/// on X11, where it is override-redirect: no window manager focuses one and GPUI's `focus` option does nothing there,
+/// so its Escape went to the window that had the focus and the overlay stayed open. `None` elsewhere: Windows and
+/// macOS activate the window as it opens, and a Wayland compositor gives a layer surface the keyboard it asks for.
+pub fn take_overlay_keyboard(window: &mut Window) -> Option<TakenKeyboard> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        let id = super::x11::owner(window)?;
+        super::x11::take_keyboard_focus(window).map(|previous| TakenKeyboard { window: id, previous })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = window;
+        None
+    }
+}
+
 /// The pointer's position in desktop pixels where the app reads it here: X11. `None` elsewhere (Windows asks
 /// `GetCursorPos` in the app).
 pub fn pointer_position() -> Option<(i32, i32)> {
