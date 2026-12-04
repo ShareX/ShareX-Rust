@@ -3751,8 +3751,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-pre-linux"
-version = "0.3.15+sharex.4"
-source = "git+https://github.com/ShareX/gpui-pre-linux?rev=7250b638f090beafb9d9652aa0bb9bf38627f51e#7250b638f090beafb9d9652aa0bb9bf38627f51e"
+version = "0.3.15+sharex.5"
+source = "git+https://github.com/ShareX/gpui-pre-linux?rev=63afed914de19d26f52aec2524b43801f64fe68e#63afed914de19d26f52aec2524b43801f64fe68e"
 dependencies = [
  "accesskit 0.25.2",
  "accesskit_unix 0.24.1",
