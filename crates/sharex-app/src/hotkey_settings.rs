@@ -46,6 +46,50 @@ pub struct HotkeySettingsWindow {
 struct OpenWindow(Option<WindowHandle<HotkeySettingsWindow>>);
 impl Global for OpenWindow {}
 
+/// `Width="680"` and `MinWidth="620"`.
+const WIDTH: f32 = 680.0;
+const MIN_WIDTH: f32 = 620.0;
+
+/// The Wayland snippet button's text (Linux only, not in the C# app).
+const SNIPPET_LABEL: &str = "Snippet";
+
+/// The width `FitMinWidthToToolbar` gives the window for a toolbar whose text buttons' labels are `labels` wide:
+/// `Math.Ceiling(Toolbar.DesiredSize.Width + ContentGrid.Margin.Left + ContentGrid.Margin.Right)`.
+///
+/// A text button (`Button.compact`) is its `StackPanel` (the 13px icon, 7 apart from the label, each rounded up) plus
+/// 9px padding and a 1px border either side; the two move buttons are 34 wide. The toolbar's `Grid` has one more column
+/// than there are buttons (the empty `*` one before Reset), 6 apart, inside the toolbar's 8px padding and 1px side
+/// borders, and the content grid has 10px margins.
+///
+/// C# measures the toolbar when the window opens, before it has its display's scale, so every length rounds at 100%
+/// whatever the scale: German is 744 wide at 100%, 930 device pixels (744 x 1.25) at 125% and 1116 at 150%, measured
+/// on the reference (#1286), where rounding at 125% would make it 743.
+fn toolbar_required_width(labels: &[f32]) -> f32 {
+    let button = |text: f32| (13.0 + 7.0 + text.ceil()).ceil() + 2.0 * 9.0 + 2.0 * 1.0;
+    let buttons = labels.len() + 2;
+    let toolbar = labels.iter().map(|w| button(*w)).sum::<f32>() + 2.0 * 34.0 + 6.0 * buttons as f32 + 2.0 * 8.0 + 2.0 * 1.0;
+    (toolbar + 2.0 * 10.0).ceil()
+}
+
+/// [`toolbar_required_width`] for the labels the window shows in the current language, and the Wayland snippet button
+/// when it has one.
+fn toolbar_min_width(cx: &App) -> f32 {
+    let shaper = sharex_ui::fonts::Shaper::new(cx);
+    let font = sharex_ui::fonts::font(Theme::get(cx).font_family);
+    let mut labels = vec![
+        tr(m::HotkeySettingsWindow_Add),
+        tr(m::HotkeySettingsWindow_Remove),
+        tr(m::HotkeySettingsWindow_EditTask),
+        tr(m::HotkeySettingsWindow_Duplicate),
+        tr(m::HotkeySettingsWindow_ResetWithEllipsis),
+    ];
+    if crate::hotkeys::wayland_snippet_context(cx).is_some() {
+        labels.push(SNIPPET_LABEL);
+    }
+    let widths: Vec<f32> = labels.iter().map(|l| shaper.width(l, &font, 13.0)).collect();
+    toolbar_required_width(&widths)
+}
+
 pub fn open(cx: &mut App) {
     cx.default_global::<OpenWindow>();
     if let Some(handle) = cx.global::<OpenWindow>().0 {
@@ -53,12 +97,15 @@ pub fn open(cx: &mut App) {
             return;
         }
     }
-    let bounds = sharex_ui::window_place::centered(None, gpui::size(px(680.0), px(600.0)), cx);
+    // `FitMinWidthToToolbar`: a language whose toolbar is wider than the window (German, Russian, French) raises the
+    // minimum width to it, so the window opens that wide and never cuts the toolbar off or wraps it.
+    let min_width = toolbar_min_width(cx).max(MIN_WIDTH);
+    let bounds = sharex_ui::window_place::centered(None, gpui::size(px(WIDTH.max(min_width)), px(600.0)), cx);
     let title = SharedString::from(tr(m::HotkeySettingsWindow_WindowTitle));
     let options = gpui::WindowOptions {
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui::TitlebarOptions { title: Some(title.clone()), appears_transparent: false, traffic_light_position: None }),
-        window_min_size: Some(gpui::size(px(620.0), px(480.0))),
+        window_min_size: Some(gpui::size(px(min_width), px(480.0))),
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
@@ -363,8 +410,6 @@ impl Render for HotkeySettingsWindow {
             .rounded_bl(px(4.0))
             .rounded_br(px(4.0))
             .flex()
-            // Long translations do not fit one row: the right-hand buttons then go to a second one.
-            .flex_wrap()
             .gap(px(6.0))
             // `Grid ColumnSpacing="6"`: each column starts at the widths and spacings before it, rounded.
             .child(div().flex().children(widths.row(
@@ -433,26 +478,23 @@ impl Render for HotkeySettingsWindow {
                 6.0,
                 sharex_ui::border::scale(),
             )))
-            .child(
-                div()
-                    .ml_auto()
-                    .flex()
-                    .gap(px(6.0))
-                    .when(wayland_snippet.is_some(), |d| {
-                        d.child(
-                            self.toolbar_button("compositor-snippet", i::CODE, "Snippet", true, cx, |v, cx| {
-                                v.show_snippet = !v.show_snippet;
-                                v.snippet_copied = false;
-                                cx.notify();
-                            })
-                            .button_tip("Compositor hotkey snippet"),
-                        )
-                    })
-                    .child(self.toolbar_button("reset", i::RESET, tr(m::HotkeySettingsWindow_ResetWithEllipsis), true, cx, |v, cx| {
-                        v.confirm_reset = true;
+            // The `*` column before Reset: one more spacing either side of it, so Reset is at least 12 from Move down.
+            // The window is never narrower than the whole row ([`toolbar_min_width`]), so it never wraps.
+            .child(div().flex_1())
+            .when(wayland_snippet.is_some(), |d| {
+                d.child(
+                    self.toolbar_button("compositor-snippet", i::CODE, SNIPPET_LABEL, true, cx, |v, cx| {
+                        v.show_snippet = !v.show_snippet;
+                        v.snippet_copied = false;
                         cx.notify();
-                    })),
-            );
+                    })
+                    .button_tip("Compositor hotkey snippet"),
+                )
+            })
+            .child(self.toolbar_button("reset", i::RESET, tr(m::HotkeySettingsWindow_ResetWithEllipsis), true, cx, |v, cx| {
+                v.confirm_reset = true;
+                cx.notify();
+            }));
 
         // The hotkey column is as wide as the widest hotkey button, or the heading ([`hotkey_column_width`]).
         let hotkey_texts: Vec<String> = hotkeys
@@ -994,8 +1036,17 @@ mod win_keys {
 
 #[cfg(test)]
 mod tests {
-    use super::{hotkey_column_width, row_a11y, row_fill};
+    use super::{hotkey_column_width, row_a11y, row_fill, toolbar_required_width};
     use sharex_theme::Rgba8;
+
+    #[test]
+    fn the_window_is_as_wide_as_the_toolbar_as_the_reference_measures_it() {
+        // German on the reference at 100% (#1286): labels 67, 56, 123, 65 and 85 wide once rounded up make buttons of
+        // 107, 96, 163, 105 and 125, and the window opens 744 wide. A label a fraction wide takes the next pixel.
+        assert_eq!(toolbar_required_width(&[66.2, 55.9, 122.01, 65.0, 84.5]), 744.0);
+        // The Wayland snippet button adds its width and one more spacing.
+        assert_eq!(toolbar_required_width(&[67.0, 56.0, 123.0, 65.0, 85.0, 50.0]), 744.0 + 90.0 + 6.0);
+    }
 
     #[test]
     fn a_rows_fill_follows_selection_pointer_and_a_held_press() {
