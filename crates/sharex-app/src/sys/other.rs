@@ -90,10 +90,11 @@ pub fn system_language() -> String {
     messages_language(var("LC_ALL").as_deref(), var("LC_MESSAGES").as_deref(), var("LANG").as_deref())
 }
 
-/// The language of the messages locale, as .NET's `CurrentUICulture` gets it from ICU's default locale
-/// (`uprv_getPOSIXIDForCategory(LC_MESSAGES)`): `LC_ALL`, then `LC_MESSAGES`, then `LANG`, skipping unset and empty
-/// ones, with the codeset (`.UTF-8`) and modifier (`@euro`) dropped. `C`, `POSIX` or nothing gives English, as ICU's
-/// `en_US_POSIX` gives the invariant culture.
+/// The language of the messages locale, in the order .NET's `CurrentUICulture` gets it from ICU's default locale
+/// (`uprv_getPOSIXIDForCategory(LC_MESSAGES)`): `LC_ALL`, then `LC_MESSAGES`, then `LANG`, with the codeset (`.UTF-8`)
+/// and modifier (`@euro`) dropped. `C`, `POSIX` or nothing gives English, as ICU's `en_US_POSIX` gives the invariant
+/// culture. An empty variable counts as unset, as POSIX and glibc's `setlocale` read them; ICU outside Solaris takes
+/// it as set when nothing has called `setlocale` yet (D151).
 fn messages_language(lc_all: Option<&str>, lc_messages: Option<&str>, lang: Option<&str>) -> String {
     let name = [lc_all, lc_messages, lang].into_iter().flatten().find(|v| !v.is_empty()).unwrap_or_default();
     let name = name.split(['.', '@']).next().unwrap_or_default();
