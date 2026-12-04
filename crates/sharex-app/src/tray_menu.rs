@@ -86,9 +86,8 @@ type ShownRegion = Vec<(crate::sys::DesktopRect, f32)>;
 struct TrayMenuGlobal {
     window: Option<WindowHandle<TrayMenuWindow>>,
     open: bool,
-    /// The open menu's panels in the window (logical pixels), once the window is cut to them: a press outside them is
-    /// outside the menu.
-    panels: Option<Vec<Bounds<Pixels>>>,
+    /// Whether the open menu's window shows only its panels (Windows, X11): a press outside them is outside the menu.
+    shaped: bool,
     /// How many menus were opened: a watch for presses outside one menu ends when the next one opens.
     opened: u64,
 }
@@ -137,7 +136,7 @@ fn show_only_menu(menu: &Entity<FlyoutMenu>, shown: &RefCell<Option<ShownRegion>
         return;
     }
     *shown.borrow_mut() = Some(region);
-    cx.default_global::<TrayMenuGlobal>().panels = Some(panels.iter().map(|p| p.bounds).collect());
+    cx.default_global::<TrayMenuGlobal>().shaped = true;
 }
 
 /// Whether the press that closes the menu goes on to the window under it, as a C# `ContextMenu`'s does: on Windows and
@@ -468,7 +467,7 @@ fn open_menu((bounds, local, physical_rect): MenuPlace, menu: Entity<FlyoutMenu>
     }
     // A caller that gave a display's bounds gets the window on that display; otherwise the system chooses.
     let display = (!kept && physical_rect.is_none()).then(|| cx.displays().into_iter().find(|d| d.bounds() == bounds).map(|d| d.id())).flatten();
-    cx.default_global::<TrayMenuGlobal>().panels = None;
+    cx.default_global::<TrayMenuGlobal>().shaped = false;
     let Some(handle) = existing.or_else(|| create_window(bounds, local, display, cx)) else { return };
     let shown = handle.update(cx, |view, window, cx| {
         view.menu = Some(menu);
@@ -513,9 +512,10 @@ fn open_menu((bounds, local, physical_rect): MenuPlace, menu: Entity<FlyoutMenu>
 }
 
 /// Closes the menu opened as the `opened`th one when a mouse button goes down outside it: outside its window (on another
-/// monitor, or on the taskbar of its own), and once the window shows only the menu, outside the menu's panels, where
-/// the press goes on to the window under it. Before that the window's own dismiss layer takes such a press. Windows and
-/// X11, where the buttons are read; the press ends the watch either way.
+/// monitor, or on the taskbar of its own), and once the window shows only the menu, outside what it shows, as the
+/// system's own hit test finds it (it follows the window region or X shape), where the press goes on to the window
+/// under it (#1410). Before that the window's own dismiss layer takes such a press. Windows and X11, where the buttons
+/// are read; the press ends the watch either way.
 fn watch_outside_clicks(bounds: Bounds<Pixels>, opened: u64, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut was_down = crate::platform::any_mouse_button_down();
@@ -527,8 +527,14 @@ fn watch_outside_clicks(bounds: Bounds<Pixels>, opened: u64, cx: &mut App) {
             }
             let down = crate::platform::any_mouse_button_down();
             if down && !was_down {
-                let panels = cx.update(|cx| cx.default_global::<TrayMenuGlobal>().panels.clone());
-                let inside = sharex_capture::cursor_position().or_else(sharex_ui::native::pointer_position).and_then(to_logical).is_none_or(|p| is_inside(p, bounds, panels.as_deref()));
+                let over_shown = cx.update(|cx| {
+                    let menu = cx.default_global::<TrayMenuGlobal>();
+                    let window = menu.window.filter(|_| menu.shaped)?;
+                    window.update(cx, |_, window, _| sharex_ui::native::pointer_over(window)).ok().flatten()
+                });
+                let inside = over_shown.unwrap_or_else(|| {
+                    sharex_capture::cursor_position().or_else(sharex_ui::native::pointer_position).and_then(to_logical).is_none_or(|p| bounds.contains(&p))
+                });
                 if !inside {
                     cx.update(close);
                     break;
@@ -538,12 +544,6 @@ fn watch_outside_clicks(bounds: Bounds<Pixels>, opened: u64, cx: &mut App) {
         }
     })
     .detach();
-}
-
-/// Whether a point (global logical pixels) is on the menu: in its window at `bounds`, and on one of its `panels`
-/// (logical pixels in the window) where the window shows only them.
-fn is_inside(p: Point<Pixels>, bounds: Bounds<Pixels>, panels: Option<&[Bounds<Pixels>]>) -> bool {
-    bounds.contains(&p) && panels.is_none_or(|panels| panels.iter().any(|b| b.contains(&(p - bounds.origin))))
 }
 
 /// Desktop pixels to global logical coordinates through the monitor under the point.
@@ -573,20 +573,6 @@ mod tests {
         assert_eq!(shown_region(&[panel(100.0, 50.0, 200.0, 300.0, 6.0)], 1.0), vec![((100, 50, 200, 300), 6.0)]);
         // At 125%, edges between pixels go out to the pixel they touch; the radius scales too.
         assert_eq!(shown_region(&[panel(10.5, 3.0, 100.0, 20.1, 8.0)], 1.25), vec![((13, 3, 126, 26), 10.0)]);
-    }
-
-    #[test]
-    fn a_press_on_the_menu_is_inside_only_on_its_panels_where_it_shows_only_them() {
-        let window = Bounds::new(point(px(1920.0), px(40.0)), size(px(1920.0), px(1015.0)));
-        let panels = [Bounds::new(point(px(100.0), px(100.0)), size(px(200.0), px(300.0)))];
-        let at = |x: f32, y: f32| point(px(x), px(y));
-        // The whole window where it shows all of itself.
-        assert!(is_inside(at(1925.0, 45.0), window, None));
-        assert!(!is_inside(at(10.0, 45.0), window, None));
-        // Only the panels (window coordinates) where it shows only them.
-        assert!(is_inside(at(2020.0, 140.0), window, Some(&panels)));
-        assert!(!is_inside(at(1925.0, 45.0), window, Some(&panels)));
-        assert!(!is_inside(at(10.0, 45.0), window, Some(&panels)));
     }
 
     #[test]

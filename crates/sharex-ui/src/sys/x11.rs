@@ -773,7 +773,7 @@ pub(crate) fn note_unshown(bounds: Bounds<Pixels>, at: gpui::Point<Pixels>) {
 /// and GPUI never draws it. With a compositing manager the window stays whole ([`set_shown_region`]).
 pub(crate) fn hide_before_map(window: &dyn gpui::PlatformWindow, bounds: Bounds<Pixels>) {
     let noted = UNSHOWN.lock().ok().and_then(|mut unshown| {
-        let at = unshown.iter().rposition(|(b, _, _)| *b == bounds)?;
+        let at = unshown.iter().rposition(|(b, _, noted)| *b == bounds && noted.elapsed() < Duration::from_secs(10))?;
         Some(unshown.remove(at))
     });
     let Some((_, at, _)) = noted else { return };
@@ -783,11 +783,31 @@ pub(crate) fn hide_before_map(window: &dyn gpui::PlatformWindow, bounds: Bounds<
         return;
     }
     let scale = window.scale_factor();
-    let pixel = Rectangle { x: clamp_i16((f32::from(at.x) * scale) as i32), y: clamp_i16((f32::from(at.y) * scale) as i32), width: 1, height: 1 };
+    // On the part of the window that is on the screen, as the server has placed it (GPUI's popup can sit off the place
+    // asked for): a pixel cut away or off the screen gets no exposure either, and the pointer can be on a panel outside
+    // the work area.
+    let (left, top) = ((f32::from(at.x) * scale) as i32, (f32::from(at.y) * scale) as i32);
+    let geometry = |w: u32| x.conn.get_geometry(w).ok().and_then(|c| c.reply().ok());
+    let (left, top) = match (geometry(id), geometry(x.root)) {
+        (Some(g), Some(root)) => (on_screen(left, g.x, g.width, root.width), on_screen(top, g.y, g.height, root.height)),
+        _ => {
+            let size = |extent: Pixels| (f32::from(extent) * scale) as i32;
+            (left.clamp(0, (size(bounds.size.width) - 1).max(0)), top.clamp(0, (size(bounds.size.height) - 1).max(0)))
+        }
+    };
+    let pixel = Rectangle { x: clamp_i16(left), y: clamp_i16(top), width: 1, height: 1 };
     let set = x.conn.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, id, 0, 0, &[pixel]).is_ok();
     if !set || !sync(x) {
         log::warn!("hiding X window {id:#x} before its map failed");
     }
+}
+
+/// `v`, a coordinate in a window at `origin` with `size` (pixels on one axis), moved onto the part of the window that is
+/// on a screen of `screen` pixels; onto the window when none of it is.
+fn on_screen(v: i32, origin: i16, size: u16, screen: u16) -> i32 {
+    let window_end = i32::from(size) - 1;
+    let (low, high) = ((-i32::from(origin)).max(0), (i32::from(screen) - i32::from(origin)).min(i32::from(size)) - 1);
+    if low <= high { v.clamp(low, high) } else { v.clamp(0, window_end.max(0)) }
 }
 
 /// Whether a compositing manager runs on the screen (`_NET_WM_CM_Sn` has an owner): without one, an ARGB window's
@@ -864,6 +884,14 @@ pub(crate) fn rounded_rect(rect: Rect, radius: f32) -> Vec<Rect> {
     // The bottom corners mirror the top ones.
     rects.extend(top.iter().rev().map(|&(rx, ry, rw, rh)| (rx, y + h - (ry - y) - rh, rw, rh)));
     rects
+}
+
+/// Whether the pointer is over what the window shows, by the X server's own hit test, which follows its bounding shape
+/// and its place on the screen. `None` when it isn't an X window.
+pub fn pointer_over(window: &Window) -> Option<bool> {
+    let (x, id) = target(window)?;
+    let reply = x.conn.query_pointer(x.root).ok()?.reply().ok()?;
+    Some(reply.child == id)
 }
 
 /// Whether a mouse button (left, middle or right) is down, as the X server has it now, on X11.
@@ -1125,6 +1153,18 @@ mod tests {
         // No frame (`SystemDecorations="None"`, or a window that draws its own): the same functions, no decorations.
         assert_eq!(fixed_motif_hints(false, true), [3, 4 | 8 | 32, 0, 0, 0]);
         assert_eq!(fixed_motif_hints(false, false), [3, 4 | 32, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_first_pixel_lands_on_the_screen_part_of_the_window() {
+        // A work-area window 1920 wide placed 2 pixels right on a 1920 screen: the last 2 columns are off it.
+        assert_eq!(on_screen(1919, 2, 1920, 1920), 1917);
+        assert_eq!(on_screen(500, 2, 1920, 1920), 500);
+        // Past its own size (the pointer on a panel below the work area) and left of the screen.
+        assert_eq!(on_screen(1060, 0, 1040, 1080), 1039);
+        assert_eq!(on_screen(0, -10, 100, 1920), 10);
+        // Off the screen entirely: inside the window at least.
+        assert_eq!(on_screen(150, 2000, 100, 1920), 99);
     }
 
     #[test]
