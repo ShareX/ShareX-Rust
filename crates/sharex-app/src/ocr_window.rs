@@ -176,15 +176,11 @@ fn show(image: RgbaImage, file_path: Option<PathBuf>, task: TaskSettings, on_clo
     if ws.size.width > 0 && ws.size.height > 0 {
         window_size = size(px((ws.size.width as f32).max(MIN_SIZE.0)), px((ws.size.height as f32).max(MIN_SIZE.1)));
     }
-    let mut bounds = sharex_ui::window_place::centered(None, window_size, cx);
-    if ws.location.x != 0 || ws.location.y != 0 {
-        // Only a position still on a connected screen.
-        let origin = point(px(ws.location.x as f32), px(ws.location.y as f32));
-        if cx.displays().iter().any(|d| d.bounds().contains(&origin)) {
-            bounds.origin = origin;
-        }
-    }
-    let window_bounds = if ws.is_maximized { sharex_ui::window_place::maximized(bounds) } else { gpui::WindowBounds::Windowed(bounds) };
+    let centered = sharex_ui::window_place::centered(None, window_size, cx);
+    // Only a position still on a connected screen (`WindowStartupLocation.Manual`, put there before the map on X11).
+    let bounds = sharex_ui::window_place::at_saved_location((ws.location.x, ws.location.y), centered.size, cx).unwrap_or(centered);
+    let opens_maximized = ws.is_maximized;
+    let window_bounds = if opens_maximized { sharex_ui::window_place::maximized(bounds) } else { gpui::WindowBounds::Windowed(bounds) };
     let title = SharedString::from(tr(t::OCRWindow_ShareX_Optical_character_recognition));
     let window_options = gpui::WindowOptions {
         window_bounds: Some(window_bounds),
@@ -199,6 +195,33 @@ fn show(image: RgbaImage, file_path: Option<PathBuf>, task: TaskSettings, on_clo
     let opened = cx.open_window(window_options, move |window, cx| {
         window.set_window_title(&title);
         let view = cx.new(|cx| OcrWindow::new(image, file_path, task, options, on_closed.take(), window, cx));
+        // `SaveNormalWindowBounds` on `Resized` and `PositionChanged`, where only sampling gives the normal placement
+        // and the maximized state (X11), each on the next frame: a maximize can move the window before its state says
+        // so. A window opening maximized isn't sampled as it opens: the window manager may have maximized it first.
+        view.update(cx, |v, cx| {
+            v.placement = sharex_ui::window_place::TrackedPlacement::opening(opens_maximized);
+            v.x11_sampled = sharex_ui::native::wm_places_windows(window);
+            if v.x11_sampled {
+                if !opens_maximized {
+                    v.placement.sample(window);
+                }
+                cx.observe_window_bounds(window, |_, window, cx| {
+                    cx.on_next_frame(window, |v: &mut OcrWindow, window, _| {
+                        v.placement.sample(window);
+                    })
+                })
+                .detach();
+            }
+        });
+        // `Closing`: a last sample, for a move or maximize the next frame hasn't sampled yet (X11). The window's own
+        // close paths sample before `remove_window` too.
+        let v = view.clone();
+        window.on_window_should_close(cx, move |window, cx| {
+            v.update(cx, |v, _| {
+                v.placement.sample(window);
+            });
+            true
+        });
         // `OnOpened`: recognition starts once the window is up.
         view.update(cx, |v, cx| v.recognize(window, cx));
         view
@@ -265,6 +288,9 @@ pub struct OcrWindow {
     /// A drag of the splitter: the pointer's x and the result width when it started.
     split_drag: Option<(f32, f32)>,
     last_bounds: Option<gpui::WindowBounds>,
+    /// The window's normal placement and maximized state as last sampled, where they are sampled (X11, `x11_sampled`).
+    placement: sharex_ui::window_place::TrackedPlacement,
+    x11_sampled: bool,
     on_closed: Option<OnClosed>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -345,6 +371,8 @@ impl OcrWindow {
             result_width: if options.result_panel_width > 0.0 { (options.result_panel_width as f32).max(MIN_RESULT_WIDTH) } else { DEFAULT_RESULT_WIDTH },
             split_drag: None,
             last_bounds: None,
+            placement: Default::default(),
+            x11_sampled: false,
             on_closed,
             focus: sharex_ui::focus::initial_focus(window, cx),
             _subs: subs,
@@ -450,8 +478,16 @@ impl OcrWindow {
         self.version += 1;
         let result_width = self.result_width;
         let bounds = self.last_bounds;
+        let x11 = self.x11_sampled.then(|| self.placement.to_save());
         update_options(&self.task, cx, |o| {
-            if let Some(bounds) = bounds {
+            if let Some((normal, maximized)) = x11 {
+                // X11: the frame's position and the last normal placement seen, as GPUI has no restore rectangle there.
+                if let Some(((x, y), (width, height))) = normal {
+                    o.window_state.location = sharex_core::drawing::DPoint { x, y };
+                    o.window_state.size = sharex_core::drawing::DSize { width, height };
+                }
+                o.window_state.is_maximized = maximized;
+            } else if let Some(bounds) = bounds {
                 let (b, maximized) = match bounds {
                     gpui::WindowBounds::Windowed(b) => (b, false),
                     gpui::WindowBounds::Maximized(b) | gpui::WindowBounds::Fullscreen(b) => (b, true),
@@ -552,6 +588,7 @@ impl OcrWindow {
         if let Some(url) = ocr::generate_link(&link.url, self.result_text(cx).trim()) {
             sharex_core::shell::open_url(&url);
             if self.close_after_opening {
+                self.placement.sample(window);
                 window.remove_window();
             }
         }
@@ -622,6 +659,7 @@ impl OcrWindow {
         } else if self.editing_services {
             self.close_service_editor(cx);
         } else {
+            self.placement.sample(window);
             window.remove_window();
         }
     }
