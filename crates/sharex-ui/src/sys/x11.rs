@@ -31,6 +31,7 @@ x11rb::atom_manager! {
         _NET_REQUEST_FRAME_EXTENTS,
         _NET_ACTIVE_WINDOW,
         _NET_WM_STATE,
+        _NET_WM_MOVERESIZE,
         _NET_WM_STATE_ABOVE,
         _NET_WM_STATE_MAXIMIZED_VERT,
         _NET_WM_STATE_MAXIMIZED_HORZ,
@@ -579,9 +580,9 @@ fn write_motif_hints(x: &X, id: u32, framed: bool) -> bool {
 /// so the window manager draws no frame around it.
 pub(crate) const OWN_FRAME_MOTIF_HINTS: [u32; 5] = [1 | 2, 2 | 4 | 8 | 16 | 32, 0, 0, 0];
 
-/// The X window of a window GPUI has just made with client decorations, not mapped yet, when it is one the window
-/// manager would frame (not GPUI's override-redirect pop-up): its `_MOTIF_WM_HINTS` become [`OWN_FRAME_MOTIF_HINTS`]
-/// once GPUI has written its own ([`own_frame_decorations`]).
+/// The X window of a window GPUI has just made, not mapped yet, when it is one the window manager would frame (not
+/// GPUI's override-redirect pop-up): if it asks for client decorations, its `_MOTIF_WM_HINTS` become
+/// [`OWN_FRAME_MOTIF_HINTS`] once GPUI has written its own ([`own_frame_decorations`]).
 pub(crate) fn own_frame_open(window: &dyn gpui::PlatformWindow) -> Option<u32> {
     let id = window_id(window)?;
     let x = x()?;
@@ -746,6 +747,21 @@ fn change_state(x: &X, id: u32, add: bool, states: [u32; 2]) -> bool {
     let message = ClientMessageEvent::new(32, id, x.atoms._NET_WM_STATE, [u32::from(add), states[0], states[1], 1, 0]);
     let sent = x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, message).is_ok();
     sent && x.conn.flush().is_ok()
+}
+
+/// Cancels a move or resize the window manager was asked for (`_NET_WM_MOVERESIZE`, GPUI's `start_window_move` and
+/// `start_window_resize`) when the button's release reached the window instead of the window manager: it took the
+/// request after the button went up, and openbox then moved the window with the pointer until the next click (#1166).
+/// `_NET_WM_MOVERESIZE_CANCEL`, which GPUI has no call for. Returns whether the window is an X window.
+pub fn cancel_move_resize(window: &Window) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    // x_root, y_root (unused for a cancel), _NET_WM_MOVERESIZE_CANCEL (11), button 1, source: an application (1).
+    let message = ClientMessageEvent::new(32, id, x.atoms._NET_WM_MOVERESIZE, [0, 0, 11, 1, 1]);
+    let sent = x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, message).is_ok();
+    if !sent || x.conn.flush().is_err() {
+        log::warn!("cancelling the move of X window {id:#x} failed");
+    }
+    true
 }
 
 /// Whether the window is kept above the others: as [`set_topmost`] last asked for a window of ShareX's, which the window

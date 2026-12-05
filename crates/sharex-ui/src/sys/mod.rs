@@ -148,6 +148,16 @@ pub(crate) const FILE_DRAG: bool = cfg!(any(windows, target_os = "linux", target
 /// bar the window draws.
 pub(crate) const OWN_FRAME: bool = cfg!(any(target_os = "linux", target_os = "freebsd"));
 
+/// Cancels a move or resize of the window the window manager was asked for whose button release reached the window
+/// instead ([`crate::own_frame`]): on X11 (`x11::cancel_move_resize`); Wayland's compositor takes no request whose
+/// press is over, and Windows and macOS move their windows themselves.
+pub(crate) fn cancel_window_move(window: &gpui::Window) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    x11::cancel_move_resize(window);
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let _ = window;
+}
+
 /// The system's drag rectangle in pixels, as Avalonia's `GetTapSize(PointerType.Mouse)` gives it: `SM_CXDRAG` and
 /// `SM_CYDRAG` on Windows, 4 x 4 elsewhere.
 pub(crate) fn drag_rectangle() -> (f32, f32) {

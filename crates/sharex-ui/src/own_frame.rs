@@ -21,14 +21,14 @@
 //!
 //! Avalonia moves the window from a press on its title bar (`WindowDecorationsElementRole.TitleBar`); [`drag_area`]
 //! does the same once the pointer moves with the button down, and a double click maximizes or restores the window, as
-//! Windows does with the C# editors. Windows and macOS keep the system's frame: every function here leaves the window
+//! Windows does with the C# editors (D156). Windows and macOS keep the system's frame: every function here leaves the window
 //! as it is there.
 
 use crate::sys;
 use gpui::{
-    AnyElement, BoxShadow, CursorStyle, Decorations, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, ResizeEdge,
-    Size, Styled, Window, WindowBackgroundAppearance, WindowControlArea, WindowDecorations, WindowOptions, div,
-    point, px,
+    AnyElement, BoxShadow, CursorStyle, Decorations, DispatchPhase, Hsla, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
+    MouseUpEvent, ParentElement, Pixels, ResizeEdge, Size, Styled, Window, WindowBackgroundAppearance, WindowControlArea, WindowDecorations,
+    WindowOptions, div, point, px,
 };
 use std::cell::Cell;
 
@@ -145,12 +145,17 @@ fn cursor(edge: ResizeEdge) -> CursorStyle {
 
 /// The window's content in its frame: the ring around it while the frame is drawn ([`ring`]), with the shadow, the
 /// border and, while `resizable` (not while a dialog the window owns blocks it, as Avalonia takes no input in a
-/// disabled window, its frame's included), the resize grips; just the content otherwise, as it is (no element that
-/// keeps state is added, so the content's keeps its own as the frame comes and goes).
+/// disabled window, its frame's included), the resize grips. Where windows draw their own frame it also hears the
+/// pointer anywhere in the window for the moves and resizes [`drag_area`] and the grips start. Elsewhere the content
+/// as it is. No element that keeps state is added, so the content keeps its own as the frame comes and goes.
 pub fn frame(window: &Window, resizable: bool, content: impl IntoElement) -> AnyElement {
-    let ring = ring(window);
-    if ring == 0.0 {
+    if !enabled() {
         return content.into_any_element();
+    }
+    let ring = ring(window);
+    let outer = div().size_full().relative();
+    if ring == 0.0 {
+        return outer.child(content).child(gesture_listener()).into_any_element();
     }
     let viewport = window.viewport_size();
     let grips = grips(f32::from(viewport.width), f32::from(viewport.height), ring).into_iter().filter(|_| resizable).map(|(edge, (x, y, w, h))| {
@@ -161,29 +166,97 @@ pub fn frame(window: &Window, resizable: bool, content: impl IntoElement) -> Any
             .w(px(w))
             .h(px(h))
             .cursor(cursor(edge))
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 cx.stop_propagation();
-                window.start_window_resize(edge);
+                GESTURE.with(|g| g.set(Gesture::Pressed(Op::Resize(edge))));
             })
     });
-    div()
-        .size_full()
-        .relative()
+    outer
         .p(px(SHADOW))
         .child(div().size_full().border(px(BORDER)).border_color(border_color()).shadow(vec![shadow()]).child(content))
         .children(grips)
+        .child(gesture_listener())
         .into_any_element()
 }
 
+/// What a press on the frame or a title bar asks the window manager for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Op {
+    Move,
+    Resize(ResizeEdge),
+}
+
+/// Where a press on the frame or a title bar is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Gesture {
+    Idle,
+    /// The left button went down, and the pointer hasn't moved yet.
+    Pressed(Op),
+    /// The pointer moved with the button down, and the window manager was asked to move or resize the window.
+    Started,
+}
+
 thread_local! {
-    /// Whether the left button went down on a drag area and the window hasn't started moving yet.
-    static MOVE_PENDING: Cell<bool> = const { Cell::new(false) };
+    /// The press on a frame or title bar in progress (one pointer, so one at a time).
+    static GESTURE: Cell<Gesture> = const { Cell::new(Gesture::Idle) };
+}
+
+/// The step of a gesture for the pointer moving with the left button down or not: the request to make, and the next
+/// state. The window manager is asked only once the pointer moves with the button down, not on the press: a click
+/// (one quick enough that the release came before the window manager took the pointer) left openbox moving the window
+/// until the next click (#1166).
+fn on_move(gesture: Gesture, left_down: bool) -> (Option<Op>, Gesture) {
+    match gesture {
+        Gesture::Pressed(op) if left_down => (Some(op), Gesture::Started),
+        Gesture::Pressed(_) => (None, Gesture::Idle),
+        other => (None, other),
+    }
+}
+
+/// The step of a gesture for the left button's release reaching the window: whether a request made must be cancelled
+/// (the window manager didn't take the pointer before the release, which then came here), and the next state.
+fn on_release(gesture: Gesture) -> (bool, Gesture) {
+    (gesture == Gesture::Started, Gesture::Idle)
+}
+
+/// Hears the pointer's moves and the left button's release anywhere in the window, before any element does (the
+/// capture phase), for the gesture a press on the frame or a title bar started.
+fn gesture_listener() -> impl IntoElement {
+    gpui::canvas(
+        |_, _, _| {},
+        |_, _, window, _| {
+            window.on_mouse_event(|e: &MouseMoveEvent, phase, window, _| {
+                if phase != DispatchPhase::Capture {
+                    return;
+                }
+                let (op, next) = on_move(GESTURE.with(|g| g.get()), e.pressed_button == Some(MouseButton::Left));
+                GESTURE.with(|g| g.set(next));
+                match op {
+                    Some(Op::Move) => window.start_window_move(),
+                    Some(Op::Resize(edge)) => window.start_window_resize(edge),
+                    None => {}
+                }
+            });
+            window.on_mouse_event(|e: &MouseUpEvent, phase, window, _| {
+                if phase != DispatchPhase::Capture || e.button != MouseButton::Left {
+                    return;
+                }
+                let (cancel, next) = on_release(GESTURE.with(|g| g.get()));
+                GESTURE.with(|g| g.set(next));
+                if cancel {
+                    sys::cancel_window_move(window);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 /// A title bar's area that moves the window (`WindowDecorationsElementRole.TitleBar`): on Windows the system moves it
 /// (`WindowControlArea::Drag`). Where the window draws its own frame the window manager moves it once the pointer moves
-/// with the left button down, a double click maximizes or restores it, and a right click opens the window manager's
-/// window menu where it has one.
+/// with the left button down ([`frame`] hears that), and a double click maximizes or restores it, as Windows does
+/// (Avalonia on X11 asks the window manager to move the window on the press, so a double click there does nothing).
 pub fn drag_area<E: InteractiveElement + IntoElement>(element: E) -> E {
     let element = element.window_control_area(WindowControlArea::Drag);
     if !enabled() {
@@ -191,25 +264,46 @@ pub fn drag_area<E: InteractiveElement + IntoElement>(element: E) -> E {
     }
     element
         .on_mouse_down(MouseButton::Left, |e, window, _| {
-            let double = e.click_count >= 2;
-            MOVE_PENDING.with(|p| p.set(!double));
-            if double {
+            let (zoom, next) = on_title_bar_press(e.click_count);
+            GESTURE.with(|g| g.set(next));
+            if zoom {
                 window.zoom_window();
             }
         })
-        .on_mouse_up(MouseButton::Left, |_, _, _| MOVE_PENDING.with(|p| p.set(false)))
-        .on_mouse_move(|e, window, _| {
-            if e.pressed_button == Some(MouseButton::Left) && MOVE_PENDING.with(|p| p.replace(false)) {
-                window.start_window_move();
-            }
-        })
-        .on_mouse_down(MouseButton::Right, |e, window, _| window.show_window_menu(e.position))
+}
+
+/// A left press on a title bar, the `click_count`th in a row: whether it maximizes or restores the window (a double
+/// click), and the gesture it starts (a move, once the pointer moves, for any other).
+fn on_title_bar_press(click_count: usize) -> (bool, Gesture) {
+    if click_count == 2 { (true, Gesture::Idle) } else { (false, Gesture::Pressed(Op::Move)) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::WindowBounds;
+
+    #[test]
+    fn the_window_manager_is_asked_once_the_pointer_moves() {
+        let press = Gesture::Pressed(Op::Resize(ResizeEdge::Left));
+        // A press then a move with the button down asks once.
+        assert_eq!(on_move(press, true), (Some(Op::Resize(ResizeEdge::Left)), Gesture::Started));
+        assert_eq!(on_move(Gesture::Started, true), (None, Gesture::Started));
+        // A move after the button went up elsewhere forgets the press; no press, no request.
+        assert_eq!(on_move(press, false), (None, Gesture::Idle));
+        assert_eq!(on_move(Gesture::Idle, true), (None, Gesture::Idle));
+        // A release that reaches the window after the request cancels it; a click (no move) has nothing to cancel.
+        assert_eq!(on_release(Gesture::Started), (true, Gesture::Idle));
+        assert_eq!(on_release(Gesture::Pressed(Op::Move)), (false, Gesture::Idle));
+    }
+
+    #[test]
+    fn a_double_click_on_the_title_bar_maximizes_or_restores() {
+        assert_eq!(on_title_bar_press(1), (false, Gesture::Pressed(Op::Move)));
+        assert_eq!(on_title_bar_press(2), (true, Gesture::Idle));
+        // A third press in a row starts a move again.
+        assert_eq!(on_title_bar_press(3), (false, Gesture::Pressed(Op::Move)));
+    }
 
     #[test]
     fn the_grips_cover_the_ring_as_avalonia_arranges_them() {

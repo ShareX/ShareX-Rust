@@ -45,11 +45,12 @@ impl Platform for PlacingPlatform {
     fn open_window(&self, handle: AnyWindowHandle, options: WindowParams) -> anyhow::Result<Box<dyn PlatformWindow>> {
         let bounds = options.bounds;
         let (resizable, minimizable) = (options.is_resizable, options.is_minimizable);
-        let own_frame = matches!(options.window_decorations, Some(gpui::WindowDecorations::Client));
         let window = self.inner.open_window(handle, options)?;
         // A fixed size first, so placing the window keeps it in the size hints.
         let fixed = if resizable { None } else { super::x11::fixed_size_open(window.as_ref(), minimizable) };
-        let framed_by_self = if own_frame { super::x11::own_frame_open(window.as_ref()) } else { None };
+        // A window that can be resized may ask for client decorations next (GPUI asks after this returns, before the
+        // map): it then draws its own frame (`crate::own_frame`).
+        let framed_by_self = if resizable { super::x11::own_frame_open(window.as_ref()) } else { None };
         // GPUI maps the window after this returns (`Window::new` calls `map_window`).
         super::x11::place_before_map(window.as_ref(), bounds);
         super::x11::hide_before_map(window.as_ref(), bounds);
@@ -369,9 +370,10 @@ impl PlatformTextSystem for LeftToRightTextSystem {
 /// - `fixed`: opened with `is_resizable: false`. Its size hints are fixed at its size (`super::x11::fixed_size_open`)
 ///   before every resize, and its `_MOTIF_WM_HINTS` are those of a window that can't be resized, as Avalonia keeps them
 ///   for a window with `CanResize="False"` (#1258).
-/// - `own_frame`: opened with client decorations (`crate::own_frame`). Its `_MOTIF_WM_HINTS` ask for no frame even
-///   where GPUI falls back to the window manager's (no compositor, or a window manager without `_GTK_FRAME_EXTENTS`), as
-///   Avalonia asks for none for a window with `WindowDecorations="BorderOnly"` (#1461).
+/// - `own_frame`: can be resized, so it draws its own frame when it asks for client decorations (`crate::own_frame`).
+///   Its `_MOTIF_WM_HINTS` then ask for no frame even where GPUI falls back to the window manager's (no compositor, or
+///   a window manager without `_GTK_FRAME_EXTENTS`), as Avalonia asks for none for a window with
+///   `WindowDecorations="BorderOnly"` (#1461).
 struct X11Window {
     inner: Box<dyn PlatformWindow>,
     id: u32,
