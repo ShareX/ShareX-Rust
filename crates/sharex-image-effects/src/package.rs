@@ -212,6 +212,9 @@ mod tests {
     #[test]
     fn imported_image_paths_outside_the_effects_folder_are_cleared() {
         let dir = temp_dir("sanitize");
+        // A path through a link is refused (as C# `HasReparsePoint`), and macOS's temp folder is under the `/var` link.
+        // Only there: on Windows `canonicalize` gives a `\\?\` path, which is refused as a device path.
+        let dir = if cfg!(target_os = "macos") { dir.canonicalize().unwrap() } else { dir };
         let effects = dir.join("ImageEffects");
         std::fs::create_dir_all(effects.join("Frame")).unwrap();
         let mut preset = ImageEffectPreset::default();
