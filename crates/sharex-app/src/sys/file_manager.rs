@@ -19,8 +19,8 @@
 //! never overwrites or deletes any other file, and writes through a temp file and a rename.
 //!
 //! A manager is written only when one of its folders (`kio` or `dolphin`, `nemo`, `nautilus`) is in the data folder
-//! and the manager is installed (its program on `PATH` or its application entry in an application folder), so turning an option on does
-//! not litter the home folder. When none qualifies nothing is written and [`set`] says so.
+//! and the manager is installed (its program on `PATH` or its application entry in an application folder), so
+//! turning an option on does not litter the home folder. When none qualifies nothing is written and [`set`] says so.
 //! Commands are never built as shell strings: the files pass the executable in quotes and the selection as `%F` or
 //! `%f`; only the Nautilus script is a shell script, and it quotes the executable with single quotes and turns every
 //! argument into an absolute path first, so a file named `-silent.png` is never read as a switch.
@@ -494,13 +494,14 @@ mod tests {
         assert!(is_on(&data, &exe(), Action::EditImage));
         set(&data, &exe(), &labels(), Action::EditImage, false, &d).unwrap();
         assert!(!is_on(&data, &exe(), Action::EditImage));
+        assert_eq!(std::fs::read_dir(data.join("kio/servicemenus")).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&data);
     }
 
     #[test]
     fn a_folder_without_the_manager_installed_is_not_written() {
         let data = temp("not-installed");
-        folders(&data, &["kio", "nemo", "nautilus"]);
+        folders(&data, &["kio", "dolphin", "nemo", "nautilus"]);
         // Only Nemo is installed, through an application entry instead of a program.
         let apps = data.join("apps");
         std::fs::create_dir_all(&apps).unwrap();
