@@ -9,7 +9,7 @@ use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::image_resizer_window::{
-    image_bounds, image_count_text, is_nav_modifiers, is_select_all_key, paint_checkerboard, path_text, row_label,
+    cut_label, drop_hint, image_bounds, image_count_text, is_nav_modifiers, is_select_all_key, paint_checkerboard, path_text, row_label,
     section_heading, tool_panel, ImageList,
 };
 use gpui::component::input::{InputEvent, InputState};
@@ -637,7 +637,8 @@ impl ImageConverterWindow {
     fn options_column(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let o = self.options;
         let row = |label: &'static str, control: AnyElement| {
-            div().flex().items_center().gap(px(10.0)).child(row_label(label, p).w(px(110.0)).flex_none()).child(control)
+            // "Output format" and "Background color": `row-label`s without wrapping in a `110,*` column, cut at its edge.
+            div().flex().items_center().gap(px(10.0)).child(cut_label(label, 110.0, p)).child(control)
         };
         // The Grid's seven rows keep their `RowSpacing="10"` when a row is hidden, so every row is a child here.
         let jpeg_subsampling = if o.format == Format::Jpeg {
@@ -824,7 +825,7 @@ impl ImageConverterWindow {
                                     .justify_center()
                                     .gap(px(8.0))
                                     .child(icon(i::DRAG_DROP_UPLOAD, 42.0, p.text_secondary))
-                                    .child(div().text_color(hsla(p.text_secondary)).child(tr(s::ImageThumbnailerWindow_Drop_images_here_or_use_the_Add_button))),
+                                    .child(drop_hint(tr(s::ImageThumbnailerWindow_Drop_images_here_or_use_the_Add_button), p)),
                             )
                         })
                         .when(focused && active.is_none(), |d| d.child(combo::focus_ring(p))),

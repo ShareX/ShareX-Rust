@@ -18,7 +18,7 @@ use gpui::{
 use sharex_capture::MonitorInfo;
 use sharex_core::settings::{ScreenColorPickerOptions, TaskSettings};
 use sharex_l10n::{main as m, tr};
-use sharex_region::overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_displays, overlay_bounds, overlay_style, overlay_window_options, session_is_wayland, OverlayStyle};
+use sharex_region::overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_monitors, overlay_bounds, overlay_style, overlay_window_options, session_is_wayland, OverlayStyle};
 use sharex_theme::Rgba8;
 use sharex_tools::screen_color_picker::{self as picker, FrozenScreen, PickResult, MAGNIFIER_PIXEL_COUNT};
 use sharex_ui::{hsla, Theme};
@@ -410,15 +410,7 @@ fn try_open(options: ScreenColorPickerOptions, done: Done, cx: &mut App) -> Resu
         this
     });
     let displays = cx.displays();
-    let display_rects: Vec<(f32, f32, f32, f32)> = displays
-        .iter()
-        .map(|d| {
-            let b = d.bounds();
-            (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
-        })
-        .collect();
-    let monitor_rects: Vec<(f32, f32, f32, f32)> = monitors.iter().map(|m| m.logical).collect();
-    let matched = match_displays(&monitor_rects, &display_rects);
+    let matched = match_monitors(&monitors, &displays);
     let title = tr(m::ScreenColorPicker);
     for (index, monitor) in monitors.iter().enumerate() {
         let display = matched[index].map(|i| &displays[i]);
