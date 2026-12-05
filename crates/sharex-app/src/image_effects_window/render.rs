@@ -78,7 +78,9 @@ impl ImageEffectsWindow {
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .child(div().flex_1().child(section_heading(tr(s::ImageEffectsWindow_Presets), p)))
+                    // `ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto"`: a heading wider than what the buttons leave
+                    // (German "Voreinstellungen") is cut at the first button, which keep their place in the panel.
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(section_heading(tr(s::ImageEffectsWindow_Presets), p)))
                     .child(
                         picker_button("effects-preset-new", i::PLUS, tr(s::ImageEffectsWindow_New_preset), true, p)
                             .on_click(cx.listener(|this, _, window, cx| this.preset_command(EffectsModel::new_preset, window, cx))),
