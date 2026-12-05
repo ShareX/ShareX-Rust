@@ -1384,15 +1384,17 @@ struct Placement {
     desktop_scale: Option<f32>,
 }
 
-/// Desktop pixels per GPUI point on the monitor `m`: its scale on Windows and Linux, but on macOS the largest monitor
-/// scale, as desktop pixels there are global points times that ([`sharex_capture::cursor_position`]). Turning a
+/// Desktop pixels per GPUI point on the monitor `m`: its scale factor on Windows and Linux, but on macOS the largest
+/// monitor scale, as desktop pixels there are global points times that ([`sharex_capture::cursor_position`]). Turning a
 /// pointer position into points with the monitor's own scale puts it wrong on a Mac with mixed display scales.
 pub(crate) fn desktop_scale(m: &sharex_capture::MonitorInfo) -> f32 {
-    grid_scale(m.bounds.width, m.logical.2, m.scale_factor)
+    grid_scale(std::env::consts::OS, m.bounds.width, m.logical.2, m.scale_factor)
 }
 
-fn grid_scale(pixel_width: u32, logical_width: f32, scale_factor: f32) -> f32 {
-    if logical_width > 0.0 && pixel_width > 0 {
+/// The pixel/point ratio only on macOS: on X11 `logical` is xcap's width rounded down to whole points (2560 / 1.5 gives
+/// 1706), so the ratio there is a little off the scale GPUI uses.
+fn grid_scale(os: &str, pixel_width: u32, logical_width: f32, scale_factor: f32) -> f32 {
+    if os == "macos" && logical_width > 0.0 && pixel_width > 0 {
         pixel_width as f32 / logical_width
     } else {
         scale_factor.max(0.1)
@@ -2116,15 +2118,19 @@ impl Render for NotificationWindow {
 mod tests {
     use super::*;
 
-    /// Desktop pixels per point: the monitor's own scale on Windows and Linux (pixels over points), the largest scale
-    /// on macOS, where a 1x display beside a 2x one is 2 pixels per point too; the scale factor when it is unknown.
+    /// Desktop pixels per point: the monitor's scale factor on Windows and Linux, pixels over points on macOS, where a
+    /// 1x display beside a 2x one is 2 pixels per point too; the scale factor when the size is unknown.
     #[test]
     fn the_desktop_scale_is_pixels_per_point() {
-        assert_eq!(grid_scale(2880, 1920.0, 1.5), 1.5);
-        assert_eq!(grid_scale(3840, 1920.0, 1.0), 2.0);
-        assert_eq!(grid_scale(0, 0.0, 1.25), 1.25);
+        assert_eq!(grid_scale("macos", 2880, 1920.0, 1.5), 1.5);
+        assert_eq!(grid_scale("macos", 3840, 1920.0, 1.0), 2.0);
+        assert_eq!(grid_scale("macos", 0, 0.0, 1.25), 1.25);
+        // X11 at `Xft.dpi: 144`: xcap rounds 2560 / 1.5 down to 1706 points, but the scale is exactly 1.5.
+        assert_eq!(grid_scale("linux", 2560, 1706.0, 1.5), 1.5);
+        assert_eq!(grid_scale("linux", 1366, 1092.0, 1.25), 1.25);
+        assert_eq!(grid_scale("windows", 3840, 1920.0, 1.0), 1.0);
         // The review's example: a 2x MacBook and a 1x screen to its right; external point 1612 reads as pixel 3224.
-        let external = grid_scale(3840, 1920.0, 1.0);
+        let external = grid_scale("macos", 3840, 1920.0, 1.0);
         assert_eq!(1512.0 + (3224 - 3024) as f32 / external, 1612.0);
     }
 
