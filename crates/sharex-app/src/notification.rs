@@ -1401,9 +1401,11 @@ fn placement(config: &NotificationConfig, cx: &App) -> Placement {
         let display = display_by_id(monitor.id, &ids, crate::sys::DISPLAY_IDS_ARE_CAPTURE_IDS)
             .or_else(|| match_display_tolerant(index, &logicals, &bounds))
             .map(|i| &displays[i]);
-        // On X11 GPUI's visible bounds are the whole screen: the work area keeps the toast off the panels.
+        // On X11 GPUI's visible bounds are the whole screen: the work area keeps the toast off the panels. With no
+        // panel there's no work area, and the X screen, which spans every monitor, gives way to the monitor's own rect.
+        let x_screens = sharex_region::overlay::displays_are_x_screens(std::env::consts::OS, session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref()));
         let area = crate::platform::logical_work_area(monitor)
-            .or_else(|| display.map(|d| d.visible_bounds()))
+            .or_else(|| display.map(|d| sharex_region::overlay::overlay_bounds(monitor.logical, Some(d.visible_bounds()), x_screens)))
             .unwrap_or_else(|| Bounds::new(point(px(x), px(y)), size(px(w), px(h))));
         return Placement { area, display: display.map(|d| d.id()), scale: monitor.scale_factor.max(0.1) };
     }
