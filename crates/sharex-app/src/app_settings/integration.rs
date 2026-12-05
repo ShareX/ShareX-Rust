@@ -191,7 +191,7 @@ pub(super) fn page(cx: &App) -> Page {
     }
     #[cfg(not(windows))]
     if crate::sys::shell::FILE_MANAGER_AVAILABLE {
-        cards.push(Card::new("File managers", linux_rows()));
+        cards.push(Card::new(tr(m::ApplicationSettingsWindow_FileManagers), linux_rows()));
     }
     Page { id: "integration", level: 0, icon: i::PLUG, title: tr(m::ApplicationSettingsWindow_Integration).into(), cards }
 }
