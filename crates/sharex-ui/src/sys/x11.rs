@@ -31,6 +31,7 @@ x11rb::atom_manager! {
         _NET_REQUEST_FRAME_EXTENTS,
         _NET_ACTIVE_WINDOW,
         _NET_WM_STATE,
+        _NET_WM_MOVERESIZE,
         _NET_WM_STATE_ABOVE,
         _NET_WM_STATE_MAXIMIZED_VERT,
         _NET_WM_STATE_MAXIMIZED_HORZ,
@@ -525,7 +526,7 @@ fn is_fixed(x: &X, id: u32) -> bool {
 /// a tiling window manager tiled such a window when it had no owner (the upload confirmations on i3, #1258). An
 /// override-redirect window (GPUI's pop-up) is left alone, as Avalonia leaves it: no window manager reads its hints.
 /// Returns the X window when it is one that got the hints, for [`fixed_size_resize`], [`fixed_size_decorations`] and
-/// [`fixed_size_closed`].
+/// [`window_closed`].
 pub(crate) fn fixed_size_open(window: &dyn gpui::PlatformWindow, minimizable: bool) -> Option<u32> {
     let id = window_id(window)?;
     let x = x()?;
@@ -573,6 +574,34 @@ fn write_motif_hints(x: &X, id: u32, framed: bool) -> bool {
     x.conn.change_property32(PropMode::REPLACE, id, x.atoms._MOTIF_WM_HINTS, x.atoms._MOTIF_WM_HINTS, &hints).is_ok()
 }
 
+/// `_MOTIF_WM_HINTS` for a window that draws its own frame (`crate::own_frame`), as Avalonia's `UpdateMotifHints`
+/// writes them for a window with `WindowDecorations="BorderOnly"`, which it draws itself on X11: functions and
+/// decorations given (flags 3), every function (resizing, moving, minimizing, maximizing, closing) and no decorations,
+/// so the window manager draws no frame around it.
+pub(crate) const OWN_FRAME_MOTIF_HINTS: [u32; 5] = [1 | 2, 2 | 4 | 8 | 16 | 32, 0, 0, 0];
+
+/// The X window of a window GPUI has just made, not mapped yet, when it is one the window manager would frame (not
+/// GPUI's override-redirect pop-up): if it asks for client decorations, its `_MOTIF_WM_HINTS` become
+/// [`OWN_FRAME_MOTIF_HINTS`] once GPUI has written its own ([`own_frame_decorations`]).
+pub(crate) fn own_frame_open(window: &dyn gpui::PlatformWindow) -> Option<u32> {
+    let id = window_id(window)?;
+    let x = x()?;
+    let attributes = x.conn.get_window_attributes(id).ok()?.reply().ok()?;
+    (!attributes.override_redirect).then_some(id)
+}
+
+/// Takes the window manager's frame away from a window that draws its own (`crate::own_frame`), after GPUI's
+/// `request_decorations`. GPUI asks for no frame only when a compositor draws shadows and the window manager reads
+/// `_GTK_FRAME_EXTENTS` (not openbox or i3); Avalonia asks for none whatever runs, and draws its border and resize grips
+/// itself, as the window does (#1461).
+pub(crate) fn own_frame_decorations(id: u32) {
+    let Some(x) = x() else { return };
+    let sent = x.conn.change_property32(PropMode::REPLACE, id, x.atoms._MOTIF_WM_HINTS, x.atoms._MOTIF_WM_HINTS, &OWN_FRAME_MOTIF_HINTS).is_ok();
+    if !sent || x.conn.flush().is_err() {
+        log::warn!("taking the frame from X window {id:#x} failed");
+    }
+}
+
 /// Waits until the X server has what was sent on ShareX's connection, before GPUI maps a window on its own.
 pub(crate) fn before_map() {
     if let Some(x) = x() {
@@ -580,8 +609,9 @@ pub(crate) fn before_map() {
     }
 }
 
-/// Forgets a window that can't be resized once it is gone, as X may give its id to another window.
-pub(crate) fn fixed_size_closed(id: u32) {
+/// Forgets a window ShareX wrapped (one that can't be resized, or that draws its own frame) once it is gone, as X may
+/// give its id to another window.
+pub(crate) fn window_closed(id: u32) {
     let Some(x) = x() else { return };
     if let Ok(mut fixed) = x.fixed.lock() {
         fixed.remove(&id);
@@ -717,6 +747,21 @@ fn change_state(x: &X, id: u32, add: bool, states: [u32; 2]) -> bool {
     let message = ClientMessageEvent::new(32, id, x.atoms._NET_WM_STATE, [u32::from(add), states[0], states[1], 1, 0]);
     let sent = x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, message).is_ok();
     sent && x.conn.flush().is_ok()
+}
+
+/// Cancels a move or resize the window manager was asked for (`_NET_WM_MOVERESIZE`, GPUI's `start_window_move` and
+/// `start_window_resize`) when the button's release reached the window instead of the window manager: it took the
+/// request after the button went up, and openbox then moved the window with the pointer until the next click (#1166).
+/// `_NET_WM_MOVERESIZE_CANCEL`, which GPUI has no call for. Returns whether the window is an X window.
+pub fn cancel_move_resize(window: &Window) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    // x_root, y_root (unused for a cancel), _NET_WM_MOVERESIZE_CANCEL (11), button 1, source: an application (1).
+    let message = ClientMessageEvent::new(32, id, x.atoms._NET_WM_MOVERESIZE, [0, 0, 11, 1, 1]);
+    let sent = x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, message).is_ok();
+    if !sent || x.conn.flush().is_err() {
+        log::warn!("cancelling the move of X window {id:#x} failed");
+    }
+    true
 }
 
 /// Whether the window is kept above the others: as [`set_topmost`] last asked for a window of ShareX's, which the window
@@ -1158,6 +1203,13 @@ mod tests {
         // No frame (`SystemDecorations="None"`, or a window that draws its own): the same functions, no decorations.
         assert_eq!(fixed_motif_hints(false, true), [3, 4 | 8 | 32, 0, 0, 0]);
         assert_eq!(fixed_motif_hints(false, false), [3, 4 | 32, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_window_with_its_own_frame_has_avalonias_motif_hints() {
+        // Avalonia 12.2 with `ExtendClientAreaToDecorationsHint` and `WindowDecorations="BorderOnly"` (the C# Photo
+        // editor under openbox, 5 Dec 2026): `_MOTIF_WM_HINTS` 0x3, 0x3e, 0x0, 0x0, 0x0.
+        assert_eq!(OWN_FRAME_MOTIF_HINTS, [0x3, 0x3e, 0, 0, 0]);
     }
 
     #[test]

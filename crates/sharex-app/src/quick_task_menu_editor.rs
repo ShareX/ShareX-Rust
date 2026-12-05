@@ -319,6 +319,13 @@ impl QuickTaskMenuEditor {
         let count = list.len();
         let pointer = sharex_ui::list_item::pointer("quick-task-list", |k| k.parse().is_ok_and(|i: usize| i < count), window, cx);
         rows = rows.child(sharex_ui::list_item::exit_tracker(&pointer));
+        // Avalonia rounds each line up to whole device pixels (18 for the 13px title and 16 for the 12px summary at
+        // 100%, 22 and 20 at 125%), the paddings to the nearest (halves to even) and the `StackPanel`'s height up, so a
+        // row is 49, 60 and 74 device pixels high at 100%, 125% and 150% (#1436).
+        let scale = window.scale_factor();
+        let (title_line, summary_line) = (sharex_ui::form::text_block_line_scaled(13.0), sharex_ui::form::text_block_line_scaled(12.0));
+        let (line_gaps, lines_height) = sharex_ui::layout_round::stack(&[title_line, summary_line], 1.0, scale);
+        let round = |v: f32| sharex_ui::layout_round::round(v, scale);
         for (index, task) in list.iter().enumerate() {
             let is_selected = selected == Some(index);
             let focus = focus.clone();
@@ -328,12 +335,11 @@ impl QuickTaskMenuEditor {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .min_h(px(lines_height))
                     .flex()
                     .flex_col()
-                    .gap(px(1.0))
-                    // Avalonia rounds each line up to whole pixels: 18 for the 13px title, 16 for the 12px summary.
-                    .child(div().line_height(px(18.0)).font_weight(FontWeight::NORMAL).whitespace_nowrap().overflow_hidden().text_ellipsis().child(title.clone()))
-                    .child(div().line_height(px(16.0)).text_size(px(12.0)).font_weight(FontWeight::NORMAL).whitespace_nowrap().overflow_hidden().text_ellipsis().child(summary.clone()))
+                    .child(div().line_height(px(title_line)).font_weight(FontWeight::NORMAL).whitespace_nowrap().overflow_hidden().text_ellipsis().child(title.clone()))
+                    .child(div().mt(px(line_gaps[0])).line_height(px(summary_line)).text_size(px(12.0)).font_weight(FontWeight::NORMAL).whitespace_nowrap().overflow_hidden().text_ellipsis().child(summary.clone()))
             } else {
                 div()
                     .flex_1()
@@ -349,7 +355,7 @@ impl QuickTaskMenuEditor {
             let a11y = sharex_ui::a11y::OptionA11y::new(title, index, is_selected, is_selected && list_focused).description(summary);
             rows = rows.child(
                 // The `ListBoxItem`, padding 2: a press anywhere on it selects, and it is the option screen readers see.
-                sharex_ui::list_item::track(sharex_ui::focus::list_item(a11y.apply(div().id(("quick-task-item", index))).p(px(2.0))), index.to_string().into(), &pointer)
+                sharex_ui::list_item::track(sharex_ui::focus::list_item(a11y.apply(div().id(("quick-task-item", index))).p(px(round(2.0)))), index.to_string().into(), &pointer)
                     .map(|d| {
                         let view = cx.entity().downgrade();
                         sharex_ui::focus::select_on_press(d, &focus, index, selected, move |_, cx| {
@@ -362,9 +368,9 @@ impl QuickTaskMenuEditor {
                     .child(
                         div()
                             .id(("quick-task-row", index))
-                            .min_h(px(42.0))
-                            .px(px(8.0))
-                            .py(px(5.0))
+                            .min_h(px(sharex_ui::layout_round::round_up(42.0, scale)))
+                            .px(px(round(8.0)))
+                            .py(px(round(5.0)))
                             .rounded(px(4.0))
                             .flex()
                             .items_center()

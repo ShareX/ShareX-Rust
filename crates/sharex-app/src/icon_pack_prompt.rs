@@ -10,6 +10,7 @@
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use crate::start_screen::{fit_window, icon_pack, measure, primary_button, set_icon_pack, text_block, Fit, Placement};
+use sharex_ui::size_to_content::text_block_line;
 use crate::state::AppState;
 use gpui::{
     div, prelude::FluentBuilder, px, size, App, AppContext, Context, FocusHandle, FontWeight, Global,
@@ -188,11 +189,15 @@ impl Render for IconPackPrompt {
         let lh = theme.line_height;
 
         // The header (`Background.Toolbar`, padding 18,14): the theme icon in a 40px panel-colored square with radius
-        // 8, the 19px title in `Text` and the subtitle.
+        // 8, the 19px title in `Text` and the subtitle (`StackPanel Spacing="2"`). As Avalonia rounds them (#1436): the
+        // paddings to the nearest device pixel (halves to even, 18 at 125%), the subtitle's origin from the unrounded
+        // sum and the stack's height up, so the header is 93 device pixels high at 125% and 109 at 150%.
+        let scale = window.scale_factor();
+        let (stack_gaps, stack_height) = sharex_ui::layout_round::stack(&[text_block_line(19.0, lh), text_block_line(13.0, lh)], 2.0, scale);
         let header = div()
             .bg(hsla(p.background_toolbar))
-            .px(px(18.0))
-            .py(px(14.0))
+            .px(px(sharex_ui::layout_round::round(18.0, scale)))
+            .py(px(sharex_ui::layout_round::round(14.0, scale)))
             .flex()
             .items_center()
             .gap(px(12.0))
@@ -201,11 +206,11 @@ impl Render for IconPackPrompt {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .min_h(px(stack_height))
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
                     .child(text_block(19.0, lh).text_color(hsla(p.text)).child(tr(m::IconPackPrompt_Title)))
-                    .child(text_block(13.0, lh).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(tr(m::IconPackPrompt_Subtitle)))),
+                    .child(text_block(13.0, lh).mt(px(stack_gaps[0])).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(tr(m::IconPackPrompt_Subtitle)))),
             );
         let cards = div()
             .mx(px(18.0))
