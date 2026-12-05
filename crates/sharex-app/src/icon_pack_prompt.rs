@@ -135,7 +135,7 @@ impl IconPackPrompt {
 
     /// `Button.pack-card`: the panel color, a 2px border (`Accent.Border` when selected) with radius 10 and padding 12;
     /// the preview of eight icons from the pack, the pack's name with a check when selected, and its description.
-    fn card(&self, pack: IconPack, selected: bool, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn card(&self, pack: IconPack, selected: bool, p: &Palette, scale: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let lh = Theme::get(cx).line_height;
         let (id, title, description) = match pack {
             IconPack::Modern => ("pack-modern", m::ApplicationSettingsWindow_IconPackModern, m::IconPackPrompt_ModernDescription),
@@ -143,9 +143,12 @@ impl IconPackPrompt {
         };
         let hover = hsla(p.control_background_hover);
         // `Border.preview`: `Background.Main`, radius 8, padding 10,12; a 4-column `UniformGrid` of 22px icons with a
-        // 6px margin above and below, centred in their cells.
+        // 6px margin above and below, centred in their cells. `MeasureCore` rounds the icon's size up and its margin to
+        // the nearest device pixel on their own (#1436): at 125% the icon is 28 device pixels (27.5 up) and each margin
+        // 8 (7.5 to even), so the rows are 44 apart where 34 logical pixels would be 42.5, and the icon is drawn 28 high.
+        let (cell_icon, cell_margin) = (sharex_ui::layout_round::round_up(22.0, scale), sharex_ui::layout_round::round(6.0, scale));
         let preview = div().bg(hsla(p.background_main)).rounded(px(8.0)).px(px(10.0)).py(px(12.0)).flex().flex_wrap().children(
-            PREVIEW_ICONS.map(|key| div().w_1_4().py(px(6.0)).flex().justify_center().child(icon(key, 22.0, p.text).pack(pack))),
+            PREVIEW_ICONS.map(|key| div().w_1_4().py(px(cell_margin)).flex().justify_center().child(icon(key, cell_icon, p.text).pack(pack))),
         );
         // A `Button` named after the pack, as `ModernCard` and `LegacyCard` are, with the description read after it.
         sharex_ui::a11y::button(div().id(id), tr(title))
@@ -217,8 +220,8 @@ impl Render for IconPackPrompt {
             .mt(px(16.0))
             .flex()
             .gap(px(12.0))
-            .child(self.card(IconPack::Modern, pack == IconPack::Modern, &p, cx))
-            .child(self.card(IconPack::Legacy, pack == IconPack::Legacy, &p, cx));
+            .child(self.card(IconPack::Modern, pack == IconPack::Modern, &p, scale, cx))
+            .child(self.card(IconPack::Legacy, pack == IconPack::Legacy, &p, scale, cx));
         let footer = div()
             .mx(px(18.0))
             .mt(px(16.0))

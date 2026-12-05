@@ -638,12 +638,19 @@ impl AfterCaptureWindow {
         cx.notify();
     }
 
+    /// The header's lines (`StackPanel Spacing="2"`): the gap before the subtitle and the stack's height, and the
+    /// header's height, all as Avalonia rounds them: the paddings to the nearest device pixel (halves to even), each line
+    /// up to whole device pixels, the subtitle's origin from the unrounded sum and the stack's height up (#1436).
+    fn header_layout(scale: f32) -> (f32, f32, f32) {
+        let (line_gaps, lines_height) = sharex_ui::layout_round::stack(&[sharex_ui::form::text_block_line_scaled(19.0), line()], 2.0, scale);
+        let height = 2.0 * sharex_ui::layout_round::round(12.0, scale) + lines_height.max(sharex_ui::layout_round::round_up(40.0, scale));
+        (line_gaps[0], lines_height, height)
+    }
+
     fn header(&self, p: &Palette) -> impl IntoElement {
-        // As Avalonia rounds it (#1436): the paddings to the nearest device pixel (halves to even), each line up to
-        // whole device pixels, and the subtitle's origin from the unrounded sum with the 2px spacing.
         let scale = sharex_ui::border::scale();
         let title_line = sharex_ui::form::text_block_line_scaled(19.0);
-        let (line_gaps, lines_height) = sharex_ui::layout_round::stack(&[title_line, line()], 2.0, scale);
+        let (subtitle_gap, lines_height, _) = Self::header_layout(scale);
         div()
             .flex_none()
             .bg(hsla(p.background_toolbar))
@@ -672,7 +679,7 @@ impl AfterCaptureWindow {
                     .min_h(px(lines_height))
                     // Avalonia rounds each line up to whole pixels: 25.3 to 26 and 17.3 to 18 at 100%.
                     .child(div().text_size(px(19.0)).line_height(px(title_line)).text_color(hsla(p.accent_text)).child(tr(m::AfterCaptureWindow_Heading)))
-                    .child(div().mt(px(line_gaps[0])).line_height(px(line())).child(tr(m::AfterCaptureWindow_Subtitle))),
+                    .child(div().mt(px(subtitle_gap)).line_height(px(line())).child(tr(m::AfterCaptureWindow_Subtitle))),
             )
     }
 
@@ -697,7 +704,8 @@ impl AfterCaptureWindow {
             .min_h(px(sharex_ui::layout_round::round_up(32.0, scale)))
             .flex()
             .items_start()
-            .gap(px(8.0))
+            // `Padding="7,1"`: the content 7px after the circle, to the nearest device pixel (9 at 125%, 10 at 150%).
+            .gap(px(round(7.0)))
             .text_color(hsla(text.rest))
             .cursor_pointer()
             // Fluent's template centres the circle in the first 32px; the content is at the top, after `Padding="7,1"`.
@@ -724,9 +732,11 @@ impl AfterCaptureWindow {
     }
 
     /// A `CheckBox.task-option`: `Margin="2,0"`; Fluent's template keeps it 32 high over the class's `MinHeight="28"`
-    /// (measured on the reference: one every 32px in its `ItemsControl`, which has no spacing).
+    /// (measured on the reference: one every 32px in its `ItemsControl`, which has no spacing). `Padding="7,1"` puts the
+    /// label 7px after the box, not Fluent's 8, to the nearest device pixel (#1436).
     fn task_option(id: (&'static str, usize), label: &'static str, checked: bool, enabled: bool, p: &Palette, on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
-        sharex_ui::form::check_box(id, label, checked, enabled, p, on_toggle).my(px(0.0)).mx(px(2.0))
+        let gap = sharex_ui::layout_round::round(7.0, sharex_ui::border::scale());
+        sharex_ui::form::check_box(id, label, checked, enabled, p, on_toggle).my(px(0.0)).mx(px(2.0)).gap(px(gap))
     }
 
     fn destination_combo(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -775,14 +785,16 @@ impl AfterCaptureWindow {
             goals = goals.child(self.goal_option(goal, p, cx));
         }
         let required = required_tasks(self.goal, self.file_already_saved);
+        let scale = window.scale_factor();
         let uploads = self.goal == Goal::CopyUrl;
         let mut content = div()
-            .mx(px(8.0))
-            .my(px(6.0))
+            // `Margin="8,6"` from the scroll content's top, to the nearest device pixel (halves to even).
+            .mx(px(sharex_ui::layout_round::round(8.0, scale)))
+            .my(px(sharex_ui::layout_round::round(6.0, scale)))
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(div().flex().flex_col().gap(px(2.0)).child(Self::section_title(tr(m::AfterCaptureWindow_GoalHeading), p)).child(caption(tr(m::AfterCaptureWindow_GoalDescription))))
+            .child(section("after-capture-goal-heading", vec![Self::section_title(tr(m::AfterCaptureWindow_GoalHeading), p).into_any_element(), caption(tr(m::AfterCaptureWindow_GoalDescription)).into_any_element()], 2.0, window, cx))
             .child(goals);
         // `RequiredPanel`: shown while the goal needs a task; checked and disabled.
         if !required.is_empty() {
@@ -790,11 +802,12 @@ impl AfterCaptureWindow {
             for (index, step) in required.iter().enumerate() {
                 items = items.child(Self::task_option(("after-capture-required", index), step.description(), true, false, p, |_, _, _| {}));
             }
-            content = content.child(div().flex().flex_col().gap(px(2.0)).child(Self::section_title(tr(m::AfterCaptureWindow_RequiredHeading), p)).child(items));
+            content = content.child(section("after-capture-required", vec![Self::section_title(tr(m::AfterCaptureWindow_RequiredHeading), p).into_any_element(), items.into_any_element()], 2.0, window, cx));
         }
         // `DestinationPanel`: for the Copy URL goal.
         if uploads {
-            content = content.child(div().flex().flex_col().gap(px(4.0)).child(Self::section_title(tr(m::AfterCaptureWindow_Destinations), p)).child(self.destination_combo(p, window, cx)));
+            let combo = self.destination_combo(p, window, cx);
+            content = content.child(section("after-capture-destination-panel", vec![Self::section_title(tr(m::AfterCaptureWindow_Destinations), p).into_any_element(), combo], 4.0, window, cx));
         }
         let mut also = div().flex().flex_col();
         for (index, (task, checked)) in self.capture_options.iter().copied().enumerate() {
@@ -810,7 +823,7 @@ impl AfterCaptureWindow {
                 });
             }));
         }
-        content = content.child(div().flex().flex_col().gap(px(2.0)).child(Self::section_title(tr(m::AfterCaptureWindow_AlsoHeading), p)).child(also));
+        content = content.child(section("after-capture-also", vec![Self::section_title(tr(m::AfterCaptureWindow_AlsoHeading), p).into_any_element(), also.into_any_element()], 2.0, window, cx));
         // `AfterUploadPanel`: for the Copy URL goal.
         if uploads {
             let mut panel = div().flex().flex_col();
@@ -823,7 +836,7 @@ impl AfterCaptureWindow {
                     });
                 }));
             }
-            content = content.child(div().flex().flex_col().gap(px(2.0)).child(Self::section_title(tr(m::AfterCaptureWindow_AfterUpload), p)).child(panel));
+            content = content.child(section("after-capture-after-upload", vec![Self::section_title(tr(m::AfterCaptureWindow_AfterUpload), p).into_any_element(), panel.into_any_element()], 2.0, window, cx));
         }
         // `ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"`.
         let scroller = sharex_ui::focus::scroll_viewer(div(), &self.scroll).id("after-capture-options").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(content).vertical_scroll_bar(&self.scroll, cx);
@@ -967,12 +980,45 @@ fn panel_card(p: &Palette) -> gpui::Div {
     div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0))
 }
 
+/// A section's `StackPanel` (a title over its items, `Spacing` 2 or 4) as Avalonia lays it out in the outer one: each
+/// child's origin from the unrounded sum of the sizes and the spacing (halves to even) and the panel's height rounded up
+/// as a whole, so at 125% a section with 2px between its lines is a device pixel taller than a flex gap of 2.5 makes it
+/// and the next section starts a pixel lower (#1436). Each child is measured ([`sharex_ui::layout_round::Measured`]): a
+/// caption can wrap and the item lists change with the goal.
+fn section(key: &'static str, children: Vec<gpui::AnyElement>, spacing: f32, window: &mut Window, cx: &mut App) -> gpui::Div {
+    let scale = window.scale_factor();
+    let measured = window.use_keyed_state(key, cx, |_, _| sharex_ui::layout_round::Measured::default()).read(cx).clone();
+    let count = children.len();
+    let gaps = measured.gaps(count, spacing, scale);
+    let sizes: Option<Vec<f32>> = (0..count).map(|i| measured.size(i)).collect();
+    // The last device pixel of the rounded-up height, if the sizes and the gaps leave one.
+    let trailing = sizes.map_or(0.0, |sizes| {
+        let (gaps, extent) = sharex_ui::layout_round::stack(&sizes, spacing, scale);
+        (extent - sizes.iter().sum::<f32>() - gaps.iter().sum::<f32>()).max(0.0)
+    });
+    div().flex().flex_col().pb(px(trailing)).children(children.into_iter().enumerate().map(|(i, child)| {
+        div().relative().flex().flex_col().when(i > 0, |d| d.mt(px(gaps[i - 1]))).child(child).child(measured.probe(i, false))
+    }))
+}
+
+/// The body's top and bottom margins to author under a header `header` high (`Margin="18,14,18,18"`): `ArrangeCore` rounds the
+/// body's origin, the header's height plus 14 (halves to even), and its height is what is left after both margins,
+/// each rounded on its own. At 125% the header is 87 device pixels, so the body starts at 104 (87 + 17.5) and, with 18
+/// and 22 off its height, ends 23 device pixels above the window's bottom (#1436).
+fn body_margins(header: f32, scale: f32) -> (f32, f32) {
+    use sharex_ui::layout_round::{margin_at, round};
+    let top = margin_at(header, 14.0, scale);
+    (top, round(14.0, scale) + round(18.0, scale) - top)
+}
+
 impl Render for AfterCaptureWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let menu = self.menu.clone();
+        let scale = window.scale_factor();
+        let (body_top, body_bottom) = body_margins(Self::header_layout(scale).2, scale);
         // Something in the window holds GPUI's focus, so Escape and Tab reach it once the window is activated.
         if !self.focus.contains_focused(window, cx) && window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
@@ -1019,10 +1065,13 @@ impl Render for AfterCaptureWindow {
                 div()
                     .flex_1()
                     .min_h_0()
-                    // `Margin="18,14,18,18"`, each side to the nearest device pixel (halves to even): 18 at 125% (#1436).
-                    .pt(px(sharex_ui::layout_round::round(14.0, window.scale_factor())))
-                    .px(px(sharex_ui::layout_round::round(18.0, window.scale_factor())))
-                    .pb(px(sharex_ui::layout_round::round(18.0, window.scale_factor())))
+                    // `Margin="18,14,18,18"` (#1436): the sides to the nearest device pixel (halves to even), 18 at 125%.
+                    // `ArrangeCore` rounds the origin, the header's height plus the top margin (87 + 17.5 to 104 at
+                    // 125%), but takes both margins off the height rounded on their own (18 + 22), so the content ends
+                    // a device pixel early at 827.
+                    .pt(px(body_top))
+                    .px(px(sharex_ui::layout_round::round(18.0, scale)))
+                    .pb(px(body_bottom))
                     .flex()
                     .gap(px(14.0))
                     .child(
@@ -1061,6 +1110,15 @@ mod tests {
 
     fn flags(list: &[AfterCaptureTasks]) -> AfterCaptureTasks {
         list.iter().fold(AfterCaptureTasks::None, |a, b| a | *b)
+    }
+
+    #[test]
+    fn the_body_starts_where_avalonia_rounds_its_origin() {
+        let device = |(top, bottom): (f32, f32), scale: f32| ((top * scale).round(), (bottom * scale).round());
+        // Under the 87 device pixel header at 125%: 87 + 17.5 is 104 (halves to even), and 18 + 22 come off the height.
+        assert_eq!(device(body_margins(87.0 / 1.25, 1.25), 1.25), (17.0, 23.0));
+        assert_eq!(device(body_margins(70.0, 1.0), 1.0), (14.0, 18.0));
+        assert_eq!(device(body_margins(108.0 / 1.5, 1.5), 1.5), (21.0, 27.0));
     }
 
     #[test]

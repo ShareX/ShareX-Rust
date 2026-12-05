@@ -17,6 +17,7 @@ use sharex_theme::Palette;
 use sharex_tools::metadata::{self, MetadataError, MetadataValue};
 use sharex_ui::controls::button_frame;
 use sharex_ui::scroll_bar::ScrollBarExt;
+use sharex_ui::size_to_content::text_block_line;
 use sharex_ui::{fields, hsla, icon, Theme};
 use std::path::{Path, PathBuf};
 use sharex_ui::text_undo::SetText as _;
@@ -416,16 +417,22 @@ impl MetadataWindow {
                     .items_center()
                     .gap(px(10.0))
                     .child(icon(i::FILE_SEARCH, 28.0, p.text_secondary))
-                    .child(
+                    .child({
+                        // `StackPanel Spacing="2"`: each line rounded up and the path's origin from the unrounded sum,
+                        // as Avalonia does (#1436): the path starts 64 device pixels down at 125%, where a flex gap of
+                        // 2.5 after GPUI's line put it at 63.
+                        let (scale, lh) = (sharex_ui::border::scale(), Theme::get(cx).line_height);
+                        let (heading, path) = (text_block_line(15.0, lh), text_block_line(13.0, lh));
+                        let (gaps, height) = sharex_ui::layout_round::stack(&[heading, path], 2.0, scale);
                         div()
                             .flex_1()
                             .min_w_0()
+                            .min_h(px(height))
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
-                            .child(section_heading(self.state.file_name(), p).overflow_hidden().whitespace_nowrap().text_ellipsis())
-                            .child(path_text(self.state.file_description(), p)),
-                    )
+                            .child(section_heading(self.state.file_name(), p).line_height(px(heading)).overflow_hidden().whitespace_nowrap().text_ellipsis())
+                            .child(path_text(self.state.file_description(), p).mt(px(gaps[0])).line_height(px(path)))
+                    })
                     .child(
                         icon_button("meta-open", i::FOLDER_OPEN, tr(s::MetadataWindow_Open), can_open, p, cx)
                             .when(can_open, |d| d.on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.browse(window, cx)))),
@@ -594,14 +601,18 @@ fn entry_row(group: usize, index: usize, e: &MetadataEntry, p: &Palette, window:
         None => sharex_ui::selectable_text::selectable_text_exact_lines(id, e.value.value.clone(), window, cx).text_color(hsla(p.text)),
     };
     let value = value.flex_1().min_w_0().font_weight(FontWeight::NORMAL);
+    // `Margin="10,2"` and the fixed `190` column round to the nearest device pixel on their own (#1436): at 125% the
+    // margin is 12 and the column 238 (237.5 to even), so the value starts at 302 where GPUI's 12.5 + 237.5 lands on 301.
+    let scale = window.scale_factor();
+    let round = |v: f32| sharex_ui::layout_round::round(v, scale);
     div()
         .min_h(px(32.0))
-        .mx(px(10.0))
-        .my(px(2.0))
+        .mx(px(round(10.0)))
+        .my(px(round(2.0)))
         .flex()
         .items_center()
         .gap(px(12.0))
-        .child(div().w(px(190.0)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(e.value.tag.clone()))
+        .child(div().w(px(round(190.0))).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(e.value.tag.clone()))
         .child(value)
 }
 
