@@ -14,24 +14,31 @@ use crate::{content_text, hsla, icon};
 pub fn checkered(base: Rgba8, alt: Rgba8) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| (),
-        move |bounds: Bounds<gpui::Pixels>, _, window: &mut Window, _: &mut App| {
-            window.paint_quad(fill(bounds, hsla(base)));
-            let cell = 15.0;
-            let cols = (f32::from(bounds.size.width) / cell).ceil() as i32;
-            let rows = (f32::from(bounds.size.height) / cell).ceil() as i32;
-            for y in 0..rows {
-                for x in 0..cols {
-                    if (x + y) % 2 == 0 {
-                        let b = Bounds::new(point(bounds.origin.x + px(x as f32 * cell), bounds.origin.y + px(y as f32 * cell)), size(px(cell), px(cell)))
-                            .intersect(&bounds);
-                        window.paint_quad(fill(b, hsla(alt)));
-                    }
-                }
-            }
-        },
+        move |bounds: Bounds<gpui::Pixels>, _, window: &mut Window, _: &mut App| paint_checkered(bounds, bounds.origin, base, alt, window),
     )
     .absolute()
     .inset_0()
+}
+
+/// Fills `bounds` with `ShareX.Brush.Checkered` (`base`, with 15px `alt` squares on the diagonal) whose tiles start at
+/// `origin`. A brush fills a `Border`'s background under its border, so its tiles start at the border's outer edge,
+/// one border width before an absolute child's bounds.
+pub fn paint_checkered(bounds: Bounds<gpui::Pixels>, origin: gpui::Point<gpui::Pixels>, base: Rgba8, alt: Rgba8, window: &mut Window) {
+    const CELL: f32 = 15.0;
+    window.paint_quad(fill(bounds, hsla(base)));
+    let (ox, oy) = (f32::from(origin.x), f32::from(origin.y));
+    let first_col = ((f32::from(bounds.origin.x) - ox) / CELL).floor() as i32;
+    let first_row = ((f32::from(bounds.origin.y) - oy) / CELL).floor() as i32;
+    let last_col = ((f32::from(bounds.right()) - ox) / CELL).ceil() as i32;
+    let last_row = ((f32::from(bounds.bottom()) - oy) / CELL).ceil() as i32;
+    for y in first_row..last_row {
+        for x in first_col..last_col {
+            if (x + y).rem_euclid(2) == 0 {
+                let b = Bounds::new(point(px(ox + x as f32 * CELL), px(oy + y as f32 * CELL)), size(px(CELL), px(CELL))).intersect(&bounds);
+                window.paint_quad(fill(b, hsla(alt)));
+            }
+        }
+    }
 }
 
 /// A toolbar `Button` with an icon and a `TextBlock` (spacing 8), 40px tall; `active` draws the accent fill. The icon
