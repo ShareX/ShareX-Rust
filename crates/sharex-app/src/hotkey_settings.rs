@@ -135,7 +135,6 @@ fn closing(_: &mut Window, cx: &mut App) -> bool {
     true
 }
 
-/// `HotkeyType` category names (`EnumExtensions.HotkeyType_Category_*`).
 /// The task menu of a hotkey (`OnTaskSelectorClick`) and of a hotkey's Task settings (`TaskMenu`): None, then a
 /// submenu per category, each job a radio item checked when it is `current`. `pick` runs with the chosen job.
 pub(crate) fn job_entries(current: Option<HotkeyType>, pick: impl Fn(HotkeyType, &mut App) + 'static) -> Vec<FlyoutEntry> {
@@ -153,6 +152,7 @@ pub(crate) fn job_entries(current: Option<HotkeyType>, pick: impl Fn(HotkeyType,
     entries
 }
 
+/// `HotkeyType` category names (`EnumExtensions.HotkeyType_Category_*`).
 pub(crate) fn category_name(c: HotkeyCategory) -> &'static str {
     match c {
         HotkeyCategory::Upload => tr(h::HotkeyType_Category_Upload),

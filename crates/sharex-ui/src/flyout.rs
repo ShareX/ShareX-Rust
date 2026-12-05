@@ -1688,8 +1688,6 @@ pub fn dismiss_layer(kind: crate::dismiss::Kind, on_close: impl Fn(&mut Window, 
     crate::dismiss::layer(kind, 2, on_close)
 }
 
-/// Whether an item of the menu has an icon. Without any, the icon column is left out, as the `MenuItem` template's
-/// shared icon column collapses when no item shows an icon (the destination menus).
 /// Whether the menu has its toggle column: Fluent's `MenuItem` shows `PART_ToggleIconPresenter` only while the item is
 /// checked (`:checked:toggle`, `:checked:radio`), in an `Auto` column the items share, so the column is there only when an
 /// item is checked; a radio group with none of its items checked has none (#1436: the hotkey task menu's root).
@@ -1697,6 +1695,8 @@ fn any_checked(entries: &[FlyoutEntry]) -> bool {
     entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle.checked()))
 }
 
+/// Whether an item of the menu has an icon. Without any, the icon column is left out, as the `MenuItem` template's
+/// shared icon column collapses when no item shows an icon (the destination menus).
 fn has_icons(entries: &[FlyoutEntry]) -> bool {
     entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if !matches!(i.icon, EntryIcon::None)))
 }
