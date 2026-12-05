@@ -1034,6 +1034,8 @@ impl Render for ActionsToolbarWindow {
                     .on_mouse_up(MouseButton::Right, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| this.open_menu(e.position, window, cx)))
             });
 
+        let icon_size = device_up(ICON, scale) / scale;
+        let icon_at = sharex_ui::layout_round::content_offset(bar.button(), icon_size, 0.0, scale);
         let mut row = div().relative().size_full().child(title);
         for (index, job) in list.iter().copied().enumerate() {
             if job == HotkeyType::None {
@@ -1059,11 +1061,10 @@ impl Render for ActionsToolbarWindow {
                     .id(("toolbar-action", index))
                     .map(|d| place(d, index + 1, bar.button))
                     .rounded(px(4.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    // Icons sit on the toolbar surface, so they use the accent icon color.
-                    .child(icon(crate::menus::job_icon(job), ICON, p.accent_icon))
+                    // Icons sit on the toolbar surface, so they use the accent icon color. `IconPresenter` measures 17
+                    // logical pixels, rounded up to whole device pixels, and draws the icon that big (22 at 125%,
+                    // 26 at 150%); the button's `ContentPresenter` centres it as Avalonia does (#1436).
+                    .child(div().absolute().left(px(icon_at)).top(px(icon_at)).child(icon(crate::menus::job_icon(job), icon_size, p.accent_icon)))
                     .when(!modal, |d| {
                         let moved_tip = tip.clone();
                         d.when(highlights, |d| d.hover(move |s| s.bg(hover)))
