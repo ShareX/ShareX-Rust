@@ -81,7 +81,8 @@ pub fn open(owner: Option<crate::platform::Owner>, owner_rect: Option<crate::act
         (Some(owner), Some((work, scale))) => {
             let approx = ((620.0 * scale).round() as i32, (570.0 * scale).round() as i32);
             let at = crate::actions_toolbar::center_on(owner, approx, work);
-            crate::actions_toolbar::placement(at, size, cx).unwrap_or_else(|| (sharex_ui::window_place::centered(None, size, cx), None))
+            // The client area cut to whole device pixels as Avalonia's is (712 high at 125%).
+            crate::actions_toolbar::placement(at, sharex_ui::window_place::client_size(size, scale), cx).unwrap_or_else(|| (sharex_ui::window_place::centered(None, size, cx), None))
         }
         _ => (sharex_ui::window_place::centered(None, size, cx), None),
     };

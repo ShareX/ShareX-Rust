@@ -7,7 +7,7 @@ use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{LPARAM, RECT};
 use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXMAXTRACK, SM_CYMAXTRACK, WS_OVERLAPPEDWINDOW};
 
 /// The metrics of the monitor of `display`, whose work area GPUI reports as `visible`: GPUI's Windows backend gives a
 /// display's work area in device pixels divided by that monitor's effective DPI scale, so the monitor is the one that
@@ -45,6 +45,10 @@ pub(crate) fn display_metrics(display: DisplayId, visible: Bounds<Pixels>) -> Op
         if unsafe { AdjustWindowRectExForDpi(&mut frame, WS_OVERLAPPEDWINDOW, 0, 0, dpi) } == 0 {
             return None;
         }
-        Some(DisplayMetrics { area, scale, frame: (frame.right - frame.left, frame.bottom - frame.top), bottom_border: frame.bottom })
+        // At the system's DPI, which is what Windows cuts a window to while it is created (and what the debug scale
+        // override leaves alone, as it does the frame).
+        let max_track = unsafe { (GetSystemMetrics(SM_CXMAXTRACK), GetSystemMetrics(SM_CYMAXTRACK)) };
+        let max_track = if max_track.0 > 0 && max_track.1 > 0 { max_track } else { (i32::MAX, i32::MAX) };
+        Some(DisplayMetrics { area, scale, frame: (frame.right - frame.left, frame.bottom - frame.top), bottom_border: frame.bottom, max_track })
     })
 }

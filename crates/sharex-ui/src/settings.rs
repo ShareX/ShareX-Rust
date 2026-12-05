@@ -558,6 +558,16 @@ fn shown_cards(title: &str, cards: &[(bool, Vec<String>)], terms: &[String]) -> 
 /// Whether a page whose title is `title`, with its panels' search texts `panels`, matches every term: the text the
 /// page list searches is the title and the text of every available panel (`UpdateSearchText(string.Join(' ',
 /// pageSearchText))`).
+/// The margin to author under a page's title row so the first card starts where Avalonia puts it: the title's desired
+/// size is its row (the taller of the rounded line and icon, `line` and `icon`) with its bottom `margin` added, rounded
+/// up as a whole (`Layoutable.MeasureCore`), where GPUI rounds the margin on its own, half toward zero. At 125% the 14px
+/// margin is 17.5 device pixels under a 40 pixel title: the card is 58 below the title's top in the reference, and was 57
+/// here (#1436).
+fn title_bottom_margin(line: f32, icon: f32, margin: f32, scale: f32) -> f32 {
+    let row = line.max(icon);
+    crate::layout_round::round_up(row + margin, scale) - row
+}
+
 fn page_matches(title: &str, panels: &[Vec<String>], terms: &[String]) -> bool {
     settings_nav::matches_terms(terms, std::iter::once(title).chain(panels.iter().flatten().map(String::as_str)))
 }
@@ -1954,9 +1964,11 @@ impl Render for SettingsView {
         // 22px icon, spacing 9) then `PageTitleMargin` (14px).
         let mut content = div().flex().flex_col().map(|c| crate::flyout::thickness_padding(c, d.settings_page_margin));
         if let Some(page) = pages.iter().find(|pg| pg.id == self.selected) {
+            let scale = window.scale_factor();
+            let title_line = crate::layout_round::round_up(d.settings_page_title_font_size * theme.line_height, scale);
             content = content.child(
                 div()
-                    .mb(px(d.settings_page_title_margin.bottom))
+                    .mb(px(title_bottom_margin(title_line, crate::layout_round::round_up(d.settings_page_title_icon_size, scale), d.settings_page_title_margin.bottom, scale)))
                     .flex()
                     .items_center()
                     .gap(px(9.0))
@@ -1965,7 +1977,7 @@ impl Render for SettingsView {
                         div()
                             .text_size(px(d.settings_page_title_font_size))
                             // Avalonia rounds a TextBlock's line height up to whole device pixels (19px: 25.3 -> 26).
-                            .line_height(px(crate::layout_round::round_up(d.settings_page_title_font_size * theme.line_height, window.scale_factor())))
+                            .line_height(px(title_line))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(p.accent_text))
                             .child(page.title.clone()),
@@ -2271,6 +2283,20 @@ fn tree_chevron(color: Rgba8, expanded: bool) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_card_starts_under_the_titles_rounded_height_and_margin() {
+        let device = |scale: f32| {
+            let line = crate::layout_round::round_up(24.0 * (2724.0 / 2048.0), scale);
+            let icon = crate::layout_round::round_up(22.0, scale);
+            ((line.max(icon) + title_bottom_margin(line, icon, 14.0, scale)) * scale).round()
+        };
+        // Measured on Destination settings (#1436): the card's top edge is 46, 58 and 69 device pixels under the
+        // title's top at 100%, 125% and 150% (32 + 14, 40 + 17.5 rounded up, 48 + 21).
+        assert_eq!(device(1.0), 46.0);
+        assert_eq!(device(1.25), 58.0);
+        assert_eq!(device(1.5), 69.0);
+    }
 
     #[gpui::test]
     fn a_row_tooltip_sees_whether_the_row_inside_it_is_enabled(cx: &mut gpui::TestAppContext) {
