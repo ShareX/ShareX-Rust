@@ -8,7 +8,8 @@
 
 use sharex_ui::fonts::TextFont as _;
 use crate::image_resizer_window::{
-    image_count_text, is_nav_modifiers, is_select_all_key, parse_dimension, path_text, row_label, section_heading,
+    cut_label, drop_hint, image_count_text, is_nav_modifiers, is_select_all_key, parse_dimension, path_text, row_label,
+    section_heading,
     tool_panel,
 };
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -554,7 +555,7 @@ impl ImageThumbnailerWindow {
                                     .justify_center()
                                     .gap(px(8.0))
                                     .child(icon(i::DRAG_DROP_UPLOAD, 42.0, p.text_secondary))
-                                    .child(div().text_color(hsla(p.text_secondary)).child(tr(s::ImageThumbnailerWindow_Drop_images_here_or_use_the_Add_button))),
+                                    .child(drop_hint(tr(s::ImageThumbnailerWindow_Drop_images_here_or_use_the_Add_button), p)),
                             )
                         })
                         .when(focused && active.is_none(), |d| d.child(combo::focus_ring(p))),
@@ -565,7 +566,7 @@ impl ImageThumbnailerWindow {
     fn options(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // `ColumnDefinitions="90,*"` with `ColumnSpacing="10"`.
         let row = |label: &'static str, control: gpui::AnyElement| {
-            div().flex().items_center().gap(px(10.0)).child(row_label(label, p).w(px(90.0)).flex_none()).child(control)
+            div().flex().items_center().gap(px(10.0)).child(cut_label(label, 90.0, p)).child(control)
         };
         let quality = Slider::new("thumbnail-quality", f32::from(self.quality), 0.0, 100.0)
             .name(tr(s::ImageThumbnailerWindow_JPEG_quality))
