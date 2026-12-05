@@ -748,7 +748,8 @@ impl Render for DialogView {
                                 let h = height.get();
                                 let fit = fit.clone();
                                 // The wider of the form and the buttons, in the 16 margin, in whole device pixels.
-                                let w = auto_width.then(|| sharex_ui::layout_round::round_up(form_width.get().max(buttons_width.get()) + 32.0, scale));                                if h > 0.0 && fit.borrow().needs_size(w, h, window) {
+                                let w = auto_width.then(|| sharex_ui::layout_round::round_up(form_width.get().max(buttons_width.get()) + 32.0, scale));
+                                if h > 0.0 && fit.borrow().needs_size(w, h, window) {
                                     window.on_next_frame(move |window, cx| fit_window_size(&fit, w, h, placement, window, cx));
                                 }
                             },
