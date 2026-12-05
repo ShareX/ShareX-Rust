@@ -146,7 +146,8 @@ fn normal_bounds(window: &Window) -> Option<sharex_ui::window_place::SavedNormal
     }
     let origin = window.bounds().origin;
     let position = sharex_ui::window_place::remembered_frame_position(window).unwrap_or((round(origin.x), round(origin.y)));
-    let client = sharex_ui::own_frame::client_size(window.viewport_size());
+    // The frame as it is drawn now: none on a window the compositor tiles (sway draws its own there).
+    let client = sharex_ui::own_frame::content_size(window);
     Some((position, (round(client.width), round(client.height))))
 }
 
