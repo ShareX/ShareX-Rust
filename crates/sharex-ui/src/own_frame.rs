@@ -113,9 +113,13 @@ fn border_color() -> Hsla {
     gpui::white().opacity(0.6)
 }
 
-/// `WindowDrawnDecorationsWindowBorderBoxShadow`: `0 2 10 2 #80000000`.
+/// `WindowDrawnDecorationsWindowBorderBoxShadow`: `0 2 10 2 #80000000`. Skia blurs a blur of 10 with a sigma of
+/// 10 / 2 x 0.57735 + 0.5 (`ConvertRadiusToSigma` of half the blur), where GPUI takes its blur radius as the sigma: the
+/// shadow then fades over the 8 px as Avalonia's does (measured under openbox with picom, 5 Dec 2026), not past them.
 fn shadow() -> BoxShadow {
-    BoxShadow { color: gpui::black().opacity(0.5), offset: point(px(0.0), px(2.0)), blur_radius: px(10.0), spread_radius: px(2.0), inset: false }
+    const BLUR: f32 = 10.0;
+    let sigma = BLUR / 2.0 * 0.57735 + 0.5;
+    BoxShadow { color: gpui::black().opacity(0.5), offset: point(px(0.0), px(2.0)), blur_radius: px(sigma), spread_radius: px(2.0), inset: false }
 }
 
 /// The resize grips of a window `width` by `height` with a ring `ring` wide, as `ResizeGripLayer.ArrangeOverride`
@@ -173,7 +177,16 @@ pub fn frame(window: &Window, resizable: bool, content: impl IntoElement) -> Any
     });
     outer
         .p(px(SHADOW))
-        .child(div().size_full().border(px(BORDER)).border_color(border_color()).shadow(vec![shadow()]).child(content))
+        // The content is cut at the client area, as Avalonia's is: what reaches past its edge (a scroll bar laid out
+        // under the bottom) would otherwise show in the ring, which is part of the window. Deferred pop-ups aren't cut.
+        .child(
+            div()
+                .size_full()
+                .border(px(BORDER))
+                .border_color(border_color())
+                .shadow(vec![shadow()])
+                .child(div().size_full().overflow_hidden().child(content)),
+        )
         .children(grips)
         .child(gesture_listener())
         .into_any_element()
