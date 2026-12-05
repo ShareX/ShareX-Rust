@@ -1448,7 +1448,7 @@ impl Pages {
                 ));
             }
         }
-        Card::new("File extension & destination routes", rows)
+        Card::new(tr(m::TaskSettingsWindow_FileExtensionDestinationRoutes), rows)
     }
 
     #[cfg_attr(not(feature = "routes-ui"), allow(unused_variables))]

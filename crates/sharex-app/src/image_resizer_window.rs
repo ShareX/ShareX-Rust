@@ -789,7 +789,7 @@ impl ImageResizerWindow {
                                     .justify_center()
                                     .gap(px(8.0))
                                     .child(icon(i::DRAG_DROP_UPLOAD, 42.0, p.text_secondary))
-                                    .child(div().text_color(hsla(p.text_secondary)).child(tr(s::ImageThumbnailerWindow_Drop_images_here_or_use_the_Add_button))),
+                                    .child(drop_hint(tr(s::ImageThumbnailerWindow_Drop_images_here_or_use_the_Add_button), p)),
                             )
                         })
                         .when(focused && active.is_none(), |d| d.child(combo::focus_ring(p))),
@@ -873,7 +873,7 @@ impl ImageResizerWindow {
 
     fn options(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let row = |label_width: f32, label: &'static str, control: gpui::AnyElement| {
-            div().flex().items_center().gap(px(10.0)).child(row_label(label, p).w(px(label_width)).flex_none()).child(control)
+            div().flex().items_center().gap(px(10.0)).child(cut_label(label, label_width, p)).child(control)
         };
         let modes: Vec<SharedString> = [s::ImageResizerWindow_Fill, s::ImageResizerWindow_Fit, s::ImageResizerWindow_Stretch].iter().map(|k| SharedString::from(tr(*k))).collect();
         let formats: Vec<SharedString> = vec!["PNG".into(), "JPEG".into()];
@@ -997,6 +997,20 @@ pub(crate) fn section_heading(text: &'static str, p: &Palette) -> gpui::Div {
 /// `TextBlock.row-label`: normal weight in the secondary text color.
 pub(crate) fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
     div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(text))
+}
+
+/// The empty image list's hint (`Drop images here or use the Add button`), a `TextBlock` without wrapping in a
+/// centred `StackPanel`: centred when it fits, otherwise on one line from the panel's left edge and cut at its right
+/// one (German, Japanese), as Avalonia clips it.
+pub(crate) fn drop_hint(text: &'static str, p: &Palette) -> gpui::Div {
+    div().max_w_full().overflow_hidden().whitespace_nowrap().text_color(hsla(p.text_secondary)).child(text)
+}
+
+/// `TextBlock.row-label` in a fixed grid column (`ColumnDefinitions="90,*"`): the class doesn't wrap, so a label longer
+/// than the column (German "Größenänderungsmodus", "Wasserzeichentyp") stays on one line and is cut at its edge, as
+/// Avalonia clips it, instead of breaking inside the word.
+pub(crate) fn cut_label(text: &'static str, width: f32, p: &Palette) -> gpui::Div {
+    div().w(px(width)).flex_none().overflow_hidden().whitespace_nowrap().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
 }
 
 /// `TextBlock.path-text`: normal weight, the secondary text color, trimmed with an ellipsis.

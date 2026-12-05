@@ -355,11 +355,11 @@ pub fn browsers_available() -> bool {
 pub mod native_messaging;
 
 /// The Linux file manager entries (#399): "Upload with ShareX" and "Edit with ShareX Image editor" in the context
-/// menus of Dolphin, Nemo and Nautilus. The files are written by `sys::shell::file_manager`; this is the glue to the
-/// page, with the data folder and the executable as parameters so it is tested under a temp folder.
+/// menus of Dolphin, Nemo, Nautilus, Thunar and Caja. The files are written by `sys::shell::file_manager`; this is the
+/// glue to the page, with the user's folders and the executable as parameters so it is tested under a temp folder.
 #[cfg(not(windows))]
 pub mod file_manager {
-    use crate::sys::shell::file_manager::{self as fm, Action, Labels};
+    use crate::sys::shell::file_manager::{self as fm, Action, Homes, Labels};
     use sharex_l10n::{main as m, tr};
     use std::path::Path;
 
@@ -368,17 +368,17 @@ pub mod file_manager {
         Labels { upload: tr(m::IntegrationHelpers_UploadWithShareX).to_string(), edit_image: tr(m::IntegrationHelpers_EditWithShareX).to_string() }
     }
 
-    /// `~/.local/share` (`XDG_DATA_HOME`).
-    fn data_home() -> Option<std::path::PathBuf> {
-        dirs::data_dir()
+    /// `~/.local/share` (`XDG_DATA_HOME`) and `~/.config` (`XDG_CONFIG_HOME`).
+    fn homes() -> Option<Homes> {
+        Some(Homes { data: dirs::data_dir()?, config: dirs::config_dir()? })
     }
 
-    pub fn enabled_in(data_home: &Path, exe: &Path, action: Action) -> bool {
-        fm::is_on(data_home, exe, action)
+    pub fn enabled_in(homes: &Homes, exe: &Path, action: Action) -> bool {
+        fm::is_on(homes, exe, action)
     }
 
-    pub fn set_in(data_home: &Path, exe: &Path, action: Action, on: bool, detect: &fm::Detect) -> Result<(), String> {
-        fm::set(data_home, exe, &labels(), action, on, detect)
+    pub fn set_in(homes: &Homes, exe: &Path, action: Action, on: bool, detect: &fm::Detect) -> Result<(), String> {
+        fm::set(homes, exe, &labels(), action, on, detect)
     }
 
     /// The executable the entries start: this copy's AppImage file when it runs from one (the mounted executable of an
@@ -398,19 +398,19 @@ pub mod file_manager {
 
     /// Whether the option is on for this executable.
     pub fn enabled(action: Action) -> bool {
-        let (Some(data), Ok(exe)) = (data_home(), current_exe()) else { return false };
-        enabled_in(&data, &exe, action)
+        let (Some(homes), Ok(exe)) = (homes(), current_exe()) else { return false };
+        enabled_in(&homes, &exe, action)
     }
 
     /// Turns the option on or off; the error is shown to the user. Turning off in a Flatpak sandbox does nothing.
     pub fn set(action: Action, on: bool) -> Result<(), String> {
-        let Some(data) = data_home() else { return Err("The data folder could not be found.".into()) };
+        let Some(homes) = homes() else { return Err("The data or config folder could not be found.".into()) };
         let exe = match current_exe() {
             Ok(exe) => exe,
             Err(_) if !on => return Ok(()),
             Err(e) => return Err(e),
         };
-        let result = set_in(&data, &exe, action, on, &fm::Detect::system());
+        let result = set_in(&homes, &exe, action, on, &fm::Detect::system());
         if let Err(e) = &result {
             log::error!("File manager entry {action:?}: {e}");
         }
@@ -426,17 +426,18 @@ pub mod file_manager {
             let data = std::env::temp_dir().join(format!("sharex page glue {}", std::process::id()));
             let _ = std::fs::remove_dir_all(&data);
             std::fs::create_dir_all(data.join("nautilus")).unwrap();
+            let homes = Homes { data: data.clone(), config: data.join("config") };
             let exe = Path::new("/opt/Share X/sharex");
-            assert!(!enabled_in(&data, exe, Action::EditImage));
+            assert!(!enabled_in(&homes, exe, Action::EditImage));
             let bin = data.join("bin");
             std::fs::create_dir_all(&bin).unwrap();
             std::fs::write(bin.join("nautilus"), "").unwrap();
             let detect = fm::Detect { path_dirs: vec![bin], application_dirs: Vec::new() };
-            set_in(&data, exe, Action::EditImage, true, &detect).unwrap();
-            assert!(enabled_in(&data, exe, Action::EditImage) && !enabled_in(&data, exe, Action::Upload));
+            set_in(&homes, exe, Action::EditImage, true, &detect).unwrap();
+            assert!(enabled_in(&homes, exe, Action::EditImage) && !enabled_in(&homes, exe, Action::Upload));
             assert!(data.join("nautilus/scripts").join(labels().edit_image).is_file());
-            set_in(&data, exe, Action::EditImage, false, &detect).unwrap();
-            assert!(!enabled_in(&data, exe, Action::EditImage));
+            set_in(&homes, exe, Action::EditImage, false, &detect).unwrap();
+            assert!(!enabled_in(&homes, exe, Action::EditImage));
             let _ = std::fs::remove_dir_all(&data);
         }
 

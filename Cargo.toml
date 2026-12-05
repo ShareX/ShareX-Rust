@@ -76,7 +76,7 @@ serde_json = "1"
 dirs = "6"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
-uuid = { version = "1", features = ["v4", "serde"] }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
 
 # GPUI's Linux crate with five ShareX changes (docs/rust/DEPENDENCIES.md): it stays on the first Wayland seat (with a
 # second one, ShareX ignored the keyboard and mouse), it hands drags with no files to ShareX, for dropped text (#436)

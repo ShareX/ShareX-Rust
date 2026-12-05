@@ -13,7 +13,7 @@ pub mod selection;
 mod transparent;
 
 pub use transparent::select_transparent_region;
-pub use overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_displays, overlay_bounds, overlay_style, overlay_window_kind, overlay_window_options, session_is_wayland, OverlayStyle};
+pub use overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_displays, match_monitors, overlay_bounds, overlay_style, overlay_window_kind, overlay_window_options, session_is_wayland, OverlayStyle};
 
 use gpui::{
     canvas, div, point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Corners, CursorStyle,
@@ -2146,15 +2146,7 @@ fn start_with(
     });
 
     let displays = cx.displays();
-    let display_rects: Vec<(f32, f32, f32, f32)> = displays
-        .iter()
-        .map(|d| {
-            let b = d.bounds();
-            (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
-        })
-        .collect();
-    let monitor_rects: Vec<(f32, f32, f32, f32)> = monitors.iter().map(|m| m.logical).collect();
-    let matched = match_displays(&monitor_rects, &display_rects);
+    let matched = match_monitors(&monitors, &displays);
     let wayland = session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref());
     let mut style = overlay_style(std::env::consts::OS, wayland);
     let x_screens = displays_are_x_screens(std::env::consts::OS, wayland);

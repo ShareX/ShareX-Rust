@@ -9,7 +9,8 @@ use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use crate::image_converter_window::{preview_size_text, slider_value};
 use crate::image_resizer_window::{
-    image_bounds, image_count_text, is_nav_modifiers, is_select_all_key, paint_checkerboard, path_text, row_label,
+    cut_label, drop_hint, image_bounds, image_count_text, is_nav_modifiers, is_select_all_key, paint_checkerboard, path_text,
+    row_label,
     section_heading, tool_panel, ImageList,
 };
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -657,7 +658,7 @@ impl ImageWatermarkWindow {
             .flex()
             .items_center()
             .gap(px(10.0))
-            .child(row_label(label, p).w(px(110.0)).flex_none())
+            .child(cut_label(label, 110.0, p))
             .child(div().flex_1().child(slider))
             .child(div().min_w(px(40.0)).flex_none().child(text))
     }
@@ -710,7 +711,7 @@ impl ImageWatermarkWindow {
     /// The middle column: the Watermark panel, the Output panel and the message, in a `ScrollViewer`.
     fn options_column(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let o = &self.options;
-        let row = |label: &'static str, control: AnyElement| div().flex().items_center().gap(px(10.0)).child(row_label(label, p).w(px(110.0)).flex_none()).child(control);
+        let row = |label: &'static str, control: AnyElement| div().flex().items_center().gap(px(10.0)).child(cut_label(label, 110.0, p)).child(control);
 
         let mut watermark_panel = tool_panel(p)
             .p(px(16.0))
@@ -735,7 +736,7 @@ impl ImageWatermarkWindow {
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .child(row_label(image_label, p).w(px(110.0)).flex_none())
+                            .child(cut_label(image_label, 110.0, p))
                             .child(path_text(self.watermark_image.clone(), p).flex_1())
                             .child(
                                 sharex_ui::a11y::name(dialog::button("watermark-image-browse", p), tr(s::ImageThumbnailerWindow_Browse))
@@ -977,7 +978,7 @@ impl ImageWatermarkWindow {
                                     .justify_center()
                                     .gap(px(8.0))
                                     .child(icon(i::DRAG_DROP_UPLOAD, 42.0, p.text_secondary))
-                                    .child(div().text_color(hsla(p.text_secondary)).child(tr(s::ImageThumbnailerWindow_Drop_images_here_or_use_the_Add_button))),
+                                    .child(drop_hint(tr(s::ImageThumbnailerWindow_Drop_images_here_or_use_the_Add_button), p)),
                             )
                         })
                         .when(focused && active.is_none(), |d| d.child(combo::focus_ring(p))),
