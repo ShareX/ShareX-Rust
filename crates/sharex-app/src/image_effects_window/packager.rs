@@ -1,7 +1,7 @@
 //! The Package preset window (`ImageEffectPackagerWindow`): the assets folder and the `.sxie` file for a preset, then
 //! Create package (`ImageEffectPackager.Package`).
 
-use crate::image_resizer_window::{row_label, section_heading, tool_panel};
+use crate::image_resizer_window::{cut_label, section_heading, tool_panel};
 use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::InputState;
 use gpui::{
@@ -159,7 +159,7 @@ impl Render for PackagerWindow {
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(row_label(label, &p).w(px(110.0)).flex_none())
+                .child(cut_label(label, 110.0, &p))
                 .child(fields::text_box(&p).flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(state), label), state)))
                 .child(
                     sharex_ui::a11y::name(dialog::button(id, &p), tr(s::ImageEffectPackagerWindow_Browse))
