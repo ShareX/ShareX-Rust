@@ -16,7 +16,7 @@ use gpui::{InteractiveElement, StatefulInteractiveElement};
 use sharex_l10n::{photo_editor as s, tr};
 use sharex_theme::photo_editor::colors as c;
 use sharex_ui::native;
-use sharex_ui::size_to_content::{fit_window, measure, Fit, Placement};
+use sharex_ui::size_to_content::{fit_window_size, measure, measure_width, Fit, Placement};
 use sharex_ui::{hsla, Theme};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -174,8 +174,9 @@ enum Body {
     Confirm { text: String, yes: String, no: String, cancel: bool },
     /// `ShowMessageAsync`: the text and OK, which also cancels.
     Message { text: String },
-    /// `ShowAsync`: the form, then its extra buttons, OK (the default) and Cancel.
-    Form { content: AnyView, ok: String, extra: Vec<ExtraButton> },
+    /// `ShowAsync`: the form, then its extra buttons, OK (the default) and Cancel; with `auto_width` the window is as
+    /// wide as they are (`DialogBuilder.AutoWidth`).
+    Form { content: AnyView, ok: String, extra: Vec<ExtraButton>, auto_width: bool },
 }
 
 /// What an extra button does, in the dialog's window.
@@ -193,14 +194,14 @@ pub struct ExtraButton {
 /// A dialog's body before its window is open (a form is made in that window).
 enum Spec {
     Ready(Body),
-    Form { build: Build, ok: String, extra: Vec<ExtraButton> },
+    Form { build: Build, ok: String, extra: Vec<ExtraButton>, auto_width: bool },
 }
 
 impl Spec {
     fn body(self, window: &mut Window, cx: &mut App) -> Body {
         match self {
             Spec::Ready(body) => body,
-            Spec::Form { build, ok, extra } => Body::Form { content: build(window, cx), ok, extra },
+            Spec::Form { build, ok, extra, auto_width } => Body::Form { content: build(window, cx), ok, extra, auto_width },
         }
     }
 }
@@ -264,7 +265,23 @@ pub fn show_with(
     on_closed: impl FnOnce(bool, &mut App) + 'static,
     cx: &mut App,
 ) {
-    let spec = Spec::Form { build: Box::new(build), ok: ok.unwrap_or_else(|| tr(s::DialogBuilder_OK).to_string()), extra };
+    let spec = Spec::Form { build: Box::new(build), ok: ok.unwrap_or_else(|| tr(s::DialogBuilder_OK).to_string()), extra, auto_width: false };
+    open(owner, title, width, spec, Box::new(move |answer, cx| on_closed(answer == Some(true), cx)), cx);
+}
+
+/// [`show`] with `DialogBuilder.AutoWidth` (`SizeToContent.WidthAndHeight`): the window as wide as the form or the
+/// buttons, whichever is wider, and following it as it changes (the colour picker's web colour warning). `width` is the
+/// window's width until the form has been measured. The form is measured as wide as it lays out in a window no wider
+/// than it, so it should be one that can't get narrower (the picker: fixed widths and text that doesn't wrap).
+pub fn show_auto_width(
+    owner: AnyWindowHandle,
+    title: String,
+    build: impl FnOnce(&mut Window, &mut App) -> AnyView + 'static,
+    width: f32,
+    on_closed: impl FnOnce(bool, &mut App) + 'static,
+    cx: &mut App,
+) {
+    let spec = Spec::Form { build: Box::new(build), ok: tr(s::DialogBuilder_OK).to_string(), extra: Vec::new(), auto_width: true };
     open(owner, title, width, spec, Box::new(move |answer, cx| on_closed(answer == Some(true), cx)), cx);
 }
 
@@ -524,6 +541,8 @@ pub struct DialogView {
     window: Option<AnyWindowHandle>,
     fit: Rc<RefCell<Fit>>,
     height: Rc<Cell<f32>>,
+    /// The form's and the buttons' widths, measured for a form with `auto_width`.
+    widths: (Rc<Cell<f32>>, Rc<Cell<f32>>),
 }
 
 impl DialogView {
@@ -540,7 +559,7 @@ impl DialogView {
             }
         })
         .detach();
-        DialogView { body, on_closed, owner, owner_rect, disabled_owner: None, root: None, window: None, fit: Rc::default(), height: Rc::default() }
+        DialogView { body, on_closed, owner, owner_rect, disabled_owner: None, root: None, window: None, fit: Rc::default(), height: Rc::default(), widths: Default::default() }
     }
 
     /// Enables the owner again once no other editor dialog is open over it (two error messages from one Open, say):
@@ -665,6 +684,9 @@ impl Render for DialogView {
         let p = sharex_theme::photo_editor::palette(&theme.palette);
         let line_height = theme.line_height;
         let (height, fit) = (self.height.clone(), self.fit.clone());
+        let auto_width = matches!(self.body, Body::Form { auto_width: true, .. });
+        let (form_width, buttons_width) = self.widths.clone();
+        let scale = window.scale_factor();
         let placement = Placement::CenterOwner(self.owner_rect);
         let buttons = self.body.buttons().into_iter().enumerate().map(|(i, (text, primary, answer))| {
             let button = pill_button(("pe-dialog-button", i), text, primary, cx).on_click(cx.listener(move |v, _, window, cx| v.answer(answer, window, cx)));
@@ -694,9 +716,15 @@ impl Render for DialogView {
         let content = match &self.body {
             Body::Confirm { text, .. } => div().p(px(16.0)).flex().flex_col().gap(px(14.0)).child(div().child(sharex_ui::line_text::wrapping(text.clone()))).child(buttons),
             Body::Message { text } => div().p(px(16.0)).flex().flex_col().gap(px(12.0)).child(div().child(sharex_ui::line_text::wrapping(text.clone()))).child(buttons),
+            // `AutoWidth`: the form and the buttons each measured at their own width (the buttons still at the right).
+            Body::Form { content, auto_width: true, .. } => div()
+                .p(px(16.0))
+                .flex()
+                .flex_col()
+                .child(div().self_start().relative().child(content.clone()).child(measure_width(form_width.clone())))
+                .child(buttons.self_end().relative().mt(px(12.0)).child(measure_width(buttons_width.clone()))),
             Body::Form { content, .. } => div().p(px(16.0)).flex().flex_col().child(content.clone()).child(buttons.mt(px(12.0))),
         };
-        let _ = window;
         sharex_ui::focus::tab_navigation(div().id("pe-dialog").capture_key_down(stop_keys_while_blocked).capture_key_up(stop_key_ups_while_blocked))
             .when_some(self.root.clone(), |d, root| d.track_focus(&root))
             .size_full()
@@ -719,8 +747,9 @@ impl Render for DialogView {
                             move |_, window, _| {
                                 let h = height.get();
                                 let fit = fit.clone();
-                                if h > 0.0 && fit.borrow().needs(h, window) {
-                                    window.on_next_frame(move |window, cx| fit_window(&fit, h, placement, window, cx));
+                                // The wider of the form and the buttons, in the 16 margin, in whole device pixels.
+                                let w = auto_width.then(|| sharex_ui::layout_round::round_up(form_width.get().max(buttons_width.get()) + 32.0, scale));                                if h > 0.0 && fit.borrow().needs_size(w, h, window) {
+                                    window.on_next_frame(move |window, cx| fit_window_size(&fit, w, h, placement, window, cx));
                                 }
                             },
                             |_, _, _, _| {},
