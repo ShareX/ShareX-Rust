@@ -293,10 +293,17 @@ fn all_windows() -> Vec<WindowInfo> {
     sys::compositor_all_windows().unwrap_or_else(xcap_windows)
 }
 
+/// The largest monitor scale, 1 when the monitors can't be listed: on macOS, desktop pixels are global points times
+/// this (the monitors, the window list and the pointer).
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn max_monitor_scale() -> f32 {
+    xcap_monitors().ok().map(|l| l.iter().filter_map(|m| m.scale_factor().ok()).fold(1.0f32, f32::max)).unwrap_or(1.0)
+}
+
 #[cfg(not(target_os = "windows"))]
 fn xcap_windows() -> Vec<WindowInfo> {
     let max_scale = if cfg!(target_os = "macos") {
-        xcap_monitors().ok().map(|l| l.iter().filter_map(|m| m.scale_factor().ok()).fold(1.0f32, f32::max)).unwrap_or(1.0)
+        max_monitor_scale()
     } else {
         1.0
     };
@@ -705,8 +712,8 @@ pub fn toggle_foreground_topmost() -> bool {
     }
 }
 
-/// The pointer position in desktop pixels, where the platform allows reading it: Windows and X11 sessions. `None` on
-/// Wayland, which has no global pointer (a layer-shell overlay learns it as the pointer enters), and on macOS.
+/// The pointer position in desktop pixels, where the platform allows reading it: Windows, X11 sessions and macOS. `None`
+/// on Wayland, which has no global pointer (a layer-shell overlay learns it as the pointer enters).
 pub fn cursor_position() -> Option<(i32, i32)> {
     sys::cursor_position()
 }

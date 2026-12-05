@@ -38,8 +38,8 @@ pub(crate) fn monitor_display_names() -> Vec<(String, String)> {
     Vec::new()
 }
 
-/// The pointer in desktop pixels: `GetCursorPos` on Windows, `QueryPointer` on an X11 session. `None` on Wayland, which
-/// has no global pointer, and on macOS (not done yet).
+/// The pointer in desktop pixels: `GetCursorPos` on Windows, `QueryPointer` on an X11 session, a Quartz event's location
+/// on macOS. `None` on Wayland, which has no global pointer.
 #[cfg(target_os = "windows")]
 pub(crate) fn cursor_position() -> Option<(i32, i32)> {
     windows::cursor_position()
@@ -50,7 +50,12 @@ pub(crate) fn cursor_position() -> Option<(i32, i32)> {
     linux::x11::pointer::cursor_position()
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+#[cfg(target_os = "macos")]
+pub(crate) fn cursor_position() -> Option<(i32, i32)> {
+    macos::pointer::cursor_position()
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
 pub(crate) fn cursor_position() -> Option<(i32, i32)> {
     None
 }

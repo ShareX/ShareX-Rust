@@ -85,7 +85,7 @@ fn code(key: i32) -> Option<Code> {
         38 => ArrowUp,
         39 => ArrowRight,
         40 => ArrowDown,
-        44 => PrintScreen,
+        44 => print_screen(),
         45 => Insert,
         46 => Delete,
         48 => Digit0,
@@ -186,6 +186,12 @@ fn code(key: i32) -> Option<Code> {
         226 => IntlBackslash,
         _ => return None,
     })
+}
+
+/// The key Print Screen registers as. No Mac keyboard has the key `global-hotkey` gives Print Screen on macOS, and a PC
+/// keyboard's Print Screen reaches macOS as F13, so there Print Screen hotkeys register on F13 (D158, #1497).
+fn print_screen() -> Code {
+    if cfg!(target_os = "macos") { Code::F13 } else { Code::PrintScreen }
 }
 
 fn to_hotkey(info: &HotkeyInfo) -> Option<HotKey> {
@@ -650,6 +656,15 @@ mod tests {
     use super::*;
     use sharex_core::input_key::InputKey;
     use sharex_core::HotkeyType;
+
+    /// On macOS a Print Screen hotkey registers on F13, where a PC keyboard's Print Screen arrives (D158, #1497).
+    #[test]
+    fn print_screen_registers_on_f13_on_macos() {
+        let ctrl_print = HotkeyInfo::new(InputKey(InputKey::CONTROL | InputKey::PRINT_SCREEN));
+        let expected = if cfg!(target_os = "macos") { Code::F13 } else { Code::PrintScreen };
+        assert_eq!(to_hotkey(&ctrl_print), Some(HotKey::new(Some(Modifiers::CONTROL), expected)));
+        assert_eq!(code(124), Some(Code::F13));
+    }
 
     #[test]
     fn the_repeat_limit_is_one_timer_for_every_hotkey() {
