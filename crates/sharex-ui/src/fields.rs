@@ -24,21 +24,30 @@ pub fn checkered(base: Rgba8, alt: Rgba8) -> impl IntoElement {
 /// `origin`. A brush fills a `Border`'s background under its border, so its tiles start at the border's outer edge,
 /// one border width before an absolute child's bounds.
 pub fn paint_checkered(bounds: Bounds<gpui::Pixels>, origin: gpui::Point<gpui::Pixels>, base: Rgba8, alt: Rgba8, window: &mut Window) {
-    const CELL: f32 = 15.0;
     window.paint_quad(fill(bounds, hsla(base)));
+    for cell in checkered_cells(bounds, origin) {
+        window.paint_quad(fill(cell, hsla(alt)));
+    }
+}
+
+/// The `alt` squares of [`paint_checkered`] inside `bounds`: 15px, the first at `origin`, every other one along a row
+/// and a column, cut to `bounds`.
+fn checkered_cells(bounds: Bounds<gpui::Pixels>, origin: gpui::Point<gpui::Pixels>) -> Vec<Bounds<gpui::Pixels>> {
+    const CELL: f32 = 15.0;
     let (ox, oy) = (f32::from(origin.x), f32::from(origin.y));
     let first_col = ((f32::from(bounds.origin.x) - ox) / CELL).floor() as i32;
     let first_row = ((f32::from(bounds.origin.y) - oy) / CELL).floor() as i32;
     let last_col = ((f32::from(bounds.right()) - ox) / CELL).ceil() as i32;
     let last_row = ((f32::from(bounds.bottom()) - oy) / CELL).ceil() as i32;
+    let mut cells = Vec::new();
     for y in first_row..last_row {
         for x in first_col..last_col {
             if (x + y).rem_euclid(2) == 0 {
-                let b = Bounds::new(point(px(ox + x as f32 * CELL), px(oy + y as f32 * CELL)), size(px(CELL), px(CELL))).intersect(&bounds);
-                window.paint_quad(fill(b, hsla(alt)));
+                cells.push(Bounds::new(point(px(ox + x as f32 * CELL), px(oy + y as f32 * CELL)), size(px(CELL), px(CELL))).intersect(&bounds));
             }
         }
     }
+    cells
 }
 
 /// A toolbar `Button` with an icon and a `TextBlock` (spacing 8), 40px tall; `active` draws the accent fill. The icon
@@ -367,7 +376,33 @@ pub fn input(state: &gpui::Entity<gpui::component::input::InputState>) -> gpui::
 
 #[cfg(test)]
 mod tests {
-    use super::{edit_combo_width, icon_spacing_and_trailing};
+    use super::{checkered_cells, edit_combo_width, icon_spacing_and_trailing};
+    use gpui::{point, px, size, Bounds};
+
+    #[test]
+    fn checkered_tiles_start_at_the_border_edge_and_are_cut_to_the_bounds() {
+        // The Image effects preview: a 1px border, so the tiles start one pixel before the canvas. Measured on the C#
+        // window (#1470): the first square runs from the border's pixel to 14px inside it, the next starts 15 later.
+        let bounds = Bounds::new(point(px(101.0), px(51.0)), size(px(40.0), px(20.0)));
+        let cells = checkered_cells(bounds, point(px(100.0), px(50.0)));
+        let rects: Vec<(f32, f32, f32, f32)> =
+            cells.iter().map(|b| (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))).collect();
+        assert_eq!(
+            rects,
+            vec![
+                (101.0, 51.0, 14.0, 14.0),
+                (130.0, 51.0, 11.0, 14.0),
+                (115.0, 65.0, 15.0, 6.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn checkered_tiles_from_the_bounds_corner_start_with_a_whole_square() {
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(30.0), px(30.0)));
+        let cells = checkered_cells(bounds, bounds.origin);
+        assert_eq!(cells, vec![Bounds::new(point(px(0.0), px(0.0)), size(px(15.0), px(15.0))), Bounds::new(point(px(15.0), px(15.0)), size(px(15.0), px(15.0)))]);
+    }
 
     /// Device pixels of the gap after the icon box and the room after the text, at `scale`.
     fn device(size: f32, spacing: f32, scale: f32) -> (f32, f32) {
