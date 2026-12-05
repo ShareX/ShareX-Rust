@@ -10,7 +10,7 @@
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
-use crate::image_resizer_window::{image_count_text, path_text, row_label, section_heading, tool_panel};
+use crate::image_resizer_window::{cut_label, image_count_text, path_text, section_heading, tool_panel};
 use crate::image_thumbnailer_window::ThumbnailList;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -466,7 +466,7 @@ impl AnimatedGifMakerWindow {
     }
 
     fn options(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let row = |label: &'static str, control: gpui::AnyElement| div().flex().items_center().gap(px(10.0)).child(row_label(label, p).w(px(110.0)).flex_none()).child(control);
+        let row = |label: &'static str, control: gpui::AnyElement| div().flex().items_center().gap(px(10.0)).child(cut_label(label, 110.0, p)).child(control);
         let unit = tr(s::NetworkMonitorViewModel_Milliseconds).replace("{0:0}", "").trim().to_string();
         let this = cx.entity().downgrade();
         let animation = tool_panel(p)

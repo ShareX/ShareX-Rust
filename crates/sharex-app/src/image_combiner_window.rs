@@ -7,7 +7,7 @@
 //! writes them back to the shared options object.
 
 use sharex_ui::fonts::TextFont as _;
-use crate::image_resizer_window::{is_nav_modifiers, is_select_all_key, row_label, section_heading, tool_panel, ImageList};
+use crate::image_resizer_window::{cut_label, is_nav_modifiers, is_select_all_key, section_heading, tool_panel, ImageList};
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -564,7 +564,7 @@ impl ImageCombinerWindow {
 
     fn layout_panel(&self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &theme.palette;
-        let label = |text: &'static str| row_label(text, p).w(px(120.0)).flex_none();
+        let label = |text: &'static str| cut_label(text, 120.0, p);
         let radio = |orientation: ImageCombinerOrientation, text: &'static str, cx: &mut Context<Self>| {
             let entity = cx.entity().downgrade();
             radio_button(("combine-orientation", orientation.index()), text, RadioContent::TextBlock, div().font_weight(FontWeight::NORMAL).child(text), self.options.orientation == orientation, p, move |window, cx| {
