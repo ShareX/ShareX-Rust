@@ -12,6 +12,9 @@ const ERR_SEC_ITEM_NOT_FOUND: i32 = 44;
 /// The most bytes of a secret one item gets. `security -i` reads lines of 4096 bytes and splits a longer one, and the
 /// secret is sent as hex beside the names, so a longer secret (OneDrive's tokens are) is kept in parts.
 const PART_MAX: usize = 1800;
+/// A `security -i` line, with its newline, must be shorter than this: a longer one is split, and what was read of it
+/// would save a cut-off secret over the old one.
+const SECURITY_LINE_LIMIT: usize = 4096;
 /// The value of an item whose secret is in parts: this, the parts' tag, `$` and their number.
 const PARTS_PREFIX: &str = "$ShareXKeychainParts$";
 
@@ -76,6 +79,9 @@ trait Items {
 fn part_accounts(account: &str, value: &[u8]) -> Vec<String> {
     let named = || {
         let (tag, count) = std::str::from_utf8(value).ok()?.strip_prefix(PARTS_PREFIX)?.split_once('$')?;
+        if tag.len() != 8 || !tag.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return None;
+        }
         let count: usize = count.parse().ok().filter(|n| (1..=64).contains(n))?;
         Some((0..count).map(|i| format!("{account}#{tag}#{i}")).collect())
     };
@@ -188,8 +194,24 @@ fn tool_get(service: &str, account: &str) -> Result<Option<Vec<u8>>, OsSecretErr
     Err(OsSecretError::Backend(format!("security find-generic-password failed: {stderr}")))
 }
 
+/// The `security -i` line that saves `secret`, or `Unavailable` when the tool could not read it whole (a long service
+/// or account name; a long secret is already in parts).
+fn add_password_line(service: &str, account: &str, secret: &[u8]) -> Result<String, OsSecretError> {
+    let hex_secret: String = secret.iter().map(|b| format!("{b:02x}")).collect();
+    let line = format!(
+        "add-generic-password -U -s {} -a {} -X {hex_secret}\n",
+        quote_security_arg(service),
+        quote_security_arg(account)
+    );
+    if line.len() >= SECURITY_LINE_LIMIT {
+        return Err(OsSecretError::Unavailable("the keychain entry is too long for /usr/bin/security".into()));
+    }
+    Ok(line)
+}
+
 fn tool_set(service: &str, account: &str, secret: &[u8]) -> Result<(), OsSecretError> {
     // Use interactive mode (`security -i`) so the secret is sent over stdin and never appears in argv.
+    let cmd = add_password_line(service, account, secret)?;
     let mut child = Command::new("/usr/bin/security")
         .arg("-i")
         .stdin(Stdio::piped())
@@ -198,12 +220,6 @@ fn tool_set(service: &str, account: &str, secret: &[u8]) -> Result<(), OsSecretE
         .spawn()
         .map_err(|e| OsSecretError::Unavailable(format!("cannot run /usr/bin/security: {e}")))?;
 
-    let hex_secret: String = secret.iter().map(|b| format!("{b:02x}")).collect();
-    let cmd = format!(
-        "add-generic-password -U -s {} -a {} -X {hex_secret}\n",
-        quote_security_arg(service),
-        quote_security_arg(account)
-    );
     if let Some(mut stdin) = child.stdin.take() {
         stdin
             .write_all(cmd.as_bytes())
@@ -215,11 +231,12 @@ fn tool_set(service: &str, account: &str, secret: &[u8]) -> Result<(), OsSecretE
     if out.status.success() {
         return Ok(());
     }
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    if is_interaction_not_allowed(out.status.code(), &stderr) {
-        return Err(OsSecretError::Unavailable(format!("keychain interaction not allowed: {stderr}")));
+    // What the tool wrote is never repeated: it can quote the line it read, which holds the secret.
+    let code = out.status.code();
+    if is_interaction_not_allowed(code, &String::from_utf8_lossy(&out.stderr)) {
+        return Err(OsSecretError::Unavailable("keychain interaction not allowed".into()));
     }
-    Err(OsSecretError::Backend(format!("security add-generic-password failed: {stderr}")))
+    Err(OsSecretError::Backend(format!("security add-generic-password failed (exit code {code:?})")))
 }
 
 fn tool_delete(service: &str, account: &str) -> Result<(), OsSecretError> {
@@ -294,24 +311,43 @@ mod tests {
         let mut keychain = Fake::default();
         // Two-byte characters, one of which is split between two parts.
         let long = format!("a{}", "\u{e9}".repeat(PART_MAX));
-        set_secret(&mut keychain, "k", long.as_bytes(), "t1").unwrap();
+        set_secret(&mut keychain, "k", long.as_bytes(), "00000001").unwrap();
         assert_eq!(keychain.items.len(), 4, "the item and three parts");
         assert_eq!(get_secret(&mut keychain, "k").unwrap().as_deref(), Some(long.as_str()));
 
         // A failed save leaves the old secret and no new parts.
-        keychain.fail_set_of = Some("#t2#1");
-        assert!(set_secret(&mut keychain, "k", &[b'b'; PART_MAX + 1], "t2").is_err());
+        keychain.fail_set_of = Some("#00000002#1");
+        assert!(set_secret(&mut keychain, "k", &[b'b'; PART_MAX + 1], "00000002").is_err());
         assert_eq!(keychain.items.len(), 4);
         assert_eq!(get_secret(&mut keychain, "k").unwrap().as_deref(), Some(long.as_str()));
 
         keychain.fail_set_of = None;
-        set_secret(&mut keychain, "k", &[b'c'; PART_MAX + 1], "t3").unwrap();
+        set_secret(&mut keychain, "k", &[b'c'; PART_MAX + 1], "00000003").unwrap();
         assert_eq!(keychain.items.len(), 3, "the old parts are gone");
-        set_secret(&mut keychain, "k", b"short", "t4").unwrap();
+        set_secret(&mut keychain, "k", b"short", "00000004").unwrap();
         assert_eq!(keychain.items.len(), 1);
-        set_secret(&mut keychain, "k", long.as_bytes(), "t5").unwrap();
+        set_secret(&mut keychain, "k", long.as_bytes(), "00000005").unwrap();
         delete_secret(&mut keychain, "k").unwrap();
         assert!(keychain.items.is_empty());
+    }
+
+    #[test]
+    fn a_line_the_tool_would_split_is_refused() {
+        let line = |account: usize| add_password_line("ShareX", &"a".repeat(account), b"secret");
+        let overhead = line(0).unwrap().len();
+        assert_eq!(line(SECURITY_LINE_LIMIT - 1 - overhead).unwrap().len(), SECURITY_LINE_LIMIT - 1);
+        assert!(matches!(line(SECURITY_LINE_LIMIT - overhead), Err(OsSecretError::Unavailable(_))));
+        // A full part under an account as long as ShareX's fits.
+        let account = format!("UploadersConfig:{}#00000000#63", "0".repeat(32));
+        assert!(add_password_line("ShareX", &account, &[b'a'; PART_MAX]).is_ok());
+    }
+
+    #[test]
+    fn only_a_marker_shaped_as_ours_names_parts() {
+        assert_eq!(part_accounts("k", b"$ShareXKeychainParts$0a1b2c3d$2"), ["k#0a1b2c3d#0", "k#0a1b2c3d#1"]);
+        for other in ["0A1B2C3D$2", "0a1b2c3$2", "0a1b2c3d4$2", "0a1b2c3g$2", "$2", "0a1b2c3d$0", "0a1b2c3d$65"] {
+            assert!(part_accounts("k", format!("{PARTS_PREFIX}{other}").as_bytes()).is_empty(), "{other}");
+        }
     }
 
     #[test]
