@@ -66,7 +66,7 @@ pub enum Row {
     TextButtons { get: Get<String>, set: Set<String>, buttons: Vec<(SharedString, Action)>, spacing: f32, height: Option<f32>, enabled: Option<Get<bool>> },
     Hint(SharedString),
     /// A button showing the current value that opens a menu (`TaskMenu`, `TaskFlagsMenu`, `DestinationMenu`).
-    Menu { label: Option<SharedString>, icon: Get<&'static str>, text: Get<SharedString>, menu: Rc<dyn Fn(&App) -> Vec<crate::flyout::FlyoutEntry>>, min_width: f32, enabled: Option<Get<bool>> },
+    Menu { label: Option<SharedString>, icon: Get<&'static str>, text: Get<SharedString>, menu: Rc<dyn Fn(&App) -> Vec<crate::flyout::FlyoutEntry>>, min_width: f32, context: bool, enabled: Option<Get<bool>> },
     /// A color (`ColorPickerDropdown`): a button with a swatch that opens the color picker under it. Changes apply
     /// live.
     Color { label: Option<SharedString>, get: Get<Rgba8>, set: Set<Rgba8>, enabled: Option<Get<bool>> },
@@ -297,7 +297,17 @@ impl Row {
         min_width: f32,
         menu: impl Fn(&App) -> Vec<crate::flyout::FlyoutEntry> + 'static,
     ) -> Self {
-        Row::Menu { label, icon: Rc::new(icon), text: Rc::new(text), menu: Rc::new(menu), min_width, enabled: None }
+        Row::Menu { label, icon: Rc::new(icon), text: Rc::new(text), menu: Rc::new(menu), min_width, context: false, enabled: None }
+    }
+
+    /// A [`Row::menu`] that opens a plain `ContextMenu` (34px items with padding 12,8, the accent on hover:
+    /// [`crate::flyout::FlyoutMenu::context`]) rather than the compact menu of `compact-menu-item`s, as C#'s
+    /// `TaskMenu` does. No change for other rows.
+    pub fn context_menu(self) -> Self {
+        match self {
+            Row::Menu { label, icon, text, menu, min_width, enabled, .. } => Row::Menu { label, icon, text, menu, min_width, context: true, enabled },
+            row => row,
+        }
     }
 
     pub fn color(label: impl Into<SharedString>, get: impl Fn(&App) -> Rgba8 + 'static, set: impl Fn(Rgba8, &mut App) + 'static) -> Self {
@@ -381,7 +391,7 @@ impl Row {
         match self {
             Row::Check { label, get, set, .. } => Row::Check { label, get, set, enabled: e },
             Row::Combo { label, options, get, set, min_width, leading, .. } => Row::Combo { label, options, get, set, enabled: e, min_width, leading },
-            Row::Menu { label, icon, text, menu, min_width, .. } => Row::Menu { label, icon, text, menu, min_width, enabled: e },
+            Row::Menu { label, icon, text, menu, min_width, context, .. } => Row::Menu { label, icon, text, menu, min_width, context, enabled: e },
             Row::Text { label, get, set, password, code_menu, .. } => Row::Text { label, get, set, password, code_menu, enabled: e },
             Row::TextArea { label, get, set, min_height, .. } => Row::TextArea { label, get, set, min_height, enabled: e },
             Row::Number { label, min, max, step, single, read_back, get, set, suffix, .. } => Row::Number { label, min, max, step, single, read_back, get, set, suffix, enabled: e },
@@ -1304,7 +1314,8 @@ impl SettingsView {
                 }
                 row.into_any_element()
             }
-            Row::Menu { label, icon: get_icon, text, menu, min_width, enabled } => {
+            Row::Menu { label, icon: get_icon, text, menu, min_width, context, enabled } => {
+                let context = *context;
                 let enabled = enabled.as_ref().is_none_or(|e| e(cx));
                 let fg = if enabled { p.text } else { crate::controls::disabled_foreground(&p) };
                 // The value is a `TextBlock`, which keeps its colour when the button is disabled.
@@ -1328,7 +1339,20 @@ impl SettingsView {
                     .flex()
                     .items_center()
                     .gap(px(7.0))
-                    .child(icon(get_icon(cx), 16.0, if enabled { p.accent_icon } else { fg }))
+                    // `CreateAccentMenuIcon`: a 16px icon in an 18px wide `IconPresenter` (rounded up to whole device
+                    // pixels, 23 at 125%), centred in it, then the `ColumnSpacing="7"` before the text, as Avalonia's
+                    // `Grid` places that column (#1436).
+                    .child({
+                        let scale = crate::border::scale();
+                        let width = crate::layout_round::round_up(18.0, scale);
+                        div()
+                            .w(px(width))
+                            .mr(px(crate::layout_round::grid_columns(&[width, 0.0], 7.0, scale).0[0] - 7.0))
+                            .flex_none()
+                            .flex()
+                            .justify_center()
+                            .child(icon(get_icon(cx), 16.0, if enabled { p.accent_icon } else { fg }))
+                    })
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().font_weight(FontWeight::NORMAL).text_color(hsla(value_fg)).child(shown))
                     .child(crate::controls::button_icon(sharex_icons::app::CHEVRON_DOWN, 14.0, false, enabled, &p))
                     .when(enabled, |d| {
@@ -1340,13 +1364,19 @@ impl SettingsView {
                                 let build = menu.clone();
                                 let on_change = v.on_change.clone();
                                 let flyout = cx.new(|_| {
-                                    crate::flyout::FlyoutMenu::new(format!("{k}-flyout"), move |cx| build(cx), move |_, cx| {
+                                    let on_close = move |_: &mut Window, cx: &mut App| {
                                         on_change(cx);
                                         entity.update(cx, |v, cx| {
                                             v.open_menu = None;
                                             cx.notify();
                                         })
-                                    })
+                                    };
+                                    let id = format!("{k}-flyout");
+                                    if context {
+                                        crate::flyout::FlyoutMenu::context(id, move |cx| build(cx), on_close)
+                                    } else {
+                                        crate::flyout::FlyoutMenu::new(id, move |cx| build(cx), on_close)
+                                    }
                                 });
                                 v.open_menu = Some((k.clone(), flyout));
                             }

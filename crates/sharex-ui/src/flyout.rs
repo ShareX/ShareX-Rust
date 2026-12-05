@@ -1138,7 +1138,7 @@ impl Render for FlyoutMenu {
         let (focus_primary, focus_secondary) = crate::focus::focus_colors(&p);
         let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
         let full = self.full;
-        let any_toggles = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle != Toggle::None));
+        let any_toggles = any_checked(&entries);
         let (any_look_toggles, look_icons) = look.as_ref().map_or((false, false), |l| look_columns(&entries, l));
         let any_icons = has_icons(&entries);
         let (header_width, gesture_width) = match &look {
@@ -1690,6 +1690,13 @@ pub fn dismiss_layer(kind: crate::dismiss::Kind, on_close: impl Fn(&mut Window, 
 
 /// Whether an item of the menu has an icon. Without any, the icon column is left out, as the `MenuItem` template's
 /// shared icon column collapses when no item shows an icon (the destination menus).
+/// Whether the menu has its toggle column: Fluent's `MenuItem` shows `PART_ToggleIconPresenter` only while the item is
+/// checked (`:checked:toggle`, `:checked:radio`), in an `Auto` column the items share, so the column is there only when an
+/// item is checked; a radio group with none of its items checked has none (#1436: the hotkey task menu's root).
+fn any_checked(entries: &[FlyoutEntry]) -> bool {
+    entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle.checked()))
+}
+
 fn has_icons(entries: &[FlyoutEntry]) -> bool {
     entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if !matches!(i.icon, EntryIcon::None)))
 }
@@ -1843,7 +1850,7 @@ fn measure_menu(entries: &[FlyoutEntry], style: Style, trim_toggle: bool, scale:
     let width_of = |s: &str, size: f32, weight: FontWeight| -> f32 { shaper.width(s, &gpui::Font { weight, ..crate::fonts::font(theme.font_family) }, size) };
     let content_width_of = |s: &str, size: f32, weight: FontWeight| -> f32 { shaper.width(s, &gpui::Font { weight, ..crate::fonts::font(theme.content_font_family) }, size) };
     let any_children = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.children.is_some()));
-    let any_toggles = entries.iter().any(|e| matches!(e, FlyoutEntry::Item(i) if i.toggle != Toggle::None));
+    let any_toggles = any_checked(entries);
     // The header column is as wide as the widest header, and the input gesture column, which the items share
     // (`SharedSizeGroup="MenuItemIGT"`), as wide as the widest gesture.
     let header = entries

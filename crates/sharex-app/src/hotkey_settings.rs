@@ -21,6 +21,7 @@ use sharex_ui::escape::{self, Escape};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu, Toggle};
 use sharex_ui::{hsla, icon, Theme};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// How long after a capture ends the key that ended it can still arrive (see `HotkeySettingsWindow::capture_ended`).
@@ -135,6 +136,23 @@ fn closing(_: &mut Window, cx: &mut App) -> bool {
 }
 
 /// `HotkeyType` category names (`EnumExtensions.HotkeyType_Category_*`).
+/// The task menu of a hotkey (`OnTaskSelectorClick`) and of a hotkey's Task settings (`TaskMenu`): None, then a
+/// submenu per category, each job a radio item checked when it is `current`. `pick` runs with the chosen job.
+pub(crate) fn job_entries(current: Option<HotkeyType>, pick: impl Fn(HotkeyType, &mut App) + 'static) -> Vec<FlyoutEntry> {
+    let pick = Rc::new(pick);
+    let item = move |job: HotkeyType| {
+        let pick = pick.clone();
+        FlyoutEntry::item(sharex_core::text::hotkey_type_description(job), crate::menus::job_icon(job), move |cx| pick(job, cx)).toggle(Toggle::Radio(current == Some(job)))
+    };
+    let mut entries = vec![item(HotkeyType::None)];
+    for category in [HotkeyCategory::Upload, HotkeyCategory::ScreenCapture, HotkeyCategory::ScreenRecord, HotkeyCategory::Tools, HotkeyCategory::Other] {
+        let jobs: Vec<HotkeyType> = HotkeyType::ALL.iter().copied().filter(|j| j.category() == category).collect();
+        let item = item.clone();
+        entries.push(FlyoutEntry::parent(category_name(category), "", move |_| jobs.iter().map(|j| item(*j)).collect()));
+    }
+    entries
+}
+
 pub(crate) fn category_name(c: HotkeyCategory) -> &'static str {
     match c {
         HotkeyCategory::Upload => tr(h::HotkeyType_Category_Upload),
@@ -155,33 +173,24 @@ impl HotkeySettingsWindow {
     fn open_task_menu(&mut self, index: usize, cx: &mut Context<Self>) {
         let entity = cx.entity();
         let close = entity.clone();
+        // A plain `ContextMenu` (`OnTaskSelectorClick`), not the main window's compact menus: 34px items with padding
+        // 12,8 and the accent on hover (#1436).
         let menu = cx.new(|_| {
-            FlyoutMenu::new(
+            FlyoutMenu::context(
                 format!("task-menu-{index}"),
                 move |cx| {
                     let current = AppState::get(cx).hotkeys.hotkeys.get(index).map(|h| h.task_settings.job);
                     let entity = entity.clone();
-                    let item = move |job: HotkeyType| {
-                        let entity = entity.clone();
-                        FlyoutEntry::item(sharex_core::text::hotkey_type_description(job), crate::menus::job_icon(job), move |cx| {
-                            if let Some(h) = AppState::get_mut(cx).hotkeys.hotkeys.get_mut(index) {
-                                h.task_settings.job = job;
-                            }
-                            hotkeys_changed(cx);
-                            entity.update(cx, |v, cx| {
-                                v.task_menu = None;
-                                cx.notify();
-                            });
-                        })
-                        .toggle(Toggle::Radio(current == Some(job)))
-                    };
-                    let mut entries = vec![item(HotkeyType::None)];
-                    for category in [HotkeyCategory::Upload, HotkeyCategory::ScreenCapture, HotkeyCategory::ScreenRecord, HotkeyCategory::Tools, HotkeyCategory::Other] {
-                        let jobs: Vec<HotkeyType> = HotkeyType::ALL.iter().copied().filter(|j| j.category() == category).collect();
-                        let item = item.clone();
-                        entries.push(FlyoutEntry::parent(category_name(category), "", move |_| jobs.iter().map(|j| item(*j)).collect()));
-                    }
-                    entries
+                    job_entries(current, move |job, cx| {
+                        if let Some(h) = AppState::get_mut(cx).hotkeys.hotkeys.get_mut(index) {
+                            h.task_settings.job = job;
+                        }
+                        hotkeys_changed(cx);
+                        entity.update(cx, |v, cx| {
+                            v.task_menu = None;
+                            cx.notify();
+                        });
+                    })
                 },
                 move |_, cx| {
                     close.update(cx, |v, cx| {
