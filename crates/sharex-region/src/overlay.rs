@@ -165,8 +165,9 @@ pub fn remember_gpui_scale(cx: &gpui::App) -> Option<f32> {
 
 /// The capture's monitors ([`sharex_capture::monitors`]) in GPUI's units, for the windows that place themselves from
 /// a monitor's `logical` rectangle and `scale_factor` (the Actions toolbar, toasts, the tray menu, Pin to screen, the
-/// recording bar and the recording border's window where there's no layer shell), where no `App` is at hand: [`rescale_monitors`] with the scale [`remember_gpui_scale`] measured.
-/// The same list as the capture's on Windows, macOS and Wayland, and on X11 where GPUI and xcap agree on the scale.
+/// recording bar and the recording border's window where there's no layer shell), where no `App` is at hand:
+/// [`rescale_monitors`] with the scale [`remember_gpui_scale`] measured. The same list as the capture's on Windows,
+/// macOS and Wayland, and on X11 where GPUI and xcap agree on the scale.
 pub fn gpui_monitors() -> anyhow::Result<Vec<sharex_capture::MonitorInfo>> {
     let mut monitors = sharex_capture::monitors()?;
     rescale_to_remembered(&mut monitors);

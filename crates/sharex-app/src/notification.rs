@@ -2119,8 +2119,9 @@ mod tests {
         // A panel's work area comes first.
         let work = r(960.0, 0.0, 960.0, 525.0);
         assert_eq!(toast_area(Some(work), (960.0, 0.0, 960.0, 540.0), None, true), work);
-        // One monitor: the X screen is the monitor, and its bounds are kept as before.
-        assert_eq!(toast_area(None, (0.0, 0.0, 960.0, 540.0), screen.map(|_| r(0.0, 0.0, 960.0, 540.0)), true), r(0.0, 0.0, 960.0, 540.0));
+        // One monitor: the X screen is the monitor (xcap's rounding can leave it a pixel off), and the screen's bounds
+        // are kept as before.
+        assert_eq!(toast_area(None, (0.0, 0.0, 960.0, 540.0), Some(r(0.0, 0.0, 961.0, 540.0)), true), r(0.0, 0.0, 961.0, 540.0));
         // Windows, macOS and Wayland: the display's visible bounds (without the taskbar or the Dock), as before.
         let visible = r(0.0, 0.0, 1536.0, 824.0);
         assert_eq!(toast_area(None, (0.0, 0.0, 1536.0, 864.0), Some(visible), false), visible);
