@@ -684,8 +684,11 @@ impl PhotoEditorWindow {
             WindowBounds::Fullscreen(_) => layout::save_window_state(&mut self.settings, WindowShown::Other),
             // X11 restored before its normal geometry came: GPUI reports where it goes back to, tracked above.
             WindowBounds::Windowed(b) if frame.is_some() && b != window.bounds() && x11_maximized != Some(true) => {
-                if let Some(restore) = self.normal_placement {
-                    layout::save_window_state(&mut self.settings, restore);
+                match self.normal_placement {
+                    Some(restore) => layout::save_window_state(&mut self.settings, restore),
+                    // No normal placement seen: the saved one stays, no longer maximized.
+                    None if self.settings.remember_window_state => self.settings.window_state.is_maximized = false,
+                    None => {}
                 }
             }
             WindowBounds::Windowed(b) if x11_maximized != Some(true) => layout::save_window_state(&mut self.settings, normal(b)),

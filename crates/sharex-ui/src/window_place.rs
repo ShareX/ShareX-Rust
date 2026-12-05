@@ -254,6 +254,9 @@ pub struct NormalFrames {
     seen: [Option<SeenFrame>; 4],
 }
 
+/// The most a window's frame reaches above or left of its client area, in desktop pixels.
+const DECORATION: i32 = 256;
+
 /// GPUI's bounds of a normal window and its frame's position then.
 type SeenFrame = (Bounds<Pixels>, (i32, i32));
 
@@ -274,9 +277,15 @@ impl NormalFrames {
         if let Some((_, frame)) = seen().find(|(b, _)| *b == restore) {
             return Some(*frame);
         }
-        let (bounds, frame) = seen().next()?;
+        // Otherwise the frame's offset from GPUI's origin. That origin is in desktop coordinates after a synthetic
+        // `ConfigureNotify` (the frame sits a border and a title bar above and left of the client), but inside the
+        // frame after a real one that didn't resize, which gives an offset as far out as the frame itself: only an
+        // offset the size of a frame's decoration is used.
         let px = |v: Pixels| (f32::from(v) * scale).round() as i32;
-        Some((frame.0 - px(bounds.origin.x) + px(restore.origin.x), frame.1 - px(bounds.origin.y) + px(restore.origin.y)))
+        let offset = |(b, f): &SeenFrame| (f.0 - px(b.origin.x), f.1 - px(b.origin.y));
+        let decoration = |d: i32| (-DECORATION..=DECORATION / 4).contains(&d);
+        let (dx, dy) = seen().map(offset).find(|&(dx, dy)| decoration(dx) && decoration(dy))?;
+        Some((px(restore.origin.x) + dx, px(restore.origin.y) + dy))
     }
 }
 
@@ -635,6 +644,21 @@ mod tests {
         frames.note(b(100.0, 100.0, 400.0, 300.0), (190, 170));
         assert_eq!(frames.frame_of(b(150.0, 120.0, 500.0, 400.0), 2.0), Some((290, 210)));
         assert_eq!(NormalFrames::default().frame_of(b(0.0, 0.0, 1.0, 1.0), 1.0), None);
+    }
+
+    #[test]
+    fn x11_frame_offset_skips_an_origin_inside_the_frame() {
+        let mut frames = NormalFrames::default();
+        // Root coordinates: the frame 4 left and 28 up of the client.
+        frames.note(b(296.0, 228.0, 400.0, 300.0), (292, 200));
+        // A real ConfigureNotify that didn't resize: GPUI's origin is the client's place inside the frame.
+        frames.note(b(4.0, 28.0, 400.0, 300.0), (292, 200));
+        assert_eq!(frames.frame_of(b(500.0, 400.0, 640.0, 480.0), 1.0), Some((496, 372)));
+        // Only origins inside the frame: no offset to trust, the last normal placement stays.
+        let mut inside = NormalFrames::default();
+        inside.note(b(4.0, 28.0, 400.0, 300.0), (292, 200));
+        assert_eq!(inside.frame_of(b(500.0, 400.0, 640.0, 480.0), 1.0), None);
+        assert_eq!(x11_normal_of(gpui::WindowBounds::Maximized(b(500.0, 400.0, 640.0, 480.0)), b(0.0, 0.0, 1920.0, 1032.0), (0, 0), true, 1.0, &mut inside), X11Normal::Keep);
     }
 
     #[test]
