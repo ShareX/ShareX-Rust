@@ -146,20 +146,7 @@ pub(crate) fn match_layer_monitor(region: PixelRect, cx: &App) -> Option<LayerMo
         .unwrap_or(0);
     let mon = &monitors[idx];
     let displays = cx.displays();
-    let monitor_rects: Vec<(f32, f32, f32, f32)> = monitors.iter().map(|m| m.logical).collect();
-    let display_rects: Vec<(f32, f32, f32, f32)> = displays
-        .iter()
-        .map(|d| {
-            let b = d.bounds();
-            (
-                f32::from(b.origin.x),
-                f32::from(b.origin.y),
-                f32::from(b.size.width),
-                f32::from(b.size.height),
-            )
-        })
-        .collect();
-    let matched = sharex_region::match_displays(&monitor_rects, &display_rects);
+    let matched = sharex_region::overlay::match_monitors(&monitors, &displays);
     let display_id = matched
         .get(idx)
         .and_then(|d| *d)
