@@ -10,12 +10,16 @@
 //!
 //! Compiled for macOS but not yet run on a Mac (#1178).
 
-use crate::inspect_window::{Handle, ListedWindow, Rect, WindowDetails};
+use crate::inspect_window::{Handle, ListedWindow, Rect, StyleRows, WindowDetails};
 use image::RgbaImage;
 use sharex_capture::WindowInfo;
 
 /// Whether Always on top and Opacity can change another application's window.
 pub const CAN_CHANGE_WINDOWS: bool = false;
+/// Pick control picks the window (#1332).
+pub const CAN_PICK_CONTROLS: bool = true;
+/// macOS windows have no Win32 styles, so their rows aren't shown (they read `WS_OVERLAPPED`).
+pub const STYLE_ROWS: StyleRows = StyleRows::None;
 
 fn all() -> Vec<WindowInfo> {
     sharex_capture::windows()
@@ -41,8 +45,9 @@ fn listed(windows: Vec<WindowInfo>, ignored: Handle) -> Vec<ListedWindow> {
 }
 
 /// The frontmost window under a desktop pixel; there are no controls to pick, so `top_level` changes nothing.
-pub fn window_at_point(x: i32, y: i32, _top_level: bool) -> Handle {
-    at_point(&all(), x, y)
+pub fn window_at_point(x: i32, y: i32, _top_level: bool, ignored: Handle) -> Handle {
+    let found = at_point(&all(), x, y);
+    if found == ignored { 0 } else { found }
 }
 
 fn at_point(windows: &[WindowInfo], x: i32, y: i32) -> Handle {

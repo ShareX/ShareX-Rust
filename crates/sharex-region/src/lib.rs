@@ -13,7 +13,7 @@ pub mod selection;
 mod transparent;
 
 pub use transparent::select_transparent_region;
-pub use overlay::{image_scale, layer_shell_unsupported, match_displays, overlay_style, overlay_window_kind, overlay_window_options, session_is_wayland, OverlayStyle};
+pub use overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_displays, overlay_bounds, overlay_style, overlay_window_kind, overlay_window_options, session_is_wayland, OverlayStyle};
 
 use gpui::{
     canvas, div, point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Corners, CursorStyle,
@@ -306,6 +306,8 @@ pub struct RegionCapture {
     completion: Option<Completion>,
     /// Cancels the capture when a compositor closes one overlay by itself.
     close_watch: Option<gpui::Subscription>,
+    /// The keyboard the overlay under the pointer took on X11, given back as the capture ends.
+    keyboard: Option<sharex_ui::native::TakenKeyboard>,
     toolbar_layout: ToolbarLayout,
     color_picker: Option<toolbar::OpenColorPicker>,
     font_picker: Option<toolbar::OpenFontPicker>,
@@ -493,10 +495,15 @@ impl RegionCapture {
         options.editor_options = Some(self.editor.options.clone());
         // Nothing left to watch: drop the window-closed subscription (it holds this entity's weak handle only).
         self.close_watch.take();
+        let keyboard = self.keyboard.take();
         if let Some(done) = self.completion.take() {
             cx.defer(move |cx| {
                 for h in handles {
                     let _ = h.update(cx, |_, window, _| window.remove_window());
+                }
+                // Before `done`, which can open a window (the editor) that the window manager then focuses.
+                if let Some(keyboard) = keyboard {
+                    keyboard.give_back();
                 }
                 done(result, &options, cx);
             });
@@ -1587,6 +1594,18 @@ impl Render for RegionCapture {
             move |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |_, hitbox, window, _| {
                 frame.paint(&hitbox, window);
+                // X11: a press on another monitor's overlay (a text box there) takes the keyboard to that overlay,
+                // before any element handles the press, as Windows activates the overlay pressed on.
+                let v = paint_entity.clone();
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        v.update(cx, |this, _| {
+                            if let Some(keyboard) = this.keyboard.as_mut() {
+                                keyboard.move_to(window);
+                            }
+                        });
+                    }
+                });
                 let v = paint_entity.clone();
                 let hb = hitbox.clone();
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
@@ -2103,6 +2122,7 @@ fn start_with(
             popup: None,
             completion: Some(Box::new(done)),
             close_watch: None,
+            keyboard: None,
             toolbar_layout,
             color_picker: None,
             font_picker: None,
@@ -2135,14 +2155,13 @@ fn start_with(
         .collect();
     let monitor_rects: Vec<(f32, f32, f32, f32)> = monitors.iter().map(|m| m.logical).collect();
     let matched = match_displays(&monitor_rects, &display_rects);
-    let mut style = overlay_style(std::env::consts::OS, session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref()));
+    let wayland = session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref());
+    let mut style = overlay_style(std::env::consts::OS, wayland);
+    let x_screens = displays_are_x_screens(std::env::consts::OS, wayland);
     let single_monitor = monitors.len() == 1;
     for (index, monitor) in monitors.iter().enumerate() {
         let display = matched[index].map(|i| &displays[i]);
-        let bounds = display.map(|d| d.bounds()).unwrap_or_else(|| {
-            let (x, y, w, h) = monitor.logical;
-            Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
-        });
+        let bounds = overlay_bounds(monitor.logical, display.map(|d| d.bounds()), x_screens);
         // Layer surfaces: the output's logical size (`monitor.logical`, never 0x0). GPUI's `wl_output` bounds use
         // the integer scale, so under a fractional scale `monitor.logical` is the real logical rect.
         let layer_bounds = {
@@ -2159,6 +2178,9 @@ fn start_with(
                     if focus {
                         let focus = state_for_window.read(cx).focus.clone();
                         window.focus(&focus, cx);
+                        // X11: an override-redirect overlay gets no keyboard from the window manager (Escape).
+                        let keyboard = sharex_ui::native::take_overlay_keyboard(window);
+                        state_for_window.update(cx, |s, _| s.keyboard = keyboard);
                     }
                     state_for_window.clone()
                 })
@@ -2177,9 +2199,12 @@ fn start_with(
         let handle = match opened {
             Ok(h) => h,
             Err(e) => {
-                let opened: Vec<AnyWindowHandle> = state.update(cx, |s, _| s.slots.drain().map(|(_, slot)| slot.handle).collect());
+                let (opened, keyboard) = state.update(cx, |s, _| (s.slots.drain().map(|(_, slot)| slot.handle).collect::<Vec<AnyWindowHandle>>(), s.keyboard.take()));
                 for h in opened {
                     let _ = h.update(cx, |_, window, _| window.remove_window());
+                }
+                if let Some(keyboard) = keyboard {
+                    keyboard.give_back();
                 }
                 if state.read(cx).options.active_monitor_mode {
                     sharex_capture::clip_cursor(None);

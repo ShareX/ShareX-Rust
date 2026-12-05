@@ -116,10 +116,10 @@ pub fn show(task: Option<TaskSettings>, cx: &mut App) {
     }
 
     let cfg = DropWindowConfig::from_app_config(&AppState::get(cx).config);
-    let area = cx
-        .primary_display()
-        // `PositionWindow`: within the primary screen's working area, so the taskbar never covers it.
-        .map(|d| d.visible_bounds())
+    // `PositionWindow`: within the primary screen's working area, so the taskbar never covers it. GPUI's visible bounds
+    // are that on Windows and macOS; on X11 they are the whole screen, so the desktop's work area is cut to the monitor.
+    let area = crate::platform::primary_logical_work_area()
+        .or_else(|| cx.primary_display().map(|d| d.visible_bounds()))
         .unwrap_or_else(|| Bounds::new(point(px(0.0), px(0.0)), size(px(1280.0), px(720.0))));
     let (ox, oy) = compute_window_origin(
         cfg.alignment,

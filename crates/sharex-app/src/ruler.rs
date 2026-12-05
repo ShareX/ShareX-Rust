@@ -15,7 +15,7 @@ use gpui::{
     WindowBackgroundAppearance, WindowHandle, WindowId,
 };
 use sharex_capture::MonitorInfo;
-use sharex_region::overlay::{image_scale, layer_shell_unsupported, match_displays, overlay_style, overlay_window_options, session_is_wayland, OverlayStyle};
+use sharex_region::overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_displays, overlay_bounds, overlay_style, overlay_window_options, session_is_wayland, OverlayStyle};
 use sharex_l10n::{tools as t, tr};
 use sharex_theme::Rgba8;
 use sharex_tools::ruler::layout::{self, RectF};
@@ -502,7 +502,9 @@ fn try_open(cx: &mut App) -> anyhow::Result<()> {
     let monitors = screenshot.monitors;
     let pointer = sharex_capture::cursor_position();
     let focused = pointer.and_then(|(x, y)| monitors.iter().position(|m| m.bounds.contains(x, y))).unwrap_or(0);
-    let mut style = overlay_style(std::env::consts::OS, session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref()));
+    let wayland = session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref());
+    let mut style = overlay_style(std::env::consts::OS, wayland);
+    let x_screens = displays_are_x_screens(std::env::consts::OS, wayland);
     let single_monitor = monitors.len() == 1;
     let state = cx.new(|cx| {
         let mut ruler = Ruler::new(screen);
@@ -526,10 +528,7 @@ fn try_open(cx: &mut App) -> anyhow::Result<()> {
     let title = tr(t::RulerWindow_ShareX_Ruler);
     for (index, monitor) in monitors.iter().enumerate() {
         let display = matched[index].map(|i| &displays[i]);
-        let bounds = display.map(|d| d.bounds()).unwrap_or_else(|| {
-            let (x, y, w, h) = monitor.logical;
-            Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
-        });
+        let bounds = overlay_bounds(monitor.logical, display.map(|d| d.bounds()), x_screens);
         let display_id = display.map(|d| d.id());
         let focus = index == focused;
         let open = |style: OverlayStyle, cx: &mut App| -> anyhow::Result<WindowHandle<RulerOverlay>> {
