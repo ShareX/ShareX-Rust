@@ -789,6 +789,12 @@ fn test_image_upload(as_file: bool, cx: &mut App) {
     crate::tasks::run_capture_task(logo.into_rgba8(), Default::default(), task, cx);
 }
 
+/// Whether the tray menu has Restart as administrator on `os` (`std::env::consts::OS`): Windows only, the one system
+/// where ShareX restarts elevated (`runas`); elsewhere it would only restart (D159, #1501).
+fn shows_restart_as_admin(os: &str) -> bool {
+    os == "windows"
+}
+
 /// `BuildTrayMenu`.
 pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
     let state = AppState::get(cx);
@@ -824,7 +830,9 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_History), i::HISTORY, job(HotkeyType::OpenHistory)));
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ImageHistory), i::IMAGE_HISTORY, job(HotkeyType::OpenImageHistory)));
     v.push(FlyoutEntry::Separator);
-    v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_RestartAsAdministrator), i::RESTART_AS_ADMIN, |cx| crate::restart(true, cx)));
+    if shows_restart_as_admin(std::env::consts::OS) {
+        v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_RestartAsAdministrator), i::RESTART_AS_ADMIN, |cx| crate::restart(true, cx)));
+    }
     v.extend(crate::recent_tasks::tray_entry(cx));
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ActionsToolbar), i::TOOLBAR, job(HotkeyType::ToggleActionsToolbar)));
     v.push(FlyoutEntry::item(tr(m::MainMenuBuilder_ShowShareX), i::WINDOW, job(HotkeyType::OpenMainWindow)));
@@ -854,6 +862,14 @@ mod tests {
         // Without workflows the tray's menu is empty, the main window's has the item alone.
         assert!(workflow_entries(&[], false, true).is_empty());
         assert_eq!(labels(workflow_entries(&[], false, false)), vec![tr(m::MainMenuBuilder_AddWorkflowsFromHotkeySettings).to_string()]);
+    }
+
+    /// Restart as administrator is a Windows item: ShareX can't restart elevated on macOS or Linux (D159, #1501).
+    #[test]
+    fn restart_as_administrator_is_shown_on_windows_only() {
+        assert!(shows_restart_as_admin("windows"));
+        assert!(!shows_restart_as_admin("macos"));
+        assert!(!shows_restart_as_admin("linux"));
     }
 
     #[test]
