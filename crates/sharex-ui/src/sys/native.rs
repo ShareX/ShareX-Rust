@@ -276,7 +276,7 @@ pub fn set_window_rect(window: &mut Window, rect: (i32, i32, i32, i32), cx: &mut
 /// sway takes the geometry from the commit that sets it, clipped to that commit's buffer: a window that sizes to its
 /// content right after it opens (the editors' dialogs) stayed at its first height, cut off, while GPUI drew it at the new
 /// one. Once the window has drawn at `size`, the same size is asked for again, which sends the geometry with a buffer of
-/// that size.
+/// that size. Meant for toplevel windows: on a Wayland popup the second resize would move it again.
 pub fn resize_window(window: &mut Window, size: gpui::Size<gpui::Pixels>) {
     window.resize(size);
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
