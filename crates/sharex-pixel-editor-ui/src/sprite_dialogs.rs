@@ -98,13 +98,15 @@ impl PixelEditorWindow {
             // The presets: buttons that wrap, 4 apart, padding 7,2. Each label is as wide as Avalonia lays it out
             // (rounded up to device pixels, not to GPUI's whole logical pixels), or at 125% and 150% every button is
             // a device pixel wider than the reference's and the row drifts (#1407).
+            // Each is a tab stop with the focus adorner, between Height and Frames, as the reference's buttons are.
             form.row(tr(s::Dialog_Presets), move |_, _, cx| {
+                let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
                 div()
                     .flex()
                     .flex_wrap()
                     .children(PRESETS.iter().enumerate().map(|(i, &(pw, ph))| {
                         let label = crate::start::template_label((pw, ph));
-                        controls::button_frame(("px-new-preset", i), label.clone(), None)
+                        let button = controls::button_frame(("px-new-preset", i), label.clone(), None)
                             .child(sharex_ui::rounded_text::rounded_text(label))
                             .px(px(7.0))
                             .mr(px(4.0))
@@ -112,7 +114,8 @@ impl PixelEditorWindow {
                             .on_click(cx.listener(move |form, _, window, cx| {
                                 form.set_number(width_row, pw, window, cx);
                                 form.set_number(height_row, ph, window, cx);
-                            }))
+                            }));
+                        sharex_ui::focus::tab_stop(button, true, &palette)
                     }))
                     .into_any_element()
             });

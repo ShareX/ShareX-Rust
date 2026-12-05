@@ -668,12 +668,14 @@ impl FormView {
                 } else {
                     controls::check_box_disabled(id("check"), label, checked)
                 };
+                // Fluent's `CheckBox` is at least 32 high in a form, the box centred: its focus adorner (and where a
+                // press takes) is the whole 32, 6 above and below the box (#1407).
+                let check = check.min_h(controls::up(32.0));
                 // Disabled, it tracks no focus: its handle is a tab stop.
                 let check = match focus {
                     Some(focus) if enabled => sharex_ui::focus::tab_stop(check.track_focus(focus), true, &palette),
                     _ => check,
                 };
-                // Fluent's `CheckBox` is at least 32 high in a form.
                 div().min_h(controls::up(32.0)).flex().items_center().child(check).into_any_element()
             }
             Control::Combo(combo) => {
@@ -856,6 +858,9 @@ fn number_box(index: usize, number: &Number, window: &mut Window, cx: &mut Conte
         .h(controls::up(22.0))
         // The text 6 from the outer edge as `NumericUpDown` rounds it: 8 device pixels at 125%.
         .pl(controls::text_inset(6.0))
+        // Focused, its outline takes the field's fill, not a text box's accent (measured on the reference at 100%, 125%
+        // and 150%: #262626 all round, #454545 without the focus, #1407).
+        .when(focus.is_focused(window), |d| d.border_color(hsla(c::FIELD)))
         .overflow_hidden()
         // Up and Down spin before the input's own keys; Enter over text that isn't a value puts the value back and goes
         // no further, as `NumericUpDown` handles it when its commit fails, so the dialog's OK doesn't take it.
