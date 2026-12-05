@@ -5,7 +5,7 @@ workspace on all three; it has not run yet (nothing is pushed). Status:
 
 | | Windows | Linux | macOS |
 | --- | --- | --- | --- |
-| Builds and unit tests | Local (CI configured) | CI configured, not run yet | CI configured, not run yet |
+| Builds and unit tests | Local (CI configured) | CI configured, not run yet | Local (macOS 27.0.1 arm64, 5 Dec 2026: `cargo test --workspace` 3809 passed, 0 failed; CI configured, not run yet) |
 | Image Editor checked against Avalonia ShareX | Yes (100% scaling) | In part (Hyprland, 125%) | Not yet |
 | Region Capture checked | Yes (single monitor, 100% scaling) | Not yet | Not yet |
 | Multi-monitor / mixed DPI checked | Not yet | Not yet | Not yet |
