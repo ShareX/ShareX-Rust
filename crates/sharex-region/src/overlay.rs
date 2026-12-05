@@ -111,6 +111,37 @@ pub fn displays_are_x_screens(os: &str, wayland: bool) -> bool {
     matches!(os, "linux" | "freebsd") && !wayland
 }
 
+/// `monitors` in GPUI's units where GPUI's X11 backend and xcap disagree on the scale (#1442). GPUI takes its scale
+/// from `GPUI_X11_SCALE_FACTOR`, else `Xft.dpi`, else the monitors' sizes in millimetres; xcap only from `Xft.dpi`,
+/// else 1. So under a bare window manager (no `Xft.dpi`) at 2x, xcap's `logical` is in device pixels and GPUI's
+/// windows are in half that. Each monitor whose `scale_factor` isn't `scale` (GPUI's: desktop pixels a GPUI pixel)
+/// takes `bounds / scale` as its logical rectangle and `scale` as its scale factor. A monitor already at `scale`
+/// (`Xft.dpi` set and no override) is left exactly as it was.
+pub fn rescale_monitors(monitors: &mut [sharex_capture::MonitorInfo], scale: f32) {
+    if !(scale.is_finite() && scale > 0.0) {
+        return;
+    }
+    for m in monitors.iter_mut().filter(|m| (m.scale_factor - scale).abs() > 0.001) {
+        let b = m.bounds;
+        m.logical = (b.x as f32 / scale, b.y as f32 / scale, b.width as f32 / scale, b.height as f32 / scale);
+        m.scale_factor = scale;
+    }
+}
+
+/// [`rescale_monitors`] with GPUI's own scale on its X11 backend ([`displays_are_x_screens`]): the X screen's width
+/// over that of GPUI's display. Nothing changes on Windows, macOS and Wayland, where the capture's logical rectangles
+/// are already in GPUI's units. Call it before [`match_monitors`] and [`overlay_bounds`].
+pub fn monitors_in_gpui_units(monitors: &mut [sharex_capture::MonitorInfo], cx: &gpui::App) {
+    let wayland = session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref());
+    if !displays_are_x_screens(std::env::consts::OS, wayland) {
+        return;
+    }
+    // GPUI's primary display is the default X screen, the one the app's own X connection measures.
+    if let Some(scale) = cx.primary_display().and_then(|d| sharex_ui::native::x11_desktop_scale(d.bounds())) {
+        rescale_monitors(monitors, scale);
+    }
+}
+
 /// The bounds of a normal (not layer-shell) overlay window over `monitor` (platform logical rectangle
 /// `(x, y, width, height)`), given the bounds of the display `match_displays` paired with it, if any.
 /// With `x_screens` ([`displays_are_x_screens`]) and several monitors, the one at 0,0 is paired with the X screen,
@@ -380,6 +411,45 @@ mod overlay_style_tests {
         // HiDPI X11 at 2x: GPUI divides the screen by the scale, as the platform's logical rects are.
         let m = [(0.0, 0.0, 640.0, 360.0), (640.0, 0.0, 960.0, 540.0)];
         assert_eq!(overlays(&m, &[(0.0, 0.0, 1600.0, 540.0)], true), vec![rect(0.0, 0.0, 640.0, 360.0), rect(640.0, 0.0, 960.0, 540.0)]);
+    }
+
+    fn monitor(bounds: (i32, i32, u32, u32), scale: f32, logical: (f32, f32, f32, f32)) -> sharex_capture::MonitorInfo {
+        let bounds = sharex_capture::PixelRect { x: bounds.0, y: bounds.1, width: bounds.2, height: bounds.3 };
+        sharex_capture::MonitorInfo { name: String::new(), primary: false, bounds, scale_factor: scale, logical, id: 0 }
+    }
+
+    #[test]
+    fn x11_monitors_take_gpuis_scale_where_xcap_has_another() {
+        // #1442: no Xft.dpi, GPUI at 2x from RandR's millimetres, xcap at 1x. Two 1920x1080 monitors side by side: the
+        // X screen is 3840x1080, GPUI's display 1920x540, and xcap's logical rects are the device pixels.
+        let mut m = [monitor((0, 0, 1920, 1080), 1.0, (0.0, 0.0, 1920.0, 1080.0)), monitor((1920, 0, 1920, 1080), 1.0, (1920.0, 0.0, 1920.0, 1080.0))];
+        let logical: Vec<_> = m.iter().map(|m| m.logical).collect();
+        // Before: the monitor at 0,0 pairs with the display by origin and takes it whole; the other is twice too big.
+        assert_eq!(overlays(&logical, &[(0.0, 0.0, 1920.0, 540.0)], true), vec![rect(0.0, 0.0, 1920.0, 540.0), rect(1920.0, 0.0, 1920.0, 1080.0)]);
+        rescale_monitors(&mut m, 2.0);
+        assert_eq!((m[0].logical, m[1].logical), ((0.0, 0.0, 960.0, 540.0), (960.0, 0.0, 960.0, 540.0)));
+        assert_eq!((m[0].scale_factor, m[1].scale_factor), (2.0, 2.0));
+        let logical: Vec<_> = m.iter().map(|m| m.logical).collect();
+        assert_eq!(overlays(&logical, &[(0.0, 0.0, 1920.0, 540.0)], true), vec![rect(0.0, 0.0, 960.0, 540.0), rect(960.0, 0.0, 960.0, 540.0)]);
+        // GPUI_X11_SCALE_FACTOR=1.5 under Xft.dpi 192 (xcap at 2x): GPUI's scale wins.
+        let mut m = [monitor((0, 0, 2560, 1440), 2.0, (0.0, 0.0, 1280.0, 720.0))];
+        rescale_monitors(&mut m, 1.5);
+        assert_eq!(m[0].logical, (0.0, 0.0, 2560.0 / 1.5, 960.0));
+    }
+
+    #[test]
+    fn monitors_at_gpuis_scale_stay_exactly_as_they_are() {
+        // Xft.dpi 144: xcap truncates 2560 / 1.5 to 1706, and that is kept to the pixel, as is a scale a float's
+        // rounding away (GPUI's scale is the screen width over the display's width).
+        let mut m = [monitor((0, 0, 2560, 1440), 1.5, (0.0, 0.0, 1706.0, 960.0)), monitor((2560, 0, 2560, 1440), 1.5, (1706.0, 0.0, 1706.0, 960.0))];
+        rescale_monitors(&mut m, 5120.0 / (5120.0 / 1.5));
+        assert_eq!((m[0].logical, m[1].logical), ((0.0, 0.0, 1706.0, 960.0), (1706.0, 0.0, 1706.0, 960.0)));
+        // Not a usable scale: nothing changes.
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            let mut m = [monitor((0, 0, 1920, 1080), 1.0, (0.0, 0.0, 1920.0, 1080.0))];
+            rescale_monitors(&mut m, bad);
+            assert_eq!((m[0].logical, m[0].scale_factor), ((0.0, 0.0, 1920.0, 1080.0), 1.0));
+        }
     }
 
     #[test]

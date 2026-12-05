@@ -549,6 +549,29 @@ impl TakenKeyboard {
     }
 }
 
+/// Opens the app's own X connection as GPUI starts, on its X11 backend, so [`x11_desktop_scale`] compares the X screen
+/// with GPUI's display at the same size even when RandR resizes the screen before the first overlay opens. Nothing
+/// elsewhere.
+pub fn connect_x11_early() {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    super::x11::connect_early();
+}
+
+/// Desktop pixels a GPUI pixel on GPUI's X11 display `display`, which is an X screen: the screen's width over the
+/// display's, as GPUI divides the one by its own scale. `None` without an X connection, and off Linux and FreeBSD. Only
+/// meaningful where GPUI's displays are X screens (its X11 backend), so callers check that first.
+pub fn x11_desktop_scale(display: gpui::Bounds<gpui::Pixels>) -> Option<f32> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        super::x11::desktop_scale(display)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = display;
+        None
+    }
+}
+
 /// Gives a full-screen overlay (`WindowKind::PopUp`: the screen color picker, the ruler, the monitor test) the keyboard
 /// on X11, where it is override-redirect: no window manager focuses one and GPUI's `focus` option does nothing there,
 /// so its Escape went to the window that had the focus and the overlay stayed open. `None` elsewhere: Windows and

@@ -18,7 +18,7 @@ use gpui::{
 use sharex_capture::MonitorInfo;
 use sharex_core::settings::{ScreenColorPickerOptions, TaskSettings};
 use sharex_l10n::{main as m, tr};
-use sharex_region::overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_monitors, overlay_bounds, overlay_open_order, overlay_style, overlay_takes_keys, overlay_window_options, session_is_wayland, OverlayStyle};
+use sharex_region::overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_monitors, monitors_in_gpui_units, overlay_bounds, overlay_open_order, overlay_style, overlay_takes_keys, overlay_window_options, session_is_wayland, OverlayStyle};
 use sharex_theme::Rgba8;
 use sharex_tools::screen_color_picker::{self as picker, FrozenScreen, PickResult, MAGNIFIER_PIXEL_COUNT};
 use sharex_ui::{hsla, Theme};
@@ -378,7 +378,8 @@ fn try_open(options: ScreenColorPickerOptions, done: Done, cx: &mut App) -> Resu
         Ok(s) => s,
         Err(e) => return Err((e, done)),
     };
-    let monitors = screenshot.monitors;
+    let mut monitors = screenshot.monitors;
+    monitors_in_gpui_units(&mut monitors, cx);
     let screen = FrozenScreen::new(screenshot.image, screenshot.origin);
     let pointer = sharex_capture::cursor_position();
     let focused = pointer.and_then(|(x, y)| monitors.iter().position(|m| m.bounds.contains(x, y))).unwrap_or(0);
