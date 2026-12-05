@@ -1,6 +1,7 @@
 //! Thunar Send To entry (`~/.local/share/Thunar/sendto/*.desktop`): Thunar reads one application entry per item of its
 //! Send To submenu from that folder, so ShareX never edits Thunar's own `uca.xml`. An entry without `MimeType` is
-//! offered for every file and folder; one with `%f` is hidden when more than one file is selected.
+//! offered for every file and folder. With several images selected, the `%f` entry starts the image editor once per
+//! file, as Dolphin does.
 
 use super::{exec_line, header, Action};
 use std::path::Path;
