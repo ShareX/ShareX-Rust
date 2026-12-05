@@ -93,10 +93,13 @@ measures the debug and the release build and prints their medians side by side.
 
 UI strings come from the original RESX catalogs under `legacy/`, which we do not edit. For a string the C# app does not
 have, add it to `crates/sharex-l10n/resx/<catalog>/Strings.resx` (same RESX format, `<catalog>` one of the catalog names
-in `crates/sharex-l10n/build.rs`) and use it as `tr(m::YourKey)`. It is English only until translated; other languages
-fall back to English. A key that clashes with a legacy one, a folder that is not a catalog name, or a file other than
-`Strings.resx` fails the build. Prefer an existing translated key (`h::OutputBoxWindow_Close` for a Close button) over a new
-one.
+in `crates/sharex-l10n/build.rs`) and use it as `tr(m::YourKey)`. Its translations go in `Strings.<lang>.resx` beside it,
+named with the language code of the legacy catalogs (`de`, `ja-JP`, `ar-YE`). A language without one falls back to
+English, or, for a key that stands in for a translated ShareX string whose text names something only Windows has
+(D001, D009, D133), to that string's translation: add the pair to `FALLBACKS` in `crates/sharex-l10n/src/merge.rs`. A key
+that clashes with a legacy one, a folder that is not a catalog name, a file other than `Strings[.<lang>].resx`, a
+language the legacy catalogs don't have, or a translated key that `Strings.resx` doesn't have fails the build. Prefer an
+existing translated key (`h::OutputBoxWindow_Close` for a Close button) over a new one.
 
 ## Keeping `target/` small
 
