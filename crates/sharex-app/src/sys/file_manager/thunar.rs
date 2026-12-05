@@ -5,22 +5,47 @@
 use super::{exec_line, header, Action};
 use std::path::Path;
 
+/// The MIME type of each of ShareX's image extensions (`sharex_core::files::IMAGE_EXTENSIONS`), as shared-mime-info
+/// names them. Thunar's Send To matches a file's type against each listed type and ignores `image/*` (Thunar 4.20,
+/// 5 Dec 2026), so the image editor entry lists them one by one.
+const IMAGE_TYPES: [(&str, &str); 7] = [
+    ("png", "image/png"),
+    ("jpg", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
+    ("gif", "image/gif"),
+    ("bmp", "image/bmp"),
+    ("ico", "image/vnd.microsoft.icon"),
+    ("webp", "image/webp"),
+];
+
 pub fn file_name(action: Action) -> String {
     format!("sharex-{}.desktop", action.id())
 }
 
-pub fn build(exe: &Path, action: Action, label: &str) -> String {
-    // `all/allfiles` is a KDE type that GIO does not know: Thunar would match nothing with it, so the upload entry has
-    // no `MimeType` at all.
-    let mime = match action {
+/// The `MimeType` line: none for the upload entry (`all/allfiles`, which Dolphin knows, matches nothing in Thunar), and
+/// every image type once for the image editor.
+fn mime_line(action: Action) -> String {
+    match action {
         Action::Upload => String::new(),
-        Action::EditImage => format!("MimeType={}\n", action.mime_types()),
-    };
+        Action::EditImage => {
+            let mut types: Vec<&str> = Vec::new();
+            for (_, mime) in IMAGE_TYPES {
+                if !types.contains(&mime) {
+                    types.push(mime);
+                }
+            }
+            format!("MimeType={};\n", types.join(";"))
+        }
+    }
+}
+
+pub fn build(exe: &Path, action: Action, label: &str) -> String {
     format!(
         "{header}[Desktop Entry]\nType=Application\nVersion=1.0\nName={name}\nExec={exec}\n{mime}Terminal=false\nStartupNotify=false\n",
         header = header(&[action]),
         name = super::desktop_value(label),
         exec = exec_line(exe, action, action.field_code()),
+        mime = mime_line(action),
     )
 }
 
@@ -39,10 +64,23 @@ mod tests {
     }
 
     #[test]
-    fn the_image_editor_entry_applies_to_images_and_takes_one_file() {
+    fn the_image_editor_entry_lists_each_image_type_and_takes_one_file() {
         let text = build(Path::new("/usr/bin/sharex"), Action::EditImage, "Edit");
-        assert!(text.contains("MimeType=image/*;\n"), "{text}");
+        assert!(
+            text.contains("MimeType=image/png;image/jpeg;image/gif;image/bmp;image/vnd.microsoft.icon;image/webp;\n"),
+            "{text}"
+        );
+        assert!(!text.contains('*'), "Thunar ignores wildcards: {text}");
         assert!(text.contains("Exec=\"/usr/bin/sharex\" -ImageEditor %f\n"), "{text}");
         assert_eq!(file_name(Action::EditImage), "sharex-edit-image.desktop");
+    }
+
+    #[test]
+    fn every_image_extension_of_sharex_has_its_type() {
+        let mut ours: Vec<&str> = IMAGE_TYPES.iter().map(|(ext, _)| *ext).collect();
+        let mut core = sharex_core::files::IMAGE_EXTENSIONS.to_vec();
+        ours.sort_unstable();
+        core.sort_unstable();
+        assert_eq!(ours, core);
     }
 }
