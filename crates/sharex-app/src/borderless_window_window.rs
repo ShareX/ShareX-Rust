@@ -393,7 +393,18 @@ impl Render for BorderlessWindow {
                             .flex()
                             .items_center()
                             .gap(px(12.0))
-                            .child(div().flex_1().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(t::BorderlessWindowWindow_Toggle_again_to_restore_the_original_border_and_window_size)))
+                            // `ColumnDefinitions="*,Auto"`, the hint not wrapped: a long one (German) is cut at the
+                            // button, which always keeps its own width.
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(hsla(p.text_secondary))
+                                    .child(tr(t::BorderlessWindowWindow_Toggle_again_to_restore_the_original_border_and_window_size)),
+                            )
                             .child(toggle),
                     )
                     .child(dialog::size_to_content()),
