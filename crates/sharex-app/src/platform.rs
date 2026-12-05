@@ -290,7 +290,7 @@ pub fn logical_work_area(monitor: &sharex_capture::MonitorInfo) -> Option<gpui::
 /// [`logical_work_area`] of the primary monitor; nothing is enumerated where the desktop gives no work area.
 pub fn primary_logical_work_area() -> Option<gpui::Bounds<gpui::Pixels>> {
     sharex_ui::native::work_area()?;
-    let monitors = sharex_capture::monitors().ok()?;
+    let monitors = sharex_region::overlay::gpui_monitors().ok()?;
     monitors.iter().find(|m| m.primary).or(monitors.first()).and_then(logical_work_area)
 }
 

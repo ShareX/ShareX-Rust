@@ -132,13 +132,53 @@ pub fn rescale_monitors(monitors: &mut [sharex_capture::MonitorInfo], scale: f32
 /// over that of GPUI's display. Nothing changes on Windows, macOS and Wayland, where the capture's logical rectangles
 /// are already in GPUI's units. Call it before [`match_monitors`] and [`overlay_bounds`].
 pub fn monitors_in_gpui_units(monitors: &mut [sharex_capture::MonitorInfo], cx: &gpui::App) {
+    if let Some(scale) = measure_gpui_x11_scale(cx) {
+        rescale_monitors(monitors, scale);
+    }
+}
+
+/// GPUI's X11 scale as [`measure_gpui_x11_scale`] last found it, as `f32` bits; 0 before it ran or off GPUI's X11
+/// backend. GPUI fixes its X11 scale as it starts, and both widths it is measured from are the ones the X server gave
+/// as each connection opened, so it never changes while the app runs.
+static GPUI_X11_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// GPUI's scale on its X11 backend ([`displays_are_x_screens`]), the X screen's width over that of GPUI's display,
+/// remembered for [`gpui_monitors`]. `None` on Windows, macOS and Wayland.
+fn measure_gpui_x11_scale(cx: &gpui::App) -> Option<f32> {
     let wayland = session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref());
     if !displays_are_x_screens(std::env::consts::OS, wayland) {
-        return;
+        return None;
     }
     // GPUI's primary display is the default X screen, the one the app's own X connection measures.
-    if let Some(scale) = cx.primary_display().and_then(|d| sharex_ui::native::x11_desktop_scale(d.bounds())) {
-        rescale_monitors(monitors, scale);
+    let scale = cx.primary_display().and_then(|d| sharex_ui::native::x11_desktop_scale(d.bounds()))?;
+    if scale.is_finite() && scale > 0.0 {
+        GPUI_X11_SCALE.store(scale.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+    Some(scale)
+}
+
+/// Measures GPUI's X11 scale as the app starts, for [`gpui_monitors`] (#1490), and returns it for the log. `None` on
+/// Windows, macOS and Wayland.
+pub fn remember_gpui_scale(cx: &gpui::App) -> Option<f32> {
+    measure_gpui_x11_scale(cx)
+}
+
+/// The capture's monitors ([`sharex_capture::monitors`]) in GPUI's units, for the windows that place themselves from
+/// a monitor's `logical` rectangle and `scale_factor` (the Actions toolbar, toasts, the tray menu, Pin to screen, the
+/// recording bar and the recording border's window where there's no layer shell), where no `App` is at hand:
+/// [`rescale_monitors`] with the scale [`remember_gpui_scale`] measured. The same list as the capture's on Windows,
+/// macOS and Wayland, and on X11 where GPUI and xcap agree on the scale.
+pub fn gpui_monitors() -> anyhow::Result<Vec<sharex_capture::MonitorInfo>> {
+    let mut monitors = sharex_capture::monitors()?;
+    rescale_to_remembered(&mut monitors);
+    Ok(monitors)
+}
+
+/// [`rescale_monitors`] with the scale [`remember_gpui_scale`] measured; nothing before it ran.
+fn rescale_to_remembered(monitors: &mut [sharex_capture::MonitorInfo]) {
+    let bits = GPUI_X11_SCALE.load(std::sync::atomic::Ordering::Relaxed);
+    if bits != 0 {
+        rescale_monitors(monitors, f32::from_bits(bits));
     }
 }
 
@@ -435,6 +475,23 @@ mod overlay_style_tests {
         let mut m = [monitor((0, 0, 2560, 1440), 2.0, (0.0, 0.0, 1280.0, 720.0))];
         rescale_monitors(&mut m, 1.5);
         assert_eq!(m[0].logical, (0.0, 0.0, 2560.0 / 1.5, 960.0));
+    }
+
+    #[test]
+    fn windows_take_the_scale_measured_as_the_app_started() {
+        // #1490: the only test that touches the remembered scale. Before it is measured (Windows, macOS, Wayland, or
+        // before the app started) the capture's monitors are kept as they are.
+        let xcap = || [monitor((0, 0, 1920, 1080), 1.0, (0.0, 0.0, 1920.0, 1080.0)), monitor((1920, 0, 1920, 1080), 1.0, (1920.0, 0.0, 1920.0, 1080.0))];
+        let mut m = xcap();
+        rescale_to_remembered(&mut m);
+        assert_eq!((m[1].logical, m[1].scale_factor), ((1920.0, 0.0, 1920.0, 1080.0), 1.0));
+        // GPUI at 2x from RandR, xcap at 1x: the toolbar, toasts, the tray menu, pins and the recording border get
+        // GPUI's units.
+        GPUI_X11_SCALE.store(2.0f32.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        let mut m = xcap();
+        rescale_to_remembered(&mut m);
+        assert_eq!((m[0].logical, m[1].logical, m[1].scale_factor), ((0.0, 0.0, 960.0, 540.0), (960.0, 0.0, 960.0, 540.0), 2.0));
+        GPUI_X11_SCALE.store(0, std::sync::atomic::Ordering::Relaxed);
     }
 
     #[test]

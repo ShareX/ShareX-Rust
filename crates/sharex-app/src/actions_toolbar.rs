@@ -284,7 +284,7 @@ fn popup_pixel(v: f32) -> i32 {
 /// The monitors in desktop pixels, with their work areas where the system reports them.
 pub(crate) fn screens() -> Vec<Screen> {
     let work_areas = crate::sys::monitor_work_areas();
-    sharex_capture::monitors()
+    sharex_region::overlay::gpui_monitors()
         .unwrap_or_default()
         .iter()
         .map(|m| {
@@ -301,7 +301,7 @@ pub(crate) fn screens() -> Vec<Screen> {
 /// Global logical coordinates to desktop pixels, through the monitor that holds the point.
 fn to_physical(p: gpui::Point<Pixels>) -> Option<(i32, i32)> {
     let (x, y) = (f32::from(p.x), f32::from(p.y));
-    let monitors = sharex_capture::monitors().unwrap_or_default();
+    let monitors = sharex_region::overlay::gpui_monitors().unwrap_or_default();
     let m = monitors
         .iter()
         .find(|m| x >= m.logical.0 && x < m.logical.0 + m.logical.2 && y >= m.logical.1 && y < m.logical.1 + m.logical.3)
@@ -315,7 +315,7 @@ fn to_physical(p: gpui::Point<Pixels>) -> Option<(i32, i32)> {
 /// monitor; a window created elsewhere and moved there by hand while GPUI is busy makes it panic (its display changed
 /// in the middle of an event).
 pub(crate) fn placement(physical: (i32, i32), size: gpui::Size<Pixels>, cx: &App) -> Option<(Bounds<Pixels>, Option<gpui::DisplayId>)> {
-    let monitors = sharex_capture::monitors().unwrap_or_default();
+    let monitors = sharex_region::overlay::gpui_monitors().unwrap_or_default();
     let m = monitors.iter().find(|m| m.bounds.contains(physical.0, physical.1)).or(monitors.first())?;
     Some(placement_on(m, physical, size, cx))
 }

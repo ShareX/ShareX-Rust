@@ -441,7 +441,7 @@ type MenuPlace = (Bounds<Pixels>, Point<Pixels>, Option<crate::sys::DesktopRect>
 /// in them, and the work area in desktop pixels. C#'s tray menus are popups the system keeps inside the work area,
 /// clear of the taskbar (#999).
 fn place_at(physical: (i32, i32)) -> Option<MenuPlace> {
-    let monitors = sharex_capture::monitors().unwrap_or_default();
+    let monitors = sharex_region::overlay::gpui_monitors().unwrap_or_default();
     let monitor = monitors.iter().find(|m| m.bounds.contains(physical.0, physical.1)).or(monitors.first())?;
     let bounds = (monitor.bounds.x, monitor.bounds.y, monitor.bounds.width as i32, monitor.bounds.height as i32);
     let work = crate::sys::monitor_work_areas().into_iter().find(|(b, _)| *b == bounds).map_or(bounds, |(_, w)| w);
@@ -550,7 +550,7 @@ fn watch_outside_clicks(bounds: Bounds<Pixels>, opened: u64, cx: &mut App) {
 
 /// Desktop pixels to global logical coordinates through the monitor under the point.
 fn to_logical(physical: (i32, i32)) -> Option<Point<Pixels>> {
-    let monitors = sharex_capture::monitors().unwrap_or_default();
+    let monitors = sharex_region::overlay::gpui_monitors().unwrap_or_default();
     let monitor = monitors.iter().find(|m| m.bounds.contains(physical.0, physical.1)).or(monitors.first())?;
     let (lx, ly, _, _) = monitor.logical;
     let scale = monitor.scale_factor.max(0.1);
