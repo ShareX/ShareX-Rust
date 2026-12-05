@@ -1,29 +1,32 @@
-//! Linux file manager entries (#399): "Upload with ShareX" and "Edit with ShareX Image editor" in the context menus
-//! of the file managers whose menus are plain files in the user's data folder. The C# app has no equivalent (its
-//! shell integration is the Windows registry), so the design is ours (D007).
+//! Linux file manager entries (#399, #1460): "Upload with ShareX" and "Edit with ShareX Image editor" in the context
+//! menus of the file managers whose menus are plain files in the user's data or config folder. The C# app has no
+//! equivalent (its shell integration is the Windows registry), so the design is ours (D007).
 //!
 //! | Where | What | Read by |
 //! | --- | --- | --- |
-//! | `kio/servicemenus/sharex-<action>.desktop` | service menu | Dolphin |
-//! | `nemo/actions/sharex-<action>.nemo_action` | action | Nemo |
-//! | `nautilus/scripts/<menu text>` | executable script | Nautilus (Scripts submenu) |
+//! | `~/.local/share/kio/servicemenus/sharex-<action>.desktop` | service menu | Dolphin |
+//! | `~/.local/share/nemo/actions/sharex-<action>.nemo_action` | action | Nemo |
+//! | `~/.local/share/nautilus/scripts/<menu text>` | executable script | Nautilus (Scripts submenu) |
+//! | `~/.local/share/Thunar/sendto/sharex-<action>.desktop` | application entry | Thunar (Send To submenu) |
+//! | `~/.config/caja/scripts/<menu text>` | executable script, as Nautilus's | Caja (Scripts submenu) |
 //!
-//! There is deliberately no `.desktop` entry of ShareX's own: no file manager shows `[Desktop Action]` groups of
-//! other applications, and an entry with a `MimeType` would make ShareX an "Open With" application for images.
-//! Thunar's custom actions live in one `uca.xml` that Thunar itself rewrites, so ShareX does not edit it. macOS
-//! Quick Actions need a bundle, so macOS keeps showing nothing.
+//! There is deliberately no `.desktop` entry of ShareX's own in `applications`: no file manager shows
+//! `[Desktop Action]` groups of other applications, and an entry with a `MimeType` would make ShareX an "Open With"
+//! application for images. Thunar's custom actions live in one `uca.xml` that Thunar itself rewrites, so ShareX uses
+//! its Send To folder instead. macOS Quick Actions need a bundle, so macOS keeps showing nothing.
 //!
 //! Every builder here is a pure function of the executable, the action and the menu text. [`set`] and [`is_on`] take
-//! the data folder (`~/.local/share`) and what is installed ([`Detect`]) as parameters, so the tests write under a
-//! temp folder. A file is ShareX's only when it is a regular file (not a symlink) with the [`MARKER`] line: [`set`]
+//! the user's folders ([`Homes`]) and what is installed ([`Detect`]) as parameters, so the tests write under a temp
+//! folder. A file is ShareX's only when it is a regular file (not a symlink) with the [`MARKER`] line: [`set`]
 //! never overwrites or deletes any other file, and writes through a temp file and a rename.
 //!
-//! A manager is written only when its folder (`kio`, `nemo`, `nautilus`) is in the data folder and the manager is
-//! installed (its program on `PATH` or its application entry in an application folder), so turning an option on does
-//! not litter the home folder. When none qualifies nothing is written and [`set`] says so.
+//! A manager is written only when its own folder is there (`kio`, `nemo`, `nautilus` in the data folder, `Thunar`,
+//! `caja` in the config folder) and the manager is installed (its program on `PATH` or its application entry in an
+//! application folder), so turning an option on does not litter the home folder. When none qualifies nothing is
+//! written and [`set`] says so.
 //! Commands are never built as shell strings: the files pass the executable in quotes and the selection as `%F` or
-//! `%f`; only the Nautilus script is a shell script, and it quotes the executable with single quotes and turns every
-//! argument into an absolute path first, so a file named `-silent.png` is never read as a switch.
+//! `%f`; only the Nautilus and Caja script is a shell script, and it quotes the executable with single quotes and turns
+//! every argument into an absolute path first, so a file named `-silent.png` is never read as a switch.
 
 // Only Linux shows the options; the builders still compile (and are tested) everywhere.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -31,6 +34,7 @@
 mod dolphin;
 mod nautilus;
 mod nemo;
+mod thunar;
 
 use std::path::{Path, PathBuf};
 
@@ -187,31 +191,47 @@ fn actions_in(contents: &str) -> Vec<Action> {
     contents.lines().filter_map(|l| l.strip_prefix(ACTION_TAG)).filter_map(Action::from_id).collect()
 }
 
-/// The per-action file kinds (the desktop entry holds both actions in one file and is handled apart).
+/// The user's folders the file managers read their menus from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Homes {
+    /// `XDG_DATA_HOME` (`~/.local/share`).
+    pub data: PathBuf,
+    /// `XDG_CONFIG_HOME` (`~/.config`).
+    pub config: PathBuf,
+}
+
+/// The file managers, one file per action each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Manager {
     Dolphin,
     Nemo,
     Nautilus,
+    Thunar,
+    Caja,
 }
 
-const MANAGERS: [Manager; 3] = [Manager::Dolphin, Manager::Nemo, Manager::Nautilus];
+const MANAGERS: [Manager; 5] = [Manager::Dolphin, Manager::Nemo, Manager::Nautilus, Manager::Thunar, Manager::Caja];
 
 impl Manager {
-    /// The manager's own folder in the data folder: when it is missing the manager is not used, and nothing is written.
-    fn marker_dir(self, data_home: &Path) -> PathBuf {
-        data_home.join(match self {
-            Manager::Dolphin => "kio",
-            Manager::Nemo => "nemo",
-            Manager::Nautilus => "nautilus",
-        })
+    /// The manager's own folder, which it makes on its first start: when it is missing the manager is not used, and
+    /// nothing is written.
+    fn marker_dir(self, homes: &Homes) -> PathBuf {
+        match self {
+            Manager::Dolphin => homes.data.join("kio"),
+            Manager::Nemo => homes.data.join("nemo"),
+            Manager::Nautilus => homes.data.join("nautilus"),
+            Manager::Thunar => homes.config.join("Thunar"),
+            Manager::Caja => homes.config.join("caja"),
+        }
     }
 
-    fn dir(self, data_home: &Path) -> PathBuf {
+    fn dir(self, homes: &Homes) -> PathBuf {
         match self {
-            Manager::Dolphin => data_home.join("kio/servicemenus"),
-            Manager::Nemo => data_home.join("nemo/actions"),
-            Manager::Nautilus => data_home.join("nautilus/scripts"),
+            Manager::Dolphin => homes.data.join("kio/servicemenus"),
+            Manager::Nemo => homes.data.join("nemo/actions"),
+            Manager::Nautilus => homes.data.join("nautilus/scripts"),
+            Manager::Thunar => homes.data.join("Thunar/sendto"),
+            Manager::Caja => homes.config.join("caja/scripts"),
         }
     }
 
@@ -219,7 +239,8 @@ impl Manager {
         match self {
             Manager::Dolphin => dolphin::file_name(action),
             Manager::Nemo => nemo::file_name(action),
-            Manager::Nautilus => nautilus::file_name(label),
+            Manager::Nautilus | Manager::Caja => nautilus::file_name(label),
+            Manager::Thunar => thunar::file_name(action),
         }
     }
 
@@ -227,13 +248,16 @@ impl Manager {
         match self {
             Manager::Dolphin => dolphin::build(exe, action, label),
             Manager::Nemo => nemo::build(exe, action, label),
-            Manager::Nautilus => nautilus::build(exe, action),
+            // Caja is a fork of Nautilus and runs its scripts the same way: the selection as arguments relative to the
+            // working folder.
+            Manager::Nautilus | Manager::Caja => nautilus::build(exe, action),
+            Manager::Thunar => thunar::build(exe, action, label),
         }
     }
 
-    /// Dolphin ignores a user's service menu that is not executable; Nautilus runs scripts.
+    /// Dolphin ignores a user's service menu that is not executable; Nautilus and Caja run scripts.
     fn executable(self) -> bool {
-        matches!(self, Manager::Dolphin | Manager::Nautilus)
+        matches!(self, Manager::Dolphin | Manager::Nautilus | Manager::Caja)
     }
 }
 
@@ -283,24 +307,26 @@ impl Detect {
             Manager::Dolphin => ("dolphin", &["org.kde.dolphin.desktop"]),
             Manager::Nemo => ("nemo", &["nemo.desktop"]),
             Manager::Nautilus => ("nautilus", &["org.gnome.Nautilus.desktop", "nautilus.desktop"]),
+            Manager::Thunar => ("thunar", &["thunar.desktop", "Thunar.desktop", "org.xfce.Thunar.desktop"]),
+            Manager::Caja => ("caja", &["caja.desktop", "caja-browser.desktop"]),
         };
         self.path_dirs.iter().any(|d| d.join(program).is_file()) || self.application_dirs.iter().any(|d| entries.iter().any(|e| d.join(e).is_file()))
     }
 }
 
 /// Whether the option is on: some ShareX file provides the action and starts this executable.
-pub fn is_on(data_home: &Path, exe: &Path, action: Action) -> bool {
+pub fn is_on(homes: &Homes, exe: &Path, action: Action) -> bool {
     let desktop = desktop_quote(&exe.to_string_lossy());
     let nemo = desktop_quote_with(&exe.to_string_lossy(), false);
     let sh = sh_quote(&exe.to_string_lossy());
     let points_here = |contents: &str| contents.contains(&desktop) || contents.contains(&nemo) || contents.contains(&sh);
-    MANAGERS.iter().any(|m| owned_files(&m.dir(data_home), action).iter().any(|(_, c)| points_here(c)))
+    MANAGERS.iter().any(|m| owned_files(&m.dir(homes), action).iter().any(|(_, c)| points_here(c)))
 }
 
 /// Turns the option on (writing the files for the file managers that are there) or off (removing every ShareX file
 /// of the action, whichever executable it starts). Files that are not ShareX's are left alone and reported. Turning
 /// it on when no supported file manager is found writes nothing and fails.
-pub fn set(data_home: &Path, exe: &Path, labels: &Labels, action: Action, on: bool, detect: &Detect) -> Result<(), String> {
+pub fn set(homes: &Homes, exe: &Path, labels: &Labels, action: Action, on: bool, detect: &Detect) -> Result<(), String> {
     let exe_text = exe.to_string_lossy();
     if on && (exe_text.is_empty() || exe_text.contains(['\n', '\r', '\0'])) {
         return Err("The path of the ShareX executable cannot be used in a menu entry.".into());
@@ -309,13 +335,13 @@ pub fn set(data_home: &Path, exe: &Path, labels: &Labels, action: Action, on: bo
     let label = labels.get(action);
     let mut written = 0;
     for manager in MANAGERS {
-        let dir = manager.dir(data_home);
+        let dir = manager.dir(homes);
         for (path, _) in owned_files(&dir, action) {
             if let Err(e) = std::fs::remove_file(&path) {
                 errors.push(format!("{}: {e}", path.display()));
             }
         }
-        if !on || !manager.marker_dir(data_home).is_dir() || !detect.installed(manager) {
+        if !on || !manager.marker_dir(homes).is_dir() || !detect.installed(manager) {
             continue;
         }
         if manager == Manager::Nemo && exe_text.contains('%') {
@@ -329,7 +355,7 @@ pub fn set(data_home: &Path, exe: &Path, labels: &Labels, action: Action, on: bo
         }
     }
     if on && written == 0 && errors.is_empty() {
-        errors.push("No supported file manager found (Dolphin, Nemo or Nautilus).".into());
+        errors.push("No supported file manager found (Dolphin, Nemo, Nautilus, Thunar or Caja).".into());
     }
     if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
 }
@@ -423,7 +449,12 @@ mod tests {
     }
 
     fn all(root: &Path) -> Detect {
-        detect(root, &["dolphin", "nemo", "nautilus"])
+        detect(root, &["dolphin", "nemo", "nautilus", "thunar", "caja"])
+    }
+
+    /// The temp folder as the data folder, with the config folder inside it.
+    fn homes(data: &Path) -> Homes {
+        Homes { data: data.to_path_buf(), config: data.join("config") }
     }
 
     fn folders(data: &Path, names: &[&str]) {
@@ -435,16 +466,18 @@ mod tests {
     #[test]
     fn install_writes_the_files_for_the_managers_that_are_there_and_status_reads_them() {
         let data = temp("install");
-        folders(&data, &["kio", "nemo", "nautilus"]);
+        folders(&data, &["kio", "nemo", "nautilus", "config/Thunar", "config/caja"]);
         let d = all(&data);
-        assert!(!is_on(&data, &exe(), Action::Upload));
-        set(&data, &exe(), &labels(), Action::Upload, true, &d).unwrap();
-        assert!(is_on(&data, &exe(), Action::Upload));
-        assert!(!is_on(&data, &exe(), Action::EditImage));
-        assert!(!is_on(&data, Path::new("/other/sharex"), Action::Upload));
+        assert!(!is_on(&homes(&data), &exe(), Action::Upload));
+        set(&homes(&data), &exe(), &labels(), Action::Upload, true, &d).unwrap();
+        assert!(is_on(&homes(&data), &exe(), Action::Upload));
+        assert!(!is_on(&homes(&data), &exe(), Action::EditImage));
+        assert!(!is_on(&homes(&data), Path::new("/other/sharex"), Action::Upload));
         assert!(data.join("kio/servicemenus/sharex-upload.desktop").is_file());
         assert!(data.join("nemo/actions/sharex-upload.nemo_action").is_file());
         assert!(data.join("nautilus/scripts/Upload with ShareX").is_file());
+        assert!(data.join("Thunar/sendto/sharex-upload.desktop").is_file());
+        assert!(data.join("config/caja/scripts/Upload with ShareX").is_file());
         assert!(!data.join("applications").exists(), "no desktop entry of ShareX's own");
         #[cfg(unix)]
         {
@@ -453,13 +486,15 @@ mod tests {
             assert_eq!(mode("nautilus/scripts/Upload with ShareX"), 0o755);
             assert_eq!(mode("kio/servicemenus/sharex-upload.desktop"), 0o755);
             assert_eq!(mode("nemo/actions/sharex-upload.nemo_action"), 0o644);
+            assert_eq!(mode("Thunar/sendto/sharex-upload.desktop"), 0o644);
+            assert_eq!(mode("config/caja/scripts/Upload with ShareX"), 0o755);
         }
-        set(&data, &exe(), &labels(), Action::EditImage, true, &d).unwrap();
-        set(&data, &exe(), &labels(), Action::Upload, false, &d).unwrap();
-        assert!(!is_on(&data, &exe(), Action::Upload));
-        assert!(is_on(&data, &exe(), Action::EditImage));
-        set(&data, &exe(), &labels(), Action::EditImage, false, &d).unwrap();
-        for dir in ["kio/servicemenus", "nemo/actions", "nautilus/scripts"] {
+        set(&homes(&data), &exe(), &labels(), Action::EditImage, true, &d).unwrap();
+        set(&homes(&data), &exe(), &labels(), Action::Upload, false, &d).unwrap();
+        assert!(!is_on(&homes(&data), &exe(), Action::Upload));
+        assert!(is_on(&homes(&data), &exe(), Action::EditImage));
+        set(&homes(&data), &exe(), &labels(), Action::EditImage, false, &d).unwrap();
+        for dir in ["kio/servicemenus", "nemo/actions", "nautilus/scripts", "Thunar/sendto", "config/caja/scripts"] {
             assert_eq!(std::fs::read_dir(data.join(dir)).unwrap().count(), 0, "{dir}");
         }
         let _ = std::fs::remove_dir_all(&data);
@@ -468,12 +503,57 @@ mod tests {
     #[test]
     fn with_no_manager_folder_nothing_is_written_and_the_option_stays_off() {
         let data = temp("none");
-        let err = set(&data, &exe(), &labels(), Action::Upload, true, &all(&data)).unwrap_err();
+        let err = set(&homes(&data), &exe(), &labels(), Action::Upload, true, &all(&data)).unwrap_err();
         assert!(err.contains("No supported file manager found"), "{err}");
-        assert!(!is_on(&data, &exe(), Action::Upload));
-        for d in ["kio", "nemo", "nautilus", "applications"] {
+        assert!(!is_on(&homes(&data), &exe(), Action::Upload));
+        for d in ["kio", "nemo", "nautilus", "Thunar", "config", "applications"] {
             assert!(!data.join(d).exists(), "{d}");
         }
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn thunar_and_caja_are_found_by_their_config_folders_and_get_both_entries() {
+        let data = temp("thunar-caja");
+        // Thunar makes `~/.config/Thunar` on its first start, but not `~/.local/share/Thunar`, where Send To reads.
+        folders(&data, &["config/Thunar", "config/caja"]);
+        let d = detect(&data, &["thunar", "caja"]);
+        for action in ACTIONS {
+            set(&homes(&data), &exe(), &labels(), action, true, &d).unwrap();
+        }
+        let mut sendto: Vec<_> = std::fs::read_dir(data.join("Thunar/sendto")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        sendto.sort();
+        assert_eq!(sendto, ["sharex-edit-image.desktop", "sharex-upload.desktop"]);
+        let edit = std::fs::read_to_string(data.join("Thunar/sendto/sharex-edit-image.desktop")).unwrap();
+        assert!(edit.starts_with(MARKER) && edit.contains("-ImageEditor %f"), "{edit}");
+        let mut scripts: Vec<_> = std::fs::read_dir(data.join("config/caja/scripts")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        scripts.sort();
+        assert_eq!(scripts, ["Edit with ShareX Image editor", "Upload with ShareX"]);
+        assert!(std::fs::read_to_string(data.join("config/caja/scripts/Upload with ShareX")).unwrap().starts_with("#!/bin/sh
+# Created by ShareX
+"));
+        // A file of the user's own in the same folders stays.
+        std::fs::write(data.join("Thunar/sendto/mine.desktop"), "[Desktop Entry]
+").unwrap();
+        for action in ACTIONS {
+            assert!(is_on(&homes(&data), &exe(), action));
+            set(&homes(&data), &exe(), &labels(), action, false, &d).unwrap();
+            assert!(!is_on(&homes(&data), &exe(), action));
+        }
+        let left: Vec<_> = std::fs::read_dir(data.join("Thunar/sendto")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, [std::ffi::OsString::from("mine.desktop")]);
+        assert_eq!(std::fs::read_dir(data.join("config/caja/scripts")).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn thunar_and_caja_without_their_config_folder_are_not_written() {
+        let data = temp("thunar-caja-unused");
+        // Data folders of the same names are not what Thunar and Caja make: only the config folders count.
+        folders(&data, &["Thunar", "caja"]);
+        let err = set(&homes(&data), &exe(), &labels(), Action::Upload, true, &detect(&data, &["thunar", "caja"])).unwrap_err();
+        assert!(err.contains("Thunar or Caja"), "{err}");
+        assert!(!data.join("Thunar/sendto").exists() && !data.join("config").exists());
         let _ = std::fs::remove_dir_all(&data);
     }
 
@@ -486,7 +566,7 @@ mod tests {
         std::fs::create_dir_all(&apps).unwrap();
         std::fs::write(apps.join("nemo.desktop"), "").unwrap();
         let d = Detect { path_dirs: Vec::new(), application_dirs: vec![apps] };
-        set(&data, &exe(), &labels(), Action::Upload, true, &d).unwrap();
+        set(&homes(&data), &exe(), &labels(), Action::Upload, true, &d).unwrap();
         assert!(data.join("nemo/actions/sharex-upload.nemo_action").is_file());
         assert!(!data.join("kio/servicemenus").exists() && !data.join("nautilus/scripts").exists());
         let _ = std::fs::remove_dir_all(&data);
@@ -499,11 +579,11 @@ mod tests {
         let foreign = data.join("kio/servicemenus/sharex-upload.desktop");
         std::fs::write(&foreign, "[Desktop Entry]\nName=Mine\n").unwrap();
         let d = detect(&data, &["dolphin", "nemo"]);
-        let err = set(&data, &exe(), &labels(), Action::Upload, true, &d).unwrap_err();
+        let err = set(&homes(&data), &exe(), &labels(), Action::Upload, true, &d).unwrap_err();
         assert!(err.contains("was not created by ShareX"), "{err}");
         assert!(data.join("nemo/actions/sharex-upload.nemo_action").is_file(), "the other manager was still written");
         assert_eq!(std::fs::read_to_string(&foreign).unwrap(), "[Desktop Entry]\nName=Mine\n");
-        set(&data, &exe(), &labels(), Action::Upload, false, &d).unwrap();
+        set(&homes(&data), &exe(), &labels(), Action::Upload, false, &d).unwrap();
         assert!(!data.join("nemo/actions/sharex-upload.nemo_action").exists());
         assert!(foreign.is_file());
         let _ = std::fs::remove_dir_all(&data);
@@ -515,15 +595,15 @@ mod tests {
         let data = temp("symlink");
         folders(&data, &["nemo/actions"]);
         let d = detect(&data, &["nemo"]);
-        set(&data, &exe(), &labels(), Action::Upload, true, &d).unwrap();
+        set(&homes(&data), &exe(), &labels(), Action::Upload, true, &d).unwrap();
         let real = data.join("nemo/actions/sharex-upload.nemo_action");
         let other = data.join("elsewhere.txt");
         std::fs::rename(&real, &other).unwrap();
         std::os::unix::fs::symlink(&other, &real).unwrap();
         let before = std::fs::read_to_string(&other).unwrap();
-        assert!(set(&data, &exe(), &labels(), Action::Upload, true, &d).is_err());
-        assert!(!is_on(&data, &exe(), Action::Upload));
-        set(&data, &exe(), &labels(), Action::Upload, false, &d).unwrap();
+        assert!(set(&homes(&data), &exe(), &labels(), Action::Upload, true, &d).is_err());
+        assert!(!is_on(&homes(&data), &exe(), Action::Upload));
+        set(&homes(&data), &exe(), &labels(), Action::Upload, false, &d).unwrap();
         assert!(std::fs::symlink_metadata(&real).unwrap().file_type().is_symlink(), "the link is not removed");
         assert_eq!(std::fs::read_to_string(&other).unwrap(), before);
         let _ = std::fs::remove_dir_all(&data);
@@ -534,8 +614,8 @@ mod tests {
         let data = temp("atomic");
         folders(&data, &["nemo/actions"]);
         let d = detect(&data, &["nemo"]);
-        set(&data, &exe(), &labels(), Action::Upload, true, &d).unwrap();
-        set(&data, &exe(), &labels(), Action::Upload, true, &d).unwrap();
+        set(&homes(&data), &exe(), &labels(), Action::Upload, true, &d).unwrap();
+        set(&homes(&data), &exe(), &labels(), Action::Upload, true, &d).unwrap();
         let names: Vec<_> = std::fs::read_dir(data.join("nemo/actions")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(names, vec!["sharex-upload.nemo_action".to_string()]);
         let _ = std::fs::remove_dir_all(&data);
@@ -546,7 +626,7 @@ mod tests {
         let data = temp("percent");
         folders(&data, &["nemo", "kio"]);
         let d = detect(&data, &["nemo", "dolphin"]);
-        let err = set(&data, Path::new("/100%/sharex"), &labels(), Action::Upload, true, &d).unwrap_err();
+        let err = set(&homes(&data), Path::new("/100%/sharex"), &labels(), Action::Upload, true, &d).unwrap_err();
         assert!(err.contains("Nemo") && err.contains("percent"), "{err}");
         assert!(!data.join("nemo/actions").exists());
         assert!(data.join("kio/servicemenus/sharex-upload.desktop").is_file());
@@ -558,11 +638,11 @@ mod tests {
         let data = temp("replace");
         folders(&data, &["nautilus"]);
         let d = detect(&data, &["nautilus"]);
-        set(&data, Path::new("/old/sharex"), &labels(), Action::Upload, true, &d).unwrap();
+        set(&homes(&data), Path::new("/old/sharex"), &labels(), Action::Upload, true, &d).unwrap();
         let german = Labels { upload: "Mit ShareX hochladen".into(), ..labels() };
-        set(&data, &exe(), &german, Action::Upload, true, &d).unwrap();
-        assert!(is_on(&data, &exe(), Action::Upload));
-        assert!(!is_on(&data, Path::new("/old/sharex"), Action::Upload));
+        set(&homes(&data), &exe(), &german, Action::Upload, true, &d).unwrap();
+        assert!(is_on(&homes(&data), &exe(), Action::Upload));
+        assert!(!is_on(&homes(&data), Path::new("/old/sharex"), Action::Upload));
         let scripts: Vec<_> = std::fs::read_dir(data.join("nautilus/scripts")).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(scripts, vec![std::ffi::OsString::from("Mit ShareX hochladen")]);
         let _ = std::fs::remove_dir_all(&data);
@@ -571,7 +651,7 @@ mod tests {
     #[test]
     fn a_path_with_a_newline_is_refused() {
         let data = temp("newline");
-        assert!(set(&data, Path::new("/a\nb"), &labels(), Action::Upload, true, &Detect::default()).is_err());
+        assert!(set(&homes(&data), Path::new("/a\nb"), &labels(), Action::Upload, true, &Detect::default()).is_err());
         let _ = std::fs::remove_dir_all(&data);
     }
 }
