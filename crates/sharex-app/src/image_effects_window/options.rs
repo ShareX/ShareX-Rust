@@ -219,9 +219,10 @@ impl ImageEffectsWindow {
     }
 
     /// A combo box: its button and, while open, its list.
-    pub(super) fn combo_box(&self, combo: ComboId, items: Vec<SharedString>, selected: usize, name: &str, width: f32, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+    /// A combo box of `items`, `selected` shown in it; with none selected it is empty and its list highlights none.
+    pub(super) fn combo_box(&self, combo: ComboId, items: Vec<SharedString>, selected: Option<usize>, name: &str, width: f32, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let id = combo.id();
-        let text = items.get(selected).cloned();
+        let text = selected.and_then(|i| items.get(i).cloned());
         // The reference's preset and option combos draw their items in a `TextBlock` with `FontWeight="Normal"`; the
         // gradient's Direction combo gets plain strings, which the base `TextBlock` style makes SemiBold.
         let weight = sharex_ui::form::combo_item_weight((combo != ComboId::GradientMode).then_some(FontWeight::NORMAL));
@@ -238,14 +239,14 @@ impl ImageEffectsWindow {
             }
             cx.notify();
         });
-        let keys = ComboKeys::new(self.open_combo == Some(combo), items.clone(), Some(selected), set_open, {
+        let keys = ComboKeys::new(self.open_combo == Some(combo), items.clone(), selected, set_open, {
             let select = select.clone();
             move |i, w, cx| select(i, w, cx)
         });
         let (button, list_keys) = combo::attach(id.clone(), button, keys, p, window, cx);
         let mut el = div().relative().flex_1().min_w_0().child(button);
         if self.open_combo == Some(combo) {
-            let list = combo_list_weighted(SharedString::from(format!("{id}-list")), items, selected, width, list_keys, weight, p,move |i, w, cx| select(i, w, cx));
+            let list = combo_list_weighted(SharedString::from(format!("{id}-list")), items, selected.unwrap_or(usize::MAX), width, list_keys, weight, p, move |i, w, cx| select(i, w, cx));
             el = sharex_ui::combo::with_drop_down(el, list, 4);
         }
         el
@@ -547,7 +548,7 @@ impl ImageEffectsWindow {
                     .items_center()
                     .gap(px(12.0))
                     .child(row_label(direction, p))
-                    .child(div().flex_1().flex().justify_end().child(div().w(px(200.0)).child(self.combo_box(ComboId::GradientMode, modes, selected, direction, 200.0, p, window, cx)))),
+                    .child(div().flex_1().flex().justify_end().child(div().w(px(200.0)).child(self.combo_box(ComboId::GradientMode, modes, Some(selected), direction, 200.0, p, window, cx)))),
             )
             .child(
                 div().flex().items_center().child(div().flex_1().child(row_label(tr(s::GradientOptionsPanel_Color_stops), p))).child(
@@ -569,6 +570,18 @@ impl ImageEffectsWindow {
         let name = fx::prop_label(prop);
         let Some(effect) = self.model.effect() else { return div().into_any_element() };
         let text_box = |state: &Entity<InputState>, label: &str| fields::text_box(p).flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(state), label.to_string()), state));
+        // `CreateIntegerInput`: a `NumericUpDown` without its spinner, the text centred. Fluent gives it a `MinWidth`
+        // of 64, which `ArrangeCore` keeps in a narrower column: the box overflows it on both sides, centred on it, and
+        // a box to its right covers the overflow (the C# Margin row's four boxes look joined; UIA: 64 x 40 each).
+        let integer_box = |state: &Entity<InputState>, label: &str| {
+            div().flex_1().min_w_0().flex().justify_center().child(
+                fields::text_box(p)
+                    .flex_none()
+                    .w_full()
+                    .min_w(px(64.0))
+                    .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(state).text_center(), label.to_string()), state)),
+            )
+        };
         match prop.kind {
             PropKind::Bool => {
                 let on = effect.bool(prop.name);
@@ -619,7 +632,7 @@ impl ImageEffectsWindow {
                 let items: Vec<SharedString> = values.iter().map(|v| SharedString::from(fx::enum_label(resource, v))).collect();
                 let current = effect.enum_value(prop.name);
                 let selected = values.iter().position(|v| v.value == current).unwrap_or(0);
-                self.combo_box(ComboId::Enum(row), items, selected, name, 220.0, p, window, cx).into_any_element()
+                self.combo_box(ComboId::Enum(row), items, Some(selected), name, 220.0, p, window, cx).into_any_element()
             }
             PropKind::Int { .. } | PropKind::Byte { .. } | PropKind::Float { .. } => {
                 // `NumericUpDown` with its spinner.
@@ -650,13 +663,18 @@ impl ImageEffectsWindow {
                     .items_center()
                     .gap(px(6.0))
                     .child(div().font_weight(FontWeight::NORMAL).child(a))
-                    .child(text_box(&editor.inputs[0], &format!("{name} {a}")))
+                    .child(integer_box(&editor.inputs[0], &format!("{name} {a}")))
                     .child(div().font_weight(FontWeight::NORMAL).child(b))
-                    .child(text_box(&editor.inputs[1], &format!("{name} {b}")))
+                    .child(integer_box(&editor.inputs[1], &format!("{name} {b}")))
                     .into_any_element()
             }
             PropKind::Margins => {
-                // `CreatePaddingEditor`: Left, Top, Right and Bottom, each label over its box.
+                // `CreatePaddingEditor`: Left, Top, Right and Bottom, each label over its box in a `StackPanel` with
+                // `Spacing="3"`, in four `*` columns 6 apart. The label is a one-line `TextBlock`, its height rounded
+                // up and the box's place rounded as Avalonia does.
+                let scale = sharex_ui::border::scale();
+                let line = sharex_ui::form::text_block_line_scaled(13.0);
+                let gap = sharex_ui::layout_round::stack(&[line, 40.0], 3.0, scale).0[0];
                 let labels = [
                     tr(s::ImageEffectOptionsPanel_Left_short),
                     tr(s::ImageEffectOptionsPanel_Top_short),
@@ -671,9 +689,9 @@ impl ImageEffectsWindow {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(3.0))
-                            .child(div().flex().justify_center().font_weight(FontWeight::NORMAL).child(label))
-                            .child(text_box(&editor.inputs[index], &format!("{name} {label}"))),
+                            .gap(px(gap))
+                            .child(div().h(px(line)).flex().justify_center().font_weight(FontWeight::NORMAL).child(label))
+                            .child(integer_box(&editor.inputs[index], &format!("{name} {label}"))),
                     );
                 }
                 grid.into_any_element()
@@ -747,6 +765,9 @@ impl ImageEffectsWindow {
             }
             Some(effect) => {
                 let def = effect.def();
+                // `ColumnDefinitions="140,*" ColumnSpacing="10"`: the editor starts where Avalonia's `Grid` rounds it
+                // (13 device pixels after the label column at 125%).
+                let gap = sharex_ui::layout_round::grid_columns(&[140.0, 0.0], 10.0, sharex_ui::border::scale()).0[0];
                 for row in 0..self.editors.len() {
                     let prop = self.editors[row].prop;
                     let description = def.map(|d| fx::prop_description(d, prop)).unwrap_or("");
@@ -760,7 +781,7 @@ impl ImageEffectsWindow {
                         let tip = SharedString::from(description);
                         label = label.tip(tip.clone());
                     }
-                    rows = rows.child(div().min_h(px(36.0)).flex().items_center().gap(px(10.0)).child(label).child(div().flex_1().min_w_0().child(self.editor(row, p, window, cx))));
+                    rows = rows.child(div().min_h(px(36.0)).flex().items_center().gap(px(gap)).child(label).child(div().flex_1().min_w_0().child(self.editor(row, p, window, cx))));
                 }
             }
         }
@@ -776,6 +797,9 @@ impl ImageEffectsWindow {
                     sharex_ui::focus::scroll_viewer(div(), &scroll)
                         .id("effects-options")
                         .size_full()
+                        // `HorizontalScrollBarVisibility="Disabled"`: what reaches past the viewport's right edge (the
+                        // Margin row's last box, at its 64px minimum) is cut there.
+                        .overflow_x_hidden()
                         .overflow_y_scroll()
                         .track_scroll(&scroll)
                         .child(rows)

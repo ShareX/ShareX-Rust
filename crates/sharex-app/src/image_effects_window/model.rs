@@ -4,11 +4,14 @@
 use sharex_core::image_effects::{EffectDef, ImageEffectPreset, PresetEffect};
 use sharex_l10n::{image_effects as s, tr};
 
-/// The presets, the selected one and its selected effect.
+/// The presets, the selected one and its selected effect. Nothing is selected after a preset moves: Avalonia's
+/// `SelectionModel` takes `ObservableCollection.Move` as a remove and an add, so the combo box drops its selection and
+/// the binding writes null into `SelectedPreset` (checked on the C# window, #1474). The list drops a moved effect's
+/// selection the same way.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EffectsModel {
     pub presets: Vec<ImageEffectPreset>,
-    selected_preset: usize,
+    selected_preset: Option<usize>,
     selected_effect: Option<usize>,
 }
 
@@ -29,22 +32,37 @@ impl EffectsModel {
             presets.push(ImageEffectPreset::default());
         }
         let selected_preset = selected.clamp(0, presets.len() as i32 - 1) as usize;
-        let mut model = Self { presets, selected_preset, selected_effect: None };
+        let mut model = Self { presets, selected_preset: None, selected_effect: None };
         model.select_preset(selected_preset);
         model
     }
 
-    /// `SelectedPresetIndex`.
-    pub fn selected_preset_index(&self) -> usize {
+    /// The selected preset's index, if one is selected.
+    pub fn selected_preset(&self) -> Option<usize> {
         self.selected_preset
     }
 
-    pub fn preset(&self) -> &ImageEffectPreset {
-        &self.presets[self.selected_preset]
+    /// `SelectedPresetIndex`: the first preset's while none is selected.
+    pub fn selected_preset_index(&self) -> usize {
+        self.selected_preset.unwrap_or(0)
     }
 
-    pub fn preset_mut(&mut self) -> &mut ImageEffectPreset {
-        &mut self.presets[self.selected_preset]
+    /// `HasSelectedPreset`: the commands of the selected preset and its effects are enabled only then.
+    pub fn has_preset(&self) -> bool {
+        self.selected_preset.is_some()
+    }
+
+    pub fn preset(&self) -> Option<&ImageEffectPreset> {
+        self.presets.get(self.selected_preset?)
+    }
+
+    pub fn preset_mut(&mut self) -> Option<&mut ImageEffectPreset> {
+        self.presets.get_mut(self.selected_preset?)
+    }
+
+    /// The selected preset's effects; none while no preset is selected (`Effects` is cleared).
+    pub fn effects(&self) -> &[PresetEffect] {
+        self.preset().map_or(&[], |p| p.effects.as_slice())
     }
 
     pub fn selected_effect_index(&self) -> Option<usize> {
@@ -52,24 +70,24 @@ impl EffectsModel {
     }
 
     pub fn effect(&self) -> Option<&PresetEffect> {
-        self.selected_effect.and_then(|i| self.preset().effects.get(i))
+        self.effects().get(self.selected_effect?)
     }
 
     pub fn effect_mut(&mut self) -> Option<&mut PresetEffect> {
         let i = self.selected_effect?;
-        self.preset_mut().effects.get_mut(i)
+        self.preset_mut()?.effects.get_mut(i)
     }
 
     /// `OnSelectedPresetChanged`: the preset's first effect is selected.
     pub fn select_preset(&mut self, index: usize) {
         if index < self.presets.len() {
-            self.selected_preset = index;
-            self.selected_effect = (!self.preset().effects.is_empty()).then_some(0);
+            self.selected_preset = Some(index);
+            self.selected_effect = (!self.effects().is_empty()).then_some(0);
         }
     }
 
     pub fn select_effect(&mut self, index: Option<usize>) {
-        self.selected_effect = index.filter(|&i| i < self.preset().effects.len());
+        self.selected_effect = index.filter(|&i| i < self.effects().len());
     }
 
     /// `NewPresetCommand`: an empty preset at the end, selected.
@@ -80,7 +98,7 @@ impl EffectsModel {
 
     /// `RemovePresetCommand`: the next preset takes the selection; removing the last one leaves a new empty preset.
     pub fn remove_preset(&mut self) {
-        let index = self.selected_preset;
+        let Some(index) = self.selected_preset else { return };
         self.presets.remove(index);
         if self.presets.is_empty() {
             self.new_preset();
@@ -91,20 +109,22 @@ impl EffectsModel {
 
     /// `DuplicatePresetCommand`: a copy at the end, selected.
     pub fn duplicate_preset(&mut self) {
-        let copy = self.preset().clone();
+        let Some(copy) = self.preset().cloned() else { return };
         self.presets.push(copy);
         self.select_preset(self.presets.len() - 1);
     }
 
-    /// `MovePresetUp` (-1) and `MovePresetDown` (1); the selection moves with the preset.
+    /// `MovePresetUp` (-1) and `MovePresetDown` (1): the preset moves and nothing is selected any more (see
+    /// [`EffectsModel`]). At either end nothing happens and the selection stays.
     pub fn move_preset(&mut self, direction: i32) {
-        let old = self.selected_preset as i32;
-        let new = old + direction;
+        let Some(old) = self.selected_preset else { return };
+        let new = old as i32 + direction;
         if new < 0 || new >= self.presets.len() as i32 {
             return;
         }
-        self.presets.swap(old as usize, new as usize);
-        self.selected_preset = new as usize;
+        self.presets.swap(old, new as usize);
+        self.selected_preset = None;
+        self.selected_effect = None;
     }
 
     /// `AddEffect`: a new effect of `def` after the selected one (at the end with none selected), selected.
@@ -113,16 +133,18 @@ impl EffectsModel {
     }
 
     fn insert_effect(&mut self, effect: PresetEffect) {
-        let index = self.selected_effect.map_or(self.preset().effects.len(), |i| i + 1);
-        self.preset_mut().effects.insert(index, effect);
+        let index = self.selected_effect.map_or(self.effects().len(), |i| i + 1);
+        let Some(preset) = self.preset_mut() else { return };
+        preset.effects.insert(index, effect);
         self.selected_effect = Some(index);
     }
 
     /// `RemoveEffectCommand`: the next effect takes the selection.
     pub fn remove_effect(&mut self) {
         let Some(index) = self.selected_effect else { return };
-        self.preset_mut().effects.remove(index);
-        let count = self.preset().effects.len();
+        let Some(preset) = self.preset_mut() else { return };
+        preset.effects.remove(index);
+        let count = preset.effects.len();
         self.selected_effect = (count > 0).then(|| index.min(count - 1));
     }
 
@@ -135,19 +157,22 @@ impl EffectsModel {
 
     /// `ClearEffectsCommand`.
     pub fn clear_effects(&mut self) {
-        self.preset_mut().effects.clear();
+        let Some(preset) = self.preset_mut() else { return };
+        preset.effects.clear();
         self.selected_effect = None;
     }
 
-    /// `MoveEffectUp` (-1) and `MoveEffectDown` (1); the selection moves with the effect.
+    /// `MoveEffectUp` (-1) and `MoveEffectDown` (1): the effect moves and the list has no selection any more (see
+    /// [`EffectsModel`]). At either end nothing happens and the selection stays.
     pub fn move_effect(&mut self, direction: i32) {
         let Some(old) = self.selected_effect else { return };
         let new = old as i32 + direction;
-        if new < 0 || new >= self.preset().effects.len() as i32 {
+        let Some(preset) = self.preset_mut() else { return };
+        if new < 0 || new >= preset.effects.len() as i32 {
             return;
         }
-        self.preset_mut().effects.swap(old, new as usize);
-        self.selected_effect = Some(new as usize);
+        preset.effects.swap(old, new as usize);
+        self.selected_effect = None;
     }
 
     /// `ImportPreset`: a preset from a package, added at the end and selected. A preset without effects is ignored.
@@ -171,7 +196,7 @@ mod tests {
     }
 
     fn effect_types(model: &EffectsModel) -> Vec<&str> {
-        model.preset().effects.iter().map(|e| e.type_name()).collect()
+        model.effects().iter().map(|e| e.type_name()).collect()
     }
 
     #[test]
@@ -215,17 +240,24 @@ mod tests {
         }
         model.move_effect(-1);
         assert_eq!(effect_types(&model), ["Blur", "Inverse", "Sepia"]);
-        assert_eq!(model.selected_effect_index(), Some(1));
+        // The moved effect is no longer selected, as in the C# list.
+        assert_eq!(model.selected_effect_index(), None);
         model.move_effect(-1);
+        assert_eq!(effect_types(&model), ["Blur", "Inverse", "Sepia"]);
+        model.select_effect(Some(1));
         model.move_effect(-1);
         assert_eq!(effect_types(&model), ["Inverse", "Blur", "Sepia"]);
+        // At the top nothing moves and the selection stays.
+        model.select_effect(Some(0));
+        model.move_effect(-1);
+        assert_eq!(model.selected_effect_index(), Some(0));
         model.select_effect(Some(2));
         model.remove_effect();
         assert_eq!(model.selected_effect_index(), Some(1));
         model.clear_effects();
         assert_eq!(model.selected_effect_index(), None);
         model.remove_effect();
-        assert!(model.preset().effects.is_empty());
+        assert!(model.effects().is_empty());
     }
 
     #[test]
@@ -234,10 +266,24 @@ mod tests {
         model.duplicate_preset();
         assert_eq!(model.presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["a", "b", "a"]);
         assert_eq!(model.selected_preset_index(), 2);
+        // At the start nothing moves and the selection stays.
+        model.select_preset(0);
         model.move_preset(-1);
-        assert_eq!(model.selected_preset_index(), 1);
-        model.move_preset(-5);
-        assert_eq!(model.selected_preset_index(), 1);
+        assert_eq!(model.selected_preset(), Some(0));
+        model.select_preset(2);
+        model.move_preset(-1);
+        assert_eq!(model.presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["a", "a", "b"]);
+        // The moved preset is no longer selected, as in the C# combo box: its commands do nothing.
+        assert_eq!((model.selected_preset(), model.selected_preset_index(), model.selected_effect_index()), (None, 0, None));
+        assert!(!model.has_preset() && model.effects().is_empty());
+        let before = model.clone();
+        model.move_preset(1);
+        model.remove_preset();
+        model.duplicate_preset();
+        model.add_effect(effect_def("Blur").unwrap());
+        model.clear_effects();
+        assert_eq!(model, before);
+        model.select_preset(1);
         model.remove_preset();
         assert_eq!(model.presets.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         assert_eq!(model.selected_preset_index(), 1);
@@ -245,7 +291,7 @@ mod tests {
         model.remove_preset();
         // Removing the last one leaves a new empty preset.
         assert_eq!(model.presets.len(), 1);
-        assert!(model.preset().name.is_empty());
+        assert!(model.preset().is_some_and(|p| p.name.is_empty()));
         model.new_preset();
         assert_eq!(model.selected_preset_index(), 1);
     }
