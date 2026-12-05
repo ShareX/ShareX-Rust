@@ -34,8 +34,8 @@ const LAB_AXIS_RANGE: f32 = 255.0;
 const WEB_STEPS: f32 = 5.0;
 /// The field's and the swatches' border.
 const FRAME: Rgba8 = Rgba8::rgb(0x1A1A1A);
-/// The dialog's client width (`DialogBuilder.AutoWidth`, the window sized to this content: measured on the reference
-/// at 100%).
+/// The dialog's client width without Add to Swatches, measured on the reference at 100%. The window sizes to its
+/// content (`DialogBuilder.AutoWidth`), so this is only its width until the content has been measured.
 pub const DIALOG_WIDTH: f32 = 568.0;
 
 /// What runs along the strip (`PickMode`).
@@ -943,12 +943,12 @@ impl Render for ColorPickerView {
         let row = |cells: Vec<AnyElement>| div().flex().items_center().gap(px(3.0)).children(cells);
         let unit = |text: &'static str, w: f32| div().flex_none().w(px(w)).child(text).into_any_element();
         // The grid's columns (`Auto,Auto,18,12,Auto,Auto,Auto`, 3 apart), the auto ones as wide as they measure on the
-        // reference at 100%: the first 34, the fifth 32.
+        // reference at 100%: the first 34, the fifth 32, the last ("%") 10. The window is as wide as the content.
         let mode_cell = |v: &Self, label: &'static str, mode: PickMode, id: BoxId, u: &'static str, width: f32, window: &mut Window, cx: &mut Context<Self>| -> Vec<AnyElement> {
             vec![div().flex_none().w(px(width)).pl(px(4.0)).child(v.radio(label, mode, cx)).into_any_element(), v.number_box(id, 48.0, window, cx), unit(u, 18.0)]
         };
         let ink_cell = |v: &Self, label: &'static str, id: BoxId, window: &mut Window, cx: &mut Context<Self>| -> Vec<AnyElement> {
-            vec![div().flex_none().w(px(32.0)).flex().justify_end().pr(px(4.0)).child(label).into_any_element(), v.number_box(id, 48.0, window, cx), unit("%", 12.0)]
+            vec![div().flex_none().w(px(32.0)).flex().justify_end().pr(px(4.0)).child(label).into_any_element(), v.number_box(id, 48.0, window, cx), unit("%", 10.0)]
         };
         let gap = || div().flex_none().w(px(12.0)).into_any_element();
         let mut rows: Vec<AnyElement> = Vec::new();
@@ -1034,7 +1034,7 @@ pub fn pick_color_with_swatches(
     let pending_hex: Rc<RefCell<Option<String>>> = Rc::default();
     let for_view_hex = pending_hex.clone();
     let caption = if title.is_empty() { tr(s::ColorPickerDialog_Title).to_string() } else { tr(s::ColorPickerDialog_TitleWith).replace("{0}", title) };
-    crate::dialogs::show(
+    crate::dialogs::show_auto_width(
         owner,
         caption,
         move |window, cx| {
@@ -1043,7 +1043,6 @@ pub fn pick_color_with_swatches(
             view.into()
         },
         DIALOG_WIDTH,
-        None,
         move |ok, cx| {
             if ok && let Some(text) = pending_hex.borrow_mut().take() {
                 picker.borrow_mut().apply_hex(&text);

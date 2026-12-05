@@ -153,18 +153,36 @@ impl Render for ShortcutsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
         let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
-        let rows: Vec<AnyElement> = self
+        // Avalonia rounds a `TextBlock`'s line and each part of a `TextBox` to whole device pixels, and the `StackPanel`
+        // adds its 2px spacing unrounded before it rounds each row's origin: at 125% the lines are 20 device pixels and
+        // 22 or 23 apart, where GPUI rounded the line (19.95) and the gap (2.5) each and left them 22 apart.
+        let lh = sharex_ui::Theme::get(cx).line_height;
+        let text_line = sharex_ui::size_to_content::text_block_line(12.0, lh);
+        let scale = window.scale_factor();
+        let box_height = sharex_photo_editor_ui::controls::text_box_height(0.0, 12.0, lh, scale);
+        let margin = |v: f32| px(sharex_ui::layout_round::round(v, scale));
+        let rows: Vec<(f32, AnyElement)> = self
             .rows
             .iter()
             .map(|row| match row {
-                // `TextBlock.header`: SemiBold, #EDEDED, margin 0,8,0,2.
-                Row::Header(text) => div().mt(px(8.0)).mb(px(2.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(c::HEADER_TEXT)).child(text.clone()).into_any_element(),
-                Row::Fixed(text, keys) => line(text, div().text_color(hsla(c::TEXT_DIM)).child(keys.clone()).into_any_element()),
+                // `TextBlock.header`: SemiBold, #EDEDED, margin 0,8,0,2 (as padding, so the row is its whole slot).
+                Row::Header(text) => (
+                    sharex_ui::layout_round::round(8.0, scale) + text_line + sharex_ui::layout_round::round(2.0, scale),
+                    div()
+                    .pt(margin(8.0))
+                    .pb(margin(2.0))
+                    .line_height(px(text_line))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(hsla(c::HEADER_TEXT))
+                    .child(text.clone())
+                    .into_any_element(),
+                ),
+                Row::Fixed(text, keys) => (text_line, line(text, div().text_color(hsla(c::TEXT_DIM)).child(keys.clone()).into_any_element(), text_line)),
                 Row::Command(text, input) => {
                     let focused = input.read(cx).focus_handle(cx).is_focused(window);
                     let field = div()
                         .w_full()
-                        .h(px(20.0))
+                        .h(px(box_height))
                         .rounded(px(2.0))
                         .bg(hsla(c::FIELD))
                         .text_color(hsla(c::TEXT))
@@ -175,11 +193,14 @@ impl Render for ShortcutsView {
                             gpui::component::Sizable::with_size(sharex_ui::fields::input(input), gpui::component::Size::XSmall).h(px(16.0)),
                             input,
                         ));
-                    line(text, field.into_any_element())
+                    (text_line.max(box_height), line(text, field.into_any_element(), text_line))
                 }
             })
             .collect();
-        let list = div().id("px-shortcuts-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).pr(px(8.0)).flex().flex_col().gap(px(2.0)).children(rows);
+        let sizes: Vec<f32> = rows.iter().map(|(size, _)| *size).collect();
+        let (gaps, _) = sharex_ui::layout_round::stack(&sizes, 2.0, scale);
+        let rows = rows.into_iter().enumerate().map(|(i, (_, row))| div().when(i > 0, |d| d.mt(px(gaps[i - 1]))).child(row));
+        let list = div().id("px-shortcuts-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).pr(px(8.0)).flex().flex_col().children(rows);
         let list = sharex_ui::scroll_bar::ScrollBarExt::vertical_scroll_bar(div().relative().flex_1().min_h_0().flex().child(list), &self.scroll, cx);
         div()
             .h(px(520.0))
@@ -191,9 +212,10 @@ impl Render for ShortcutsView {
 }
 
 /// A row: the text (trimmed with an ellipsis) and its value 150 wide on one line, clipped (a `TextBlock` without
-/// wrapping), 8 apart (`ColumnDefinitions("*,150")`).
-fn line(text: &str, value: AnyElement) -> AnyElement {
+/// wrapping), 8 apart (`ColumnDefinitions("*,150")`), the text's line `text_line` high.
+fn line(text: &str, value: AnyElement, text_line: f32) -> AnyElement {
     div()
+        .line_height(px(text_line))
         .flex()
         .items_center()
         .gap(px(8.0))

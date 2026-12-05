@@ -256,8 +256,10 @@ impl Render for ShortcutsView {
         let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
         let term = self.filter.read(cx).value().to_string();
         let filter_focused = gpui::Focusable::focus_handle(self.filter.read(cx), cx).is_focused(window);
+        // The theme's 22 high `TextBox`, rounded up to whole device pixels (28 at 125%, where the rows were 29 apart
+        // instead of 30 and 31).
         let field = |focused: bool| {
-            div().h(px(22.0)).rounded(px(2.0)).bg(hsla(c::FIELD)).text_color(hsla(c::TEXT)).flex().items_center().map(move |d| {
+            div().h(crate::controls::up(22.0)).rounded(px(2.0)).bg(hsla(c::FIELD)).text_color(hsla(c::TEXT)).flex().items_center().map(move |d| {
                 if focused { d.scaled_border(2.0).border_color(hsla(accent)).px(px(4.0)) } else { d.scaled_border(1.0).border_color(hsla(c::FIELD_BORDER)).px(px(5.0)) }
             })
         };
@@ -293,7 +295,13 @@ impl Render for ShortcutsView {
             let name = format!("{}  ({})", command.text.replace("...", ""), command.id);
             rows.push(div().flex().items_center().gap(px(0.0)).child(div().flex_1().min_w_0().whitespace_nowrap().overflow_hidden().text_ellipsis().child(name)).child(gesture).into_any_element());
         }
-        let list = sharex_ui::focus::scroll_viewer(div(), &self.scroll).id("pe-shortcuts-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(div().flex().flex_col().gap(px(2.0)).children(rows));
+        // `StackPanel { Spacing = 2 }`: the spacing added unrounded before each row's origin is rounded (rows 30 and 31
+        // device pixels apart at 125%, where a flex gap rounds the 2.5 on its own).
+        let scale = window.scale_factor();
+        let sizes = vec![f32::from(crate::controls::up(22.0)); rows.len()];
+        let (gaps, _) = sharex_ui::layout_round::stack(&sizes, 2.0, scale);
+        let rows = rows.into_iter().enumerate().map(|(i, row)| div().when(i > 0, |d| d.mt(px(gaps[i - 1]))).child(row));
+        let list = sharex_ui::focus::scroll_viewer(div(), &self.scroll).id("pe-shortcuts-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).child(div().flex().flex_col().children(rows));
         // `DockPanel { Height = 520 }`: the search box, then the list 8 below it.
         div()
             .h(px(520.0))
