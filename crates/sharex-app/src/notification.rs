@@ -1382,6 +1382,14 @@ struct Placement {
     scale: f32,
 }
 
+/// The area a toast goes in on the monitor at `logical` (GPUI's units): its `work` area where the desktop has a panel
+/// on it, else the visible bounds of its GPUI display, else the monitor's own rect. On X11 (`x_screens`) GPUI's visible
+/// bounds are the whole X screen, so with several monitors and no panel the monitor's own rect is taken instead, or the
+/// toast would go to the last monitor's corner (#1490).
+fn toast_area(work: Option<Bounds<Pixels>>, logical: (f32, f32, f32, f32), display_visible: Option<Bounds<Pixels>>, x_screens: bool) -> Bounds<Pixels> {
+    work.unwrap_or_else(|| sharex_region::overlay::overlay_bounds(logical, display_visible, x_screens))
+}
+
 fn placement(config: &NotificationConfig, cx: &App) -> Placement {
     let monitors = sharex_region::overlay::gpui_monitors().unwrap_or_default();
     // `ActiveMonitor` is the one under the pointer (Windows and X11; none on Wayland).
@@ -1394,19 +1402,14 @@ fn placement(config: &NotificationConfig, cx: &App) -> Placement {
     if let Some(index) = target_monitor(&choices, config.monitor, &config.monitor_device_name)
         && let Some(monitor) = monitors.get(index)
     {
-        let (x, y, w, h) = monitor.logical;
         let logicals: Vec<_> = monitors.iter().map(|m| m.logical).collect();
         let bounds: Vec<_> = displays.iter().map(|d| d.bounds()).collect();
         let ids: Vec<u64> = displays.iter().map(|d| u64::from(d.id())).collect();
         let display = display_by_id(monitor.id, &ids, crate::sys::DISPLAY_IDS_ARE_CAPTURE_IDS)
             .or_else(|| match_display_tolerant(index, &logicals, &bounds))
             .map(|i| &displays[i]);
-        // On X11 GPUI's visible bounds are the whole screen: the work area keeps the toast off the panels. With no
-        // panel there's no work area, and the X screen, which spans every monitor, gives way to the monitor's own rect.
         let x_screens = sharex_region::overlay::displays_are_x_screens(std::env::consts::OS, session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref()));
-        let area = crate::platform::logical_work_area(monitor)
-            .or_else(|| display.map(|d| sharex_region::overlay::overlay_bounds(monitor.logical, Some(d.visible_bounds()), x_screens)))
-            .unwrap_or_else(|| Bounds::new(point(px(x), px(y)), size(px(w), px(h))));
+        let area = toast_area(crate::platform::logical_work_area(monitor), monitor.logical, display.map(|d| d.visible_bounds()), x_screens);
         return Placement { area, display: display.map(|d| d.id()), scale: monitor.scale_factor.max(0.1) };
     }
     let display = cx.primary_display();
@@ -2103,6 +2106,24 @@ mod tests {
 
     fn area() -> Bounds<Pixels> {
         Bounds::new(point(px(100.0), px(50.0)), size(px(1000.0), px(600.0)))
+    }
+
+    #[test]
+    fn a_toast_goes_on_its_own_monitor_of_an_x_screen() {
+        let r = |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        // #1490: two 1920x1080 monitors at 2x on X11, GPUI's display the 1920x540 X screen spanning both. With no panel
+        // the toast takes its monitor's rect, not the whole screen (whose corner is on the last monitor).
+        let screen = Some(r(0.0, 0.0, 1920.0, 540.0));
+        assert_eq!(toast_area(None, (0.0, 0.0, 960.0, 540.0), screen, true), r(0.0, 0.0, 960.0, 540.0));
+        assert_eq!(toast_area(None, (960.0, 0.0, 960.0, 540.0), None, true), r(960.0, 0.0, 960.0, 540.0));
+        // A panel's work area comes first.
+        let work = r(960.0, 0.0, 960.0, 525.0);
+        assert_eq!(toast_area(Some(work), (960.0, 0.0, 960.0, 540.0), None, true), work);
+        // One monitor: the X screen is the monitor, and its bounds are kept as before.
+        assert_eq!(toast_area(None, (0.0, 0.0, 960.0, 540.0), screen.map(|_| r(0.0, 0.0, 960.0, 540.0)), true), r(0.0, 0.0, 960.0, 540.0));
+        // Windows, macOS and Wayland: the display's visible bounds (without the taskbar or the Dock), as before.
+        let visible = r(0.0, 0.0, 1536.0, 824.0);
+        assert_eq!(toast_area(None, (0.0, 0.0, 1536.0, 864.0), Some(visible), false), visible);
     }
 
     #[test]

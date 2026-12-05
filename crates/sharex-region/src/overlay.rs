@@ -157,14 +157,15 @@ fn measure_gpui_x11_scale(cx: &gpui::App) -> Option<f32> {
     Some(scale)
 }
 
-/// Measures GPUI's X11 scale as the app starts, for [`gpui_monitors`] (#1490). Nothing on Windows, macOS and Wayland.
-pub fn remember_gpui_scale(cx: &gpui::App) {
-    let _ = measure_gpui_x11_scale(cx);
+/// Measures GPUI's X11 scale as the app starts, for [`gpui_monitors`] (#1490), and returns it for the log. `None` on
+/// Windows, macOS and Wayland.
+pub fn remember_gpui_scale(cx: &gpui::App) -> Option<f32> {
+    measure_gpui_x11_scale(cx)
 }
 
 /// The capture's monitors ([`sharex_capture::monitors`]) in GPUI's units, for the windows that place themselves from
 /// a monitor's `logical` rectangle and `scale_factor` (the Actions toolbar, toasts, the tray menu, Pin to screen, the
-/// recording border), where no `App` is at hand: [`rescale_monitors`] with the scale [`remember_gpui_scale`] measured.
+/// recording bar and the recording border's window where there's no layer shell), where no `App` is at hand: [`rescale_monitors`] with the scale [`remember_gpui_scale`] measured.
 /// The same list as the capture's on Windows, macOS and Wayland, and on X11 where GPUI and xcap agree on the scale.
 pub fn gpui_monitors() -> anyhow::Result<Vec<sharex_capture::MonitorInfo>> {
     let mut monitors = sharex_capture::monitors()?;
