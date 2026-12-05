@@ -117,7 +117,11 @@ impl MainWindow {
         let normal = if self.x11_sampled {
             // X11: the last normal placement seen, as the window manager's maximize can come before its state says so.
             self.placement.sample(window);
-            self.placement.to_save().0
+            self.placement.to_save().0.map(|(position, (width, height))| {
+                // The client area's size, without the frame the window draws on Linux (`own_frame`).
+                let client = sharex_ui::own_frame::client_size(size(px(width as f32), px(height as f32)));
+                (position, (f32::from(client.width) as i32, f32::from(client.height) as i32))
+            })
         } else {
             normal_bounds(window)
         };
@@ -127,18 +131,23 @@ impl MainWindow {
 
 /// The window's position and client size while it is neither maximized, full screen nor minimized. The position is
 /// the frame's top left corner in desktop pixels on Windows and X11, as Avalonia keeps `Position`, which is where the
-/// window opens again; elsewhere GPUI's origin.
+/// window opens again; elsewhere GPUI's origin. The size is the client area's, without the frame the window draws on
+/// Linux (`own_frame`), as Avalonia keeps `ClientSize`.
 fn normal_bounds(window: &Window) -> Option<sharex_ui::window_place::SavedNormal> {
     let round = |v: gpui::Pixels| f32::from(v).round() as i32;
     if sharex_ui::native::wm_places_windows(window) {
-        return sharex_ui::window_place::normal_placement(window).map(|(position, size)| (position, (round(size.width), round(size.height))));
+        return sharex_ui::window_place::normal_placement(window).map(|(position, size)| {
+            let size = sharex_ui::own_frame::client_size(size);
+            (position, (round(size.width), round(size.height)))
+        });
     }
     if window.is_maximized() || window.is_fullscreen() || crate::sys::is_minimized(crate::platform::native_handle(window)) {
         return None;
     }
     let origin = window.bounds().origin;
     let position = sharex_ui::window_place::remembered_frame_position(window).unwrap_or((round(origin.x), round(origin.y)));
-    let client = window.viewport_size();
+    // The frame as it is drawn now: none on a window the compositor tiles (sway draws its own there).
+    let client = sharex_ui::own_frame::content_size(window);
     Some((position, (round(client.width), round(client.height))))
 }
 
@@ -225,15 +234,17 @@ pub fn spacing_changed(old: &sharex_theme::Density, cx: &mut App) {
             return;
         }
         let after = fitting_height(&Theme::get(cx).density, scale, cx);
+        // The client area's, inside the frame the window draws on Linux (`own_frame`).
         let viewport = window.viewport_size();
-        let height = f32::from(viewport.height);
+        let ring = sharex_ui::own_frame::ring(window);
+        let height = f32::from(sharex_ui::own_frame::content_size(window).height);
         // `Math.Abs(Height - MinHeight) < 1`: against the minimum it was given, whatever scale that was at.
         let fits_navigation = (height - this.min_height).abs() < 1.0;
         // `MinHeight` follows the spacing too; before the resize, which the old minimum would clamp.
         this.min_height = after;
         sharex_ui::set_min_size(window, MIN_WIDTH, after);
         if !window.is_maximized() && (fits_navigation || height < after) {
-            window.resize(size(viewport.width, px(after)));
+            window.resize(size(viewport.width, px(after + 2.0 * ring)));
         }
     });
 }
@@ -312,18 +323,20 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
     let config = &AppState::get(cx).config;
     let saved_size = config.main_form_size;
     let (width, opening_height) = opening_size(config.remember_main_form_size, (saved_size.width, saved_size.height), height);
-    let client = size(px(width), px(opening_height));
+    // On Linux the window draws its frame around the client area the settings keep (`own_frame`).
+    let client = sharex_ui::own_frame::outer_size(size(px(width), px(opening_height)));
     let saved_position = config.remember_main_form_position.then_some((config.main_form_position.x, config.main_form_position.y));
     let bounds = saved_position
         .and_then(|position| sharex_ui::window_place::at_saved_frame_position_with_own_title_bar(position, client, cx))
         .unwrap_or_else(|| sharex_ui::window_place::centered_with_own_title_bar(None, client, cx));
-    let options = WindowOptions {
+    let mut options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some(crate::progress_ui::shown_title(cx).into()), appears_transparent: true, traffic_light_position: None }),
         window_min_size: Some(size(px(MIN_WIDTH), px(height))),
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
+    sharex_ui::own_frame::apply(&mut options);
     let handle = cx.open_window(options, |window, cx| {
         window.set_window_title(&crate::progress_ui::shown_title(cx));
         window.on_window_should_close(cx, closing);
@@ -641,8 +654,8 @@ impl MainWindow {
             .border_color(hsla(p.separator))
             .child(
                 // Only the icon and title area drags the window; a drag area under the buttons would take their clicks.
-                div()
-                    .id("title-drag")
+                // On Linux the window moves itself (`own_frame`).
+                sharex_ui::own_frame::drag_area(div().id("title-drag"))
                     .flex_1()
                     .h_full()
                     .flex()
@@ -650,7 +663,6 @@ impl MainWindow {
                     .gap(px(9.0))
                     .pl(px(if cfg!(target_os = "macos") { 80.0 } else { 14.0 }))
                     .pr(px(12.0))
-                    .window_control_area(WindowControlArea::Drag)
                     .children(self.title_icon(window).map(|icon| img(ImageSource::Render(icon)).size(px(20.0))))
                     // GPUI places the centered line 1px lower than Avalonia.
                     .child(div().mt(px(-1.0)).text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(crate::progress_ui::shown_title(cx))),
@@ -1056,7 +1068,11 @@ impl Render for MainWindow {
         if window.focused(cx).is_none() {
             window.focus(&self.window_focus, cx);
         }
-        div()
+        // The frame the window draws on Linux (`own_frame`) in the window's theme, its grips idle while a message box
+        // blocks the window.
+        let resizable = !crate::message_box::blocks(window.window_handle(), cx);
+        let is_dark = p.is_dark();
+        let main = div()
             .id("main-window")
             .track_focus(&self.window_focus)
             .map(sharex_ui::focus::tab_navigation)
@@ -1226,7 +1242,8 @@ impl Render for MainWindow {
                 )
             }))
             // A message box over the window, where the system does not disable it: the window takes no clicks.
-            .children(crate::message_box::owner_blocker(window.window_handle(), cx))
+            .children(crate::message_box::owner_blocker(window.window_handle(), cx));
+        sharex_ui::own_frame::frame_for_theme(window, resizable, is_dark, main)
     }
 }
 
