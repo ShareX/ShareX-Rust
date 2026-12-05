@@ -123,6 +123,12 @@ pub(crate) fn prompt_for_paths(options: crate::open_dialog::OpenOptions, cx: &gp
     }
 }
 
+/// Whether a window's client size is cut to whole device pixels as Avalonia's Windows backend cuts it
+/// ([`crate::window_place::client_size`]): Windows only, where the other backends' sizes weren't measured.
+pub(crate) fn cuts_client_size() -> bool {
+    cfg!(windows)
+}
+
 /// The work area, scale and window frame of the display `display`, whose work area GPUI reports as `visible`, for placing a
 /// window where the reference does ([`crate::window_place`]). Windows only: elsewhere a window's frame isn't known
 /// before it opens (and Wayland doesn't let a window place itself), so GPUI's own centring stays.
