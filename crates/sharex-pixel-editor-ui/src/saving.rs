@@ -78,7 +78,7 @@ impl PixelEditorWindow {
             return;
         }
         let name = suggested_name(sprite, overwrite);
-        self.pick_save_path(&name, Vec::new(), window, cx, move |v, chosen, window, cx| {
+        self.pick_save_path(tr(s::Command_SaveAs), &name, Vec::new(), window, cx, move |v, chosen, window, cx| {
             let saved = match chosen {
                 Some(path) => v.save_to(view_id, path, window, cx),
                 None => false,
@@ -89,11 +89,13 @@ impl PixelEditorWindow {
 
     /// `PickSaveFileAsync`: the system's save dialog in the active sprite's folder (else the default folder),
     /// suggesting `name` and listing `types` under Save as type (none: GPUI's own dialog, All files); `then` gets the
-    /// path chosen, or `None` when the dialog was cancelled. It opens once the editor is the active window again, as the
-    /// system gives it to the active window: after an export dialog's answer, X11 gives the editor the keyboard back
-    /// only a moment later, and the dialog opened with no owner.
+    /// path chosen, or `None` when the dialog was cancelled. The dialog is titled `title`, the command's name without its
+    /// ellipsis, as the reference titles it (GPUI's own dialog has no title). It opens once the editor is the active
+    /// window again, as the system gives it to the active window: after an export dialog's answer, X11 gives the editor
+    /// the keyboard back only a moment later, and the dialog opened with no owner.
     pub(crate) fn pick_save_path(
         &mut self,
+        title: &str,
         name: &str,
         types: Vec<FileType>,
         window: &mut Window,
@@ -105,6 +107,7 @@ impl PixelEditorWindow {
         let name = name.to_string();
         // The picker takes the pointer (`LostFocus`): a pending opacity change is a step of its own.
         self.record_opacity();
+        let title = title.replace("...", "");
         cx.spawn_in(window, async move |this, cx| {
             for _ in 0..40 {
                 if this.update_in(cx, |_, window, _| window.is_window_active()).unwrap_or(true) {
@@ -114,7 +117,7 @@ impl PixelEditorWindow {
             }
             let Ok(receiver) = this.update(cx, |_, cx| {
                 sharex_photo_editor_ui::dialogs::system_dialog_opened();
-                save_dialog::prompt_for_new_path(&dir, Some(&name), &types, cx)
+                save_dialog::prompt_for_new_path_titled(&dir, Some(&name), &types, Some(&title), cx)
             }) else {
                 return;
             };
@@ -129,7 +132,7 @@ impl PixelEditorWindow {
                     chosen = match this.update(cx, |v, cx| {
                         v.record_opacity();
                         sharex_photo_editor_ui::dialogs::system_dialog_opened();
-                        save_dialog::prompt_for_new_path(&dir, Some(&name), &types, cx)
+                        save_dialog::prompt_for_new_path_titled(&dir, Some(&name), &types, Some(&title), cx)
                     }) {
                         Ok(receiver) => receiver.await.ok().and_then(|r| r.ok()).flatten(),
                         Err(_) => None,
