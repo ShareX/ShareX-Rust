@@ -177,7 +177,8 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
     // display it opens on.
     let screen = placement.screen.map(|i| screens[i].target);
     let display_id = screen.and_then(|s| s.display);
-    let window_size = size(px(placement.width), px(placement.height));
+    // On Linux the window draws its frame around the client area the settings keep (`own_frame`).
+    let window_size = sharex_ui::own_frame::outer_size(size(px(placement.width), px(placement.height)));
     let bounds = match (placement.origin, screen) {
         // `WindowStartupLocation.Manual` at the remembered position: put there before the map on X11.
         (Some((x, y)), _) => sharex_ui::window_place::opens_at_saved_position((x as i32, y as i32), window_size, cx),
@@ -185,7 +186,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
         (None, None) => sharex_ui::window_place::centered_with_own_title_bar(None, window_size, cx),
     };
     let title = SharedString::from(tr(s::PhotoEditorWindow_WindowTitle));
-    let options = WindowOptions {
+    let mut options = WindowOptions {
         window_bounds: Some(if placement.maximized { sharex_ui::window_place::maximized(bounds) } else { WindowBounds::Windowed(bounds) }),
         titlebar: Some(TitlebarOptions { title: Some(title.clone()), appears_transparent: true, traffic_light_position: None }),
         window_min_size: Some(size(px(m::WINDOW_MIN_WIDTH), px(m::WINDOW_MIN_HEIGHT))),
@@ -193,6 +194,7 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
         display_id,
         ..Default::default()
     };
+    sharex_ui::own_frame::apply(&mut options);
     cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         // Its text boxes' Cut, Copy and Paste flyout is `PhotoEditorTheme`'s, not Fluent's.
@@ -657,6 +659,7 @@ impl PhotoEditorWindow {
     /// frame's position.
     fn track_normal_placement(&mut self, window: &Window) {
         if let Some(((x, y), size)) = sharex_ui::window_place::normal_placement(window) {
+            let size = sharex_ui::own_frame::client_size(size);
             self.normal_placement = Some(WindowShown::Normal(x as f32, y as f32, f32::from(size.width), f32::from(size.height)));
         }
     }
@@ -667,7 +670,9 @@ impl PhotoEditorWindow {
         let frame = sharex_ui::window_place::remembered_position(window).map(|(x, y)| (x as f32, y as f32));
         let normal = |b: Bounds<gpui::Pixels>| {
             let (x, y) = frame.unwrap_or((f32::from(b.origin.x), f32::from(b.origin.y)));
-            WindowShown::Normal(x, y, f32::from(b.size.width), f32::from(b.size.height))
+            // The client area's size, without the frame the window draws on Linux (`own_frame`).
+            let size = sharex_ui::own_frame::client_size(b.size);
+            WindowShown::Normal(x, y, f32::from(size.width), f32::from(size.height))
         };
         // On X11 GPUI's state can lag the window manager's, which is read instead; a report it hasn't caught up with
         // (maximized either way) keeps the last normal placement seen, as X11 has no restore rectangle.
@@ -871,7 +876,8 @@ impl PhotoEditorWindow {
     /// right. Everything but the menu and the buttons drags the window.
     fn title_bar(&mut self, title_text: String, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let maximized = window.is_maximized();
-        let drag = || div().h_full().window_control_area(WindowControlArea::Drag);
+        // Each part that moves the window (`WindowDecorationsElementRole.TitleBar`); on Linux the window moves it itself.
+        let drag = || sharex_ui::own_frame::drag_area(div().h_full());
         let icon = self.title_icon(window);
         let left = div()
             .flex_1()
@@ -901,8 +907,8 @@ impl PhotoEditorWindow {
             .px(px(m::TITLE_TEXT_MARGIN))
             .flex()
             .items_center()
-            .window_control_area(WindowControlArea::Drag)
             .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_color(hsla(c::TEXT_DIM)).child(title_text));
+        let title = sharex_ui::own_frame::drag_area(title);
         let close = cx.listener(|v, _, window, cx| v.close(window, cx));
         let right = div().flex_1().flex_basis(px(0.0)).h_full().flex().items_center().child(drag().flex_1()).when(sys::DRAWS_CAPTION_BUTTONS, |d| {
             d.child(caption_button("pe-minimize", tr(s::TitleBar_Minimize), MINIMIZE_GLYPH, WindowControlArea::Min, false).on_click(|_, window, _| window.minimize_window()))
@@ -932,7 +938,7 @@ impl PhotoEditorWindow {
     /// would put it a pixel lower.
     fn busy_overlay(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scale = window.scale_factor();
-        let top = sharex_ui::layout_round::center(f32::from(window.viewport_size().height), 33.0, scale);
+        let top = sharex_ui::layout_round::center(f32::from(sharex_ui::own_frame::content_size(window).height), 33.0, scale);
         let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent;
         let progress = f32::from_bits(self.tools.busy_progress.load(std::sync::atomic::Ordering::Relaxed)).clamp(0.0, 1.0);
         div()
@@ -1685,7 +1691,9 @@ impl Render for PhotoEditorWindow {
         let dock_menu = crate::dock_view::dock_menu_layer(self, cx);
         let tool_flyout = self.toolbar_flyout_layer(cx);
         let options_popup = self.options_popup_layer(cx);
-        div()
+        // The frame the window draws on Linux (`own_frame`), its grips idle while a dialog blocks the window.
+        let resizable = !Self::dialog_open(window, cx);
+        let editor = div()
             .id("photo-editor")
             .track_focus(&self.focus)
             .size_full()
@@ -1858,7 +1866,8 @@ impl Render for PhotoEditorWindow {
             // busy overlay, #122 part 7c): nothing may change the document under the work.
             .when(self.tools.busy, |d| d.child(self.busy_overlay(window, cx)))
             .children(crate::dialogs::owner_blocker(window.window_handle(), cx))
-            .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx))
+            .children(sharex_ui::message_box::owner_blocker(window.window_handle(), cx));
+        sharex_ui::own_frame::frame(window, resizable, editor)
     }
 }
 

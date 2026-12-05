@@ -179,6 +179,53 @@ pub fn blit_desktop_source_to_bgra(
     }
 }
 
+/// [`blit_desktop_source_to_bgra`] for a source drawn at another size: the whole `src_w` x `src_h` image covers
+/// `place` on the desktop, nearest pixel.
+#[allow(clippy::too_many_arguments)]
+pub fn blit_scaled_to_bgra(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    src_stride: usize,
+    format: FrameFormat,
+    y_invert: bool,
+    place: PixelRect,
+    dst_rect: PixelRect,
+    dst_bgra: &mut [u8],
+) {
+    if src_w == 0 || src_h == 0 || place.is_empty() || dst_rect.is_empty() {
+        return;
+    }
+    let left = dst_rect.x.max(place.x);
+    let top = dst_rect.y.max(place.y);
+    let right = dst_rect.right().min(place.right());
+    let bottom = dst_rect.bottom().min(place.bottom());
+    if left >= right || top >= bottom {
+        return;
+    }
+    let bpp = format.bytes_per_pixel();
+    let mut line = vec![0u8; src_w as usize * 4];
+    let mut converted = None;
+    for y in top..bottom {
+        let from_y = ((y - place.y) as u64 * src_h as u64 / place.height as u64) as u32;
+        if converted != Some(from_y) {
+            let sy = if y_invert { src_h - 1 - from_y } else { from_y } as usize;
+            let start = sy.saturating_mul(src_stride);
+            let Some(row) = src.get(start..start.saturating_add(src_w as usize * bpp)) else { continue };
+            convert_row_to_bgra(row, &mut line, format);
+            converted = Some(from_y);
+        }
+        let row = (y - dst_rect.y) as usize * dst_rect.width as usize;
+        for x in left..right {
+            let from_x = ((x - place.x) as u64 * src_w as u64 / place.width as u64) as usize;
+            let to = (row + (x - dst_rect.x) as usize) * 4;
+            if let Some(pixel) = dst_bgra.get_mut(to..to + 4) {
+                pixel.copy_from_slice(&line[from_x * 4..from_x * 4 + 4]);
+            }
+        }
+    }
+}
+
 /// Fills an entire BGRA buffer with opaque black (`[0, 0, 0, 255]`).
 pub fn fill_opaque_black(dst_bgra: &mut [u8]) {
     for px in dst_bgra.as_chunks_mut::<4>().0 {
@@ -540,6 +587,16 @@ mod tests {
         assert_eq!(&dst[off + 4..off + 8], &[40, 50, 60, 255]);
         // (3, 1) -> out of bounds -> opaque black.
         assert_eq!(&dst[off + 8..off + 12], &[0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_scaled_source_fills_its_place() {
+        // Two BGRA pixels drawn four wide at 1,0 on a desktop of which 0..6 is wanted.
+        let src = [1, 1, 1, 255, 2, 2, 2, 255];
+        let mut dst = [0u8; 6 * 4];
+        blit_scaled_to_bgra(&src, 2, 1, 8, FrameFormat::Bgra8, false, PixelRect::new(1, 0, 4, 1), PixelRect::new(0, 0, 6, 1), &mut dst);
+        let blue: Vec<u8> = dst.chunks(4).map(|p| p[0]).collect();
+        assert_eq!(blue, [0, 1, 1, 2, 2, 0]);
     }
 
     #[test]

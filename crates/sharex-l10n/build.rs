@@ -1,5 +1,5 @@
 //! Generates string tables from the RESX catalogs of the ShareX projects (`<Project>/Localization/Strings[.<lang>].resx`),
-//! plus the English keys that exist only in the Rust app (`resx/<catalog>/Strings.resx` in this crate).
+//! plus the keys that exist only in the Rust app (`resx/<catalog>/Strings[.<lang>].resx` in this crate).
 //!
 //! Each catalog becomes a module of `Key` constants named exactly like the RESX entries, so code can be
 //! cross-referenced with the original ShareX sources. Every language gets a table with one slot per key, and
@@ -10,6 +10,9 @@ use std::{
     env, fs,
     path::Path,
 };
+
+#[path = "src/merge.rs"]
+mod merge;
 
 /// Rust module name and the ShareX project whose `Localization` folder holds the catalog.
 const CATALOGS: &[(&str, &str)] = &[
@@ -93,36 +96,75 @@ fn main() {
         }
     }
 
-    // Keys that exist only in the Rust app, on top of the legacy catalogs: this crate's
-    // `resx/<catalog>/Strings.resx`, in the same RESX format. English only: every other language gets no entry
-    // for them and falls back to the English slot in `tr`.
+    // Keys that exist only in the Rust app, on top of the legacy catalogs: this crate's `resx/<catalog>/Strings.resx`
+    // in the same RESX format, and their translations in `Strings.<lang>.resx` beside it.
     let extra = Path::new(env!("CARGO_MANIFEST_DIR")).join("resx");
     println!("cargo:rerun-if-changed={}", extra.display());
+    // catalog -> the Rust-only keys' English text; language -> catalog -> their translations.
+    let mut rust_english: merge::Catalogs = BTreeMap::new();
+    let mut rust_translations: BTreeMap<String, merge::Catalogs> = BTreeMap::new();
     // Fail on anything in `resx/` that would otherwise be ignored without a word: a folder that is not a catalog name
-    // (a typo) or a file that is not `Strings.resx` (a translation, which this source does not read).
-    if let Ok(folders) = std::fs::read_dir(&extra) {
+    // (a typo), a file that is not `Strings[.<lang>].resx`, or a language ShareX has no catalogs for.
+    if let Ok(folders) = fs::read_dir(&extra) {
         for folder in folders.flatten() {
             let name = folder.file_name().to_string_lossy().into_owned();
             if !CATALOGS.iter().any(|(catalog, _)| *catalog == name) {
                 panic!("{}: not a catalog name (expected one of the catalogs in CATALOGS)", folder.path().display());
             }
-            for file in std::fs::read_dir(folder.path()).into_iter().flatten().flatten() {
-                if file.file_name() != "Strings.resx" {
-                    panic!("{}: only Strings.resx (English) is read from resx/<catalog>/", file.path().display());
+            for file in fs::read_dir(folder.path()).into_iter().flatten().flatten() {
+                let path = file.path();
+                let file_name = file.file_name().to_string_lossy().into_owned();
+                let lang = file_name.strip_suffix(".resx").and_then(|stem| stem.strip_prefix("Strings."));
+                match lang {
+                    _ if file_name == "Strings.resx" => {
+                        rust_english.insert(name.clone(), parse(&path));
+                    }
+                    Some(lang) if languages.contains_key(lang) => {
+                        rust_translations.entry(lang.to_string()).or_default().insert(name.clone(), parse(&path));
+                    }
+                    Some(lang) => panic!(
+                        "{}: ShareX has no {lang:?} catalogs; name the file after one of the languages in legacy/ShareX/Localization",
+                        path.display()
+                    ),
+                    None => panic!("{}: only Strings.resx and Strings.<lang>.resx are read from resx/<catalog>/", path.display()),
                 }
             }
         }
     }
-    for (catalog, _) in CATALOGS {
-        let path = extra.join(catalog).join("Strings.resx");
-        if !path.exists() {
-            continue;
-        }
-        for (name, value) in parse(&path) {
-            if english.entry((*catalog).to_string()).or_default().insert(name.clone(), value).is_some() {
-                panic!("{}: key {name:?} already exists in the legacy {catalog} catalog", path.display());
+    for (catalog, keys) in &rust_english {
+        let legacy = english.entry(catalog.clone()).or_default();
+        for (name, value) in keys {
+            if legacy.insert(name.clone(), value.clone()).is_some() {
+                panic!("resx/{catalog}/Strings.resx: key {name:?} already exists in the legacy {catalog} catalog");
             }
         }
+    }
+    for (lang, catalogs) in &rust_translations {
+        for (catalog, keys) in catalogs {
+            for name in keys.keys() {
+                if !rust_english.get(catalog).is_some_and(|en| en.contains_key(name)) {
+                    panic!("resx/{catalog}/Strings.{lang}.resx: {name:?} is not a key of resx/{catalog}/Strings.resx");
+                }
+            }
+        }
+    }
+    for f in merge::FALLBACKS {
+        if !rust_english.get(f.catalog).is_some_and(|en| en.contains_key(f.key)) {
+            panic!("merge::FALLBACKS: {}::{} is not a key of resx/{}/Strings.resx", f.catalog, f.key, f.catalog);
+        }
+        let rust_only = rust_english.get(f.from_catalog).is_some_and(|en| en.contains_key(f.from_key));
+        let Some(from) = english.get(f.from_catalog).and_then(|en| en.get(f.from_key)).filter(|_| !rust_only) else {
+            panic!("merge::FALLBACKS: {}::{} is not a ShareX key", f.from_catalog, f.from_key);
+        };
+        if let Some((text, _)) = f.replace
+            && !from.contains(text)
+        {
+            panic!("merge::FALLBACKS: {}::{} does not contain {text:?}", f.from_catalog, f.from_key);
+        }
+    }
+    for (lang, translated) in &mut languages {
+        let own = rust_translations.remove(lang).unwrap_or_default();
+        merge::fill(translated, own, &english, merge::FALLBACKS);
     }
 
     let mut out = String::new();

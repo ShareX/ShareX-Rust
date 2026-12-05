@@ -60,6 +60,8 @@ mod tests {
         let cwd = std::env::temp_dir().join(format!("sharex nautilus script {}", std::process::id()));
         let _ = std::fs::remove_dir_all(&cwd);
         std::fs::create_dir_all(&cwd).unwrap();
+        // The shell's `$PWD` has links resolved (macOS's temp folder is under the `/var` link).
+        let cwd = cwd.canonicalize().unwrap();
         let c = cwd.display().to_string();
         let got = run(Action::Upload, &cwd, &["-silent.png", "my shot.png", "/abs/-x.png"]);
         assert_eq!(got, vec![format!("{c}/-silent.png"), format!("{c}/my shot.png"), "/abs/-x.png".to_string()]);
