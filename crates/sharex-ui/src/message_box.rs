@@ -11,10 +11,11 @@
 //!   right, in `GetButtonDefinitions`'s order, with the default button in the accent color.
 //! - It opens as the modal dialog of its owner (`ShowDialog(owner)`), centred on it: Windows disables the owner while
 //!   it is open, as Avalonia does, and elsewhere the owner ignores input itself (see [`blocks`] and
-//!   [`owner_blocker`]). Without an owner it is centred on the screen and, on Windows, on top of everything. [`show_over_active`]
+//!   [`owner_blocker`]). Without an owner it is centred on the screen and, on Windows and macOS, on top of everything. [`show_over_active`]
 //!   takes the active window as the owner, as `MessageBox.Show` without one does (`FindOwner`). On Windows no box has a
 //!   taskbar button (`ShowInTaskbar="False"`) and one without an owner is on top: it belongs to a hidden window, as in
-//!   Avalonia. On Linux and macOS the box is a normal window with a taskbar button and not forced on top (D048).
+//!   Avalonia. On Linux and macOS the box is a normal window with a taskbar button (the Dock on macOS); it is not forced
+//!   on top on Linux, and on macOS it is (D048).
 //! - The default button has the focus (without the focus adorner, as a focus set from code has none) and Enter presses
 //!   it; Escape and the window's close button answer the cancel result (`GetCancelResult`) and do nothing when the
 //!   buttons have none (Yes/No, Abort/Retry/Ignore). Alt plus the first letter or digit of a button or of the check
@@ -343,7 +344,7 @@ pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(D
             }
         }
         native::hide_from_taskbar(native::native_handle(window));
-        // `WindowStartupLocation.CenterScreen` and `Topmost` (on top on Windows only, D048), so nothing hides it (startup waits on it).
+        // `WindowStartupLocation.CenterScreen` and `Topmost` (on top on Windows and macOS, not on Linux, D048), so nothing hides it (startup waits on it).
         if owner_info.is_none() {
             native::set_topmost(window, true);
             window.activate_window();

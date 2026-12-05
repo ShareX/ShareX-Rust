@@ -1,7 +1,8 @@
 //! Window operations GPUI does not offer, for dialogs: who owns a window, keeping it on top or off the taskbar,
 //! disabling its owner, and its place in desktop pixels. Windows has them all; on X11 the windows ShareX places itself
-//! (a pinned image and its options window) have them through the `placed_` functions (`super::x11`); elsewhere they do
-//! nothing (and say so in their return value) and the caller falls back on what GPUI does.
+//! (a pinned image and its options window) have them through the `placed_` functions (`super::x11`); macOS keeps a
+//! window on top (`super::macos_window`); elsewhere they do nothing (and say so in their return value) and the caller
+//! falls back on what GPUI does.
 
 use gpui::{App, Window};
 
@@ -66,7 +67,11 @@ pub fn set_topmost(window: &mut Window, topmost: bool) {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    if !super::macos_window::set_topmost(window, topmost) {
+        log::warn!("always on top: the window has no AppKit window yet");
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = (window, topmost);
         log::warn!("always on top is not supported on this platform yet");

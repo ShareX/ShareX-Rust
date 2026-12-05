@@ -42,6 +42,8 @@ mod linux_platform;
 mod macos_dialogs;
 #[cfg(target_os = "macos")]
 mod macos_keypad;
+#[cfg(target_os = "macos")]
+mod macos_window;
 mod dialog_types;
 // Used by GPUI's text system wrappers on Windows (`windows.rs`, the reordering) and Linux (`linux_platform.rs`, the
 // left-to-right marks), each its own part; tested on every platform.
