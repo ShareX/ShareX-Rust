@@ -55,32 +55,17 @@ pub fn pick_monitor(monitors: &[MonitorInfo], pointer: Option<(i32, i32)>) -> Op
         .or_else(|| (!monitors.is_empty()).then_some(0))
 }
 
-/// The display for monitor `index`. All monitors are matched together so that, with a fractional scale on Wayland
-/// (where `wl_output` bounds differ from the logical rectangles), the pairing by origin and rank still picks this
-/// monitor's own output.
-fn display_index(monitors: &[MonitorInfo], index: usize, displays: &[(f32, f32, f32, f32)]) -> Option<usize> {
-    let rects: Vec<(f32, f32, f32, f32)> = monitors.iter().map(|m| m.logical).collect();
-    sharex_region::overlay::match_displays(&rects, displays).get(index).copied().flatten()
-}
-
 /// `ToolsIntegration.ShowMonitorTestWindow`: opens the window over the monitor under the pointer.
 pub fn show(cx: &mut App) {
     let monitors = sharex_capture::monitors().unwrap_or_default();
     let picked = pick_monitor(&monitors, sharex_capture::cursor_position());
     let monitor = picked.map(|index| &monitors[index]);
     let displays = cx.displays();
-    // A monitor no display matches keeps its own bounds; with no monitor at all, the primary display.
+    // A monitor no display matches keeps its own bounds; with no monitor at all, the primary display. All monitors
+    // are matched together so that, with a fractional scale on Wayland (where `wl_output` bounds differ from the
+    // logical rectangles), the pairing by origin and rank still picks this monitor's own output.
     let display = match monitor {
-        Some(_) => {
-            let display_rects: Vec<(f32, f32, f32, f32)> = displays
-                .iter()
-                .map(|d| {
-                    let b = d.bounds();
-                    (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
-                })
-                .collect();
-            display_index(&monitors, picked.unwrap_or(0), &display_rects).map(|i| displays[i].clone())
-        }
+        Some(_) => sharex_region::overlay::match_monitors(&monitors, &displays).get(picked.unwrap_or(0)).copied().flatten().map(|i| displays[i].clone()),
         None => cx.primary_display(),
     };
     let wayland = session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref());
@@ -820,6 +805,13 @@ mod tests {
 
     fn monitor(x: i32, primary: bool) -> MonitorInfo {
         MonitorInfo { id: 0, name: String::new(), primary, bounds: PixelRect { x, y: 0, width: 100, height: 100 }, scale_factor: 1.0, logical: (x as f32, 0.0, 100.0, 100.0) }
+    }
+
+    /// What `show` picks for monitor `index`, with displays that have no uuid.
+    fn display_index(monitors: &[MonitorInfo], index: usize, displays: &[(f32, f32, f32, f32)]) -> Option<usize> {
+        let rects: Vec<(f32, f32, f32, f32)> = monitors.iter().map(|m| m.logical).collect();
+        let names: Vec<&str> = monitors.iter().map(|m| m.name.as_str()).collect();
+        sharex_region::overlay::match_displays_named(&rects, &names, displays, &vec![None; displays.len()]).get(index).copied().flatten()
     }
 
     #[test]
