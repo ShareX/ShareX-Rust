@@ -9,7 +9,8 @@ use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use crate::image_converter_window::{preview_size_text, slider_value};
 use crate::image_resizer_window::{
-    cut_label, image_bounds, image_count_text, is_nav_modifiers, is_select_all_key, paint_checkerboard, path_text, row_label,
+    cut_label, drop_hint, image_bounds, image_count_text, is_nav_modifiers, is_select_all_key, paint_checkerboard, path_text,
+    row_label,
     section_heading, tool_panel, ImageList,
 };
 use gpui::component::input::{Input, InputEvent, InputState};
@@ -977,7 +978,7 @@ impl ImageWatermarkWindow {
                                     .justify_center()
                                     .gap(px(8.0))
                                     .child(icon(i::DRAG_DROP_UPLOAD, 42.0, p.text_secondary))
-                                    .child(div().text_color(hsla(p.text_secondary)).child(tr(s::ImageThumbnailerWindow_Drop_images_here_or_use_the_Add_button))),
+                                    .child(drop_hint(tr(s::ImageThumbnailerWindow_Drop_images_here_or_use_the_Add_button), p)),
                             )
                         })
                         .when(focused && active.is_none(), |d| d.child(combo::focus_ring(p))),

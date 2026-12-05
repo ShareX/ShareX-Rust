@@ -7,7 +7,7 @@
 //! writes them back to the shared options object.
 
 use sharex_ui::fonts::TextFont as _;
-use crate::image_resizer_window::{cut_label, is_nav_modifiers, is_select_all_key, section_heading, tool_panel, ImageList};
+use crate::image_resizer_window::{cut_label, drop_hint, is_nav_modifiers, is_select_all_key, section_heading, tool_panel, ImageList};
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -490,7 +490,7 @@ impl ImageCombinerWindow {
                                 .justify_center()
                                 .gap(px(8.0))
                                 .child(icon(i::DRAG_DROP_UPLOAD, 42.0, p.text_secondary))
-                                .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(s::ImageCombinerWindow_Drop_images_here_or_use_the_Add_button))),
+                                .child(drop_hint(tr(s::ImageCombinerWindow_Drop_images_here_or_use_the_Add_button), p).font_weight(FontWeight::NORMAL)),
                         )
                     })
                     .when(focused && active.is_none(), |d| d.child(combo::focus_ring(p))),
