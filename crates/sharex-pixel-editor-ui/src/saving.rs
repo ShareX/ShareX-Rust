@@ -89,7 +89,9 @@ impl PixelEditorWindow {
 
     /// `PickSaveFileAsync`: the system's save dialog in the active sprite's folder (else the default folder),
     /// suggesting `name` and listing `types` under Save as type (none: GPUI's own dialog, All files); `then` gets the
-    /// path chosen, or `None` when the dialog was cancelled.
+    /// path chosen, or `None` when the dialog was cancelled. It opens once the editor is the active window again, as the
+    /// system gives it to the active window: after an export dialog's answer, X11 gives the editor the keyboard back
+    /// only a moment later, and the dialog opened with no owner.
     pub(crate) fn pick_save_path(
         &mut self,
         name: &str,
@@ -100,11 +102,22 @@ impl PixelEditorWindow {
     ) {
         let default_extension = Path::new(name).extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
         let dir = self.start_folder();
+        let name = name.to_string();
         // The picker takes the pointer (`LostFocus`): a pending opacity change is a step of its own.
         self.record_opacity();
-        sharex_photo_editor_ui::dialogs::system_dialog_opened();
-        let receiver = save_dialog::prompt_for_new_path(&dir, Some(name), &types, cx);
         cx.spawn_in(window, async move |this, cx| {
+            for _ in 0..40 {
+                if this.update_in(cx, |_, window, _| window.is_window_active()).unwrap_or(true) {
+                    break;
+                }
+                cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+            }
+            let Ok(receiver) = this.update(cx, |_, cx| {
+                sharex_photo_editor_ui::dialogs::system_dialog_opened();
+                save_dialog::prompt_for_new_path(&dir, Some(&name), &types, cx)
+            }) else {
+                return;
+            };
             let mut chosen = receiver.await.ok().and_then(|r| r.ok()).flatten();
             // A name typed without an extension gets the suggested one (`DefaultExtension`); when that file exists, the
             // picker opens again on it so the system asks before replacing it.
