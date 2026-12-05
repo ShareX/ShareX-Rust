@@ -187,6 +187,8 @@ pub struct FormView {
     /// The sections that are a nested `Form()` added whole to the form's own grid (`AddFull(form, inner)`), as wide as
     /// its two columns; the others are as wide as the form (a `Form()` beside it in a `StackPanel`).
     nested: Vec<usize>,
+    /// The sections whose control column ends at the form's end (see [`FormView::column_to_form_end`]).
+    to_end: Vec<usize>,
 }
 
 /// Runs a key as the window's shortcut, true when it was one.
@@ -196,7 +198,7 @@ impl FormView {
     /// A form filled by `build`, in the dialog's window.
     pub fn build(window: &mut Window, cx: &mut App, build: impl FnOnce(&mut FormView, &mut Window, &mut Context<FormView>)) -> Entity<FormView> {
         cx.new(|cx| {
-            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_widths: Vec::new(), section: 0, next_gap: None, next_after_panel: false, images: Vec::new(), shortcuts: None, heights: Default::default(), width: Default::default(), nested: Vec::new() };
+            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_widths: Vec::new(), section: 0, next_gap: None, next_after_panel: false, images: Vec::new(), shortcuts: None, heights: Default::default(), width: Default::default(), nested: Vec::new(), to_end: Vec::new() };
             build(&mut form, window, cx);
             form
         })
@@ -398,6 +400,16 @@ impl FormView {
         self.section = section;
         if !self.nested.contains(&section) {
             self.nested.push(section);
+        }
+    }
+
+    /// Ends the control column of the current section at the form's end, where the reference ends it, instead of where
+    /// [`sharex_ui::layout_round::auto_star`] puts it at 125%: Match Color's statistics form, whose combos end at the
+    /// form's end in the reference (measured, #1407) while its other forms end a device pixel inside it as the replay
+    /// gives; not traced further.
+    pub fn column_to_form_end(&mut self) {
+        if !self.to_end.contains(&self.section) {
+            self.to_end.push(self.section);
         }
     }
 
@@ -1001,7 +1013,7 @@ impl Render for FormView {
                         // even): at 125% 10px is 12 or 13 device pixels by the label column's width. It ends where the
                         // grid ends it, which can be a device pixel inside the form or past it.
                         let (column_gap, column_end) = match grids.get(section).copied().flatten().zip(form_width) {
-                            Some((grid, width)) => (grid.start - label_width, width - grid.start - grid.width),
+                            Some((grid, width)) => (grid.start - label_width, if self.to_end.contains(&section) { 0.0 } else { width - grid.start - grid.width }),
                             None => (sharex_ui::layout_round::margin_at(label_width, COLUMN_GAP, scale), 0.0),
                         };
                         // The label is centred in its row (`VerticalAlignment.Center`), its origin rounded from the row's

@@ -824,6 +824,7 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
             form.full(|_, _, _| hsep_row());
             form.full(|_, _, _| header_row(tr(s::MatchColorEditor_ImageStatistics)));
             form.section(2);
+            form.column_to_form_end();
             match_statistics(form, settings.clone(), changed.clone(), &host, context, cx);
         }
         AdjustmentKind::HdrToning => {
