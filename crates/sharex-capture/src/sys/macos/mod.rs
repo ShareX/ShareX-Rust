@@ -6,3 +6,4 @@
 //! parsers are built and tested on every system.
 
 pub(crate) mod input;
+pub(crate) mod pointer;
