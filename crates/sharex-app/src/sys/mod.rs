@@ -24,6 +24,8 @@ mod appkit;
 #[cfg(target_os = "macos")]
 mod macos_accessibility;
 #[cfg(target_os = "macos")]
+mod macos_locale;
+#[cfg(target_os = "macos")]
 pub use macos_accessibility::request_hotkey_permission;
 
 /// Asks for what hotkeys on media keys need, where the system asks for it (macOS's Accessibility permission). Returns

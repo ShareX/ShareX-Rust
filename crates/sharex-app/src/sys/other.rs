@@ -94,9 +94,16 @@ pub fn light_taskbar() -> Option<bool> {
 }
 
 /// The user's UI language (`CultureInfo.CurrentUICulture`): the locale the environment names for messages.
+#[cfg(not(target_os = "macos"))]
 pub fn system_language() -> String {
     let var = |name: &str| std::env::var(name).ok();
     messages_language(var("LC_ALL").as_deref(), var("LC_MESSAGES").as_deref(), var("LANG").as_deref())
+}
+
+/// The user's UI language (`CultureInfo.CurrentUICulture`): on macOS the current `NSLocale`, as .NET reads it there.
+#[cfg(target_os = "macos")]
+pub fn system_language() -> String {
+    super::macos_locale::system_language()
 }
 
 /// The language of the messages locale, in the order .NET's `CurrentUICulture` gets it from ICU's default locale
@@ -104,7 +111,8 @@ pub fn system_language() -> String {
 /// and modifier (`@euro`) dropped. `C`, `POSIX` or nothing gives English, as ICU's `en_US_POSIX` gives the invariant
 /// culture. An empty variable counts as unset, as POSIX and glibc's `setlocale` read them; ICU outside Solaris takes
 /// it as set when nothing has called `setlocale` yet (D151). That is .NET on Linux; on macOS it reads the system's
-/// locale instead (#1417).
+/// locale instead ([`system_language`], #1417).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn messages_language(lc_all: Option<&str>, lc_messages: Option<&str>, lang: Option<&str>) -> String {
     let name = [lc_all, lc_messages, lang].into_iter().flatten().find(|v| !v.is_empty()).unwrap_or_default();
     let name = name.split(['.', '@']).next().unwrap_or_default();

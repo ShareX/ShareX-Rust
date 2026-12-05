@@ -5,8 +5,9 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel, NSWindowLevel};
 
 /// `Topmost` (Avalonia's `NSWindow.level`): the floating level keeps the window above normal windows without
-/// activating it. A window GPUI already put higher (a popup, at the pop-up menu level) keeps its level, and turning
-/// `Topmost` off only brings a floating window back to the normal level.
+/// activating it. A window GPUI already put higher (a popup, at the pop-up menu level) keeps its level when `Topmost`
+/// is turned on; turning it off brings any window above the normal level back to it, so a popup ShareX shows as a
+/// plain window (the Actions toolbar, a pinned image) can go behind other windows when it isn't kept on top (#1508).
 pub(super) fn set_topmost(window: &gpui::Window, topmost: bool) -> bool {
     let Some(mtm) = MainThreadMarker::new() else { return false };
     let Some(ns_window) = ns_window(window, mtm) else { return false };
@@ -22,7 +23,7 @@ fn topmost_level(level: NSWindowLevel, topmost: bool) -> Option<NSWindowLevel> {
     if topmost {
         (level < NSFloatingWindowLevel).then_some(NSFloatingWindowLevel)
     } else {
-        (level == NSFloatingWindowLevel).then_some(NSNormalWindowLevel)
+        (level > NSNormalWindowLevel).then_some(NSNormalWindowLevel)
     }
 }
 
@@ -37,11 +38,17 @@ mod tests {
     }
 
     #[test]
-    fn a_popup_keeps_its_higher_level() {
+    fn a_popup_keeps_its_higher_level_when_kept_on_top() {
         // kCGPopUpMenuWindowLevel, where GPUI puts its popups.
         assert_eq!(topmost_level(101, true), None);
-        assert_eq!(topmost_level(101, false), None);
         assert_eq!(topmost_level(3, true), None);
         assert_eq!(topmost_level(0, false), None);
+    }
+
+    /// The Actions toolbar and a pinned image are popups at the pop-up menu level; without Stay on top they go to the
+    /// normal level, so other windows can cover them (#1508).
+    #[test]
+    fn a_popup_not_kept_on_top_goes_to_the_normal_level() {
+        assert_eq!(topmost_level(101, false), Some(0));
     }
 }

@@ -553,7 +553,7 @@ fn to_logical(physical: (i32, i32)) -> Option<Point<Pixels>> {
     let monitors = sharex_region::overlay::gpui_monitors().unwrap_or_default();
     let monitor = monitors.iter().find(|m| m.bounds.contains(physical.0, physical.1)).or(monitors.first())?;
     let (lx, ly, _, _) = monitor.logical;
-    let scale = monitor.scale_factor.max(0.1);
+    let scale = crate::notification::desktop_scale(monitor);
     Some(point(px(lx + (physical.0 - monitor.bounds.x) as f32 / scale), px(ly + (physical.1 - monitor.bounds.y) as f32 / scale)))
 }
 

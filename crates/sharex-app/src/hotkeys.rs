@@ -85,7 +85,7 @@ fn code(key: i32) -> Option<Code> {
         38 => ArrowUp,
         39 => ArrowRight,
         40 => ArrowDown,
-        44 => print_screen(),
+        44 => print_screen(std::env::consts::OS),
         45 => Insert,
         46 => Delete,
         48 => Digit0,
@@ -190,8 +190,8 @@ fn code(key: i32) -> Option<Code> {
 
 /// The key Print Screen registers as. No Mac keyboard has the key `global-hotkey` gives Print Screen on macOS, and a PC
 /// keyboard's Print Screen reaches macOS as F13, so there Print Screen hotkeys register on F13 (D158, #1497).
-fn print_screen() -> Code {
-    if cfg!(target_os = "macos") { Code::F13 } else { Code::PrintScreen }
+fn print_screen(os: &str) -> Code {
+    if os == "macos" { Code::F13 } else { Code::PrintScreen }
 }
 
 fn to_hotkey(info: &HotkeyInfo) -> Option<HotKey> {
@@ -660,8 +660,12 @@ mod tests {
     /// On macOS a Print Screen hotkey registers on F13, where a PC keyboard's Print Screen arrives (D158, #1497).
     #[test]
     fn print_screen_registers_on_f13_on_macos() {
+        assert_eq!(print_screen("macos"), Code::F13);
+        assert_eq!(print_screen("windows"), Code::PrintScreen);
+        assert_eq!(print_screen("linux"), Code::PrintScreen);
+        // A Print Screen hotkey goes through it, and F13 keeps its own key.
         let ctrl_print = HotkeyInfo::new(InputKey(InputKey::CONTROL | InputKey::PRINT_SCREEN));
-        let expected = if cfg!(target_os = "macos") { Code::F13 } else { Code::PrintScreen };
+        let expected = print_screen(std::env::consts::OS);
         assert_eq!(to_hotkey(&ctrl_print), Some(HotKey::new(Some(Modifiers::CONTROL), expected)));
         assert_eq!(code(124), Some(Code::F13));
     }
