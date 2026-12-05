@@ -189,7 +189,7 @@ pub fn pin(image: RgbaImage, location: Option<(i32, i32)>, task: &TaskSettings, 
         (None, None) => (0, 0),
     };
     // Like ShareX 21, 100% shows the image pixel for pixel, so sizes come from the scale of the monitor it goes on.
-    let scaling = sharex_capture::monitors()
+    let scaling = sharex_region::overlay::gpui_monitors()
         .ok()
         .and_then(|ms| ms.into_iter().find(|m| m.bounds.contains(anchor.0, anchor.1)))
         .map_or(1.0, |m| m.scale_factor);

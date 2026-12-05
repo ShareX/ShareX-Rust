@@ -703,6 +703,8 @@ pub fn run(options: StartOptions, cx: &mut App) {
 pub fn run_detected(options: StartOptions, startup: sharex_core::paths::PersonalPathStartup, cx: &mut App) {
     // X11: the screen's size as GPUI saw it, for the overlays' scale (#1442).
     sharex_ui::native::connect_x11_early();
+    // X11: GPUI's scale, for the windows that place themselves from the monitors' rects (#1490).
+    sharex_region::overlay::remember_gpui_scale(cx);
     // The Image Editor's effects draw their text through the Photo editor's glyph pipeline, as SkiaSharp draws it.
     sharex_photo_editor::effect_text::install();
     let paths = startup.paths;

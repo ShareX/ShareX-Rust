@@ -1383,7 +1383,7 @@ struct Placement {
 }
 
 fn placement(config: &NotificationConfig, cx: &App) -> Placement {
-    let monitors = sharex_capture::monitors().unwrap_or_default();
+    let monitors = sharex_region::overlay::gpui_monitors().unwrap_or_default();
     // `ActiveMonitor` is the one under the pointer (Windows and X11; none on Wayland).
     let cursor = sharex_capture::cursor_position().or_else(sharex_ui::native::pointer_position);
     let choices: Vec<MonitorChoice> = monitors
