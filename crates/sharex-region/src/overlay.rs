@@ -9,9 +9,63 @@ use gpui::{point, px, size, Bounds, Pixels, TitlebarOptions, Window, WindowBound
 /// exact match of origin and size; match of origin alone; if the counts are equal, the remaining monitors and
 /// displays pair in order; otherwise the display whose size is closest (in ratio) to the monitor's.
 pub fn match_displays(monitors: &[(f32, f32, f32, f32)], displays: &[(f32, f32, f32, f32)]) -> Vec<Option<usize>> {
-    const TOLERANCE: f32 = 2.0;
+    match_rest(monitors, displays, vec![None; monitors.len()], vec![false; displays.len()])
+}
+
+/// The uuid GPUI gives the Wayland output named `name`: `Uuid::new_v5(NAMESPACE_DNS, name)` (gpui-pre-linux
+/// `linux/wayland/display.rs`). GPUI's other backends derive theirs differently (Windows from the UTF-16 `szDevice`
+/// array, X11 all zero), so a monitor's name matches a display's uuid only on Wayland.
+pub fn wayland_output_uuid(name: &str) -> uuid::Uuid {
+    uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_DNS, name.as_bytes())
+}
+
+/// [`match_displays`], but first a monitor and a display that are the same output pair, whatever their rectangles:
+/// `monitor_names` are the monitors' output names, `display_uuids` the displays' uuids. GPUI's Wayland displays take
+/// their origin from `wl_output.geometry`, which wlroots compositors (sway, river, labwc, Wayfire) send as 0,0 for
+/// every output, so two outputs of the same size look the same and the rectangles paired them in GPUI's (hash) order:
+/// on sway with two outputs, each overlay could open on the other output and show its pixels. The capture's monitors
+/// are Xwayland's RandR outputs, which carry the Wayland output names (`X11-1`, `DP-1`), and GPUI names a Wayland
+/// display by [`wayland_output_uuid`] of that name.
+pub fn match_displays_named(
+    monitors: &[(f32, f32, f32, f32)],
+    monitor_names: &[&str],
+    displays: &[(f32, f32, f32, f32)],
+    display_uuids: &[Option<uuid::Uuid>],
+) -> Vec<Option<usize>> {
     let mut result: Vec<Option<usize>> = vec![None; monitors.len()];
     let mut used = vec![false; displays.len()];
+    for (i, name) in monitor_names.iter().enumerate().take(monitors.len()) {
+        if name.is_empty() {
+            continue;
+        }
+        let uuid = wayland_output_uuid(name);
+        let found = (0..displays.len()).find(|&j| !used[j] && display_uuids.get(j).copied().flatten() == Some(uuid));
+        if let Some(j) = found {
+            result[i] = Some(j);
+            used[j] = true;
+        }
+    }
+    match_rest(monitors, displays, result, used)
+}
+
+/// Pairs `monitors` (the capture's) with GPUI's `displays` ([`match_displays_named`]).
+pub fn match_monitors(monitors: &[sharex_capture::MonitorInfo], displays: &[std::rc::Rc<dyn gpui::PlatformDisplay>]) -> Vec<Option<usize>> {
+    let monitor_rects: Vec<(f32, f32, f32, f32)> = monitors.iter().map(|m| m.logical).collect();
+    let monitor_names: Vec<&str> = monitors.iter().map(|m| m.name.as_str()).collect();
+    let display_rects: Vec<(f32, f32, f32, f32)> = displays
+        .iter()
+        .map(|d| {
+            let b = d.bounds();
+            (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
+        })
+        .collect();
+    let display_uuids: Vec<Option<uuid::Uuid>> = displays.iter().map(|d| d.uuid().ok()).collect();
+    match_displays_named(&monitor_rects, &monitor_names, &display_rects, &display_uuids)
+}
+
+/// [`match_displays`]' rules for the monitors not paired yet (`result`) and the displays not used yet (`used`).
+fn match_rest(monitors: &[(f32, f32, f32, f32)], displays: &[(f32, f32, f32, f32)], mut result: Vec<Option<usize>>, mut used: Vec<bool>) -> Vec<Option<usize>> {
+    const TOLERANCE: f32 = 2.0;
     let same_origin = |m: &(f32, f32, f32, f32), d: &(f32, f32, f32, f32)| (m.0 - d.0).abs() < TOLERANCE && (m.1 - d.1).abs() < TOLERANCE;
     let same_size = |m: &(f32, f32, f32, f32), d: &(f32, f32, f32, f32)| (m.2 - d.2).abs() < TOLERANCE && (m.3 - d.3).abs() < TOLERANCE;
     for pass in 0..2 {
@@ -229,6 +283,34 @@ mod overlay_style_tests {
         // Fewer displays than monitors: the extra monitor has none, and no display is used twice.
         assert_eq!(match_displays(&m, &d[..1]), vec![Some(0), None]);
         assert_eq!(match_displays(&m, &[]), vec![None, None]);
+    }
+
+    #[test]
+    fn displays_match_by_output_name_first() {
+        // sway with two 1280x800 outputs side by side: wl_output.geometry puts both at 0,0, and GPUI lists them in hash
+        // order, here X11-2 first. By rectangle X11-1 (at 0,0) took X11-2's display.
+        let m = [(0.0, 0.0, 1280.0, 800.0), (1280.0, 0.0, 1280.0, 800.0)];
+        let names = ["X11-1", "X11-2"];
+        let d = [(0.0, 0.0, 1280.0, 800.0), (0.0, 0.0, 1280.0, 800.0)];
+        assert_eq!(match_displays(&m, &d), vec![Some(0), Some(1)]);
+        let uuids = [Some(wayland_output_uuid("X11-2")), Some(wayland_output_uuid("X11-1"))];
+        assert_eq!(match_displays_named(&m, &names, &d, &uuids), vec![Some(1), Some(0)]);
+        // A monitor without a name, or a display without a uuid, falls back to the rectangles among those left.
+        assert_eq!(match_displays_named(&m, &["", "X11-2"], &d, &uuids), vec![Some(1), Some(0)]);
+        assert_eq!(match_displays_named(&m, &names, &d, &[None, Some(wayland_output_uuid("X11-1"))]), vec![Some(1), Some(0)]);
+        // No names (Windows' uuids hash the UTF-16 device name, X11's are zero): the rectangle rules as before.
+        let fractional = [(0.0, 0.0, 3072.0, 1728.0), (3072.0, 0.0, 1920.0, 1080.0)];
+        let fd = [(3072.0, 0.0, 1920.0, 1080.0), (0.0, 0.0, 1920.0, 1080.0)];
+        assert_eq!(match_displays_named(&fractional, &["", ""], &fd, &[None, Some(uuid::Uuid::nil())]), vec![Some(1), Some(0)]);
+        // Each display is used once, even if two monitors had the same name.
+        assert_eq!(match_displays_named(&m, &["X11-1", "X11-1"], &d, &uuids), vec![Some(1), Some(0)]);
+    }
+
+    #[test]
+    fn wayland_output_uuid_is_gpuis() {
+        // Uuid::new_v5(NAMESPACE_DNS, "DP-1"), as gpui-pre-linux names the output (Python's uuid5 gives the same).
+        assert_eq!(wayland_output_uuid("DP-1").to_string(), "09e7b298-aad0-546d-a4de-adcb9106fd7d");
+        assert_ne!(wayland_output_uuid("DP-1"), wayland_output_uuid("DP-2"));
     }
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {

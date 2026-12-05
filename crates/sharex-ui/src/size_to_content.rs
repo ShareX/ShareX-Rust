@@ -109,8 +109,14 @@ pub fn measure(cell: Rc<Cell<f32>>) -> impl IntoElement {
     gpui::canvas(move |bounds, _, _| cell.set(f32::from(bounds.size.height)), |_, _, _, _| {}).absolute().inset_0()
 }
 
-/// A `TextBlock` of `size` px: Avalonia rounds each line's height up to whole pixels (`lh` is the font's line
-/// spacing, `Theme::line_height`), with the text at the top of it.
+/// A `TextBlock` of `size` px: Avalonia rounds each line's height up to whole device pixels (`lh` is the font's line
+/// spacing, `Theme::line_height`), with the text at the top of it. At the scale of the window being drawn
+/// ([`crate::border::scale`]): a 19px title's 25.3 is 26 at 100% and 32 device pixels at 125%, not 26 × 1.25 (#1436).
 pub fn text_block(size: f32, lh: f32) -> gpui::Div {
-    div().text_size(px(size)).line_height(px((size * lh).ceil()))
+    div().text_size(px(size)).line_height(px(text_block_line(size, lh)))
+}
+
+/// [`text_block`]'s line height in logical pixels, a whole number of device pixels.
+pub fn text_block_line(size: f32, lh: f32) -> f32 {
+    crate::layout_round::round_up(size * lh, crate::border::scale())
 }

@@ -15,7 +15,7 @@ use gpui::{
     WindowBackgroundAppearance, WindowHandle, WindowId,
 };
 use sharex_capture::MonitorInfo;
-use sharex_region::overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_displays, overlay_bounds, overlay_style, overlay_window_options, session_is_wayland, OverlayStyle};
+use sharex_region::overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_monitors, overlay_bounds, overlay_style, overlay_window_options, session_is_wayland, OverlayStyle};
 use sharex_l10n::{tools as t, tr};
 use sharex_theme::Rgba8;
 use sharex_tools::ruler::layout::{self, RectF};
@@ -516,15 +516,7 @@ fn try_open(cx: &mut App) -> anyhow::Result<()> {
         RulerOverlay { ruler, monitors: monitors.clone(), geometry, slots: HashMap::new(), focus: cx.focus_handle(), status: None, status_generation: 0, closing: false, close_watch: None, layer: style == OverlayStyle::LayerShell, keyboard: None }
     });
     let displays = cx.displays();
-    let display_rects: Vec<(f32, f32, f32, f32)> = displays
-        .iter()
-        .map(|d| {
-            let b = d.bounds();
-            (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))
-        })
-        .collect();
-    let monitor_rects: Vec<(f32, f32, f32, f32)> = monitors.iter().map(|m| m.logical).collect();
-    let matched = match_displays(&monitor_rects, &display_rects);
+    let matched = match_monitors(&monitors, &displays);
     let title = tr(t::RulerWindow_ShareX_Ruler);
     for (index, monitor) in monitors.iter().enumerate() {
         let display = matched[index].map(|i| &displays[i]);
