@@ -57,7 +57,8 @@ pub fn pick_monitor(monitors: &[MonitorInfo], pointer: Option<(i32, i32)>) -> Op
 
 /// `ToolsIntegration.ShowMonitorTestWindow`: opens the window over the monitor under the pointer.
 pub fn show(cx: &mut App) {
-    let monitors = sharex_capture::monitors().unwrap_or_default();
+    let mut monitors = sharex_capture::monitors().unwrap_or_default();
+    sharex_region::overlay::monitors_in_gpui_units(&mut monitors, cx);
     let picked = pick_monitor(&monitors, sharex_capture::cursor_position());
     let monitor = picked.map(|index| &monitors[index]);
     let displays = cx.displays();

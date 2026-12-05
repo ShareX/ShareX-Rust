@@ -2059,7 +2059,8 @@ fn start_with(
 ) -> anyhow::Result<()> {
     // The pointer as the capture read it (Hyprland), else as the platform tells it now; read once.
     let pointer = screenshot.pointer();
-    let Screenshot { image, origin, monitors, windows, .. } = screenshot;
+    let Screenshot { image, origin, mut monitors, windows, .. } = screenshot;
+    overlay::monitors_in_gpui_units(&mut monitors, cx);
     let tiles = surface::tiles(&image);
     sharex_capture::profile::mark("region: tiles");
     let mut editor = Editor::new(image, editor_options);
