@@ -704,7 +704,6 @@ impl Render for VideoThumbnailerWindow {
                 ];
                 div()
                     .flex_1()
-                    .min_h_0()
                     .relative()
                     .flex()
                     .flex_col()

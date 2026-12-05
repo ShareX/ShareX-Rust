@@ -811,7 +811,8 @@ impl Render for HotkeySettingsWindow {
                     .when_some(wayland_snippet.as_ref().filter(|ctx| ctx.trigger_only), |d, ctx| {
                         let e = cx.entity();
                         d.child(
-                            div().relative().mt(px(row_gaps[0])).child(grid_rows.probe(1, false)).child(
+                            // Under the disabled banner when both show: a plain 5px gap, and that banner is the measured row.
+                            div().relative().mt(px(if disabled { round(5.0) } else { row_gaps[0] })).when(!disabled, |d| d.child(grid_rows.probe(1, false))).child(
                             div()
                                 .id("wayland-trigger-banner")
                                 .px(px(round(8.0)))

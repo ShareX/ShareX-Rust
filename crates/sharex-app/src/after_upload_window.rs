@@ -39,8 +39,6 @@ const WINDOW_SIZE: (f32, f32) = (940.0, 580.0);
 const MIN_SIZE: (f32, f32) = (760.0, 460.0);
 /// The `DispatcherTimer` of `AutoCloseAfterUploadForm`.
 const AUTO_CLOSE: Duration = Duration::from_secs(60);
-/// A 13px `TextBlock` line, which Avalonia rounds up from 17.3 to whole pixels.
-const LINE: f32 = 18.0;
 /// The largest image the preview downloads (the history window's limit).
 const MAX_PREVIEW_BYTES: usize = 64 * 1024 * 1024;
 
@@ -608,7 +606,7 @@ impl AfterUploadWindow {
                     .items_center()
                     .gap(px(7.0))
                     .child(icon(i::LINK, 16.0, p.accent_icon))
-                    .child(div().line_height(px(LINE)).child(tr(m::AfterUploadWindow_ClipboardFormats))),
+                    .child(div().line_height(px(sharex_ui::form::text_block_line_scaled(13.0))).child(tr(m::AfterUploadWindow_ClipboardFormats))),
             )
             // `ScrollViewer.VerticalScrollBarVisibility="Auto"`.
             .child(div().flex_1().min_h_0().relative().child(rows.vertical_scroll_bar(&self.list_scroll, cx)))
