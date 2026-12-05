@@ -559,16 +559,52 @@ pub fn mouse_button_down() -> Option<bool> {
     }
 }
 
-/// Whether the pointer is over what the window shows (X11's hit test, which follows [`set_shown_region`]). `None`
-/// elsewhere.
-pub fn pointer_over(window: &Window) -> Option<bool> {
+/// A window's native handle for [`pointer_over`], taken with [`hit_target`] while the app is borrowed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HitTarget(u64);
+
+/// The window's handle for [`pointer_over`]. `None` where there is no such hit test (Wayland, macOS).
+pub fn hit_target(window: &Window) -> Option<HitTarget> {
+    #[cfg(windows)]
+    {
+        hwnd(window).map(|h| HitTarget(h as usize as u64))
+    }
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
-        super::x11::pointer_over(window)
+        super::x11::hit_id(window).map(|id| HitTarget(u64::from(id)))
     }
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
     {
         let _ = window;
+        None
+    }
+}
+
+/// Whether the pointer is over what the window takes the pointer on, by the system's own hit test, which follows
+/// [`set_shown_region`] (Windows: `WindowFromPoint`; X11: the server's pointer window). Call it with the app not
+/// borrowed: on Windows the hit test sends the window `WM_NCHITTEST`, which GPUI answers through the app.
+pub fn pointer_over(target: HitTarget) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetAncestor, GetCursorPos, WindowFromPoint, GA_ROOT};
+        let own = target.0 as usize as HWND;
+        let mut at = POINT { x: 0, y: 0 };
+        // SAFETY: `at` is a valid POINT to write; the window functions take any handle, a stale one included.
+        if unsafe { GetCursorPos(&mut at) } == 0 {
+            return None;
+        }
+        // The window region (`set_shown_region`) leaves the rest of the window out of this hit test.
+        let under = unsafe { WindowFromPoint(at) };
+        Some(!under.is_null() && unsafe { GetAncestor(under, GA_ROOT) } == own)
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        super::x11::pointer_over(target.0 as u32)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = target;
         None
     }
 }
@@ -583,20 +619,88 @@ pub fn note_unshown_window(bounds: gpui::Bounds<gpui::Pixels>, at: gpui::Point<g
     let _ = (bounds, at);
 }
 
-/// Makes a window show only `panels` and take the pointer only over them (X11's bounding shape): each one's rectangle in
-/// device pixels from the window's top left, and its corner radius in device pixels. For a transparent window that
-/// draws a menu over the screen: without a compositing manager its transparent pixels show black (#1411). Returns
-/// whether that was done (X11 without a compositing manager only); elsewhere the whole window stays shown.
-pub fn set_shown_region(window: &Window, panels: &[(Rect, f32)]) -> bool {
+/// Makes a window show only `panels` and take the pointer only over them: each one's rectangle in device pixels from the
+/// window's top left, and its corner radius in device pixels. For a transparent window that draws a menu over the
+/// screen, so a press beside the menu goes to the window under it (#1410), as a C# menu is a popup of its own size:
+/// - X11: the window's input shape, and without a compositing manager its bounding shape too, as its transparent pixels
+///   show black there (#1411).
+/// - Windows: the window's region (`SetWindowRgn`), right after the current update, as a region set inside it makes
+///   Windows report a move to GPUI while GPUI is busy. Square corners: the window is composited, so the smoothed corner
+///   pixels blend.
+///
+/// Returns whether that was done. Elsewhere the whole window stays shown and takes every press. On Wayland that is on
+/// purpose: a client hears nothing of a press on another client's surface, so a menu that let it through would stay
+/// open (sway 1.11 also takes the keyboard back from an on-demand layer surface right after its map, so the other
+/// window taking the keyboard can't tell either); the press closes the menu instead, as Wayland's own popups do.
+pub fn set_shown_region(window: &Window, panels: &[(Rect, f32)], cx: &App) -> bool {
+    #[cfg(windows)]
+    {
+        let Some(h) = hwnd(window) else { return false };
+        set_region_later(h as isize, Some(panels.iter().map(|&(rect, _)| rect).collect()), cx);
+        true
+    }
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
+        let _ = cx;
         super::x11::set_shown_region(window, panels)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
     {
-        let _ = (window, panels);
+        let _ = (window, panels, cx);
         false
     }
+}
+
+/// Shows all of a window cut with [`set_shown_region`] again, taking the pointer everywhere: for a window kept for the
+/// next menu (Windows). X11's menu windows are made for each menu, so this does nothing elsewhere.
+pub fn clear_shown_region(window: &Window, cx: &App) {
+    #[cfg(windows)]
+    if let Some(h) = hwnd(window) {
+        set_region_later(h as isize, None, cx);
+    }
+    #[cfg(not(windows))]
+    let _ = (window, cx);
+}
+
+/// Sets a window's region to `rects` (device pixels from its top left), or takes it away (`None`), right after the
+/// current update.
+#[cfg(windows)]
+fn set_region_later(native_handle: isize, rects: Option<Vec<Rect>>, cx: &App) {
+    use windows_sys::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, HRGN, RGN_OR};
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
+    cx.foreground_executor()
+        .spawn(async move {
+            let h = native_handle as HWND;
+            unsafe {
+                // The window may be gone by then.
+                if IsWindow(h) == 0 {
+                    return;
+                }
+                let region: HRGN = match &rects {
+                    None => std::ptr::null_mut(),
+                    Some(rects) => {
+                        // An empty region shows nothing and takes no press.
+                        let all = CreateRectRgn(0, 0, 0, 0);
+                        if all.is_null() {
+                            return;
+                        }
+                        for &(x, y, w, hgt) in rects {
+                            let one = CreateRectRgn(x, y, x + w, y + hgt);
+                            if !one.is_null() {
+                                CombineRgn(all, all, one, RGN_OR);
+                                DeleteObject(one);
+                            }
+                        }
+                        all
+                    }
+                };
+                // The window owns the region once it is set.
+                if SetWindowRgn(h, region, 1) == 0 && !region.is_null() {
+                    DeleteObject(region);
+                }
+            }
+        })
+        .detach();
 }
 
 /// The desktop's work area in desktop pixels where it is read here: X11's `_NET_WORKAREA`, the screen without the
