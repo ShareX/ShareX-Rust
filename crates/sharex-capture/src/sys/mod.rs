@@ -38,6 +38,23 @@ pub(crate) fn monitor_display_names() -> Vec<(String, String)> {
     Vec::new()
 }
 
+/// The pointer in desktop pixels: `GetCursorPos` on Windows, `QueryPointer` on an X11 session. `None` on Wayland, which
+/// has no global pointer, and on macOS (not done yet).
+#[cfg(target_os = "windows")]
+pub(crate) fn cursor_position() -> Option<(i32, i32)> {
+    windows::cursor_position()
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn cursor_position() -> Option<(i32, i32)> {
+    linux::x11::pointer::cursor_position()
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+pub(crate) fn cursor_position() -> Option<(i32, i32)> {
+    None
+}
+
 /// The last lookup, served at once on Linux and macOS, where a lookup runs the desktop's tools.
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(crate) mod wallpaper_cache;

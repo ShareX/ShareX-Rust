@@ -45,6 +45,9 @@ pub fn try_run(args: &[String]) -> Option<i32> {
     let routes_store = RouteStore::load(paths.file_type_routes_file(custom_dir), paths.sandbox);
     let secret_store = PlatformSecretStore::for_personal_folder(&paths.personal_folder);
     let rest = &args[sub_idx + 1..];
+    if !paths.sandbox {
+        secret_store.migrate_fallback();
+    }
     // Credentials an earlier build wrote into FileTypeRoutes.json move to the secret store (R008 §3.9).
     if routes_store.snapshot().instances.iter().any(|i| instances::has_inline_secrets(&i.settings))
         && let Err(e) = routes_store.update(|t| t.seal_inline_secrets(&secret_store))

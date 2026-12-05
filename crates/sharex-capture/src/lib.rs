@@ -705,16 +705,10 @@ pub fn toggle_foreground_topmost() -> bool {
     }
 }
 
-/// The pointer position in desktop pixels, where the platform allows reading it.
+/// The pointer position in desktop pixels, where the platform allows reading it: Windows and X11 sessions. `None` on
+/// Wayland, which has no global pointer (a layer-shell overlay learns it as the pointer enters), and on macOS.
 pub fn cursor_position() -> Option<(i32, i32)> {
-    #[cfg(target_os = "windows")]
-    {
-        sys::windows::cursor_position()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        None
-    }
+    sys::cursor_position()
 }
 
 /// Moves the pointer to a desktop pixel, where the platform allows it (Region Capture's arrow keys).

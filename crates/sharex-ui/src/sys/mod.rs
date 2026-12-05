@@ -123,6 +123,12 @@ pub(crate) fn prompt_for_paths(options: crate::open_dialog::OpenOptions, cx: &gp
     }
 }
 
+/// Whether a window's client size is cut to whole device pixels as Avalonia's Windows backend cuts it
+/// ([`crate::window_place::client_size`]): Windows only, where the other backends' sizes weren't measured.
+pub(crate) fn cuts_client_size() -> bool {
+    cfg!(windows)
+}
+
 /// The work area, scale and window frame of the display `display`, whose work area GPUI reports as `visible`, for placing a
 /// window where the reference does ([`crate::window_place`]). Windows only: elsewhere a window's frame isn't known
 /// before it opens (and Wayland doesn't let a window place itself), so GPUI's own centring stays.
@@ -141,6 +147,22 @@ pub(crate) fn display_metrics(display: gpui::DisplayId, visible: gpui::Bounds<gp
 /// Whether ShareX can drag files out of a window here ([`crate::file_drag`]): Windows, X11 and Wayland; not macOS yet
 /// (#422).
 pub(crate) const FILE_DRAG: bool = cfg!(any(windows, target_os = "linux", target_os = "freebsd"));
+
+/// Whether a window with its own title bar draws its own frame too ([`crate::own_frame`]): on X11 and Wayland, as
+/// Avalonia draws the frame of a window with `ExtendClientAreaToDecorationsHint` and `WindowDecorations="BorderOnly"` on
+/// X11 (and on Wayland, which it reaches through XWayland). Windows and macOS keep the system's frame around the title
+/// bar the window draws.
+pub(crate) const OWN_FRAME: bool = cfg!(any(target_os = "linux", target_os = "freebsd"));
+
+/// Cancels a move or resize of the window the window manager was asked for whose button release reached the window
+/// instead ([`crate::own_frame`]): on X11 (`x11::cancel_move_resize`); Wayland's compositor takes no request whose
+/// press is over, and Windows and macOS move their windows themselves.
+pub(crate) fn cancel_window_move(window: &gpui::Window) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    x11::cancel_move_resize(window);
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    let _ = window;
+}
 
 /// The system's drag rectangle in pixels, as Avalonia's `GetTapSize(PointerType.Mouse)` gives it: `SM_CXDRAG` and
 /// `SM_CYDRAG` on Windows, 4 x 4 elsewhere.

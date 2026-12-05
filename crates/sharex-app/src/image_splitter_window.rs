@@ -266,32 +266,50 @@ impl ImageSplitterWindow {
     }
 
     fn layout_panel(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // `StackPanel Spacing="6"`: Avalonia's layout rounding makes the 13px label line 1px taller than GPUI's, so the box
-        // sits 7px under the label's line on the reference.
-        let column = |label: &'static str, control: gpui::AnyElement| div().flex_1().min_w_0().flex().flex_col().gap(px(7.0)).child(row_label(label, p)).child(control);
-        tool_panel(p)
-            .p(px(16.0))
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .child(section_heading(tr(s::ImageSplitterWindow_Split_layout), p))
-            .child(
-                // `ColumnDefinitions="*,Auto,*"`, `ColumnSpacing="24"`.
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(24.0))
-                    .child(column(tr(s::ImageSplitterWindow_Columns), self.numeric(true, &self.columns_input, p, window, cx).into_any_element()))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(px(28.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(hsla(p.accent_text))
-                            .child(self.state.grid_size_text()),
-                    )
-                    .child(column(tr(s::ImageSplitterWindow_Rows), self.numeric(false, &self.rows_input, p, window, cx).into_any_element())),
-            )
+        // `StackPanel Spacing="6"` under the 13px label, whose line Avalonia rounds up to whole device pixels (18 at 100%,
+        // 26 at 150%), the spacing to the nearest (#1436): the box is 24, 30 and 35 device pixels under the label's top.
+        // The panel's `Grid` (`RowDefinitions="Auto,Auto" RowSpacing="14"`) is arranged at its desired height, rounded up
+        // as a whole, and hands the half pixel that leaves at 125% to the heading's row (`grid_tracks`), so the second
+        // row starts 44 device pixels under the heading's top there, as measured on the reference.
+        use sharex_ui::layout_round::{grid_tracks, stack};
+        let scale = window.scale_factor();
+        let label_line = sharex_ui::form::text_block_line_scaled(13.0);
+        let heading_line = sharex_ui::form::text_block_line_scaled(15.0);
+        let (gaps, column_height) = stack(&[label_line, 40.0], 6.0, scale);
+        let (_, panel_height) = stack(&[heading_line, column_height], 14.0, scale);
+        let rows = grid_tracks(&[heading_line, column_height], panel_height - 14.0, scale);
+        let (row_gaps, _) = stack(&rows, 14.0, scale);
+        let column = |label: &'static str, control: gpui::AnyElement| {
+            div().flex_1().min_w_0().flex().flex_col().child(row_label(label, p).line_height(px(label_line))).child(div().mt(px(gaps[0])).child(control))
+        };
+        // The content box is the grid's rounded height; its last row may run a device pixel past it, as in the reference.
+        tool_panel(p).p(px(16.0)).child(
+            div()
+                .h(px(panel_height))
+                .flex()
+                .flex_col()
+                .child(section_heading(tr(s::ImageSplitterWindow_Split_layout), p).flex_none().line_height(px(heading_line)).h(px(rows[0])))
+                .child(
+                    // `ColumnDefinitions="*,Auto,*"`, `ColumnSpacing="24"`.
+                    div()
+                        .flex_none()
+                        .mt(px(row_gaps[0]))
+                        .h(px(rows[1]))
+                        .flex()
+                        .items_center()
+                        .gap(px(24.0))
+                        .child(column(tr(s::ImageSplitterWindow_Columns), self.numeric(true, &self.columns_input, p, window, cx).into_any_element()))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(28.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(hsla(p.accent_text))
+                                .child(self.state.grid_size_text()),
+                        )
+                        .child(column(tr(s::ImageSplitterWindow_Rows), self.numeric(false, &self.rows_input, p, window, cx).into_any_element())),
+                ),
+        )
     }
 }
 

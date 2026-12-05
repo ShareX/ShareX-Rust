@@ -5,7 +5,7 @@ use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::{ComboId, EffectsModel, ImageEffectsWindow, Mode, IMAGE_EFFECTS_PAGE};
-use crate::image_resizer_window::{image_bounds, paint_checkerboard, section_heading, tool_panel};
+use crate::image_resizer_window::{image_bounds, section_heading, tool_panel};
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, relative, size, Animation, AnimationExt, App, Bounds, ClickEvent, Context, Corners,
     ExternalPaths, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString,
@@ -23,13 +23,32 @@ use std::time::Duration;
 /// `Button.picker-button`: 36 x 36 with a 16px icon, named after its tooltip.
 fn picker_button(id: &'static str, icon_key: &'static str, tip: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     let tip_text = SharedString::from(tip);
-    sharex_ui::a11y::name(sharex_ui::controls::button_frame(id, p, false, !enabled), tip)
+    sharex_ui::a11y::name(picker_frame(id, enabled, p), tip)
         .size(px(36.0))
         .flex()
         .items_center()
         .justify_center()
         .child(sharex_ui::controls::button_icon(icon_key, 16.0, false, enabled, p))
         .button_tip_if_enabled(enabled, tip_text.clone())
+}
+
+/// The frame of a `Button.picker-button` (`ControlStyles.axaml`): no border, and no background until hovered or
+/// pressed, which show `Control.Background.Disabled`. Disabled, ShareX's `Button:disabled` style is a trigger and
+/// outranks the class's plain transparent setter, so it looks like any disabled button: `Control.Background` at 35%.
+fn picker_frame(id: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    if !enabled {
+        return sharex_ui::controls::button_frame(id, p, false, true);
+    }
+    let fill = hsla(p.control_background_disabled);
+    let frame = div()
+        .id(id)
+        .group(sharex_ui::controls::BUTTON_GROUP)
+        .role(gpui::Role::Button)
+        .flex_none()
+        .rounded(px(4.0))
+        .hover(move |s| s.bg(fill))
+        .active(move |s| s.bg(fill));
+    sharex_ui::focus::tab_stop(frame, true, p)
 }
 
 /// A bottom button: an icon and its text.
@@ -59,7 +78,9 @@ impl ImageEffectsWindow {
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .child(div().flex_1().child(section_heading(tr(s::ImageEffectsWindow_Presets), p)))
+                    // `ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto"`: a heading wider than what the buttons leave
+                    // (German "Voreinstellungen") is cut at the first button, which keep their place in the panel.
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().child(section_heading(tr(s::ImageEffectsWindow_Presets), p)))
                     .child(
                         picker_button("effects-preset-new", i::PLUS, tr(s::ImageEffectsWindow_New_preset), true, p)
                             .on_click(cx.listener(|this, _, window, cx| this.preset_command(EffectsModel::new_preset, window, cx))),
@@ -180,7 +201,7 @@ impl ImageEffectsWindow {
         }
         let has_effect = selected.is_some();
         let mut add = div().relative().flex_1().child(
-            picker_button("effects-add", i::PLUS, tr(s::ImageEffectsWindow_Add_effect), true, p).w_full().on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+            picker_button("effects-add", i::PLUS, tr(s::ImageEffectsWindow_Add_effect), true, p).on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
                 if sharex_ui::dismiss::just_closed("effects-add-menu", e) {
                     return;
                 }
@@ -194,9 +215,10 @@ impl ImageEffectsWindow {
             // `PlacementMode.BottomEdgeAlignedLeft`.
             add = add.child(div().absolute().top(px(40.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
         }
+        // Six `*` columns, each with a 36px button at its left (a `Button` is left aligned, not stretched).
         let effect_button = |id: &'static str, key: &'static str, tip: &'static str, f: fn(&mut EffectsModel)| {
             div().flex_1().child(
-                picker_button(id, key, tip, has_effect, p).w_full().when(has_effect, |d| d.on_click(cx.listener(move |this, _, window, cx| this.command(f, window, cx)))),
+                picker_button(id, key, tip, has_effect, p).when(has_effect, |d| d.on_click(cx.listener(move |this, _, window, cx| this.command(f, window, cx)))),
             )
         };
         tool_panel(p)
@@ -222,6 +244,9 @@ impl ImageEffectsWindow {
                     .flex_1()
                     .min_h_0()
                     .relative()
+                    // The `ListBox`'s own background, measured on the C# window as `Background.Menu` in both themes
+                    // (#2B2B2B dark, #F2F2F2 light).
+                    .bg(hsla(p.background_menu))
                     .child(rows.vertical_scroll_bar(&self.list_scroll, cx))
                     .when(focused && selected.is_none(), |d| d.child(combo::focus_ring(p))),
             )
@@ -236,7 +261,6 @@ impl ImageEffectsWindow {
                     .child(effect_button("effects-down", i::ARROW_DOWN, tr(s::ImageEffectsWindow_Move_down), |m| m.move_effect(1)))
                     .child(div().flex_1().child(
                         picker_button("effects-clear", i::ERASER, tr(s::ImageEffectsWindow_Clear_effects), true, p)
-                            .w_full()
                             .on_click(cx.listener(|this, _, window, cx| this.ask_clear(window, cx))),
                     )),
             )
@@ -255,13 +279,18 @@ impl ImageEffectsWindow {
             .overflow_hidden()
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| this.open_preview(cx)));
-        if let Some(preview) = &self.preview {
-            let (image, w, h) = (preview.image.clone(), preview.width as f32, preview.height as f32);
-            body = body.child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
-                        paint_checkerboard(bounds, bounds.origin, window);
+        // The `Border`'s `ShareX.Brush.Checkered` background, shown with or without an image. Its tiles start at the
+        // border's outer edge, one border width before this canvas.
+        let (base, alt) = (p.checker_base, p.checker_alt);
+        let image = self.preview.as_ref().map(|preview| (preview.image.clone(), preview.width as f32, preview.height as f32));
+        body = body.child(
+            canvas(
+                |_, _, _| (),
+                move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+                    let border = px(sharex_ui::border::width_at(1.0, window.scale_factor()));
+                    fields::paint_checkered(bounds, point(bounds.origin.x - border, bounds.origin.y - border), base, alt, window);
+                    if let Some((image, w, h)) = &image {
+                        let (w, h) = (*w, *h);
                         let (bw, bh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
                         // Down only: never larger than the image.
                         let (x, y, iw, ih) = if w <= bw && h <= bh {
@@ -271,12 +300,12 @@ impl ImageEffectsWindow {
                         };
                         let target = Bounds::new(point(px(x), px(y)), size(px(iw), px(ih)));
                         let _ = window.paint_image(target, target, Corners::default(), image.clone(), 0, false);
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            );
-        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0(),
+        );
         if self.busy {
             body = body.child(
                 div().absolute().top_0().left_0().right_0().h(px(4.0)).overflow_hidden().child(
