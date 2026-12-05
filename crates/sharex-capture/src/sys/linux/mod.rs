@@ -4,6 +4,8 @@
 //! one file per rung. `sharex-session` decides the order for the running session (`sharex --diagnose` prints it),
 //! and a backend that turns out not to work hands over to the next rung.
 //!
+//! [`geometry`] corrects where xcap puts the monitors.
+//!
 //! | Module | Rung | Sessions |
 //! |---|---|---|
 //! | [`x11`] | `xshm` (plus the EWMH window list), `xgetimage` | X11 |
@@ -20,6 +22,7 @@
 //! `wallpaper.rs` here, the desktop wallpaper for the editor's background, is declared in `sys/mod.rs` instead, so its
 //! parsers are built and tested on every system.
 
+pub(crate) mod geometry;
 pub(crate) mod wayland;
 pub(crate) mod x11;
 
@@ -36,6 +39,28 @@ pub(crate) fn xcap_unsupported() -> Option<String> {
 /// [`wayland::xdg_output::fallback_monitors`]: `wl_output` monitor info when xcap would panic, `None` otherwise.
 pub(crate) fn fallback_monitors() -> Option<anyhow::Result<Vec<MonitorInfo>>> {
     wayland::xdg_output::fallback_monitors()
+}
+
+/// Replaces xcap's monitor geometry with the real one ([`geometry`]).
+pub(crate) fn correct_monitors(monitors: &mut [MonitorInfo]) {
+    if wayland::xdg_output::session_uses_wayland() {
+        if let Some(outputs) = geometry::wayland_outputs() {
+            geometry::apply_wayland(monitors, &outputs);
+        }
+    } else if let Some(x) = geometry::x_monitors() {
+        geometry::apply_x11(monitors, &x);
+    }
+}
+
+/// xcap's window rectangles as desktop pixels: in a Wayland session they are Xwayland's coordinates.
+pub(crate) fn window_rects(rects: &mut [&mut PixelRect]) {
+    if rects.is_empty() || !wayland::xdg_output::session_uses_wayland() {
+        return;
+    }
+    let (Some(x), Ok(monitors)) = (geometry::x_monitors(), crate::monitors()) else { return };
+    for rect in rects {
+        **rect = geometry::from_xwayland(**rect, &x, &monitors);
+    }
 }
 
 /// The monitors' pixels without xcap (wlr-screencopy), with the pointer read from Hyprland meanwhile. `None` when
@@ -62,7 +87,16 @@ pub(crate) fn direct_capture(monitors: &[MonitorInfo]) -> Option<DirectCapture> 
             return None;
         }
     };
-    let bounds: Vec<(i32, i32, u32, u32)> = monitors.iter().zip(&frames.images).map(|(m, i)| (m.bounds.x, m.bounds.y, i.width(), i.height())).collect();
+    // A frame within rounding of its bounds is what the desktop will hold; a lower-scale one is resized to them.
+    let bounds: Vec<(i32, i32, u32, u32)> = monitors
+        .iter()
+        .zip(&frames.images)
+        .map(|(m, i)| {
+            let near = i.width().abs_diff(m.bounds.width) <= 2 && i.height().abs_diff(m.bounds.height) <= 2;
+            let (w, h) = if near { i.dimensions() } else { (m.bounds.width, m.bounds.height) };
+            (m.bounds.x, m.bounds.y, w, h)
+        })
+        .collect();
     let pointer = pointer.and_then(|h| h.join().ok()).flatten().and_then(|p| wayland::hyprland_ipc::logical_to_desktop(p, &frames.logical, &bounds));
     Some(DirectCapture { images: frames.images, pointer })
 }

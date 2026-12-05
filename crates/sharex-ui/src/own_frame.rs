@@ -1,5 +1,6 @@
 //! The frame of a window that draws its own title bar (`ExtendClientAreaToDecorationsHint` with
-//! `WindowDecorations="BorderOnly"` in C#: the Photo and Pixel editors), on X11 and Wayland (#1461).
+//! `WindowDecorations="BorderOnly"` in C#: the main window and the Photo and Pixel editors), on X11 and Wayland
+//! (#1461, #1480).
 //!
 //! Avalonia 12.2 draws such a window's frame itself on X11 (`X11Window.NeedsDrawnDecorations`), and asks the window
 //! manager for none (`_MOTIF_WM_HINTS` with no decorations), so the window has only its own title bar. Its Fluent
@@ -16,7 +17,7 @@
 //! runs or the window manager doesn't read `_GTK_FRAME_EXTENTS` (openbox, i3): [`decorations`] asks GPUI for client
 //! decorations, ShareX's X11 platform takes the window manager's frame away whatever GPUI chose (`sys::linux_platform`),
 //! and [`frame`] draws the ring. The window's size takes the ring in ([`outer_size`], [`client_size`]), as Avalonia's
-//! does, so the size the editors remember stays the client area's, as C# keeps it; the position stays the X window's.
+//! does, so the size these windows remember stays the client area's, as C# keeps it; the position stays the X window's.
 //! The ring is part of the window for the compositor on Wayland too, as Avalonia's under XWayland.
 //!
 //! Avalonia moves the window from a press on its title bar (`WindowDecorationsElementRole.TitleBar`); [`drag_area`]
@@ -108,9 +109,10 @@ pub fn content_size(window: &Window) -> Size<Pixels> {
     grow(window.viewport_size(), -ring(window))
 }
 
-/// The border's colour: `SystemControlForegroundBaseMediumBrush` in the dark theme, white at 60% (`#99FFFFFF`).
-fn border_color() -> Hsla {
-    gpui::white().opacity(0.6)
+/// The border's colour, `SystemControlForegroundBaseMediumBrush`: white at 60% (`#99FFFFFF`) in the dark theme, black at
+/// 60% (`#99000000`) in the light one.
+fn border_color(dark: bool) -> Hsla {
+    if dark { gpui::white().opacity(0.6) } else { gpui::black().opacity(0.6) }
 }
 
 /// `WindowDrawnDecorationsWindowBorderBoxShadow`: `0 2 10 2 #80000000`. Skia blurs a blur of 10 with a sigma of
@@ -151,8 +153,15 @@ fn cursor(edge: ResizeEdge) -> CursorStyle {
 /// border and, while `resizable` (not while a dialog the window owns blocks it, as Avalonia takes no input in a
 /// disabled window, its frame's included), the resize grips. Where windows draw their own frame it also hears the
 /// pointer anywhere in the window for the moves and resizes [`drag_area`] and the grips start. Elsewhere the content
-/// as it is. No element that keeps state is added, so the content keeps its own as the frame comes and goes.
+/// as it is. No element that keeps state is added, so the content keeps its own as the frame comes and goes. The border
+/// is the dark theme's, as the editors always are ([`frame_for_theme`] for a window that follows the app's theme).
 pub fn frame(window: &Window, resizable: bool, content: impl IntoElement) -> AnyElement {
+    frame_for_theme(window, resizable, true, content)
+}
+
+/// [`frame`] for a window in the dark theme or the light one (`RequestedThemeVariant`, the main window): the border is
+/// that theme's `SystemControlForegroundBaseMediumBrush`.
+pub fn frame_for_theme(window: &Window, resizable: bool, dark: bool, content: impl IntoElement) -> AnyElement {
     if !enabled() {
         return content.into_any_element();
     }
@@ -183,7 +192,7 @@ pub fn frame(window: &Window, resizable: bool, content: impl IntoElement) -> Any
             div()
                 .size_full()
                 .border(px(BORDER))
-                .border_color(border_color())
+                .border_color(border_color(dark))
                 .shadow(vec![shadow()])
                 .child(div().size_full().overflow_hidden().child(content)),
         )
@@ -324,6 +333,12 @@ mod tests {
         assert_eq!(on_title_bar_press(2), (true, Gesture::Idle));
         // A third press in a row starts a move again.
         assert_eq!(on_title_bar_press(3), (false, Gesture::Pressed(Op::Move)));
+    }
+
+    #[test]
+    fn the_border_is_the_themes_base_medium_brush() {
+        assert_eq!(border_color(true), gpui::white().opacity(0.6));
+        assert_eq!(border_color(false), gpui::black().opacity(0.6));
     }
 
     #[test]

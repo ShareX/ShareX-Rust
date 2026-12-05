@@ -668,12 +668,14 @@ impl FormView {
                 } else {
                     controls::check_box_disabled(id("check"), label, checked)
                 };
+                // Fluent's `CheckBox` is at least 32 high in a form, the box centred: its focus adorner (and where a
+                // press takes) is the whole 32, 6 above and below the box (#1407).
+                let check = check.min_h(controls::up(32.0));
                 // Disabled, it tracks no focus: its handle is a tab stop.
                 let check = match focus {
                     Some(focus) if enabled => sharex_ui::focus::tab_stop(check.track_focus(focus), true, &palette),
                     _ => check,
                 };
-                // Fluent's `CheckBox` is at least 32 high in a form.
                 div().min_h(controls::up(32.0)).flex().items_center().child(check).into_any_element()
             }
             Control::Combo(combo) => {
@@ -759,7 +761,14 @@ impl FormView {
                     .into_any_element()
             }
             // The grid cell holds it to the form's width, where it wraps (`MaxWidth = 380` within the cell).
-            Control::Note(text) => div().min_w_0().max_w(px(380.0)).text_color(hsla(c::TEXT_DIM)).child(sharex_ui::line_text::wrapping(text.clone())).into_any_element(),
+            // A `TextBlock`: at least its line, rounded up to device pixels (20 at 125%, where GPUI's line rounds to 19).
+            Control::Note(text) => div()
+                .min_w_0()
+                .max_w(px(380.0))
+                .min_h(controls::up(12.0 * sharex_ui::Theme::get(cx).line_height))
+                .text_color(hsla(c::TEXT_DIM))
+                .child(sharex_ui::line_text::wrapping(text.clone()))
+                .into_any_element(),
             Control::Color { value, title } => {
                 let argb = value.get();
                 let fill = Rgba8 { r: (argb >> 16) as u8, g: (argb >> 8) as u8, b: argb as u8, a: (argb >> 24) as u8 };
@@ -847,6 +856,11 @@ fn number_box(index: usize, number: &Number, window: &mut Window, cx: &mut Conte
         .flex_none()
         .w(controls::up(number.width))
         .h(controls::up(22.0))
+        // The text 6 from the outer edge as `NumericUpDown` rounds it: 8 device pixels at 125%.
+        .pl(controls::text_inset(6.0))
+        // Focused, its outline takes the field's fill, not a text box's accent (measured on the reference at 100%, 125%
+        // and 150%: #262626 all round, #454545 without the focus, #1407).
+        .when(focus.is_focused(window), |d| d.border_color(hsla(c::FIELD)))
         .overflow_hidden()
         // Up and Down spin before the input's own keys; Enter over text that isn't a value puts the value back and goes
         // no further, as `NumericUpDown` handles it when its commit fails, so the dialog's OK doesn't take it.
