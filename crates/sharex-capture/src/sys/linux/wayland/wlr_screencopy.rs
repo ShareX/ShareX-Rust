@@ -52,15 +52,18 @@ pub(crate) fn capture(monitors: &[MonitorInfo]) -> Result<Frames> {
     for (monitor, &index) in monitors.iter().zip(&order) {
         let output = &outputs[index];
         let image = capture_output(&wayshot, output)?;
+        let r = &output.logical_region.inner;
+        // An output below the desktop grid's scale has fewer pixels than its bounds; it is the same output when the
+        // logical rectangles agree, and the composition resizes it.
+        let same_output = monitor.logical == (r.position.x as f32, r.position.y as f32, r.size.width as f32, r.size.height as f32);
         ensure!(
-            size_matches(image.dimensions(), (monitor.bounds.width, monitor.bounds.height)),
+            image.width() > 0 && image.height() > 0 && (same_output || size_matches(image.dimensions(), (monitor.bounds.width, monitor.bounds.height))),
             "{}: frame {:?} does not fit the monitor {}x{}",
             monitor.name,
             image.dimensions(),
             monitor.bounds.width,
             monitor.bounds.height
         );
-        let r = &output.logical_region.inner;
         frames.logical.push((r.position.x as f64, r.position.y as f64, r.size.width as f64, r.size.height as f64));
         frames.images.push(image);
     }
@@ -135,7 +138,7 @@ fn size_matches(frame: (u32, u32), bounds: (u32, u32)) -> bool {
 
 /// For each monitor, the index of its output: the only one when both lists have one entry (Xwayland may name it
 /// differently), else the output of the same name. `None` when a monitor has no output or two share one.
-fn match_outputs(monitors: &[&str], outputs: &[&str]) -> Option<Vec<usize>> {
+pub(crate) fn match_outputs(monitors: &[&str], outputs: &[&str]) -> Option<Vec<usize>> {
     if monitors.is_empty() {
         return None;
     }
@@ -147,6 +150,22 @@ fn match_outputs(monitors: &[&str], outputs: &[&str]) -> Option<Vec<usize>> {
     seen.sort_unstable();
     seen.dedup();
     (seen.len() == order.len()).then_some(order)
+}
+
+/// What listing outputs through libwayshot needs, without which it panics or skips outputs.
+pub(crate) fn check_output_globals(conn: &Connection) -> Result<()> {
+    let (globals, _queue) = registry_queue_init::<Probe>(conn).context("reading the Wayland registry")?;
+    let list: Vec<(String, u32)> = globals.contents().clone_list().into_iter().map(|g| (g.interface, g.version)).collect();
+    outputs_supported(&list)
+}
+
+/// xdg-output 3 and every `wl_output` at version 4 or later.
+fn outputs_supported(globals: &[(String, u32)]) -> Result<()> {
+    let version = |name: &str| globals.iter().filter(|(i, _)| i == name).map(|(_, v)| *v).max();
+    ensure!(super::xdg_output::version_supported(version("zxdg_output_manager_v1")), "no xdg-output v3");
+    let outputs: Vec<u32> = globals.iter().filter(|(i, _)| i == "wl_output").map(|(_, v)| *v).collect();
+    ensure!(!outputs.is_empty() && outputs.iter().all(|&v| v >= 4), "no wl_output, or one older than version 4");
+    Ok(())
 }
 
 /// libwayshot panics without `zxdg_output_manager_v1` version 3 and skips `wl_output`s older than version 4, so the
@@ -161,11 +180,8 @@ fn check_globals(conn: &Connection) -> Result<()> {
 fn globals_supported(globals: &[(String, u32)]) -> Result<()> {
     let version = |name: &str| globals.iter().filter(|(i, _)| i == name).map(|(_, v)| *v).max();
     ensure!(version("zwlr_screencopy_manager_v1").is_some_and(|v| v >= 3), "no wlr-screencopy v3");
-    ensure!(super::xdg_output::version_supported(version("zxdg_output_manager_v1")), "no xdg-output v3");
     ensure!(version("wl_shm").is_some(), "no wl_shm");
-    let outputs: Vec<u32> = globals.iter().filter(|(i, _)| i == "wl_output").map(|(_, v)| *v).collect();
-    ensure!(!outputs.is_empty() && outputs.iter().all(|&v| v >= 4), "no wl_output, or one older than version 4");
-    Ok(())
+    outputs_supported(globals)
 }
 
 struct Probe;

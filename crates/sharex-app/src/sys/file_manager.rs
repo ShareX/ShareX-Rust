@@ -20,10 +20,10 @@
 //! folder. A file is ShareX's only when it is a regular file (not a symlink) with the [`MARKER`] line: [`set`]
 //! never overwrites or deletes any other file, and writes through a temp file and a rename.
 //!
-//! A manager is written only when its own folder is there (`kio`, `nemo`, `nautilus` in the data folder, `Thunar`,
-//! `caja` in the config folder) and the manager is installed (its program on `PATH` or its application entry in an
-//! application folder), so turning an option on does not litter the home folder. When none qualifies nothing is
-//! written and [`set`] says so.
+//! A manager is written only when its own folder is there (`kio` or `dolphin`, `nemo`, `nautilus` in the data folder,
+//! `Thunar`, `caja` in the config folder) and the manager is installed (its program on `PATH` or its application
+//! entry in an application folder), so turning an option on does not litter the home folder. When none qualifies
+//! nothing is written and [`set`] says so.
 //! Commands are never built as shell strings: the files pass the executable in quotes and the selection as `%F` or
 //! `%f`; only the Nautilus and Caja script is a shell script, and it quotes the executable with single quotes and turns
 //! every argument into an absolute path first, so a file named `-silent.png` is never read as a switch.
@@ -213,16 +213,21 @@ enum Manager {
 const MANAGERS: [Manager; 5] = [Manager::Dolphin, Manager::Nemo, Manager::Nautilus, Manager::Thunar, Manager::Caja];
 
 impl Manager {
-    /// The manager's own folder, which it makes on its first start: when it is missing the manager is not used, and
-    /// nothing is written.
-    fn marker_dir(self, homes: &Homes) -> PathBuf {
+    /// The manager's own folders, which it makes on its first start: when none is there the manager is not used, and
+    /// nothing is written. Dolphin makes `dolphin` in the data folder but never `kio`, which only exists once some
+    /// service menu was installed, so either counts for it.
+    fn marker_dirs(self, homes: &Homes) -> Vec<PathBuf> {
         match self {
-            Manager::Dolphin => homes.data.join("kio"),
-            Manager::Nemo => homes.data.join("nemo"),
-            Manager::Nautilus => homes.data.join("nautilus"),
-            Manager::Thunar => homes.config.join("Thunar"),
-            Manager::Caja => homes.config.join("caja"),
+            Manager::Dolphin => vec![homes.data.join("kio"), homes.data.join("dolphin")],
+            Manager::Nemo => vec![homes.data.join("nemo")],
+            Manager::Nautilus => vec![homes.data.join("nautilus")],
+            Manager::Thunar => vec![homes.config.join("Thunar")],
+            Manager::Caja => vec![homes.config.join("caja")],
         }
+    }
+
+    fn in_use(self, homes: &Homes) -> bool {
+        self.marker_dirs(homes).iter().any(|d| d.is_dir())
     }
 
     fn dir(self, homes: &Homes) -> PathBuf {
@@ -341,7 +346,7 @@ pub fn set(homes: &Homes, exe: &Path, labels: &Labels, action: Action, on: bool,
                 errors.push(format!("{}: {e}", path.display()));
             }
         }
-        if !on || !manager.marker_dir(homes).is_dir() || !detect.installed(manager) {
+        if !on || !manager.in_use(homes) || !detect.installed(manager) {
             continue;
         }
         if manager == Manager::Nemo && exe_text.contains('%') {
@@ -558,9 +563,24 @@ mod tests {
     }
 
     #[test]
+    fn dolphins_own_folder_is_enough_without_kio() {
+        // A fresh Dolphin user has `~/.local/share/dolphin` but no `kio` until some service menu is installed.
+        let data = temp("dolphin-folder");
+        folders(&data, &["dolphin"]);
+        let d = detect(&data, &["dolphin"]);
+        set(&homes(&data), &exe(), &labels(), Action::EditImage, true, &d).unwrap();
+        assert!(data.join("kio/servicemenus/sharex-edit-image.desktop").is_file());
+        assert!(is_on(&homes(&data), &exe(), Action::EditImage));
+        set(&homes(&data), &exe(), &labels(), Action::EditImage, false, &d).unwrap();
+        assert!(!is_on(&homes(&data), &exe(), Action::EditImage));
+        assert_eq!(std::fs::read_dir(data.join("kio/servicemenus")).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
     fn a_folder_without_the_manager_installed_is_not_written() {
         let data = temp("not-installed");
-        folders(&data, &["kio", "nemo", "nautilus"]);
+        folders(&data, &["kio", "dolphin", "nemo", "nautilus"]);
         // Only Nemo is installed, through an application entry instead of a program.
         let apps = data.join("apps");
         std::fs::create_dir_all(&apps).unwrap();
