@@ -12,12 +12,13 @@ pub fn system_language() -> String {
     locale_name(&language, country.as_deref(), &identifier)
 }
 
-/// `DetectDefaultAppleLocaleName`: `language-country` when both are known, else the locale identifier, with `_` turned
-/// into `-` as a culture name has it. Nothing at all gives English.
+/// `DetectDefaultAppleLocaleName`: `language-country` when both are known, else the locale identifier without its
+/// keywords (`de@calendar=japanese` is `de`), with `_` turned into `-` as a culture name has it. Nothing at all gives
+/// English.
 fn locale_name(language: &str, country: Option<&str>, identifier: &str) -> String {
     let name = match country {
         Some(country) if !language.is_empty() && !country.is_empty() => format!("{language}-{country}"),
-        _ => identifier.replace('_', "-"),
+        _ => identifier.split('@').next().unwrap_or_default().replace('_', "-"),
     };
     if name.is_empty() { "en".into() } else { name }
 }
@@ -32,6 +33,9 @@ mod tests {
         assert_eq!(locale_name("zh", Some("TW"), "zh-Hant_TW"), "zh-TW");
         // Without a country (a language-only locale), the identifier.
         assert_eq!(locale_name("de", None, "de"), "de");
+        // Keywords on a language-only locale are left out, so the language still matches a catalog.
+        assert_eq!(locale_name("de", None, "de@calendar=japanese"), "de");
+        assert_eq!(locale_name("", None, "@calendar=japanese"), "en");
         assert_eq!(locale_name("", None, ""), "en");
     }
 

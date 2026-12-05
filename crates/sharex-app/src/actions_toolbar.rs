@@ -530,9 +530,9 @@ fn open(cx: &mut App) {
         window.set_window_title(&title);
         // A plain popup without Windows 11's frame, activated (`Activate()`), where GPUI placed it.
         crate::platform::make_menu_popup(window, true, None, cx);
-        if !topmost {
-            crate::platform::set_topmost(window, false);
-        }
+        // Kept on top at the floating level, as the toolbar or pin is after Stay on top is turned off and on again;
+        // otherwise at the normal level, so other windows can cover it.
+        crate::platform::set_topmost(window, topmost);
         // The same on X11 (nothing elsewhere), as Avalonia's X11 backend gives a window without decorations and
         // `ShowInTaskbar="False"`: no frame, off the taskbar and the pager, above the others only with Stay on top. Its
         // size is fixed (`set_placed_window_rect` below), so a tiling window manager floats it.
