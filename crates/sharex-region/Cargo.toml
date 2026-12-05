@@ -19,3 +19,4 @@ sharex-ui.workspace = true
 image.workspace = true
 tiny-skia.workspace = true
 anyhow.workspace = true
+uuid.workspace = true
