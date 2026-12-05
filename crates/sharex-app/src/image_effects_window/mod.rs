@@ -561,11 +561,11 @@ impl ImageEffectsWindow {
 
     /// `UpdatePreviewAsync`: the selected preset on a copy of the image, off the UI thread; the title shows the
     /// result's size and how long it took. A newer refresh replaces this one. With no preset selected nothing
-    /// happens: the preview and the title stay.
+    /// happens: the preview and the title stay, and one already on its way still lands (and clears the busy bar).
     fn refresh_preview(&mut self, delay: Duration, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(preset) = self.model.preset().cloned() else { return };
         self.preview_version += 1;
         let version = self.preview_version;
-        let Some(preset) = self.model.preset().cloned() else { return };
         let source = self.source.clone();
         self.busy = true;
         self.preview_task = Some(cx.spawn_in(window, async move |this, cx| {

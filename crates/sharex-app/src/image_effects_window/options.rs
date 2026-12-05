@@ -218,8 +218,8 @@ impl ImageEffectsWindow {
         cx.notify();
     }
 
-    /// A combo box: its button and, while open, its list.
-    /// A combo box of `items`, `selected` shown in it; with none selected it is empty and its list highlights none.
+    /// A combo box: its button and, while open, its list. `selected` is shown in it; with none selected it is empty and
+    /// its list highlights none.
     pub(super) fn combo_box(&self, combo: ComboId, items: Vec<SharedString>, selected: Option<usize>, name: &str, width: f32, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let id = combo.id();
         let text = selected.and_then(|i| items.get(i).cloned());

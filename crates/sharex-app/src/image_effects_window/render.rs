@@ -76,18 +76,8 @@ impl ImageEffectsWindow {
         let selected = self.model.selected_preset();
         // `IsEnabled="{Binding HasSelectedPreset}"`: all but New preset, and the name box.
         let has_preset = self.model.has_preset();
-        let moved = |direction: i32| {
-            cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
-                // Moving drops the selection (`EffectsModel`), which clears the list and the name box.
-                let before = this.model.selected_preset();
-                this.model.move_preset(direction);
-                if this.model.selected_preset() != before {
-                    this.preset_changed(window, cx);
-                }
-                this.store(cx);
-                cx.notify();
-            })
-        };
+        // Moving drops the selection (`EffectsModel`), which clears the list and the name box.
+        let moved = |direction: i32| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.preset_command(|m| m.move_preset(direction), window, cx));
         let preset_button = |id: &'static str, key: &'static str, tip: &'static str| picker_button(id, key, tip, has_preset, p);
         // `RowDefinitions="Auto,Auto,Auto" RowSpacing="10"`: the 36px heading row, the combo box and the name box,
         // each 40, placed where Avalonia's `Grid` rounds them (13 and 12 device pixels apart at 125%).
@@ -123,7 +113,7 @@ impl ImageEffectsWindow {
                 fields::text_box_with(has_preset, p)
                     .mt(px(gaps[1]))
                     .relative()
-                    .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.preset_name), tr(s::ImageEffectsWindow_Preset_name)), &self.preset_name))
+                    .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.preset_name).disabled(!has_preset), tr(s::ImageEffectsWindow_Preset_name)), &self.preset_name))
                     .children(fields::watermark(&self.preset_name, tr(s::ImageEffectsWindow_Preset_name), 8.0, cx)),
             )
     }
@@ -270,7 +260,7 @@ impl ImageEffectsWindow {
                 fields::text_box_with(has_effect, p)
                     .mt(px(gaps[0]))
                     .relative()
-                    .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.effect_name), tr(s::ImageEffectsWindow_Custom_effect_name)), &self.effect_name))
+                    .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.effect_name).disabled(!has_effect), tr(s::ImageEffectsWindow_Custom_effect_name)), &self.effect_name))
                     .children(fields::watermark(&self.effect_name, tr(s::ImageEffectsWindow_Custom_effect_name), 8.0, cx)),
             )
             .child(
