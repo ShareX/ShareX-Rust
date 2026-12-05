@@ -1,8 +1,10 @@
 //! ShareX UI strings.
 //!
 //! The strings come from the original RESX catalogs (`legacy/<Project>/Localization/Strings*.resx`), so every
-//! translation of ShareX is available, plus the English entries for strings that exist only in the Rust app
-//! (`resx/<catalog>/Strings.resx` in this crate). Keys keep their RESX names:
+//! translation of ShareX is available, plus the strings that exist only in the Rust app (`resx/<catalog>/Strings.resx`
+//! in this crate, and their translations in `Strings.<lang>.resx` beside it). A language without its own translation
+//! of a Rust-only key shows the translated ShareX string the key stands in for, if there is one (`merge::FALLBACKS`),
+//! and English otherwise. Keys keep their RESX names:
 //! `image_editor::AnnotationToolbar_NewEllipsis`.
 //!
 //! ```
@@ -21,6 +23,11 @@ pub struct Key {
 }
 
 include!(concat!(env!("OUT_DIR"), "/strings.rs"));
+
+// The build script's rules for the Rust-only keys, compiled here only for their tests.
+#[cfg(test)]
+#[allow(dead_code)]
+mod merge;
 
 static LANGUAGE: AtomicUsize = AtomicUsize::new(0);
 
@@ -118,6 +125,41 @@ mod tests {
         );
         set_language("en");
         assert_eq!(language(), "en");
+    }
+
+    #[test]
+    fn rust_only_stand_ins_show_the_translated_sharex_string() {
+        let _guard = LANG_LOCK.lock().unwrap();
+        set_language("en");
+        assert_eq!(tr(main::StartScreen_RunAtLogin), "Run ShareX when you log in");
+        assert_eq!(tr(main::ApplicationSettingsWindow_System), "System");
+        assert_eq!(tr(screen_capture::FFmpegOptionsWindow_Path_to_ffmpeg_Unix), "Path to ffmpeg");
+        for language in ["de", "ja-JP", "ar-YE"] {
+            assert_eq!(set_language(language), language);
+            let pairs = [
+                (main::StartScreen_RunAtLogin, main::ApplicationSettingsForm_cbStartWithWindows_Text),
+                (main::ApplicationSettingsWindow_System, main::MainMenuBuilder_ToolCategorySystem),
+                (
+                    main::ApplicationSettingsWindow_StartupDisabledInSystemSettings,
+                    main::ApplicationSettingsForm_cbStartWithWindows_DisabledByUser_Text,
+                ),
+                (screen_capture::FFmpegOptionsWindow_No_devices_found_Unix, screen_capture::FFmpegOptionsWindow_No_devices_found),
+            ];
+            for (rust_only, sharex) in pairs {
+                assert_eq!(tr(rust_only), tr(sharex), "{language}");
+            }
+            assert_ne!(tr(main::StartScreen_RunAtLogin), "Run ShareX when you log in", "{language}");
+            for (rust_only, sharex) in [
+                (screen_capture::FFmpegOptionsWindow_Browse_for_ffmpeg_Unix, screen_capture::FFmpegOptionsWindow_Browse_for_ffmpeg),
+                (screen_capture::FFmpegOptionsWindow_Path_to_ffmpeg_Unix, screen_capture::FFmpegOptionsWindow_Path_to_ffmpeg),
+            ] {
+                assert!(tr(sharex).contains("ffmpeg.exe"), "{language}");
+                assert_eq!(tr(rust_only), tr(sharex).replace("ffmpeg.exe", "ffmpeg"), "{language}");
+            }
+            // Keys for windows ShareX doesn't have stay English until they are translated.
+            assert_eq!(tr(main::MigrationReportWindow_Title), "Migration report", "{language}");
+        }
+        set_language("en");
     }
 
     #[test]

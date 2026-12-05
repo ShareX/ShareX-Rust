@@ -1,7 +1,7 @@
 //! Windows that size to their content (`SizeToContent="Height"`, `CanResize="False"`): the start screen, the icon pack
 //! question and the message box measure their content after layout and fit the window to it.
 
-use crate::native::{set_window_rect, window_rect};
+use crate::native::{resize_window, set_window_rect, window_rect};
 use gpui::{div, px, size, App, IntoElement, Pixels, Styled, Window};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -100,7 +100,7 @@ pub fn fit_window(fit: &RefCell<Fit>, height: f32, placement: Placement, window:
     }
     let height = fit.max_height.map_or(height, |max| height.min(max));
     if (f32::from(viewport.height) - height).abs() > 0.5 {
-        window.resize(size(viewport.width, px(height)));
+        resize_window(window, size(viewport.width, px(height)));
     }
 }
 
