@@ -470,11 +470,16 @@ impl AfterUploadWindow {
     }
 
     fn header(&self, p: &Palette) -> impl IntoElement {
+        // As Avalonia rounds it (#1436): the paddings to the nearest device pixel (halves to even), each line up to
+        // whole device pixels, and the subtitle's origin from the unrounded sum with the 2px spacing.
+        let scale = sharex_ui::border::scale();
+        let (title_line, url_line) = (sharex_ui::form::text_block_line_scaled(19.0), sharex_ui::form::text_block_line_scaled(13.0));
+        let (line_gaps, lines_height) = sharex_ui::layout_round::stack(&[title_line, url_line], 2.0, scale);
         div()
             .flex_none()
             .bg(hsla(p.background_toolbar))
-            .px(px(18.0))
-            .py(px(12.0))
+            .px(px(sharex_ui::layout_round::round(18.0, scale)))
+            .py(px(sharex_ui::layout_round::round(12.0, scale)))
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -495,10 +500,10 @@ impl AfterUploadWindow {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
-                    // Avalonia rounds each line up to whole pixels: 25.3 to 26 and 17.3 to 18.
-                    .child(div().text_size(px(19.0)).line_height(px(26.0)).text_color(hsla(p.accent_text)).child(tr(m::AfterUploadWindow_UploadComplete)))
-                    .child(div().line_height(px(LINE)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(result_text(&self.task))),
+                    .min_h(px(lines_height))
+                    // Avalonia rounds each line up to whole pixels: 25.3 to 26 and 17.3 to 18 at 100%.
+                    .child(div().text_size(px(19.0)).line_height(px(title_line)).text_color(hsla(p.accent_text)).child(tr(m::AfterUploadWindow_UploadComplete)))
+                    .child(div().mt(px(line_gaps[0])).line_height(px(url_line)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(result_text(&self.task))),
             )
     }
 
@@ -513,6 +518,13 @@ impl AfterUploadWindow {
             .overflow_y_scroll()
             .flex()
             .flex_col();
+        // As Avalonia rounds an item (#1436): its margin and padding to the nearest device pixel (halves to even), each
+        // line up to whole device pixels and the two lines' `StackPanel` (spacing 1) up as a whole, so an item is 48,
+        // 61 and 72 device pixels apart at 100%, 125% and 150% (58 and 70 here before).
+        let scale = window.scale_factor();
+        let round = |v: f32| sharex_ui::layout_round::round(v, scale);
+        let (group_line, description_line) = (sharex_ui::form::text_block_line_scaled(11.0), sharex_ui::form::text_block_line_scaled(13.0));
+        let (line_gaps, lines_height) = sharex_ui::layout_round::stack(&[group_line, description_line], 1.0, scale);
         for (index, item) in self.formats.iter().enumerate() {
             let selected = self.selected == Some(index);
             let fg = hsla(if selected { p.accent_foreground } else { p.text_secondary });
@@ -523,9 +535,9 @@ impl AfterUploadWindow {
                     .apply(div().id(("after-upload-format", index))).map(sharex_ui::focus::list_item)
                     .relative()
                     .flex_none()
-                    .my(px(1.0))
-                    .px(px(8.0))
-                    .py(px(6.0))
+                    .my(px(round(1.0)))
+                    .px(px(round(8.0)))
+                    .py(px(round(6.0)))
                     .rounded(px(4.0))
                     .flex()
                     .items_center()
@@ -541,9 +553,9 @@ impl AfterUploadWindow {
                             .flex_none()
                             .flex()
                             .flex_col()
-                            .gap(px(1.0))
-                            .child(div().text_size(px(11.0)).line_height(px(15.0)).opacity(0.8).child(item.group.clone()))
-                            .child(div().line_height(px(LINE)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(item.description.clone())),
+                            .min_h(px(lines_height))
+                            .child(div().text_size(px(11.0)).line_height(px(group_line)).opacity(0.8).child(item.group.clone()))
+                            .child(div().mt(px(line_gaps[0])).line_height(px(description_line)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(item.description.clone())),
                     )
                     .child(
                         div()
@@ -785,9 +797,10 @@ impl Render for AfterUploadWindow {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .pt(px(14.0))
-                    .px(px(18.0))
-                    .pb(px(18.0))
+                    // `Margin="18,14,18,18"`, each side to the nearest device pixel (halves to even): 18 at 125% (#1436).
+                    .pt(px(sharex_ui::layout_round::round(14.0, window.scale_factor())))
+                    .px(px(sharex_ui::layout_round::round(18.0, window.scale_factor())))
+                    .pb(px(sharex_ui::layout_round::round(18.0, window.scale_factor())))
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
