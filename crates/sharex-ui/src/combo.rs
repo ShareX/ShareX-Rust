@@ -321,8 +321,10 @@ pub fn attach(
 /// Gives a combo box's closed part (`form::combo_box` or `fields::combo`) the keyboard: it takes the focus, handles
 /// the keys above and draws the focus highlight. `p` is the palette the trigger was drawn with. Read the list's
 /// highlight ([`ComboState::list`]) after this, which updates it when the list opens.
-pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, keys: ComboKeys, p: &Palette, window: &mut Window, cx: &mut App) -> gpui::Stateful<gpui::Div> {
+pub fn keyboard(mut trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, keys: ComboKeys, p: &Palette, window: &mut Window, cx: &mut App) -> gpui::Stateful<gpui::Div> {
     let count = keys.items.len();
+    // The trigger's corner radius, for the focus highlight's border when it draws that itself.
+    let radius = trigger.style().corner_radii.top_left.map_or(px(0.0), |r| r.to_pixels(window.rem_size()));
     // Under the list (drawn deferred at priority 3 by the call site), over the rest of the window.
     let dismiss = keys.open.then(|| {
         let set_open = keys.set_open.clone();
@@ -393,8 +395,48 @@ pub fn keyboard(trigger: gpui::Stateful<gpui::Div>, state: &Entity<ComboState>, 
         // focused (seen on Windows), so under the pointer the call site's hover color shows instead.
         .when(highlight_fill, |d| {
             let (fill, border) = focus_fill(p);
-            d.bg(hsla(fill)).border_color(hsla(border))
+            let scale = window.scale_factor();
+            if split_focus_border(scale) {
+                // The highlight's background covers the inner half of the border whole: the outer rows stay the
+                // border's colour, the inner ones take the accent at 60% over it. GPUI paints a border over the
+                // children, so the trigger's goes clear and a child draws both halves.
+                let width = crate::border::width_at(1.0, scale);
+                let (outer, inner) = (p.border, approach(p.border, p.accent_start, FOCUS_FILL_OPACITY));
+                d.bg(hsla(fill)).border_color(gpui::transparent_black()).child(split_border(outer, inner, width, radius))
+            } else {
+                d.bg(hsla(fill)).border_color(hsla(border))
+            }
         })
+}
+
+/// Whether Fluent's focus highlight covers whole device rows of a closed combo's 1px border at `scale`. Its
+/// `HighlightBackground` is a `Border` over the combo's own with the same thickness, a clear border and
+/// `BackgroundSizing.CenterBorder`, so its fill starts half the border's rounded thickness in: half a device pixel at
+/// 100% and 125% (a 1 pixel border, which it covers half strongly, [`focus_fill`]), one whole device pixel at 150%
+/// (a 2 pixel border: one row of the border's own colour, one of the accent at 60% over it; measured on the reference's
+/// Photo editor dialogs, #45 and #2182B5 round the fill, #1407).
+fn split_focus_border(scale: f32) -> bool {
+    let device = (crate::border::width_at(1.0, scale) * scale).round() as i32;
+    device >= 2 && device % 2 == 0
+}
+
+/// The two halves of a focused combo's border, `width` thick (whole device pixels) round its parent's padding box,
+/// `outer` outside and `inner` inside.
+fn split_border(outer: Rgba8, inner: Rgba8, width: f32, radius: Pixels) -> impl IntoElement {
+    let half = width / 2.0;
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            window.paint_quad(gpui::quad(bounds, radius, gpui::transparent_black(), px(width), hsla(outer), gpui::BorderStyle::Solid));
+            let inside = bounds.dilate(px(-half));
+            window.paint_quad(gpui::quad(inside, if radius > px(half) { radius - px(half) } else { px(0.0) }, gpui::transparent_black(), px(half), hsla(inner), gpui::BorderStyle::Solid));
+        },
+    )
+    .absolute()
+    .top(px(-width))
+    .left(px(-width))
+    .right(px(-width))
+    .bottom(px(-width))
 }
 
 /// Fluent's `ComboBoxBackgroundUnfocused` is the accent at 60% (`SystemControlHighlightListAccentLowBrush`); ShareX
