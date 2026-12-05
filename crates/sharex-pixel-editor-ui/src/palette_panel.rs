@@ -59,6 +59,11 @@ pub(crate) fn drop_index(first: Point<f32>, area_width: f32, count: usize, at: P
     Some((row * columns + column).clamp(0, count as i64 - 1) as usize)
 }
 
+/// Whether a swatch drag goes on at a move: only while the left button is still down.
+fn drag_goes_on(pressed: Option<MouseButton>) -> bool {
+    pressed == Some(MouseButton::Left)
+}
+
 /// The palette after moving colour `from` to `to` (`reordered.Insert(Clamp(to, 0, Count), moved)`).
 pub(crate) fn reorder(colors: &[u32], from: usize, to: usize) -> Vec<u32> {
     let mut out = colors.to_vec();
@@ -196,8 +201,15 @@ impl PixelEditorWindow {
         cx.notify();
     }
 
-    fn drag_swatch(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+    fn drag_swatch(&mut self, at: Point<Pixels>, pressed: Option<MouseButton>, cx: &mut Context<Self>) {
         let Some(mut drag) = self.palette_panel.drag else { return };
+        if !drag_goes_on(pressed) {
+            // The release came before this listener was added (a click whose press and release arrive in one frame,
+            // as a trackpad tap gives them on macOS): the press was a click, not a drag.
+            self.palette_panel.drag = None;
+            cx.notify();
+            return;
+        }
         if drag.drop.is_none() && (at.x - drag.start.x).abs() < px(4.0) && (at.y - drag.start.y).abs() < px(4.0) {
             return;
         }
@@ -288,7 +300,7 @@ impl PixelEditorWindow {
                     let (moves, ups) = (view.clone(), view.clone());
                     window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
                         if phase == gpui::DispatchPhase::Bubble {
-                            let _ = moves.update(cx, |v, cx| v.drag_swatch(e.position, cx));
+                            let _ = moves.update(cx, |v, cx| v.drag_swatch(e.position, e.pressed_button, cx));
                         }
                     });
                     window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
@@ -373,6 +385,13 @@ impl PixelEditorWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_move_without_the_button_ends_a_swatch_drag() {
+        assert!(drag_goes_on(Some(MouseButton::Left)));
+        assert!(!drag_goes_on(None));
+        assert!(!drag_goes_on(Some(MouseButton::Right)));
+    }
 
     #[test]
     fn a_dragged_swatch_drops_in_the_grid_cell_under_the_pointer() {
