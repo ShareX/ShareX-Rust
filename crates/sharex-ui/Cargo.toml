@@ -45,7 +45,8 @@ raw-window-handle = "0.6"
 # `sharex-capture` already builds, its pure Rust connection, and RandR for the monitor list (`GetMonitors`, as
 # Avalonia's X11 screens read it), which `sharex-record` already builds, and Shape for a menu window that shows only
 # its menu (`set_shown_region`), which `sharex-tools` already builds.
-x11rb = { version = "0.13", default-features = false, features = ["randr", "shape"] }
+# RECORD says where a drag's button went up (`sys/x11_record.rs`).
+x11rb = { version = "0.13", default-features = false, features = ["randr", "record", "shape"] }
 # GPUI's platform is wrapped to place windows before they are mapped on X11 (`sys/linux_platform.rs`), so its trait's
 # types are named, as on Windows.
 smallvec = "1"
