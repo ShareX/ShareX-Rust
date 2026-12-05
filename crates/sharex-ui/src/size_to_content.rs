@@ -27,15 +27,29 @@ impl Fit {
     /// Whether the window still needs `fit_window` for content of `height`: the first placement, or a height
     /// (capped to the work area once placed) that differs from the window's.
     pub fn needs(&self, height: f32, window: &Window) -> bool {
+        self.needs_size(None, height, window)
+    }
+
+    /// [`Fit::needs`] for a window that also takes its content's `width` (`SizeToContent="WidthAndHeight"`), when
+    /// there is one.
+    pub fn needs_size(&self, width: Option<f32>, height: f32, window: &Window) -> bool {
         let target = self.max_height.map_or(height, |max| height.min(max));
-        !self.placed || (f32::from(window.viewport_size().height) - target).abs() > 0.5
+        let viewport = window.viewport_size();
+        !self.placed || (f32::from(viewport.height) - target).abs() > 0.5 || width.is_some_and(|w| (f32::from(viewport.width) - w).abs() > 0.5)
     }
 }
 
 /// Resizes the window to `height` (its content's natural height). The first time, it also places the window as
 /// `placement` says, by moving it on Windows and X11; elsewhere only its size follows.
 pub fn fit_window(fit: &RefCell<Fit>, height: f32, placement: Placement, window: &mut Window, cx: &mut App) {
+    fit_window_size(fit, None, height, placement, window, cx);
+}
+
+/// [`fit_window`] that also resizes the window to `width` (its content's natural width), when there is one
+/// (`SizeToContent="WidthAndHeight"`). Once placed, a new size keeps the window's top left corner, as Avalonia's does.
+pub fn fit_window_size(fit: &RefCell<Fit>, width: Option<f32>, height: f32, placement: Placement, window: &mut Window, cx: &mut App) {
     let viewport = window.viewport_size();
+    let width = width.unwrap_or(f32::from(viewport.width));
     let mut fit = fit.borrow_mut();
     if !fit.placed {
         fit.placed = true;
@@ -50,7 +64,7 @@ pub fn fit_window(fit: &RefCell<Fit>, height: f32, placement: Placement, window:
                 // `CenterOwner` without an owner is `CenterScreen` (`GetEffectiveWindowStartupLocation`).
                 Placement::CenterScreen | Placement::CenterOwner(None) => crate::window_place::Startup::CenterScreen,
             };
-            let size = (device(f32::from(viewport.width)), device(height));
+            let size = (device(width), device(height));
             let placed = match placement {
                 Placement::CenterScreen => crate::native::place_unframed_fitted(window, startup, size),
                 Placement::CenterOwner(_) => crate::native::place_unframed(window, startup, size).then_some(size.1),
@@ -73,6 +87,7 @@ pub fn fit_window(fit: &RefCell<Fit>, height: f32, placement: Placement, window:
         }
         let height = fit.max_height.map_or(height, |max| height.min(max));
         if let Some((x, y, w, h)) = outer {
+            let new_w = w + ((width - f32::from(viewport.width)) * scale).round() as i32;
             let new_h = h + ((height - f32::from(viewport.height)) * scale).round() as i32;
             // The work area in desktop pixels: GPUI gives it in the display's logical pixels.
             let work_px = work.map(|b| {
@@ -87,26 +102,31 @@ pub fn fit_window(fit: &RefCell<Fit>, height: f32, placement: Placement, window:
             };
             let (cx_, cy_) = (reference.0 + reference.2 / 2, reference.1 + reference.3 / 2);
             // `PixelRect.CenterRect`, which drops the half pixel: halving each side first is 1px off for some sizes.
-            let (mut nx, mut ny) = crate::window_place::center_rect(reference, (w, new_h));
+            let (mut nx, mut ny) = crate::window_place::center_rect(reference, (new_w, new_h));
             // Kept on the work area of the display the window opened on, unless the owner is on another one.
             let on_display = |(wx, wy, ww, wh): (i32, i32, i32, i32)| (wx..wx + ww).contains(&cx_) && (wy..wy + wh).contains(&cy_);
             if let Some((wx, wy, ww, wh)) = work_px.filter(|w| on_display(*w)) {
-                nx = nx.min(wx + ww - w).max(wx);
+                nx = nx.min(wx + ww - new_w).max(wx);
                 ny = ny.min(wy + wh - new_h).max(wy);
             }
-            set_window_rect(window, (nx, ny, w, new_h), cx);
+            set_window_rect(window, (nx, ny, new_w, new_h), cx);
             return;
         }
     }
     let height = fit.max_height.map_or(height, |max| height.min(max));
-    if (f32::from(viewport.height) - height).abs() > 0.5 {
-        resize_window(window, size(viewport.width, px(height)));
+    if (f32::from(viewport.height) - height).abs() > 0.5 || (f32::from(viewport.width) - width).abs() > 0.5 {
+        resize_window(window, size(px(width), px(height)));
     }
 }
 
 /// Measures the element it is put in (absolutely, over it) into `cell`.
 pub fn measure(cell: Rc<Cell<f32>>) -> impl IntoElement {
     gpui::canvas(move |bounds, _, _| cell.set(f32::from(bounds.size.height)), |_, _, _, _| {}).absolute().inset_0()
+}
+
+/// [`measure`] for the element's width.
+pub fn measure_width(cell: Rc<Cell<f32>>) -> impl IntoElement {
+    gpui::canvas(move |bounds, _, _| cell.set(f32::from(bounds.size.width)), |_, _, _, _| {}).absolute().inset_0()
 }
 
 /// A `TextBlock` of `size` px: Avalonia rounds each line's height up to whole device pixels (`lh` is the font's line

@@ -252,7 +252,8 @@ impl Render for LayerStyleView {
             };
             div()
                 .id(SharedString::from(format!("pe-style-row-{i}")))
-                .h(px(30.0))
+                // `Height = 30`, rounded up to whole device pixels (38 at 125%, where GPUI's 37 drew the rows closer).
+                .h(crate::controls::up(30.0))
                 .px(px(8.0))
                 .flex()
                 .items_center()

@@ -1077,9 +1077,19 @@ fn gives_keyboard_back(now: u32, window: u32, root: u32, previous: u32) -> bool 
     now != previous && (now == window || now == root || focus_value(now))
 }
 
-/// The pointer's position in desktop pixels, on X11.
+/// The pointer's position in desktop pixels, on an X11 session. Not under Xwayland in a Wayland session, even without
+/// `WAYLAND_DISPLAY`: Xwayland knows the pointer only while it is over an X window (#1447). [`pointer`] still answers
+/// there, for a drag of ShareX's own window, which the pointer is over.
 pub fn pointer_position() -> Option<(i32, i32)> {
+    if wayland_session_type(std::env::var_os("XDG_SESSION_TYPE").as_deref()) {
+        return None;
+    }
     pointer().map(|(at, _)| at)
+}
+
+/// Whether `XDG_SESSION_TYPE` says the session is Wayland.
+fn wayland_session_type(session_type: Option<&std::ffi::OsStr>) -> bool {
+    session_type.is_some_and(|t| t.eq_ignore_ascii_case("wayland"))
 }
 
 /// The pointer's position in desktop pixels and whether the left button is down, as the X server has them now.
@@ -1289,6 +1299,9 @@ mod tests {
     #[test]
     fn wayland_sessions_are_not_x11() {
         use std::ffi::OsStr;
+        assert!(wayland_session_type(Some(OsStr::new("wayland"))));
+        assert!(!wayland_session_type(Some(OsStr::new("x11"))));
+        assert!(!wayland_session_type(None));
         assert!(is_x11_session(Some(OsStr::new(":0")), None));
         assert!(is_x11_session(Some(OsStr::new(":0")), Some(OsStr::new(""))));
         // XWayland's DISPLAY in a Wayland session: GPUI draws on Wayland, which places no windows for clients.

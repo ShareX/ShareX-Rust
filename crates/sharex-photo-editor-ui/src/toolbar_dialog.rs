@@ -128,10 +128,11 @@ pub(crate) struct ToolbarView {
 }
 
 impl ToolbarView {
-    /// A tool's button: its icon and name, 11 px, selected filled (`#4B4B4B`).
+    /// A tool's button: its icon and name, 11 px, selected filled (`#4B4B4B`). Its `Margin = 1` rounds on its own to
+    /// whole device pixels (2 at 150%, where GPUI's 1.5 on each side left the groups 52 device pixels apart, not 54).
     fn tool_button(&self, id: SharedString, tool: ToolId, label: String, selected: bool) -> gpui::Stateful<gpui::Div> {
         crate::controls::button_frame(id, label.clone(), None)
-            .m(px(1.0))
+            .m(px(sharex_ui::layout_round::round(1.0, sharex_ui::border::scale())))
             .when(selected, |d| d.bg(hsla(sharex_theme::Rgba8::rgb(0x4B4B4B))))
             .child(div().flex().items_center().gap(px(4.0)).child(sharex_ui::icon(crate::toolbar::tool_icon(tool), 16.0, c::TEXT)).child(div().text_size(px(11.0)).child(label)))
     }
@@ -155,8 +156,10 @@ impl Render for ToolbarView {
                     }))
                 })
                 .collect();
-            // `Border { BorderBrush = Gray, BorderThickness = 0,0,0,1, Padding = 2 }` round a wrap panel.
-            toolbar.push(div().scaled_border_b(1.0).border_color(hsla(sharex_theme::Rgba8::rgb(0x808080))).p(px(2.0)).flex().flex_wrap().children(buttons).into_any_element());
+            // `Border { BorderBrush = Gray, BorderThickness = 0,0,0,1, Padding = 2 }` round a wrap panel, the padding
+            // rounded on its own as the border is.
+            let padding = sharex_ui::layout_round::round(2.0, sharex_ui::border::scale());
+            toolbar.push(div().scaled_border_b(1.0).border_color(hsla(sharex_theme::Rgba8::rgb(0x808080))).p(px(padding)).flex().flex_wrap().children(buttons).into_any_element());
         }
         let extra: Vec<_> = edit
             .hidden
