@@ -357,8 +357,11 @@ impl Render for PromptForm {
             // gives the box the keyboard and leaves the caret.
             let inset = gpui::component::Size::XSmall.input_px();
             let room = move || sharex_ui::text_menu::beside_text(div().flex_1().flex_basis(px(0.0)).mx(inset).cursor_text());
-            // The focused 2px outline is the 1px border and a 1px ring just inside it, so the box is laid out with a
-            // 1px border either way, as `text_menu::frame` takes it for its press target.
+            // The focused 2px outline is the 1px border and a ring just inside it, so the box is laid out with a 1px
+            // border either way, as `text_menu::frame` takes it for its press target. The 2px rounds as a whole (3
+            // device pixels at 150%, #1407), so the ring is what it adds to the rounded 1px.
+            let scale = window.scale_factor();
+            let ring = px(sharex_ui::border::width_at(2.0, scale) - sharex_ui::border::width_at(1.0, scale));
             let field = div()
                 .w_full()
                 .min_h(crate::controls::up(100.0))
@@ -371,7 +374,7 @@ impl Render for PromptForm {
                 .px(px(5.0))
                 .py(px(2.0))
                 .relative()
-                .when(focused, |d| d.child(div().absolute().inset_0().rounded(px(1.0)).scaled_border(1.0).border_color(hsla(accent))))
+                .when(focused, |d| d.child(div().absolute().inset_0().rounded(px(1.0)).border(ring).border_color(hsla(accent))))
                 .child(sharex_ui::text_menu::frame(true))
                 .child(
                     div()

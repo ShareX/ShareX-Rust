@@ -173,12 +173,16 @@ pub fn layer_shell_unsupported(_error: &anyhow::Error) -> bool {
     false
 }
 
-/// Layer-shell options for one monitor's overlay: all four edges anchored, overlay layer, over panels. Keyboard
-/// focus is exclusive only when there is a single monitor: the cursor position is unknown on Linux, so with several
-/// overlays an exclusive one could not be chosen safely and a user on another monitor could not type. Then every
-/// surface is `OnDemand` and the compositor moves focus with the pointer or a click.
+/// Layer-shell options for one monitor's overlay: all four edges anchored, overlay layer, over panels, and the
+/// keyboard `Exclusive` on every overlay, one or several (see [`overlay_takes_keys`]).
+///
+/// Several overlays used to be `OnDemand`, so that a user could type on any monitor, but compositors don't hand an
+/// `OnDemand` surface the keyboard on their own: sway gives it one at map and takes it back for the window below when
+/// it next arranges that output, so Escape closed the main window (#1475). Mixing one `Exclusive` overlay with
+/// `OnDemand` ones failed the same way, as the last surface to map was an `OnDemand` one. With every overlay
+/// `Exclusive`, the compositor keeps the keyboard on one of them (sway and KWin: the last to map).
 #[cfg(target_os = "linux")]
-pub fn layer_shell_options(exclusive_keyboard: bool) -> gpui::layer_shell::LayerShellOptions {
+pub fn layer_shell_options() -> gpui::layer_shell::LayerShellOptions {
     use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
     LayerShellOptions {
         namespace: "sharex-region".into(),
@@ -187,22 +191,46 @@ pub fn layer_shell_options(exclusive_keyboard: bool) -> gpui::layer_shell::Layer
         exclusive_zone: Some(px(-1.0)),
         exclusive_edge: None,
         margin: None,
-        keyboard_interactivity: if exclusive_keyboard { KeyboardInteractivity::Exclusive } else { KeyboardInteractivity::OnDemand },
+        keyboard_interactivity: KeyboardInteractivity::Exclusive,
     }
 }
 
 #[cfg(target_os = "linux")]
-pub fn overlay_window_kind(style: OverlayStyle, single_monitor: bool) -> WindowKind {
-    if style == OverlayStyle::LayerShell { WindowKind::LayerShell(layer_shell_options(single_monitor)) } else { WindowKind::PopUp }
+pub fn overlay_window_kind(style: OverlayStyle) -> WindowKind {
+    if style == OverlayStyle::LayerShell { WindowKind::LayerShell(layer_shell_options()) } else { WindowKind::PopUp }
 }
 
 /// `WindowKind::LayerShell` only exists in GPUI on Linux, so everywhere else the overlay is a popup.
 #[cfg(not(target_os = "linux"))]
-pub fn overlay_window_kind(_style: OverlayStyle, _single_monitor: bool) -> WindowKind {
+pub fn overlay_window_kind(_style: OverlayStyle) -> WindowKind {
     WindowKind::PopUp
 }
 
-pub fn overlay_window_options(style: OverlayStyle, bounds: Bounds<Pixels>, display_id: Option<gpui::DisplayId>, focus: bool, single_monitor: bool) -> WindowOptions {
+/// Whether an overlay window focuses the tool's keys when it opens. `focus`: it is the overlay the tool activates
+/// (the pointer's monitor, or the first when the pointer is unknown). Layer-shell overlays all do: the compositor
+/// picks which one holds the keyboard (`layer_shell_options`), and it need not be the activated one (sway gives it to
+/// the last to map), so every overlay has the tool's focus handle focused and the keys reach the tool, whose overlays
+/// share one state, whichever surface has them. Elsewhere only the activated window, as the window system gives the
+/// keyboard to that one.
+pub fn overlay_takes_keys(style: OverlayStyle, focus: bool) -> bool {
+    focus || style == OverlayStyle::LayerShell
+}
+
+/// The order in which a tool opens its `count` overlays, as monitor indices. Layer-shell: the activated one
+/// (`focus`, the pointer's monitor) last, as sway and KWin keep the keyboard on the last overlay to map and don't
+/// move it to another `Exclusive` one on a click (sway), so it lands where the user starts, e.g. typing into Region
+/// capture's text box there. Elsewhere monitor order, as before.
+pub fn overlay_open_order(style: OverlayStyle, count: usize, focus: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..count).collect();
+    if style == OverlayStyle::LayerShell && focus < count {
+        order.retain(|&i| i != focus);
+        order.push(focus);
+    }
+    order
+}
+
+/// Options for one monitor's overlay window. `focus`: the window is activated ([`overlay_takes_keys`]).
+pub fn overlay_window_options(style: OverlayStyle, bounds: Bounds<Pixels>, display_id: Option<gpui::DisplayId>, focus: bool) -> WindowOptions {
     // A layer surface gets a real size: GPUI also sizes its wp_viewport from it, and a 0x0 viewport is a protocol
     // error that drops the Wayland connection. The caller passes the output's logical size for layer surfaces.
     WindowOptions {
@@ -210,7 +238,7 @@ pub fn overlay_window_options(style: OverlayStyle, bounds: Bounds<Pixels>, displ
         titlebar: None::<TitlebarOptions>,
         focus,
         show: true,
-        kind: overlay_window_kind(style, single_monitor),
+        kind: overlay_window_kind(style),
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
@@ -378,26 +406,61 @@ mod overlay_style_tests {
     #[test]
     fn layer_shell_options_cover_output() {
         use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer};
-        let cursor = layer_shell_options(true);
-        assert_eq!(cursor.anchor, Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
-        assert_eq!(cursor.layer, Layer::Overlay);
-        assert_eq!(cursor.namespace, "sharex-region");
-        assert_eq!(cursor.exclusive_zone, Some(px(-1.0)));
-        assert_eq!(cursor.margin, None);
-        assert_eq!(cursor.keyboard_interactivity, KeyboardInteractivity::Exclusive);
-        // Several monitors: nobody is exclusive.
-        assert_eq!(layer_shell_options(false).keyboard_interactivity, KeyboardInteractivity::OnDemand);
+        let options = layer_shell_options();
+        assert_eq!(options.anchor, Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+        assert_eq!(options.layer, Layer::Overlay);
+        assert_eq!(options.namespace, "sharex-region");
+        assert_eq!(options.exclusive_zone, Some(px(-1.0)));
+        assert_eq!(options.margin, None);
+        // Every overlay, one or several: an `OnDemand` one lost the keyboard to the window below on sway (#1475).
+        assert_eq!(options.keyboard_interactivity, KeyboardInteractivity::Exclusive);
+        let b = Bounds::new(point(px(0.0), px(0.0)), size(px(10.0), px(10.0)));
+        for focus in [true, false] {
+            match overlay_window_options(OverlayStyle::LayerShell, b, None, focus).kind {
+                WindowKind::LayerShell(o) => assert_eq!(o.keyboard_interactivity, KeyboardInteractivity::Exclusive),
+                _ => panic!("expected a layer-shell kind"),
+            }
+        }
+    }
+
+    #[test]
+    fn layer_shell_overlays_all_take_the_keys() {
+        // Wayland: the compositor picks the overlay that holds the keyboard, so each one focuses the tool's keys.
+        assert!(overlay_takes_keys(OverlayStyle::LayerShell, true));
+        assert!(overlay_takes_keys(OverlayStyle::LayerShell, false));
+        // Elsewhere only the activated window, which the window system gives the keyboard (X11 grabs it for that one).
+        for style in [OverlayStyle::Fullscreen, OverlayStyle::Windowed] {
+            assert!(overlay_takes_keys(style, true));
+            assert!(!overlay_takes_keys(style, false));
+        }
+    }
+
+    #[test]
+    fn layer_shell_overlays_open_the_pointers_last() {
+        // The compositor keeps the keyboard on the last layer surface to map, so the pointer's overlay opens last.
+        assert_eq!(overlay_open_order(OverlayStyle::LayerShell, 3, 0), vec![1, 2, 0]);
+        assert_eq!(overlay_open_order(OverlayStyle::LayerShell, 3, 1), vec![0, 2, 1]);
+        assert_eq!(overlay_open_order(OverlayStyle::LayerShell, 3, 2), vec![0, 1, 2]);
+        assert_eq!(overlay_open_order(OverlayStyle::LayerShell, 1, 0), vec![0]);
+        assert_eq!(overlay_open_order(OverlayStyle::LayerShell, 0, 0), Vec::<usize>::new());
+        // An index past the end (no such monitor) keeps monitor order.
+        assert_eq!(overlay_open_order(OverlayStyle::LayerShell, 2, 5), vec![0, 1]);
+        // X11, macOS, Windows: monitor order, as before.
+        for style in [OverlayStyle::Fullscreen, OverlayStyle::Windowed] {
+            assert_eq!(overlay_open_order(style, 3, 0), vec![0, 1, 2]);
+            assert_eq!(overlay_open_order(style, 3, 2), vec![0, 1, 2]);
+        }
     }
 
     #[test]
     fn layer_shell_requests_a_real_size() {
         // A 0x0 request becomes a 0x0 wp_viewport, which is a Wayland protocol error.
         let b = Bounds::new(point(px(5.0), px(6.0)), size(px(3072.0), px(1728.0)));
-        match overlay_window_options(OverlayStyle::LayerShell, b, None, true, true).window_bounds {
+        match overlay_window_options(OverlayStyle::LayerShell, b, None, true).window_bounds {
             Some(WindowBounds::Windowed(w)) => assert_eq!((f32::from(w.size.width), f32::from(w.size.height)), (3072.0, 1728.0)),
             _ => panic!("expected windowed bounds"),
         }
-        match overlay_window_options(OverlayStyle::Windowed, b, None, true, true).window_bounds {
+        match overlay_window_options(OverlayStyle::Windowed, b, None, true).window_bounds {
             Some(WindowBounds::Windowed(w)) => assert_eq!(f32::from(w.size.width), 3072.0),
             _ => panic!("expected windowed bounds"),
         }
@@ -407,11 +470,11 @@ mod overlay_style_tests {
     fn window_options_use_matching_kind() {
         let b = Bounds::new(point(px(0.0), px(0.0)), size(px(10.0), px(10.0)));
         #[cfg(target_os = "linux")]
-        assert!(matches!(overlay_window_options(OverlayStyle::LayerShell, b, None, true, true).kind, WindowKind::LayerShell(_)));
+        assert!(matches!(overlay_window_options(OverlayStyle::LayerShell, b, None, true).kind, WindowKind::LayerShell(_)));
         #[cfg(not(target_os = "linux"))]
-        assert!(matches!(overlay_window_options(OverlayStyle::LayerShell, b, None, true, true).kind, WindowKind::PopUp));
-        assert!(matches!(overlay_window_options(OverlayStyle::Windowed, b, None, true, true).kind, WindowKind::PopUp));
-        assert!(matches!(overlay_window_options(OverlayStyle::Fullscreen, b, None, true, true).window_bounds, Some(WindowBounds::Fullscreen(_))));
+        assert!(matches!(overlay_window_options(OverlayStyle::LayerShell, b, None, true).kind, WindowKind::PopUp));
+        assert!(matches!(overlay_window_options(OverlayStyle::Windowed, b, None, true).kind, WindowKind::PopUp));
+        assert!(matches!(overlay_window_options(OverlayStyle::Fullscreen, b, None, true).window_bounds, Some(WindowBounds::Fullscreen(_))));
     }
 }
 

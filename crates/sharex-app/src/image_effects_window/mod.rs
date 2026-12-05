@@ -416,9 +416,11 @@ impl ImageEffectsWindow {
             cx.subscribe_in(&preset_name, window, |this: &mut Self, state, e: &InputEvent, _, cx| {
                 if matches!(e, InputEvent::Change) && !this.syncing {
                     let name = state.read(cx).value().to_string();
-                    this.model.preset_mut().name = name;
-                    this.store(cx);
-                    cx.notify();
+                    if let Some(preset) = this.model.preset_mut() {
+                        preset.name = name;
+                        this.store(cx);
+                        cx.notify();
+                    }
                 }
             }),
             // `EffectName`: the list shows it instead of the effect's own name.
@@ -496,7 +498,7 @@ impl ImageEffectsWindow {
         let effect = self.model.selected_effect_index();
         self.model = EffectsModel::new(presets, selected);
         self.model.select_effect(effect.or(self.model.selected_effect_index()));
-        let name = self.model.preset().name.clone();
+        let name = self.model.preset().map(|p| p.name.clone()).unwrap_or_default();
         self.set_input(&self.preset_name.clone(), name, window, cx);
         self.effect_changed(window, cx);
         self.queue_preview(window, cx);
@@ -510,9 +512,10 @@ impl ImageEffectsWindow {
         }
     }
 
-    /// `OnSelectedPresetChanged`: its name in the box, its effects in the list, and a new preview.
+    /// `OnSelectedPresetChanged`: its name in the box, its effects in the list, and a new preview. With none selected
+    /// the box is empty and the preview stays.
     fn preset_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.model.preset().name.clone();
+        let name = self.model.preset().map(|p| p.name.clone()).unwrap_or_default();
         self.set_input(&self.preset_name.clone(), name, window, cx);
         self.effect_changed(window, cx);
         self.store(cx);
@@ -557,11 +560,12 @@ impl ImageEffectsWindow {
     }
 
     /// `UpdatePreviewAsync`: the selected preset on a copy of the image, off the UI thread; the title shows the
-    /// result's size and how long it took. A newer refresh replaces this one.
+    /// result's size and how long it took. A newer refresh replaces this one. With no preset selected nothing
+    /// happens: the preview and the title stay, and one already on its way still lands (and clears the busy bar).
     fn refresh_preview(&mut self, delay: Duration, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(preset) = self.model.preset().cloned() else { return };
         self.preview_version += 1;
         let version = self.preview_version;
-        let preset = self.model.preset().clone();
         let source = self.source.clone();
         self.busy = true;
         self.preview_task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -624,7 +628,7 @@ impl ImageEffectsWindow {
 
     fn select_preset(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.open_combo = None;
-        if index != self.model.selected_preset_index() {
+        if Some(index) != self.model.selected_preset() {
             self.model.select_preset(index);
             self.error.clear();
             self.preset_changed(window, cx);
@@ -750,15 +754,18 @@ impl ImageEffectsWindow {
         }
     }
 
-    /// The selected preset applied to the image (`ApplySelectedPresetAsync`), off the UI thread.
-    fn apply_selected(&self, cx: &mut Context<Self>) -> Task<Option<RgbaImage>> {
-        let preset = self.model.preset().clone();
+    /// The selected preset applied to the image (`ApplySelectedPresetAsync`), off the UI thread; `None` with no preset
+    /// selected.
+    fn apply_selected(&self, cx: &mut Context<Self>) -> Option<Task<Option<RgbaImage>>> {
+        let preset = self.model.preset().cloned()?;
         let source = self.source.clone();
-        cx.background_executor().spawn(async move { sharex_image_effects::apply_preset(&preset, &source) })
+        Some(cx.background_executor().spawn(async move { sharex_image_effects::apply_preset(&preset, &source) }))
     }
 
-    /// `SaveCommand`: the result saved where the save dialog says, as the extension there says.
+    /// `SaveCommand`: the result saved where the save dialog says, as the extension there says. With no preset
+    /// selected there is no result, and no dialog.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(result) = self.apply_selected(cx) else { return };
         // `HelpersOptions.LastSaveDirectory` while it exists, else the image's own folder.
         let start = sharex_core::paths::last_save_directory()
             .or_else(|| Path::new(&self.file_path).parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf))
@@ -766,7 +773,6 @@ impl ImageEffectsWindow {
         let name = Path::new(&self.file_path).file_name().map(|n| n.to_string_lossy().into_owned());
         // `SaveImageFileDialog`: the image formats (`SaveImageFilter`).
         let receiver = sharex_ui::save_dialog::prompt_for_new_path(&start, name.as_deref(), &sharex_ui::save_dialog::image_types(), cx);
-        let result = self.apply_selected(cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(mut path))) = receiver.await else { return };
             let Some(image) = result.await else { return };
@@ -795,7 +801,7 @@ impl ImageEffectsWindow {
 
     /// `UploadCommand`: the result through the workflow's image task (`UploadManager.RunImageTask`).
     fn upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let result = self.apply_selected(cx);
+        let Some(result) = self.apply_selected(cx) else { return };
         let task = self.task.clone();
         cx.spawn_in(window, async move |_, cx| {
             if let Some(image) = result.await {
@@ -810,14 +816,15 @@ impl ImageEffectsWindow {
 
     /// `PackagePresetCommand`: the preset needs a name first.
     fn package(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model.preset().name.trim().is_empty() {
+        let Some(preset) = self.model.preset().cloned() else { return };
+        if preset.name.trim().is_empty() {
             self.error = tr(s::ImageEffectsWindow_Enter_preset_name).to_string();
             cx.notify();
             return;
         }
         self.error.clear();
         let folder = AppState::get(cx).paths.image_effects_folder();
-        packager::show(&self.model.preset().clone(), folder, sharex_ui::window_place::owner_place(window, cx), cx);
+        packager::show(&preset, folder, sharex_ui::window_place::owner_place(window, cx), cx);
         cx.notify();
     }
 

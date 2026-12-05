@@ -171,7 +171,7 @@ impl PixelEditorWindow {
         let Some(view_id) = self.editor.view().map(|v| v.id()) else { return };
         let name = format!("{}.gpl", split_name(std::path::Path::new(&sprite.display_name())).0);
         let types = vec![FileType::new("GIMP Palette", &["gpl"]), FileType::new("HEX", &["hex"]), FileType::new("JASC Palette", &["pal"]), FileType::new("PNG", &["png"])];
-        self.pick_save_path(&name, types, window, cx, move |v, path, window, cx| {
+        self.pick_save_path(tr(s::Palette_Save), &name, types, window, cx, move |v, path, window, cx| {
             let Some(path) = path else { return };
             let Some(sprite) = v.editor.views().iter().find(|view| view.id() == view_id).map(|view| &view.sprite) else { return };
             if let Err(e) = palette_file::save(&path, &sprite.palette, &split_name(&path).0) {
