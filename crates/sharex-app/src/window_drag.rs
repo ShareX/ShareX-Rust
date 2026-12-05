@@ -74,7 +74,10 @@ impl Drag {
     /// window went, `None` when it stays.
     pub fn end(self, released: Point<Pixels>, size: (i32, i32), window: &mut Window, cx: &mut App) -> Option<(i32, i32)> {
         let released = window_pixels(released, window.scale_factor());
-        let (x, y) = if let Some(at) = self.release.as_ref().and_then(|r| r.at(RELEASE_WAIT)) {
+        // A window that hasn't moved is where the release was measured from, so only one that moved asks (a click
+        // waits for nothing).
+        let at = self.release.as_ref().filter(|_| self.moved).and_then(|r| r.at(RELEASE_WAIT));
+        let (x, y) = if let Some(at) = at {
             dragged_origin(at, self.grip)
         } else if self.moved {
             ended_origin(&self.asked, self.grip, released, sharex_ui::native::pointer_position()).unwrap_or(self.origin)

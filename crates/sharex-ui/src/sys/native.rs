@@ -340,12 +340,15 @@ impl LeftRelease {
     }
 }
 
-/// Starts watching for the held left button's release, until the watch is dropped. On X11 through the RECORD
-/// extension, which says where the release was even when it is handled after the pointer moved on (#1183). `None`
-/// without RECORD, when the button is already up, and off X11.
+/// Starts watching for the held left button's release, without waiting. On X11 through the RECORD
+/// extension, which says where the release was even when it is handled after the pointer moved on (#1183). Without
+/// RECORD, or when the button was already up, [`LeftRelease::at`] says nothing. `None` off X11.
 pub fn watch_left_release() -> Option<LeftRelease> {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
+        if !super::x11::x11_session() {
+            return None;
+        }
         super::x11_record::ReleaseWatch::start().map(|watch| LeftRelease { watch })
     }
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
