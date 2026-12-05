@@ -225,7 +225,8 @@ fn paint_selection(b: Bounds<Pixels>, s: f32, window: &mut Window) {
 /// `None` when cancelled, after the selection windows close (`SelectTransparentRegionAsync`). With `lock_cursor` the
 /// pointer cannot leave `screen` (active monitor mode).
 pub fn select_transparent_region(screen: PixelRect, lock_cursor: bool, cx: &mut App, done: impl FnOnce(Option<PixelRect>, &mut App) + 'static) -> anyhow::Result<()> {
-    let monitors: Vec<MonitorInfo> = sharex_capture::monitors()?.into_iter().filter(|m| m.bounds.intersect(&screen).is_some()).collect();
+    let mut monitors: Vec<MonitorInfo> = sharex_capture::monitors()?.into_iter().filter(|m| m.bounds.intersect(&screen).is_some()).collect();
+    crate::overlay::monitors_in_gpui_units(&mut monitors, cx);
     let pointer = sharex_capture::cursor_position();
     let focused = pointer.and_then(|(x, y)| monitors.iter().position(|m| m.bounds.contains(x, y))).unwrap_or(0);
     if lock_cursor {

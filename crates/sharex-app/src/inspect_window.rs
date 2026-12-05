@@ -1157,7 +1157,7 @@ fn pick_point(
         let none = vec![None; m.len()];
         (m, none)
     }));
-    let (monitors, backdrops) = match screens {
+    let (mut monitors, backdrops) = match screens {
         Ok((m, b)) if !m.is_empty() => (m, b),
         Ok(_) => return done(None, cx),
         Err(e) => {
@@ -1165,6 +1165,7 @@ fn pick_point(
             return done(None, cx);
         }
     };
+    sharex_region::overlay::monitors_in_gpui_units(&mut monitors, cx);
     let pointer = sharex_capture::cursor_position();
     let focused = pointer.and_then(|(x, y)| monitors.iter().position(|m| m.bounds.contains(x, y))).unwrap_or(0);
     let state = cx.new(|cx| Picker {

@@ -80,7 +80,7 @@ impl Drag {
         let (x, y) = if let Some(at) = at {
             dragged_origin(at, self.grip)
         } else if self.moved {
-            ended_origin(&self.asked, self.grip, released, sharex_ui::native::pointer_position()).unwrap_or(self.origin)
+            ended_origin(&self.asked, self.grip, released, sharex_ui::native::pointer_and_left_button().map(|(at, _)| at)).unwrap_or(self.origin)
         } else {
             released_origin(self.origin, self.grip, released)
         };

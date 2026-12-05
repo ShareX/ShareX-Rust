@@ -701,6 +701,8 @@ pub fn run(options: StartOptions, cx: &mut App) {
 /// [`run`] with the personal folder already detected (`PersonalPathManager.Initialize` runs once, before the single
 /// instance check), so its errors are shown here even when the caller detected it.
 pub fn run_detected(options: StartOptions, startup: sharex_core::paths::PersonalPathStartup, cx: &mut App) {
+    // X11: the screen's size as GPUI saw it, for the overlays' scale (#1442).
+    sharex_ui::native::connect_x11_early();
     // The Image Editor's effects draw their text through the Photo editor's glyph pipeline, as SkiaSharp draws it.
     sharex_photo_editor::effect_text::install();
     let paths = startup.paths;
