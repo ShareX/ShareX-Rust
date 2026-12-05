@@ -857,7 +857,7 @@ impl PhotoEditorWindow {
             return;
         }
         let m = e.modifiers;
-        select_layer(&mut self.docs[i].doc, id, m.control, m.shift);
+        select_layer(&mut self.docs[i].doc, id, crate::menu_bar::ctrl_held(&m), m.shift);
         // `SelectLayer` sets the header again (`RefreshHeader`, even for the layer it showed) and ends in
         // `RefreshPanelsExcept(this)`.
         self.layers.header_refreshed();
@@ -1184,7 +1184,7 @@ fn layer_row(
             .cursor_pointer()
             .tip_styled("Ctrl-click loads the layer transparency as a selection", crate::window::tooltip_style())
             .on_mouse_down(MouseButton::Left, cx.listener(move |v, e: &MouseDownEvent, window, cx| {
-                if e.modifiers.control {
+                if crate::menu_bar::ctrl_held(&e.modifiers) {
                     cx.stop_propagation();
                     let mode = if e.modifiers.shift { SelectionMode::Add } else if e.modifiers.alt { SelectionMode::Subtract } else { SelectionMode::Replace };
                     let Some(entry) = v.active_entry_mut() else { return };
@@ -1219,7 +1219,7 @@ fn layer_row(
                         layer.mask_enabled = !layer.mask_enabled;
                         let on = layer.mask_enabled;
                         v.commit_layers(if on { s::EditorCommands_EnableLayerMask } else { s::EditorCommands_DisableLayerMask }, cx);
-                    } else if e.modifiers.control {
+                    } else if crate::menu_bar::ctrl_held(&e.modifiers) {
                         let Some(mask) = doc.find_layer(id).and_then(|l| l.mask.as_ref()).map(|m| m.deep_clone()) else { return };
                         doc.set_selection(Some(mask));
                         v.commit_layers(s::EditorCommands_LoadSelection, cx);

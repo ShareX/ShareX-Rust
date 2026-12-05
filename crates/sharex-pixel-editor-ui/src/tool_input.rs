@@ -13,7 +13,7 @@ use crate::window::PixelEditorWindow;
 
 /// GPUI's modifiers as the tools see them (`KeyModifiers`).
 pub(crate) fn modifiers(m: gpui::Modifiers) -> Modifiers {
-    Modifiers { shift: m.shift, control: m.control, alt: m.alt, meta: m.platform }
+    Modifiers { shift: m.shift, control: sharex_photo_editor_ui::commands::ctrl_held(&m), alt: m.alt, meta: m.platform }
 }
 
 /// A key as the tools see it (`Key`), or `None` for a modifier on its own.

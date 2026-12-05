@@ -331,7 +331,7 @@ impl EditorHost for Host<'_> {
 
 /// `ToolInput.Modifiers`.
 pub fn modifiers(m: &gpui::Modifiers) -> Modifiers {
-    Modifiers { shift: m.shift, control: m.control, alt: m.alt, meta: m.platform }
+    Modifiers { shift: m.shift, control: crate::menu_bar::ctrl_held(m), alt: m.alt, meta: m.platform }
 }
 
 /// The key a tool or shortcut sees for a keystroke (Avalonia's `Key`, the ones C# uses).

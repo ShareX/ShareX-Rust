@@ -301,6 +301,16 @@ pub fn keystroke_matches(g: &commands::Gesture, keystroke: &gpui::Keystroke, cx:
     keystroke_is(g, keystroke, cx) || command_as_ctrl(keystroke, cfg!(target_os = "macos")).is_some_and(|k| keystroke_is(g, &k, cx))
 }
 
+/// Whether Ctrl is held for a click, a wheel turn or a key the editors read Ctrl from themselves: Ctrl, or on macOS
+/// Cmd as well (D161), since Control with a click is the macOS right click.
+pub fn ctrl_held(m: &gpui::Modifiers) -> bool {
+    ctrl_or_cmd(m, cfg!(target_os = "macos"))
+}
+
+fn ctrl_or_cmd(m: &gpui::Modifiers, macos: bool) -> bool {
+    m.control || (macos && m.platform)
+}
+
 /// The keystroke with Cmd read as Ctrl, on macOS (`macos`) when Cmd is held without Ctrl; `None` otherwise.
 fn command_as_ctrl(keystroke: &gpui::Keystroke, macos: bool) -> Option<gpui::Keystroke> {
     let m = &keystroke.modifiers;
@@ -348,6 +358,15 @@ fn keystroke_is(g: &commands::Gesture, keystroke: &gpui::Keystroke, cx: &App) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cmd_holds_ctrl_for_clicks_on_macos_only() {
+        let m = |control, platform| gpui::Modifiers { control, platform, ..Default::default() };
+        assert!(ctrl_or_cmd(&m(false, true), true));
+        assert!(!ctrl_or_cmd(&m(false, true), false));
+        assert!(ctrl_or_cmd(&m(true, false), false));
+        assert!(!ctrl_or_cmd(&m(false, false), true));
+    }
 
     /// D161: on macOS Cmd+Z reads as Ctrl+Z; Cmd with Ctrl, Cmd elsewhere and Ctrl alone stay as pressed.
     #[test]
