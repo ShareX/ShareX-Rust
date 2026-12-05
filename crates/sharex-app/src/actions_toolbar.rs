@@ -322,7 +322,7 @@ pub(crate) fn placement(physical: (i32, i32), size: gpui::Size<Pixels>, cx: &App
 
 /// [`placement`] on the monitor `m`, which need not hold `physical` (a window that mostly lies on `m`).
 pub(crate) fn placement_on(m: &sharex_capture::MonitorInfo, physical: (i32, i32), size: gpui::Size<Pixels>, cx: &App) -> (Bounds<Pixels>, Option<gpui::DisplayId>) {
-    let scale = m.scale_factor.max(0.1);
+    let scale = crate::notification::desktop_scale(m);
     let displays = cx.displays();
     let all: Vec<Bounds<Pixels>> = displays.iter().map(|d| d.bounds()).collect();
     let ids: Vec<u64> = displays.iter().map(|d| u64::from(d.id())).collect();
