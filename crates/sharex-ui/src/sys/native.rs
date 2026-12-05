@@ -341,6 +341,44 @@ pub fn make_frameless(window: &mut Window, topmost: bool) {
     let _ = (window, topmost);
 }
 
+/// A watch for where the left button goes up on the screen, for a drag ShareX moves itself ([`watch_left_release`]).
+pub struct LeftRelease {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    watch: super::x11_record::ReleaseWatch,
+}
+
+impl LeftRelease {
+    /// Where the button went up (desktop pixels), waiting up to `timeout` for the server to say.
+    pub fn at(&self, timeout: std::time::Duration) -> Option<(i32, i32)> {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            self.watch.release(timeout)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        {
+            let _ = timeout;
+            None
+        }
+    }
+}
+
+/// Starts watching for the held left button's release, without waiting. On X11 through the RECORD
+/// extension, which says where the release was even when it is handled after the pointer moved on (#1183). Without
+/// RECORD, or when the button was already up, [`LeftRelease::at`] says nothing. `None` off X11.
+pub fn watch_left_release() -> Option<LeftRelease> {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        if !super::x11::x11_session() {
+            return None;
+        }
+        super::x11_record::ReleaseWatch::start().map(|watch| LeftRelease { watch })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        None
+    }
+}
+
 /// Whether the window manager decides where a new window goes (X11: GPUI doesn't say its place was asked for), so a
 /// window ShareX places itself is moved there with [`set_placed_window_rect`] once it is open. Windows and macOS open
 /// it where GPUI asks; Wayland lets no client place a window.

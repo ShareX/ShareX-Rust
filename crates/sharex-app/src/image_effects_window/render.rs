@@ -33,11 +33,12 @@ fn picker_button(id: &'static str, icon_key: &'static str, tip: &'static str, en
 }
 
 /// The frame of a `Button.picker-button` (`ControlStyles.axaml`): no border, and no background until hovered or
-/// pressed, which show `Control.Background.Disabled`. Disabled, ShareX's `Button:disabled` style is a trigger and
-/// outranks the class's plain transparent setter, so it looks like any disabled button: `Control.Background` at 35%.
+/// pressed, which show `Control.Background.Disabled`. Disabled, it takes `Button:disabled`'s 35% opacity, but its
+/// presenter stays transparent: measured on the C# window with no preset selected (#1474), the disabled buttons show
+/// the panel behind them and only their icons dim.
 fn picker_frame(id: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
     if !enabled {
-        return sharex_ui::controls::button_frame(id, p, false, true);
+        return sharex_ui::controls::button_frame(id, p, false, true).bg(gpui::transparent_black());
     }
     let fill = hsla(p.control_background_disabled);
     let frame = div()
@@ -51,28 +52,39 @@ fn picker_frame(id: &'static str, enabled: bool, p: &Palette) -> gpui::Stateful<
     sharex_ui::focus::tab_stop(frame, true, p)
 }
 
+/// The gaps Avalonia's `Grid` leaves between rows `sizes` high with `RowSpacing="10"` at the window's scale
+/// ([`sharex_ui::layout_round::grid_columns`]).
+fn row_gaps(sizes: &[f32]) -> Vec<f32> {
+    sharex_ui::layout_round::grid_columns(sizes, 10.0, sharex_ui::border::scale()).0
+}
+
 /// A bottom button: an icon and its text.
 fn bar_button(id: &'static str, icon_key: &'static str, text: &'static str, p: &Palette, cx: &App) -> gpui::Stateful<gpui::Div> {
-    sharex_ui::a11y::name(dialog::button_for(id, sharex_ui::controls::ButtonContent::TextBlock, true, p), text)
-        .child(fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(icon_key, size, false, true, p), fields::button_text_block(text, cx)))
+    bar_button_if(id, icon_key, text, true, p, cx)
+}
+
+/// [`bar_button`], disabled when `enabled` is false.
+fn bar_button_if(id: &'static str, icon_key: &'static str, text: &'static str, enabled: bool, p: &Palette, cx: &App) -> gpui::Stateful<gpui::Div> {
+    sharex_ui::a11y::name(dialog::button_for(id, sharex_ui::controls::ButtonContent::TextBlock, enabled, p), text)
+        .child(fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(icon_key, size, false, enabled, p), fields::button_text_block(text, cx)))
 }
 
 impl ImageEffectsWindow {
     /// The Presets panel: the heading and its five buttons, the preset combo box and the name box.
     fn presets_panel(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let items: Vec<SharedString> = self.model.presets.iter().map(|p| SharedString::from(super::preset_display_name(p))).collect();
-        let selected = self.model.selected_preset_index();
-        let moved = |direction: i32| {
-            cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
-                this.model.move_preset(direction);
-                this.store(cx);
-                cx.notify();
-            })
-        };
+        let selected = self.model.selected_preset();
+        // `IsEnabled="{Binding HasSelectedPreset}"`: all but New preset, and the name box.
+        let has_preset = self.model.has_preset();
+        // Moving drops the selection (`EffectsModel`), which clears the list and the name box.
+        let moved = |direction: i32| cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| this.preset_command(|m| m.move_preset(direction), window, cx));
+        let preset_button = |id: &'static str, key: &'static str, tip: &'static str| picker_button(id, key, tip, has_preset, p);
+        // `RowDefinitions="Auto,Auto,Auto" RowSpacing="10"`: the 36px heading row, the combo box and the name box,
+        // each 40, placed where Avalonia's `Grid` rounds them (13 and 12 device pixels apart at 125%).
+        let gaps = row_gaps(&[36.0, 40.0, 40.0]);
         tool_panel(p)
             .flex()
             .flex_col()
-            .gap(px(10.0))
             .child(
                 div()
                     .flex()
@@ -86,27 +98,28 @@ impl ImageEffectsWindow {
                             .on_click(cx.listener(|this, _, window, cx| this.preset_command(EffectsModel::new_preset, window, cx))),
                     )
                     .child(
-                        picker_button("effects-preset-remove", i::MINUS, tr(s::ImageEffectsWindow_Remove_preset), true, p)
-                            .on_click(cx.listener(|this, _, window, cx| this.preset_command(EffectsModel::remove_preset, window, cx))),
+                        preset_button("effects-preset-remove", i::MINUS, tr(s::ImageEffectsWindow_Remove_preset))
+                            .when(has_preset, |d| d.on_click(cx.listener(|this, _, window, cx| this.preset_command(EffectsModel::remove_preset, window, cx)))),
                     )
                     .child(
-                        picker_button("effects-preset-duplicate", i::COPY, tr(s::ImageEffectsWindow_Duplicate_preset), true, p)
-                            .on_click(cx.listener(|this, _, window, cx| this.preset_command(EffectsModel::duplicate_preset, window, cx))),
+                        preset_button("effects-preset-duplicate", i::COPY, tr(s::ImageEffectsWindow_Duplicate_preset))
+                            .when(has_preset, |d| d.on_click(cx.listener(|this, _, window, cx| this.preset_command(EffectsModel::duplicate_preset, window, cx)))),
                     )
-                    .child(picker_button("effects-preset-up", i::ARROW_UP, tr(s::ImageEffectsWindow_Move_up), true, p).on_click(moved(-1)))
-                    .child(picker_button("effects-preset-down", i::ARROW_DOWN, tr(s::ImageEffectsWindow_Move_down), true, p).on_click(moved(1))),
+                    .child(preset_button("effects-preset-up", i::ARROW_UP, tr(s::ImageEffectsWindow_Move_up)).when(has_preset, |d| d.on_click(moved(-1))))
+                    .child(preset_button("effects-preset-down", i::ARROW_DOWN, tr(s::ImageEffectsWindow_Move_down)).when(has_preset, |d| d.on_click(moved(1)))),
             )
-            .child(self.combo_box(ComboId::Preset, items, selected, tr(s::ImageEffectsWindow_Presets), 290.0, p, window, cx))
+            .child(div().mt(px(gaps[0])).child(self.combo_box(ComboId::Preset, items, selected, tr(s::ImageEffectsWindow_Presets), 290.0, p, window, cx)))
             .child(
-                fields::text_box(p)
+                fields::text_box_with(has_preset, p)
+                    .mt(px(gaps[1]))
                     .relative()
-                    .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.preset_name), tr(s::ImageEffectsWindow_Preset_name)), &self.preset_name))
+                    .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.preset_name).disabled(!has_preset), tr(s::ImageEffectsWindow_Preset_name)), &self.preset_name))
                     .children(fields::watermark(&self.preset_name, tr(s::ImageEffectsWindow_Preset_name), 8.0, cx)),
             )
     }
 
     fn on_list_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let count = self.model.preset().effects.len();
+        let count = self.model.effects().len();
         if count == 0 || e.keystroke.modifiers.modified() {
             return;
         }
@@ -141,7 +154,7 @@ impl ImageEffectsWindow {
         let hover = hsla(p.control_background_hover);
         let focused = sharex_ui::focus::keyboard_focused(&self.list_focus, window, cx);
         let selected = self.model.selected_effect_index();
-        let effects = &self.model.preset().effects;
+        let effects = self.model.effects();
         let mut rows = sharex_ui::a11y::list_box(div().id("effects-list"), effects.len())
             .map(|d| sharex_ui::focus::list_area(d, &self.list_focus))
             .track_scroll(&self.list_scroll)
@@ -172,12 +185,13 @@ impl ImageEffectsWindow {
                     .when(!is_selected, |d| d.hover(move |s| s.bg(hover)))
                     .child(sharex_ui::form::check_box(("effects-enabled", index), name.clone(), enabled, true, p, move |on, window, cx| {
                         let _ = view.update(cx, |this, cx| {
-                            if let Some(effect) = this.model.preset_mut().effects.get_mut(index) {
+                            if let Some(effect) = this.model.preset_mut().and_then(|p| p.effects.get_mut(index)) {
                                 effect.set_enabled(on);
                             }
                             this.options_changed(window, cx);
                         });
-                    }).max_w(px(28.0)).overflow_hidden())
+                    // In the item template the check box has no margin: it is the item's 32px high (UIA 28 x 32).
+                    }).my(px(0.0)).max_w(px(28.0)).overflow_hidden())
                     .child(
                         div()
                             .flex_1()
@@ -189,6 +203,9 @@ impl ImageEffectsWindow {
                             .text_color(hsla(if is_selected { p.accent_foreground } else { p.text }))
                             .child(name),
                     )
+                    // `ShareX.BoxShadow.Accent.Outline`: the selected fill is outlined inside in `Accent.Border` (as the
+                    // settings tree draws it), under the focus ring.
+                    .when(is_selected, |d| d.child(div().absolute().inset_0().rounded(px(4.0)).scaled_border(1.0).border_color(hsla(p.accent_border))))
                     .when(focused && is_selected, |d| d.child(combo::focus_ring(p)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         if this.model.selected_effect_index() != Some(index) {
@@ -200,16 +217,20 @@ impl ImageEffectsWindow {
             );
         }
         let has_effect = selected.is_some();
+        // `IsEnabled="{Binding HasSelectedPreset}"` on Add effect and Clear effects.
+        let has_preset = self.model.has_preset();
         let mut add = div().relative().flex_1().child(
-            picker_button("effects-add", i::PLUS, tr(s::ImageEffectsWindow_Add_effect), true, p).on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
-                if sharex_ui::dismiss::just_closed("effects-add-menu", e) {
-                    return;
-                }
-                this.open_combo = None;
-                this.picker = None;
-                this.close_gradient(window, cx);
-                this.open_add_menu(window, cx);
-            })),
+            picker_button("effects-add", i::PLUS, tr(s::ImageEffectsWindow_Add_effect), has_preset, p).when(has_preset, |d| {
+                d.on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                    if sharex_ui::dismiss::just_closed("effects-add-menu", e) {
+                        return;
+                    }
+                    this.open_combo = None;
+                    this.picker = None;
+                    this.close_gradient(window, cx);
+                    this.open_add_menu(window, cx);
+                }))
+            }),
         );
         if let Some(menu) = &self.add_menu {
             // `PlacementMode.BottomEdgeAlignedLeft`.
@@ -221,12 +242,14 @@ impl ImageEffectsWindow {
                 picker_button(id, key, tip, has_effect, p).when(has_effect, |d| d.on_click(cx.listener(move |this, _, window, cx| this.command(f, window, cx)))),
             )
         };
+        // `RowDefinitions="Auto,Auto,*,Auto" RowSpacing="10"`: the heading row and the name box placed as Avalonia's
+        // `Grid` rounds them; the list starts 96 down, a whole device pixel at every scale.
+        let gaps = row_gaps(&[36.0, 40.0, 0.0]);
         tool_panel(p)
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(10.0))
             .child(
                 div().flex().items_center().child(div().flex_1().child(section_heading(tr(s::ImageEffectsWindow_Effects), p))).child(
                     picker_button("effects-refresh", i::REFRESH, tr(s::ImageEffectsWindow_Refresh_preview), true, p)
@@ -235,12 +258,14 @@ impl ImageEffectsWindow {
             )
             .child(
                 fields::text_box_with(has_effect, p)
+                    .mt(px(gaps[0]))
                     .relative()
-                    .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.effect_name), tr(s::ImageEffectsWindow_Custom_effect_name)), &self.effect_name))
+                    .child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(fields::input(&self.effect_name).disabled(!has_effect), tr(s::ImageEffectsWindow_Custom_effect_name)), &self.effect_name))
                     .children(fields::watermark(&self.effect_name, tr(s::ImageEffectsWindow_Custom_effect_name), 8.0, cx)),
             )
             .child(
                 div()
+                    .mt(px(gaps[1]))
                     .flex_1()
                     .min_h_0()
                     .relative()
@@ -252,6 +277,7 @@ impl ImageEffectsWindow {
             )
             .child(
                 div()
+                    .mt(px(10.0))
                     .flex()
                     .gap(px(4.0))
                     .child(add)
@@ -260,8 +286,8 @@ impl ImageEffectsWindow {
                     .child(effect_button("effects-up", i::ARROW_UP, tr(s::ImageEffectsWindow_Move_up), |m| m.move_effect(-1)))
                     .child(effect_button("effects-down", i::ARROW_DOWN, tr(s::ImageEffectsWindow_Move_down), |m| m.move_effect(1)))
                     .child(div().flex_1().child(
-                        picker_button("effects-clear", i::ERASER, tr(s::ImageEffectsWindow_Clear_effects), true, p)
-                            .on_click(cx.listener(|this, _, window, cx| this.ask_clear(window, cx))),
+                        picker_button("effects-clear", i::ERASER, tr(s::ImageEffectsWindow_Clear_effects), has_preset, p)
+                            .when(has_preset, |d| d.on_click(cx.listener(|this, _, window, cx| this.ask_clear(window, cx)))),
                     )),
             )
     }
@@ -348,7 +374,10 @@ impl ImageEffectsWindow {
                 );
         }
         bar = bar
-            .child(bar_button("effects-package", i::PACKAGE, tr(s::ImageEffectsWindow_Package_preset), p, cx).on_click(cx.listener(|this, _, window, cx| this.package(window, cx))))
+            .child(
+                bar_button_if("effects-package", i::PACKAGE, tr(s::ImageEffectsWindow_Package_preset), self.model.has_preset(), p, cx)
+                    .when(self.model.has_preset(), |d| d.on_click(cx.listener(|this, _, window, cx| this.package(window, cx)))),
+            )
             .child(bar_button("effects-help", i::EXTERNAL_LINK, tr(s::ImageEffectsWindow_Image_effects_page), p, cx).on_click(|_, _, _| sharex_core::shell::open_url(IMAGE_EFFECTS_PAGE)))
             .child(div().flex_1());
         if tool {

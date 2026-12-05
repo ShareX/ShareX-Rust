@@ -396,14 +396,26 @@ fn fluent_combo_glyph(color: Rgba8) -> impl IntoElement {
     .size(px(12.0))
 }
 
+/// The left padding that puts a box's text where Fluent's `ComboBox` and `NumericUpDown` templates put it: `inset`
+/// from the box's outer edge (the template draws the border beside the content, not round it), rounded as Avalonia
+/// arranges it (halves to even), less the 1px border GPUI lays out inside the box. GPUI rounds a padding half toward
+/// zero, so a plain 5 put the text at 7 device pixels at 125%, where the reference's is at 8 (#1407); at 100% and
+/// 150% the two agree (6 and 9).
+pub fn text_inset(inset: f32) -> Pixels {
+    px(text_inset_at(inset, sharex_ui::border::scale()))
+}
+
+/// [`text_inset`] at `scale`, in logical pixels.
+fn text_inset_at(inset: f32, scale: f32) -> f32 {
+    sharex_ui::layout_round::round(inset, scale) - sharex_ui::border::width_at(1.0, scale)
+}
+
 fn combo(id: impl Into<ElementId>, text: impl Into<SharedString>, min_width: f32, glyph: gpui::AnyElement, hover: bool) -> gpui::Stateful<gpui::Div> {
     let text: SharedString = text.into();
     sharex_ui::a11y::name(frame_without_hover(id), text.clone())
         .min_w(up(min_width))
         .h(up(22.0))
-        // Fluent's template draws the border beside the content, not round it: the 6 of padding counts from the
-        // outer edge.
-        .pl(px(5.0))
+        .pl(text_inset(6.0))
         .pr(px(4.0))
         .flex()
         .items_center()
@@ -488,5 +500,16 @@ mod tests {
         assert_eq!(slider_key_value("pageup", 95.0, 1.0, 100.0), Some(100.0));
         assert_eq!(slider_key_value("home", 50.0, 1.0, 100.0), Some(1.0));
         assert_eq!(slider_key_value("a", 50.0, 1.0, 100.0), None);
+    }
+
+    #[test]
+    fn a_combo_text_starts_where_avalonia_rounds_it_from_the_outer_edge() {
+        // The 1px border (rounded on its own) plus the padding, in device pixels, as GPUI lays them out (padding
+        // rounded half toward zero): 6, 8 and 9 at 100%, 125% and 150%, as the reference's combos measure.
+        let device = |scale: f32| (sharex_ui::border::width_at(1.0, scale) * scale).round() + ((text_inset_at(6.0, scale) * scale).abs() - 0.5).ceil();
+        assert_eq!(device(1.0), 6.0);
+        assert_eq!(device(1.25), 8.0);
+        assert_eq!(device(1.5), 9.0);
+        assert_eq!(text_inset_at(6.0, 1.0), 5.0);
     }
 }
