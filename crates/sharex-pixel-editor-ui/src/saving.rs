@@ -78,7 +78,7 @@ impl PixelEditorWindow {
             return;
         }
         let name = suggested_name(sprite, overwrite);
-        self.pick_save_path(&name, Vec::new(), window, cx, move |v, chosen, window, cx| {
+        self.pick_save_path(tr(s::Command_SaveAs), &name, Vec::new(), window, cx, move |v, chosen, window, cx| {
             let saved = match chosen {
                 Some(path) => v.save_to(view_id, path, window, cx),
                 None => false,
@@ -89,9 +89,11 @@ impl PixelEditorWindow {
 
     /// `PickSaveFileAsync`: the system's save dialog in the active sprite's folder (else the default folder),
     /// suggesting `name` and listing `types` under Save as type (none: GPUI's own dialog, All files); `then` gets the
-    /// path chosen, or `None` when the dialog was cancelled.
+    /// path chosen, or `None` when the dialog was cancelled. The dialog is titled `title`, the command's name without its
+    /// ellipsis, as the reference titles it (GPUI's own dialog has no title).
     pub(crate) fn pick_save_path(
         &mut self,
+        title: &str,
         name: &str,
         types: Vec<FileType>,
         window: &mut Window,
@@ -103,7 +105,8 @@ impl PixelEditorWindow {
         // The picker takes the pointer (`LostFocus`): a pending opacity change is a step of its own.
         self.record_opacity();
         sharex_photo_editor_ui::dialogs::system_dialog_opened();
-        let receiver = save_dialog::prompt_for_new_path(&dir, Some(name), &types, cx);
+        let title = title.replace("...", "");
+        let receiver = save_dialog::prompt_for_new_path_titled(&dir, Some(name), &types, Some(&title), cx);
         cx.spawn_in(window, async move |this, cx| {
             let mut chosen = receiver.await.ok().and_then(|r| r.ok()).flatten();
             // A name typed without an extension gets the suggested one (`DefaultExtension`); when that file exists, the
@@ -116,7 +119,7 @@ impl PixelEditorWindow {
                     chosen = match this.update(cx, |v, cx| {
                         v.record_opacity();
                         sharex_photo_editor_ui::dialogs::system_dialog_opened();
-                        save_dialog::prompt_for_new_path(&dir, Some(&name), &types, cx)
+                        save_dialog::prompt_for_new_path_titled(&dir, Some(&name), &types, Some(&title), cx)
                     }) {
                         Ok(receiver) => receiver.await.ok().and_then(|r| r.ok()).flatten(),
                         Err(_) => None,

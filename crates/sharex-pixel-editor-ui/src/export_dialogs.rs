@@ -365,7 +365,7 @@ impl PixelEditorWindow {
             }
             let chosen = KINDS[kind.get()];
             let file_name = format!("{name}.{}", chosen.file_type().extensions[0]);
-            v.pick_save_path(&file_name, vec![chosen.file_type()], window, cx, move |v, path, window, cx| {
+            v.pick_save_path(tr(s::Command_Export), &file_name, vec![chosen.file_type()], window, cx, move |v, path, window, cx| {
                 let Some(path) = path else { return };
                 let set = &mut v.editor.settings;
                 set.export_format = chosen.setting().to_owned();
@@ -462,7 +462,7 @@ impl PixelEditorWindow {
                 return;
             }
             let types = vec![FileType::new("PNG", &["png"]), FileType::new("WebP", &["webp"])];
-            v.pick_save_path(&format!("{name}-sheet.png"), types, window, cx, move |v, path, window, cx| {
+            v.pick_save_path(tr(s::Command_ExportSheet), &format!("{name}-sheet.png"), types, window, cx, move |v, path, window, cx| {
                 let Some(path) = path else { return };
                 let sheet = read();
                 let set = &mut v.editor.settings;
@@ -609,7 +609,7 @@ impl PixelEditorWindow {
         let Some(layer) = sprite.active_layer().filter(|&l| sprite.pixel_layer(l).is_some_and(|p| p.tileset.is_some())) else { return };
         let layer_name = sprite.find_layer(layer).map(|l| l.name.clone()).unwrap_or_default();
         let name = format!("{}-{layer_name}-tiles.png", display_stem(sprite));
-        self.pick_save_path(&name, vec![FileType::new("PNG", &["png"])], window, cx, move |v, path, window, cx| {
+        self.pick_save_path(tr(s::Command_ExportTilemap), &name, vec![FileType::new("PNG", &["png"])], window, cx, move |v, path, window, cx| {
             let Some(path) = path else { return };
             let Some(sprite) = v.editor.views().iter().find(|view| Some(view.id()) == Some(view_id)).map(|view| &view.sprite) else { return };
             match tilemap::export_tilemap(sprite, layer, &path) {
