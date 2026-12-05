@@ -73,8 +73,10 @@ pub fn set_topmost(window: &mut Window, topmost: bool) {
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
+        // The Actions toolbar and a pinned image call this on every open; X11 keeps them above through
+        // `make_frameless` and `set_placed_topmost`, so this isn't worth a warning each time.
         let _ = (window, topmost);
-        log::warn!("always on top is not supported on this platform yet");
+        log::debug!("always on top is not supported on this platform yet");
     }
 }
 
