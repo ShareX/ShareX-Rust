@@ -6,6 +6,7 @@
 //! RemoteDesktop portal instead (not done yet).
 
 use crate::input::Key;
+use std::ffi::OsStr;
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{self, ClientMessageEvent, ConnectionExt as _, EventMask};
 use x11rb::protocol::xtest::ConnectionExt as _;
@@ -13,7 +14,16 @@ use x11rb::rust_connection::RustConnection;
 
 /// Whether this is an X11 session, where the fake input reaches the windows ShareX captures.
 pub fn available() -> bool {
-    std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty())
+    let var = std::env::var_os;
+    is_x_server(var("DISPLAY").as_deref(), var("WAYLAND_DISPLAY").as_deref(), var("XDG_SESSION_TYPE").as_deref())
+}
+
+/// [`available`] for these values of `DISPLAY`, `WAYLAND_DISPLAY` and `XDG_SESSION_TYPE`. The session type catches
+/// Xwayland in a Wayland session that was started without `WAYLAND_DISPLAY` (#1447).
+fn is_x_server(display: Option<&OsStr>, wayland_display: Option<&OsStr>, session_type: Option<&OsStr>) -> bool {
+    wayland_display.is_none()
+        && display.is_some_and(|d| !d.is_empty())
+        && !session_type.is_some_and(|t| t.eq_ignore_ascii_case("wayland"))
 }
 
 fn connect() -> Option<(RustConnection, usize)> {
@@ -95,4 +105,20 @@ pub fn activate_window(handle: u64) -> bool {
         conn.flush().ok()
     })();
     sent.is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xwayland_in_a_wayland_session_is_not_an_x_server() {
+        let v = |s: &'static str| Some(OsStr::new(s));
+        assert!(is_x_server(v(":0"), None, v("x11")));
+        assert!(is_x_server(v(":0"), None, None));
+        assert!(is_x_server(v(":0"), None, v("tty")));
+        assert!(!is_x_server(v(":0"), None, v("wayland")));
+        assert!(!is_x_server(v(":0"), v("wayland-0"), v("x11")));
+        assert!(!is_x_server(v(""), None, None));
+    }
 }
