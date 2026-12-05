@@ -48,8 +48,11 @@ const WINDOW_SIZE: (f32, f32) = (1040.0, 680.0);
 const MIN_SIZE: (f32, f32) = (820.0, 540.0);
 /// The left column's width (`ColumnDefinitions="390,*"`).
 const LEFT_WIDTH: f32 = 390.0;
-/// A 13px `TextBlock` line, which Avalonia rounds up from 17.3 to whole pixels.
-const LINE: f32 = 18.0;
+/// A 13px `TextBlock` line, which Avalonia rounds up from 17.3 to whole device pixels: 18 at 100%, 22 device pixels
+/// at 125% and 26 at 150% (#1436).
+fn line() -> f32 {
+    sharex_ui::form::text_block_line_scaled(13.0)
+}
 
 /// What the capture should leave on the clipboard (`AfterCaptureGoal`). Each goal stands for the tasks needed to
 /// reach it. `None` is not offered as a choice: the saved tasks copy nothing, so no goal is selected.
@@ -636,11 +639,16 @@ impl AfterCaptureWindow {
     }
 
     fn header(&self, p: &Palette) -> impl IntoElement {
+        // As Avalonia rounds it (#1436): the paddings to the nearest device pixel (halves to even), each line up to
+        // whole device pixels, and the subtitle's origin from the unrounded sum with the 2px spacing.
+        let scale = sharex_ui::border::scale();
+        let title_line = sharex_ui::form::text_block_line_scaled(19.0);
+        let (line_gaps, lines_height) = sharex_ui::layout_round::stack(&[title_line, line()], 2.0, scale);
         div()
             .flex_none()
             .bg(hsla(p.background_toolbar))
-            .px(px(18.0))
-            .py(px(12.0))
+            .px(px(sharex_ui::layout_round::round(18.0, scale)))
+            .py(px(sharex_ui::layout_round::round(12.0, scale)))
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -661,10 +669,10 @@ impl AfterCaptureWindow {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(2.0))
-                    // Avalonia rounds each line up to whole pixels: 25.3 to 26 and 17.3 to 18.
-                    .child(div().text_size(px(19.0)).line_height(px(26.0)).text_color(hsla(p.accent_text)).child(tr(m::AfterCaptureWindow_Heading)))
-                    .child(div().line_height(px(LINE)).child(tr(m::AfterCaptureWindow_Subtitle))),
+                    .min_h(px(lines_height))
+                    // Avalonia rounds each line up to whole pixels: 25.3 to 26 and 17.3 to 18 at 100%.
+                    .child(div().text_size(px(19.0)).line_height(px(title_line)).text_color(hsla(p.accent_text)).child(tr(m::AfterCaptureWindow_Heading)))
+                    .child(div().mt(px(line_gaps[0])).line_height(px(line())).child(tr(m::AfterCaptureWindow_Subtitle))),
             )
     }
 
@@ -676,11 +684,17 @@ impl AfterCaptureWindow {
         let ring = sharex_ui::form::radio_glyph(checked, "goal", p);
         let text = sharex_ui::form::radio_text(sharex_ui::form::RadioContent::TextBlock, true, p);
         let id = ("after-capture-goal", goal as usize);
+        // As Avalonia rounds it (#1436): `Margin="2,3"` and `Padding="7,1"` to the nearest device pixel (halves to
+        // even), each line up to whole device pixels and the two lines' `StackPanel` up as a whole, so an option is 45,
+        // 56 and 66 device pixels apart at 100%, 125% and 150%.
+        let scale = sharex_ui::border::scale();
+        let round = |v: f32| sharex_ui::layout_round::round(v, scale);
+        let (line_gaps, lines_height) = sharex_ui::layout_round::stack(&[line(), line()], 1.0, scale);
         sharex_ui::a11y::radio_button(div().id(id), label, checked)
             .group("goal")
-            .mx(px(2.0))
-            .my(px(3.0))
-            .min_h(px(32.0))
+            .mx(px(round(2.0)))
+            .my(px(round(3.0)))
+            .min_h(px(sharex_ui::layout_round::round_up(32.0, scale)))
             .flex()
             .items_start()
             .gap(px(8.0))
@@ -692,12 +706,10 @@ impl AfterCaptureWindow {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .py(px(1.0))
+                    .py(px(round(1.0)))
                     .flex()
                     .flex_col()
-                    .gap(px(1.0))
-                    .child(div().line_height(px(LINE)).child(label))
-                    .child(div().line_height(px(LINE)).font_weight(FontWeight::NORMAL).child(description)),
+                    .child(div().min_h(px(lines_height)).flex().flex_col().child(div().line_height(px(line())).child(label)).child(div().mt(px(line_gaps[0])).line_height(px(line())).font_weight(FontWeight::NORMAL).child(description))),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 // `SelectGoal` and `UpdateGoalControls`.
@@ -708,7 +720,7 @@ impl AfterCaptureWindow {
     }
 
     fn section_title(text: &'static str, p: &Palette) -> gpui::Div {
-        div().line_height(px(LINE)).text_color(hsla(p.accent_text)).child(text)
+        div().line_height(px(line())).text_color(hsla(p.accent_text)).child(text)
     }
 
     /// A `CheckBox.task-option`: `Margin="2,0"`; Fluent's template keeps it 32 high over the class's `MinHeight="28"`
@@ -757,7 +769,7 @@ impl AfterCaptureWindow {
 
     /// The left card: the goals, the tasks the goal needs, the destination, the extras and the after upload tasks.
     fn options_card(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let caption = |text: &'static str| div().line_height(px(LINE)).font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(text));
+        let caption = |text: &'static str| div().line_height(px(line())).font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(text));
         let mut goals = div().flex().flex_col();
         for goal in self.goals.clone() {
             goals = goals.child(self.goal_option(goal, p, cx));
@@ -830,7 +842,7 @@ impl AfterCaptureWindow {
             .flex()
             .flex_col()
             .gap(px(4.0))
-            .child(div().line_height(px(LINE)).child(tr(m::AfterCaptureWindow_FileName)))
+            .child(div().line_height(px(line())).child(tr(m::AfterCaptureWindow_FileName)))
             // `MinHeight="32" Padding="8,5"`.
             .child(sharex_ui::form::text_box_frame_for(&focus, true, p).font_weight(FontWeight::NORMAL).child(input))
     }
@@ -1007,9 +1019,10 @@ impl Render for AfterCaptureWindow {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .pt(px(14.0))
-                    .px(px(18.0))
-                    .pb(px(18.0))
+                    // `Margin="18,14,18,18"`, each side to the nearest device pixel (halves to even): 18 at 125% (#1436).
+                    .pt(px(sharex_ui::layout_round::round(14.0, window.scale_factor())))
+                    .px(px(sharex_ui::layout_round::round(18.0, window.scale_factor())))
+                    .pb(px(sharex_ui::layout_round::round(18.0, window.scale_factor())))
                     .flex()
                     .gap(px(14.0))
                     .child(

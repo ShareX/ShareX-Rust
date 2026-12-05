@@ -376,7 +376,9 @@ impl Drop for TestDir {
 pub(crate) fn test_dir(name: &str) -> TestDir {
     use std::sync::atomic::AtomicU32;
     static NEXT: AtomicU32 = AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!("sharex-si-test-{}-{}-{name}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    // The name is short and leaves `name` out: a socket path holds 103 bytes on macOS, whose temp folder alone is 49.
+    let _ = name;
+    let dir = std::env::temp_dir().join(format!("sxi-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let _ = std::fs::remove_dir_all(&dir);
     TestDir(dir)
 }

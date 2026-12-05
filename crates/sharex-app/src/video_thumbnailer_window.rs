@@ -25,6 +25,7 @@ use sharex_ui::controls::{button_icon, button_text, ButtonContent};
 use sharex_ui::form::{combo_list_weighted, switch_row};
 use sharex_ui::{dialog, fields, hsla, Theme};
 use std::path::PathBuf;
+use std::cell::Cell;
 use std::rc::Rc;
 use sharex_ui::text_undo::SetText as _;
 
@@ -257,7 +258,27 @@ pub struct VideoThumbnailerWindow {
     progress: (u32, u32),
     error: String,
     focus: FocusHandle,
+    /// The height the contact sheet's option rows are stretched to, as laid out last frame ([`sheet_rows`]).
+    sheet_height: Rc<Cell<f32>>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The contact sheet panel's `Grid` of eight `Auto` rows (`RowSpacing="10"`) sits in the panel's `*` row, so it is
+/// stretched to the panel's height, and Avalonia's `Grid` then hands the extra height to its rows a device pixel each
+/// ([`sharex_ui::layout_round::grid_tracks`]): each row is a device pixel taller than its content at every scale, the
+/// number boxes stretch with it (41 high at 100%, 51 at 125%) and the rows are 51, 64/63 and 76 device pixels apart
+/// (#1436). `available` is the stretched height in logical pixels, once known. Returns each row's height and the gap
+/// before rows 1 to 7.
+fn sheet_rows(available: Option<f32>, scale: f32) -> (Vec<f32>, Vec<f32>) {
+    use sharex_ui::layout_round::{grid_tracks, round_up, stack};
+    let (number, switch) = (round_up(40.0, scale), round_up(32.0, scale));
+    let sizes = [number, number, number, switch, switch, switch, switch, switch];
+    let tracks = match available {
+        Some(height) => grid_tracks(&sizes, height - 7.0 * 10.0, scale),
+        None => sizes.to_vec(),
+    };
+    let (gaps, _) = stack(&tracks, 10.0, scale);
+    (tracks, gaps)
 }
 
 impl VideoThumbnailerWindow {
@@ -305,6 +326,7 @@ impl VideoThumbnailerWindow {
             progress: (0, 1),
             error: String::new(),
             focus: sharex_ui::focus::initial_focus(window, cx),
+            sheet_height: Rc::default(),
             _subscriptions: subscriptions,
         }
     }
@@ -460,7 +482,7 @@ impl VideoThumbnailerWindow {
         self.update(cx, |o| number.set(o, value));
     }
 
-    fn numeric(&self, number: Number, enabled: bool, p: &Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn numeric(&self, number: Number, enabled: bool, height: f32, p: &Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let id = number.id();
         let index = Number::ALL.iter().position(|n| *n == number).unwrap_or(0);
         let state = self.numbers[index].clone();
@@ -471,7 +493,7 @@ impl VideoThumbnailerWindow {
         fields::text_box(p)
             .flex_1()
             .min_w_0()
-            .h(px(40.0))
+            .h(px(height))
             .pr(px(0.0))
             .when(!enabled, |d| d.opacity(0.5))
             .child(
@@ -601,15 +623,17 @@ impl Render for VideoThumbnailerWindow {
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(path_text))
             .child(text_button("vt-browse-video", tr(t::VideoThumbnailerWindow_Browse), idle, &p).when(idle, |d| d.on_click(cx.listener(|this, _, w, cx| this.browse_video(w, cx)))));
 
+        let scale = window.scale_factor();
+        let box_height = sharex_ui::layout_round::round_up(40.0, scale);
         let row = |label: &'static str, width: f32, control: gpui::AnyElement| div().flex().items_center().gap(px(10.0)).child(row_label(label, width, &p)).child(control);
         let thumbnails = tool_panel(&p)
             .flex()
             .flex_col()
             .gap(px(10.0))
             .child(heading(tr(t::VideoThumbnailerWindow_Thumbnails), &p))
-            .child(row(Number::Count.label(), 125.0, self.numeric(Number::Count, true, &p, cx)))
+            .child(row(Number::Count.label(), 125.0, self.numeric(Number::Count, true, box_height, &p, cx)))
             .child(row(tr(t::VideoThumbnailerWindow_Image_format), 125.0, self.combo(OpenCombo::Format, &p, window, cx)))
-            .child(row(Number::MaxWidth.label(), 125.0, self.numeric(Number::MaxWidth, true, &p, cx)))
+            .child(row(Number::MaxWidth.label(), 125.0, self.numeric(Number::MaxWidth, true, box_height, &p, cx)))
             .child(row(tr(t::VideoThumbnailerWindow_Filename_suffix), 125.0, self.text_input(&self.suffix, tr(t::VideoThumbnailerWindow_Filename_suffix), None, &p, cx)))
             .child(self.switch("vt-random", tr(t::VideoThumbnailerWindow_Choose_a_random_frame_for_each_thumbnail), o.random_frame, true, |o, v| o.random_frame = v, &p, cx));
 
@@ -663,20 +687,44 @@ impl Render for VideoThumbnailerWindow {
             .flex_col()
             .gap(px(12.0))
             .child(combined_header)
-            .child(
+            .child({
+                // The eight rows in the panel's stretched `*` row ([`sheet_rows`]); the area's height is measured.
+                let measured = self.sheet_height.get();
+                let (tracks, gaps) = sheet_rows((measured > 0.0).then_some(measured), scale);
+                let cell = self.sheet_height.clone();
+                let rows: [gpui::AnyElement; 8] = [
+                    row(Number::Columns.label(), 150.0, self.numeric(Number::Columns, combined, tracks[0], &p, cx)).into_any_element(),
+                    row(Number::Padding.label(), 150.0, self.numeric(Number::Padding, combined, tracks[1], &p, cx)).into_any_element(),
+                    row(Number::Spacing.label(), 150.0, self.numeric(Number::Spacing, combined, tracks[2], &p, cx)).into_any_element(),
+                    self.switch("vt-video-info", tr(t::VideoThumbnailerWindow_Add_video_information), o.add_video_info, combined, |o, v| o.add_video_info = v, &p, cx),
+                    self.switch("vt-timestamps", tr(t::VideoThumbnailerWindow_Show_timestamps), o.add_timestamp, combined, |o, v| o.add_timestamp = v, &p, cx),
+                    self.switch("vt-shadows", tr(t::VideoThumbnailerWindow_Draw_thumbnail_shadows), o.draw_shadow, combined, |o, v| o.draw_shadow = v, &p, cx),
+                    self.switch("vt-borders", tr(t::VideoThumbnailerWindow_Draw_thumbnail_borders), o.draw_border, combined, |o, v| o.draw_border = v, &p, cx),
+                    self.switch("vt-keep", tr(t::VideoThumbnailerWindow_Keep_individual_screenshots), o.keep_screenshots, combined, |o, v| o.keep_screenshots = v, &p, cx),
+                ];
                 div()
+                    .flex_1()
+                    .relative()
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
-                    .child(row(Number::Columns.label(), 150.0, self.numeric(Number::Columns, combined, &p, cx)))
-                    .child(row(Number::Padding.label(), 150.0, self.numeric(Number::Padding, combined, &p, cx)))
-                    .child(row(Number::Spacing.label(), 150.0, self.numeric(Number::Spacing, combined, &p, cx)))
-                    .child(self.switch("vt-video-info", tr(t::VideoThumbnailerWindow_Add_video_information), o.add_video_info, combined, |o, v| o.add_video_info = v, &p, cx))
-                    .child(self.switch("vt-timestamps", tr(t::VideoThumbnailerWindow_Show_timestamps), o.add_timestamp, combined, |o, v| o.add_timestamp = v, &p, cx))
-                    .child(self.switch("vt-shadows", tr(t::VideoThumbnailerWindow_Draw_thumbnail_shadows), o.draw_shadow, combined, |o, v| o.draw_shadow = v, &p, cx))
-                    .child(self.switch("vt-borders", tr(t::VideoThumbnailerWindow_Draw_thumbnail_borders), o.draw_border, combined, |o, v| o.draw_border = v, &p, cx))
-                    .child(self.switch("vt-keep", tr(t::VideoThumbnailerWindow_Keep_individual_screenshots), o.keep_screenshots, combined, |o, v| o.keep_screenshots = v, &p, cx)),
-            );
+                    .children(rows.into_iter().enumerate().map(|(i, r)| {
+                        div().h(px(tracks[i])).when(i > 0, |d| d.mt(px(gaps[i - 1]))).flex().flex_col().justify_center().child(r)
+                    }))
+                    .child(
+                        gpui::canvas(
+                            move |bounds, window, _| {
+                                let height = f32::from(bounds.size.height);
+                                if (cell.get() - height).abs() > 1e-3 {
+                                    cell.set(height);
+                                    window.on_next_frame(|window, _| window.refresh());
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+            });
 
         let can_start = self.can_start();
         let label = tr(t::VideoThumbnailerWindow_Create_thumbnails);
@@ -752,6 +800,27 @@ impl Render for VideoThumbnailerWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_contact_sheet_rows_take_a_device_pixel_each_from_the_stretched_grid() {
+        // Device pixels from each row's top to the next, and each row's height.
+        let device = |scale: f32| {
+            let (tracks, gaps) = sheet_rows(Some(400.0), scale);
+            let heights: Vec<f32> = tracks.iter().map(|t| (t * scale).round()).collect();
+            let pitches: Vec<f32> = (0..7).map(|i| ((tracks[i] + gaps[i]) * scale).round()).collect();
+            (heights, pitches)
+        };
+        // Measured on the reference (#1436): the number boxes are 41 high at 100% and 51 at 125%, 51 and 64, 63 apart;
+        // the switch rows are 43 apart at 100% and 54, 54, 53 at 125%.
+        let (heights, pitches) = device(1.0);
+        assert_eq!(heights, [41.0, 41.0, 41.0, 33.0, 33.0, 33.0, 33.0, 33.0]);
+        assert_eq!(pitches, [51.0, 51.0, 51.0, 43.0, 43.0, 43.0, 43.0]);
+        let (heights, pitches) = device(1.25);
+        assert_eq!(heights[0], 51.0);
+        assert_eq!(pitches, [64.0, 63.0, 63.0, 54.0, 54.0, 53.0, 53.0]);
+        // Until the area is measured, the rows keep their content's height.
+        assert_eq!(sheet_rows(None, 1.0).0[0], 40.0);
+    }
 
     #[test]
     fn numbers_keep_their_ranges() {

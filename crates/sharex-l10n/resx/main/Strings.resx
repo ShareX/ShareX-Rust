@@ -105,6 +105,9 @@
   <data name="ApplicationSettingsWindow_StartupDisabledInSystemSettings" xml:space="preserve">
     <value>Startup has been disabled in the system settings</value>
   </data>
+  <data name="ApplicationSettingsWindow_FileManagers" xml:space="preserve">
+    <value>File managers</value>
+  </data>
   <data name="UpdateMessageWindow_OpenReleasePage" xml:space="preserve">
     <value>Open release page</value>
   </data>
@@ -143,6 +146,9 @@
   </data>
   <data name="TaskSettingsWindow_ShowFPS" xml:space="preserve">
     <value>Show FPS</value>
+  </data>
+  <data name="TaskSettingsWindow_FileExtensionDestinationRoutes" xml:space="preserve">
+    <value>File extension &amp; destination routes</value>
   </data>
   <!-- Names for icon-only buttons that the C# app leaves unnamed in its UI Automation tree (#511, DIFFERENCES.md). -->
   <data name="AccessibleName_Accept" xml:space="preserve">

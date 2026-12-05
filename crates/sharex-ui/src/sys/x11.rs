@@ -31,6 +31,7 @@ x11rb::atom_manager! {
         _NET_REQUEST_FRAME_EXTENTS,
         _NET_ACTIVE_WINDOW,
         _NET_WM_STATE,
+        _NET_WM_MOVERESIZE,
         _NET_WM_STATE_ABOVE,
         _NET_WM_STATE_MAXIMIZED_VERT,
         _NET_WM_STATE_MAXIMIZED_HORZ,
@@ -525,7 +526,7 @@ fn is_fixed(x: &X, id: u32) -> bool {
 /// a tiling window manager tiled such a window when it had no owner (the upload confirmations on i3, #1258). An
 /// override-redirect window (GPUI's pop-up) is left alone, as Avalonia leaves it: no window manager reads its hints.
 /// Returns the X window when it is one that got the hints, for [`fixed_size_resize`], [`fixed_size_decorations`] and
-/// [`fixed_size_closed`].
+/// [`window_closed`].
 pub(crate) fn fixed_size_open(window: &dyn gpui::PlatformWindow, minimizable: bool) -> Option<u32> {
     let id = window_id(window)?;
     let x = x()?;
@@ -573,6 +574,34 @@ fn write_motif_hints(x: &X, id: u32, framed: bool) -> bool {
     x.conn.change_property32(PropMode::REPLACE, id, x.atoms._MOTIF_WM_HINTS, x.atoms._MOTIF_WM_HINTS, &hints).is_ok()
 }
 
+/// `_MOTIF_WM_HINTS` for a window that draws its own frame (`crate::own_frame`), as Avalonia's `UpdateMotifHints`
+/// writes them for a window with `WindowDecorations="BorderOnly"`, which it draws itself on X11: functions and
+/// decorations given (flags 3), every function (resizing, moving, minimizing, maximizing, closing) and no decorations,
+/// so the window manager draws no frame around it.
+pub(crate) const OWN_FRAME_MOTIF_HINTS: [u32; 5] = [1 | 2, 2 | 4 | 8 | 16 | 32, 0, 0, 0];
+
+/// The X window of a window GPUI has just made, not mapped yet, when it is one the window manager would frame (not
+/// GPUI's override-redirect pop-up): if it asks for client decorations, its `_MOTIF_WM_HINTS` become
+/// [`OWN_FRAME_MOTIF_HINTS`] once GPUI has written its own ([`own_frame_decorations`]).
+pub(crate) fn own_frame_open(window: &dyn gpui::PlatformWindow) -> Option<u32> {
+    let id = window_id(window)?;
+    let x = x()?;
+    let attributes = x.conn.get_window_attributes(id).ok()?.reply().ok()?;
+    (!attributes.override_redirect).then_some(id)
+}
+
+/// Takes the window manager's frame away from a window that draws its own (`crate::own_frame`), after GPUI's
+/// `request_decorations`. GPUI asks for no frame only when a compositor draws shadows and the window manager reads
+/// `_GTK_FRAME_EXTENTS` (not openbox or i3); Avalonia asks for none whatever runs, and draws its border and resize grips
+/// itself, as the window does (#1461).
+pub(crate) fn own_frame_decorations(id: u32) {
+    let Some(x) = x() else { return };
+    let sent = x.conn.change_property32(PropMode::REPLACE, id, x.atoms._MOTIF_WM_HINTS, x.atoms._MOTIF_WM_HINTS, &OWN_FRAME_MOTIF_HINTS).is_ok();
+    if !sent || x.conn.flush().is_err() {
+        log::warn!("taking the frame from X window {id:#x} failed");
+    }
+}
+
 /// Waits until the X server has what was sent on ShareX's connection, before GPUI maps a window on its own.
 pub(crate) fn before_map() {
     if let Some(x) = x() {
@@ -580,8 +609,9 @@ pub(crate) fn before_map() {
     }
 }
 
-/// Forgets a window that can't be resized once it is gone, as X may give its id to another window.
-pub(crate) fn fixed_size_closed(id: u32) {
+/// Forgets a window ShareX wrapped (one that can't be resized, or that draws its own frame) once it is gone, as X may
+/// give its id to another window.
+pub(crate) fn window_closed(id: u32) {
     let Some(x) = x() else { return };
     if let Ok(mut fixed) = x.fixed.lock() {
         fixed.remove(&id);
@@ -719,6 +749,21 @@ fn change_state(x: &X, id: u32, add: bool, states: [u32; 2]) -> bool {
     sent && x.conn.flush().is_ok()
 }
 
+/// Cancels a move or resize the window manager was asked for (`_NET_WM_MOVERESIZE`, GPUI's `start_window_move` and
+/// `start_window_resize`) when the button's release reached the window instead of the window manager: it took the
+/// request after the button went up, and openbox then moved the window with the pointer until the next click (#1166).
+/// `_NET_WM_MOVERESIZE_CANCEL`, which GPUI has no call for. Returns whether the window is an X window.
+pub fn cancel_move_resize(window: &Window) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    // x_root, y_root (unused for a cancel), _NET_WM_MOVERESIZE_CANCEL (11), button 1, source: an application (1).
+    let message = ClientMessageEvent::new(32, id, x.atoms._NET_WM_MOVERESIZE, [0, 0, 11, 1, 1]);
+    let sent = x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, message).is_ok();
+    if !sent || x.conn.flush().is_err() {
+        log::warn!("cancelling the move of X window {id:#x} failed");
+    }
+    true
+}
+
 /// Whether the window is kept above the others: as [`set_topmost`] last asked for a window of ShareX's, which the window
 /// manager may not show yet (or ever: i3 ignores it), else as its `_NET_WM_STATE` says.
 fn keeps_above(x: &X, id: u32) -> bool {
@@ -816,24 +861,26 @@ fn composited(x: &X) -> bool {
     x.conn.get_selection_owner(x.compositor).ok().and_then(|c| c.reply().ok()).is_some_and(|r| r.owner != x11rb::NONE)
 }
 
-/// Cuts the window's bounding shape to `panels` (x, y, width, height in device pixels from the window's top left, and
-/// each one's corner radius in device pixels), with their corners cut round ([`rounded_rect`]): the window shows only
-/// them and takes the pointer only over them, the rest of the screen showing through and getting its own clicks. Done
-/// only without a compositing manager, where the window's transparent pixels would show black; with one the window
-/// stays whole, as it blends them, and as picom 12 left the windows under a shaped one black until they were damaged
-/// again (i3, 4 Dec 2026). Returns whether the window was cut.
+/// Cuts the window to `panels` (x, y, width, height in device pixels from the window's top left, and each one's corner
+/// radius in device pixels): it takes the pointer only over them, the rest of the screen getting its own clicks (#1410).
+/// Without a compositing manager its bounding shape is cut, with their corners cut round ([`rounded_rect`]), so it also
+/// shows only them, as its transparent pixels would show black (#1411). With one only its input shape is cut, square:
+/// the compositor blends the rest, and picom 12 left the windows under a window with a bounding shape black until they
+/// were damaged again (i3, 4 Dec 2026), while an input shape changes nothing it draws. Returns whether the window is an
+/// X window.
 pub fn set_shown_region(window: &Window, panels: &[(Rect, f32)]) -> bool {
     let Some((x, id)) = target(window) else { return false };
-    if composited(x) {
-        return false;
-    }
-    let rects: Vec<Rectangle> = panels
-        .iter()
-        .flat_map(|&(rect, radius)| rounded_rect(rect, radius))
+    let (kind, rects): (SK, Vec<Rect>) = if composited(x) {
+        (SK::INPUT, panels.iter().map(|&(rect, _)| rect).collect())
+    } else {
+        (SK::BOUNDING, panels.iter().flat_map(|&(rect, radius)| rounded_rect(rect, radius)).collect())
+    };
+    let rects: Vec<Rectangle> = rects
+        .into_iter()
         .filter(|r| r.2 > 0 && r.3 > 0)
         .map(|(rx, ry, w, h)| Rectangle { x: clamp_i16(rx), y: clamp_i16(ry), width: w.clamp(0, i32::from(u16::MAX)) as u16, height: h.clamp(0, i32::from(u16::MAX)) as u16 })
         .collect();
-    let sent = x.conn.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, id, 0, 0, &rects).is_ok();
+    let sent = x.conn.shape_rectangles(SO::SET, kind, ClipOrdering::UNSORTED, id, 0, 0, &rects).is_ok();
     if !sent || x.conn.flush().is_err() {
         log::warn!("shaping X window {id:#x} failed");
     }
@@ -884,10 +931,15 @@ pub(crate) fn rounded_rect(rect: Rect, radius: f32) -> Vec<Rect> {
     rects
 }
 
-/// Whether the pointer is over what the window shows, by the X server's own hit test, which follows its bounding shape
-/// and its place on the screen. `None` when it isn't an X window.
-pub fn pointer_over(window: &Window) -> Option<bool> {
-    let (x, id) = target(window)?;
+/// The X window id of `window`, for [`pointer_over`]. `None` when it isn't an X window.
+pub fn hit_id(window: &Window) -> Option<u32> {
+    window_id(window)
+}
+
+/// Whether the pointer is over what the X window `id` takes the pointer on, by the X server's own hit test, which
+/// follows its bounding and input shapes and its place on the screen. `None` without an X connection.
+pub fn pointer_over(id: u32) -> Option<bool> {
+    let x = x()?;
     let reply = x.conn.query_pointer(x.root).ok()?.reply().ok()?;
     Some(reply.child == id)
 }
@@ -1151,6 +1203,13 @@ mod tests {
         // No frame (`SystemDecorations="None"`, or a window that draws its own): the same functions, no decorations.
         assert_eq!(fixed_motif_hints(false, true), [3, 4 | 8 | 32, 0, 0, 0]);
         assert_eq!(fixed_motif_hints(false, false), [3, 4 | 32, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_window_with_its_own_frame_has_avalonias_motif_hints() {
+        // Avalonia 12.2 with `ExtendClientAreaToDecorationsHint` and `WindowDecorations="BorderOnly"` (the C# Photo
+        // editor under openbox, 5 Dec 2026): `_MOTIF_WM_HINTS` 0x3, 0x3e, 0x0, 0x0, 0x0.
+        assert_eq!(OWN_FRAME_MOTIF_HINTS, [0x3, 0x3e, 0, 0, 0]);
     }
 
     #[test]
