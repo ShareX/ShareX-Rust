@@ -13,7 +13,7 @@ pub mod selection;
 mod transparent;
 
 pub use transparent::select_transparent_region;
-pub use overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_displays, match_monitors, overlay_bounds, overlay_style, overlay_window_kind, overlay_window_options, session_is_wayland, OverlayStyle};
+pub use overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_displays, match_monitors, overlay_bounds, overlay_style, overlay_takes_keys, overlay_window_kind, overlay_window_options, session_is_wayland, OverlayStyle};
 
 use gpui::{
     canvas, div, point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Corners, CursorStyle,
@@ -2150,7 +2150,6 @@ fn start_with(
     let wayland = session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref());
     let mut style = overlay_style(std::env::consts::OS, wayland);
     let x_screens = displays_are_x_screens(std::env::consts::OS, wayland);
-    let single_monitor = monitors.len() == 1;
     for (index, monitor) in monitors.iter().enumerate() {
         let display = matched[index].map(|i| &displays[i]);
         let bounds = overlay_bounds(monitor.logical, display.map(|d| d.bounds()), x_screens);
@@ -2163,13 +2162,15 @@ fn start_with(
         let display_id = display.map(|d| d.id());
         let focus = index == cursor_monitor;
         let open = |style: OverlayStyle, cx: &mut App| -> anyhow::Result<WindowHandle<RegionCapture>> {
-            let options = overlay_window_options(style, if style == OverlayStyle::LayerShell { layer_bounds } else { bounds }, display_id, focus, single_monitor);
+            let options = overlay_window_options(style, if style == OverlayStyle::LayerShell { layer_bounds } else { bounds }, display_id, focus);
             let state_for_window = state.clone();
             sharex_capture::without_open_animation(|| {
                 cx.open_window(options, move |window, cx| {
+                    if overlay_takes_keys(style, focus) {
+                        let handle = state_for_window.read(cx).focus.clone();
+                        window.focus(&handle, cx);
+                    }
                     if focus {
-                        let focus = state_for_window.read(cx).focus.clone();
-                        window.focus(&focus, cx);
                         // X11: an override-redirect overlay gets no keyboard from the window manager (Escape).
                         let keyboard = sharex_ui::native::take_overlay_keyboard(window);
                         state_for_window.update(cx, |s, _| s.keyboard = keyboard);

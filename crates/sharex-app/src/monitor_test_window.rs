@@ -91,7 +91,7 @@ pub fn show(cx: &mut App) {
     // On Wayland a layer-shell surface (exclusive keyboard: it is the only window); elsewhere, and where the compositor
     // has no layer-shell, the same popup as before.
     let open = |style: OverlayStyle, cx: &mut App| {
-        let options = overlay_window_options(style, if style == OverlayStyle::LayerShell { layer_bounds } else { bounds }, display_id, true, true);
+        let options = overlay_window_options(style, if style == OverlayStyle::LayerShell { layer_bounds } else { bounds }, display_id, true);
         let title = title.clone();
         cx.open_window(options, move |window, cx| {
             window.set_window_title(&title);
