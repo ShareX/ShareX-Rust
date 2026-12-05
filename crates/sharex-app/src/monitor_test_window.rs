@@ -65,7 +65,10 @@ pub fn show(cx: &mut App) {
     // are matched together so that, with a fractional scale on Wayland (where `wl_output` bounds differ from the
     // logical rectangles), the pairing by origin and rank still picks this monitor's own output.
     let display = match monitor {
-        Some(_) => sharex_region::overlay::match_monitors(&monitors, &displays).get(picked.unwrap_or(0)).copied().flatten().map(|i| displays[i].clone()),
+        Some(_) => {
+            let matched = sharex_region::overlay::match_monitors(&monitors, &displays);
+            matched.get(picked.unwrap_or(0)).copied().flatten().map(|i| displays[i].clone())
+        }
         None => cx.primary_display(),
     };
     let wayland = session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref());
