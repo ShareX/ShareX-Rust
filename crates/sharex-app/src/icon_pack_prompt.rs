@@ -135,7 +135,7 @@ impl IconPackPrompt {
 
     /// `Button.pack-card`: the panel color, a 2px border (`Accent.Border` when selected) with radius 10 and padding 12;
     /// the preview of eight icons from the pack, the pack's name with a check when selected, and its description.
-    fn card(&self, pack: IconPack, selected: bool, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn card(&self, pack: IconPack, selected: bool, p: &Palette, scale: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let lh = Theme::get(cx).line_height;
         let (id, title, description) = match pack {
             IconPack::Modern => ("pack-modern", m::ApplicationSettingsWindow_IconPackModern, m::IconPackPrompt_ModernDescription),
@@ -143,10 +143,18 @@ impl IconPackPrompt {
         };
         let hover = hsla(p.control_background_hover);
         // `Border.preview`: `Background.Main`, radius 8, padding 10,12; a 4-column `UniformGrid` of 22px icons with a
-        // 6px margin above and below, centred in their cells.
-        let preview = div().bg(hsla(p.background_main)).rounded(px(8.0)).px(px(10.0)).py(px(12.0)).flex().flex_wrap().children(
-            PREVIEW_ICONS.map(|key| div().w_1_4().py(px(6.0)).flex().justify_center().child(icon(key, 22.0, p.text).pack(pack))),
+        // 6px margin above and below, centred in their cells. `MeasureCore` rounds the icon's size up and its margin to
+        // the nearest device pixel on their own (#1436): at 125% the icon is 28 device pixels (27.5 up) and each margin
+        // 8 (7.5 to even), so the rows are 44 apart where 34 logical pixels would be 42.5, and the icon is drawn 28 high.
+        let (cell_icon, cell_margin) = (sharex_ui::layout_round::round_up(22.0, scale), sharex_ui::layout_round::round(6.0, scale));
+        let preview = div().bg(hsla(p.background_main)).rounded(px(8.0)).px(px(10.0)).py(px(sharex_ui::layout_round::round(12.0, scale))).flex().flex_wrap().children(
+            PREVIEW_ICONS.map(|key| div().w_1_4().py(px(cell_margin)).flex().justify_center().child(icon(key, cell_icon, p.text).pack(pack))),
         );
+        // `StackPanel Spacing="10"`: each child's origin from the unrounded sum of the sizes before it (#1436), which are
+        // fixed: the preview (its padding and two rows) and the title's row (the 15px line; the 18px check is shorter).
+        let preview_height = 2.0 * sharex_ui::layout_round::round(12.0, scale) + 2.0 * (cell_icon + 2.0 * cell_margin);
+        let title_height = text_block_line(15.0, lh).max(if selected { sharex_ui::layout_round::round_up(18.0, scale) } else { 0.0 });
+        let (gaps, _) = sharex_ui::layout_round::stack(&[preview_height, title_height, text_block_line(12.0, lh)], 10.0, scale);
         // A `Button` named after the pack, as `ModernCard` and `LegacyCard` are, with the description read after it.
         sharex_ui::a11y::button(div().id(id), tr(title))
             .aria_description(tr(description))
@@ -161,16 +169,16 @@ impl IconPackPrompt {
             .cursor_pointer()
             .flex()
             .flex_col()
-            .gap(px(10.0))
             .child(preview)
             .child(
                 div()
+                    .mt(px(gaps[0]))
                     .flex()
                     .items_center()
                     .child(text_block(15.0, lh).flex_1().text_color(hsla(p.text_secondary)).child(tr(title)))
                     .when(selected, |d| d.child(icon(i::CIRCLE_CHECK, 18.0, p.accent_icon))),
             )
-            .child(text_block(12.0, lh).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(description)))
+            .child(text_block(12.0, lh).mt(px(gaps[1])).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(description)))
             .on_click(cx.listener(move |this, _, _, cx| this.select(pack, cx)))
             // `ModernCard` and `LegacyCard` are `Button`s: tab stops, and Enter or Space picks the pack.
             .map(|d| sharex_ui::focus::tab_stop(d, true, p))
@@ -217,8 +225,8 @@ impl Render for IconPackPrompt {
             .mt(px(16.0))
             .flex()
             .gap(px(12.0))
-            .child(self.card(IconPack::Modern, pack == IconPack::Modern, &p, cx))
-            .child(self.card(IconPack::Legacy, pack == IconPack::Legacy, &p, cx));
+            .child(self.card(IconPack::Modern, pack == IconPack::Modern, &p, scale, cx))
+            .child(self.card(IconPack::Legacy, pack == IconPack::Legacy, &p, scale, cx));
         let footer = div()
             .mx(px(18.0))
             .mt(px(16.0))

@@ -405,18 +405,11 @@ impl Pages {
                         move |cx| crate::menus::job_icon(t.raw(cx).job),
                         move |cx| text::hotkey_type_description(t.raw(cx).job).into(),
                         250.0,
-                        move |cx| {
-                            let current = t.raw(cx).job;
-                            HotkeyType::ALL
-                                .iter()
-                                .map(|job| {
-                                    let job = *job;
-                                    FlyoutEntry::item(text::hotkey_type_description(job), crate::menus::job_icon(job), move |cx| t.update(cx, |task, _| task.job = job))
-                                        .toggle(Toggle::Radio(current == job))
-                                })
-                                .collect()
-                        },
-                    ),
+                        // `TaskMenu`: a plain `ContextMenu` of None and a submenu per category, as the hotkey's own
+                        // task menu (#1436).
+                        move |cx| crate::hotkey_settings::job_entries(Some(t.raw(cx).job), move |job, cx| t.update(cx, |task, _| task.job = job)),
+                    )
+                    .context_menu(),
                     self.text(m::TaskSettingsWindow_Description, "Description"),
                 ],
             ));
