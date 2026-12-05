@@ -18,8 +18,8 @@
 //! temp folder. A file is ShareX's only when it is a regular file (not a symlink) with the [`MARKER`] line: [`set`]
 //! never overwrites or deletes any other file, and writes through a temp file and a rename.
 //!
-//! A manager is written only when its folder (`kio`, `nemo`, `nautilus`) is in the data folder and the manager is
-//! installed (its program on `PATH` or its application entry in an application folder), so turning an option on does
+//! A manager is written only when one of its folders (`kio` or `dolphin`, `nemo`, `nautilus`) is in the data folder
+//! and the manager is installed (its program on `PATH` or its application entry in an application folder), so turning an option on does
 //! not litter the home folder. When none qualifies nothing is written and [`set`] says so.
 //! Commands are never built as shell strings: the files pass the executable in quotes and the selection as `%F` or
 //! `%f`; only the Nautilus script is a shell script, and it quotes the executable with single quotes and turns every
@@ -198,13 +198,19 @@ enum Manager {
 const MANAGERS: [Manager; 3] = [Manager::Dolphin, Manager::Nemo, Manager::Nautilus];
 
 impl Manager {
-    /// The manager's own folder in the data folder: when it is missing the manager is not used, and nothing is written.
-    fn marker_dir(self, data_home: &Path) -> PathBuf {
-        data_home.join(match self {
-            Manager::Dolphin => "kio",
-            Manager::Nemo => "nemo",
-            Manager::Nautilus => "nautilus",
-        })
+    /// The manager's own folders in the data folder: when none is there the manager is not used, and nothing is
+    /// written. Dolphin creates `dolphin` on its first start but never `kio`, which only exists once some service
+    /// menu was installed, so either counts.
+    fn marker_dirs(self) -> &'static [&'static str] {
+        match self {
+            Manager::Dolphin => &["kio", "dolphin"],
+            Manager::Nemo => &["nemo"],
+            Manager::Nautilus => &["nautilus"],
+        }
+    }
+
+    fn in_use(self, data_home: &Path) -> bool {
+        self.marker_dirs().iter().any(|d| data_home.join(d).is_dir())
     }
 
     fn dir(self, data_home: &Path) -> PathBuf {
@@ -315,7 +321,7 @@ pub fn set(data_home: &Path, exe: &Path, labels: &Labels, action: Action, on: bo
                 errors.push(format!("{}: {e}", path.display()));
             }
         }
-        if !on || !manager.marker_dir(data_home).is_dir() || !detect.installed(manager) {
+        if !on || !manager.in_use(data_home) || !detect.installed(manager) {
             continue;
         }
         if manager == Manager::Nemo && exe_text.contains('%') {
@@ -474,6 +480,20 @@ mod tests {
         for d in ["kio", "nemo", "nautilus", "applications"] {
             assert!(!data.join(d).exists(), "{d}");
         }
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn dolphins_own_folder_is_enough_without_kio() {
+        // A fresh Dolphin user has `~/.local/share/dolphin` but no `kio` until some service menu is installed.
+        let data = temp("dolphin-folder");
+        folders(&data, &["dolphin"]);
+        let d = detect(&data, &["dolphin"]);
+        set(&data, &exe(), &labels(), Action::EditImage, true, &d).unwrap();
+        assert!(data.join("kio/servicemenus/sharex-edit-image.desktop").is_file());
+        assert!(is_on(&data, &exe(), Action::EditImage));
+        set(&data, &exe(), &labels(), Action::EditImage, false, &d).unwrap();
+        assert!(!is_on(&data, &exe(), Action::EditImage));
         let _ = std::fs::remove_dir_all(&data);
     }
 
