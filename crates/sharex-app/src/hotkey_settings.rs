@@ -609,7 +609,9 @@ impl Render for HotkeySettingsWindow {
             let mut task_cell = div().relative().flex_1().min_w_0().flex().child(task_selector);
             if let Some((open, menu)) = &self.task_menu {
                 if *open == index {
-                    task_cell = task_cell.child(div().absolute().top(px(36.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
+                    // `PlacementMode.BottomEdgeAlignedLeft`: flush under the button, at its left edge (#1436; 36px
+                    // left a 2px gap under the 34px button).
+                    task_cell = task_cell.child(div().absolute().top(gpui::relative(1.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
                 }
             }
             let mut a11y = row_a11y(sharex_core::text::hotkey_type_description(job), &hotkey_text, index, selected);

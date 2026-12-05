@@ -1329,7 +1329,9 @@ impl SettingsView {
                         Some(l) => crate::a11y::name(b, l.clone()).aria_description(shown.clone()),
                         None => crate::a11y::name(b, shown.clone()),
                     })
-                    .min_w(px(*min_width))
+                    // `MeasureCore` rounds the `MinWidth` up to device pixels with the rest of the size: 250 is 313 at
+                    // 125%, where GPUI would draw 312.5 and put the border and the chevron a pixel left (#1436).
+                    .min_w(px(crate::layout_round::round_up(*min_width, crate::border::scale())))
                     // Without a label the button stretches (`TaskFlagsMenu`, `HorizontalAlignment.Stretch`).
                     .when(label.is_none(), |b| b.flex_1())
                     // `Button.form-control`: the base `Button` height (40) with `ControlPadding` (8,4), which follows
@@ -1920,7 +1922,11 @@ impl Render for SettingsView {
                         if !self.nav_icons {
                             d.child(div().w(px(indent)).flex_none())
                         } else {
-                            d.child(div().w(px(20.0)).mr(px(6.0)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
+                            // `IconPresenter Width="20" Margin="0,0,6,0"` in an `Auto` column: `MeasureCore` rounds the
+                            // margin on its own, so the title starts 8 device pixels after the icon at 125%, not 7.5
+                            // (#1436).
+                            let margin = crate::layout_round::round(6.0, window.scale_factor());
+                            d.child(div().w(px(20.0)).mr(px(margin)).ml(px(indent)).flex().justify_center().child(icon(page.icon, 16.0, if selected { p.accent_foreground } else { p.accent_icon })))
                         }
                     })
                     .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(hsla(if selected { p.accent_foreground } else { p.text })).child(page.title.clone()))
@@ -1976,7 +1982,9 @@ impl Render for SettingsView {
                 text_box_frame_for(&self.search.focus_handle(cx), true, &p)
                     .relative()
                     .h(px((24.0 + d.settings_search_padding.top + d.settings_search_padding.bottom).max(40.0)))
-                    .pl(px(21.0))
+                    // The text starts `SearchPadding`'s 30px in, rounded to device pixels on its own as Avalonia rounds a
+                    // padding (38 at 125%, not 37.5, #1436); the input's own 9px comes after this.
+                    .pl(px(crate::layout_round::round(30.0, window.scale_factor()) - 9.0))
                     .font_weight(FontWeight::NORMAL)
                     .child(div().absolute().left(px(7.0)).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::SEARCH, 16.0, p.text)))
                     .child(
@@ -1996,13 +2004,16 @@ impl Render for SettingsView {
         if let Some(page) = pages.iter().find(|pg| pg.id == self.selected) {
             let scale = window.scale_factor();
             let title_line = crate::layout_round::round_up(d.settings_page_title_font_size * theme.line_height, scale);
+            // `Grid ColumnDefinitions="Auto,*" ColumnSpacing="9"`: the icon's column is its size rounded up to device
+            // pixels (28 at 125%), and the title's column starts where the `Grid` rounds it after the spacing (#1436).
+            let icon_width = crate::layout_round::round_up(d.settings_page_title_icon_size, scale);
+            let title_gap = crate::layout_round::grid_columns(&[icon_width, 0.0], 9.0, scale).0[0];
             content = content.child(
                 div()
-                    .mb(px(title_bottom_margin(title_line, crate::layout_round::round_up(d.settings_page_title_icon_size, scale), d.settings_page_title_margin.bottom, scale)))
+                    .mb(px(title_bottom_margin(title_line, icon_width, d.settings_page_title_margin.bottom, scale)))
                     .flex()
                     .items_center()
-                    .gap(px(9.0))
-                    .child(icon(page.icon, d.settings_page_title_icon_size, p.accent_icon))
+                    .child(div().w(px(icon_width)).mr(px(title_gap)).flex_none().flex().justify_center().child(icon(page.icon, d.settings_page_title_icon_size, p.accent_icon)))
                     .child(
                         div()
                             .text_size(px(d.settings_page_title_font_size))
