@@ -410,12 +410,11 @@ impl PlatformWindow for X11Window {
     }
     fn request_decorations(&self, decorations: gpui::WindowDecorations) {
         self.inner.request_decorations(decorations);
-        let draws_own = self.own_frame && matches!(decorations, gpui::WindowDecorations::Client);
         if self.fixed {
             // GPUI may fall back to the window manager's frame (no compositor): what it chose.
-            let framed = !draws_own && matches!(self.inner.window_decorations(), gpui::Decorations::Server);
+            let framed = matches!(self.inner.window_decorations(), gpui::Decorations::Server);
             super::x11::fixed_size_decorations(self.id, framed);
-        } else if draws_own {
+        } else if self.own_frame && matches!(decorations, gpui::WindowDecorations::Client) {
             super::x11::own_frame_decorations(self.id);
         }
     }

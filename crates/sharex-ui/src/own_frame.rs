@@ -21,7 +21,7 @@
 //!
 //! Avalonia moves the window from a press on its title bar (`WindowDecorationsElementRole.TitleBar`); [`drag_area`]
 //! does the same once the pointer moves with the button down, and a double click maximizes or restores the window, as
-//! Windows does with the C# editors (D156). Windows and macOS keep the system's frame: every function here leaves the window
+//! Windows does with the C# editors (D157). Windows and macOS keep the system's frame: every function here leaves the window
 //! as it is there.
 
 use crate::sys;
@@ -222,6 +222,9 @@ fn on_move(gesture: Gesture, left_down: bool) -> (Option<Op>, Gesture) {
     match gesture {
         Gesture::Pressed(op) if left_down => (Some(op), Gesture::Started),
         Gesture::Pressed(_) => (None, Gesture::Idle),
+        // The window manager kept the release of a move it ran: the next move without the button ends the gesture, so
+        // a later click elsewhere sends no cancel.
+        Gesture::Started if !left_down => (None, Gesture::Idle),
         other => (None, other),
     }
 }
@@ -302,6 +305,11 @@ mod tests {
         // A press then a move with the button down asks once.
         assert_eq!(on_move(press, true), (Some(Op::Resize(ResizeEdge::Left)), Gesture::Started));
         assert_eq!(on_move(Gesture::Started, true), (None, Gesture::Started));
+        // The window manager ran the move and kept its release: a move without the button ends it, and the next
+        // release (an ordinary click) cancels nothing.
+        let (_, after) = on_move(Gesture::Started, false);
+        assert_eq!(after, Gesture::Idle);
+        assert_eq!(on_release(after), (false, Gesture::Idle));
         // A move after the button went up elsewhere forgets the press; no press, no request.
         assert_eq!(on_move(press, false), (None, Gesture::Idle));
         assert_eq!(on_move(Gesture::Idle, true), (None, Gesture::Idle));
