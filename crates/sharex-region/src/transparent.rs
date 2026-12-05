@@ -32,11 +32,18 @@ struct TransparentSelection {
 }
 
 impl TransparentSelection {
+    /// Desktop pixels per window point on a monitor: its bounds over its logical size, which is the scale the window
+    /// reports except on mixed-scale Wayland, where the desktop is on the largest scale's grid.
+    fn pixels_per_point(&self, monitor: usize) -> f32 {
+        let m = &self.monitors[monitor];
+        if m.logical.2 > 0.0 { m.bounds.width as f32 / m.logical.2 } else { m.scale_factor.max(0.1) }
+    }
+
     /// `ToScreenPixel`: the desktop pixel under a window point, clamped to the screen.
     fn to_screen(&self, window: &Window, p: Point<Pixels>) -> Option<(i32, i32)> {
         let (monitor, _) = self.slots.get(&window.window_handle().window_id())?;
         let m = self.monitors[*monitor].bounds;
-        let s = window.scale_factor();
+        let s = self.pixels_per_point(*monitor);
         let x = m.x + (f32::from(p.x) * s + 0.001).floor() as i32;
         let y = m.y + (f32::from(p.y) * s + 0.001).floor() as i32;
         Some((x.clamp(self.screen.x, self.screen.right() - 1), y.clamp(self.screen.y, self.screen.bottom() - 1)))
@@ -138,8 +145,9 @@ impl Render for TransparentSelection {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
         let entity: Entity<Self> = cx.entity();
-        let s = window.scale_factor();
-        let monitor = self.slots.get(&window.window_handle().window_id()).map(|(m, _)| self.monitors[*m].bounds);
+        let slot = self.slots.get(&window.window_handle().window_id()).map(|(m, _)| *m);
+        let s = slot.map_or(window.scale_factor(), |m| self.pixels_per_point(m));
+        let monitor = slot.map(|m| self.monitors[m].bounds);
         // The selection in this window's pixels.
         let selection = monitor.filter(|_| self.selecting && Self::is_valid(&self.selection())).and_then(|m| {
             let r = self.selection();
