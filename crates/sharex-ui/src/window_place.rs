@@ -458,8 +458,12 @@ fn place(display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App, origin: im
 }
 
 /// A client size as Avalonia's Windows backend makes it at `scale` ([`client_length`] on each side), for a window placed
-/// some other way than [`centered`]: 570 at 125% is 712 device pixels high, where GPUI makes it 713 (#1436).
+/// some other way than [`centered`]: 570 at 125% is 712 device pixels high, where GPUI makes it 713 (#1436). Elsewhere
+/// `size` as it is, as [`centered`] leaves it there.
 pub fn client_size(size: Size<Pixels>, scale: f32) -> Size<Pixels> {
+    if !crate::sys::cuts_client_size() {
+        return size;
+    }
     gpui::size(gpui::px(client_length(f32::from(size.width), scale)), gpui::px(client_length(f32::from(size.height), scale)))
 }
 

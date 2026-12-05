@@ -45,8 +45,9 @@ pub(crate) fn display_metrics(display: DisplayId, visible: Bounds<Pixels>) -> Op
         if unsafe { AdjustWindowRectExForDpi(&mut frame, WS_OVERLAPPEDWINDOW, 0, 0, dpi) } == 0 {
             return None;
         }
-        // At the system's DPI, which is what Windows cuts a window to while it is created (and what the debug scale
-        // override leaves alone, as it does the frame).
+        // At the system's DPI, which is what Windows cut the window to while it was created under the debug scale
+        // override (which leaves it alone, as it does the frame). Not checked on a display really at another DPI, or
+        // with monitors at different DPIs, where Windows may cut at the window's own DPI.
         let max_track = unsafe { (GetSystemMetrics(SM_CXMAXTRACK), GetSystemMetrics(SM_CYMAXTRACK)) };
         let max_track = if max_track.0 > 0 && max_track.1 > 0 { max_track } else { (i32::MAX, i32::MAX) };
         Some(DisplayMetrics { area, scale, frame: (frame.right - frame.left, frame.bottom - frame.top), bottom_border: frame.bottom, max_track })

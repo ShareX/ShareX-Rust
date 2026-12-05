@@ -555,9 +555,6 @@ fn shown_cards(title: &str, cards: &[(bool, Vec<String>)], terms: &[String]) -> 
     cards.iter().map(|(panel, texts)| !panel || settings_nav::matches_terms(terms, std::iter::once(title).chain(texts.iter().map(String::as_str)))).collect()
 }
 
-/// Whether a page whose title is `title`, with its panels' search texts `panels`, matches every term: the text the
-/// page list searches is the title and the text of every available panel (`UpdateSearchText(string.Join(' ',
-/// pageSearchText))`).
 /// The margin to author under a page's title row so the first card starts where Avalonia puts it: the title's desired
 /// size is its row (the taller of the rounded line and icon, `line` and `icon`) with its bottom `margin` added, rounded
 /// up as a whole (`Layoutable.MeasureCore`), where GPUI rounds the margin on its own, half toward zero. At 125% the 14px
@@ -568,6 +565,9 @@ fn title_bottom_margin(line: f32, icon: f32, margin: f32, scale: f32) -> f32 {
     crate::layout_round::round_up(row + margin, scale) - row
 }
 
+/// Whether a page whose title is `title`, with its panels' search texts `panels`, matches every term: the text the
+/// page list searches is the title and the text of every available panel (`UpdateSearchText(string.Join(' ',
+/// pageSearchText))`).
 fn page_matches(title: &str, panels: &[Vec<String>], terms: &[String]) -> bool {
     settings_nav::matches_terms(terms, std::iter::once(title).chain(panels.iter().flatten().map(String::as_str)))
 }
