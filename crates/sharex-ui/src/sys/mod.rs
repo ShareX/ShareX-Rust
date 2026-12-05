@@ -142,6 +142,12 @@ pub(crate) fn display_metrics(display: gpui::DisplayId, visible: gpui::Bounds<gp
 /// (#422).
 pub(crate) const FILE_DRAG: bool = cfg!(any(windows, target_os = "linux", target_os = "freebsd"));
 
+/// Whether a window with its own title bar draws its own frame too ([`crate::own_frame`]): on X11 and Wayland, as
+/// Avalonia draws the frame of a window with `ExtendClientAreaToDecorationsHint` and `WindowDecorations="BorderOnly"` on
+/// X11 (and on Wayland, which it reaches through XWayland). Windows and macOS keep the system's frame around the title
+/// bar the window draws.
+pub(crate) const OWN_FRAME: bool = cfg!(any(target_os = "linux", target_os = "freebsd"));
+
 /// The system's drag rectangle in pixels, as Avalonia's `GetTapSize(PointerType.Mouse)` gives it: `SM_CXDRAG` and
 /// `SM_CYDRAG` on Windows, 4 x 4 elsewhere.
 pub(crate) fn drag_rectangle() -> (f32, f32) {

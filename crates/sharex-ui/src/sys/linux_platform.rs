@@ -8,6 +8,9 @@
 //! it is still unmapped (`super::x11::place_before_map`). Wayland passes straight through: the compositor places
 //! windows there.
 //!
+//! On X11 it also keeps the window manager hints of a window that can't be resized and of one that draws its own frame
+//! as Avalonia keeps them ([`X11Window`]).
+//!
 //! It also wraps GPUI's text system ([`LeftToRightTextSystem`]): cosmic-text takes a paragraph's direction from its
 //! first strong character, so an Arabic caption's trailing "..." went to the left; every paragraph is laid out left to
 //! right instead, as on Windows and in C# (`sys::bidi_layout`, #1294).
@@ -42,14 +45,16 @@ impl Platform for PlacingPlatform {
     fn open_window(&self, handle: AnyWindowHandle, options: WindowParams) -> anyhow::Result<Box<dyn PlatformWindow>> {
         let bounds = options.bounds;
         let (resizable, minimizable) = (options.is_resizable, options.is_minimizable);
+        let own_frame = matches!(options.window_decorations, Some(gpui::WindowDecorations::Client));
         let window = self.inner.open_window(handle, options)?;
         // A fixed size first, so placing the window keeps it in the size hints.
         let fixed = if resizable { None } else { super::x11::fixed_size_open(window.as_ref(), minimizable) };
+        let framed_by_self = if own_frame { super::x11::own_frame_open(window.as_ref()) } else { None };
         // GPUI maps the window after this returns (`Window::new` calls `map_window`).
         super::x11::place_before_map(window.as_ref(), bounds);
         super::x11::hide_before_map(window.as_ref(), bounds);
-        Ok(match fixed {
-            Some(id) => Box::new(FixedSizeWindow { inner: window, id }),
+        Ok(match fixed.or(framed_by_self) {
+            Some(id) => Box::new(X11Window { inner: window, id, fixed: fixed.is_some(), own_frame: framed_by_self.is_some() }),
             None => window,
         })
     }
@@ -358,46 +363,59 @@ impl PlatformTextSystem for LeftToRightTextSystem {
     }
 }
 
-/// A window opened with `is_resizable: false` on X11: GPUI's window, with its size hints fixed at its size
-/// (`super::x11::fixed_size_open`) before every resize and its `_MOTIF_WM_HINTS` those of a window that can't be
-/// resized, as Avalonia's X11 backend keeps them for a window with `CanResize="False"` (#1258). GPUI writes its own
-/// `_MOTIF_WM_HINTS` and resizes the window with no word to the size hints, so the calls that do are caught here; the
+/// A window on X11 whose window manager hints ShareX keeps as Avalonia's X11 backend keeps them: GPUI writes its own
+/// `_MOTIF_WM_HINTS` and resizes a window with no word to the size hints, so the calls that do are caught here; the
 /// rest passes through.
-struct FixedSizeWindow {
+/// - `fixed`: opened with `is_resizable: false`. Its size hints are fixed at its size (`super::x11::fixed_size_open`)
+///   before every resize, and its `_MOTIF_WM_HINTS` are those of a window that can't be resized, as Avalonia keeps them
+///   for a window with `CanResize="False"` (#1258).
+/// - `own_frame`: opened with client decorations (`crate::own_frame`). Its `_MOTIF_WM_HINTS` ask for no frame even
+///   where GPUI falls back to the window manager's (no compositor, or a window manager without `_GTK_FRAME_EXTENTS`), as
+///   Avalonia asks for none for a window with `WindowDecorations="BorderOnly"` (#1461).
+struct X11Window {
     inner: Box<dyn PlatformWindow>,
     id: u32,
+    fixed: bool,
+    own_frame: bool,
 }
 
-impl Drop for FixedSizeWindow {
+impl Drop for X11Window {
     fn drop(&mut self) {
-        super::x11::fixed_size_closed(self.id);
+        super::x11::window_closed(self.id);
     }
 }
 
-impl raw_window_handle::HasWindowHandle for FixedSizeWindow {
+impl raw_window_handle::HasWindowHandle for X11Window {
     fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
         self.inner.window_handle()
     }
 }
 
-impl raw_window_handle::HasDisplayHandle for FixedSizeWindow {
+impl raw_window_handle::HasDisplayHandle for X11Window {
     fn display_handle(&self) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
         self.inner.display_handle()
     }
 }
 
-impl PlatformWindow for FixedSizeWindow {
+impl PlatformWindow for X11Window {
     fn resize(&mut self, size: gpui::Size<gpui::Pixels>) {
-        // The device pixels GPUI's X11 backend asks for.
-        let device = size.to_device_pixels(self.inner.scale_factor());
-        super::x11::fixed_size_resize(self.id, (device.width.0, device.height.0));
+        if self.fixed {
+            // The device pixels GPUI's X11 backend asks for.
+            let device = size.to_device_pixels(self.inner.scale_factor());
+            super::x11::fixed_size_resize(self.id, (device.width.0, device.height.0));
+        }
         self.inner.resize(size)
     }
     fn request_decorations(&self, decorations: gpui::WindowDecorations) {
         self.inner.request_decorations(decorations);
-        // GPUI may fall back to the window manager's frame (no compositor): what it chose.
-        let framed = matches!(self.inner.window_decorations(), gpui::Decorations::Server);
-        super::x11::fixed_size_decorations(self.id, framed);
+        let draws_own = self.own_frame && matches!(decorations, gpui::WindowDecorations::Client);
+        if self.fixed {
+            // GPUI may fall back to the window manager's frame (no compositor): what it chose.
+            let framed = !draws_own && matches!(self.inner.window_decorations(), gpui::Decorations::Server);
+            super::x11::fixed_size_decorations(self.id, framed);
+        } else if draws_own {
+            super::x11::own_frame_decorations(self.id);
+        }
     }
     fn map_window(&mut self) -> anyhow::Result<()> {
         // The hints are on ShareX's connection, the map on GPUI's.
