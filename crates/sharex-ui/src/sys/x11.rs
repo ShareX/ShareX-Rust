@@ -816,24 +816,26 @@ fn composited(x: &X) -> bool {
     x.conn.get_selection_owner(x.compositor).ok().and_then(|c| c.reply().ok()).is_some_and(|r| r.owner != x11rb::NONE)
 }
 
-/// Cuts the window's bounding shape to `panels` (x, y, width, height in device pixels from the window's top left, and
-/// each one's corner radius in device pixels), with their corners cut round ([`rounded_rect`]): the window shows only
-/// them and takes the pointer only over them, the rest of the screen showing through and getting its own clicks. Done
-/// only without a compositing manager, where the window's transparent pixels would show black; with one the window
-/// stays whole, as it blends them, and as picom 12 left the windows under a shaped one black until they were damaged
-/// again (i3, 4 Dec 2026). Returns whether the window was cut.
+/// Cuts the window to `panels` (x, y, width, height in device pixels from the window's top left, and each one's corner
+/// radius in device pixels): it takes the pointer only over them, the rest of the screen getting its own clicks (#1410).
+/// Without a compositing manager its bounding shape is cut, with their corners cut round ([`rounded_rect`]), so it also
+/// shows only them, as its transparent pixels would show black (#1411). With one only its input shape is cut, square:
+/// the compositor blends the rest, and picom 12 left the windows under a window with a bounding shape black until they
+/// were damaged again (i3, 4 Dec 2026), while an input shape changes nothing it draws. Returns whether the window is an
+/// X window.
 pub fn set_shown_region(window: &Window, panels: &[(Rect, f32)]) -> bool {
     let Some((x, id)) = target(window) else { return false };
-    if composited(x) {
-        return false;
-    }
-    let rects: Vec<Rectangle> = panels
-        .iter()
-        .flat_map(|&(rect, radius)| rounded_rect(rect, radius))
+    let (kind, rects): (SK, Vec<Rect>) = if composited(x) {
+        (SK::INPUT, panels.iter().map(|&(rect, _)| rect).collect())
+    } else {
+        (SK::BOUNDING, panels.iter().flat_map(|&(rect, radius)| rounded_rect(rect, radius)).collect())
+    };
+    let rects: Vec<Rectangle> = rects
+        .into_iter()
         .filter(|r| r.2 > 0 && r.3 > 0)
         .map(|(rx, ry, w, h)| Rectangle { x: clamp_i16(rx), y: clamp_i16(ry), width: w.clamp(0, i32::from(u16::MAX)) as u16, height: h.clamp(0, i32::from(u16::MAX)) as u16 })
         .collect();
-    let sent = x.conn.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, id, 0, 0, &rects).is_ok();
+    let sent = x.conn.shape_rectangles(SO::SET, kind, ClipOrdering::UNSORTED, id, 0, 0, &rects).is_ok();
     if !sent || x.conn.flush().is_err() {
         log::warn!("shaping X window {id:#x} failed");
     }
@@ -884,10 +886,15 @@ pub(crate) fn rounded_rect(rect: Rect, radius: f32) -> Vec<Rect> {
     rects
 }
 
-/// Whether the pointer is over what the window shows, by the X server's own hit test, which follows its bounding shape
-/// and its place on the screen. `None` when it isn't an X window.
-pub fn pointer_over(window: &Window) -> Option<bool> {
-    let (x, id) = target(window)?;
+/// The X window id of `window`, for [`pointer_over`]. `None` when it isn't an X window.
+pub fn hit_id(window: &Window) -> Option<u32> {
+    window_id(window)
+}
+
+/// Whether the pointer is over what the X window `id` takes the pointer on, by the X server's own hit test, which
+/// follows its bounding and input shapes and its place on the screen. `None` without an X connection.
+pub fn pointer_over(id: u32) -> Option<bool> {
+    let x = x()?;
     let reply = x.conn.query_pointer(x.root).ok()?.reply().ok()?;
     Some(reply.child == id)
 }
