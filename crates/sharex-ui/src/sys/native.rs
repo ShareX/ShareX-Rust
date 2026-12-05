@@ -267,7 +267,29 @@ pub fn set_window_rect(window: &mut Window, rect: (i32, i32, i32, i32), cx: &mut
         // Without desktop coordinates, only the size follows, in the window's own scale.
         let _ = cx;
         let scale = window.scale_factor();
-        window.resize(gpui::size(gpui::px(rect.2 as f32 / scale), gpui::px(rect.3 as f32 / scale)));
+        resize_window(window, gpui::size(gpui::px(rect.2 as f32 / scale), gpui::px(rect.3 as f32 / scale)));
+    }
+}
+
+/// Resizes a window to `size` (logical pixels), as `Window::resize` does, so that the compositor takes the new size on
+/// Wayland too. There GPUI sends the new window geometry at once but gives the buffer its new size a moment later, and
+/// sway takes the geometry from the commit that sets it, clipped to that commit's buffer: a window that sizes to its
+/// content right after it opens (the editors' dialogs) stayed at its first height, cut off, while GPUI drew it at the new
+/// one. Once the window has drawn at `size`, the same size is asked for again, which sends the geometry with a buffer of
+/// that size.
+pub fn resize_window(window: &mut Window, size: gpui::Size<gpui::Pixels>) {
+    window.resize(size);
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if !super::x11::is_x11(window) {
+        // The first frame may still draw the old buffer (GPUI resizes it in a task of its own); the one after has it.
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, _| {
+                if window.viewport_size() == size {
+                    window.resize(size);
+                    window.refresh();
+                }
+            });
+        });
     }
 }
 
