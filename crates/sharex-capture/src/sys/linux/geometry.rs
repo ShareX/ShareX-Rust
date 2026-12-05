@@ -46,7 +46,8 @@ pub(crate) fn x_monitors() -> Option<Vec<XMonitor>> {
         .monitors
         .into_iter()
         .map(|m| {
-            let name = String::from_utf8_lossy(&conn.get_atom_name(m.name).ok()?.reply().ok()?.name).into_owned();
+            // A monitor without a name (atom none) still has its rectangle.
+            let name = conn.get_atom_name(m.name).ok().and_then(|c| c.reply().ok()).map(|r| String::from_utf8_lossy(&r.name).into_owned()).unwrap_or_default();
             let rect = PixelRect { x: m.x.into(), y: m.y.into(), width: m.width.into(), height: m.height.into() };
             Some(XMonitor { outputs: m.outputs, name, rect })
         })
@@ -88,7 +89,7 @@ pub(crate) fn apply_wayland(infos: &mut [MonitorInfo], outputs: &[Output]) {
     let names: Vec<&str> = infos.iter().map(|m| m.name.as_str()).collect();
     let output_names: Vec<&str> = outputs.iter().map(|o| o.name.as_str()).collect();
     let Some(order) = super::wayland::wlr_screencopy::match_outputs(&names, &output_names) else { return };
-    if order.iter().any(|&i| outputs[i].logical.2 == 0 || outputs[i].logical.3 == 0) {
+    if order.iter().any(|&i| outputs[i].logical.2 == 0 || outputs[i].logical.3 == 0 || outputs[i].pixels.0 == 0 || outputs[i].pixels.1 == 0) {
         return;
     }
     let max = order.iter().map(|&i| outputs[i].scale()).fold(0.0f64, f64::max);
@@ -115,7 +116,8 @@ pub(crate) fn from_xwayland(rect: PixelRect, x_monitors: &[XMonitor], infos: &[M
     };
     let pair = x_monitors
         .iter()
-        .filter_map(|x| infos.iter().find(|m| m.name == x.name || x.outputs.contains(&m.id)).map(|m| (x.rect, m.bounds)))
+        .filter(|x| x.rect.width > 0 && x.rect.height > 0)
+        .filter_map(|x| infos.iter().find(|m| (!x.name.is_empty() && m.name == x.name) || x.outputs.contains(&m.id)).map(|m| (x.rect, m.bounds)))
         .min_by_key(|(x, _)| distance(x));
     let Some((from, to)) = pair else { return rect };
     if from.width == 0 || from.height == 0 {

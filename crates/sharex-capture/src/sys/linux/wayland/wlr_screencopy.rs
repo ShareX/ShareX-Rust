@@ -57,7 +57,7 @@ pub(crate) fn capture(monitors: &[MonitorInfo]) -> Result<Frames> {
         // logical rectangles agree, and the composition resizes it.
         let same_output = monitor.logical == (r.position.x as f32, r.position.y as f32, r.size.width as f32, r.size.height as f32);
         ensure!(
-            same_output || size_matches(image.dimensions(), (monitor.bounds.width, monitor.bounds.height)),
+            image.width() > 0 && image.height() > 0 && (same_output || size_matches(image.dimensions(), (monitor.bounds.width, monitor.bounds.height))),
             "{}: frame {:?} does not fit the monitor {}x{}",
             monitor.name,
             image.dimensions(),

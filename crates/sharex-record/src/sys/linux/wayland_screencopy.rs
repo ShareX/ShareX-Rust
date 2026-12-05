@@ -82,15 +82,22 @@ struct OutputInfo {
     mode_w: u32,
     mode_h: u32,
     scale: i32,
+    /// Whether the output is turned a quarter, so its mode's width and height are the upright ones swapped.
+    turned: bool,
     /// The largest scale of all outputs, whose pixel grid the desktop is on (`sharex-capture` lays the monitors out the
     /// same way); 0.0 until [`set_grid_scale`] ran.
     grid_scale: f64,
 }
 
 impl OutputInfo {
+    /// The mode's size as the desktop sees the output, upright.
+    fn upright_mode(&self) -> (u32, u32) {
+        if self.turned { (self.mode_h, self.mode_w) } else { (self.mode_w, self.mode_h) }
+    }
+
     /// The output's own pixels per logical unit, 0.0 when unknown.
     fn own_scale(&self) -> f64 {
-        if self.has_logical { pixels_per_unit(self.logical_h, self.mode_h) } else { 0.0 }
+        if self.has_logical { pixels_per_unit(self.logical_h, self.upright_mode().1) } else { 0.0 }
     }
 
     /// Whether the output has fewer pixels than its place on the desktop, so its frames are resized into it.
@@ -100,8 +107,8 @@ impl OutputInfo {
 
     /// Where the output is on the desktop's pixel grid.
     fn physical_rect(&self) -> PixelRect {
-        if self.resampled() {
-            return grid_rect((self.logical_x, self.logical_y, self.logical_w, self.logical_h), (self.mode_w, self.mode_h), self.grid_scale);
+        if self.grid_scale > 0.0 && self.has_logical && self.logical_w > 0 && self.logical_h > 0 {
+            return grid_rect((self.logical_x, self.logical_y, self.logical_w, self.logical_h), self.upright_mode(), self.grid_scale);
         }
         let w = if self.mode_w > 0 {
             self.mode_w
@@ -359,6 +366,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for WaylandState {
                         mode_w: 0,
                         mode_h: 0,
                         scale: 1,
+                        turned: false,
                         grid_scale: 0.0,
                     });
                 }
@@ -432,9 +440,15 @@ impl Dispatch<wl_output::WlOutput, u32> for WaylandState {
             return;
         };
         match event {
-            wl_output::Event::Geometry { x, y, .. } if !out.has_logical => {
-                out.logical_x = x;
-                out.logical_y = y;
+            wl_output::Event::Geometry { x, y, transform, .. } => {
+                if let WEnum::Value(t) = transform {
+                    use wl_output::Transform;
+                    out.turned = matches!(t, Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270);
+                }
+                if !out.has_logical {
+                    out.logical_x = x;
+                    out.logical_y = y;
+                }
             }
             wl_output::Event::Mode {
                 flags,
@@ -812,6 +826,7 @@ impl WaylandScreencopyCapturer {
             fill_opaque_black(dst_bgra);
         }
 
+        let intersecting_len = intersecting.len();
         for sess_idx in intersecting {
             let output = &self.state.outputs[self.ext_sessions[sess_idx].output_idx];
             let (out_rect, resampled) = (output.physical_rect(), output.resampled());
@@ -906,7 +921,8 @@ impl WaylandScreencopyCapturer {
                 let (w, h, stride) = ext_sess.last_dims;
                 let pixels = &buf.mmap[..];
                 if resampled {
-                    if self.state.outputs.len() == 1 || dst_rect_inside(dst_rect, out_rect) {
+                    // One output: nothing cleared the rest of the region yet.
+                    if intersecting_len == 1 {
                         fill_opaque_black(dst_bgra);
                     }
                     blit_scaled_to_bgra(pixels, w, h, stride, frame_fmt, false, out_rect, dst_rect, dst_bgra);
