@@ -216,6 +216,19 @@ pub fn overlay_takes_keys(style: OverlayStyle, focus: bool) -> bool {
     focus || style == OverlayStyle::LayerShell
 }
 
+/// The order in which a tool opens its `count` overlays, as monitor indices. Layer-shell: the activated one
+/// (`focus`, the pointer's monitor) last, as sway and KWin keep the keyboard on the last overlay to map and don't
+/// move it to another `Exclusive` one on a click (sway), so it lands where the user starts, e.g. typing into Region
+/// capture's text box there. Elsewhere monitor order, as before.
+pub fn overlay_open_order(style: OverlayStyle, count: usize, focus: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..count).collect();
+    if style == OverlayStyle::LayerShell && focus < count {
+        order.retain(|&i| i != focus);
+        order.push(focus);
+    }
+    order
+}
+
 /// Options for one monitor's overlay window. `focus`: the window is activated ([`overlay_takes_keys`]).
 pub fn overlay_window_options(style: OverlayStyle, bounds: Bounds<Pixels>, display_id: Option<gpui::DisplayId>, focus: bool) -> WindowOptions {
     // A layer surface gets a real size: GPUI also sizes its wp_viewport from it, and a 0x0 viewport is a protocol
@@ -419,6 +432,23 @@ mod overlay_style_tests {
         for style in [OverlayStyle::Fullscreen, OverlayStyle::Windowed] {
             assert!(overlay_takes_keys(style, true));
             assert!(!overlay_takes_keys(style, false));
+        }
+    }
+
+    #[test]
+    fn layer_shell_overlays_open_the_pointers_last() {
+        // The compositor keeps the keyboard on the last layer surface to map, so the pointer's overlay opens last.
+        assert_eq!(overlay_open_order(OverlayStyle::LayerShell, 3, 0), vec![1, 2, 0]);
+        assert_eq!(overlay_open_order(OverlayStyle::LayerShell, 3, 1), vec![0, 2, 1]);
+        assert_eq!(overlay_open_order(OverlayStyle::LayerShell, 3, 2), vec![0, 1, 2]);
+        assert_eq!(overlay_open_order(OverlayStyle::LayerShell, 1, 0), vec![0]);
+        assert_eq!(overlay_open_order(OverlayStyle::LayerShell, 0, 0), Vec::<usize>::new());
+        // An index past the end (no such monitor) keeps monitor order.
+        assert_eq!(overlay_open_order(OverlayStyle::LayerShell, 2, 5), vec![0, 1]);
+        // X11, macOS, Windows: monitor order, as before.
+        for style in [OverlayStyle::Fullscreen, OverlayStyle::Windowed] {
+            assert_eq!(overlay_open_order(style, 3, 0), vec![0, 1, 2]);
+            assert_eq!(overlay_open_order(style, 3, 2), vec![0, 1, 2]);
         }
     }
 

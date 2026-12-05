@@ -13,7 +13,7 @@ pub mod selection;
 mod transparent;
 
 pub use transparent::select_transparent_region;
-pub use overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_displays, match_monitors, overlay_bounds, overlay_style, overlay_takes_keys, overlay_window_kind, overlay_window_options, session_is_wayland, OverlayStyle};
+pub use overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_displays, match_monitors, overlay_bounds, overlay_open_order, overlay_style, overlay_takes_keys, overlay_window_kind, overlay_window_options, session_is_wayland, OverlayStyle};
 
 use gpui::{
     canvas, div, point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Corners, CursorStyle,
@@ -2150,7 +2150,8 @@ fn start_with(
     let wayland = session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref());
     let mut style = overlay_style(std::env::consts::OS, wayland);
     let x_screens = displays_are_x_screens(std::env::consts::OS, wayland);
-    for (index, monitor) in monitors.iter().enumerate() {
+    for (position, index) in overlay_open_order(style, monitors.len(), cursor_monitor).into_iter().enumerate() {
+        let monitor = &monitors[index];
         let display = matched[index].map(|i| &displays[i]);
         let bounds = overlay_bounds(monitor.logical, display.map(|d| d.bounds()), x_screens);
         // Layer surfaces: the output's logical size (`monitor.logical`, never 0x0). GPUI's `wl_output` bounds use
@@ -2180,7 +2181,7 @@ fn start_with(
             })
         };
         let opened = match open(style, cx) {
-            Err(e) if style == OverlayStyle::LayerShell && index == 0 && layer_shell_unsupported(&e) => {
+            Err(e) if style == OverlayStyle::LayerShell && position == 0 && layer_shell_unsupported(&e) => {
                 // A compositor without wlr-layer-shell (GNOME): every overlay becomes a normal window, so the
                 // capture is never half layer-shell and half toplevel.
                 eprintln!("layer-shell overlay unavailable ({e}); falling back to normal windows");

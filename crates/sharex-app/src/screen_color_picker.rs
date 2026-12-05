@@ -18,7 +18,7 @@ use gpui::{
 use sharex_capture::MonitorInfo;
 use sharex_core::settings::{ScreenColorPickerOptions, TaskSettings};
 use sharex_l10n::{main as m, tr};
-use sharex_region::overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_monitors, overlay_bounds, overlay_style, overlay_takes_keys, overlay_window_options, session_is_wayland, OverlayStyle};
+use sharex_region::overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_monitors, overlay_bounds, overlay_open_order, overlay_style, overlay_takes_keys, overlay_window_options, session_is_wayland, OverlayStyle};
 use sharex_theme::Rgba8;
 use sharex_tools::screen_color_picker::{self as picker, FrozenScreen, PickResult, MAGNIFIER_PIXEL_COUNT};
 use sharex_ui::{hsla, Theme};
@@ -411,7 +411,8 @@ fn try_open(options: ScreenColorPickerOptions, done: Done, cx: &mut App) -> Resu
     let displays = cx.displays();
     let matched = match_monitors(&monitors, &displays);
     let title = tr(m::ScreenColorPicker);
-    for (index, monitor) in monitors.iter().enumerate() {
+    for (position, index) in overlay_open_order(style, monitors.len(), focused).into_iter().enumerate() {
+        let monitor = &monitors[index];
         let display = matched[index].map(|i| &displays[i]);
         let bounds = overlay_bounds(monitor.logical, display.map(|d| d.bounds()), x_screens);
         let display_id = display.map(|d| d.id());
@@ -434,7 +435,7 @@ fn try_open(options: ScreenColorPickerOptions, done: Done, cx: &mut App) -> Resu
             })
         };
         let opened = match open(style, cx) {
-            Err(e) if style == OverlayStyle::LayerShell && index == 0 && layer_shell_unsupported(&e) => {
+            Err(e) if style == OverlayStyle::LayerShell && position == 0 && layer_shell_unsupported(&e) => {
                 // A compositor without wlr-layer-shell (GNOME): normal windows over each monitor.
                 log::warn!("screen color picker: layer-shell overlay unavailable ({e}); falling back to normal windows");
                 style = OverlayStyle::Windowed;
