@@ -32,5 +32,6 @@ pub fn open(files: Vec<PathBuf>, task: Option<TaskSettings>, cx: &mut App) {
         let task = task.unwrap_or_else(|| AppState::get(cx).default_task_settings());
         let services = services(&task, cx);
         sharex_pixel_editor_ui::show(services, files, cx);
+        crate::photo_editor::bring_app_forward(cx);
     });
 }
