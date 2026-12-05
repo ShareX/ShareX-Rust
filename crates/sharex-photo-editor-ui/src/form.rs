@@ -182,6 +182,11 @@ pub struct FormView {
     /// Each row's height as laid out last frame, by row index (a hidden row keeps its last one), for where the rows and
     /// their labels go at 125% and 150%.
     heights: sharex_ui::layout_round::Measured,
+    /// The form's own width as laid out last frame, for where Avalonia's `Grid` ends the control column at 125%.
+    width: sharex_ui::layout_round::Measured,
+    /// The sections that are a nested `Form()` added whole to the form's own grid (`AddFull(form, inner)`), as wide as
+    /// its two columns; the others are as wide as the form (a `Form()` beside it in a `StackPanel`).
+    nested: Vec<usize>,
 }
 
 /// Runs a key as the window's shortcut, true when it was one.
@@ -191,7 +196,7 @@ impl FormView {
     /// A form filled by `build`, in the dialog's window.
     pub fn build(window: &mut Window, cx: &mut App, build: impl FnOnce(&mut FormView, &mut Window, &mut Context<FormView>)) -> Entity<FormView> {
         cx.new(|cx| {
-            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_widths: Vec::new(), section: 0, next_gap: None, next_after_panel: false, images: Vec::new(), shortcuts: None, heights: Default::default() };
+            let mut form = FormView { rows: Vec::new(), changed: Vec::new(), open_combo: None, focus_first: None, focus_on_open: None, focus_first_area: None, label_widths: Vec::new(), section: 0, next_gap: None, next_after_panel: false, images: Vec::new(), shortcuts: None, heights: Default::default(), width: Default::default(), nested: Vec::new() };
             build(&mut form, window, cx);
             form
         })
@@ -381,10 +386,19 @@ impl FormView {
         self.rows.len()
     }
 
-    /// The label column the next rows' labels go in: 0 is the form's own, another a nested `Form()` added to it whole
-    /// (`AddFull(form, inner)`), its column as wide as its own widest label.
+    /// The label column the next rows' labels go in: 0 is the form's own, another a `Form()` of its own beside it (in a
+    /// `StackPanel` with it), its column as wide as its own widest label.
     pub fn section(&mut self, section: usize) {
         self.section = section;
+    }
+
+    /// [`section`](Self::section) for a nested `Form()` added whole to the form's own grid (`AddFull(form, inner)`): it
+    /// is as wide as the grid's two columns and the spacing, which at 125% can be a device pixel more than the form.
+    pub fn nested_section(&mut self, section: usize) {
+        self.section = section;
+        if !self.nested.contains(&section) {
+            self.nested.push(section);
+        }
     }
 
     /// `gap` above the next row instead of the form's row spacing (a control in a `StackPanel` with the form).
@@ -959,6 +973,18 @@ impl Render for FormView {
         let heights: Option<Vec<f32>> = shown.iter().map(|i| self.heights.size(*i)).collect();
         let after_panel: Vec<bool> = shown.iter().map(|i| self.rows[*i].after_panel).collect();
         let placed = heights.as_deref().map(|h| row_offsets(h, &spacings, &after_panel, scale));
+        // Each label column's grid, from the form's width laid out last frame: where its control column starts and how
+        // wide it is, as Avalonia's `Grid` arranges an `Auto,*` grid. At 125% that column ends a device pixel before
+        // or after the form's end by the label column's width, where a flex row ends at it (#1407).
+        let form_width = self.width.size(0);
+        let own = |section: usize, available: f32| sharex_ui::layout_round::auto_star(label_widths.get(section).copied().unwrap_or(0.0), COLUMN_GAP, available, scale);
+        let grids: Vec<Option<sharex_ui::layout_round::AutoStar>> = (0..label_widths.len())
+            .map(|section| {
+                let width = form_width?;
+                let available = if self.nested.contains(&section) { own(0, width).span } else { width };
+                Some(own(section, available))
+            })
+            .collect();
         let rows: Vec<AnyElement> = shown
             .into_iter()
             .enumerate()
@@ -969,10 +995,15 @@ impl Render for FormView {
                 let height = heights.as_ref().map(|h| h[k]);
                 let row = match self.rows[i].label.clone() {
                     Some(label) => {
-                        let label_width = label_widths.get(self.rows[i].section).copied().unwrap_or(0.0);
+                        let section = self.rows[i].section;
+                        let label_width = label_widths.get(section).copied().unwrap_or(0.0);
                         // The control's column starts after the label's and the spacing, the origin rounded (halves to
-                        // even): at 125% 10px is 12 or 13 device pixels by the label column's width.
-                        let column_gap = sharex_ui::layout_round::margin_at(label_width, COLUMN_GAP, scale);
+                        // even): at 125% 10px is 12 or 13 device pixels by the label column's width. It ends where the
+                        // grid ends it, which can be a device pixel inside the form or past it.
+                        let (column_gap, column_end) = match grids.get(section).copied().flatten().zip(form_width) {
+                            Some((grid, width)) => (grid.start - label_width, width - grid.start - grid.width),
+                            None => (sharex_ui::layout_round::margin_at(label_width, COLUMN_GAP, scale), 0.0),
+                        };
                         // The label is centred in its row (`VerticalAlignment.Center`), its origin rounded from the row's
                         // start, as Avalonia arranges it: at 150% 4.5 device pixels is 4 in one row and 5 in the next.
                         // Until the rows are measured, flex centres it.
@@ -986,7 +1017,7 @@ impl Render for FormView {
                             .flex()
                             .items_center()
                             .child(label)
-                            .child(div().flex_1().min_w_0().ml(px(column_gap)).flex().child(control))
+                            .child(div().flex_1().min_w_0().ml(px(column_gap)).mr(px(column_end)).flex().child(control))
                             .child(self.heights.probe(i, false))
                             .into_any_element()
                     }
@@ -996,7 +1027,7 @@ impl Render for FormView {
             })
             .collect();
         let trailing = placed.as_ref().map_or(0.0, |(_, _, trailing)| *trailing);
-        div().flex().flex_col().pb(px(trailing)).children(rows)
+        div().relative().flex().flex_col().pb(px(trailing)).children(rows).child(self.width.probe(0, true))
     }
 }
 

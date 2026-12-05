@@ -508,14 +508,15 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
         });
     };
     // A combo that shows one group of rows at a time (`Build()` on `SelectionChanged`). The groups' rows come after
-    // it, in a nested form of their own (section 1), and are handed back through the returned cell.
-    let grouped = |form: &mut FormView, label: Key, names: Vec<SharedString>, initial: usize| -> (Rc<Cell<usize>>, Rc<RefCell<Vec<Vec<usize>>>>) {
+    // it, in a form of their own (section 1), `nested` in the combo's grid (`AddFull(form, inner)`) or beside it, and
+    // are handed back through the returned cell.
+    let grouped = |form: &mut FormView, label: Key, names: Vec<SharedString>, initial: usize, nested: bool| -> (Rc<Cell<usize>>, Rc<RefCell<Vec<Vec<usize>>>>) {
         let selected = Rc::new(Cell::new(initial));
         let row = form.combo(tr(label), names, selected.clone());
         let groups: Rc<RefCell<Vec<Vec<usize>>>> = Rc::default();
         let (for_change, chosen) = (groups.clone(), selected.clone());
         form.on_change(row, move |form, _, cx| show_groups(form, &for_change.borrow(), chosen.get(), cx));
-        form.section(1);
+        if nested { form.nested_section(1) } else { form.section(1) }
         (selected, groups)
     };
     match kind {
@@ -543,7 +544,7 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
             // The tone combo, then the three sliders of the chosen tone (midtones at first).
             let ranges = ["shadows", "midtones", "highlights"];
             let names = vec![tr(s::AdjustmentEditor_Shadows).into(), tr(s::AdjustmentEditor_Midtones).into(), tr(s::AdjustmentEditor_Highlights).into()];
-            let (selected, cell) = grouped(form, s::AdjustmentEditor_ToneColon, names, 1);
+            let (selected, cell) = grouped(form, s::AdjustmentEditor_ToneColon, names, 1, true);
             let mut groups = Vec::new();
             for range in ranges {
                 let rows = vec![
@@ -579,7 +580,7 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
         }
         AdjustmentKind::ChannelMixer => {
             let names = vec![tr(s::AdjustmentEditor_Red).into(), tr(s::AdjustmentEditor_Green).into(), tr(s::AdjustmentEditor_Blue).into()];
-            let (selected, cell) = grouped(form, s::AdjustmentEditor_OutputChannelColon, names, 0);
+            let (selected, cell) = grouped(form, s::AdjustmentEditor_OutputChannelColon, names, 0, true);
             let mut groups = Vec::new();
             for output in ["r", "g", "b"] {
                 let mut rows = Vec::new();
@@ -654,7 +655,7 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
             .iter()
             .map(|k| tr(*k).into())
             .collect();
-            let (selected, cell) = grouped(form, s::AdjustmentEditor_ColorsColon, names, 0);
+            let (selected, cell) = grouped(form, s::AdjustmentEditor_ColorsColon, names, 0, true);
             let groups_keys = ["reds", "yellows", "greens", "cyans", "blues", "magentas", "whites", "neutrals", "blacks"];
             let mut groups = Vec::new();
             for group in groups_keys {
@@ -673,7 +674,7 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
             let channels = ["rgb", "r", "g", "b"];
             let histograms = histograms.unwrap_or([[0; 256]; 4]);
             let names = vec!["RGB".into(), tr(s::AdjustmentEditor_Red).into(), tr(s::AdjustmentEditor_Green).into(), tr(s::AdjustmentEditor_Blue).into()];
-            let (selected, cell) = grouped(form, s::AdjustmentEditor_ChannelColon, names, 0);
+            let (selected, cell) = grouped(form, s::AdjustmentEditor_ChannelColon, names, 0, false);
             // The histogram follows the channel.
             form.section(0);
             form.gap_before_next(6.0);

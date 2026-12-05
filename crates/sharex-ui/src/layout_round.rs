@@ -110,6 +110,93 @@ pub fn grid_tracks(sizes: &[f32], available: f32, scale: f32) -> Vec<f32> {
     device.iter().map(|d| (*d / f64::from(scale)) as f32).collect()
 }
 
+/// Where a `Grid` of an `Auto` column and a `*` one (`ColumnDefinitions="Auto,*"`) puts the star column, in logical
+/// pixels from the grid's start, each a whole number of device pixels. See [`auto_star`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AutoStar {
+    /// Where a child of the star column starts (its slot's start, rounded as `ArrangeCore` rounds an origin).
+    pub start: f32,
+    /// How wide a stretched child of the star column is.
+    pub width: f32,
+    /// How wide a stretched child spanning both columns is (`Grid.ColumnSpan = 2`).
+    pub span: f32,
+}
+
+/// The star column of a `Grid` with `ColumnDefinitions="Auto,*"` and `ColumnSpacing` `spacing`, arranged `available`
+/// wide, its `Auto` column `auto` wide (its widest child, a whole number of device pixels), as Avalonia 12 arranges it
+/// with layout rounding (`Grid.SetFinalSize`, then `Layoutable.ArrangeCore`). The grid hands its columns `available` less
+/// the spacing and rounds each to the nearest device pixel; when they then miss that length it moves a device pixel at
+/// a time, from the column rounded up the most (when over) or down the most (when under), and so when the spacing
+/// leaves half a device pixel (10px at 125% in a dialog an even number of device pixels wide) the star column comes out
+/// half a pixel short or long by which way it first rounded, and its child's origin, rounded on its own, doesn't make
+/// up for it: at 125% in a 560 device pixel form the star column ends at 559 after a label column an even number of
+/// device pixels wide and at 561 after an odd one, where a flex row ends at 560 (#1407). At 100% and 150% the spacing
+/// is whole device pixels and the column ends at `available`.
+pub fn auto_star(auto: f32, spacing: f32, available: f32, scale: f32) -> AutoStar {
+    let s = f64::from(scale);
+    // The lengths as Avalonia holds them: device pixels over the scale, in doubles.
+    let auto = (f64::from(auto) * s).round() / s;
+    let available = (f64::from(available) * s).round() / s;
+    let spacing = f64::from(spacing);
+    let final_size = available - spacing;
+    let star = (final_size - auto).max(0.0);
+    // `LayoutHelper.RoundLayoutValue`: .NET's `Math.Round`, halves to even.
+    let round = |v: f64| (v * s).round_ties_even() / s;
+    let mut sizes = [round(auto), round(star)];
+    let errors = [sizes[0] - auto, sizes[1] - star];
+    // A track never shrinks under its content: the `Auto` column under its widest child, the star one under nothing
+    // here (a form's controls ask for far less than the room it has).
+    let mins = [auto, 0.0];
+    let total = sizes[0] + sizes[1];
+    if !are_close(total, final_size) {
+        // `RoundingErrorIndexComparer`: rounding errors ascending.
+        let mut order = [0usize, 1];
+        order.sort_by(|a, b| errors[*a].total_cmp(&errors[*b]));
+        let step = 1.0 / s;
+        let mut sum = total;
+        if total > final_size {
+            for &i in order.iter().rev() {
+                if !(sum > final_size && !are_close(sum, final_size)) {
+                    break;
+                }
+                let v = (sizes[i] - step).max(mins[i]);
+                if v < sizes[i] {
+                    sum -= step;
+                }
+                sizes[i] = v;
+            }
+        } else {
+            for &i in order.iter() {
+                if !(sum < final_size && !are_close(sum, final_size)) {
+                    break;
+                }
+                let v = (sizes[i] + step).max(mins[i]);
+                if v > sizes[i] {
+                    sum += step;
+                }
+                sizes[i] = v;
+            }
+        }
+    }
+    // `FinalOffset`: the column before and the spacing; the child's origin rounded, its stretched size rounded up.
+    let offset = sizes[0] + spacing;
+    let start = round(offset);
+    let up = |v: f64| ((v * 1e8).trunc() / 1e8 * s).ceil() / s;
+    // `GetFinalSizeForRange` adds from the last column back, each with the spacing, from minus one spacing.
+    let span = ((-spacing + spacing + sizes[1]) + spacing) + sizes[0];
+    AutoStar { start: start as f32, width: up(sizes[1]) as f32, span: up(span) as f32 }
+}
+
+/// `MathUtilities.AreClose`: equal within a few `double` epsilons of their size.
+fn are_close(a: f64, b: f64) -> bool {
+    if a == b {
+        return true;
+    }
+    let eps = (a.abs() + b.abs() + 10.0) * f64::EPSILON;
+    let delta = a - b;
+    -eps < delta && eps > delta
+}
+
 /// The sizes of a row's or column's children as GPUI laid them out on the last frame, for the [`stack`] gaps between
 /// them where a child's size depends on its content (a button's text). Keep one in the view, put a [`Measured::probe`]
 /// in each child and author the gaps from [`Measured::gaps`]: a child's size doesn't depend on the gaps, so the second
@@ -288,7 +375,26 @@ pub fn center(space: f32, child: f32, scale: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{center, content_offset, grid_columns, grid_tracks, margin_at, round, round_up, stack, Measured};
+    use super::{auto_star, center, content_offset, grid_columns, grid_tracks, margin_at, round, round_up, stack, AutoStar, Measured};
+
+    #[test]
+    fn a_star_column_misses_a_half_pixel_by_how_it_rounded() {
+        let dp = |a: AutoStar, s: f32| ((a.start * s).round(), (a.width * s).round(), (a.span * s).round());
+        // A filter's form at 125%: 480 wide less 2 x 16 is 560 device pixels, ColumnSpacing 10 (12.5). After a label
+        // column of 60 device pixels the star column starts at 72 and is 487 wide, ending at 559; after 61 it starts at
+        // 74 and is 487 wide, ending at 561 (C#'s Gaussian Blur and Brightness/Contrast, #1407). A row spanning both
+        // columns is the columns and the spacing rounded up: 560 and 561.
+        assert_eq!(dp(auto_star(60.0 / 1.25, 10.0, 448.0, 1.25), 1.25), (72.0, 487.0, 560.0));
+        assert_eq!(dp(auto_star(61.0 / 1.25, 10.0, 448.0, 1.25), 1.25), (74.0, 487.0, 561.0));
+        // A 420 wide dialog (485 device pixels) ends at its padding whatever the label.
+        for label in 40..160 {
+            let a = auto_star(label as f32 / 1.25, 10.0, 388.0, 1.25);
+            assert_eq!(((a.start + a.width) * 1.25).round(), 485.0, "label {label}");
+        }
+        // At 100% and 150% the spacing is whole device pixels: the column ends at the form's end.
+        assert_eq!(auto_star(48.0, 10.0, 448.0, 1.0), AutoStar { start: 58.0, width: 390.0, span: 448.0 });
+        assert_eq!(dp(auto_star(61.0 / 1.5, 10.0, 448.0, 1.5), 1.5), (76.0, 596.0, 672.0));
+    }
 
     #[test]
     fn a_grid_hands_its_half_pixel_to_the_first_row() {
