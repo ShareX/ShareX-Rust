@@ -96,6 +96,14 @@ fn x() -> Option<&'static X> {
     .as_ref()
 }
 
+/// Opens [`x`]'s connection now on GPUI's X11 backend, so that the X screen's width it keeps is the one GPUI's display
+/// was sized from at start-up, not the width after a later RandR resize ([`desktop_scale`]).
+pub(crate) fn connect_early() {
+    if x11_session() {
+        let _ = x();
+    }
+}
+
 /// Whether GPUI runs on X11 here: it takes Wayland when the session names a Wayland display.
 pub(crate) fn x11_session() -> bool {
     is_x11_session(std::env::var_os("DISPLAY").as_deref(), std::env::var_os("WAYLAND_DISPLAY").as_deref())

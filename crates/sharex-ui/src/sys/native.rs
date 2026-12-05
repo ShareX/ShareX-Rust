@@ -549,6 +549,14 @@ impl TakenKeyboard {
     }
 }
 
+/// Opens the app's own X connection as GPUI starts, on its X11 backend, so [`x11_desktop_scale`] compares the X screen
+/// with GPUI's display at the same size even when RandR resizes the screen before the first overlay opens. Nothing
+/// elsewhere.
+pub fn connect_x11_early() {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    super::x11::connect_early();
+}
+
 /// Desktop pixels a GPUI pixel on GPUI's X11 display `display`, which is an X screen: the screen's width over the
 /// display's, as GPUI divides the one by its own scale. `None` without an X connection, and off Linux and FreeBSD. Only
 /// meaningful where GPUI's displays are X screens (its X11 backend), so callers check that first.

@@ -136,8 +136,8 @@ pub fn monitors_in_gpui_units(monitors: &mut [sharex_capture::MonitorInfo], cx: 
     if !displays_are_x_screens(std::env::consts::OS, wayland) {
         return;
     }
-    let display = cx.primary_display().or_else(|| cx.displays().first().cloned());
-    if let Some(scale) = display.and_then(|d| sharex_ui::native::x11_desktop_scale(d.bounds())) {
+    // GPUI's primary display is the default X screen, the one the app's own X connection measures.
+    if let Some(scale) = cx.primary_display().and_then(|d| sharex_ui::native::x11_desktop_scale(d.bounds())) {
         rescale_monitors(monitors, scale);
     }
 }
@@ -424,7 +424,8 @@ mod overlay_style_tests {
         // X screen is 3840x1080, GPUI's display 1920x540, and xcap's logical rects are the device pixels.
         let mut m = [monitor((0, 0, 1920, 1080), 1.0, (0.0, 0.0, 1920.0, 1080.0)), monitor((1920, 0, 1920, 1080), 1.0, (1920.0, 0.0, 1920.0, 1080.0))];
         let logical: Vec<_> = m.iter().map(|m| m.logical).collect();
-        assert_eq!(overlays(&logical, &[(0.0, 0.0, 1920.0, 540.0)], true), vec![rect(0.0, 0.0, 1920.0, 1080.0), rect(1920.0, 0.0, 1920.0, 1080.0)]);
+        // Before: the monitor at 0,0 pairs with the display by origin and takes it whole; the other is twice too big.
+        assert_eq!(overlays(&logical, &[(0.0, 0.0, 1920.0, 540.0)], true), vec![rect(0.0, 0.0, 1920.0, 540.0), rect(1920.0, 0.0, 1920.0, 1080.0)]);
         rescale_monitors(&mut m, 2.0);
         assert_eq!((m[0].logical, m[1].logical), ((0.0, 0.0, 960.0, 540.0), (960.0, 0.0, 960.0, 540.0)));
         assert_eq!((m[0].scale_factor, m[1].scale_factor), (2.0, 2.0));
@@ -438,11 +439,11 @@ mod overlay_style_tests {
 
     #[test]
     fn monitors_at_gpuis_scale_stay_exactly_as_they_are() {
-        // Xft.dpi 144: xcap rounds 1707.0 for 2560 / 1.5, and that is kept to the pixel, as is a scale a float's
+        // Xft.dpi 144: xcap truncates 2560 / 1.5 to 1706, and that is kept to the pixel, as is a scale a float's
         // rounding away (GPUI's scale is the screen width over the display's width).
-        let mut m = [monitor((0, 0, 2560, 1440), 1.5, (0.0, 0.0, 1707.0, 960.0)), monitor((2560, 0, 2560, 1440), 1.5, (1707.0, 0.0, 1707.0, 960.0))];
+        let mut m = [monitor((0, 0, 2560, 1440), 1.5, (0.0, 0.0, 1706.0, 960.0)), monitor((2560, 0, 2560, 1440), 1.5, (1706.0, 0.0, 1706.0, 960.0))];
         rescale_monitors(&mut m, 5120.0 / (5120.0 / 1.5));
-        assert_eq!((m[0].logical, m[1].logical), ((0.0, 0.0, 1707.0, 960.0), (1707.0, 0.0, 1707.0, 960.0)));
+        assert_eq!((m[0].logical, m[1].logical), ((0.0, 0.0, 1706.0, 960.0), (1706.0, 0.0, 1706.0, 960.0)));
         // Not a usable scale: nothing changes.
         for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
             let mut m = [monitor((0, 0, 1920, 1080), 1.0, (0.0, 0.0, 1920.0, 1080.0))];
