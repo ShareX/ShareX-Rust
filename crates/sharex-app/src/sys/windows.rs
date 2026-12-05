@@ -241,13 +241,14 @@ pub fn show_later(native_handle: isize, how: Visibility, cx: &gpui::App) {
 
 /// The way to move a GPUI window from inside an app update (an `open_window` builder, a window update or an event)
 /// (#416): moves it over `rect` (desktop pixels; where it is when `None`) in front of everything, without activating
-/// it unless `activate`, and applies a style change (`SWP_FRAMECHANGED`), right after the update. GPUI's `WM_MOVE` and
+/// it unless `activate` (top-most, or only in front when not `topmost`), and applies a style change
+/// (`SWP_FRAMECHANGED`), right after the update. GPUI's `WM_MOVE` and
 /// `WM_SIZE` handlers update the app: inside the update they fail ("RefCell already borrowed"), so GPUI drops the new
 /// size and keeps drawing the old one, and on another monitor it aborts ShareX. Even a style change alone resizes the
 /// client area, and an activation reports the modifier keys, so nothing here happens before the update is done.
-pub fn place_popup(native_handle: isize, rect: Option<super::DesktopRect>, activate: bool, cx: &gpui::App) {
+pub fn place_popup(native_handle: isize, rect: Option<super::DesktopRect>, activate: bool, topmost: bool, cx: &gpui::App) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IsWindow, SetForegroundWindow, SetWindowPos, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        IsWindow, SetForegroundWindow, SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     };
     if native_handle == 0 {
         return;
@@ -262,7 +263,7 @@ pub fn place_popup(native_handle: isize, rect: Option<super::DesktopRect>, activ
             unsafe {
                 // The window may be gone by then.
                 if IsWindow(h) != 0 {
-                    SetWindowPos(h, HWND_TOPMOST, x, y, w, hgt, flags);
+                    SetWindowPos(h, if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST }, x, y, w, hgt, flags);
                     if activate {
                         SetForegroundWindow(h);
                     }
