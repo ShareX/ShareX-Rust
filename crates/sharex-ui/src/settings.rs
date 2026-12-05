@@ -1331,7 +1331,7 @@ impl SettingsView {
                     })
                     // `MeasureCore` rounds the `MinWidth` up to device pixels with the rest of the size: 250 is 313 at
                     // 125%, where GPUI would draw 312.5 and put the border and the chevron a pixel left (#1436).
-                    .min_w(px(crate::layout_round::round_up(*min_width, crate::border::scale())))
+                    .min_w(px(crate::layout_round::round_up(*min_width, window.scale_factor())))
                     // Without a label the button stretches (`TaskFlagsMenu`, `HorizontalAlignment.Stretch`).
                     .when(label.is_none(), |b| b.flex_1())
                     // `Button.form-control`: the base `Button` height (40) with `ControlPadding` (8,4), which follows
@@ -1983,8 +1983,13 @@ impl Render for SettingsView {
                     .relative()
                     .h(px((24.0 + d.settings_search_padding.top + d.settings_search_padding.bottom).max(40.0)))
                     // The text starts `SearchPadding`'s 30px in, rounded to device pixels on its own as Avalonia rounds a
-                    // padding (38 at 125%, not 37.5, #1436); the input's own 9px comes after this.
-                    .pl(px(crate::layout_round::round(30.0, window.scale_factor()) - 9.0))
+                    // padding (38 at 125%, not 37.5, #1436). The input's own 9px comes after this, and GPUI rounds it
+                    // on its own, half toward zero (13 at 150%), so this is the rest.
+                    .pl(px({
+                        let scale = window.scale_factor();
+                        let input = (9.0 * scale - 0.5).ceil() / scale;
+                        crate::layout_round::round(30.0, scale) - input
+                    }))
                     .font_weight(FontWeight::NORMAL)
                     .child(div().absolute().left(px(7.0)).top_0().bottom_0().flex().items_center().child(icon(sharex_icons::app::SEARCH, 16.0, p.text)))
                     .child(
