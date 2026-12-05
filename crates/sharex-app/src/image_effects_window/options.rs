@@ -329,14 +329,15 @@ impl ImageEffectsWindow {
         let color = self.picked_color(row, None);
         let hex = if color.a == 255 { format!("#{:02X}{:02X}{:02X}", color.r, color.g, color.b) } else { format!("#{:02X}{:02X}{:02X}{:02X}", color.a, color.r, color.g, color.b) };
         let key = picker_key(row, None);
-        let button = sharex_ui::a11y::name(dialog::button(SharedString::from(key.clone()), p), name.to_string())
+        let button = sharex_ui::a11y::name(dialog::button_for(SharedString::from(key.clone()), sharex_ui::controls::ButtonContent::TextBlock, true, p), name.to_string())
             .flex()
             .items_center()
             .gap(px(8.0))
-            .child(swatch(color, 28.0, 24.0))
-            .child(div().font_weight(FontWeight::NORMAL).child(hex))
+            .child(swatch(color, 28.0, 24.0, true))
+            .child(fields::button_text_block(hex, cx))
             .on_click(cx.listener(move |this, e, window, cx| this.toggle_picker(row, None, e, window, cx)));
-        let mut el = div().relative().child(button);
+        // A `Button` is left aligned and as wide as its content, not stretched across the column.
+        let mut el = div().relative().flex().child(button);
         if let Some(open) = &self.picker
             && open.row == row
             && open.stop.is_none()
@@ -502,7 +503,7 @@ impl ImageEffectsWindow {
                     .p(px(4.0))
                     .flex()
                     .justify_center()
-                    .child(swatch(stop.color, 28.0, 28.0))
+                    .child(swatch(stop.color, 28.0, 28.0, false))
                     .on_click(cx.listener(move |this, e, window, cx| this.toggle_picker(row, Some(index), e, window, cx))),
             );
             if let Some(open) = &self.picker
@@ -801,17 +802,17 @@ fn sorted_stops(g: &Gradient) -> Vec<GradientStop> {
     stops
 }
 
-/// A colour swatch over the checkerboard, with the 1px #707070 border of `CreateColorButton`.
-fn swatch(color: Rgba8, w: f32, h: f32) -> gpui::Div {
+/// A colour swatch: a `Border` filled with the colour alone (a `SolidColorBrush`, no checkerboard), so a translucent
+/// colour shows the button under it. `CreateColorButton`'s has a 1px #707070 border; the gradient editor's stops have
+/// none.
+fn swatch(color: Rgba8, w: f32, h: f32, bordered: bool) -> gpui::Div {
     div()
         .w(px(w))
         .h(px(h))
         .flex_none()
         .rounded(px(3.0))
-        .scaled_border(1.0)
-        .border_color(hsla(Rgba8::rgb(0x707070)))
-        .overflow_hidden()
-        .child(sharex_ui::controls::checker(w, 4.0, Rgba8::WHITE, Rgba8::rgb(0xCCCCCC)).relative().child(div().absolute().inset_0().bg(hsla(color))))
+        .when(bordered, |d| d.scaled_border(1.0).border_color(hsla(Rgba8::rgb(0x707070))))
+        .bg(hsla(color))
 }
 
 /// A flyout under its button, kept inside the window.
