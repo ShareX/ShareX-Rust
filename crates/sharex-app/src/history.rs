@@ -150,33 +150,48 @@ mod tests {
         assert_eq!(super::history_db_path(&normal), Some(dir.join("History.db")));
     }
 
-    /// #1550: with uploads off, History's Upload file adds no task (and so no history entry); the refusal box is
-    /// all that shows. Both the setting and the system policy are covered.
+    /// Runs History's Upload file on a 2 MB file with the large file warning at 1 MB, so that an allowed upload stops at
+    /// the confirmation window and sends nothing. Returns the tasks in the main window and the next task id.
+    fn upload_file_with(policy: bool, setting: bool) -> (usize, u64) {
+        crate::upload::with_disable_upload_policy_for_test(policy, || {
+            let dir = std::env::temp_dir().join(format!("sharex-history-upload-{}-{policy}-{setting}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("data.bin");
+            std::fs::write(&file, vec![0u8; 2 * 1024 * 1024]).unwrap();
+            let state = {
+                let mut s = crate::state::AppState::load(sharex_core::AppPaths { personal_folder: dir.join("settings"), portable: false, sandbox: true });
+                s.config.disable_upload = setting;
+                s.config.show_large_file_size_warning = 1;
+                s
+            };
+            let (platform, _titles) = crate::sys::test_platform::SilentStartupPlatform::new();
+            let result = std::rc::Rc::new(std::cell::Cell::new((0, 0)));
+            let out = result.clone();
+            sharex_ui::launch::run_on(gpui::Application::with_platform(platform), move |cx| {
+                cx.set_global(state);
+                crate::theme::apply(cx);
+                sharex_l10n::set_language("en");
+                upload_history_file(&file, cx);
+                let state = crate::state::AppState::get(cx);
+                out.set((state.tasks.len(), state.next_task_id));
+            });
+            let _ = std::fs::remove_dir_all(&dir);
+            result.get()
+        })
+    }
+
+    /// #1550: with uploads off (the setting, the system policy, or both), History's Upload file adds no task, and so no
+    /// history entry; the refusal box is all that shows.
     #[test]
     fn upload_file_with_uploads_off_adds_no_task() {
         for (policy, setting) in [(false, true), (true, false), (true, true)] {
-            crate::upload::with_disable_upload_policy_for_test(policy, || {
-                let dir = std::env::temp_dir().join(format!("sharex-history-upload-off-{}-{policy}-{setting}", std::process::id()));
-                std::fs::create_dir_all(&dir).unwrap();
-                let file = dir.join("shot.png");
-                std::fs::write(&file, b"not really a png").unwrap();
-                let state = {
-                    let mut s = crate::state::AppState::load(sharex_core::AppPaths { personal_folder: dir.join("settings"), portable: false, sandbox: true });
-                    s.config.disable_upload = setting;
-                    s
-                };
-                let (platform, _titles) = crate::sys::test_platform::SilentStartupPlatform::new();
-                sharex_ui::launch::run_on(gpui::Application::with_platform(platform), move |cx| {
-                    cx.set_global(state);
-                    crate::theme::apply(cx);
-                    sharex_l10n::set_language("en");
-                    upload_history_file(&file, cx);
-                    let state = crate::state::AppState::get(cx);
-                    assert!(state.tasks.is_empty(), "policy {policy}, setting {setting}");
-                    assert_eq!(state.next_task_id, 1, "no task id was taken");
-                });
-                let _ = std::fs::remove_dir_all(&dir);
-            });
+            assert_eq!(upload_file_with(policy, setting), (0, 1), "policy {policy}, setting {setting}");
         }
+    }
+
+    /// The control: with uploads allowed the same file makes one task (it waits at the large file warning).
+    #[test]
+    fn upload_file_with_uploads_allowed_adds_one_task() {
+        assert_eq!(upload_file_with(false, false), (1, 2));
     }
 }
