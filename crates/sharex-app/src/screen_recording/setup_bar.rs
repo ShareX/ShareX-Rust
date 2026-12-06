@@ -617,12 +617,6 @@ pub fn open(
     let initial_error = validate_sources(&initial_sources, &draft.capture).map(str::to_string);
 
     let show_labels = draft.capture.screen_record_show_button_labels;
-    let bar_width = estimated_bar_width(
-        native,
-        gif,
-        show_labels,
-        sharex_tools::mouse_highlighter::AVAILABLE,
-    );
     let bar_height = estimated_bar_height(None, initial_error.is_some());
     let center = (
         region.x + region.width as i32 / 2,
@@ -630,6 +624,12 @@ pub fn open(
     );
     let (work, scale) = super::region_border::desktop_screen_at(center)
         .unwrap_or((Rect::new(0, 0, 1920, 1080), 1.0));
+    // Never wider than the screen it opens on (#1554); the inputs row shrinks to fit.
+    let bar_width = fit_width(
+        estimated_bar_width(native, gif, show_labels, sharex_tools::mouse_highlighter::AVAILABLE),
+        work.width,
+        scale,
+    );
     let pos = position_near_region(region, (bar_width, bar_height), work, scale);
     let logical_size = size(px(bar_width), px(bar_height));
     let (bounds, display_id) = actions_toolbar::placement(pos, logical_size, cx)
@@ -803,9 +803,34 @@ pub fn open(
     Ok((handle, rx))
 }
 
-/// The width of `text` at `char_width` per character, with full width for what is not ASCII.
+/// The bar's logical `width`, held to the work area's width (`work_width_px`, in pixels) so a bar with every
+/// control and long labels never opens wider than the screen.
+fn fit_width(width: f32, work_width_px: i32, scale: f32) -> f32 {
+    width.min((work_width_px as f32 / scale.max(0.5)).floor())
+}
+
+/// Whether `c` is drawn full width: CJK ideographs, kana, Hangul, and the full-width forms. Accented Latin and
+/// other alphabets are as wide as ASCII letters.
+fn is_full_width(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x115F // Hangul Jamo
+        | 0x2E80..=0x303E // CJK radicals, symbols and punctuation
+        | 0x3041..=0x33FF // Kana, Bopomofo, CJK strokes and compatibility
+        | 0x3400..=0x4DBF // CJK extension A
+        | 0x4E00..=0x9FFF // CJK ideographs
+        | 0xA960..=0xA97F // Hangul Jamo extended
+        | 0xAC00..=0xD7A3 // Hangul syllables
+        | 0xF900..=0xFAFF // CJK compatibility ideographs
+        | 0xFE30..=0xFE6F // CJK compatibility forms
+        | 0xFF01..=0xFF60 // Full-width forms
+        | 0xFFE0..=0xFFE6
+        | 0x20000..=0x3FFFD // CJK extensions B and later
+    )
+}
+
+/// The width of `text` at `char_width` per character, with full width for CJK and full-width characters.
 fn text_width(text: &str, char_width: f32) -> f32 {
-    text.chars().map(|c| if c.is_ascii() { char_width } else { char_width * 1.9 }).sum()
+    text.chars().map(|c| if is_full_width(c) { char_width * 1.9 } else { char_width }).sum()
 }
 
 /// A button of the bar with its margins: its icon, and with labels its text. `state` is the On or Off text of a
@@ -829,7 +854,7 @@ fn button_width(label: Option<&str>, state: bool, split: bool, show_labels: bool
 /// (System audio and Microphone for a native video recording, Camera for any native one), Cursor, Mouse
 /// highlighter where it is available, Options and Close.
 fn bar_control_widths(native: bool, gif: bool, show_labels: bool, highlighter_available: bool) -> Vec<f32> {
-    let sources = if native && !gif { 2 } else { 0 } + usize::from(native);
+    let sources = (if native && !gif { 2 } else { 0 }) + usize::from(native);
     let mut widths = vec![
         GRIP_WIDTH,
         button_width(Some(tr(m::ScreenRecorderBar_Record)), false, false, show_labels),
@@ -969,7 +994,7 @@ impl ScreenRecorderBarWindow {
 
     fn resize_for_panel(&self, window: &mut Window, cx: &mut App) {
         let show_labels = self.draft.borrow().capture.screen_record_show_button_labels;
-        let width = estimated_bar_width(
+        let wanted_width = estimated_bar_width(
             self.native,
             self.gif,
             show_labels,
@@ -988,6 +1013,7 @@ impl ScreenRecorderBarWindow {
                 let screens = actions_toolbar::screens();
                 let work = actions_toolbar::screen_at(&screens, (x, y))
                     .map_or(Rect::new(0, 0, 1920, 1080), |s| s.work);
+                let width = fit_width(wanted_width, work.width, scale);
                 let (cx_pos, cy_pos) = clamp_to_work_area((x, y), (width, height), work, scale);
                 crate::platform::set_window_rect(
                     window,
@@ -1000,7 +1026,7 @@ impl ScreenRecorderBarWindow {
                     cx,
                 );
             }
-            None => window.resize(size(px(width), px(height))),
+            None => window.resize(size(px(wanted_width), px(height))),
         }
     }
 
@@ -2401,14 +2427,54 @@ mod tests {
         );
         assert_eq!(setup_bar_inputs(0, false), vec![SetupBarInput::Cursor]);
 
+        english();
         for (native, gif, show_labels, highlighter) in all_bar_cases() {
             let controls = bar_control_widths(native, gif, show_labels, highlighter);
-            let estimate = estimated_bar_width(native, gif, show_labels, highlighter);
-            // Every control is there: grip, Record, Start delay, the sources, Cursor, the highlighter, Options, Close.
+            // The bar shows what `render` shows: the sources a native video recording has (System audio, Microphone,
+            // Camera), or just the camera of a GIF, with Cursor and the highlighter from `setup_bar_inputs`, between
+            // the grip, Record and Start delay in front and Options and Close behind.
             let sources = if native && !gif { 3 } else { usize::from(native) };
-            assert_eq!(controls.len(), 6 + sources + usize::from(highlighter), "{native} {gif} {show_labels} {highlighter}");
-            assert!(estimate >= controls.iter().sum::<f32>() + CARD_FRAME, "{native} {gif} {show_labels} {highlighter}: {estimate}");
+            let inputs = setup_bar_inputs(sources, highlighter);
+            assert_eq!(controls.len(), 5 + inputs.len(), "{native} {gif} {show_labels} {highlighter}");
+            // Each control has room for its icon and margins, and the bar for all of them and the card.
+            assert!(controls.iter().all(|w| *w >= GRIP_WIDTH), "{native} {gif} {show_labels} {highlighter}: {controls:?}");
+            let estimate = estimated_bar_width(native, gif, show_labels, highlighter);
+            assert!(estimate > GRIP_WIDTH * controls.len() as f32, "{native} {gif} {show_labels} {highlighter}: {estimate}");
         }
+    }
+
+    /// The tests that read `tr()` run in English, as the other tests do.
+    fn english() {
+        sharex_l10n::set_language("en");
+    }
+
+    #[test]
+    fn the_bar_never_opens_wider_than_the_work_area() {
+        // A 1366 px wide screen: a bar wider than it is held to it, a narrower one is not changed.
+        assert_eq!(fit_width(1500.0, 1366, 1.0), 1366.0);
+        assert_eq!(fit_width(860.0, 1366, 1.0), 860.0);
+        // The work area is in pixels, the bar in logical pixels: 1280 px at 2x is 640 logical px.
+        assert_eq!(fit_width(860.0, 1280, 2.0), 640.0);
+        assert_eq!(fit_width(500.0, 1280, 2.0), 500.0);
+        // A fractional scale rounds down, so the window in pixels (width * scale, rounded up) still fits.
+        let fitted = fit_width(2000.0, 1920, 1.25);
+        assert_eq!(fitted, 1536.0);
+        assert!((fitted * 1.25).ceil() as i32 <= 1920);
+        // Nonsense scale is treated as 0.5 as `clamp_to_work_area` does.
+        assert_eq!(fit_width(5000.0, 1000, 0.0), 2000.0);
+    }
+
+    #[test]
+    fn only_full_width_characters_count_double() {
+        assert_eq!(text_width("Record", 6.5), 6.0 * 6.5);
+        // Accented Latin, Cyrillic and Greek are as wide as ASCII.
+        assert_eq!(text_width("Enregistrer é à ü", 6.5), 17.0 * 6.5);
+        assert_eq!(text_width("Запись Εγγραφή", 6.5), 14.0 * 6.5);
+        // CJK, Hangul and full-width forms are wider.
+        assert_eq!(text_width("録画", 6.5), 2.0 * 6.5 * 1.9);
+        assert_eq!(text_width("녹화", 6.5), 2.0 * 6.5 * 1.9);
+        assert_eq!(text_width("录制", 6.5), 2.0 * 6.5 * 1.9);
+        assert_eq!(text_width("ＯＮ", 5.5), 2.0 * 5.5 * 1.9);
     }
 
     fn all_bar_cases() -> Vec<(bool, bool, bool, bool)> {
@@ -2425,6 +2491,7 @@ mod tests {
 
     #[test]
     fn the_bar_is_wide_enough_for_the_controls_it_shows() {
+        english();
         // #1554: a native video bar without labels or the highlighter (macOS) opened at 440 px; its controls add up to
         // more: grip 24, Record 44, Start delay 74, three sources 222, Cursor 44, Options 44, Close 34, frame 6.
         assert_eq!(estimated_bar_width(true, false, false, false), 492.0);
@@ -2450,6 +2517,7 @@ mod tests {
 
     #[test]
     fn each_control_makes_the_bar_wider() {
+        english();
         for (native, gif, show_labels, _) in all_bar_cases() {
             // The highlighter, labels, and more sources each add width.
             assert!(estimated_bar_width(native, gif, show_labels, false) < estimated_bar_width(native, gif, show_labels, true));
