@@ -306,19 +306,12 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
-    struct Empty;
-    impl Render for Empty {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-        }
-    }
-
     /// #1511: the capture is started from `then`, which must find the windows gone, and not run inside the update that
     /// removes them.
     #[gpui::test]
     fn the_capture_waits_until_the_selection_windows_are_gone(cx: &mut gpui::TestAppContext) {
         cx.update(gpui::init);
-        let windows: Vec<AnyWindowHandle> = (0..2).map(|_| cx.add_window(|_, _| Empty).into()).collect();
+        let windows: Vec<AnyWindowHandle> = (0..2).map(|_| cx.add_window(|_, _| gpui::EmptyView).into()).collect();
         assert_eq!(cx.update(|cx| cx.windows().len()), 2);
         let seen = Rc::new(RefCell::new(None));
         let called_inside = Rc::new(Cell::new(true));
