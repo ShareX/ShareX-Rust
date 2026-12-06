@@ -82,6 +82,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
     "alloc",
     "NSArray",
+    # A window's frame, to resize it about its centre (`sys/macos_window.rs`).
+    "NSGeometry",
     "NSObject",
     "NSString",
     "NSURL",

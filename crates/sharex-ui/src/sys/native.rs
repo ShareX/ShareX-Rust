@@ -342,6 +342,18 @@ pub fn resize_window(window: &mut Window, size: gpui::Size<gpui::Pixels>) {
     }
 }
 
+/// [`resize_window`] for a window that opened centred and now takes its content's size: on macOS its centre stays
+/// where it opened (GPUI's resize keeps the top left corner there, and ShareX can't move a window by desktop
+/// coordinates on macOS, [`window_rect`]). Elsewhere it is [`resize_window`].
+pub fn resize_window_about_center(window: &mut Window, size: gpui::Size<gpui::Pixels>, cx: &App) {
+    #[cfg(target_os = "macos")]
+    if super::macos_window::resize_about_center(window, size, cx) {
+        return;
+    }
+    let _ = cx;
+    resize_window(window, size);
+}
+
 /// A rectangle in desktop pixels: x, y, width, height.
 pub type Rect = (i32, i32, i32, i32);
 

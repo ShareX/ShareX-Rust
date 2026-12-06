@@ -1,7 +1,7 @@
 //! Windows that size to their content (`SizeToContent="Height"`, `CanResize="False"`): the start screen, the icon pack
 //! question and the message box measure their content after layout and fit the window to it.
 
-use crate::native::{resize_window, set_window_rect, window_rect};
+use crate::native::{resize_window, resize_window_about_center, set_window_rect, window_rect};
 use gpui::{div, px, size, App, IntoElement, Pixels, Styled, Window};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -52,7 +52,8 @@ pub fn fit_window_size(fit: &RefCell<Fit>, width: Option<f32>, height: f32, plac
     let viewport = window.viewport_size();
     let width = width.unwrap_or(f32::from(viewport.width));
     let mut fit = fit.borrow_mut();
-    if !fit.placed {
+    let first = !fit.placed;
+    if first {
         fit.placed = true;
         let scale = window.scale_factor();
         let device = |v: f32| (v * scale).round() as i32;
@@ -122,7 +123,12 @@ pub fn fit_window_size(fit: &RefCell<Fit>, width: Option<f32>, height: f32, plac
     }
     let height = fit.max_height.map_or(height, |max| height.min(max));
     if (f32::from(viewport.height) - height).abs() > 0.5 || (f32::from(viewport.width) - width).abs() > 0.5 {
-        resize_window(window, size(px(width), px(height)));
+        // Where it couldn't be placed by desktop coordinates, the first size keeps it centred where it opened (macOS).
+        if first {
+            resize_window_about_center(window, size(px(width), px(height)), cx);
+        } else {
+            resize_window(window, size(px(width), px(height)));
+        }
     }
 }
 

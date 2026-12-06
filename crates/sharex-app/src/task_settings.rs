@@ -1628,6 +1628,7 @@ impl Pages {
     ) -> Row {
         let t = self.t;
         let ui = ui.clone();
+        let text = row_label_text(label, crate::sys::CMD_CLICK_LABELS);
         Row::Custom(Rc::new(move |window, cx| {
             let is_enabled = enabled(cx);
             let p = Theme::get(cx).palette.clone();
@@ -1649,7 +1650,7 @@ impl Pages {
                 .min_w(px(300.0))
                 .flex_1()
                 .child({
-                    let input = sharex_ui::text_menu::input(disabled_text(sharex_ui::a11y::text_input(frame_input(&input_state), tr(label)), is_enabled, &p), &input_state);
+                    let input = sharex_ui::text_menu::input(disabled_text(sharex_ui::a11y::text_input(frame_input(&input_state), text), is_enabled, &p), &input_state);
                     match &code_menu {
                         Some(entries) => input.code_menu(entries.clone()),
                         None => input,
@@ -1660,12 +1661,22 @@ impl Pages {
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .child(sharex_ui::settings::row_label(210.0, hsla(fg)).child(tr(label)))
+                .child(sharex_ui::settings::row_label(210.0, hsla(fg)).child(text))
                 .child(div().flex_1().flex().child(control))
                 .into_any_element()
         }))
-        .search_text([tr(label)])
+        .search_text([text])
     }
+}
+
+/// A text row's label. The screen color picker's Format (Ctrl + click) row names Cmd on macOS, where the picker takes
+/// Cmd+click (`Modifiers::secondary`), in English only: other languages keep their translation (D172).
+fn row_label_text(label: Key, cmd_click: bool) -> &'static str {
+    let text = tr(label);
+    if cmd_click && label == m::TaskSettingsWindow_FormatCtrlPlusClick && text == "Format (Ctrl + click):" {
+        return "Format (Cmd + click):";
+    }
+    text
 }
 
 const PNG_FILTER_ENTRIES: &[(&str, Key)] = &[
@@ -2507,6 +2518,17 @@ fn index_or_first(index: i32, count: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D172: the picker's Ctrl+click format row names Cmd where the picker takes Cmd+click, and only in English.
+    #[test]
+    fn the_picker_format_row_names_cmd_on_macos() {
+        let key = m::TaskSettingsWindow_FormatCtrlPlusClick;
+        assert_eq!(row_label_text(key, false), tr(key));
+        if tr(key) == "Format (Ctrl + click):" {
+            assert_eq!(row_label_text(key, true), "Format (Cmd + click):");
+        }
+        assert_eq!(row_label_text(m::TaskSettingsWindow_Format, true), tr(m::TaskSettingsWindow_Format));
+    }
 
     /// D164 (#1532): the taskbar, desktop icon and HDR options follow `sharex_capture`'s capability constants.
     #[test]
