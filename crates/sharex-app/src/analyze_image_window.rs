@@ -28,6 +28,13 @@ use sharex_ui::text_undo::SetText as _;
 
 const PRESET_POPUP: &str = "analyze-image-preset";
 
+/// Initial content loaded into [`AnalyzeImageWindow`] when it opens.
+enum InitialInput {
+    None,
+    File(PathBuf),
+    Image(RgbaImage),
+}
+
 /// `TaskHelpers.AnalyzeImage(taskSettings)`: the window without an image.
 pub fn open(task: &TaskSettings, cx: &mut App) {
     show(None, task, cx);
@@ -35,6 +42,20 @@ pub fn open(task: &TaskSettings, cx: &mut App) {
 
 /// `TaskHelpers.AnalyzeImage(filePath, taskSettings)`: the window with `file`, or without an image.
 pub fn show(file: Option<PathBuf>, task: &TaskSettings, cx: &mut App) {
+    let initial = match file {
+        Some(path) => InitialInput::File(path),
+        None => InitialInput::None,
+    };
+    open_with(initial, task, cx);
+}
+
+/// Opens the Analyze image window directly from an in-memory capture (used in `-sandbox` mode or when no file was
+/// written to disk).
+pub(crate) fn show_image(image: RgbaImage, task: &TaskSettings, cx: &mut App) {
+    open_with(InitialInput::Image(image), task, cx);
+}
+
+fn open_with(initial: InitialInput, task: &TaskSettings, cx: &mut App) {
     // Width 1000, Height 650, MinWidth 820, MinHeight 560, CenterScreen.
     let bounds = sharex_ui::window_place::centered(None, size(px(1000.0), px(650.0)), cx);
     let title = SharedString::from(tr(t::AnalyzeImageWindow_ShareX_Analyze_image));
@@ -49,7 +70,7 @@ pub fn show(file: Option<PathBuf>, task: &TaskSettings, cx: &mut App) {
     let task = task.clone();
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
-        cx.new(|cx| AnalyzeImageWindow::new(file, task, window, cx))
+        cx.new(|cx| AnalyzeImageWindow::new(initial, task, window, cx))
     });
     if let Err(e) = opened {
         log::error!("opening the Analyze image window failed: {e:#}");
@@ -168,7 +189,7 @@ pub struct AnalyzeImageWindow {
 }
 
 impl AnalyzeImageWindow {
-    fn new(file: Option<PathBuf>, task: TaskSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(initial: InitialInput, task: TaskSettings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let options = stored_options(&task, cx);
         let prompt = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).default_value(options.input.clone())));
         let result = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx)));
@@ -198,8 +219,12 @@ impl AnalyzeImageWindow {
             focus: cx.focus_handle(),
             _subs: subs,
         };
-        if let Some(path) = file {
-            this.load_file(&path, cx);
+        match initial {
+            InitialInput::None => {}
+            InitialInput::File(path) => {
+                this.load_file(&path, cx);
+            }
+            InitialInput::Image(image) => this.set_image(None, image, cx),
         }
         // `OnOpened` → `InitializeAsync`, once the window is up.
         cx.defer_in(window, |this, window, cx| this.initialize(window, cx));

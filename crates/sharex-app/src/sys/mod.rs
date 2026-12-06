@@ -209,6 +209,20 @@ pub enum TaskbarProgress {
     Value(u64),
 }
 
+/// Atomically creates a brand-new directory at `dir` with owner-only permissions (`0700` on Unix), failing with
+/// `AlreadyExists` if any file, directory or symlink already exists at `dir`.
+pub(crate) fn create_new_dir_owner_only(dir: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new().recursive(false).mode(0o700).create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir(dir)
+    }
+}
+
 /// Display diagnostics: reads what the system knows about the monitors.
 pub mod display {
     use crate::display_diagnostics::{CaptureSettings, GpuiDisplay, OtherMonitor, Rect};

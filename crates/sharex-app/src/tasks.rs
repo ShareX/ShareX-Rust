@@ -779,11 +779,21 @@ fn install_shrunk(tasks: &mut [TaskItem], id: u64, original: &std::sync::Weak<im
     }
 }
 
+/// Whether `AnalyzeImage` should open directly from the in-memory capture because no file was written to disk
+/// (for example in `-sandbox` mode, where `SaveImageToFile` and `AnalyzeImage` disk writes are skipped).
+fn analyzes_image_in_memory(jobs: AfterCaptureTasks, has_file_path: bool) -> bool {
+    !has_file_path && jobs.contains(AfterCaptureTasks::AnalyzeImage)
+}
+
 /// The rest of the file jobs (`DoFileJobs`), then the upload, or the history and the notification when nothing is
 /// uploaded.
 fn after_actions(item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
     if let Some(path) = item.file_path.clone() {
         file_side_jobs(&path, &task, true, cx);
+    } else if analyzes_image_in_memory(task.after_capture_job, false)
+        && let Some(image) = item.image.clone()
+    {
+        crate::analyze_image_window::show_image((*image).clone(), &task, cx);
     }
     // `DoOCR`: the OCR window on the task's image (or the silent OCR), which the task waits for before it uploads.
     if task.after_capture_job.contains(AfterCaptureTasks::DoOCR)
@@ -1092,10 +1102,14 @@ mod tests {
         let metadata = TaskMetadata { image_size: Some(image.dimensions()), ..Default::default() };
         let file_name = task_helpers::get_file_name(&mut state.config, &task, Some(encoded.extension()), &metadata);
 
-        // In sandbox mode, disk save targets and thumbnail saves are skipped, and history recording is disabled.
+        // In sandbox mode, disk save targets and thumbnail saves are skipped, AnalyzeImage falls back to in-memory,
+        // and history recording is disabled.
         assert_eq!(capture_save_target(&state.paths, &state.config, &task, &metadata, &file_name, true), None);
         task.after_capture_job |= AfterCaptureTasks::SaveThumbnailImageToFile | AfterCaptureTasks::AnalyzeImage | AfterCaptureTasks::UploadImageToHost;
         assert_eq!(capture_save_target(&state.paths, &state.config, &task, &metadata, &file_name, true), None);
+        assert!(analyzes_image_in_memory(task.after_capture_job, false));
+        assert!(!analyzes_image_in_memory(task.after_capture_job, true));
+        assert!(!analyzes_image_in_memory(AfterCaptureTasks::SaveImageToFile, false));
         assert!(!saves_thumbnail_to_file(task.after_capture_job, true));
         assert!(saves_thumbnail_to_file(task.after_capture_job, false));
         assert!(!should_record_history(&state));
