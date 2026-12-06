@@ -2,7 +2,8 @@
 //! Window Server draws: the menu bar (layer 24), Notification Centre (21), the Dock (20), the desktop widgets and the
 //! pointer's own window all come before, or among, the apps' windows. xcap keeps them all, so Region capture's window
 //! detection met a full-screen system window first, Capture > Window listed them, and the active window came out as the
-//! Dock. Ordinary app windows are on layer 0 (`kCGNormalWindowLevel`).
+//! Dock. Ordinary app windows are on layer 0 (`kCGNormalWindowLevel`), and floating ones (Picture in Picture, palettes,
+//! layer 3) above it, as C# lists the topmost windows too; everything from the Dock's layer up belongs to the system.
 //!
 //! The row filter is plain data handling, so it is also built for the tests on every system.
 
@@ -19,12 +20,16 @@ pub(crate) struct WindowRow {
     pub height: f64,
 }
 
-/// `kCGNormalWindowLevel`: where app windows are.
+/// `kCGNormalWindowLevel`: where app windows are, and the lowest layer kept (below it are the desktop's own windows).
 const NORMAL_LAYER: i32 = 0;
+/// `kCGDockWindowLevel`: the Dock, and above it Notification Centre, the menu bar and the pointer. Floating app
+/// windows (`kCGFloatingWindowLevel` 3, `kCGModalPanelWindowLevel` 8) are below it.
+const DOCK_LAYER: i32 = 20;
 
-/// Whether `row` is a window an app shows: on the normal layer, not drawn by the Window Server itself, and not empty.
+/// Whether `row` is a window an app shows: from the normal layer up to below the Dock's, not drawn by the Window
+/// Server itself, and not empty.
 pub(crate) fn is_app_window(row: &WindowRow) -> bool {
-    row.layer == NORMAL_LAYER && row.owner != "Window Server" && row.width >= 1.0 && row.height >= 1.0
+    (NORMAL_LAYER..DOCK_LAYER).contains(&row.layer) && row.owner != "Window Server" && row.width >= 1.0 && row.height >= 1.0
 }
 
 /// The ids of the app windows among `rows`.
@@ -40,22 +45,27 @@ pub(crate) fn on_screen_app_window_ids() -> Option<std::collections::HashSet<u32
 
 #[cfg(target_os = "macos")]
 fn list() -> Option<Vec<WindowRow>> {
-    use objc2_core_foundation::{CFDictionary, CFNumber, CFNumberType, CFString, CGRect};
+    use objc2_core_foundation::{CFDictionary, CFNumber, CFNumberType, CFString, CFType, CGRect};
     use objc2_core_graphics::{CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption};
-    use std::ffi::c_void;
 
-    fn value(dict: &CFDictionary, key: &str) -> Option<*const c_void> {
+    /// The value under `key`, as a `CFType` that is only used after a type check.
+    fn value<'a>(dict: &'a CFDictionary, key: &str) -> Option<&'a CFType> {
         let key = CFString::from_str(key);
         // SAFETY: the key is a live CFString and the dictionary maps CF strings.
         let v = unsafe { dict.value(std::ptr::from_ref::<CFString>(&key).cast()) };
-        (!v.is_null()).then_some(v)
+        // SAFETY: a value of a CF dictionary is a CF object, and it lives as long as the dictionary.
+        unsafe { v.cast::<CFType>().as_ref() }
     }
     fn int(dict: &CFDictionary, key: &str) -> Option<i32> {
-        let number = value(dict, key)?.cast::<CFNumber>();
+        // A row whose value is not a number is skipped, not read as one.
+        let number = value(dict, key)?.downcast_ref::<CFNumber>()?;
         let mut out = 0i32;
-        // SAFETY: the window list's numbers are CFNumbers, and `out` holds an `IntType`.
-        let ok = unsafe { (*number).value(CFNumberType::IntType, std::ptr::from_mut(&mut out).cast()) };
+        // SAFETY: `out` holds an `IntType`.
+        let ok = unsafe { number.value(CFNumberType::IntType, std::ptr::from_mut(&mut out).cast()) };
         ok.then_some(out)
+    }
+    fn string(dict: &CFDictionary, key: &str) -> Option<String> {
+        value(dict, key)?.downcast_ref::<CFString>().map(ToString::to_string)
     }
 
     // The same list xcap reads: on-screen windows, topmost first, without the desktop's own elements.
@@ -66,11 +76,13 @@ fn list() -> Option<Vec<WindowRow>> {
         let dict = unsafe { array.value_at_index(i).cast::<CFDictionary>().as_ref() };
         let Some(dict) = dict else { continue };
         let (Some(id), Some(layer)) = (int(dict, "kCGWindowNumber"), int(dict, "kCGWindowLayer")) else { continue };
-        let owner = value(dict, "kCGWindowOwnerName").map(|v| unsafe { (*v.cast::<CFString>()).to_string() }).unwrap_or_default();
+        let owner = string(dict, "kCGWindowOwnerName").unwrap_or_default();
         let mut rect = CGRect::default();
         let bounds = value(dict, "kCGWindowBounds").and_then(|b| {
-            // SAFETY: `kCGWindowBounds` is a rectangle's dictionary representation.
-            unsafe { CGRectMakeWithDictionaryRepresentation(b.cast::<CFDictionary>().as_ref(), &mut rect) }.then_some(())
+            // The bounds are a rectangle's dictionary representation; anything else gives no area.
+            let b = b.downcast_ref::<CFDictionary>()?;
+            // SAFETY: `b` is a live CFDictionary, and `rect` is a rectangle to fill.
+            unsafe { CGRectMakeWithDictionaryRepresentation(b, &mut rect) }.then_some(())
         });
         let (width, height) = if bounds.is_some() { (rect.size.width, rect.size.height) } else { (0.0, 0.0) };
         rows.push(WindowRow { id: id as u32, layer, owner, width, height });
@@ -97,6 +109,8 @@ mod tests {
             row(6, 0, "ShareX", 700.0, 500.0),
             row(7, 0, "Weather", 300.0, 300.0),
             row(8, -1, "Dock", 1920.0, 1080.0),
+            // A Picture in Picture window floats above the others on layer 3.
+            row(9, 3, "Safari", 400.0, 225.0),
         ]
     }
 
@@ -105,15 +119,34 @@ mod tests {
         let ids = app_window_ids(&list());
         let mut ids: Vec<u32> = ids.into_iter().collect();
         ids.sort();
-        assert_eq!(ids, vec![5, 6, 7]);
+        assert_eq!(ids, vec![5, 6, 7, 9]);
     }
 
     #[test]
     fn the_menu_bar_notification_centre_the_dock_and_the_pointer_are_not_app_windows() {
-        for (layer, owner) in [(25, "Window Server"), (24, "Window Server"), (21, "Notification Centre"), (20, "Dock"), (-1, "Dock")] {
+        // The cursor's level is 2147483630.
+        for (layer, owner) in [
+            (i32::MAX - 17, "Window Server"),
+            (25, "Window Server"),
+            (24, "Window Server"),
+            (24, "SystemUIServer"),
+            (21, "Notification Centre"),
+            (20, "Dock"),
+            (-1, "Dock"),
+        ] {
             assert!(!is_app_window(&row(1, layer, owner, 1920.0, 1080.0)), "{owner} on layer {layer}");
         }
         assert!(is_app_window(&row(1, 0, "Finder", 800.0, 600.0)));
+    }
+
+    #[test]
+    fn floating_app_windows_below_the_dock_are_kept() {
+        // Floating (3), modal panel (8), and the highest layer below the Dock (19): Picture in Picture, palettes.
+        for layer in [1, 3, 8, 19] {
+            assert!(is_app_window(&row(1, layer, "Safari", 400.0, 225.0)), "layer {layer}");
+        }
+        assert!(!is_app_window(&row(1, DOCK_LAYER, "Safari", 400.0, 225.0)));
+        assert!(!is_app_window(&row(1, DOCK_LAYER + 1, "Safari", 400.0, 225.0)));
     }
 
     #[test]
@@ -131,7 +164,7 @@ mod tests {
         assert_eq!(first.owner, "Finder");
     }
 
-    /// The real list: every kept window is on layer 0, and the menu bar is never among them. Without a login session
+    /// The real list: every kept window is below the Dock's layer, and the menu bar is never among them. Without a login session
     /// (an SSH shell, a CI job) the Window Server gives no list, and there is nothing to check.
     #[cfg(target_os = "macos")]
     #[test]
@@ -139,7 +172,7 @@ mod tests {
         let Some(rows) = super::list() else { return };
         let ids = on_screen_app_window_ids().unwrap();
         for r in rows.iter().filter(|r| ids.contains(&r.id)) {
-            assert_eq!(r.layer, 0, "{r:?}");
+            assert!((NORMAL_LAYER..DOCK_LAYER).contains(&r.layer), "{r:?}");
         }
         assert!(rows.iter().filter(|r| r.layer == 24).all(|r| !ids.contains(&r.id)));
     }
