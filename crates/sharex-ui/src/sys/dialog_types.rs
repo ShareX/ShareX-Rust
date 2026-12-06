@@ -27,12 +27,12 @@ pub(super) fn with_default_extension(path: PathBuf, t: Option<&FileType>) -> Pat
 /// of the type it starts on after it, taking that extension off the name only when it is a declared type's: with a type
 /// macOS made up for an extension it doesn't know (`extension_is_dynamic`: the Photo editor's `.sxpe`, the settings
 /// backup's `.sxb`) the name showed it twice (`Untitled.sxpe.sxpe`), so the name goes without it and the panel adds it.
-/// Only an extension among the panel's `extensions` comes off, since the panel adds only those back: a name with some
-/// other made-up extension keeps it.
+/// Only the first of the panel's `extensions` comes off, since the panel adds back only the first type's: a name with
+/// another of the type's extensions (`shot.jfif`, where the type starts with `jpg`) or some other made-up one keeps it.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) fn panel_name<'a>(name: &'a str, extensions: &[String], extension_is_dynamic: bool) -> &'a str {
     match name.rfind('.') {
-        Some(dot) if extension_is_dynamic && dot > 0 && extensions.iter().any(|e| e.eq_ignore_ascii_case(&name[dot + 1..])) => &name[..dot],
+        Some(dot) if extension_is_dynamic && dot > 0 && extensions.first().is_some_and(|e| e.eq_ignore_ascii_case(&name[dot + 1..])) => &name[..dot],
         _ => name,
     }
 }
@@ -113,6 +113,10 @@ mod tests {
         // A made-up extension the panel doesn't offer stays: the panel wouldn't add it back.
         assert_eq!(panel_name("Untitled.xyz", &sxpe, true), "Untitled.xyz");
         assert_eq!(panel_name("Untitled.sxpe", &[], true), "Untitled.sxpe");
+        // Only the first extension: the panel would show `shot.jpg` for a `shot.jfif` stripped of its own.
+        let jpeg = ["jpg", "jpeg", "jpe", "jfif"].map(String::from);
+        assert_eq!(panel_name("shot.jfif", &jpeg, true), "shot.jfif");
+        assert_eq!(panel_name("shot.jpg", &jpeg, true), "shot");
     }
 
     use super::*;
