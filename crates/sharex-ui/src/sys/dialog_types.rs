@@ -47,14 +47,21 @@ pub(super) fn save_extensions(types: &[FileType], suggested_name: Option<&str>) 
 }
 
 /// macOS 15's save panel sometimes doubles the extension (`a.sql` comes back as `a.sql.s`, `a.txtx` as `a.txtx.txt`):
-/// the name without the extra one, as GPUI's own save prompt takes it off. Only asked on macOS 15 and later.
+/// the name without the extra one, as GPUI's own save prompt takes it off. A name with more dots
+/// (`ShareX-22.4.0-backup.sxb.sxb`) loses its last extension only when it is one of the dialog's `extensions`, given
+/// twice. Only asked on macOS 15 and later.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(super) fn without_doubled_extension(mut path: PathBuf) -> PathBuf {
+pub(super) fn without_doubled_extension(mut path: PathBuf, extensions: &[String]) -> PathBuf {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return path };
-    if let [_, second, third] = name.split('.').collect::<Vec<_>>()[..]
-        && !third.is_empty()
-        && second.starts_with(third)
-    {
+    let parts: Vec<&str> = name.split('.').collect();
+    let doubled = match parts[..] {
+        [_, second, third] => !third.is_empty() && second.starts_with(third),
+        [.., second, third] if parts.len() > 3 => {
+            second.eq_ignore_ascii_case(third) && extensions.iter().any(|e| e.eq_ignore_ascii_case(third))
+        }
+        _ => false,
+    };
+    if doubled {
         path.set_extension("");
     }
     path
@@ -126,9 +133,22 @@ mod tests {
 
     #[test]
     fn a_doubled_extension_is_taken_off() {
-        assert_eq!(without_doubled_extension(PathBuf::from("/tmp/a.sql.s")), PathBuf::from("/tmp/a.sql"));
-        assert_eq!(without_doubled_extension(PathBuf::from("/tmp/a.txtx.txt")), PathBuf::from("/tmp/a.txtx"));
-        assert_eq!(without_doubled_extension(PathBuf::from("/tmp/shot.png")), PathBuf::from("/tmp/shot.png"));
-        assert_eq!(without_doubled_extension(PathBuf::from("/tmp/shot.tar.gz")), PathBuf::from("/tmp/shot.tar.gz"));
+        let none: [String; 0] = [];
+        assert_eq!(without_doubled_extension(PathBuf::from("/tmp/a.sql.s"), &none), PathBuf::from("/tmp/a.sql"));
+        assert_eq!(without_doubled_extension(PathBuf::from("/tmp/a.txtx.txt"), &none), PathBuf::from("/tmp/a.txtx"));
+        assert_eq!(without_doubled_extension(PathBuf::from("/tmp/shot.png"), &none), PathBuf::from("/tmp/shot.png"));
+        assert_eq!(without_doubled_extension(PathBuf::from("/tmp/shot.tar.gz"), &none), PathBuf::from("/tmp/shot.tar.gz"));
+    }
+
+    #[test]
+    fn a_doubled_extension_after_a_dotted_name_is_taken_off_when_it_is_the_dialogs() {
+        let sxb = ["sxb".to_string()];
+        let backup = PathBuf::from("/tmp/ShareX-22.4.0-backup.sxb.sxb");
+        assert_eq!(without_doubled_extension(backup.clone(), &sxb), PathBuf::from("/tmp/ShareX-22.4.0-backup.sxb"));
+        assert_eq!(without_doubled_extension(backup.clone(), &[]), backup);
+        let version = PathBuf::from("/tmp/notes.v1.2.2");
+        assert_eq!(without_doubled_extension(version.clone(), &sxb), version);
+        let once = PathBuf::from("/tmp/ShareX-22.4.0-backup.sxb");
+        assert_eq!(without_doubled_extension(once.clone(), &sxb), once);
     }
 }
