@@ -435,7 +435,7 @@ impl PinnedImage {
         let handle = window.window_handle();
         let options = self.options.clone();
         let owner = sharex_ui::native::placed_owner(window);
-        let owner_rect = crate::platform::placed_window_rect(window);
+        let owner_rect = crate::platform::owner_rect(window);
         let display = window.display(cx).map(|d| d.id());
         cx.defer(move |cx| {
             let applied = this.clone();

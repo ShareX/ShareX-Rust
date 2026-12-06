@@ -87,7 +87,7 @@ fn show(cx: &mut App) {
     };
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
-        if let Some((owner, _)) = owner {
+        if let Some((Some(owner), _)) = owner {
             crate::platform::set_owner(window, owner);
         }
         window.on_window_should_close(cx, |_, cx| {

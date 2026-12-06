@@ -6,7 +6,43 @@ use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol};
 use objc2::{msg_send, sel, MainThreadMarker};
 use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSFloatingWindowLevel, NSNormalWindowLevel, NSWindow, NSWindowAnimationBehavior, NSWindowLevel, NSWindowStyleMask};
-use objc2_foundation::NSRect;
+use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+/// What a titled window's frame adds above its client area, in points: AppKit's frame for a content rectangle with the
+/// style of a ShareX dialog (title, close and minimise buttons), less the rectangle. 0 when AppKit isn't asked from the
+/// main thread.
+pub(super) fn title_bar_height() -> f32 {
+    let Some(mtm) = MainThreadMarker::new() else { return 0.0 };
+    let content = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(100.0, 100.0));
+    let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable;
+    let frame = NSWindow::frameRectForContentRect_styleMask(content, style, mtm);
+    (frame.size.height - content.size.height).max(0.0) as f32
+}
+
+/// Moves the window's frame so its top left corner is at `(x, y)` in the coordinates of `gpui::Window::bounds` (top
+/// left origin, y down, relative to the window's display). AppKit's origin is the bottom left of the primary screen
+/// with y up, so the window's own frame is the reference: the corner moves by the difference between where GPUI says
+/// the window is and where it is asked to be (x the same way, y the other). `setFrameTopLeftPoint:` is what GPUI itself
+/// calls to put a new window at its origin. The move is made on the main thread's next turn, not now: AppKit tells GPUI
+/// the window moved at once, and GPUI can't take that inside the update that is calling this (it would log "handling
+/// move for window" and miss the move), as its own macOS `Window::resize` is spawned for the same reason. A resize asked
+/// for after this one runs after it too, and keeps the corner.
+pub(super) fn set_frame_origin(window: &gpui::Window, cx: &gpui::App, x: i32, y: i32) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let Some(ns_window) = ns_window(window, mtm) else { return false };
+    let now = window.bounds();
+    let frame = ns_window.frame();
+    let top_left = NSPoint::new(
+        frame.origin.x + (f64::from(x) - f64::from(f32::from(now.origin.x))),
+        frame.origin.y + frame.size.height - (f64::from(y) - f64::from(f32::from(now.origin.y))),
+    );
+    cx.foreground_executor()
+        .spawn(async move {
+            ns_window.setFrameTopLeftPoint(top_left);
+        })
+        .detach();
+    true
+}
 
 /// `Topmost` (Avalonia's `NSWindow.level`): the floating level keeps the window above normal windows without
 /// activating it. A popup ShareX shows as a plain window (the Actions toolbar, a pinned image), which GPUI puts at the

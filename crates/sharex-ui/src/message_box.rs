@@ -318,7 +318,7 @@ pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(D
         handle: w.window_handle(),
         platform: native::owner(w),
         native: native::native_handle(w),
-        rect: native::placed_window_rect(w),
+        rect: native::owner_rect(w),
         display: w.display(cx).map(|d| d.id()),
     });
     let display = owner.as_ref().and_then(|o| o.display);
