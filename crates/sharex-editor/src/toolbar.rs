@@ -187,7 +187,7 @@ pub trait ToolbarHost: 'static + Sized {
     }
     /// Uses the toolbar item with this hotkey, if there is one (`TrySelectToolForToolbarHotkey`).
     fn try_toolbar_hotkey(&mut self, keystroke: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let kind = self.toolbar_layout().item_for_key(&keystroke.key, (&keystroke.modifiers).into()).map(|i| i.kind);
+        let kind = self.toolbar_layout().item_for_keystroke_on(&keystroke.key, &keystroke.modifiers, cfg!(target_os = "macos")).map(|i| i.kind);
         match kind {
             Some(kind) => {
                 self.execute_item(kind, window, cx);

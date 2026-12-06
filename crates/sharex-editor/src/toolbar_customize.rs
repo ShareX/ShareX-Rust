@@ -188,7 +188,7 @@ impl CustomizeModel {
                         tr(s::ToolbarCustomizationDialogView_DuplicateHotkey)
                             .replace("{0}", &tr(item.name))
                             .replace("{1}", &tr(other.name))
-                            .replace("{2}", &normalized),
+                            .replace("{2}", &sharex_ui::keys::shortcut_text(&normalized)),
                     );
                 }
                 used.push((normalized, item));
@@ -285,5 +285,18 @@ mod tests {
         assert!(m.validation().is_some());
         m.reset();
         assert_eq!(m.validation(), None);
+    }
+
+    /// #1586: the hotkey a duplicate-hotkey error names is written with the shortcut key of the system; the saved text
+    /// stays `Ctrl+`.
+    #[test]
+    fn the_duplicate_hotkey_error_names_the_shortcut_key_of_the_system() {
+        let mut m = model();
+        m.item_mut("Rectangle").unwrap().hotkey = "Ctrl+R".into();
+        m.item_mut("Ellipse").unwrap().hotkey = "Ctrl+R".into();
+        let error = m.validation().expect("two items share the hotkey");
+        let key = if cfg!(target_os = "macos") { "Cmd+R" } else { "Ctrl+R" };
+        assert!(error.contains(key), "{error}");
+        assert_eq!(m.item("Ellipse").unwrap().hotkey, "Ctrl+R");
     }
 }
