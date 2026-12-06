@@ -272,6 +272,8 @@ pub fn select_transparent_region(screen: PixelRect, lock_cursor: bool, cx: &mut 
         let s = state.clone();
         let handle: WindowHandle<TransparentSelection> = cx.open_window(options, move |window, cx| {
             window.set_window_title("ShareX - Region capture (Transparent)");
+            // macOS: the whole display, menu bar included, not the part below it (#1505).
+            sharex_ui::native::cover_screen(window, cx);
             if index == focused {
                 let focus = s.read(cx).focus.clone();
                 window.focus(&focus, cx);
