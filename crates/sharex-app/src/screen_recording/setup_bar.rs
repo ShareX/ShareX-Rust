@@ -42,6 +42,18 @@ const BUTTON_HEIGHT: f32 = 36.0;
 const ARROW_MIN_WIDTH: f32 = 30.0;
 const CLOSE_SIZE: f32 = 28.0;
 const REGION_GAP_LOGICAL: f32 = 8.0;
+/// What the bar's controls are made of, shared by the layout and by [`estimated_bar_width`].
+const CONTROL_PAD_X: f32 = 10.0;
+const CONTROL_GAP: f32 = 6.0;
+const CONTROL_MARGIN: f32 = 3.0;
+const CONTROL_BORDER: f32 = 2.0;
+const CONTROL_ICON: f32 = 16.0;
+/// The card around the toolbar: 2 px of padding and a 1 px border on each side.
+const CARD_FRAME: f32 = 6.0;
+/// A label's width per character at 13 px, and per character of the 11 px On or Off text. CJK characters are
+/// full width.
+const LABEL_CHAR_WIDTH: f32 = 6.5;
+const STATE_CHAR_WIDTH: f32 = 5.5;
 
 /// Draft copy of settings edited in `ScreenRecorderBarWindow` (`ScreenRecorderBarSettings.cs`).
 ///
@@ -791,43 +803,56 @@ pub fn open(
     Ok((handle, rx))
 }
 
-fn estimated_bar_width(
-    native: bool,
-    gif: bool,
-    show_labels: bool,
-    highlighter_available: bool,
-) -> f32 {
-    if highlighter_available {
-        if show_labels {
-            if native && !gif {
-                860.0
-            } else if native {
-                640.0
-            } else {
-                540.0
-            }
-        } else if native && !gif {
-            500.0
-        } else if native {
-            380.0
-        } else {
-            320.0
+/// The width of `text` at `char_width` per character, with full width for what is not ASCII.
+fn text_width(text: &str, char_width: f32) -> f32 {
+    text.chars().map(|c| if c.is_ascii() { char_width } else { char_width * 1.9 }).sum()
+}
+
+/// A button of the bar with its margins: its icon, and with labels its text. `state` is the On or Off text of a
+/// toggle. A split button adds its arrow.
+fn button_width(label: Option<&str>, state: bool, split: bool, show_labels: bool) -> f32 {
+    let mut width = 2.0 * CONTROL_PAD_X + CONTROL_ICON + CONTROL_BORDER + 2.0 * CONTROL_MARGIN;
+    if show_labels && let Some(label) = label {
+        width += CONTROL_GAP + text_width(label, LABEL_CHAR_WIDTH);
+        if state {
+            let on_off = text_width(tr(m::ScreenRecorderBar_On), STATE_CHAR_WIDTH).max(text_width(tr(m::ScreenRecorderBar_Off), STATE_CHAR_WIDTH));
+            width += CONTROL_GAP + on_off;
         }
-    } else if show_labels {
-        if native && !gif {
-            740.0
-        } else if native {
-            580.0
-        } else {
-            500.0
-        }
-    } else if native && !gif {
-        440.0
-    } else if native {
-        320.0
-    } else {
-        270.0
     }
+    if split {
+        width += ARROW_MIN_WIDTH;
+    }
+    width
+}
+
+/// The width of each control the bar shows, as laid out in `render`: the grip, Record, Start delay, the sources
+/// (System audio and Microphone for a native video recording, Camera for any native one), Cursor, Mouse
+/// highlighter where it is available, Options and Close.
+fn bar_control_widths(native: bool, gif: bool, show_labels: bool, highlighter_available: bool) -> Vec<f32> {
+    let sources = if native && !gif { 2 } else { 0 } + usize::from(native);
+    let mut widths = vec![
+        GRIP_WIDTH,
+        button_width(Some(tr(m::ScreenRecorderBar_Record)), false, false, show_labels),
+        button_width(Some(tr(m::ScreenRecorderBar_StartDelay)), true, true, show_labels),
+    ];
+    let source_labels = [tr(m::ScreenRecorderBar_SystemAudio), tr(m::ScreenRecorderBar_Microphone), tr(m::ScreenRecorderBar_Camera)];
+    let shown = if native && !gif { &source_labels[..] } else { &source_labels[2..] };
+    for label in shown.iter().take(sources) {
+        widths.push(button_width(Some(label), true, true, show_labels));
+    }
+    widths.push(button_width(Some(tr(m::ScreenRecorderBar_Cursor)), true, false, show_labels));
+    if highlighter_available {
+        widths.push(button_width(Some(tr(m::MouseHighlighter)), true, true, show_labels));
+    }
+    widths.push(button_width(Some(tr(m::ScreenRecorderBar_Options)), false, false, show_labels));
+    widths.push(CLOSE_SIZE + 2.0 * CONTROL_MARGIN);
+    widths
+}
+
+/// The width the bar opens at: every control it shows, side by side, in the card. The controls are not squeezed
+/// when a source or the Mouse highlighter is left out (#1554), as the width follows what is shown.
+fn estimated_bar_width(native: bool, gif: bool, show_labels: bool, highlighter_available: bool) -> f32 {
+    (bar_control_widths(native, gif, show_labels, highlighter_available).iter().sum::<f32>() + CARD_FRAME).ceil()
 }
 
 fn estimated_bar_height(active_panel: Option<ActivePanel>, has_error: bool) -> f32 {
@@ -1058,10 +1083,10 @@ impl ScreenRecorderBarWindow {
         let base = div()
             .id(id)
             .h(px(BUTTON_HEIGHT))
-            .px(px(10.0))
+            .px(px(CONTROL_PAD_X))
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(CONTROL_GAP))
             .scaled_border(1.0)
             .when(split_left, |d| d.rounded_l(px(5.0)))
             .when(!split_left, |d| d.rounded(px(5.0)))
@@ -1082,7 +1107,7 @@ impl ScreenRecorderBarWindow {
             // Start delay and the sources: `TwoLineToolTip`, centred. The cursor and highlighter's one line is the same
             // either way. None on a disabled toggle (a missing source that is off), which keeps it as its help text.
             .map(|d| if enabled { d.centered_tip(tooltip_text.clone()) } else { sharex_ui::a11y::help_text(d, tooltip_text.clone()) })
-            .child(icon(glyph, 16.0, fg));
+            .child(icon(glyph, CONTROL_ICON, fg));
 
         if show_labels {
             let state_text = if checked {
@@ -1865,8 +1890,8 @@ impl Render for ScreenRecorderBarWindow {
         let record_btn = div()
             .id("sr-bar-record")
             .h(px(BUTTON_HEIGHT))
-            .px(px(10.0))
-            .mx(px(3.0))
+            .px(px(CONTROL_PAD_X))
+            .mx(px(CONTROL_MARGIN))
             .rounded(px(5.0))
             .bg(hsla(RECORD_BG))
             .scaled_border(1.0)
@@ -1902,7 +1927,7 @@ impl Render for ScreenRecorderBarWindow {
         let start_delay = div()
             .flex()
             .items_center()
-            .mx(px(3.0))
+            .mx(px(CONTROL_MARGIN))
             .child(
                 self.render_toggle_button(
                     "sr-bar-delay-toggle",
@@ -1967,7 +1992,7 @@ impl Render for ScreenRecorderBarWindow {
                         div()
                             .flex()
                             .items_center()
-                            .mx(px(3.0))
+                            .mx(px(CONTROL_MARGIN))
                             .child(
                                 self.render_toggle_button(
                                     toggle_id,
@@ -2013,7 +2038,7 @@ impl Render for ScreenRecorderBarWindow {
                 SetupBarInput::Cursor => {
                     let cursor_on = capture.screen_record_show_cursor;
                     inputs = inputs.child(
-                        div().mx(px(3.0)).child(
+                        div().mx(px(CONTROL_MARGIN)).child(
                             self.render_toggle_button(
                                 "sr-bar-cursor",
                                 tr(m::ScreenRecorderBar_Cursor),
@@ -2039,7 +2064,7 @@ impl Render for ScreenRecorderBarWindow {
                         div()
                             .flex()
                             .items_center()
-                            .mx(px(3.0))
+                            .mx(px(CONTROL_MARGIN))
                             .child(
                                 self.render_toggle_button(
                                     "sr-bar-highlighter-toggle",
@@ -2079,8 +2104,8 @@ impl Render for ScreenRecorderBarWindow {
         let options_btn = div()
             .id("sr-bar-options")
             .h(px(BUTTON_HEIGHT))
-            .px(px(10.0))
-            .mx(px(3.0))
+            .px(px(CONTROL_PAD_X))
+            .mx(px(CONTROL_MARGIN))
             .rounded(px(5.0))
             .scaled_border(1.0)
             .border_color(hsla(p.border))
@@ -2104,7 +2129,7 @@ impl Render for ScreenRecorderBarWindow {
         let close_btn = div()
             .id("sr-bar-cancel")
             .size(px(CLOSE_SIZE))
-            .mx(px(3.0))
+            .mx(px(CONTROL_MARGIN))
             .rounded(px(4.0))
             .flex()
             .items_center()
@@ -2376,25 +2401,63 @@ mod tests {
         );
         assert_eq!(setup_bar_inputs(0, false), vec![SetupBarInput::Cursor]);
 
-        assert_eq!(estimated_bar_width(true, false, false, true), 500.0);
-        assert_eq!(estimated_bar_width(true, true, false, true), 380.0);
-        assert_eq!(estimated_bar_width(false, false, false, true), 320.0);
-        assert_eq!(estimated_bar_width(true, false, true, true), 860.0);
-        assert_eq!(estimated_bar_width(true, true, true, true), 640.0);
-        assert_eq!(estimated_bar_width(false, false, true, true), 540.0);
-
-        for (native, gif, show_labels) in [
-            (true, false, false),
-            (true, true, false),
-            (false, false, false),
-            (true, false, true),
-            (true, true, true),
-            (false, false, true),
-        ] {
-            assert!(
-                estimated_bar_width(native, gif, show_labels, false)
-                    < estimated_bar_width(native, gif, show_labels, true)
-            );
+        for (native, gif, show_labels, highlighter) in all_bar_cases() {
+            let controls = bar_control_widths(native, gif, show_labels, highlighter);
+            let estimate = estimated_bar_width(native, gif, show_labels, highlighter);
+            // Every control is there: grip, Record, Start delay, the sources, Cursor, the highlighter, Options, Close.
+            let sources = if native && !gif { 3 } else { usize::from(native) };
+            assert_eq!(controls.len(), 6 + sources + usize::from(highlighter), "{native} {gif} {show_labels} {highlighter}");
+            assert!(estimate >= controls.iter().sum::<f32>() + CARD_FRAME, "{native} {gif} {show_labels} {highlighter}: {estimate}");
         }
+    }
+
+    fn all_bar_cases() -> Vec<(bool, bool, bool, bool)> {
+        let mut cases = Vec::new();
+        for (native, gif) in [(true, false), (true, true), (false, false)] {
+            for show_labels in [false, true] {
+                for highlighter in [false, true] {
+                    cases.push((native, gif, show_labels, highlighter));
+                }
+            }
+        }
+        cases
+    }
+
+    #[test]
+    fn the_bar_is_wide_enough_for_the_controls_it_shows() {
+        // #1554: a native video bar without labels or the highlighter (macOS) opened at 440 px; its controls add up to
+        // more: grip 24, Record 44, Start delay 74, three sources 222, Cursor 44, Options 44, Close 34, frame 6.
+        assert_eq!(estimated_bar_width(true, false, false, false), 492.0);
+        assert!(estimated_bar_width(true, false, false, false) > 440.0);
+        // Never narrower than the widths it opened at before (Windows).
+        for (native, gif, labels, highlighter, before) in [
+            (true, false, false, true, 500.0),
+            (true, true, false, true, 380.0),
+            (false, false, false, true, 320.0),
+            (true, false, true, true, 860.0),
+            (true, true, true, true, 640.0),
+            (false, false, true, true, 540.0),
+            (true, false, true, false, 740.0),
+            (true, true, true, false, 580.0),
+            (false, false, true, false, 500.0),
+            (true, false, false, false, 440.0),
+            (true, true, false, false, 320.0),
+            (false, false, false, false, 270.0),
+        ] {
+            assert!(estimated_bar_width(native, gif, labels, highlighter) >= before, "{native} {gif} {labels} {highlighter}");
+        }
+    }
+
+    #[test]
+    fn each_control_makes_the_bar_wider() {
+        for (native, gif, show_labels, _) in all_bar_cases() {
+            // The highlighter, labels, and more sources each add width.
+            assert!(estimated_bar_width(native, gif, show_labels, false) < estimated_bar_width(native, gif, show_labels, true));
+        }
+        for (native, gif, highlighter) in [(true, false, false), (true, true, false), (false, false, true), (true, false, true)] {
+            assert!(estimated_bar_width(native, gif, false, highlighter) < estimated_bar_width(native, gif, true, highlighter));
+        }
+        assert!(estimated_bar_width(true, true, false, false) < estimated_bar_width(true, false, false, false));
+        assert!(estimated_bar_width(false, false, false, false) < estimated_bar_width(true, true, false, false));
     }
 }
