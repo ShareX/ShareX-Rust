@@ -79,10 +79,11 @@ pub struct MonitorInfo {
 impl MonitorInfo {
     /// Desktop pixels per window point on this monitor: `scale_factor` when `floor(bounds.width / scale_factor)`
     /// matches `floor(logical.2)` (xcap rounds logical width down at fractional scales on X11), else
-    /// `bounds.width / logical.2` (for mixed-scale Wayland and macOS), or `scale_factor.max(0.1)` when `logical.2 <= 0`.
+    /// `bounds.width / logical.2` (for mixed-scale Wayland and macOS), or `scale_factor.max(0.1)` when `logical.2` is
+    /// not a positive finite number.
     pub fn pixels_per_point(&self) -> f32 {
-        let scale = self.scale_factor.max(0.1);
-        if self.logical.2 <= 0.0 {
+        let scale = if self.scale_factor.is_finite() { self.scale_factor.max(0.1) } else { 0.1 };
+        if !(self.logical.2.is_finite() && self.logical.2 > 0.0) {
             return scale;
         }
         if (self.bounds.width as f32 / scale).floor() == self.logical.2.floor() {
@@ -630,9 +631,12 @@ mod tests {
         assert_eq!(m(3840, 1920.0, 1.0).pixels_per_point(), 2.0);
         // Mixed-scale Wayland: output at 1.0 scaled to a 2.0 desktop grid.
         assert_eq!(m(1920, 960.0, 1.0).pixels_per_point(), 2.0);
-        // Non-positive logical width falls back to scale_factor.max(0.1).
+        // Non-positive or non-finite logical width and non-finite scale fall back safely.
         assert_eq!(m(1920, 0.0, 1.5).pixels_per_point(), 1.5);
         assert_eq!(m(1920, 0.0, 0.0).pixels_per_point(), 0.1);
+        assert_eq!(m(1920, f32::NAN, 1.5).pixels_per_point(), 1.5);
+        assert_eq!(m(1920, f32::INFINITY, 1.5).pixels_per_point(), 1.5);
+        assert_eq!(m(1920, 0.0, f32::INFINITY).pixels_per_point(), 0.1);
     }
 }
 
