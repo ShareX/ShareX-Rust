@@ -47,7 +47,8 @@ fn is_traditional_chinese(code: &str) -> bool {
         return false;
     }
     let parts: Vec<&str> = parts.collect();
-    match parts.iter().find(|p| p.len() == 4) {
+    // A script is four letters; a four-digit subtag is a variant (`zh-HK-1994`).
+    match parts.iter().find(|p| p.len() == 4 && p.bytes().all(|b| b.is_ascii_alphabetic())) {
         Some(script) => script.eq_ignore_ascii_case("Hant"),
         None => parts.iter().any(|p| p.eq_ignore_ascii_case("HK") || p.eq_ignore_ascii_case("MO")),
     }
@@ -141,6 +142,9 @@ mod tests {
         for code in ["zh-SG", "zh-CN", "zh", "zh-Hans", "zh-Hans-HK", "zh-Hans-TW", "zh-US"] {
             assert_eq!(set_language(code), "zh-CN", "{code}");
         }
+        // A four-digit subtag is a variant, not a script: the region decides.
+        assert_eq!(set_language("zh-HK-1994"), "zh-TW");
+        assert_eq!(set_language("zh-SG-1994"), "zh-CN");
         // Another language with a region of Hong Kong is not Chinese.
         assert_eq!(set_language("en-HK"), "en");
         set_language("en");
