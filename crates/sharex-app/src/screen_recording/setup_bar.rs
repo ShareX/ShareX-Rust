@@ -589,6 +589,9 @@ pub struct ScreenRecorderBarWindow {
     outline: Option<WindowHandle<RegionOutlineWindow>>,
     reply: Option<async_channel::Sender<SetupBarResult>>,
     closed: bool,
+    /// Whether the bar fits itself to the screen it is on as it moves (`PositionChanged`): a normal window, where the
+    /// user can drag it to another screen; not the layer-shell surface, which sits where its margins put it.
+    refits_on_move: bool,
     focus: FocusHandle,
     panel_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -719,6 +722,7 @@ pub fn open(
                         outline: outline_layer,
                         reply: Some(tx_layer),
                         closed: false,
+                        refits_on_move: false,
                         focus,
                         panel_scroll: ScrollHandle::new(),
                         _subscriptions: vec![activation],
@@ -770,6 +774,8 @@ pub fn open(
                     this.close_panel(window, cx);
                 }
             });
+            // `PositionChanged += ClampToScreen`: a bar moved to another screen takes that screen's width.
+            let moved = cx.observe_window_bounds(window, |this: &mut ScreenRecorderBarWindow, window, cx| this.refit_after_move(window, cx));
             ScreenRecorderBarWindow {
                 draft: draft_rc,
                 gif,
@@ -786,9 +792,10 @@ pub fn open(
                 outline,
                 reply: Some(tx),
                 closed: false,
+                refits_on_move: true,
                 focus,
                 panel_scroll: ScrollHandle::new(),
-                _subscriptions: vec![activation],
+                _subscriptions: vec![activation, moved],
             }
         });
         let weak = view.downgrade();
@@ -813,6 +820,15 @@ pub fn open(
 /// What does not fit scrolls in the inputs row.
 fn fit_width(width: f32, work_width_px: i32, scale: f32) -> f32 {
     width.min((work_width_px as f32 / scale.max(0.5) - SCREEN_INSET).floor().max(MIN_BAR_WIDTH))
+}
+
+/// The width the bar takes after it moved (`ClampToScreen` on `PositionChanged`): what [`fit_width`] gives at the work
+/// area it is on now, or `None` while the bar already has that width (within a pixel, which a window's whole-pixel size
+/// can differ by), so a move inside a screen, or the resize this asks for, asks for nothing more. A bar dragged to a
+/// narrower screen gets that screen's maximum, and one dragged back gets the width of its content again.
+fn refit_width(current: f32, wanted: f32, work_width_px: i32, scale: f32) -> Option<f32> {
+    let fitted = fit_width(wanted, work_width_px, scale);
+    ((fitted - current).abs() >= 1.0).then_some(fitted)
 }
 
 /// Whether `c` is drawn full width: CJK ideographs, kana, Hangul, and the full-width forms. Accented Latin and
@@ -1034,9 +1050,11 @@ impl ScreenRecorderBarWindow {
         cx.notify();
     }
 
-    fn resize_for_panel(&self, window: &mut Window, cx: &mut App) {
+    /// The width the bar's content wants, before it is held to the screen: its controls (or the open panel's width,
+    /// when that is wider).
+    fn wanted_width(&self, cx: &App) -> f32 {
         let show_labels = self.draft.borrow().capture.screen_record_show_button_labels;
-        let wanted_width = estimated_bar_width(
+        estimated_bar_width(
             self.native,
             self.gif,
             show_labels,
@@ -1048,14 +1066,44 @@ impl ScreenRecorderBarWindow {
             Some(ActivePanel::Camera) => 420.0,
             Some(_) => 380.0,
             None => 0.0,
-        });
+        })
+    }
+
+    /// The work area and the scale of the screen the bar's top left corner is on (`Screens.ScreenFromPoint(Position)`),
+    /// in desktop pixels. `None` where the window can't be placed on one.
+    fn screen(window: &Window) -> Option<(Rect, f32)> {
+        let origin = crate::platform::placed_window_rect(window)
+            .map(|r| (r.0, r.1))
+            .or_else(|| actions_toolbar::to_physical(window.bounds().origin))?;
+        super::region_border::desktop_screen_at(origin)
+    }
+
+    /// `PositionChanged`: the bar was moved, maybe to a screen that is narrower or wider than the one it fitted. When
+    /// the width it fits there differs from its own, it is resized, as [`Self::resize_for_panel`] does. The resize is
+    /// asked for after the update the move was reported in (the window system reports the new size at once and GPUI
+    /// can't take that inside it), and it gives the width [`refit_width`] wants, so the move it causes asks for nothing.
+    fn refit_after_move(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closed || !self.refits_on_move {
+            return;
+        }
+        let Some((work, scale)) = Self::screen(window) else { return };
+        let current = f32::from(window.bounds().size.width);
+        if refit_width(current, self.wanted_width(cx), work.width, scale).is_some() {
+            cx.defer_in(window, |this, window, cx| this.resize_for_panel(window, cx));
+        }
+    }
+
+    fn resize_for_panel(&self, window: &mut Window, cx: &mut App) {
+        let wanted_width = self.wanted_width(cx);
         let height = estimated_bar_height(self.active_panel, self.error_message.is_some());
-        let scale = window.scale_factor().max(0.5);
         match crate::platform::window_rect(window) {
             Some((x, y, _, _)) => {
                 let screens = actions_toolbar::screens();
-                let work = actions_toolbar::screen_at(&screens, (x, y))
-                    .map_or(Rect::new(0, 0, 1920, 1080), |s| s.work);
+                let screen = actions_toolbar::screen_at(&screens, (x, y));
+                let work = screen.map_or(Rect::new(0, 0, 1920, 1080), |s| s.work);
+                // The scale of the screen the bar is on, not the window's own, which is the one of the screen it came
+                // from until the system tells GPUI it moved.
+                let scale = screen.map_or_else(|| window.scale_factor(), |s| s.scale).max(0.5);
                 let width = fit_width(wanted_width, work.width, scale);
                 let (cx_pos, cy_pos) = clamp_to_work_area((x, y), (width, height), work, scale);
                 crate::platform::set_window_rect(
@@ -1069,7 +1117,14 @@ impl ScreenRecorderBarWindow {
                     cx,
                 );
             }
-            None => window.resize(size(px(wanted_width), px(height))),
+            None => {
+                // Without desktop coordinates for the window only its size follows, held to the screen it is on.
+                let width = match Self::screen(window) {
+                    Some((work, scale)) if self.refits_on_move => fit_width(wanted_width, work.width, scale),
+                    _ => wanted_width,
+                };
+                window.resize(size(px(width), px(height)))
+            }
         }
     }
 
@@ -2515,6 +2570,38 @@ mod tests {
     /// The widths with no font to measure with: the estimate, which the tests can check without a window.
     fn estimate() -> TextMeter<'static> {
         TextMeter::estimate_only()
+    }
+
+    /// A bar dragged from a wide screen to a narrow one takes the narrow screen's maximum (C# `ClampToScreen` on
+    /// `PositionChanged`, `MaxWidth = max(280, work / scale - 16)`), and takes its content width again on the way back.
+    #[test]
+    fn a_bar_moved_to_a_narrower_screen_takes_that_screens_width() {
+        // 1262 px of controls, opened on 1920 px at 1.0, dragged to a 1366 px screen at 1.0 and to 1280 px at 2.0.
+        assert_eq!(refit_width(1262.0, 1262.0, 1366, 1.0), None);
+        assert_eq!(refit_width(1262.0, 1262.0, 1280, 1.0), None);
+        assert_eq!(refit_width(1262.0, 1262.0, 1024, 1.0), Some(1008.0));
+        assert_eq!(refit_width(1262.0, 1262.0, 1280, 2.0), Some(624.0));
+        // A narrow screen's bar dragged back to the wide one gets its content width again.
+        assert_eq!(refit_width(624.0, 1262.0, 1920, 1.0), Some(1262.0));
+        // A screen narrower than the 280 floor gives the floor.
+        assert_eq!(refit_width(1262.0, 1262.0, 200, 1.0), Some(280.0));
+    }
+
+    /// A move inside a screen, a drag that goes on, and the bar the resize just made all ask for nothing, so the resize
+    /// can't loop and the bar isn't fought over while it is dragged. A window's whole-pixel size is within a pixel.
+    #[test]
+    fn a_bar_that_fits_where_it_is_isnt_resized() {
+        assert_eq!(refit_width(1008.0, 1262.0, 1024, 1.0), None);
+        assert_eq!(refit_width(1008.4, 1262.0, 1024, 1.0), None);
+        assert_eq!(refit_width(624.0, 1262.0, 1280, 2.0), None);
+        // 1520 logical px at 1.25 is 1900 device px; a window a device pixel wider reports 1520.8 and is within a pixel.
+        assert_eq!(refit_width(1520.0, 2000.0, 1920, 1.25), None);
+        assert_eq!(refit_width(1520.8, 2000.0, 1920, 1.25), None);
+        // The width after one refit is stable: asking again is the same as not moving.
+        let first = refit_width(1262.0, 1262.0, 1024, 1.0).unwrap();
+        assert_eq!(refit_width(first, 1262.0, 1024, 1.0), None);
+        // A panel that makes the content narrower than the screen's maximum is kept as it is.
+        assert_eq!(refit_width(380.0, 380.0, 1920, 1.0), None);
     }
 
     #[test]

@@ -299,7 +299,7 @@ pub(crate) fn screens() -> Vec<Screen> {
 }
 
 /// Global logical coordinates to desktop pixels, through the monitor that holds the point.
-fn to_physical(p: gpui::Point<Pixels>) -> Option<(i32, i32)> {
+pub(crate) fn to_physical(p: gpui::Point<Pixels>) -> Option<(i32, i32)> {
     let (x, y) = (f32::from(p.x), f32::from(p.y));
     let monitors = sharex_region::overlay::gpui_monitors().unwrap_or_default();
     let m = monitors
