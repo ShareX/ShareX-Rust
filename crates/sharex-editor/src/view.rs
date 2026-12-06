@@ -2501,7 +2501,11 @@ mod tests {
         let (view, cx) = editor(false, cx);
         let before = layer_offset(&view, cx);
         let effect = sharex_imaging::effects::catalog().iter().find(|d| !d.immediate).expect("an effect with a panel");
+        // The effect's preview runs on a thread of its own: let the test scheduler wait for it instead of finding it
+        // active mid-test.
+        cx.executor().allow_parking();
         view.update_in(cx, |v, window, cx| v.choose_effect(effect, window, cx));
+        cx.run_until_parked();
         assert!(follow(&view, cx, before, |a| &mut a.effect_panel) < -50.0);
         let before = layer_offset(&view, cx);
         view.update_in(cx, |v, window, cx| v.cancel_effect(window, cx));
