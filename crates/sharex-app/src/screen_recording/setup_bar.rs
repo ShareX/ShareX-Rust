@@ -504,6 +504,26 @@ impl CameraPreviewLayout {
     }
 }
 
+/// Controls shown in the setup bar's central input strip (`ScreenRecorderBarWindow`).
+///
+/// `Highlighter` is included only on platforms that have a mouse highlighter backend
+/// (`sharex_tools::mouse_highlighter::AVAILABLE`: Windows and Linux, D147/D164, #1535).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SetupBarInput {
+    Source(usize),
+    Cursor,
+    Highlighter,
+}
+
+pub fn setup_bar_inputs(source_count: usize, highlighter_available: bool) -> Vec<SetupBarInput> {
+    let mut items: Vec<SetupBarInput> = (0..source_count).map(SetupBarInput::Source).collect();
+    items.push(SetupBarInput::Cursor);
+    if highlighter_available {
+        items.push(SetupBarInput::Highlighter);
+    }
+    items
+}
+
 /// Which inline popover panel is currently expanded below the setup bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActivePanel {
@@ -585,7 +605,12 @@ pub fn open(
     let initial_error = validate_sources(&initial_sources, &draft.capture).map(str::to_string);
 
     let show_labels = draft.capture.screen_record_show_button_labels;
-    let bar_width = estimated_bar_width(native, gif, show_labels);
+    let bar_width = estimated_bar_width(
+        native,
+        gif,
+        show_labels,
+        sharex_tools::mouse_highlighter::AVAILABLE,
+    );
     let bar_height = estimated_bar_height(None, initial_error.is_some());
     let center = (
         region.x + region.width as i32 / 2,
@@ -766,21 +791,42 @@ pub fn open(
     Ok((handle, rx))
 }
 
-fn estimated_bar_width(native: bool, gif: bool, show_labels: bool) -> f32 {
-    if show_labels {
-        if native && !gif {
-            860.0
+fn estimated_bar_width(
+    native: bool,
+    gif: bool,
+    show_labels: bool,
+    highlighter_available: bool,
+) -> f32 {
+    if highlighter_available {
+        if show_labels {
+            if native && !gif {
+                860.0
+            } else if native {
+                640.0
+            } else {
+                540.0
+            }
+        } else if native && !gif {
+            500.0
         } else if native {
-            640.0
+            380.0
         } else {
-            540.0
+            320.0
+        }
+    } else if show_labels {
+        if native && !gif {
+            740.0
+        } else if native {
+            580.0
+        } else {
+            500.0
         }
     } else if native && !gif {
-        500.0
+        440.0
     } else if native {
-        380.0
-    } else {
         320.0
+    } else {
+        270.0
     }
 }
 
@@ -856,6 +902,9 @@ impl ScreenRecorderBarWindow {
     }
 
     fn toggle_panel(&mut self, panel: ActivePanel, window: &mut Window, cx: &mut Context<Self>) {
+        if panel == ActivePanel::Highlighter && !sharex_tools::mouse_highlighter::AVAILABLE {
+            return;
+        }
         if self.active_panel == Some(panel) {
             self.close_panel(window, cx);
             return;
@@ -895,7 +944,13 @@ impl ScreenRecorderBarWindow {
 
     fn resize_for_panel(&self, window: &mut Window, cx: &mut App) {
         let show_labels = self.draft.borrow().capture.screen_record_show_button_labels;
-        let width = estimated_bar_width(self.native, self.gif, show_labels).max(match self.active_panel {
+        let width = estimated_bar_width(
+            self.native,
+            self.gif,
+            show_labels,
+            sharex_tools::mouse_highlighter::AVAILABLE,
+        )
+        .max(match self.active_panel {
             Some(ActivePanel::Highlighter) => 460.0,
             Some(ActivePanel::Camera) => 420.0,
             Some(_) => 380.0,
@@ -1880,136 +1935,144 @@ impl Render for ScreenRecorderBarWindow {
                 ),
             );
 
-        // Sources (System audio, Microphone, Camera) + Cursor + Mouse highlighter.
+        // Sources (System audio, Microphone, Camera) + Cursor + Mouse highlighter (where available, D164/#1535).
         let mut inputs = div().flex().items_center().flex_1().min_w_0();
-        for (idx, source) in self.sources.iter().enumerate() {
-            let kind = source.kind;
-            let enabled = source.is_enabled(&capture);
-            let interactive = enabled || source.available;
-            let detail = source.tooltip_detail(source.selected_id(&capture));
-            let tip = format!("{}\n{detail}", kind.label());
-            let (toggle_id, arrow_id, panel_id) = match kind {
-                SourceKind::SystemAudio => (
-                    "sr-bar-sys-audio-toggle",
-                    "sr-bar-sys-audio-arrow",
-                    ActivePanel::SystemAudio,
-                ),
-                SourceKind::Microphone => (
-                    "sr-bar-mic-toggle",
-                    "sr-bar-mic-arrow",
-                    ActivePanel::Microphone,
-                ),
-                SourceKind::Camera => {
-                    ("sr-bar-cam-toggle", "sr-bar-cam-arrow", ActivePanel::Camera)
-                }
-            };
-            inputs = inputs.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .mx(px(3.0))
-                    .child(
-                        self.render_toggle_button(
-                            toggle_id,
-                            kind.label(),
-                            kind.icon(),
-                            enabled,
-                            interactive,
-                            show_labels,
-                            tip,
-                            true,
-                            &p,
-                        )
-                        .when(interactive, |d| {
-                            d.on_click(cx.listener(move |this, _, window, cx| {
-                                let had_error = this.error_message.is_some();
-                                {
-                                    let mut d = this.draft.borrow_mut();
-                                    if let Some(src) = this.sources.get_mut(idx) {
-                                        src.refresh(&d.capture);
-                                        let next = !src.is_enabled(&d.capture);
-                                        src.set_enabled(&mut d.capture, next && src.available);
-                                    }
-                                    this.error_message =
-                                        validate_sources(&this.sources, &d.capture)
-                                            .map(str::to_string);
-                                }
-                                if had_error != this.error_message.is_some() {
-                                    this.resize_for_panel(window, cx);
-                                }
-                                cx.notify();
-                            }))
-                        }),
-                    )
-                    .child(
-                        self.render_split_arrow(arrow_id, kind.label(), &p).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.toggle_panel(panel_id, window, cx);
-                            }),
+        for item in setup_bar_inputs(self.sources.len(), sharex_tools::mouse_highlighter::AVAILABLE) {
+            match item {
+                SetupBarInput::Source(idx) => {
+                    let Some(source) = self.sources.get(idx) else {
+                        continue;
+                    };
+                    let kind = source.kind;
+                    let enabled = source.is_enabled(&capture);
+                    let interactive = enabled || source.available;
+                    let detail = source.tooltip_detail(source.selected_id(&capture));
+                    let tip = format!("{}\n{detail}", kind.label());
+                    let (toggle_id, arrow_id, panel_id) = match kind {
+                        SourceKind::SystemAudio => (
+                            "sr-bar-sys-audio-toggle",
+                            "sr-bar-sys-audio-arrow",
+                            ActivePanel::SystemAudio,
                         ),
-                    ),
-            );
+                        SourceKind::Microphone => (
+                            "sr-bar-mic-toggle",
+                            "sr-bar-mic-arrow",
+                            ActivePanel::Microphone,
+                        ),
+                        SourceKind::Camera => {
+                            ("sr-bar-cam-toggle", "sr-bar-cam-arrow", ActivePanel::Camera)
+                        }
+                    };
+                    inputs = inputs.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .mx(px(3.0))
+                            .child(
+                                self.render_toggle_button(
+                                    toggle_id,
+                                    kind.label(),
+                                    kind.icon(),
+                                    enabled,
+                                    interactive,
+                                    show_labels,
+                                    tip,
+                                    true,
+                                    &p,
+                                )
+                                .when(interactive, |d| {
+                                    d.on_click(cx.listener(move |this, _, window, cx| {
+                                        let had_error = this.error_message.is_some();
+                                        {
+                                            let mut d = this.draft.borrow_mut();
+                                            if let Some(src) = this.sources.get_mut(idx) {
+                                                src.refresh(&d.capture);
+                                                let next = !src.is_enabled(&d.capture);
+                                                src.set_enabled(&mut d.capture, next && src.available);
+                                            }
+                                            this.error_message =
+                                                validate_sources(&this.sources, &d.capture)
+                                                    .map(str::to_string);
+                                        }
+                                        if had_error != this.error_message.is_some() {
+                                            this.resize_for_panel(window, cx);
+                                        }
+                                        cx.notify();
+                                    }))
+                                }),
+                            )
+                            .child(
+                                self.render_split_arrow(arrow_id, kind.label(), &p).on_click(
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.toggle_panel(panel_id, window, cx);
+                                    }),
+                                ),
+                            ),
+                    );
+                }
+                SetupBarInput::Cursor => {
+                    let cursor_on = capture.screen_record_show_cursor;
+                    inputs = inputs.child(
+                        div().mx(px(3.0)).child(
+                            self.render_toggle_button(
+                                "sr-bar-cursor",
+                                tr(m::ScreenRecorderBar_Cursor),
+                                i::POINTER,
+                                cursor_on,
+                                true,
+                                show_labels,
+                                tr(m::ScreenRecorderBar_Cursor).to_string(),
+                                false,
+                                &p,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let c = &mut this.draft.borrow_mut().capture;
+                                c.screen_record_show_cursor = !c.screen_record_show_cursor;
+                                cx.notify();
+                            })),
+                        ),
+                    );
+                }
+                SetupBarInput::Highlighter => {
+                    let hl_on = capture.screen_record_mouse_highlighter;
+                    inputs = inputs.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .mx(px(3.0))
+                            .child(
+                                self.render_toggle_button(
+                                    "sr-bar-highlighter-toggle",
+                                    tr(m::MouseHighlighter),
+                                    i::POINTER_CLICK,
+                                    hl_on,
+                                    true,
+                                    show_labels,
+                                    tr(m::MouseHighlighter).to_string(),
+                                    true,
+                                    &p,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let c = &mut this.draft.borrow_mut().capture;
+                                    c.screen_record_mouse_highlighter =
+                                        !c.screen_record_mouse_highlighter;
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                self.render_split_arrow(
+                                    "sr-bar-highlighter-arrow",
+                                    tr(m::MouseHighlighter),
+                                    &p,
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_panel(ActivePanel::Highlighter, window, cx);
+                                })),
+                            ),
+                    );
+                }
+            }
         }
-
-        // Cursor toggle.
-        let cursor_on = capture.screen_record_show_cursor;
-        inputs = inputs.child(
-            div().mx(px(3.0)).child(
-                self.render_toggle_button(
-                    "sr-bar-cursor",
-                    tr(m::ScreenRecorderBar_Cursor),
-                    i::POINTER,
-                    cursor_on,
-                    true,
-                    show_labels,
-                    tr(m::ScreenRecorderBar_Cursor).to_string(),
-                    false,
-                    &p,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let c = &mut this.draft.borrow_mut().capture;
-                    c.screen_record_show_cursor = !c.screen_record_show_cursor;
-                    cx.notify();
-                })),
-            ),
-        );
-
-        // Mouse highlighter split button.
-        let hl_on = capture.screen_record_mouse_highlighter;
-        inputs = inputs.child(
-            div()
-                .flex()
-                .items_center()
-                .mx(px(3.0))
-                .child(
-                    self.render_toggle_button(
-                        "sr-bar-highlighter-toggle",
-                        tr(m::MouseHighlighter),
-                        i::POINTER_CLICK,
-                        hl_on,
-                        true,
-                        show_labels,
-                        tr(m::MouseHighlighter).to_string(),
-                        true,
-                        &p,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let c = &mut this.draft.borrow_mut().capture;
-                        c.screen_record_mouse_highlighter = !c.screen_record_mouse_highlighter;
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    self.render_split_arrow(
-                        "sr-bar-highlighter-arrow",
-                        tr(m::MouseHighlighter),
-                        &p,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_panel(ActivePanel::Highlighter, window, cx);
-                    })),
-                ),
-        );
 
         // Options gear button.
         let hover_bg = hsla(p.control_background_hover);
@@ -2288,5 +2351,50 @@ mod tests {
         assert!(!start_delay_label(5.0).is_empty());
         let sep = sharex_core::locale::decimal_separator();
         assert!(start_delay_label(2.5).starts_with(&format!("2{sep}5 ")));
+    }
+
+    #[test]
+    fn setup_bar_hides_mouse_highlighter_when_backend_unavailable() {
+        assert_eq!(
+            setup_bar_inputs(3, true),
+            vec![
+                SetupBarInput::Source(0),
+                SetupBarInput::Source(1),
+                SetupBarInput::Source(2),
+                SetupBarInput::Cursor,
+                SetupBarInput::Highlighter,
+            ]
+        );
+        assert_eq!(
+            setup_bar_inputs(3, false),
+            vec![
+                SetupBarInput::Source(0),
+                SetupBarInput::Source(1),
+                SetupBarInput::Source(2),
+                SetupBarInput::Cursor,
+            ]
+        );
+        assert_eq!(setup_bar_inputs(0, false), vec![SetupBarInput::Cursor]);
+
+        assert_eq!(estimated_bar_width(true, false, false, true), 500.0);
+        assert_eq!(estimated_bar_width(true, true, false, true), 380.0);
+        assert_eq!(estimated_bar_width(false, false, false, true), 320.0);
+        assert_eq!(estimated_bar_width(true, false, true, true), 860.0);
+        assert_eq!(estimated_bar_width(true, true, true, true), 640.0);
+        assert_eq!(estimated_bar_width(false, false, true, true), 540.0);
+
+        for (native, gif, show_labels) in [
+            (true, false, false),
+            (true, true, false),
+            (false, false, false),
+            (true, false, true),
+            (true, true, true),
+            (false, false, true),
+        ] {
+            assert!(
+                estimated_bar_width(native, gif, show_labels, false)
+                    < estimated_bar_width(native, gif, show_labels, true)
+            );
+        }
     }
 }

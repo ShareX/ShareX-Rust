@@ -589,6 +589,64 @@ fn action_button_row(
     }))
 }
 
+/// Rows of the Screen recorder page's Recording card (`BuildScreenRecorderPage`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RecordingRow {
+    ShowBeforeRecording,
+    ScreenRecordingFps,
+    GifFps,
+    ShowCursor,
+    HighlightMouse,
+    MouseHighlighterOptions,
+    ShowTimer,
+    ShowButtonLabels,
+    UseStartDelay,
+    StartDelaySeconds,
+    UseFixedDuration,
+    DurationSeconds,
+}
+
+/// Ordered rows of the Recording card.
+///
+/// `HighlightMouse` and `MouseHighlighterOptions` are shown only on platforms that ship a mouse
+/// highlighter backend (`sharex_tools::mouse_highlighter::AVAILABLE`: Windows and Linux, D147/D164,
+/// #1535).
+pub(super) fn recording_rows(highlighter_available: bool) -> Vec<RecordingRow> {
+    let mut rows = vec![
+        RecordingRow::ShowBeforeRecording,
+        RecordingRow::ScreenRecordingFps,
+        RecordingRow::GifFps,
+        RecordingRow::ShowCursor,
+    ];
+    if highlighter_available {
+        rows.push(RecordingRow::HighlightMouse);
+        rows.push(RecordingRow::MouseHighlighterOptions);
+    }
+    rows.extend([
+        RecordingRow::ShowTimer,
+        RecordingRow::ShowButtonLabels,
+        RecordingRow::UseStartDelay,
+        RecordingRow::StartDelaySeconds,
+        RecordingRow::UseFixedDuration,
+        RecordingRow::DurationSeconds,
+    ]);
+    rows
+}
+
+/// Search terms for custom rows on the Recording card.
+pub(super) fn recording_card_search_terms(highlighter_available: bool) -> Vec<SharedString> {
+    let mut terms = vec![
+        s(m::TaskSettingsWindow_ScreenRecordingFPS),
+        s(m::TaskSettingsWindow_GIFFPS),
+    ];
+    if highlighter_available {
+        terms.push(s(m::TaskSettingsWindow_MouseHighlighterOptions));
+    }
+    terms.push(s(m::TaskSettingsWindow_StartDelaySeconds));
+    terms.push(s(m::TaskSettingsWindow_DurationSeconds));
+    terms
+}
+
 /// `BindDisabledTip(control, native, FFmpegRecorderOnly)`: why the FFmpeg recorder's controls are off while the
 /// built-in recorder is on.
 fn ffmpeg_only_tip(t: Target, cx: &App) -> Option<SharedString> {
@@ -788,30 +846,19 @@ impl Pages {
         ]);
 
         // 3. Recording card
-        let ui_nav = ui.clone();
-        let mouse_highlighter_btn = action_button_row(
-            "sr-mouse-highlighter-options",
-            m::TaskSettingsWindow_MouseHighlighterOptions,
-            move |cx| enablement(t, cx).recording_controls,
-            |_| None,
-            move |_, cx| {
-                if let Some(view) = ui_nav.read(cx).settings_view.clone() {
-                    let _ = view.update(cx, |v, cx| v.select("tools-mouse-highlighter", cx));
-                }
-            },
-        );
-
-        let recording_card = Card::new(
-            s(m::TaskSettingsWindow_Recording),
-            vec![
-                capture_check(
+        let highlighter_available =
+            crate::menus::job_offered(sharex_core::enums::HotkeyType::MouseHighlighter);
+        let recording_card_rows = recording_rows(highlighter_available)
+            .into_iter()
+            .map(|row| match row {
+                RecordingRow::ShowBeforeRecording => capture_check(
                     t,
                     m::ScreenRecorderBar_ShowBeforeRecording,
                     |c| c.screen_record_show_bar,
                     |c, v| c.screen_record_show_bar = v,
                     |e| e.recording_controls,
                 ),
-                capture_number_row(
+                RecordingRow::ScreenRecordingFps => capture_number_row(
                     t,
                     ui,
                     m::TaskSettingsWindow_ScreenRecordingFPS,
@@ -821,7 +868,7 @@ impl Pages {
                     |c, v| c.screen_record_fps = v.trunc().clamp(1.0, 120.0) as i32,
                     |e| e.recording_controls,
                 ),
-                capture_number_row(
+                RecordingRow::GifFps => capture_number_row(
                     t,
                     ui,
                     m::TaskSettingsWindow_GIFFPS,
@@ -831,47 +878,56 @@ impl Pages {
                     |c, v| c.gif_fps = v.trunc().clamp(1.0, 60.0) as i32,
                     |e| e.recording_controls,
                 ),
-                capture_check(
+                RecordingRow::ShowCursor => capture_check(
                     t,
                     m::TaskSettingsWindow_ShowCursorInRecording,
                     |c| c.screen_record_show_cursor,
                     |c, v| c.screen_record_show_cursor = v,
                     |e| e.recording_controls,
                 ),
-                capture_check(
+                RecordingRow::HighlightMouse => capture_check(
                     t,
                     m::TaskSettingsWindow_HighlightMouseWhileRecording,
                     |c| c.screen_record_mouse_highlighter,
                     |c, v| c.screen_record_mouse_highlighter = v,
                     |e| e.recording_controls,
                 ),
-            ]
-            .into_iter()
-            // It opens the Mouse highlighter page, which only platforms with the highlighter have (D164).
-            .chain(crate::menus::job_offered(sharex_core::enums::HotkeyType::MouseHighlighter).then_some(mouse_highlighter_btn))
-            .chain([
-                capture_check(
+                RecordingRow::MouseHighlighterOptions => {
+                    let ui_nav = ui.clone();
+                    action_button_row(
+                        "sr-mouse-highlighter-options",
+                        m::TaskSettingsWindow_MouseHighlighterOptions,
+                        move |cx| enablement(t, cx).recording_controls,
+                        |_| None,
+                        move |_, cx| {
+                            if let Some(view) = ui_nav.read(cx).settings_view.clone() {
+                                let _ = view.update(cx, |v, cx| v.select("tools-mouse-highlighter", cx));
+                            }
+                        },
+                    )
+                }
+                RecordingRow::ShowTimer => capture_check(
                     t,
                     m::TaskSettingsWindow_ShowRecordingTimer,
                     |c| c.screen_record_show_timer,
                     |c, v| c.screen_record_show_timer = v,
                     |e| e.recording_controls,
                 ),
-                capture_check(
+                RecordingRow::ShowButtonLabels => capture_check(
                     t,
                     m::TaskSettingsWindow_ShowRecordingButtonLabels,
                     |c| c.screen_record_show_button_labels,
                     |c, v| c.screen_record_show_button_labels = v,
                     |e| e.recording_controls,
                 ),
-                capture_check(
+                RecordingRow::UseStartDelay => capture_check(
                     t,
                     m::TaskSettingsWindow_UseStartDelay,
                     |c| c.screen_record_start_delay_enabled,
                     |c, v| c.screen_record_start_delay_enabled = v,
                     |e| e.recording_controls,
                 ),
-                capture_number_row(
+                RecordingRow::StartDelaySeconds => capture_number_row(
                     t,
                     ui,
                     m::TaskSettingsWindow_StartDelaySeconds,
@@ -881,14 +937,14 @@ impl Pages {
                     |c, v| c.screen_record_start_delay = clamp_float_seconds(v, 0.0, 3600.0),
                     |e| e.start_delay_seconds,
                 ),
-                capture_check(
+                RecordingRow::UseFixedDuration => capture_check(
                     t,
                     m::TaskSettingsWindow_UseFixedDuration,
                     |c| c.screen_record_fixed_duration,
                     |c, v| c.screen_record_fixed_duration = v,
                     |e| e.recording_controls,
                 ),
-                capture_number_row(
+                RecordingRow::DurationSeconds => capture_number_row(
                     t,
                     ui,
                     m::TaskSettingsWindow_DurationSeconds,
@@ -898,16 +954,11 @@ impl Pages {
                     |c, v| c.screen_record_duration = clamp_float_seconds(v, 0.0, 86400.0),
                     |e| e.duration_seconds,
                 ),
-            ])
-            .collect(),
-        )
-        .search_terms(vec![
-            s(m::TaskSettingsWindow_ScreenRecordingFPS),
-            s(m::TaskSettingsWindow_GIFFPS),
-            s(m::TaskSettingsWindow_MouseHighlighterOptions),
-            s(m::TaskSettingsWindow_StartDelaySeconds),
-            s(m::TaskSettingsWindow_DurationSeconds),
-        ]);
+            })
+            .collect();
+
+        let recording_card = Card::new(s(m::TaskSettingsWindow_Recording), recording_card_rows)
+            .search_terms(recording_card_search_terms(highlighter_available));
 
         // 4. Encoding and capture card
         let ffmpeg_options_btn = action_button_row(
@@ -1245,5 +1296,40 @@ mod tests {
 
         assert_eq!(target_hotkey_index(Target::Default), None);
         assert_eq!(target_hotkey_index(Target::Hotkey(3)), Some(3));
+    }
+
+    #[test]
+    fn recording_card_hides_mouse_highlighter_when_backend_unavailable() {
+        let with_highlighter = recording_rows(true);
+        assert_eq!(
+            with_highlighter,
+            vec![
+                RecordingRow::ShowBeforeRecording,
+                RecordingRow::ScreenRecordingFps,
+                RecordingRow::GifFps,
+                RecordingRow::ShowCursor,
+                RecordingRow::HighlightMouse,
+                RecordingRow::MouseHighlighterOptions,
+                RecordingRow::ShowTimer,
+                RecordingRow::ShowButtonLabels,
+                RecordingRow::UseStartDelay,
+                RecordingRow::StartDelaySeconds,
+                RecordingRow::UseFixedDuration,
+                RecordingRow::DurationSeconds,
+            ]
+        );
+
+        let without_highlighter = recording_rows(false);
+        assert!(!without_highlighter.contains(&RecordingRow::HighlightMouse));
+        assert!(!without_highlighter.contains(&RecordingRow::MouseHighlighterOptions));
+        assert_eq!(without_highlighter.len(), with_highlighter.len() - 2);
+
+        let mh_term = s(m::TaskSettingsWindow_MouseHighlighterOptions);
+        assert!(recording_card_search_terms(true).contains(&mh_term));
+        assert!(!recording_card_search_terms(false).contains(&mh_term));
+
+        let expected = matches!(std::env::consts::OS, "windows" | "linux");
+        assert_eq!(sharex_tools::mouse_highlighter::AVAILABLE, expected);
+        assert_eq!(crate::menus::job_offered(HotkeyType::MouseHighlighter), expected);
     }
 }

@@ -1036,8 +1036,12 @@ fn launch_recording_window_and_runner(
     };
 
     // `MouseHighlighterManager.BeginRecordingAsync` with the task's options while it records: the user's own
-    // highlighting, on or off, is left as it is for after the recording.
-    if capture.screen_record_mouse_highlighter {
+    // highlighting, on or off, is left as it is for after the recording. Platforms without a highlighter backend
+    // hide the option (D164, #1535) and ignore a saved `true` from a migrated config.
+    if should_start_recording_highlighter(
+        capture.screen_record_mouse_highlighter,
+        sharex_tools::mouse_highlighter::AVAILABLE,
+    ) {
         crate::mouse_highlighter::begin_recording(&task.tools().mouse_highlighter_options, cx);
         cx.default_global::<ScreenRecordGlobal>().highlighter_started_by_recording = true;
     }
@@ -1135,6 +1139,13 @@ fn launch_recording_window_and_runner(
         }
     })
     .detach();
+}
+
+fn should_start_recording_highlighter(
+    enabled_in_settings: bool,
+    highlighter_available: bool,
+) -> bool {
+    enabled_in_settings && highlighter_available
 }
 
 fn stop_recording_highlighter(cx: &mut App) {
@@ -2526,5 +2537,13 @@ mod tests {
         let normal_dir = recording_output_folder(&normal_paths, &config, &task, &metadata);
         assert!(normal_dir.starts_with(personal.join("Screenshots")));
         assert!(!personal.exists());
+    }
+
+    #[test]
+    fn recording_highlighter_starts_only_when_enabled_and_backend_available() {
+        assert!(should_start_recording_highlighter(true, true));
+        assert!(!should_start_recording_highlighter(true, false));
+        assert!(!should_start_recording_highlighter(false, true));
+        assert!(!should_start_recording_highlighter(false, false));
     }
 }

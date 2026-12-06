@@ -841,13 +841,15 @@ impl Pages {
             .into_iter()
             // The taskbar, the desktop icons and the HDR correction are Windows calls; elsewhere they do nothing
             // (D164, #1532).
-            .chain(shows_windows_capture_options(std::env::consts::OS).then(|| {
-                [
-                    self.check(m::TaskSettingsWindow_HideTaskbarWhenItIntersectsACapturedWindow, "CaptureSettings.CaptureAutoHideTaskbar", g),
-                    self.check(m::TaskSettingsWindow_AutomaticallyHideDesktopIcons, "CaptureSettings.CaptureAutoHideDesktopIcons", g),
-                    self.check(m::TaskSettingsWindow_HDRScreenshotColorCorrector, "CaptureSettings.HDRScreenshotColorCorrection", g),
-                ]
-            }).into_iter().flatten())
+            .chain(
+                optional_capture_checks(
+                    sharex_capture::CAN_HIDE_TASKBAR,
+                    sharex_capture::CAN_HIDE_DESKTOP_ICONS,
+                    sharex_capture::CAN_CORRECT_HDR,
+                )
+                .into_iter()
+                .map(|(label, path)| self.check(label, path, g)),
+            )
             .collect(),
         ));
 
@@ -2327,10 +2329,32 @@ fn remove_uploader_filter(task: &mut TaskSettings, defaults: &TaskSettings, inde
     }
 }
 
-/// Whether the Capture page has the options that only Windows carries out on `os` (`std::env::consts::OS`): hiding
-/// the taskbar and the desktop icons, and the HDR colour correction (D164, #1532).
-fn shows_windows_capture_options(os: &str) -> bool {
-    os == "windows"
+/// Capture page check boxes backed by platform-specific capabilities in `sharex_capture` (D164, #1532).
+fn optional_capture_checks(
+    can_hide_taskbar: bool,
+    can_hide_desktop_icons: bool,
+    can_correct_hdr: bool,
+) -> Vec<(Key, &'static str)> {
+    let mut checks = Vec::new();
+    if can_hide_taskbar {
+        checks.push((
+            m::TaskSettingsWindow_HideTaskbarWhenItIntersectsACapturedWindow,
+            "CaptureSettings.CaptureAutoHideTaskbar",
+        ));
+    }
+    if can_hide_desktop_icons {
+        checks.push((
+            m::TaskSettingsWindow_AutomaticallyHideDesktopIcons,
+            "CaptureSettings.CaptureAutoHideDesktopIcons",
+        ));
+    }
+    if can_correct_hdr {
+        checks.push((
+            m::TaskSettingsWindow_HDRScreenshotColorCorrector,
+            "CaptureSettings.HDRScreenshotColorCorrection",
+        ));
+    }
+    checks
 }
 
 fn pages(
@@ -2484,12 +2508,34 @@ fn index_or_first(index: i32, count: usize) -> usize {
 mod tests {
     use super::*;
 
-    /// D164 (#1532): the taskbar, desktop icon and HDR options are Windows calls, shown on Windows only.
+    /// D164 (#1532): the taskbar, desktop icon and HDR options follow `sharex_capture`'s capability constants.
     #[test]
     fn windows_capture_options_are_shown_on_windows_only() {
-        assert!(shows_windows_capture_options("windows"));
-        assert!(!shows_windows_capture_options("macos"));
-        assert!(!shows_windows_capture_options("linux"));
+        assert_eq!(
+            optional_capture_checks(true, true, true),
+            vec![
+                (
+                    m::TaskSettingsWindow_HideTaskbarWhenItIntersectsACapturedWindow,
+                    "CaptureSettings.CaptureAutoHideTaskbar",
+                ),
+                (
+                    m::TaskSettingsWindow_AutomaticallyHideDesktopIcons,
+                    "CaptureSettings.CaptureAutoHideDesktopIcons",
+                ),
+                (
+                    m::TaskSettingsWindow_HDRScreenshotColorCorrector,
+                    "CaptureSettings.HDRScreenshotColorCorrection",
+                ),
+            ]
+        );
+        assert!(optional_capture_checks(false, false, false).is_empty());
+        assert_eq!(
+            optional_capture_checks(false, false, true),
+            vec![(
+                m::TaskSettingsWindow_HDRScreenshotColorCorrector,
+                "CaptureSettings.HDRScreenshotColorCorrection",
+            )]
+        );
     }
     use chrono::TimeZone as _;
 
