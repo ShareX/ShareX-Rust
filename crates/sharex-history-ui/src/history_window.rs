@@ -464,9 +464,9 @@ impl HistoryView {
         self.loaded = false;
         cx.notify();
         let path = self.db_path.clone();
-        let task = cx.background_executor().spawn({
+        let task = sharex_ui::large_stack::spawn_fallible("history-load", {
             let path = path.clone();
-            async move { History::open(&path).and_then(|h| h.load()) }
+            move || History::open(&path).and_then(|h| h.load())
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -625,12 +625,12 @@ impl HistoryView {
         self.preview.cancel_loading();
         let Some(item) = item else { return };
         let task = match preview_source(&item) {
-            Some(PreviewSource::LocalFile(path)) => cx.background_executor().spawn(async move { load_preview(&path) }),
+            Some(PreviewSource::LocalFile(path)) => sharex_ui::large_stack::spawn_fallible("history-preview-file", move || load_preview(&path)),
             Some(PreviewSource::RemoteUrl(url)) => {
                 let Some(download) = self.services.download_image.clone() else { return };
                 let cancel = Arc::new(AtomicBool::new(false));
                 self.preview.cancel = Some(cancel.clone());
-                cx.background_executor().spawn(async move {
+                sharex_ui::large_stack::spawn_fallible("history-preview-url", move || {
                     let bytes = download(&url, cancel.clone())?;
                     if cancel.load(Ordering::Relaxed) {
                         anyhow::bail!("cancelled");

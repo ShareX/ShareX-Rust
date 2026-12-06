@@ -325,10 +325,15 @@ impl ClipboardViewerWindow {
         let (requests, queue) = async_channel::unbounded::<Request>();
         let worker = cx.background_executor().spawn(async move {
             while let Ok(request) = queue.recv().await {
-                if request.clear_first {
-                    clear_system();
-                }
-                let _ = request.reply.send(capture_system().map(ClipboardRead::new)).await;
+                let clear_first = request.clear_first;
+                let read = sharex_ui::large_stack::spawn_fallible("clipboard-viewer-read", move || {
+                    if clear_first {
+                        clear_system();
+                    }
+                    capture_system().map(ClipboardRead::new)
+                })
+                .await;
+                let _ = request.reply.send(read).await;
             }
         });
         Self {

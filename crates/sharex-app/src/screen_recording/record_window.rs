@@ -875,7 +875,7 @@ impl ScreenRecordWindow {
             } else if let RecordTrayImage::Progress(progress) = wanted.image {
                 // Drawn off the main thread: the first text loads the system fonts.
                 let size = crate::platform::small_icon_size();
-                let image = cx.background_executor().spawn(async move {
+                let image = sharex_ui::large_stack::spawn_opt("record-progress-icon", move || {
                     crate::tray::progress_icon(i32::from(progress), size, PROGRESS_FILL)
                 });
                 cx.spawn(async move |this, cx| {

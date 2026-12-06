@@ -646,7 +646,9 @@ impl DestinationSettingsWindow {
         self.ftp_test_result = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let (ok, line) = cx.background_executor().spawn(async move { ftp_view::run_test(request, store.as_ref(), cancel) }).await;
+            let (ok, line) = sharex_ui::large_stack::spawn("ftp-test", move || ftp_view::run_test(request, store.as_ref(), cancel))
+                .await
+                .unwrap_or_else(|e| (false, e.to_string()));
             let _ = this.update_in(cx, |this, _, cx| {
                 if this.ftp_test.as_ref().is_some_and(|(n, _)| *n == nonce) {
                     this.ftp_test = None;
@@ -957,12 +959,10 @@ impl DestinationSettingsWindow {
         self.set_status(StatusKind::Info, format!("Waiting for the browser to sign in '{}'. Click Cancel to stop.", inst.name), cx);
         let uploader = inst.uploader.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    instance_oauth::authorize_instance(&job, &uploader, client, &config, sharex_core::shell::open_url, SIGN_IN_TIMEOUT)
-                })
-                .await;
+            let result = sharex_ui::large_stack::spawn_fallible("instance-oauth-authorize", move || {
+                instance_oauth::authorize_instance(&job, &uploader, client, &config, sharex_core::shell::open_url, SIGN_IN_TIMEOUT)
+            })
+            .await;
             let _ = this.update_in(cx, |this, window, cx| this.finish_sign_in(id, result, window, cx));
         })
         .detach();
@@ -1017,7 +1017,7 @@ impl DestinationSettingsWindow {
         self.sign_in = Some((id.clone(), job.cancel.clone()));
         self.set_status(StatusKind::Info, "Checking the code with the provider...", cx);
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { instance_oauth::complete_pasted_code(&job, &pending, &text) }).await;
+            let result = sharex_ui::large_stack::spawn_fallible("instance-oauth-code", move || instance_oauth::complete_pasted_code(&job, &pending, &text)).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let failed = result.is_err();
                 if !failed {

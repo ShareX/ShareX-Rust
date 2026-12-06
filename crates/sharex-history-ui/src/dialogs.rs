@@ -73,11 +73,14 @@ impl HistoryView {
         // `TextWrapping="NoWrap"`, as the tags box: long lines scroll sideways.
         let state = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false).default_value(tr(s::HistoryWindow_CalculatingStatistics))));
         let items = self.items.clone();
-        let task = cx.background_executor().spawn(async move { sharex_history::stats::output_stats(&items) });
+        let task = sharex_ui::large_stack::spawn("history-output-stats", move || sharex_history::stats::output_stats(&items));
         let handle = self.window_handle;
         let target = state.clone();
         cx.spawn(async move |_, cx| {
-            let text = task.await;
+            let text = task.await.unwrap_or_else(|e| {
+                log::error!("{e}");
+                e.to_string()
+            });
             let _ = cx.update(|cx| handle.update(cx, |_, window, cx| target.set_text(text, window, cx)));
         })
         .detach();
@@ -236,7 +239,7 @@ impl HistoryView {
             if *skip_duplicates { self.items.iter().filter(|i| !i.file_path.trim().is_empty()).map(|i| i.file_path.to_lowercase()).collect() } else { HashSet::new() };
         let images_only = *images_only;
         let db = self.db_path.clone();
-        let task = cx.background_executor().spawn(async move { import_folder(&db, &path, images_only, &existing) });
+        let task = sharex_ui::large_stack::spawn_fallible("history-import-folder", move || import_folder(&db, &path, images_only, &existing));
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {

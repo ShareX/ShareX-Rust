@@ -679,7 +679,7 @@ pub fn show(config: NotificationConfig, cx: &mut App) {
     // The preview is loaded and scaled off the UI thread; a newer notification shown meanwhile wins. The scale for the
     // preview's resolution is the target monitor's now; the window's place is decided when it opens.
     let scale = placement(&config, cx).scale;
-    let work = cx.background_executor().spawn(async move {
+    let work = sharex_ui::large_stack::spawn("notification-preview", move || {
         let mut config = config;
         // A file's preview comes from the file when there is no image in memory.
         if config.image.is_none()
@@ -701,7 +701,13 @@ pub fn show(config: NotificationConfig, cx: &mut App) {
         (config, preview)
     });
     cx.spawn(async move |cx| {
-        let (config, preview) = work.await;
+        let (config, preview) = match work.await {
+            Ok(ready) => ready,
+            Err(e) => {
+                log::error!("{e}");
+                return;
+            }
+        };
         cx.update(|cx| {
             if cx.default_global::<NotificationGlobal>().generation != generation {
                 return;

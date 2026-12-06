@@ -398,7 +398,7 @@ impl GifTrimmerWindow {
         let cancel = Arc::new(AtomicBool::new(false));
         self.load_cancel = Some(cancel.clone());
         let worker = cancel.clone();
-        let opened = cx.background_executor().spawn(async move {
+        let opened = sharex_ui::large_stack::spawn_fallible("gif-trimmer-open", move || {
             let document = Arc::new(GifTrimmerDocument::open(&path)?);
             let first = document.render_frame(0, u32::MAX, &|| worker.load(Ordering::Relaxed))?;
             anyhow::Ok((document, first))
@@ -436,10 +436,10 @@ impl GifTrimmerWindow {
             // The filmstrip, one frame at a time so it fills in as it renders.
             for index in document.thumbnail_frames() {
                 let (d, c) = (document.clone(), cancel.clone());
-                let frame = cx
-                    .background_executor()
-                    .spawn(async move { d.render_frame(index, gif::THUMBNAIL_MAX_DIMENSION, &|| c.load(Ordering::Relaxed)) })
-                    .await;
+                let frame = sharex_ui::large_stack::spawn_fallible("gif-trimmer-thumb", move || {
+                    d.render_frame(index, gif::THUMBNAIL_MAX_DIMENSION, &|| c.load(Ordering::Relaxed))
+                })
+                .await;
                 if cancel.load(Ordering::Relaxed) {
                     return;
                 }
@@ -488,9 +488,9 @@ impl GifTrimmerWindow {
         let version = self.preview_version.fetch_add(1, Ordering::Relaxed) + 1;
         let latest = self.preview_version.clone();
         let render_latest = latest.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { document.render_frame(index, u32::MAX, &|| render_latest.load(Ordering::Relaxed) != version) });
+        let work = sharex_ui::large_stack::spawn_fallible("gif-trimmer-frame", move || {
+            document.render_frame(index, u32::MAX, &|| render_latest.load(Ordering::Relaxed) != version)
+        });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             if latest.load(Ordering::Relaxed) != version {
@@ -619,7 +619,7 @@ impl GifTrimmerWindow {
             }
             let (tx, rx) = async_channel::unbounded::<f64>();
             let (worker, target) = (cancel.clone(), output.clone());
-            let work = cx.background_executor().spawn(async move {
+            let work = sharex_ui::large_stack::spawn_fallible("gif-trimmer-export", move || {
                 document.export(&target, &request, &mut |p| {
                     let _ = tx.try_send(p);
                 }, &|| worker.load(Ordering::Relaxed))

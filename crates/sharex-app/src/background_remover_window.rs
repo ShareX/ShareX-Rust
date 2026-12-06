@@ -269,9 +269,9 @@ impl BackgroundRemoverWindow {
         let version = self.load_version;
         self.loading = true;
         cx.notify();
-        let work = cx.background_executor().spawn({
+        let work = sharex_ui::large_stack::spawn_fallible("bg-remover-load", {
             let path = path.clone();
-            async move { sharex_imaging::load_image(&path) }
+            move || sharex_imaging::load_image(&path)
         });
         cx.spawn(async move |this, cx| {
             let loaded = work.await;
@@ -324,7 +324,7 @@ impl BackgroundRemoverWindow {
         let device = self.device;
         let service = self.service.clone();
         let started = Instant::now();
-        let work = cx.background_executor().spawn(async move {
+        let work = sharex_ui::large_stack::spawn_fallible("bg-remover-run", move || {
             let image = sharex_imaging::load_image(&path)?;
             let removal = service.remove_background(&image, &model, device)?;
             Ok::<_, anyhow::Error>((image, path, removal, model))
@@ -427,7 +427,7 @@ impl BackgroundRemoverWindow {
         let Some(image) = self.result.clone() else { return };
         self.saving = true;
         cx.notify();
-        let work = cx.background_executor().spawn(async move { save_result(&image, &path) });
+        let work = sharex_ui::large_stack::spawn_fallible("bg-remover-save", move || save_result(&image, &path));
         cx.spawn(async move |this, cx| {
             let saved = work.await;
             let _ = this.update(cx, |this, cx| {

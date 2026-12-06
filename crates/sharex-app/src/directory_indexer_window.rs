@@ -100,7 +100,7 @@ pub fn index_folder(folder: PathBuf, task: TaskSettings, cx: &mut App) {
     cx.spawn(async move |cx| {
         let output = settings.output;
         let folder_text = folder.to_string_lossy().into_owned();
-        let result = cx.background_executor().spawn(async move { indexer::index(&folder_text, &settings) }).await;
+        let result = sharex_ui::large_stack::spawn_fallible("directory-index", move || indexer::index(&folder_text, &settings)).await;
         match result {
             Ok(source) if !source.is_empty() => {
                 cx.update(|cx| crate::upload_jobs::upload_text_with_extension(source, task, extension(output), cx));
@@ -528,7 +528,7 @@ impl DirectoryIndexerWindow {
         cx.notify();
         self.index_task = Some(cx.spawn_in(window, async move |this, cx| {
             let output = settings.output;
-            let result = cx.background_executor().spawn(async move { indexer::index(&folder, &settings) }).await;
+            let result = sharex_ui::large_stack::spawn_fallible("directory-index", move || indexer::index(&folder, &settings)).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
@@ -594,7 +594,7 @@ impl DirectoryIndexerWindow {
                 });
                 return;
             };
-            let result = cx.background_executor().spawn(async move { save_index(&path, ext, &bytes) }).await;
+            let result = sharex_ui::large_stack::spawn_fallible("directory-index-save", move || save_index(&path, ext, &bytes)).await;
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(()) => window.remove_window(),
                 Err(e) => {

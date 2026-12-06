@@ -64,7 +64,7 @@ pub fn combine_files(files: Vec<PathBuf>, orientation: ImageCombinerOrientation,
     let mut options = task.tools().image_combiner_options;
     options.orientation = orientation;
     let options = combine_options(&options);
-    let job = cx.background_executor().spawn(async move { combiner::combine_files(&files, &options) });
+    let job = sharex_ui::large_stack::spawn_opt("image-combiner", move || combiner::combine_files(&files, &options));
     cx.spawn(async move |cx| {
         if let Some(image) = job.await {
             cx.update(|cx| crate::tasks::run_capture_task(image, Default::default(), task, cx));
@@ -296,15 +296,13 @@ impl ImageCombinerWindow {
         let files = self.list.images.clone();
         let options = combine_options(&self.options);
         self.preview_task = Some(cx.spawn_in(window, async move |this, cx| {
-            let preview = cx
-                .background_executor()
-                .spawn(async move {
-                    combiner::combine_files(&files, &options).map(|image| {
-                        let (w, h) = image.dimensions();
-                        (sharex_editor::surface::render_image(&image, 0, 0, w, h), w, h)
-                    })
+            let preview = sharex_ui::large_stack::spawn_opt("image-combiner-preview", move || {
+                combiner::combine_files(&files, &options).map(|image| {
+                    let (w, h) = image.dimensions();
+                    (sharex_editor::surface::render_image(&image, 0, 0, w, h), w, h)
                 })
-                .await;
+            })
+            .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.preview_version != version {
                     return;
@@ -355,7 +353,7 @@ impl ImageCombinerWindow {
         self.busy = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let image = cx.background_executor().spawn(async move { combiner::combine_files(&files, &options) }).await;
+            let image = sharex_ui::large_stack::spawn_opt("image-combiner", move || combiner::combine_files(&files, &options)).await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match image {

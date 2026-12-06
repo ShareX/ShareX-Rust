@@ -1104,7 +1104,9 @@ fn strip_metadata_dialog(task: TaskSettings, cx: &mut App) {
 /// (`Exception.ShowError`) when that fails, or plays the ActionCompleted sound when it worked.
 fn strip_metadata(path: std::path::PathBuf, task: TaskSettings, cx: &mut App) {
     cx.spawn(async move |cx| {
-        let failure = cx.background_executor().spawn(async move { strip_failure(&path) }).await;
+        let failure = sharex_ui::large_stack::spawn("strip-metadata", move || strip_failure(&path))
+            .await
+            .unwrap_or_else(|e| Some(crate::message_box::MessageBox::error(e.to_string())));
         match failure {
             Some(failure) => cx.update(|cx| crate::message_box::show_over_active(failure, |_, _, _| {}, cx)),
             None => crate::sound::play(sharex_core::NotificationSound::ActionCompleted, &task),

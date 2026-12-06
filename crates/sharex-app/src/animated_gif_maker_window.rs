@@ -257,7 +257,7 @@ impl AnimatedGifMakerWindow {
             if this.update(cx, |this, _| this.version != version).unwrap_or(true) {
                 return;
             }
-            let frames = cx.background_executor().spawn(async move { maker::create_preview_frames(&files) }).await;
+            let frames = sharex_ui::large_stack::spawn_fallible("gif-maker-preview", move || maker::create_preview_frames(&files)).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.version != version {
                     return;
@@ -334,7 +334,7 @@ impl AnimatedGifMakerWindow {
                 return;
             };
             let target = output.clone();
-            let result = cx.background_executor().spawn(async move { maker::create(&target, &files, delay, loop_animation, repeat) }).await;
+            let result = sharex_ui::large_stack::spawn_fallible("gif-maker-create", move || maker::create(&target, &files, delay, loop_animation, repeat)).await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {

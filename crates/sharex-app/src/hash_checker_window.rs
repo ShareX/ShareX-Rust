@@ -165,35 +165,41 @@ impl HashCheckerWindow {
         self.stop = stop.clone();
         let algorithm = self.algorithm;
         let (sender, receiver) = async_channel::unbounded::<Report>();
-        cx.background_executor()
-            .spawn(async move {
-                for (index, file) in files.iter().enumerate() {
-                    let progress_sender = sender.clone();
-                    let mut progress = move |p: f64| {
-                        let _ = progress_sender.try_send(Report::Progress(p));
-                    };
-                    let cancelled = || stop.load(Ordering::Relaxed);
-                    match hc::hash_file(file, algorithm, &mut progress, &cancelled) {
-                        Ok(Some(hash)) if !hash.is_empty() => {
-                            let _ = sender.try_send(Report::Hash(index, hash));
-                        }
-                        Ok(Some(_)) => return drop(sender.try_send(Report::Ended { reset_progress: false })),
-                        Ok(None) => return drop(sender.try_send(Report::Ended { reset_progress: true })),
-                        Err(e) => {
-                            log::warn!("hashing {} failed: {e:#}", file.display());
-                            return drop(sender.try_send(Report::Ended { reset_progress: true }));
-                        }
+        let work = sharex_ui::large_stack::spawn("hash-checker", move || {
+            for (index, file) in files.iter().enumerate() {
+                let progress_sender = sender.clone();
+                let mut progress = move |p: f64| {
+                    let _ = progress_sender.try_send(Report::Progress(p));
+                };
+                let cancelled = || stop.load(Ordering::Relaxed);
+                match hc::hash_file(file, algorithm, &mut progress, &cancelled) {
+                    Ok(Some(hash)) if !hash.is_empty() => {
+                        let _ = sender.try_send(Report::Hash(index, hash));
+                    }
+                    Ok(Some(_)) => return drop(sender.try_send(Report::Ended { reset_progress: false })),
+                    Ok(None) => return drop(sender.try_send(Report::Ended { reset_progress: true })),
+                    Err(e) => {
+                        log::warn!("hashing {} failed: {e:#}", file.display());
+                        return drop(sender.try_send(Report::Ended { reset_progress: true }));
                     }
                 }
-                let _ = sender.try_send(Report::Finished);
-            })
-            .detach();
+            }
+            let _ = sender.try_send(Report::Finished);
+        });
         self._run = Some(cx.spawn_in(window, async move |this, cx| {
             while let Ok(report) = receiver.recv().await {
                 if this.update_in(cx, |this, window, cx| this.report(report, window, cx)).is_err() {
                     break;
                 }
             }
+            if let Err(e) = work.await {
+                log::error!("{e}");
+            }
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.working {
+                    this.report(Report::Ended { reset_progress: true }, window, cx);
+                }
+            });
         }));
         cx.notify();
     }

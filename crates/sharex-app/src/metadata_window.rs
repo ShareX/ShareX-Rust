@@ -360,7 +360,9 @@ impl MetadataWindow {
         cx.notify();
         let path = self.state.file_path.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let (result, strippable) = cx.background_executor().spawn(async move { (metadata::read(&path), metadata::can_strip(&path)) }).await;
+            let (result, strippable) = sharex_ui::large_stack::spawn("metadata-read", move || (metadata::read(&path), metadata::can_strip(&path)))
+                .await
+                .unwrap_or_else(|e| (Err(metadata::MetadataError::from(std::io::Error::from(e))), false));
             let _ = this.update_in(cx, |this, window, cx| {
                 this.state.finish_load(result, strippable);
                 window.set_window_title(&this.state.window_title());
@@ -385,12 +387,14 @@ impl MetadataWindow {
         cx.notify();
         let path = self.state.file_path.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_executor().spawn(async move {
+            let result = sharex_ui::large_stack::spawn("metadata-strip", move || {
                 // After any hotkey or command line strip of the same file (#586).
                 let _lock = crate::jobs::StripLock::acquire(&path);
                 metadata::strip(&path)
             })
-            .await;
+            .await
+            .map_err(|e| metadata::MetadataError::from(std::io::Error::from(e)))
+            .and_then(|r| r);
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.state.finish_strip(result) {
                     // A strip that worked (`StripMetadataAsync`, then the ActionCompleted sound).

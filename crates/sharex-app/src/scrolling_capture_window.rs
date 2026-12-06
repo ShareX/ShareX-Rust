@@ -469,7 +469,7 @@ impl ScrollingCaptureWindow {
             let tiles = match &result {
                 Some(image) => {
                     let image = image.clone();
-                    Some(cx.background_executor().spawn(async move { tiles(&image) }).await)
+                    sharex_ui::large_stack::spawn("scrolling-capture-tiles", move || tiles(&image)).await.map_err(|e| log::error!("{e}")).ok()
                 }
                 None => None,
             };

@@ -386,7 +386,7 @@ impl VideoTrimmerWindow {
         let duration = self.duration;
         let worker = cancel.clone();
         let ffmpeg = crate::video_thumbnailer_window::ffmpeg_path(&self.task, cx);
-        let work = cx.background_executor().spawn(async move { sharex_media::thumbnails(&path, &ffmpeg, duration, CELLS, (160, 90), &worker) });
+        let work = sharex_ui::large_stack::spawn_fallible("video-trimmer-thumbs", move || sharex_media::thumbnails(&path, &ffmpeg, duration, CELLS, (160, 90), &worker));
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -530,7 +530,7 @@ impl VideoTrimmerWindow {
             let (tx, rx) = async_channel::unbounded::<f64>();
             let worker = cancel.clone();
             let target = output.clone();
-            let work = cx.background_executor().spawn(async move {
+            let work = sharex_ui::large_stack::spawn("video-trimmer-export", move || {
                 trimmer::trim(&ffmpeg, &input, &target, start, end, duration, precise, worker, |p| {
                     let _ = tx.try_send(p);
                 })
@@ -554,20 +554,28 @@ impl VideoTrimmerWindow {
                 this.exporting = false;
                 this.export_cancel = None;
                 match result {
-                    Ok(Outcome::Saved) => {
+                    Ok(Ok(Outcome::Saved)) => {
                         this.progress = 100.0;
                         this.status = tr(t::VideoTrimmer_Saved).replace("{0}", &output.to_string_lossy());
                         this.output = Some(output);
                         crate::sound::play(sharex_core::NotificationSound::ActionCompleted, &this.task);
                     }
-                    Ok(Outcome::Cancelled) => {
+                    Ok(Ok(Outcome::Cancelled)) => {
                         this.progress = 0.0;
                         this.status = tr(t::VideoTrimmer_Cancelled).to_owned();
+                    }
+                    Ok(Err(e)) => {
+                        log::warn!("trimming a video failed: {e}");
+                        this.progress = 0.0;
+                        this.status = trim_message(&e);
+                        if !cancel.load(Ordering::Relaxed) {
+                            this.show_error(this.status.clone(), window, cx);
+                        }
                     }
                     Err(e) => {
                         log::warn!("trimming a video failed: {e}");
                         this.progress = 0.0;
-                        this.status = trim_message(&e);
+                        this.status = e.to_string();
                         if !cancel.load(Ordering::Relaxed) {
                             this.show_error(this.status.clone(), window, cx);
                         }

@@ -786,11 +786,24 @@ impl PhotoEditorWindow {
         let BusyJob { tool, message, work } = job;
         let progress = self.begin_busy(&message, window, cx);
         let started_on = self.active.map(|i| self.docs[i].id);
-        let task = cx.background_executor().spawn(async move { work(&mut |p| progress.store(p.to_bits(), std::sync::atomic::Ordering::Relaxed)) });
+        let task = sharex_ui::large_stack::spawn("photo-editor-tool-busy", move || {
+            work(&mut |p| progress.store(p.to_bits(), std::sync::atomic::Ordering::Relaxed))
+        });
         cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
+            let outcome = task.await;
             let _ = this.update_in(cx, |v, window, cx| {
                 v.end_busy(cx);
+                let result = match outcome {
+                    Ok(result) => result,
+                    Err(e) => {
+                        let text = sharex_l10n::tr(sharex_l10n::photo_editor::PhotoEditorWindow_OperationFailed)
+                            .replacen("{0}", message.trim_end_matches('.'), 1)
+                            .replacen("{1}", &e.to_string(), 1);
+                        v.show_message(text, window, cx);
+                        cx.notify();
+                        return;
+                    }
+                };
                 // The window took no input meanwhile, so the document is still the active one; if it went, the result
                 // has nowhere to go.
                 if v.active.map(|i| v.docs[i].id) == started_on {

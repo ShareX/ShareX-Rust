@@ -439,7 +439,7 @@ impl VideoThumbnailerWindow {
         let ffmpeg = self.ffmpeg.clone();
         let (tx, rx) = async_channel::unbounded::<(u32, u32)>();
         let (summary, video_details, audio_details) = (tr(h::VideoInfo_Summary).to_owned(), tr(h::VideoInfo_Video_details).to_owned(), tr(h::VideoInfo_Audio_details).to_owned());
-        let work = cx.background_executor().spawn(async move {
+        let work = sharex_ui::large_stack::spawn_fallible("video-thumbnailer", move || {
             thumbs::take_thumbnails(&ffmpeg, &video, &options, |info| info.summary(&summary, &video_details, &audio_details), |done, total| {
                 let _ = tx.try_send((done, total));
             })

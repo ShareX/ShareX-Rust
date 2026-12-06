@@ -276,10 +276,10 @@ impl MainWindow {
 
     /// Decodes the file as a still image off the UI thread.
     fn decode_still(&mut self, path: PathBuf, version: u64, cx: &mut Context<Self>) {
-        let decode = cx.background_executor().spawn({
+        let decode = sharex_ui::large_stack::spawn_fallible("main-preview-decode", {
             let path = path.clone();
             // By its content: a file saved with another extension keeps the encoder's format.
-            async move { sharex_imaging::load_image(&path) }
+            move || sharex_imaging::load_image(&path)
         });
         cx.spawn(async move |this, cx| {
             let result = decode.await;
@@ -302,11 +302,23 @@ impl MainWindow {
         let version = self.preview.version;
         self.preview.resampling = Some(target);
         // On premultiplied colours, so transparent pixels do not darken the edges over the checkered background.
-        let scale = cx.background_executor().spawn(async move { to_render_image(sharex_imaging::effects::resize_smooth(&still, target.0, target.1)) });
+        let scale = sharex_ui::large_stack::spawn("main-preview-scale", move || {
+            to_render_image(sharex_imaging::effects::resize_smooth(&still, target.0, target.1))
+        });
         cx.spawn(async move |this, cx| {
-            let image = scale.await;
+            let outcome = scale.await;
             let _ = this.update(cx, |this, cx| {
                 let preview = &mut this.preview;
+                let image = match outcome {
+                    Ok(image) => image,
+                    Err(e) => {
+                        log::error!("{e}");
+                        if preview.version == version && preview.frame.is_none() {
+                            preview.resampling = None;
+                        }
+                        return;
+                    }
+                };
                 if preview.version != version || preview.frame.is_some() {
                     preview.stale.push(image);
                     return;

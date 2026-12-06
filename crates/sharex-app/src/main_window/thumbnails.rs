@@ -490,7 +490,7 @@ impl MainWindow {
         };
         self.thumbnails.images.entries.insert(task.id, Entry { source: source.clone(), size: pixels, thumb });
         let (id, image, (max_w, max_h)) = (task.id, task.image.clone(), pixels);
-        let decode = cx.background_executor().spawn(async move {
+        let decode = sharex_ui::large_stack::spawn_fallible("task-thumbnail", move || {
             let rgba = match (&source, image) {
                 (Source::File(path), _) => {
                     // By its content: a file saved with another extension keeps the encoder's format.

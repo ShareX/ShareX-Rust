@@ -71,9 +71,9 @@ pub fn ocr_file(path: PathBuf, task: TaskSettings, cx: &mut App) {
     if !path.is_file() {
         return;
     }
-    let work = cx.background_executor().spawn({
+    let work = sharex_ui::large_stack::spawn_fallible("ocr-load-image", {
         let path = path.clone();
-        async move { sharex_imaging::load_image(&path) }
+        move || sharex_imaging::load_image(&path)
     });
     cx.spawn(async move |cx| {
         match work.await {
@@ -98,7 +98,7 @@ pub fn ocr_image(image: RgbaImage, file_path: Option<PathBuf>, task: TaskSetting
 
 /// `AsyncOCRImage`: the text in the clipboard (or an empty clipboard), saved beside the file, then the sound.
 fn ocr_silently(image: RgbaImage, file_path: Option<PathBuf>, task: TaskSettings, options: OcrOptions, on_closed: Option<OnClosed>, cx: &mut App) {
-    let work = cx.background_executor().spawn(async move { sharex_ocr::recognize(&image) });
+    let work = sharex_ui::large_stack::spawn_fallible("ocr-recognize", move || sharex_ocr::recognize(&image));
     cx.spawn(async move |cx| {
         let result = work.await;
         cx.update(|cx| {
@@ -415,7 +415,7 @@ impl OcrWindow {
         self.no_text_found = false;
         self.pointer = Pointer::default();
         let image = self.image.clone();
-        let work = cx.background_executor().spawn(async move { sharex_ocr::recognize(&image) });
+        let work = sharex_ui::large_stack::spawn_fallible("ocr-recognize", move || sharex_ocr::recognize(&image));
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -556,7 +556,7 @@ impl OcrWindow {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let work = cx.background_executor().spawn(async move { sharex_imaging::load_image(&path) });
+            let work = sharex_ui::large_stack::spawn_fallible("ocr-load-image", move || sharex_imaging::load_image(&path));
             match work.await {
                 Ok(image) => {
                     let _ = this.update_in(cx, |this, window, cx| this.replace_source(image, window, cx));
@@ -798,18 +798,23 @@ impl OcrWindow {
         if self.sharp_pending != Some(factor) {
             self.sharp_pending = Some(factor);
             let source = self.image.clone();
-            let work = cx.background_executor().spawn(async move {
+            let work = sharex_ui::large_stack::spawn("ocr-sharp-zoom", move || {
                 let enlarged = image::imageops::resize(&*source, source.width() * factor, source.height() * factor, image::imageops::FilterType::Nearest);
                 crate::main_window::thumbnails::to_render_image(enlarged)
             });
             let expected = self.image.clone();
             cx.spawn(async move |this, cx| {
-                let image = work.await;
+                let outcome = work.await;
                 let _ = this.update(cx, |this, cx| {
                     if Arc::ptr_eq(&this.image, &expected) && this.sharp_pending == Some(factor) {
-                        this.sharp = Some((factor, image));
                         this.sharp_pending = None;
-                        cx.notify();
+                        match outcome {
+                            Ok(image) => {
+                                this.sharp = Some((factor, image));
+                                cx.notify();
+                            }
+                            Err(e) => log::error!("{e}"),
+                        }
                     }
                 });
             })

@@ -118,7 +118,7 @@ impl EmojiPicker {
                     .chunks(PREVIEW_BATCH.div_ceil(PREVIEW_THREADS))
                     .map(|part| {
                         let part = part.to_vec();
-                        cx.background_spawn(async move {
+                        sharex_ui::large_stack::spawn("editor-emoji-preview", move || {
                             part.into_iter()
                                 .map(|i| (i, sharex_render::emoji::render(&catalog()[i].unicode, size, padding).map(|p| crate::surface::pixmap_image(&p))))
                                 .collect::<Vec<_>>()
@@ -127,7 +127,9 @@ impl EmojiPicker {
                     .collect();
                 let mut drawn = Vec::with_capacity(chunk.len());
                 for part in parts {
-                    drawn.extend(part.await);
+                    if let Ok(items) = part.await {
+                        drawn.extend(items);
+                    }
                 }
                 if let Ok(mut cache) = previews().lock() {
                     for (i, image) in drawn {

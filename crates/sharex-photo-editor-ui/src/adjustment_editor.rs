@@ -788,7 +788,10 @@ pub(crate) fn build(form: &mut FormView, settings: Rc<RefCell<AdjustmentSettings
                         let (settings, changed, name) = (settings.clone(), changed.clone(), name.clone());
                         cx.spawn_in(window, async move |this, cx| {
                             let Some(path) = receiver.await.ok().and_then(|r| r.ok()).flatten().and_then(|p| p.into_iter().next()) else { return };
-                            let loaded = cx.background_executor().spawn(async move { sharex_photo_editor::adjustment::ColorLut::load(&path) }).await;
+                            let loaded = sharex_ui::large_stack::spawn_fallible("photo-editor-load-lut", move || {
+                                sharex_photo_editor::adjustment::ColorLut::load(&path).map_err(|e| e.to_string())
+                            })
+                            .await;
                             let _ = this.update(cx, |_, cx| match loaded {
                                 Ok(lut) => {
                                     *name.borrow_mut() = lut.name.clone();

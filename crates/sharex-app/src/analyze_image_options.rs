@@ -190,7 +190,7 @@ impl OptionsDialog {
         self.status = tr(t::AnalyzeImageOptionsViewModel_Testing).to_string();
         cx.notify();
         let proxy = crate::upload::job_proxy(&AppState::get(cx).config);
-        let work = cx.background_executor().spawn(async move {
+        let work = sharex_ui::large_stack::spawn("analyze-image-test", move || {
             let request = match ai::models_request(&settings) {
                 Ok(r) => r,
                 Err(missing) => return missing_key(missing).to_string(),
@@ -202,7 +202,7 @@ impl OptionsDialog {
             }
         });
         cx.spawn_in(window, async move |this, cx| {
-            let status = work.await;
+            let status = work.await.unwrap_or_else(|e| e.to_string());
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 this.status = status;
@@ -220,7 +220,7 @@ impl OptionsDialog {
         cx.notify();
         let proxy = crate::upload::job_proxy(&AppState::get(cx).config);
         let is_openai = self.is_openai();
-        let work = cx.background_executor().spawn(async move {
+        let work = sharex_ui::large_stack::spawn_fallible("analyze-image-models", move || {
             if !is_openai {
                 return Ok(Vec::new());
             }

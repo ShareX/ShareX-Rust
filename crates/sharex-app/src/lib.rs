@@ -727,11 +727,10 @@ pub fn run_detected(options: StartOptions, startup: sharex_core::paths::Personal
     let state = AppState::load(paths);
     // `CleanupManager.CleanupAsync`: the oldest settings backups and log files, off the start's path.
     let (cleanup_paths, cleanup_config) = (state.paths.clone(), state.config.clone());
-    cx.background_executor()
-        .spawn(async move {
-            sharex_core::cleanup::cleanup(&cleanup_paths, &cleanup_config);
-        })
-        .detach();
+    sharex_ui::large_stack::spawn("startup-cleanup", move || {
+        sharex_core::cleanup::cleanup(&cleanup_paths, &cleanup_config);
+    })
+    .detach();
     state.paths.create_folders(&state.screenshots_folder());
     integration::register_missing_file_types(state.paths.portable, state.paths.sandbox);
     let silent = options.silent || state.config.silent_run;
