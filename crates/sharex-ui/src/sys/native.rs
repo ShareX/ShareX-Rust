@@ -444,6 +444,58 @@ pub fn placed_window_rect(window: &Window) -> Option<Rect> {
     window_rect(window)
 }
 
+/// Whether the rectangle of a window that another is centred on ([`owner_rect`]) is in GPUI's points, the unit of
+/// `Window::bounds`, rather than in desktop pixels: on macOS, which has no desktop pixels. Elsewhere the rectangle is
+/// in the pixels of the window system (Windows, X11).
+pub const OWNER_RECT_IN_POINTS: bool = cfg!(target_os = "macos");
+
+/// The rectangle of a window another window is centred on (`WindowStartupLocation.CenterOwner`,
+/// [`crate::window_place::centered_on_owner`]): [`placed_window_rect`] (Windows, X11), and on macOS, which tells GPUI
+/// where a window is but has no desktop pixels, the window's frame from GPUI (`Window::bounds`, in points, the
+/// title bar included, relative to its display as GPUI places windows). `None` on Wayland, which tells no client where
+/// its windows are, so a dialog there is centred on the screen.
+pub fn owner_rect(window: &Window) -> Option<Rect> {
+    placed_window_rect(window).or_else(|| gpui_frame(window))
+}
+
+/// The window's frame as GPUI has it, where that is a window rectangle (macOS); `None` elsewhere.
+fn gpui_frame(window: &Window) -> Option<Rect> {
+    #[cfg(target_os = "macos")]
+    {
+        let bounds = window.bounds();
+        let round = |v: gpui::Pixels| f32::from(v).round() as i32;
+        Some((round(bounds.origin.x), round(bounds.origin.y), round(bounds.size.width), round(bounds.size.height)))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        None
+    }
+}
+
+/// The height the system adds above a titled window's client area (its title bar), in points, on macOS; 0 elsewhere,
+/// where the frame is known after the window opens ([`crate::window_place::DisplayMetrics`] on Windows).
+pub fn title_bar_height() -> f32 {
+    #[cfg(target_os = "macos")]
+    return super::macos_window::title_bar_height();
+    #[cfg(not(target_os = "macos"))]
+    0.0
+}
+
+/// Moves a window's frame, title bar included, so its top left corner is at `(x, y)` in the coordinates of
+/// `Window::bounds` ([`owner_rect`]), as GPUI's own `setFrameTopLeftPoint:` places a window it opens. Only macOS has
+/// this ([`OWNER_RECT_IN_POINTS`]), as GPUI there can't move a window it has opened; false, doing nothing, elsewhere
+/// and when the window has no native window yet.
+pub fn set_frame_origin_in_points(window: &Window, x: i32, y: i32) -> bool {
+    #[cfg(target_os = "macos")]
+    return super::macos_window::set_frame_origin(window, x, y);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, x, y);
+        false
+    }
+}
+
 /// Places a window that opened centred ([`crate::window_place`]) again now that its content gave it its client size
 /// `size` (device pixels, `SizeToContent`), where the window manager places windows that ShareX centres on X11: as
 /// Avalonia's X11 backend does, its frame's top left corner goes where its client area alone is centred

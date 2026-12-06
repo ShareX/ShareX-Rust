@@ -136,9 +136,42 @@ pub fn centered_with_own_title_bar(display_id: Option<DisplayId>, size: Size<Pix
 /// the owner's (`WM_TRANSIENT_FOR`), before it is mapped ([`Startup`]).
 pub fn centered_on_owner(owner: Option<(i32, i32, i32, i32)>, display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
     match owner {
-        Some(owner) => startup(place(display_id, size, cx, move |metrics, client| owner_origin(metrics, owner, client)), Startup::CenterOwner(owner)),
+        Some(owner) => centered_on_owner_in_points(owner, display_id, size, cx)
+            .unwrap_or_else(|| startup(place(display_id, size, cx, move |metrics, client| owner_origin(metrics, owner, client)), Startup::CenterOwner(owner))),
         None => centered(display_id, size, cx),
     }
+}
+
+/// [`centered_on_owner`] where the owner's rectangle is in GPUI's points ([`crate::native::OWNER_RECT_IN_POINTS`],
+/// macOS): the window's frame (its client area under a title bar of [`crate::native::title_bar_height`]) centred on the
+/// owner's frame and kept inside the visible area of the display `display_id`, which GPUI gives in the same points. GPUI
+/// there opens a window with its frame's top left corner at the origin it is given. `None` elsewhere, and when the
+/// display is unknown.
+fn centered_on_owner_in_points(owner: (i32, i32, i32, i32), display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App) -> Option<Bounds<Pixels>> {
+    if !crate::native::OWNER_RECT_IN_POINTS {
+        return None;
+    }
+    let display = display_id.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display())?;
+    let area = whole_points(display.visible_bounds());
+    // The frame is no taller than the area: a window that asks for more is cut to it.
+    let size = size.min(&display.visible_bounds().size);
+    let frame = ((f32::from(size.width)).ceil() as i32, (f32::from(size.height) + crate::native::title_bar_height()).ceil() as i32);
+    let (x, y) = centered_frame_on_owner(owner, frame, area);
+    Some(Bounds::new(gpui::point(gpui::px(x as f32), gpui::px(y as f32)), size))
+}
+
+/// GPUI bounds as whole points (x, y, width, height).
+fn whole_points(bounds: Bounds<Pixels>) -> (i32, i32, i32, i32) {
+    let round = |v: Pixels| f32::from(v).round() as i32;
+    (round(bounds.origin.x), round(bounds.origin.y), round(bounds.size.width), round(bounds.size.height))
+}
+
+/// Where a window frame of `frame` size (width, height) goes to be centred on `owner`'s frame (`PixelRect.CenterRect`,
+/// which drops the half pixel) and then kept inside `area`, the work area of the owner's display, on each axis where it
+/// fits there (`ApplyScreenConstraint`): Avalonia's `CenterOwner`, in whatever unit the rectangles share (device pixels
+/// on Windows, points on macOS). The top left corner of the frame.
+pub fn centered_frame_on_owner(owner: (i32, i32, i32, i32), frame: (i32, i32), area: (i32, i32, i32, i32)) -> (i32, i32) {
+    constrain(center_rect(owner, frame), frame, area)
 }
 
 /// `bounds` that the caller worked out itself for a window centred on `owner` (its window rectangle in desktop pixels),
@@ -535,7 +568,7 @@ pub type OwnerPlace = (Option<(i32, i32, i32, i32)>, Option<DisplayId>);
 
 /// The window rectangle and the display of `owner`: where [`centered_on_owner`] centres a window it owns.
 pub fn owner_place(owner: &gpui::Window, cx: &App) -> OwnerPlace {
-    (crate::native::placed_window_rect(owner), owner.display(cx).map(|d| d.id()))
+    (crate::native::owner_rect(owner), owner.display(cx).map(|d| d.id()))
 }
 
 /// `Bounds::centered`, moved to the origin `origin` gives for the display's metrics where they are known.
@@ -611,7 +644,7 @@ fn centred_origin(metrics: DisplayMetrics, client: (f32, f32)) -> (f32, f32) {
 /// on each axis where it fits there (`ApplyScreenConstraint`).
 fn owner_origin(metrics: DisplayMetrics, owner: (i32, i32, i32, i32), client: (f32, f32)) -> (f32, f32) {
     let size = frame_size(metrics, client);
-    client_origin(metrics, constrain(center_rect(owner, size), size, metrics.area))
+    client_origin(metrics, centered_frame_on_owner(owner, size, metrics.area))
 }
 
 #[cfg(test)]
@@ -822,6 +855,38 @@ mod tests {
         // An odd difference drops the half pixel: 966 - 696 = 270, 759 - 369 = 390; 966 - 697 = 269.
         assert_eq!(window_rect_origin(HD, owner_origin(HD, owner, (680.0, 330.0))), (612, 331));
         assert_eq!(window_rect_origin(HD, owner_origin(HD, owner, (681.0, 330.0))), (611, 331));
+    }
+
+    /// macOS (#1556): the same maths on the owner's frame in points, which is all GPUI gives there. A 480x200 client area
+    /// under a 28pt title bar over a 900x600 owner at (300, 200), on a 1440x875 visible area.
+    #[test]
+    fn a_dialog_is_centred_on_its_owner_rectangle_in_points() {
+        let area = (0, 25, 1440, 875);
+        assert_eq!(centered_frame_on_owner((300, 200, 900, 600), (480, 228), area), (510, 386));
+        // Not the middle of the screen (480 / 2 and 228 / 2 off the area's centre, 720, 462).
+        assert_ne!(centered_frame_on_owner((300, 200, 900, 600), (480, 228), area), center_rect(area, (480, 228)));
+        // The half point is dropped, as CenterRect does: 900 - 481 = 419, 600 - 229 = 371.
+        assert_eq!(centered_frame_on_owner((300, 200, 900, 600), (481, 229), area), (509, 385));
+    }
+
+    #[test]
+    fn a_dialog_over_an_owner_near_the_edge_is_kept_on_the_owners_display() {
+        let area = (0, 25, 1440, 875);
+        // Past the right and bottom edges: moved back so the whole frame is visible.
+        assert_eq!(centered_frame_on_owner((1100, 700, 600, 400), (480, 228), area), (1440 - 480, 25 + 875 - 228));
+        // Past the left and top (under the menu bar): moved to the area's corner.
+        assert_eq!(centered_frame_on_owner((-300, -100, 400, 200), (480, 228), area), (0, 25));
+        // Taller than the area: that axis stays centred on the owner (`ApplyScreenConstraint` skips it).
+        assert_eq!(centered_frame_on_owner((300, 200, 900, 600), (480, 1000), area), (510, 200 + (600 - 1000) / 2));
+    }
+
+    /// Windows and X11 keep their results: `owner_origin` is the same centring (and constraint) in device pixels.
+    #[test]
+    fn the_shared_centring_is_what_windows_computes() {
+        let owner = (1500, 800, 600, 400);
+        let frame = frame_size(HD, (680.0, 330.0));
+        assert_eq!(centered_frame_on_owner(owner, frame, HD.area), (1920 - 696, 1032 - 369));
+        assert_eq!(window_rect_origin(HD, owner_origin(HD, owner, (680.0, 330.0))), centered_frame_on_owner(owner, frame, HD.area));
     }
 
     #[test]
