@@ -38,11 +38,29 @@ fn slot_str(blob: &'static str, slots: &[u8], slot: usize) -> Option<&'static st
     (len != 0).then(|| &blob[start..start + len])
 }
 
+/// Whether `code` is a Traditional Chinese locale that has no catalog of its own (#1518): `zh-HK`, `zh-MO` and `zh-Hant`
+/// with or without a region (`zh-Hant-US`). A script decides before a region: `zh-Hans-HK` is Simplified, `zh-Hant-CN`
+/// Traditional. `zh-TW` is a catalog, so [`set_language`] finds it before this is asked.
+fn is_traditional_chinese(code: &str) -> bool {
+    let mut parts = code.split(['-', '_']);
+    if !parts.next().is_some_and(|base| base.eq_ignore_ascii_case("zh")) {
+        return false;
+    }
+    let parts: Vec<&str> = parts.collect();
+    match parts.iter().find(|p| p.len() == 4) {
+        Some(script) => script.eq_ignore_ascii_case("Hant"),
+        None => parts.iter().any(|p| p.eq_ignore_ascii_case("HK") || p.eq_ignore_ascii_case("MO")),
+    }
+}
+
 /// Selects the UI language by code (`de`, `pt-BR`, ...). Falls back to the base language (`pt` for `pt-XX`),
-/// then English. Returns the code that was selected.
+/// then English. Returns the code that was selected. A Traditional Chinese locale without a catalog (`zh-HK`, `zh-MO`,
+/// `zh-Hant-*`) gets `zh-TW`, not the first Chinese catalog, which is Simplified (D170); other `zh` codes (`zh`,
+/// `zh-SG`, `zh-Hans`) still get `zh-CN`.
 pub fn set_language(code: &str) -> &'static str {
     let find = |c: &str| LANGUAGES.iter().position(|l| l.eq_ignore_ascii_case(c));
     let index = find(code)
+        .or_else(|| is_traditional_chinese(code).then(|| find("zh-TW")).flatten())
         .or_else(|| code.split(['-', '_']).next().and_then(find))
         .or_else(|| {
             let base = code.split(['-', '_']).next()?;
@@ -110,6 +128,23 @@ mod tests {
 
     // `LANGUAGE` is process-global, so tests that switch languages serialize on this lock.
     static LANG_LOCK: Mutex<()> = Mutex::new(());
+
+    /// #1518: Traditional Chinese locales outside Taiwan get zh-TW, not the first Chinese catalog (zh-CN).
+    #[test]
+    fn traditional_chinese_locales_get_zh_tw() {
+        let _guard = LANG_LOCK.lock().unwrap();
+        for code in ["zh-HK", "zh-MO", "zh-Hant-US", "zh-Hant", "zh-TW", "zh-hk", "zh_HK", "zh-Hant-HK", "zh-Hant-CN", "zh-hant-sg"] {
+            assert_eq!(set_language(code), "zh-TW", "{code}");
+            assert_eq!(language(), "zh-TW", "{code}");
+        }
+        // Simplified, an unknown region and the bare language keep zh-CN, a script deciding before a region.
+        for code in ["zh-SG", "zh-CN", "zh", "zh-Hans", "zh-Hans-HK", "zh-Hans-TW", "zh-US"] {
+            assert_eq!(set_language(code), "zh-CN", "{code}");
+        }
+        // Another language with a region of Hong Kong is not Chinese.
+        assert_eq!(set_language("en-HK"), "en");
+        set_language("en");
+    }
 
     #[test]
     fn english_and_fallback() {
