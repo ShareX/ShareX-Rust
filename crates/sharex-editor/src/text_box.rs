@@ -418,7 +418,13 @@ fn word_at(text: &str, offset: usize) -> Range<usize> {
 
 /// The hidden text area's font.
 fn text_font<E: Styled>(e: E, style: &TextStyle, font_size: f32) -> E {
-    let mut e = e.font_family(SharedString::from(style.font_family.clone())).text_size(px(font_size));
+    let installed = sharex_render::text::font_families().iter().any(|f| f.eq_ignore_ascii_case(&style.font_family));
+    let mut e = if installed {
+        e.font_family(SharedString::from(style.font_family.clone()))
+    } else {
+        e
+    }
+    .text_size(px(font_size));
     if style.bold {
         e = e.font_weight(gpui::FontWeight::BOLD);
     }

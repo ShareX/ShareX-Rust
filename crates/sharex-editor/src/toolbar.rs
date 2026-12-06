@@ -582,7 +582,9 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, viewport: gpui::Size<gpui::Pixe
                 div()
                     .text_size(px(12.0))
                     .text_color(hsla(p.text_secondary))
-                    .font_family(SharedString::from(family.clone()))
+                    .when(sharex_render::text::family_draws_own_name(&family), |d| {
+                        d.font_family(SharedString::from(family.clone()))
+                    })
                     .mr(px(6.0))
                     .overflow_hidden()
                     .whitespace_nowrap()

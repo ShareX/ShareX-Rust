@@ -44,7 +44,7 @@ pub struct EngineMeasure;
 impl TextMeasure for EngineMeasure {
     fn measure(&self, text: &str, font_size: f32, bold: bool) -> (f32, f32) {
         let mut engine = text::engine().lock().unwrap();
-        engine.measure(&text::TextSpec { text, family: "Segoe UI", size: font_size, bold, italic: false })
+        engine.measure(&text::TextSpec { text, family: text::DEFAULT_FAMILY, size: font_size, bold, italic: false })
     }
 
     fn measure_styled(&self, text: &str, style: &sharex_annotate::TextStyle) -> (f32, f32) {
@@ -534,7 +534,7 @@ impl Renderer {
                 }
                 draw_body(target, view.transform, None);
                 let label = step_type.format(*number);
-                let spec = text::TextSpec { text: &label, family: "Segoe UI", size: text.font_size * 0.6, bold: text.bold, italic: false };
+                let spec = text::TextSpec { text: &label, family: text::DEFAULT_FAMILY, size: text.font_size * 0.6, bold: text.bold, italic: false };
                 let mut engine = text::engine().lock().unwrap();
                 let (w, h) = engine.measure(&spec);
                 let top_left = Point::new(a.start.x - w / 2.0, a.start.y - h / 2.0);
@@ -1765,6 +1765,90 @@ mod caret_tests {
         let caret = text_caret(&a).unwrap();
         let (x, y) = caret.to_layout(caret.to_image(12.0, 7.0));
         assert!((x - 12.0).abs() < 1e-3 && (y - 7.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn text_balloon_and_step_render_proportionally_when_family_is_missing() {
+        let has_proportional = text::font_database()
+            .faces()
+            .any(|f| !f.monospaced && !f.post_script_name.contains("Emoji") && f.families.first().is_some_and(|(n, _)| !n.starts_with('.')));
+        if !has_proportional {
+            return;
+        }
+        for family in ["Segoe UI", "Missing Test Font Family"] {
+            let style = TextStyle {
+                color: Rgba8::BLACK,
+                font_family: family.into(),
+                font_size: 36.0,
+                bold: true,
+                italic: false,
+                alignment: TextAlignment::Center,
+            };
+            // Text natural size, speech balloon styled measurement and step measurement all use proportional widths.
+            let (narrow_text, _) = text_natural_size("iiii", &style, 0.0);
+            let (wide_text, _) = text_natural_size("WWWW", &style, 0.0);
+            assert!(wide_text > narrow_text * 1.5, "{family}: text wide={wide_text}, narrow={narrow_text}");
+
+            let (narrow_balloon, _) = EngineMeasure.measure_styled("iiii", &style);
+            let (wide_balloon, _) = EngineMeasure.measure_styled("WWWW", &style);
+            assert!(wide_balloon > narrow_balloon * 1.5, "{family}: balloon wide={wide_balloon}, narrow={narrow_balloon}");
+
+            let (narrow_step, _) = EngineMeasure.measure("iiii", 30.0, true);
+            let (wide_step, _) = EngineMeasure.measure("WWWW", 30.0, true);
+            assert!(wide_step > narrow_step * 1.5, "step wide={wide_step}, narrow={narrow_step}");
+
+            // Flatten draws text, speech balloon and step annotations cleanly with the fallback font.
+            let mut image = RgbaImage::new(400, 300);
+            image.pixels_mut().for_each(|p| *p = image::Rgba([255, 255, 255, 255]));
+            let mut doc = Document::new(image);
+
+            let mut text_ann = Annotation::new(EditorTool::Text, Kind::Text { text: "Hello".into(), style: style.clone() }, Point::new(20.0, 20.0));
+            let (tw, th) = text_natural_size("Hello", &style, 0.0);
+            text_ann.end = Point::new(20.0 + tw, 20.0 + th);
+            text_ann.stroke_width = 0.0;
+            doc.annotations.push(text_ann);
+
+            let mut balloon = Annotation::new(
+                EditorTool::SpeechBalloon,
+                Kind::SpeechBalloon {
+                    text: "Balloon".into(),
+                    style: style.clone(),
+                    corner_radius: 8.0,
+                    tail: None,
+                    tail_placed: false,
+                    tail_enabled: false,
+                },
+                Point::new(20.0, 110.0),
+            );
+            balloon.end = Point::new(240.0, 200.0);
+            balloon.fill_color = Rgba8::WHITE;
+            balloon.stroke_width = 0.0;
+            doc.annotations.push(balloon);
+
+            let mut step = Annotation::new(
+                EditorTool::Step,
+                Kind::Step {
+                    number: 12,
+                    step_type: sharex_annotate::StepType::Numeric,
+                    text: style.clone(),
+                    tail: None,
+                    tail_enabled: false,
+                },
+                Point::new(320.0, 150.0),
+            );
+            step.fill_color = Rgba8::WHITE;
+            step.stroke_width = 0.0;
+            doc.annotations.push(step);
+
+            let mut renderer = Renderer::new();
+            let out = renderer.flatten(&doc, &|_| 28.0);
+            let has_ink = |x0: u32, y0: u32, x1: u32, y1: u32| {
+                (y0..y1).any(|y| (x0..x1).any(|x| out.get_pixel(x, y).0 != [255, 255, 255, 255]))
+            };
+            assert!(has_ink(20, 20, 220, 100), "{family}: text drew no ink");
+            assert!(has_ink(20, 110, 240, 200), "{family}: balloon text drew no ink");
+            assert!(has_ink(290, 120, 350, 180), "{family}: step number drew no ink");
+        }
     }
 }
 

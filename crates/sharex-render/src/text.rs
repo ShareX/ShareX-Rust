@@ -1,13 +1,19 @@
 //! Text shaping and rasterization for text annotations, with cosmic-text (system fonts, fallback, shaping)
 //! and swash (glyph rasterization), so text renders the same on every platform and in exports.
 
-use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Style, SwashCache, SwashContent, Weight};
+use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, Stretch, Style, SwashCache, SwashContent, Weight};
 use sharex_annotate::Rgba8;
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use tiny_skia::{Pixmap, PremultipliedColorU8};
 
 /// Line height relative to the font size; Segoe UI's natural line spacing (ascent + descent + gap).
 pub const LINE_HEIGHT: f32 = 1.33;
+
+/// ShareX's default annotation font family (`"Segoe UI"` on Windows; resolved to the system sans-serif elsewhere).
+pub(crate) const DEFAULT_FAMILY: &str = "Segoe UI";
+
+type ResolvedFace = (String, Weight, Style, Stretch);
 
 /// The number of lines of `text` laid out in `runs` layout lines. Text ending in a line ending has an empty line after
 /// it, which the buffer leaves out; it counts, as a text box shows it, so the text's box grows when a line is started.
@@ -18,13 +24,20 @@ fn line_count(runs: usize, text: &str) -> usize {
 pub struct TextEngine {
     fonts: FontSystem,
     cache: SwashCache,
+    resolved: HashMap<(String, bool, bool), Option<ResolvedFace>>,
 }
 
 static ENGINE: OnceLock<Mutex<TextEngine>> = OnceLock::new();
 
 /// The shared text engine. Loading system fonts takes a moment, so it starts on first use.
 pub fn engine() -> &'static Mutex<TextEngine> {
-    ENGINE.get_or_init(|| Mutex::new(TextEngine { fonts: FontSystem::new(), cache: SwashCache::new() }))
+    ENGINE.get_or_init(|| {
+        Mutex::new(TextEngine {
+            fonts: FontSystem::new(),
+            cache: SwashCache::new(),
+            resolved: HashMap::new(),
+        })
+    })
 }
 
 /// A copy of the system font database the shared engine loaded, so another crate (the Photo editor's text layers) can
@@ -43,15 +56,101 @@ pub struct TextSpec<'a> {
     pub italic: bool,
 }
 
+/// Whether a family is one the system lists. On macOS CoreText's family list leaves out the system's private
+/// families, whose names start with a dot (`.SF NS`, `.ADT Slab Numeric`) and which can't be asked for by name;
+/// the font database finds them in the system folders all the same.
+fn user_visible(family: &str, apple: bool) -> bool {
+    let trimmed = family.trim();
+    !trimmed.is_empty() && !(apple && trimmed.starts_with('.'))
+}
+
+/// Finds the face in `db` for `family` (ignoring case) in `weight` and `style`, leaving out hidden families.
+fn query_family(
+    db: &cosmic_text::fontdb::Database,
+    family: &str,
+    weight: Weight,
+    style: Style,
+    apple: bool,
+) -> Option<cosmic_text::fontdb::ID> {
+    use cosmic_text::fontdb::Query;
+    if !user_visible(family, apple) {
+        return None;
+    }
+    let canonical = db
+        .faces()
+        .flat_map(|f| f.families.iter().map(|(n, _)| n.as_str()))
+        .find(|n| user_visible(n, apple) && n.eq_ignore_ascii_case(family))?;
+    db.query(&Query { families: &[Family::Name(canonical)], weight, stretch: Stretch::Normal, style })
+}
+
+/// Resolves the face `family` draws with in `db`: the requested family when installed and visible, else a proportional
+/// system sans-serif family (`fallbacks`, `Family::SansSerif`, then any proportional face in `db`), so a missing
+/// default like `"Segoe UI"` off Windows never falls through to `cosmic-text`'s monospaced fallback (`Menlo` on macOS).
+fn resolve_face(
+    db: &cosmic_text::fontdb::Database,
+    family: &str,
+    bold: bool,
+    italic: bool,
+    apple: bool,
+    fallbacks: &[&str],
+) -> Option<cosmic_text::fontdb::ID> {
+    use cosmic_text::fontdb::Query;
+    let weight = if bold { Weight::BOLD } else { Weight::NORMAL };
+    let style = if italic { Style::Italic } else { Style::Normal };
+    query_family(db, family, weight, style, apple)
+        .or_else(|| fallbacks.iter().find_map(|f| query_family(db, f, weight, style, apple)))
+        .or_else(|| query_family(db, db.family_name(&Family::SansSerif), weight, style, apple))
+        .or_else(|| {
+            let proportional = db
+                .faces()
+                .filter(|f| !f.monospaced && !f.post_script_name.contains("Emoji"))
+                .find_map(|f| f.families.first().map(|(n, _)| n.as_str()).filter(|n| user_visible(n, apple)))?;
+            db.query(&Query { families: &[Family::Name(proportional)], weight, stretch: Stretch::Normal, style })
+        })
+}
+
 impl TextEngine {
+    fn resolved_face(&mut self, spec: &TextSpec) -> Option<ResolvedFace> {
+        if self.resolved.len() >= 256 {
+            self.resolved.clear();
+        }
+        let key = (spec.family.to_string(), spec.bold, spec.italic);
+        if let Some(cached) = self.resolved.get(&key) {
+            return cached.clone();
+        }
+        let db = self.fonts.db();
+        let found = resolve_face(
+            db,
+            spec.family,
+            spec.bold,
+            spec.italic,
+            crate::sys::HIDES_DOT_FAMILIES,
+            crate::sys::SANS_SERIF_FAMILIES,
+        )
+        .and_then(|id| {
+            let face = db.face(id)?;
+            let name = face.families.first()?.0.clone();
+            Some((name, face.weight, face.style, face.stretch))
+        });
+        self.resolved.insert(key, found.clone());
+        found
+    }
+
     fn buffer(&mut self, spec: &TextSpec, scale: f32, max_width: Option<f32>) -> Buffer {
         let size = (spec.size * scale).max(1.0);
+        let resolved = self.resolved_face(spec);
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, size * LINE_HEIGHT));
-        let family = if spec.family.is_empty() { Family::SansSerif } else { Family::Name(spec.family) };
-        let attrs = Attrs::new()
-            .family(family)
-            .weight(if spec.bold { Weight::BOLD } else { Weight::NORMAL })
-            .style(if spec.italic { Style::Italic } else { Style::Normal });
+        let attrs = match &resolved {
+            Some((name, weight, style, stretch)) => Attrs::new()
+                .family(Family::Name(name))
+                .weight(*weight)
+                .style(*style)
+                .stretch(*stretch),
+            None => Attrs::new()
+                .family(Family::SansSerif)
+                .weight(if spec.bold { Weight::BOLD } else { Weight::NORMAL })
+                .style(if spec.italic { Style::Italic } else { Style::Normal }),
+        };
         buffer.set_size(&mut self.fonts, max_width.map(|w| w * scale), None);
         buffer.set_text(&mut self.fonts, spec.text, &attrs, Shaping::Advanced);
         buffer.shape_until_scroll(&mut self.fonts, false);
@@ -366,31 +465,156 @@ pub fn font_families() -> &'static [String] {
     static FAMILIES: OnceLock<Vec<String>> = OnceLock::new();
     FAMILIES.get_or_init(|| {
         let engine = engine().lock().unwrap_or_else(|e| e.into_inner());
-        let mut names: Vec<String> = engine.fonts.db().faces().filter_map(|f| f.families.first().map(|(n, _)| n.clone())).filter(|n| !n.trim().is_empty()).collect();
+        let mut names: Vec<String> = engine
+            .fonts
+            .db()
+            .faces()
+            .filter_map(|f| f.families.first().map(|(n, _)| n.clone()))
+            .filter(|n| user_visible(n, crate::sys::HIDES_DOT_FAMILIES))
+            .collect();
         names.sort_by_key(|n| n.to_lowercase());
         names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
         if names.is_empty() {
-            names.push("Segoe UI".into());
+            names.push(DEFAULT_FAMILY.into());
         }
         names
     })
 }
 
-/// Whether `family`'s own font has glyphs for every letter of its name. Symbol fonts do not, so a font list shows their
-/// names in the UI font instead, as Avalonia's glyph fallback does.
+/// Whether `family`'s own font has glyphs for every letter of its name. Symbol and missing fonts do not, so a font
+/// list or toolbar button shows their names in the UI font instead, as Avalonia's glyph fallback does.
 pub fn family_draws_own_name(family: &str) -> bool {
-    static CACHE: OnceLock<Mutex<std::collections::HashMap<String, bool>>> = OnceLock::new();
+    if !user_visible(family, crate::sys::HIDES_DOT_FAMILIES) {
+        return false;
+    }
+    static CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     if let Some(&known) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(family) {
         return known;
     }
     let mut engine = engine().lock().unwrap_or_else(|e| e.into_inner());
-    let id = engine.fonts.db().faces().find(|f| f.families.iter().any(|(n, _)| n == family)).map(|f| f.id);
-    let draws = id.and_then(|id| engine.fonts.get_font(id)).is_none_or(|font| {
+    let id = engine
+        .fonts
+        .db()
+        .faces()
+        .find(|f| f.families.iter().any(|(n, _)| user_visible(n, crate::sys::HIDES_DOT_FAMILIES) && n.eq_ignore_ascii_case(family)))
+        .map(|f| f.id);
+    let draws = id.and_then(|id| engine.fonts.get_font(id)).is_some_and(|font| {
         let face = font.rustybuzz();
         family.chars().filter(|c| !c.is_whitespace()).all(|c| face.glyph_index(c).is_some_and(|g| g.0 != 0))
     });
     drop(engine);
     cache.lock().unwrap_or_else(|e| e.into_inner()).insert(family.to_string(), draws);
     draws
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cosmic_text::fontdb::{Database, FaceInfo, ID, Language, Source};
+    use std::sync::Arc;
+
+    fn dummy_face(family: &str, post_script_name: &str, weight: Weight, style: Style, monospaced: bool) -> FaceInfo {
+        FaceInfo {
+            id: ID::dummy(),
+            source: Source::Binary(Arc::new(Vec::<u8>::new())),
+            index: 0,
+            families: vec![(family.to_string(), Language::English_UnitedStates)],
+            post_script_name: post_script_name.to_string(),
+            style,
+            weight,
+            stretch: Stretch::Normal,
+            monospaced,
+        }
+    }
+
+    #[test]
+    fn macos_private_families_are_not_listed() {
+        assert!(!user_visible(".ADT Slab Numeric", true));
+        assert!(!user_visible(".Apple SD Gothic NeoI", true));
+        assert!(!user_visible(".Aqua Kana", true));
+        assert!(!user_visible(".SF NS", true));
+        assert!(!user_visible("  .SF NS  ", true));
+        assert!(!user_visible("   ", true));
+        assert!(user_visible("Helvetica", true));
+        assert!(user_visible("Helvetica Neue", true));
+        assert!(user_visible(".Odd Name", false));
+        assert!(!user_visible("   ", false));
+        if crate::sys::HIDES_DOT_FAMILIES {
+            assert!(font_families().iter().all(|f| !f.starts_with('.')));
+        }
+    }
+
+    #[test]
+    fn missing_family_resolves_to_proportional_sans_serif_not_monospace() {
+        let mut db = Database::new();
+        db.push_face_info(dummy_face(".SF NS", "SFNS-Regular", Weight::NORMAL, Style::Normal, false));
+        db.push_face_info(dummy_face(".Aqua Kana", "AquaKana", Weight::NORMAL, Style::Normal, false));
+        db.push_face_info(dummy_face("Menlo", "Menlo-Regular", Weight::NORMAL, Style::Normal, true));
+        db.push_face_info(dummy_face("Menlo", "Menlo-Bold", Weight::BOLD, Style::Normal, true));
+        db.push_face_info(dummy_face("Helvetica Neue", "HelveticaNeue", Weight::NORMAL, Style::Normal, false));
+        db.push_face_info(dummy_face("Helvetica Neue", "HelveticaNeue-Bold", Weight::BOLD, Style::Normal, false));
+
+        let macos_fallbacks = &["Helvetica Neue", "Helvetica", "Arial", "Geneva"];
+        for bold in [false, true] {
+            let id = resolve_face(&db, "Segoe UI", bold, false, true, macos_fallbacks).unwrap();
+            let face = db.face(id).unwrap();
+            assert_eq!(face.families[0].0, "Helvetica Neue");
+            assert!(!face.monospaced);
+            assert_eq!(face.weight, if bold { Weight::BOLD } else { Weight::NORMAL });
+        }
+
+        // Hidden dot-prefixed names on Apple also fall back instead of matching private faces.
+        let hidden = resolve_face(&db, ".Aqua Kana", false, false, true, macos_fallbacks).unwrap();
+        assert_eq!(db.face(hidden).unwrap().families[0].0, "Helvetica Neue");
+
+        // Explicitly asking for an installed monospaced family still keeps that family.
+        let mono = resolve_face(&db, "Menlo", true, false, true, macos_fallbacks).unwrap();
+        assert_eq!(db.face(mono).unwrap().families[0].0, "Menlo");
+
+        // Even when none of the named fallbacks exist, a proportional face is chosen over a monospaced face.
+        let mut custom = Database::new();
+        custom.push_face_info(dummy_face("Custom Mono", "CustomMono-Bold", Weight::BOLD, Style::Normal, true));
+        custom.push_face_info(dummy_face("Custom Sans", "CustomSans-Regular", Weight::NORMAL, Style::Normal, false));
+        let id = resolve_face(&custom, "Segoe UI", true, false, true, macos_fallbacks).unwrap();
+        assert_eq!(custom.face(id).unwrap().families[0].0, "Custom Sans");
+    }
+
+    #[test]
+    fn missing_family_shapes_and_draws_proportionally_in_engine() {
+        assert!(!family_draws_own_name("Missing Test Font Family"));
+        let mut engine = engine().lock().unwrap_or_else(|e| e.into_inner());
+        let has_proportional = engine
+            .fonts
+            .db()
+            .faces()
+            .any(|f| !f.monospaced && !f.post_script_name.contains("Emoji") && f.families.first().is_some_and(|(n, _)| user_visible(n, crate::sys::HIDES_DOT_FAMILIES)));
+        if !has_proportional {
+            return;
+        }
+        for family in [DEFAULT_FAMILY, "Missing Test Font Family", ""] {
+            for bold in [false, true] {
+                let resolved = engine.resolved_face(&TextSpec { text: "Test", family, size: 32.0, bold, italic: false }).unwrap();
+                let face = engine
+                    .fonts
+                    .db()
+                    .faces()
+                    .find(|f| f.families.first().is_some_and(|(n, _)| n == &resolved.0) && f.weight == resolved.1 && f.style == resolved.2)
+                    .unwrap();
+                assert!(!face.monospaced, "{family} (bold={bold}) resolved to monospaced {:?}", face.families);
+                assert!(user_visible(&resolved.0, crate::sys::HIDES_DOT_FAMILIES));
+
+                let narrow = engine.measure(&TextSpec { text: "iiii", family, size: 48.0, bold, italic: false }).0;
+                let wide = engine.measure(&TextSpec { text: "WWWW", family, size: 48.0, bold, italic: false }).0;
+                assert!(wide > narrow * 1.5, "{family} (bold={bold}): wide={wide}, narrow={narrow}");
+
+                let outline = engine.outline(&TextSpec { text: "Step 1", family, size: 32.0, bold, italic: false }, None, LineAlign::Center);
+                assert!(outline.path.is_some() && outline.width > 0.0);
+
+                let mut pixmap = Pixmap::new(160, 80).unwrap();
+                engine.draw(&mut pixmap, &TextSpec { text: "12", family, size: 24.0, bold, italic: false }, Rgba8::WHITE, 10.0, 10.0, 1.0);
+                assert!(pixmap.pixels().iter().any(|p| p.alpha() > 0));
+            }
+        }
+    }
 }
