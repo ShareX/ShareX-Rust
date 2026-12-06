@@ -6,9 +6,11 @@
 //!
 //! - Cut, Copy, Paste and Select All are AppKit's `cut:`, `copy:`, `paste:` and `selectAll:` (GPUI's `OsAction`), sent
 //!   down the key window's responder chain: a panel's text field takes them, and in a ShareX window they reach GPUI,
-//!   which runs GPUI Kit's input action of the same name on the focused box. Without a box to take one, it is greyed out.
+//!   which runs GPUI Kit's input action of the same name on the focused box. Cut, Paste and Select All are greyed out
+//!   without a box to take them; Copy stays enabled, as GPUI Kit's `Root` handles it in every window.
 //! - Undo and Redo are the reference's undo steps ([`crate::text_undo`]); with a system panel as the key window they
-//!   become AppKit's `undo:` and `redo:` for its field instead (`native::undo_in_system_panel`).
+//!   become AppKit's `undo:` and `redo:` for its field instead (`native::undo_in_system_panel`). They stay enabled (their
+//!   listeners are global) and do nothing unless a ShareX text box in the key window has the focus.
 //!
 //! Elsewhere nothing is set: Windows and Linux have no application menu bar, and the C# app has no Edit menu.
 //! The application menu before it stays empty, as it was without a menu (Avalonia's has About, Services, Hide and Quit).
