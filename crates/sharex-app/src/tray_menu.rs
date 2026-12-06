@@ -90,6 +90,8 @@ struct TrayMenuGlobal {
     shaped: bool,
     /// How many menus were opened: a watch for presses outside one menu ends when the next one opens.
     opened: u64,
+    /// The windows there were when the open menu opened, so the ones its item opens can be brought to the front.
+    windows_before: Vec<gpui::WindowId>,
 }
 impl Global for TrayMenuGlobal {}
 
@@ -200,7 +202,9 @@ fn close_now(cx: &mut App) {
         return;
     }
     let kept = MenuWindow::current() == MenuWindow::Kept;
+    let before = std::mem::take(&mut global.windows_before);
     let Some(handle) = (if kept { global.window } else { global.window.take() }) else { return };
+    bring_new_windows_forward(&before, handle.window_id(), cx);
     let _ = handle.update(cx, |view, window, cx| {
         view.menu = None;
         if kept {
@@ -213,6 +217,21 @@ fn close_now(cx: &mut App) {
             window.remove_window();
         }
     });
+}
+
+/// Activates the windows the menu's item opened (those not in `before`, other than the menu's own `menu` window), and
+/// makes ShareX the active app (`Window.Activate`). The tray icon and its menu don't activate ShareX, and on macOS a
+/// window ordered in for an app that isn't active stays behind the active app's, without the keyboard: Application
+/// settings... picked over the Finder opened behind it.
+fn bring_new_windows_forward(before: &[gpui::WindowId], menu: gpui::WindowId, cx: &mut App) {
+    let opened: Vec<_> = cx.windows().into_iter().filter(|w| w.window_id() != menu && !before.contains(&w.window_id())).collect();
+    if opened.is_empty() {
+        return;
+    }
+    for window in opened {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+    }
+    crate::sys::bring_app_forward(cx);
 }
 
 /// Whether the tray menu or a context menu from [`show_context_menu`] is open.
@@ -501,8 +520,10 @@ fn open_menu((bounds, local, physical_rect): MenuPlace, menu: Entity<FlyoutMenu>
         cx.default_global::<TrayMenuGlobal>().window = None;
         return;
     };
+    let windows_before = cx.windows().iter().map(|w| w.window_id()).collect();
     let global = cx.default_global::<TrayMenuGlobal>();
     global.open = true;
+    global.windows_before = windows_before;
     global.opened += 1;
     let opened = global.opened;
     if native != 0 {
