@@ -148,6 +148,7 @@ pub fn init_for_message_box(options: &ThemeOptions, cx: &mut App) {
 
 /// Reapplies the theme after the system's colors changed (`OnPlatformColorValuesChanged`), if it follows them.
 pub fn system_colors_changed(cx: &mut App) {
+    crate::tray::system_mode_changed(cx);
     if follows_system(&AppState::get(cx).config.theme_options) {
         apply(cx);
     }
