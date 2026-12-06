@@ -51,7 +51,9 @@ pub fn all_manifests(home: &Path, layout: Layout, browser: Browser) -> Vec<PathB
 
 /// The folder that is there once the browser has run for this user, for each manifest of [`all_manifests`]: the
 /// Chrome-family browsers' configuration folders, and Firefox's profiles folder (`~/.mozilla/firefox`,
-/// `~/Library/Application Support/Firefox`).
+/// `~/Library/Application Support/Firefox`). [`target_manifests`] doesn't ask for Google Chrome's or Firefox's on
+/// Linux: Firefox 147 and later start new profiles in `$XDG_CONFIG_HOME/mozilla/firefox` but still read
+/// `~/.mozilla/native-messaging-hosts`.
 fn installed_folders(home: &Path, layout: Layout, browser: Browser) -> Vec<PathBuf> {
     match browser {
         Browser::Chrome => chrome_family_folders(home, layout),
@@ -62,16 +64,24 @@ fn installed_folders(home: &Path, layout: Layout, browser: Browser) -> Vec<PathB
     }
 }
 
-/// The manifests turning on writes: those of the browsers whose folder is there, so ShareX never creates a browser's
-/// own folder (macOS 27 refuses to create `~/Library/Application Support/Google/Chrome`, #1530); only the
-/// `NativeMessagingHosts` folder, and Firefox's `Mozilla` above it on macOS, are created. The box reads as on when
-/// there is at least one and every one points at this host, so a browser installed later shows the box off until it
-/// is ticked again.
+/// The manifests turning on writes. On Linux: Google Chrome's and Firefox's always, and Chromium's, Brave's and
+/// Edge's when that browser's configuration folder is there. On macOS: those of the browsers whose folder is there,
+/// so ShareX never creates a browser's own folder (macOS 27 refuses to create `~/Library/Application
+/// Support/Google/Chrome`, #1530); only the `NativeMessagingHosts` folder, and Firefox's `Mozilla` above it, are
+/// created. The box reads as on when there is at least one and every one points at this host, so a browser installed
+/// later shows the box off until it is ticked again.
 pub fn target_manifests(home: &Path, layout: Layout, browser: Browser) -> Vec<PathBuf> {
-    all_manifests(home, layout, browser).into_iter().zip(installed_folders(home, layout, browser)).filter(|(_, folder)| folder.is_dir()).map(|(m, _)| m).collect()
+    let always = |i: usize| layout == Layout::Linux && i == 0;
+    all_manifests(home, layout, browser)
+        .into_iter()
+        .zip(installed_folders(home, layout, browser))
+        .enumerate()
+        .filter(|(i, (_, folder))| always(*i) || folder.is_dir())
+        .map(|(_, (m, _))| m)
+        .collect()
 }
 
-/// The error turning on shows when none of the browsers is there.
+/// The error turning on shows when none of the browsers is there (macOS only: Linux always has a manifest to write).
 pub fn not_installed(browser: Browser) -> &'static str {
     match browser {
         Browser::Chrome => "Google Chrome, Chromium, Brave or Microsoft Edge was not found for this user. Open the browser once, then try again.",
@@ -121,26 +131,32 @@ pub fn is_registered_in(home: &Path, layout: Layout, browser: Browser, host: &Pa
 
 /// Removes the manifests from every folder (regular files only) and, when `on`, writes them again pointing at `host`,
 /// as the C# app removes the key before writing it. Turning on with no browser installed changes nothing and says so.
-/// Stops at the first error, which names the file.
+/// Every file is tried, so one browser's folder refusing the write doesn't keep the others from being registered; the
+/// error names each file that failed, one per line.
 pub fn set_in(home: &Path, layout: Layout, browser: Browser, host: &Path, on: bool) -> Result<(), String> {
     let targets = target_manifests(home, layout, browser);
     if on && targets.is_empty() {
         return Err(not_installed(browser).into());
     }
-    let failed = |action: &str, path: &Path, e: std::io::Error| format!("{action} {} failed: {e}", path.display());
+    let mut errors = Vec::new();
+    let mut not_removed = Vec::new();
     for manifest in all_manifests(home, layout, browser) {
-        if std::fs::symlink_metadata(&manifest).is_ok_and(|m| m.is_file()) {
-            std::fs::remove_file(&manifest).map_err(|e| failed("Removing", &manifest, e))?;
+        if std::fs::symlink_metadata(&manifest).is_ok_and(|m| m.is_file())
+            && let Err(e) = std::fs::remove_file(&manifest)
+        {
+            errors.push(format!("Removing {} failed: {e}", manifest.display()));
+            not_removed.push(manifest);
         }
     }
-    if !on {
-        return Ok(());
+    if on {
+        let contents = manifest_json(browser, host);
+        for manifest in targets.iter().filter(|m| !not_removed.contains(m)) {
+            if let Err(e) = write(manifest, &contents) {
+                errors.push(format!("Writing {} failed: {e}", manifest.display()));
+            }
+        }
     }
-    let contents = manifest_json(browser, host);
-    for manifest in targets {
-        write(&manifest, &contents).map_err(|e| failed("Writing", &manifest, e))?;
-    }
-    Ok(())
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("\n")) }
 }
 
 /// Writes through a temp file in the same folder and a rename, so a browser never reads half a manifest. Anything still
@@ -282,36 +298,86 @@ mod tests {
 
     #[test]
     fn chrome_and_the_installed_chromium_browsers_are_registered_and_read_back() {
-        for layout in [Layout::Linux, Layout::MacOs] {
-            let home = temp_home(&format!("{layout:?}"));
-            let host = Path::new("/opt/ShareX/sharex-native-messaging-host");
-            let all = all_manifests(&home, layout, Browser::Chrome);
-            let folders = chrome_family_folders(&home, layout);
-            // No browser installed: turning on says so, reads as off and creates no folder (#1530).
-            assert_eq!(set_in(&home, layout, Browser::Chrome, host, true).unwrap_err(), not_installed(Browser::Chrome));
-            assert!(!is_registered_in(&home, layout, Browser::Chrome, host));
-            assert!(folders.iter().all(|f| !f.exists()) && !folders[0].parent().unwrap().exists(), "{layout:?}");
-            // Brave is installed (its folder is there); Chrome, Chromium and Edge are not.
-            std::fs::create_dir_all(&folders[2]).unwrap();
-            assert!(!is_registered_in(&home, layout, Browser::Chrome, host));
-            set_in(&home, layout, Browser::Chrome, host, true).unwrap();
-            assert!(!all[0].exists() && !all[1].exists() && all[2].is_file() && !all[3].exists(), "{layout:?}");
-            assert!(!folders[0].exists() && !folders[1].exists() && !folders[3].exists(), "{layout:?}");
-            assert_eq!(read(&all[2])["path"], "/opt/ShareX/sharex-native-messaging-host");
-            assert!(is_registered_in(&home, layout, Browser::Chrome, host));
-            // Another copy's host reads as off.
-            assert!(!is_registered_in(&home, layout, Browser::Chrome, Path::new("/elsewhere/sharex-native-messaging-host")));
-            // A browser installed later shows the box off until it is ticked again.
-            std::fs::create_dir_all(&folders[3]).unwrap();
-            assert!(!is_registered_in(&home, layout, Browser::Chrome, host));
-            set_in(&home, layout, Browser::Chrome, host, true).unwrap();
-            assert!(all[3].is_file() && is_registered_in(&home, layout, Browser::Chrome, host));
-            // Turning off removes every manifest and leaves the browsers' folders.
-            set_in(&home, layout, Browser::Chrome, host, false).unwrap();
-            assert!(all.iter().all(|m| !m.exists()) && folders[2].is_dir());
-            assert!(!is_registered_in(&home, layout, Browser::Chrome, host));
-            let _ = std::fs::remove_dir_all(&home);
+        let layout = Layout::MacOs;
+        let home = temp_home("macos");
+        let host = Path::new("/opt/ShareX/sharex-native-messaging-host");
+        let all = all_manifests(&home, layout, Browser::Chrome);
+        let folders = chrome_family_folders(&home, layout);
+        // No browser installed: turning on says so, reads as off and creates no folder (#1530).
+        assert_eq!(set_in(&home, layout, Browser::Chrome, host, true).unwrap_err(), not_installed(Browser::Chrome));
+        assert!(!is_registered_in(&home, layout, Browser::Chrome, host));
+        assert!(folders.iter().all(|f| !f.exists()) && !folders[0].parent().unwrap().exists());
+        // Brave is installed (its folder is there); Chrome, Chromium and Edge are not.
+        std::fs::create_dir_all(&folders[2]).unwrap();
+        assert!(!is_registered_in(&home, layout, Browser::Chrome, host));
+        set_in(&home, layout, Browser::Chrome, host, true).unwrap();
+        assert!(!all[0].exists() && !all[1].exists() && all[2].is_file() && !all[3].exists());
+        assert!(!folders[0].exists() && !folders[1].exists() && !folders[3].exists());
+        assert_eq!(read(&all[2])["path"], "/opt/ShareX/sharex-native-messaging-host");
+        assert!(is_registered_in(&home, layout, Browser::Chrome, host));
+        // Another copy's host reads as off.
+        assert!(!is_registered_in(&home, layout, Browser::Chrome, Path::new("/elsewhere/sharex-native-messaging-host")));
+        // A browser installed later shows the box off until it is ticked again.
+        std::fs::create_dir_all(&folders[3]).unwrap();
+        assert!(!is_registered_in(&home, layout, Browser::Chrome, host));
+        set_in(&home, layout, Browser::Chrome, host, true).unwrap();
+        assert!(all[3].is_file() && is_registered_in(&home, layout, Browser::Chrome, host));
+        // Turning off removes every manifest and leaves the browsers' folders.
+        set_in(&home, layout, Browser::Chrome, host, false).unwrap();
+        assert!(all.iter().all(|m| !m.exists()) && folders[2].is_dir());
+        assert!(!is_registered_in(&home, layout, Browser::Chrome, host));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn on_linux_google_chrome_and_firefox_are_registered_without_their_folders() {
+        let layout = Layout::Linux;
+        let home = temp_home("linux");
+        let host = Path::new("/opt/ShareX/sharex-native-messaging-host");
+        let all = all_manifests(&home, layout, Browser::Chrome);
+        let folders = chrome_family_folders(&home, layout);
+        // Google Chrome's manifest is written whether or not Chrome has run, the others' only with their folder.
+        std::fs::create_dir_all(&folders[2]).unwrap();
+        set_in(&home, layout, Browser::Chrome, host, true).unwrap();
+        assert!(all[0].is_file() && !all[1].exists() && all[2].is_file() && !all[3].exists());
+        assert!(is_registered_in(&home, layout, Browser::Chrome, host));
+        set_in(&home, layout, Browser::Chrome, host, false).unwrap();
+        assert!(all.iter().all(|m| !m.exists()));
+        // Firefox 147 and later keep a new user's profiles in ~/.config/mozilla/firefox and never create
+        // ~/.mozilla/firefox, but read ~/.mozilla/native-messaging-hosts: the manifest is written anyway.
+        std::fs::create_dir_all(home.join(".config/mozilla/firefox")).unwrap();
+        let firefox = home.join(".mozilla/native-messaging-hosts/ShareX.json");
+        set_in(&home, layout, Browser::Firefox, host, true).unwrap();
+        assert!(firefox.is_file() && !home.join(".mozilla/firefox").exists());
+        assert!(is_registered_in(&home, layout, Browser::Firefox, host));
+        set_in(&home, layout, Browser::Firefox, host, false).unwrap();
+        assert!(!firefox.exists());
+        // A manifest an earlier build wrote, with no Firefox folder at all, reads as on, so unticking removes it.
+        let _ = std::fs::remove_dir_all(home.join(".config/mozilla"));
+        std::fs::write(&firefox, manifest_json(Browser::Firefox, host)).unwrap();
+        assert!(is_registered_in(&home, layout, Browser::Firefox, host));
+        set_in(&home, layout, Browser::Firefox, host, false).unwrap();
+        assert!(!firefox.exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_browser_folder_that_refuses_the_write_does_not_stop_the_others() {
+        let layout = Layout::MacOs;
+        let home = temp_home("refused");
+        let host = Path::new("/opt/ShareX/sharex-native-messaging-host");
+        let all = all_manifests(&home, layout, Browser::Chrome);
+        let folders = chrome_family_folders(&home, layout);
+        // Chrome's folder is there but `NativeMessagingHosts` can't be created in it; Brave and Edge are fine.
+        for folder in [&folders[0], &folders[2], &folders[3]] {
+            std::fs::create_dir_all(folder).unwrap();
         }
+        std::fs::write(folders[0].join("NativeMessagingHosts"), "").unwrap();
+        let error = set_in(&home, layout, Browser::Chrome, host, true).unwrap_err();
+        assert!(error.starts_with(&format!("Writing {} failed", all[0].display())) && !error.contains('\n'), "{error}");
+        assert!(all[2].is_file() && all[3].is_file());
+        assert!(!is_registered_in(&home, layout, Browser::Chrome, host));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -319,9 +385,6 @@ mod tests {
         let home = temp_home("firefox");
         let host = Path::new("/opt/ShareX/sharex-native-messaging-host");
         let manifest = home.join(".mozilla/native-messaging-hosts/ShareX.json");
-        assert_eq!(set_in(&home, Layout::Linux, Browser::Firefox, host, true).unwrap_err(), not_installed(Browser::Firefox));
-        assert!(!home.join(".mozilla").exists());
-        std::fs::create_dir_all(home.join(".mozilla/firefox")).unwrap();
         set_in(&home, Layout::Linux, Browser::Firefox, host, true).unwrap();
         assert_eq!(read(&manifest)["allowed_extensions"][0], "firefox@getsharex.com");
         assert!(is_registered_in(&home, Layout::Linux, Browser::Firefox, host));
