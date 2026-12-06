@@ -261,6 +261,10 @@ pub fn search_program_path(file_name: &str) -> Option<String> {
 /// on Linux.
 pub const FILE_NAMES_IGNORE_CASE: bool = cfg!(any(windows, target_os = "macos"));
 
+/// Whether hotkey display labels use macOS modifier names (`Cmd`, `Option`) and after-capture task labels name Finder
+/// instead of explorer (D167, D168): macOS only.
+pub(crate) const MACOS_LABELS: bool = cfg!(target_os = "macos");
+
 /// `FileHelpers.IsFileLocked`: whether another program holds the file open so it can't be opened exclusively
 /// (`FileShare.None`). Elsewhere than Windows nothing locks a file that way, so it never is.
 pub fn is_file_locked(path: &std::path::Path) -> bool {
