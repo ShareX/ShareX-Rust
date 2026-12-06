@@ -15,6 +15,8 @@ pub mod scrolling;
 pub mod transparent;
 mod sys;
 
+pub use sys::{CAN_CORRECT_HDR, CAN_HIDE_DESKTOP_ICONS, CAN_HIDE_TASKBAR};
+
 /// A rectangle in capture pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PixelRect {
@@ -637,6 +639,14 @@ mod tests {
         assert_eq!(m(1920, f32::NAN, 1.5).pixels_per_point(), 1.5);
         assert_eq!(m(1920, f32::INFINITY, 1.5).pixels_per_point(), 1.5);
         assert_eq!(m(1920, 0.0, f32::INFINITY).pixels_per_point(), 0.1);
+    }
+
+    #[test]
+    fn windows_only_capture_capability_constants_match_target_platform() {
+        let windows = std::env::consts::OS == "windows";
+        assert_eq!(CAN_HIDE_TASKBAR, windows);
+        assert_eq!(CAN_HIDE_DESKTOP_ICONS, windows);
+        assert_eq!(CAN_CORRECT_HDR, windows);
     }
 }
 

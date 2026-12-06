@@ -8,6 +8,15 @@ pub(crate) mod macos;
 #[cfg(target_os = "windows")]
 pub(crate) mod windows;
 
+/// Whether [`crate::TaskbarHidden`] can hide the taskbar while capturing a window (`AutoHideTaskbar`, Windows).
+pub const CAN_HIDE_TASKBAR: bool = cfg!(target_os = "windows");
+
+/// Whether [`crate::set_desktop_icons_visible`] can hide the desktop icons during a capture (`DesktopIconManager`, Windows).
+pub const CAN_HIDE_DESKTOP_ICONS: bool = cfg!(target_os = "windows");
+
+/// Whether [`crate::correct_hdr`] can read HDR display frames and tone-map a capture (`HDRScreenshotColorCorrection`, Windows).
+pub const CAN_CORRECT_HDR: bool = cfg!(target_os = "windows");
+
 /// Running a desktop's settings tools, for the wallpaper lookups.
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(crate) mod process;
