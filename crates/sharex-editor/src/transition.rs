@@ -64,6 +64,12 @@ impl Transition {
         self.from + (target - self.from) * t
     }
 
+    /// Moves the last flip `by` into the past, so a test can step through the transition.
+    #[cfg(test)]
+    pub(crate) fn age(&mut self, by: Duration) {
+        self.changed = self.changed.and_then(|c| c.checked_sub(by));
+    }
+
     /// Whether any of its properties is still moving, so the view should draw another frame.
     pub(crate) fn animating(&self) -> bool {
         self.changed.is_some_and(|c| c.elapsed() < self.longest)
