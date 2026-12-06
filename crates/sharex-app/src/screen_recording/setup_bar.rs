@@ -4,7 +4,7 @@ use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::region_border::{BorderAccent, RegionOutlineWindow};
-use crate::actions_toolbar::{self, Rect, Screen};
+use crate::actions_toolbar::{self, Rect};
 use crate::mouse_highlighter_settings::MouseHighlighterSettings;
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context,
@@ -587,12 +587,12 @@ pub fn open(
     let show_labels = draft.capture.screen_record_show_button_labels;
     let bar_width = estimated_bar_width(native, gif, show_labels);
     let bar_height = estimated_bar_height(None, initial_error.is_some());
-    let screens = actions_toolbar::screens();
-    let screen = screen_for_region(&screens, region);
-    let (scale, work) = screen.map_or(
-        (1.0, Rect::new(0, 0, 1920, 1080)),
-        |s| (s.scale, s.work),
+    let center = (
+        region.x + region.width as i32 / 2,
+        region.y + region.height as i32 / 2,
     );
+    let (work, scale) = super::region_border::desktop_screen_at(center)
+        .unwrap_or((Rect::new(0, 0, 1920, 1080), 1.0));
     let pos = position_near_region(region, (bar_width, bar_height), work, scale);
     let logical_size = size(px(bar_width), px(bar_height));
     let (bounds, display_id) = actions_toolbar::placement(pos, logical_size, cx)
@@ -764,12 +764,6 @@ pub fn open(
     })?;
 
     Ok((handle, rx))
-}
-
-fn screen_for_region(screens: &[Screen], region: PixelRect) -> Option<&Screen> {
-    let cx = region.x + region.width as i32 / 2;
-    let cy = region.y + region.height as i32 / 2;
-    actions_toolbar::screen_at(screens, (cx, cy))
 }
 
 fn estimated_bar_width(native: bool, gif: bool, show_labels: bool) -> f32 {

@@ -569,13 +569,12 @@ impl ScreenRecordWindow {
         on_actions: OnRecordActions,
         cx: &mut App,
     ) -> anyhow::Result<WindowHandle<Self>> {
-        let screens = actions_toolbar::screens();
-        let screen = actions_toolbar::screen_at(
-            &screens,
-            (state.recording_region.x, state.recording_region.y),
-        );
-        let scale = screen.map_or(1.0, |s| s.scale);
-        let work = screen.map(|s| s.work);
+        let screen = super::region_border::desktop_screen_at((
+            state.recording_region.x,
+            state.recording_region.y,
+        ));
+        let scale = screen.map_or(1.0, |(_, s)| s);
+        let work = screen.map(|(w, _)| w);
         let geometry = RecordWindowGeometry::compute(
             state.recording_region,
             state.displayed_toolbar_width(),
@@ -956,13 +955,12 @@ fn show_tray(handle: WindowHandle<ScreenRecordWindow>, cx: &mut App) {
 impl ScreenRecordWindow {
 
     fn reconfigure_geometry(&mut self, window: &mut Window, cx: &mut App) {
-        let screens = actions_toolbar::screens();
-        let screen = actions_toolbar::screen_at(
-            &screens,
-            (self.state.recording_region.x, self.state.recording_region.y),
-        );
-        let scale = screen.map_or(window.scale_factor().max(0.5), |s| s.scale);
-        let work = screen.map(|s| s.work);
+        let screen = super::region_border::desktop_screen_at((
+            self.state.recording_region.x,
+            self.state.recording_region.y,
+        ));
+        let scale = screen.map_or(window.scale_factor().max(0.5), |(_, s)| s);
+        let work = screen.map(|(w, _)| w);
         self.geometry = RecordWindowGeometry::compute(
             self.state.recording_region,
             self.state.displayed_toolbar_width(),
@@ -972,18 +970,28 @@ impl ScreenRecordWindow {
         if self.layer_monitor.is_some() {
             return;
         }
-        let w_px = (self.geometry.window_width_logical * scale).ceil() as i32;
-        let h_px = (self.geometry.window_height_logical * scale).ceil() as i32;
-        crate::platform::set_window_rect(
-            window,
-            (
-                self.geometry.window_origin_px.0,
-                self.geometry.window_origin_px.1,
-                w_px,
-                h_px,
-            ),
-            cx,
-        );
+        if crate::platform::window_rect(window).is_some() {
+            let w_px = (self.geometry.window_width_logical * scale).ceil() as i32;
+            let h_px = (self.geometry.window_height_logical * scale).ceil() as i32;
+            crate::platform::set_window_rect(
+                window,
+                (
+                    self.geometry.window_origin_px.0,
+                    self.geometry.window_origin_px.1,
+                    w_px,
+                    h_px,
+                ),
+                cx,
+            );
+        } else {
+            let target = size(
+                px(self.geometry.window_width_logical),
+                px(self.geometry.window_height_logical),
+            );
+            if window.viewport_size() != target {
+                window.resize(target);
+            }
+        }
     }
 
     fn virtual_screen_bounds() -> PixelRect {

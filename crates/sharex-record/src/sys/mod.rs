@@ -148,3 +148,14 @@ pub(crate) fn list_cameras() -> Result<Vec<CameraDevice>> {
         Ok(Vec::new())
     }
 }
+
+/// Additional system directories searched after `Tools/` and `PATH` when locating `ffmpeg`.
+///
+/// Apps launched from Finder or the Dock on macOS inherit launchd's default `PATH`
+/// (`/usr/bin:/bin:/usr/sbin:/sbin`), omitting Homebrew's bin directories (#1507).
+pub(crate) fn extra_ffmpeg_search_dirs(os: sharex_session::Os) -> &'static [&'static str] {
+    match os {
+        sharex_session::Os::MacOs => &["/opt/homebrew/bin", "/usr/local/bin"],
+        sharex_session::Os::Windows | sharex_session::Os::Linux | sharex_session::Os::Other => &[],
+    }
+}

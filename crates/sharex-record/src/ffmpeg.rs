@@ -143,7 +143,9 @@ pub fn default_ffmpeg_path(ffmpeg: &FFmpegOptions) -> PathBuf {
 /// 1. `CLIPath` when `override_cli_path` is enabled and non-empty (expanding folder variables).
 /// 2. `Tools/ffmpeg[.exe]` (or `ffmpeg[.exe]`) inside the personal folder or application folder.
 /// 3. `ffmpeg[.exe]` on `PATH`.
-/// 4. Falls back to `ffmpeg[.exe]` so the OS can search or report a clear not-found error.
+/// 4. Platform fallback directories from `sys::extra_ffmpeg_search_dirs` (`/opt/homebrew/bin` and
+///    `/usr/local/bin` on macOS for Finder/Dock launches).
+/// 5. Falls back to `ffmpeg[.exe]` so the OS can search or report a clear not-found error.
 pub fn resolve_ffmpeg_path(
     ffmpeg: &FFmpegOptions,
     personal_folder: Option<&Path>,
@@ -196,6 +198,13 @@ where
             if exists(&candidate) {
                 return candidate;
             }
+        }
+    }
+
+    for dir in crate::sys::extra_ffmpeg_search_dirs(os) {
+        let candidate = Path::new(dir).join(bin);
+        if exists(&candidate) {
+            return candidate;
         }
     }
 
@@ -2715,6 +2724,94 @@ mod tests {
             |_| false,
         );
         assert_eq!(fallback, PathBuf::from("ffmpeg.exe"));
+    }
+
+    #[test]
+    fn resolve_ffmpeg_path_macos_falls_back_to_homebrew_dirs_in_order() {
+        let opts = FFmpegOptions::default();
+        // Launchd's default PATH when started from Finder or the Dock on macOS (#1507).
+        let launchd_path = std::env::join_paths(["/usr/bin", "/bin", "/usr/sbin", "/sbin"]).unwrap();
+
+        // Tools folder wins over PATH and Homebrew.
+        assert_eq!(
+            resolve_ffmpeg_path_with(
+                &opts,
+                Some(Path::new("/personal")),
+                Some(Path::new("/app")),
+                Os::MacOs,
+                Some(&launchd_path),
+                |p| {
+                    p == Path::new("/personal/Tools/ffmpeg")
+                        || p == Path::new("/usr/bin/ffmpeg")
+                        || p == Path::new("/opt/homebrew/bin/ffmpeg")
+                        || p == Path::new("/usr/local/bin/ffmpeg")
+                },
+            ),
+            PathBuf::from("/personal/Tools/ffmpeg")
+        );
+
+        // PATH wins over Homebrew fallback directories.
+        let shell_path = std::env::join_paths(["/custom/path/bin", "/usr/bin"]).unwrap();
+        assert_eq!(
+            resolve_ffmpeg_path_with(
+                &opts,
+                Some(Path::new("/personal")),
+                Some(Path::new("/app")),
+                Os::MacOs,
+                Some(&shell_path),
+                |p| {
+                    p == Path::new("/custom/path/bin/ffmpeg")
+                        || p == Path::new("/opt/homebrew/bin/ffmpeg")
+                        || p == Path::new("/usr/local/bin/ffmpeg")
+                },
+            ),
+            PathBuf::from("/custom/path/bin/ffmpeg")
+        );
+
+        // Apple Silicon Homebrew (`/opt/homebrew/bin`) wins over Intel Homebrew (`/usr/local/bin`).
+        assert_eq!(
+            resolve_ffmpeg_path_with(
+                &opts,
+                Some(Path::new("/personal")),
+                Some(Path::new("/app")),
+                Os::MacOs,
+                Some(&launchd_path),
+                |p| {
+                    p == Path::new("/opt/homebrew/bin/ffmpeg")
+                        || p == Path::new("/usr/local/bin/ffmpeg")
+                },
+            ),
+            PathBuf::from("/opt/homebrew/bin/ffmpeg")
+        );
+
+        // Intel Homebrew (`/usr/local/bin`) is used when `/opt/homebrew/bin/ffmpeg` is absent.
+        assert_eq!(
+            resolve_ffmpeg_path_with(
+                &opts,
+                Some(Path::new("/personal")),
+                Some(Path::new("/app")),
+                Os::MacOs,
+                Some(&launchd_path),
+                |p| p == Path::new("/usr/local/bin/ffmpeg"),
+            ),
+            PathBuf::from("/usr/local/bin/ffmpeg")
+        );
+
+        // Non-macOS platforms do not probe macOS Homebrew directories when absent from PATH.
+        assert_eq!(
+            resolve_ffmpeg_path_with(
+                &opts,
+                Some(Path::new("/personal")),
+                Some(Path::new("/app")),
+                Os::Linux,
+                Some(&launchd_path),
+                |p| {
+                    p == Path::new("/opt/homebrew/bin/ffmpeg")
+                        || p == Path::new("/usr/local/bin/ffmpeg")
+                },
+            ),
+            PathBuf::from("ffmpeg")
+        );
     }
 
     #[test]

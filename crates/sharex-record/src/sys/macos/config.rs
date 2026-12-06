@@ -88,7 +88,7 @@ impl MacDisplayInfo {
         }
     }
 
-    /// Display rectangle in physical desktop pixels, matching CoreGraphics scaled space.
+    /// Display rectangle in this display's own backing pixel scale.
     pub fn bounds_pixels(&self) -> PixelRect {
         let sx = self.scale_x();
         let sy = self.scale_y();
@@ -99,6 +99,31 @@ impl MacDisplayInfo {
             self.pixel_height,
         )
     }
+
+    /// Display rectangle on `sharex-capture`'s uniform macOS desktop pixel grid
+    /// (`bounds_points * desktop_scale`, where `desktop_scale` is the largest monitor scale).
+    pub(crate) fn bounds_desktop_pixels(&self, desktop_scale: f64) -> PixelRect {
+        let scale = if desktop_scale.is_finite() && desktop_scale > 0.0 {
+            desktop_scale
+        } else {
+            self.scale_x()
+        };
+        PixelRect::new(
+            (self.bounds_points.x * scale).round() as i32,
+            (self.bounds_points.y * scale).round() as i32,
+            (self.bounds_points.width * scale).round().max(0.0) as u32,
+            (self.bounds_points.height * scale).round().max(0.0) as u32,
+        )
+    }
+}
+
+/// Returns desktop pixels per global Quartz point across `displays` (`max_i scale_i`),
+/// matching `sharex-capture`'s macOS virtual-screen coordinate grid.
+pub(crate) fn desktop_pixels_per_point(displays: &[MacDisplayInfo]) -> f64 {
+    displays
+        .iter()
+        .map(|d| d.scale_x().max(d.scale_y()))
+        .fold(1.0_f64, f64::max)
 }
 
 /// Converts a Cocoa bottom-left `y` coordinate (with rectangle `height`) into CoreGraphics
@@ -154,8 +179,9 @@ impl RegionCapturePlan {
     }
 }
 
-/// Intersects a physical-pixel desktop target rectangle with all active displays and computes
-/// display-local `SCStreamConfiguration.sourceRect` point coordinates and output canvas offsets.
+/// Intersects a desktop-pixel target rectangle (`bounds_points * max_scale`, matching
+/// `sharex-capture` on macOS) with all active displays and computes display-local
+/// `SCStreamConfiguration.sourceRect` point coordinates and output canvas offsets.
 pub fn plan_region_capture(
     target: PixelRect,
     displays: &[MacDisplayInfo],
@@ -164,10 +190,11 @@ pub fn plan_region_capture(
     let (output_width, output_height) =
         normalize_output_dimensions(target.width, target.height, is_gif)?;
     let clamped_target = PixelRect::new(target.x, target.y, output_width, output_height);
+    let desktop_scale = desktop_pixels_per_point(displays);
 
     let mut crops = Vec::new();
     for display in displays {
-        let disp_px = display.bounds_pixels();
+        let disp_px = display.bounds_desktop_pixels(desktop_scale);
         let left = clamped_target.x.max(disp_px.x);
         let top = clamped_target.y.max(disp_px.y);
         let right = clamped_target.right().min(disp_px.right());
@@ -181,15 +208,14 @@ pub fn plan_region_capture(
         let cap_h = (bottom - top) as u32;
         let local_x_px = (left - disp_px.x) as f64;
         let local_y_px = (top - disp_px.y) as f64;
-        let sx = display.scale_x();
-        let sy = display.scale_y();
 
-        let source_rect_points = PointRect::new(
-            (local_x_px / sx).clamp(0.0, display.bounds_points.width),
-            (local_y_px / sy).clamp(0.0, display.bounds_points.height),
-            ((cap_w as f64) / sx).min(display.bounds_points.width),
-            ((cap_h as f64) / sy).min(display.bounds_points.height),
-        );
+        let src_x = (local_x_px / desktop_scale).clamp(0.0, display.bounds_points.width);
+        let src_y = (local_y_px / desktop_scale).clamp(0.0, display.bounds_points.height);
+        let src_w = ((cap_w as f64) / desktop_scale)
+            .clamp(0.0, (display.bounds_points.width - src_x).max(0.0));
+        let src_h = ((cap_h as f64) / desktop_scale)
+            .clamp(0.0, (display.bounds_points.height - src_y).max(0.0));
+        let source_rect_points = PointRect::new(src_x, src_y, src_w, src_h);
 
         crops.push(DisplayRegionCrop {
             display_id: display.display_id,
@@ -752,6 +778,124 @@ mod tests {
         assert_eq!(plan.crops[1].dest_x, 200);
         assert_eq!(plan.crops[1].capture_width, 200);
         assert_eq!(plan.crops[1].source_rect_points, PointRect::new(0.0, 100.0, 200.0, 300.0));
+    }
+
+    #[test]
+    fn retina_1920x1080_2x_region_maps_exact_points_and_backing_pixels() {
+        // #1506: 1920x1080 logical points at 2x (3840x2160 backing pixels); user drags 300x200
+        // points at (500, 350) points -> `sharex-region` emits (1000, 700, 600, 400) desktop pixels.
+        let macbook_2x = MacDisplayInfo {
+            display_id: 1,
+            bounds_points: PointRect::new(0.0, 0.0, 1920.0, 1080.0),
+            pixel_width: 3840,
+            pixel_height: 2160,
+        };
+        let target = PixelRect::new(1000, 700, 600, 400);
+        let plan = plan_region_capture(target, &[macbook_2x], false).unwrap();
+
+        assert_eq!(plan.output_width, 600);
+        assert_eq!(plan.output_height, 400);
+        assert!(!plan.is_multi_display());
+        assert_eq!(
+            plan.crops[0],
+            DisplayRegionCrop {
+                display_id: 1,
+                source_rect_points: PointRect::new(500.0, 350.0, 300.0, 200.0),
+                capture_width: 600,
+                capture_height: 400,
+                dest_x: 0,
+                dest_y: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn multi_monitor_retina_and_mixed_scale_regions_use_uniform_desktop_grid() {
+        // Dual 1920x1080@2x Retina displays side by side: (0..1920) and (1920..3840) in points,
+        // (0..3840) and (3840..7680) in desktop pixels.
+        let left_2x = MacDisplayInfo {
+            display_id: 1,
+            bounds_points: PointRect::new(0.0, 0.0, 1920.0, 1080.0),
+            pixel_width: 3840,
+            pixel_height: 2160,
+        };
+        let right_2x = MacDisplayInfo {
+            display_id: 2,
+            bounds_points: PointRect::new(1920.0, 0.0, 1920.0, 1080.0),
+            pixel_width: 3840,
+            pixel_height: 2160,
+        };
+
+        // 300x200 pt region at (500, 350) local points on the right Retina display -> (2420, 350)
+        // global points -> (4840, 700, 600, 400) desktop pixels.
+        let on_right = plan_region_capture(
+            PixelRect::new(4840, 700, 600, 400),
+            &[left_2x, right_2x],
+            false,
+        )
+        .unwrap();
+        assert_eq!(on_right.output_width, 600);
+        assert_eq!(on_right.output_height, 400);
+        assert_eq!(on_right.crops.len(), 1);
+        assert_eq!(on_right.crops[0].display_id, 2);
+        assert_eq!(
+            on_right.crops[0].source_rect_points,
+            PointRect::new(500.0, 350.0, 300.0, 200.0)
+        );
+
+        // Straddling the seam: 300x200 pt at (1800, 350) global points -> (3600, 700, 600, 400).
+        let spanning_2x = plan_region_capture(
+            PixelRect::new(3600, 700, 600, 400),
+            &[left_2x, right_2x],
+            false,
+        )
+        .unwrap();
+        assert!(spanning_2x.is_multi_display());
+        assert_eq!(spanning_2x.crops.len(), 2);
+        assert_eq!(
+            spanning_2x.crops[0],
+            DisplayRegionCrop {
+                display_id: 1,
+                source_rect_points: PointRect::new(1800.0, 350.0, 120.0, 200.0),
+                capture_width: 240,
+                capture_height: 400,
+                dest_x: 0,
+                dest_y: 0,
+            }
+        );
+        assert_eq!(
+            spanning_2x.crops[1],
+            DisplayRegionCrop {
+                display_id: 2,
+                source_rect_points: PointRect::new(0.0, 350.0, 180.0, 200.0),
+                capture_width: 360,
+                capture_height: 400,
+                dest_x: 240,
+                dest_y: 0,
+            }
+        );
+
+        // Mixed-scale: 1440x900@2x primary (desktop 0..2880) + 1920x1080@1x secondary at x=1440 pt
+        // (desktop 2880..6720 under max_scale=2.0). A 300x200 pt region at (1540, 100) global pt
+        // -> (3080, 200, 600, 400) desktop px must map cleanly to (100, 100, 300, 200) local pt
+        // on the secondary display without overlapping the primary display.
+        let mixed = [retina_primary(), external_secondary()];
+        let on_secondary_1x =
+            plan_region_capture(PixelRect::new(3080, 200, 600, 400), &mixed, false).unwrap();
+        assert_eq!(on_secondary_1x.output_width, 600);
+        assert_eq!(on_secondary_1x.output_height, 400);
+        assert_eq!(on_secondary_1x.crops.len(), 1);
+        assert_eq!(
+            on_secondary_1x.crops[0],
+            DisplayRegionCrop {
+                display_id: 2,
+                source_rect_points: PointRect::new(100.0, 100.0, 300.0, 200.0),
+                capture_width: 600,
+                capture_height: 400,
+                dest_x: 0,
+                dest_y: 0,
+            }
+        );
     }
 
     #[test]
