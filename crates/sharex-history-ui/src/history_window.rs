@@ -434,7 +434,7 @@ impl HistoryView {
                 }
                 ws.is_maximized = maximized;
             } else {
-                let (bounds, maximized) = match window.window_bounds() {
+                let (bounds, maximized) = match sharex_ui::window_place::saved_window_bounds(window) {
                     gpui::WindowBounds::Windowed(b) => (b, false),
                     gpui::WindowBounds::Maximized(b) | gpui::WindowBounds::Fullscreen(b) => (b, true),
                 };

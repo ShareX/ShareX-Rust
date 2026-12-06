@@ -1311,7 +1311,7 @@ impl Render for OcrWindow {
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         // The normal bounds, saved as the window closes.
-        self.last_bounds = Some(window.window_bounds());
+        self.last_bounds = Some(sharex_ui::window_place::saved_window_bounds(window));
         let content_width = self.content_width.clone();
         let measure = canvas(move |bounds: Bounds<Pixels>, _, _| content_width.set(f32::from(bounds.size.width)), |_, _, _, _| {}).absolute().inset_0();
         // `GridSplitter`: 12 wide between the image and the result panel.

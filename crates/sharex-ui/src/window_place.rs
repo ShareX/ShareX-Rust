@@ -270,6 +270,22 @@ pub(crate) fn saved_location_on_screen(location: (i32, i32), screens: &[(f32, f3
     location != (0, 0) && screens.iter().any(|&(sx, sy, sw, sh)| x >= sx && y >= sy && x < sx + sw && y < sy + sh)
 }
 
+/// `window.window_bounds()` as a window remembers them (`SaveWindowState`) for [`at_saved_location`] or GPUI to open it
+/// at again: on macOS GPUI opens a window at its content size but reports its frame, so a size saved from the frame
+/// grew by the title bar each time the window opened (History: 764, 796, 828 points high). There the windowed size is
+/// the content size, as Avalonia's `ClientSize` is. The origin is the frame's top left corner everywhere, where GPUI
+/// puts a window it opens.
+pub fn saved_window_bounds(window: &gpui::Window) -> gpui::WindowBounds {
+    saved_bounds(window.window_bounds(), window.viewport_size(), crate::sys::BOUNDS_INCLUDE_TITLE_BAR)
+}
+
+fn saved_bounds(bounds: gpui::WindowBounds, content: Size<Pixels>, frame_reported: bool) -> gpui::WindowBounds {
+    match bounds {
+        gpui::WindowBounds::Windowed(b) if frame_reported => gpui::WindowBounds::Windowed(Bounds { origin: b.origin, size: content }),
+        other => other,
+    }
+}
+
 /// The position to remember for a window (Avalonia's `Window.Position`, saved by `SaveWindowState`) where GPUI's own
 /// bounds don't give it: on X11, its frame's top left corner in desktop pixels, as Avalonia's X11 backend keeps it (a
 /// `PixelPoint`) and where [`opens_at_saved_position`] puts it back. Desktop pixels keep every position exactly at any
@@ -659,6 +675,17 @@ fn owner_origin(metrics: DisplayMetrics, owner: (i32, i32, i32, i32), client: (f
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where GPUI reports the frame (macOS), a window remembers its content size, so it opens at the same size again.
+    #[test]
+    fn a_window_remembers_its_content_size_where_gpui_reports_its_frame() {
+        use gpui::WindowBounds::{Fullscreen, Windowed};
+        let frame = b(270.0, 160.0, 1300.0, 764.0);
+        let content = gpui::size(gpui::px(1300.0), gpui::px(732.0));
+        assert_eq!(saved_bounds(Windowed(frame), content, true), Windowed(b(270.0, 160.0, 1300.0, 732.0)));
+        assert_eq!(saved_bounds(Windowed(frame), content, false), Windowed(frame));
+        assert_eq!(saved_bounds(Fullscreen(frame), content, true), Fullscreen(frame));
+    }
 
     fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
         Bounds::new(gpui::point(gpui::px(x), gpui::px(y)), gpui::size(gpui::px(w), gpui::px(h)))

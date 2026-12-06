@@ -55,6 +55,10 @@ pub mod native;
 /// Control with a click is the right click.
 pub(crate) const CMD_IS_CTRL: bool = cfg!(target_os = "macos");
 
+/// Whether GPUI reports a window's frame, title bar included, where it opens a window at its content size: on macOS
+/// (`bounds()` is the `NSWindow` frame, `initWithContentRect:` takes the content). Elsewhere the two agree.
+pub(crate) const BOUNDS_INCLUDE_TITLE_BAR: bool = cfg!(target_os = "macos");
+
 /// Whether Backspace counts as Delete where a list deletes its items on `Keys.Delete` (D163): on macOS the key marked
 /// delete sends Backspace, and a Mac keyboard has Forward Delete only with fn.
 pub(crate) const BACKSPACE_IS_DELETE: bool = cfg!(target_os = "macos");
