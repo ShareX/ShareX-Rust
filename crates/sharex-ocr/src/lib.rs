@@ -9,6 +9,7 @@ mod detector;
 mod geometry;
 mod recognizer;
 mod result;
+mod sys;
 mod tensor;
 
 use std::path::{Path, PathBuf};
@@ -46,10 +47,10 @@ pub struct OcrEngine {
 }
 
 impl OcrEngine {
-    /// The models ship next to the application under this folder.
+    /// The models ship next to the application under this folder (`Contents/Resources/Models` inside a macOS `.app`
+    /// bundle).
     pub fn default_models_folder() -> PathBuf {
-        let exe = std::env::current_exe().ok();
-        exe.as_deref().and_then(Path::parent).unwrap_or(Path::new(".")).join("Models")
+        sys::default_models_folder()
     }
 
     pub fn new(models_folder: &Path) -> anyhow::Result<Self> {

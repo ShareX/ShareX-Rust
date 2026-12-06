@@ -108,20 +108,22 @@ cp -a "$build_out/Licenses" "$app/Contents/Resources/Licenses"
 [ -f "$repo/packaging/ThirdPartyNotices.txt" ] || { echo "Missing $repo/packaging/ThirdPartyNotices.txt (scripts/third-party-notices.py writes it)" >&2; exit 1; }
 install -m 644 "$repo/packaging/ThirdPartyNotices.txt" "$app/Contents/Resources/Licenses/ThirdPartyNotices.txt"
 
+# Non-code data files belong in Contents/Resources, not Contents/MacOS, because `codesign --verify --strict` treats
+# every file in Contents/MacOS as code (#1503). `sharex-ocr` looks in `../Resources/Models` inside a `.app` bundle.
 if [ -d "$build_out/Models" ]; then
-  cp -a "$build_out/Models" "$app/Contents/MacOS/Models"
+  cp -a "$build_out/Models" "$app/Contents/Resources/Models"
 else
-  mkdir -p "$app/Contents/MacOS/Models"
+  mkdir -p "$app/Contents/Resources/Models"
   for model in PP-OCRv6_small_det PP-OCRv6_small_rec; do
-    mkdir -p "$app/Contents/MacOS/Models/$model"
-    cp -a "$repo/legacy/ShareX.OCR/Models/$model/inference.onnx" "$app/Contents/MacOS/Models/$model/"
-    cp -a "$repo/legacy/ShareX.OCR/Models/$model/inference.yml" "$app/Contents/MacOS/Models/$model/"
+    mkdir -p "$app/Contents/Resources/Models/$model"
+    cp -a "$repo/legacy/ShareX.OCR/Models/$model/inference.onnx" "$app/Contents/Resources/Models/$model/"
+    cp -a "$repo/legacy/ShareX.OCR/Models/$model/inference.yml" "$app/Contents/Resources/Models/$model/"
   done
 fi
 
-cp -a "$repo/crates/sharex-native-messaging-host/assets/host-manifest-chrome.json" "$app/Contents/MacOS/host-manifest-chrome.json"
-cp -a "$repo/crates/sharex-native-messaging-host/assets/host-manifest-firefox.json" "$app/Contents/MacOS/host-manifest-firefox.json"
-[ -f "$repo/LICENSE.txt" ] && cp -a "$repo/LICENSE.txt" "$app/Contents/MacOS/LICENSE.txt"
+cp -a "$repo/crates/sharex-native-messaging-host/assets/host-manifest-chrome.json" "$app/Contents/Resources/host-manifest-chrome.json"
+cp -a "$repo/crates/sharex-native-messaging-host/assets/host-manifest-firefox.json" "$app/Contents/Resources/host-manifest-firefox.json"
+[ -f "$repo/LICENSE.txt" ] && cp -a "$repo/LICENSE.txt" "$app/Contents/Resources/LICENSE.txt"
 
 # Build single-image 256x256 .icns (ic08 chunk) without Apple-only tooling.
 python3 - "$repo/assets/icon.png" "$app/Contents/Resources/ShareX.icns" <<'PY'
@@ -246,21 +248,31 @@ if ! command -v codesign >/dev/null; then
   signed="NOT signed (non-macOS host)"
 elif [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
   entitlements="$repo/packaging/macos/ShareX.entitlements"
-  find "$app/Contents/MacOS" -type f ! -path "$app/Contents/MacOS/sharex" -print0 | while IFS= read -r -d '' file; do
+  while IFS= read -r -d '' file; do
     if file -b "$file" | grep -q '^Mach-O.*dynamically linked shared library'; then
       # A library gets no entitlements: they belong to executables, and Apple warns they can stop library code loading.
       codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" "$file"
     elif file -b "$file" | grep -q '^Mach-O'; then
       codesign --force --timestamp --options runtime --entitlements "$entitlements" --sign "$MACOS_SIGN_IDENTITY" "$file"
     else
-      codesign --force --timestamp --sign "$MACOS_SIGN_IDENTITY" "$file"
+      echo "Unexpected non-Mach-O file in Contents/MacOS: $file (data files belong in Contents/Resources)" >&2
+      exit 1
     fi
-  done
+  done < <(find "$app/Contents/MacOS" -type f ! -path "$app/Contents/MacOS/sharex" -print0)
   codesign --force --timestamp --options runtime --entitlements "$entitlements" --sign "$MACOS_SIGN_IDENTITY" "$app"
   codesign --verify --strict --deep "$app"
   signed="signed by $MACOS_SIGN_IDENTITY"
 else
-  codesign --force --deep --sign - "$app"
+  while IFS= read -r -d '' file; do
+    if file -b "$file" | grep -q '^Mach-O'; then
+      codesign --force --sign - "$file"
+    else
+      echo "Unexpected non-Mach-O file in Contents/MacOS: $file (data files belong in Contents/Resources)" >&2
+      exit 1
+    fi
+  done < <(find "$app/Contents/MacOS" -type f ! -path "$app/Contents/MacOS/sharex" -print0)
+  codesign --force --sign - "$app"
+  codesign --verify --strict --deep "$app"
   signed="signed ad hoc"
 fi
 
