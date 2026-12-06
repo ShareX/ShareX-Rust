@@ -2560,4 +2560,127 @@ mod tests {
         assert!((now.0 - before.0).abs() <= 1.0 && (now.1 - before.1).abs() <= 1.0, "{before:?} {now:?}");
         assert!(view.update(cx, |v, _| v.editor.interacting_id().is_some()));
     }
+
+    /// Two overlapping filled rectangles, red under blue, on the editor's image (the red one is the rectangle
+    /// `editor()` drew; the blue one is drawn from outside it so that the press does not pick the red one).
+    fn red_under_blue(cx: &mut VisualTestContext, view: &Entity<EditorView>) -> (uuid::Uuid, uuid::Uuid) {
+        view.update(cx, |v, cx| {
+            v.editor.set_tool(EditorTool::Rectangle);
+            let red = v.editor.document.annotations[0].id;
+            v.editor.select(Some(red));
+            v.editor.modify_selected(|a| a.fill_color = sharex_theme::Rgba8::argb(0xFFFF0000));
+            v.editor.press(P::new(180.0, 150.0), Modifiers::default());
+            v.editor.drag(P::new(100.0, 80.0), Modifiers::default());
+            v.editor.release(P::new(100.0, 80.0), Modifiers::default());
+            let blue = v.editor.document.annotations[1].id;
+            v.editor.modify_selected(|a| a.fill_color = sharex_theme::Rgba8::argb(0xFF0000FF));
+            v.editor.set_tool(EditorTool::Select);
+            v.layer_dirty = true;
+            cx.notify();
+            (red, blue)
+        })
+    }
+
+    /// The colour the drawn annotations have where the rectangles overlap (image pixel 120, 100), after a frame.
+    fn overlap_color(cx: &mut VisualTestContext, view: &Entity<EditorView>) -> [u8; 4] {
+        draw_frame(cx);
+        view.update(cx, |v, _| {
+            let at = v.placement.to_window(P::new(120.0, 100.0));
+            v.layers.below_color_at(at).expect("the overlap is in the layer")
+        })
+    }
+
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+    fn press_key(cx: &mut VisualTestContext, view: &Entity<EditorView>, key: &'static str) {
+        let event = KeyDownEvent { keystroke: gpui::Keystroke::parse(key).unwrap(), is_held: false, prefer_character_input: false };
+        view.update_in(cx, |v, window, cx| v.on_key_down(&event, window, cx));
+    }
+
+    fn click(cx: &mut VisualTestContext, view: &Entity<EditorView>, x: f32, y: f32) {
+        view.update_in(cx, |v, window, cx| {
+            let position = v.placement.to_window(P::new(x, y));
+            let modifiers = gpui::Modifiers::default();
+            v.on_mouse_down(&MouseDownEvent { button: MouseButton::Left, position, modifiers, click_count: 1, first_mouse: false }, window, cx);
+            v.on_mouse_up(&MouseUpEvent { button: MouseButton::Left, position, modifiers, click_count: 1 }, window, cx);
+        });
+    }
+
+    fn order(cx: &mut VisualTestContext, view: &Entity<EditorView>) -> Vec<uuid::Uuid> {
+        view.update(cx, |v, _| v.editor.document.annotations.iter().map(|a| a.id).collect())
+    }
+
+    /// Home, End, Page Up and Page Down each change what the canvas draws on top (#1574): the document's order and
+    /// the colour drawn where two shapes overlap agree after every move, and after deselecting.
+    #[gpui::test]
+    fn the_z_order_keys_change_which_annotation_is_drawn_on_top(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor(false, cx);
+        let (red, blue) = red_under_blue(cx, &view);
+        assert_eq!(overlap_color(cx, &view), BLUE);
+        view.update(cx, |v, _| v.editor.select(Some(red)));
+        for (key, expected_order, expected_color) in [
+            ("home", [blue, red], RED),
+            ("end", [red, blue], BLUE),
+            ("pageup", [blue, red], RED),
+            ("pagedown", [red, blue], BLUE),
+        ] {
+            press_key(cx, &view, key);
+            assert_eq!(order(cx, &view), expected_order, "{key}");
+            assert_eq!(overlap_color(cx, &view), expected_color, "{key}");
+        }
+        press_key(cx, &view, "home");
+        view.update_in(cx, |v, window, cx| {
+            let changes = v.editor.select(None);
+            v.apply(changes, window, cx);
+        });
+        assert_eq!(overlap_color(cx, &view), RED, "deselected");
+    }
+
+    /// The same by the mouse: a click on the top shape selects it, End sends it to the back, and a click on the empty
+    /// image deselects, leaving the other shape on top.
+    #[gpui::test]
+    fn a_shape_picked_by_a_click_stays_at_the_back_after_deselecting(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor(false, cx);
+        let (red, blue) = red_under_blue(cx, &view);
+        click(cx, &view, 120.0, 100.0);
+        assert_eq!(view.update(cx, |v, _| v.editor.selected_id()), Some(blue));
+        press_key(cx, &view, "end");
+        assert_eq!(overlap_color(cx, &view), RED);
+        click(cx, &view, 350.0, 280.0);
+        assert_eq!(view.update(cx, |v, _| v.editor.selected_id()), None);
+        assert_eq!(order(cx, &view), vec![blue, red]);
+        assert_eq!(overlap_color(cx, &view), RED);
+    }
+
+    /// Overlapping numbered steps: the drawn layer changes with the order too.
+    #[gpui::test]
+    fn the_order_of_overlapping_steps_changes_what_is_drawn(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor(false, cx);
+        view.update(cx, |v, cx| {
+            v.editor.clear_annotations();
+            v.editor.set_tool(EditorTool::Step);
+            v.editor.press(P::new(60.0, 60.0), Modifiers::default());
+            v.editor.release(P::new(60.0, 60.0), Modifiers::default());
+            v.editor.press(P::new(200.0, 200.0), Modifiers::default());
+            v.editor.release(P::new(200.0, 200.0), Modifiers::default());
+            v.editor.nudge_selected(-125.0, -135.0);
+            v.editor.set_tool(EditorTool::Select);
+            v.layer_dirty = true;
+            cx.notify();
+        });
+        draw_frame(cx);
+        let ids = order(cx, &view);
+        let drawn = |cx: &mut VisualTestContext| view.update(cx, |v, _| v.layers.below_bytes().unwrap());
+        let (first_on_top, second_on_top) = (drawn(cx), ids.clone());
+        view.update(cx, |v, _| v.editor.select(Some(ids[1])));
+        press_key(cx, &view, "end");
+        draw_frame(cx);
+        assert_eq!(order(cx, &view), vec![ids[1], ids[0]]);
+        assert_ne!(drawn(cx), first_on_top, "the step that was under is on top");
+        press_key(cx, &view, "home");
+        draw_frame(cx);
+        assert_eq!(order(cx, &view), second_on_top);
+        assert_eq!(drawn(cx), first_on_top);
+    }
 }
