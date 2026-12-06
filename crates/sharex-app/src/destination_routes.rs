@@ -177,6 +177,9 @@ pub fn open(cx: &mut App) {
 
 /// Opens the Destination settings window directly on a specific tab (one of the `TAB_*` constants).
 pub fn open_tab(tab: usize, cx: &mut App) {
+    if !crate::upload::uploader_settings_enabled(cx) {
+        return;
+    }
     cx.default_global::<OpenWindow>();
     if let Some(handle) = cx.global::<OpenWindow>().0
         && handle
@@ -2546,5 +2549,27 @@ mod tests {
         assert_eq!(parse_instance_settings_json(r#"{"Bucket":"media"}"#).unwrap()["Bucket"], "media");
         assert!(parse_instance_settings_json("[1, 2]").is_err());
         assert!(parse_instance_settings_json("{bad").is_err());
+    }
+
+    #[test]
+    fn destination_routes_window_opens_for_disable_upload_setting_but_not_system_policy() {
+        for (policy, setting, expected) in [
+            (false, true, &["Destination settings..."][..]),
+            (true, false, &[][..]),
+        ] {
+            crate::upload::with_disable_upload_policy_for_test(policy, || {
+                let dir = std::env::temp_dir().join(format!("sharex-routes-disable-upload-{policy}-{setting}"));
+                let mut state = AppState::load(sharex_core::paths::AppPaths { personal_folder: dir, portable: false, sandbox: true });
+                state.config.disable_upload = setting;
+                let (platform, opened_titles) = crate::sys::test_platform::SilentStartupPlatform::new();
+                gpui::Application::with_platform(platform).run(move |cx| {
+                    cx.set_global(state);
+                    crate::theme::apply(cx);
+                    sharex_l10n::set_language("en");
+                    open(cx);
+                });
+                assert_eq!(opened_titles.borrow().as_slice(), expected);
+            });
+        }
     }
 }

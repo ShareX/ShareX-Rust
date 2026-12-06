@@ -302,6 +302,9 @@ fn closing(_: &mut Window, cx: &mut App) -> bool {
 
 /// Opens the window, or activates it when it is open (`CustomUploaderSettingsIntegration.Show`).
 pub fn open(cx: &mut App) {
+    if !crate::upload::uploader_settings_enabled(cx) {
+        return;
+    }
     cx.default_global::<OpenWindow>();
     if let Some(handle) = cx.global::<OpenWindow>().0 {
         if handle.update(cx, |_, w, _| w.activate_window()).is_ok() {
@@ -679,12 +682,8 @@ impl CustomUploaderSettings {
         .detach();
     }
 
-    /// Uploads a sample with the selected uploader of a kind (`TestAsync`): the ShareX logo, a text, or the
-    /// ShareX website to shorten.
-    fn test(&mut self, kind: Dest, window: &mut Window, cx: &mut Context<Self>) {
-        let config = AppState::get(cx).uploaders.clone();
-        // The test upload is a real request, so it goes through the proxy like any other.
-        let proxy = crate::upload::job_proxy(&AppState::get(cx).config);
+    /// Resolves the selected uploader for `kind` and checks `IsUploadAllowed` when not already testing.
+    fn prepare_test(testing: bool, config: &sharex_uploaders::UploadersConfig, kind: Dest, cx: &mut App) -> Option<(i32, CustomUploaderItem)> {
         let selected = match kind {
             k if k == Dest::ImageUploader => config.custom_image_uploader_selected,
             k if k == Dest::TextUploader => config.custom_text_uploader_selected,
@@ -692,10 +691,20 @@ impl CustomUploaderSettings {
             k if k == Dest::URLShortener => config.custom_url_shortener_selected,
             _ => config.custom_url_sharing_service_selected,
         };
-        let Some(item) = config.custom_uploader(selected).cloned() else { return };
-        if self.testing {
-            return;
+        let item = config.custom_uploader(selected).cloned()?;
+        if testing || !crate::upload::is_upload_allowed(cx) {
+            return None;
         }
+        Some((selected, item))
+    }
+
+    /// Uploads a sample with the selected uploader of a kind (`TestAsync`): the ShareX logo, a text, or the
+    /// ShareX website to shorten.
+    fn test(&mut self, kind: Dest, window: &mut Window, cx: &mut Context<Self>) {
+        let config = AppState::get(cx).uploaders.clone();
+        // The test upload is a real request, so it goes through the proxy like any other.
+        let proxy = crate::upload::job_proxy(&AppState::get(cx).config);
+        let Some((selected, item)) = Self::prepare_test(self.testing, &config, kind, cx) else { return };
         self.testing = true;
         self.select(Some(selected as usize), window, cx);
         self.status = tr(m::CustomUploaderSettingsWindow_Testing).replace("{0}", &item.display_name());
@@ -2029,5 +2038,35 @@ mod message_box_tests {
         assert_eq!((mb.buttons, mb.icon, mb.default_index()), (Buttons::YesNo, Icon::Question, 0));
         assert_eq!(mb.caption, tr(m::CustomUploaderSettingsWindow_ConfirmationTitle));
         assert_eq!(mb.text, tr(m::CustomUploaderSettingsWindow_ClearConfirmation));
+    }
+
+    #[test]
+    fn test_button_refuses_when_disable_upload_setting_or_policy_is_on() {
+        for (policy, setting, should_allow) in [(false, true, false), (true, false, false), (false, false, true)] {
+            crate::upload::with_disable_upload_policy_for_test(policy, || {
+                let dir = std::env::temp_dir().join(format!("sharex-custom-uploader-disable-test-{policy}-{setting}"));
+                let mut state = AppState::load(sharex_core::paths::AppPaths { personal_folder: dir, portable: false, sandbox: true });
+                state.config.disable_upload = setting;
+                state.uploaders.custom_uploaders_list.push(CustomUploaderItem {
+                    name: "TestHost".into(),
+                    destination_type: Dest::ImageUploader,
+                    request_url: "https://example.invalid/upload".into(),
+                    ..Default::default()
+                });
+                let (platform, opened_titles) = crate::sys::test_platform::SilentStartupPlatform::new();
+                sharex_ui::launch::run_on(gpui::Application::with_platform(platform), move |cx| {
+                    cx.set_global(state);
+                    crate::theme::apply(cx);
+                    sharex_l10n::set_language("en");
+
+                    let config = AppState::get(cx).uploaders.clone();
+                    let prepared = CustomUploaderSettings::prepare_test(false, &config, Dest::ImageUploader, cx);
+                    assert_eq!(prepared.is_some(), should_allow, "policy={policy} setting={setting}");
+                });
+
+                let expected: &[&str] = if should_allow { &[] } else { &["ShareX"] };
+                assert_eq!(opened_titles.borrow().as_slice(), expected, "policy={policy} setting={setting}");
+            });
+        }
     }
 }

@@ -30,13 +30,46 @@ pub enum Row {
     Cancel,
 }
 
+/// Whether `preset` is an upload entry: it has `UploadImageToHost` or `ShowBeforeUploadWindow`, the two upload
+/// tasks `after_capture_menu` leaves out when uploads are hidden (#1537).
+pub(crate) fn is_upload_preset(preset: &QuickTaskInfo) -> bool {
+    preset.after_capture_tasks.contains(sharex_core::AfterCaptureTasks::UploadImageToHost)
+        || preset.after_capture_tasks.contains(sharex_core::AfterCaptureTasks::ShowBeforeUploadWindow)
+}
+
 /// The menu's rows: Continue, a separator, the presets (one without after capture tasks is a separator) and a
 /// separator after them when there are any, "Edit this menu...", a separator and Cancel.
 pub fn rows(presets: &[QuickTaskInfo]) -> Vec<Row> {
+    rows_for(presets, false)
+}
+
+/// [`rows`], leaving out upload presets and collapsing any separators they leave stranded when `hide_uploads` is set
+/// ([`crate::upload::upload_menus_hidden`], D149).
+pub(crate) fn rows_for(presets: &[QuickTaskInfo], hide_uploads: bool) -> Vec<Row> {
     let mut rows = vec![Row::Continue, Row::Separator];
-    if !presets.is_empty() {
-        rows.extend(presets.iter().enumerate().map(|(index, p)| if p.is_valid() { Row::Preset(index) } else { Row::Separator }));
-        rows.push(Row::Separator);
+    if !hide_uploads {
+        if !presets.is_empty() {
+            rows.extend(presets.iter().enumerate().map(|(index, p)| if p.is_valid() { Row::Preset(index) } else { Row::Separator }));
+            rows.push(Row::Separator);
+        }
+    } else {
+        let mut preset_rows = Vec::new();
+        for (index, preset) in presets.iter().enumerate() {
+            if preset.is_valid() {
+                if !is_upload_preset(preset) {
+                    preset_rows.push(Row::Preset(index));
+                }
+            } else if preset_rows.last().is_some_and(|r| matches!(r, Row::Preset(_))) {
+                preset_rows.push(Row::Separator);
+            }
+        }
+        if preset_rows.last() == Some(&Row::Separator) {
+            preset_rows.pop();
+        }
+        if !preset_rows.is_empty() {
+            rows.extend(preset_rows);
+            rows.push(Row::Separator);
+        }
     }
     rows.extend([Row::Edit, Row::Separator, Row::Cancel]);
     rows
@@ -71,8 +104,8 @@ type Continued = Box<dyn FnOnce(TaskSettings, &mut App)>;
 /// The capture waiting on the menu; taken by the row that settles it, dropped with the menu otherwise.
 type Pending = Rc<RefCell<Option<(TaskSettings, Continued)>>>;
 
-fn entries(presets: &[QuickTaskInfo], pending: &Pending) -> Vec<FlyoutEntry> {
-    rows(presets)
+fn entries(presets: &[QuickTaskInfo], hide_uploads: bool, pending: &Pending) -> Vec<FlyoutEntry> {
+    rows_for(presets, hide_uploads)
         .into_iter()
         .map(|row| {
             let (label, icon) = match &row {
@@ -133,7 +166,7 @@ pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) +
     let presets = AppState::get(cx).config.quick_task_presets.clone();
     let pending: Pending = Rc::new(RefCell::new(Some((task, Box::new(continued)))));
     let menu = cx.new(|_| {
-        FlyoutMenu::new("quick-task-menu", move |_| entries(&presets, &pending), |window, _| {
+        FlyoutMenu::new("quick-task-menu", move |cx| entries(&presets, crate::upload::upload_menus_hidden(cx), &pending), |window, _| {
             crate::platform::hide_window_now(window);
             window.remove_window();
         })
@@ -325,7 +358,7 @@ mod tests {
     fn preset_rows_show_the_label_and_the_first_tasks_icon() {
         let presets = QuickTaskInfo::default_presets();
         let pending: Pending = Rc::new(RefCell::new(None));
-        let built = entries(&presets, &pending);
+        let built = entries(&presets, false, &pending);
         let item = |index: usize| match &built[index] {
             FlyoutEntry::Item(item) => (item.label.to_string(), item.icon.clone()),
             FlyoutEntry::Separator => panic!("row {index} is a separator"),
@@ -342,5 +375,103 @@ mod tests {
         assert!(matches!(icon, sharex_ui::flyout::EntryIcon::Key(k) if k == i::SAVE));
         assert!(matches!(item(0).1, sharex_ui::flyout::EntryIcon::Key(k) if k == i::CIRCLE_PLAY));
         assert!(matches!(item(14).1, sharex_ui::flyout::EntryIcon::Key(k) if k == i::CLOSE));
+    }
+
+    #[test]
+    fn hiding_uploads_leaves_out_upload_presets_and_collapses_stranded_separators() {
+        use Row::*;
+        let presets = QuickTaskInfo::default_presets();
+        let hidden = rows_for(&presets, true);
+        assert_eq!(
+            hidden,
+            vec![
+                Continue,
+                Separator,
+                Preset(1),
+                Preset(2),
+                Separator,
+                Preset(6),
+                Preset(7),
+                Preset(8),
+                Separator,
+                Edit,
+                Separator,
+                Cancel,
+            ]
+        );
+        // Preset indices still point at `QuickTaskPresets`.
+        let chosen = choose(&Preset(6), &presets, &TaskSettings::default()).unwrap();
+        assert_eq!(chosen.after_capture_job, C::SaveImageToFile);
+
+        let upload = QuickTaskInfo::new("Upload", C::UploadImageToHost, U::CopyURLToClipboard);
+        let before_upload = QuickTaskInfo::new("Before upload", C::ShowBeforeUploadWindow, U::None);
+        let save = QuickTaskInfo::new("Save", C::SaveImageToFile, U::None);
+        let copy = QuickTaskInfo::new("Copy", C::CopyImageToClipboard, U::None);
+        let sep = QuickTaskInfo::default();
+
+        assert!(is_upload_preset(&upload));
+        assert!(is_upload_preset(&before_upload));
+        assert!(!is_upload_preset(&save));
+        assert!(!is_upload_preset(&sep));
+
+        // Leading, middle, and trailing separators left behind by hidden upload presets collapse cleanly.
+        assert_eq!(
+            rows_for(&[upload.clone(), sep.clone(), save.clone()], true),
+            vec![Continue, Separator, Preset(2), Separator, Edit, Separator, Cancel]
+        );
+        assert_eq!(
+            rows_for(&[save.clone(), sep.clone(), before_upload.clone(), sep.clone(), copy], true),
+            vec![Continue, Separator, Preset(0), Separator, Preset(4), Separator, Edit, Separator, Cancel]
+        );
+        assert_eq!(
+            rows_for(&[save, sep.clone(), upload.clone()], true),
+            vec![Continue, Separator, Preset(0), Separator, Edit, Separator, Cancel]
+        );
+        // When every preset is an upload entry, no preset separator remains either.
+        assert_eq!(
+            rows_for(&[upload, sep, before_upload], true),
+            vec![Continue, Separator, Edit, Separator, Cancel]
+        );
+    }
+
+    #[test]
+    fn quick_task_menu_excludes_upload_entries_under_disable_upload_setting_or_policy() {
+        for (policy, setting) in [(false, true), (true, false)] {
+            crate::upload::with_disable_upload_policy_for_test(policy, || {
+                let dir = std::env::temp_dir().join(format!("sharex-quick-task-disable-{policy}-{setting}"));
+                let mut state = AppState::load(sharex_core::paths::AppPaths { personal_folder: dir, portable: false, sandbox: true });
+                state.config.disable_upload = setting;
+                let (platform, _) = crate::sys::test_platform::SilentStartupPlatform::new();
+                gpui::Application::with_platform(platform).run(move |cx| {
+                    cx.set_global(state);
+                    crate::theme::apply(cx);
+                    sharex_l10n::set_language("en");
+
+                    assert!(crate::upload::upload_menus_hidden(cx));
+                    let presets = &AppState::get(cx).config.quick_task_presets;
+                    let pending: Pending = Rc::new(RefCell::new(None));
+                    let labels: Vec<String> = entries(presets, crate::upload::upload_menus_hidden(cx), &pending)
+                        .into_iter()
+                        .filter_map(|e| match e {
+                            FlyoutEntry::Item(i) => Some(i.label.to_string()),
+                            FlyoutEntry::Separator => None,
+                        })
+                        .collect();
+                    assert_eq!(
+                        labels,
+                        vec![
+                            "Continue",
+                            "Save, Copy image",
+                            "Save, Copy image file",
+                            "Save",
+                            "Copy image",
+                            "Annotate",
+                            "Edit this menu...",
+                            "Cancel",
+                        ]
+                    );
+                });
+            });
+        }
     }
 }
