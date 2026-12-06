@@ -1,5 +1,5 @@
 //! The platform's close-window shortcut (#1531): Cmd+W on macOS closes the key window as its close button does.
-//! AppKit gives Cmd+W to a Window menu's Close item, and ShareX has no menu bar, so without this Cmd+W did nothing.
+//! AppKit gives Cmd+W to a Window menu's Close item, and ShareX has no Window menu, so without this Cmd+W did nothing.
 //! The C# app on Windows has no such shortcut (Alt+F4 is the system's), so elsewhere nothing is bound.
 //!
 //! The shortcut is a key binding, which GPUI dispatches before key listeners. A window whose own shortcuts have Cmd+W

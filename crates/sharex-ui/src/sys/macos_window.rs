@@ -1,8 +1,8 @@
-//! Window operations GPUI does not offer, on macOS ([`super::native`]): keeping a window above the others, and
-//! closing one as its close button does.
+//! Window operations GPUI does not offer, on macOS ([`super::native`]): keeping a window above the others, closing
+//! one as its close button does, and the Edit menu's Undo and Redo in the system's own panels.
 
 use super::macos_dialogs::ns_window;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol};
 use objc2::{msg_send, sel, MainThreadMarker};
 use objc2_app_kit::{NSApplication, NSFloatingWindowLevel, NSNormalWindowLevel, NSWindowLevel, NSWindowStyleMask};
 
@@ -37,6 +37,26 @@ pub(super) fn perform_close_key_window() {
     unsafe {
         let _: () = msg_send![&*ns_window, performSelector: sel!(performClose:), withObject: sender, afterDelay: 0.0f64];
     }
+}
+
+/// The Edit menu's Undo or Redo (#1521) when the key window is not one of GPUI's but a panel of the system's (a save or
+/// open panel): `undo:` or `redo:` down its responder chain, as a menu item with that action sends it, so the panel's
+/// text field undoes. GPUI's menu sends both items to ShareX's own text boxes instead. False, doing nothing, when the
+/// key window is GPUI's or there is none.
+pub(super) fn undo_in_system_key_window(redo: bool) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(window) = app.keyWindow() else { return false };
+    let gpui = [c"GPUIWindow", c"GPUIPanel"].iter().filter_map(|name| AnyClass::get(name)).any(|class| window.isKindOfClass(class));
+    if gpui {
+        return false;
+    }
+    let action = if redo { sel!(redo:) } else { sel!(undo:) };
+    let nobody: Option<&AnyObject> = None;
+    // SAFETY: `sendAction:to:from:` is NSApplication's, on the main thread (`mtm`); a nil target sends the action down
+    // the key window's responder chain, and a nil sender is valid.
+    let _: bool = unsafe { msg_send![&*app, sendAction: action, to: nobody, from: nobody] };
+    true
 }
 
 /// The level a window at `level` moves to for `topmost`, or `None` when it stays where it is.

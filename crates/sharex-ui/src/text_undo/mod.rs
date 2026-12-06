@@ -41,11 +41,13 @@ pub(crate) fn init(cx: &mut App) {
         return;
     }
     cx.set_global(Boxes::default());
-    let [undo, redo, shift_redo] = if secondary(cx) == "cmd" { ["cmd-z", "cmd-y", "cmd-shift-z"] } else { ["ctrl-z", "ctrl-y", "ctrl-shift-z"] };
+    // The first binding of each is the key the macOS Edit menu shows and AppKit gives it (#1521): Redo's is
+    // Cmd+Shift+Z there, as in every Mac app; Ctrl+Y elsewhere, as in the reference.
+    let [undo, first_redo, other_redo] = if secondary(cx) == "cmd" { ["cmd-z", "cmd-shift-z", "cmd-y"] } else { ["ctrl-z", "ctrl-y", "ctrl-shift-z"] };
     cx.bind_keys([
         KeyBinding::new(undo, Undo, Some(INPUT_CONTEXT)),
-        KeyBinding::new(redo, Redo, Some(INPUT_CONTEXT)),
-        KeyBinding::new(shift_redo, Redo, Some(INPUT_CONTEXT)),
+        KeyBinding::new(first_redo, Redo, Some(INPUT_CONTEXT)),
+        KeyBinding::new(other_redo, Redo, Some(INPUT_CONTEXT)),
     ]);
     cx.on_action(|_: &Undo, cx| step(false, cx));
     cx.on_action(|_: &Redo, cx| step(true, cx));
@@ -442,6 +444,10 @@ fn intercept(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
 /// Ctrl+Z (`redo` false) or Ctrl+Y in the box the keystroke went to. A box that can't be edited leaves the key to the
 /// kit and the window, as before.
 fn step(redo: bool, cx: &mut App) {
+    // The Edit menu's item, with a save or open panel as the key window: the panel's text field undoes (#1521).
+    if crate::sys::native::undo_in_system_panel(redo) {
+        return;
+    }
     let Some((id, entry_window, state)) = cx.try_global::<Boxes>().and_then(|b| b.target.and_then(|id| b.entries.get(&id).map(|e| (id, e.window, e.state.clone())))) else {
         cx.propagate();
         return;
