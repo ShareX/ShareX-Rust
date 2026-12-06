@@ -38,6 +38,9 @@ pub struct HotkeySettingsWindow {
     /// The key code of the last key the window itself saw during the capture: a capture the Windows key reader ends
     /// with a key the window already had leaves nothing to catch.
     seen_while_capturing: Option<i32>,
+    /// The close-window shortcut set a hotkey and its W is still down: its key repeats are swallowed, not taken as a
+    /// request to close the window, until W or the shortcut's modifier comes up.
+    close_key_held: bool,
     task_menu: Option<(usize, Entity<FlyoutMenu>)>,
     confirm_reset: bool,
     show_snippet: bool,
@@ -121,7 +124,7 @@ pub fn open(cx: &mut App) {
         window.on_window_should_close(cx, closing);
         // The root takes the focus back when the focused control goes (the reset question's buttons), so Escape
         // and Tab still reach the window.
-        cx.new(|cx| HotkeySettingsWindow { selected: None, capturing: None, capture_ended: None, seen_while_capturing: None, task_menu: None, confirm_reset: false, show_snippet: false, snippet_copied: false, focus: sharex_ui::focus::initial_focus(window, cx), language: sharex_l10n::language(), min_width })
+        cx.new(|cx| HotkeySettingsWindow { selected: None, capturing: None, capture_ended: None, seen_while_capturing: None, close_key_held: false, task_menu: None, confirm_reset: false, show_snippet: false, snippet_copied: false, focus: sharex_ui::focus::initial_focus(window, cx), language: sharex_l10n::language(), min_width })
     });
     match result {
         Ok(handle) => cx.global_mut::<OpenWindow>().0 = Some(handle),
@@ -777,12 +780,30 @@ impl Render for HotkeySettingsWindow {
                 }
             }))
             // The close-window shortcut (Cmd+W on macOS, #1531) is a binding too: while capturing it is the hotkey
-            // being set, and it never reaches the key listeners, so it is applied here.
+            // being set, and it never reaches the key listeners, so it is applied here. Held down, it repeats after
+            // the capture has ended; those repeats are still the hotkey's, not a request to close the window.
             .capture_action(cx.listener(|v, _: &sharex_ui::close_shortcut::CloseWindow, _, cx| {
-                let Some(index) = v.capturing else { return };
-                v.seen_while_capturing = Some(KEY_W);
-                v.apply_key(index, KEY_W, (false, false, false, true), cx);
+                match close_shortcut_use(v.capturing, v.close_key_held) {
+                    CloseShortcutUse::SetHotkey(index) => {
+                        v.seen_while_capturing = Some(KEY_W);
+                        v.close_key_held = true;
+                        v.apply_key(index, KEY_W, (false, false, false, true), cx);
+                    }
+                    CloseShortcutUse::Repeat => {}
+                    CloseShortcutUse::Close => return,
+                }
                 cx.stop_propagation();
+            }))
+            .capture_key_up(cx.listener(|v, e: &gpui::KeyUpEvent, _, _| {
+                if e.keystroke.key.eq_ignore_ascii_case("w") {
+                    v.close_key_held = false;
+                }
+            }))
+            // AppKit may keep a Cmd shortcut's key-up from the window, so letting go of Cmd ends the hold too.
+            .on_modifiers_changed(cx.listener(|v, e: &gpui::ModifiersChangedEvent, _, _| {
+                if !e.modifiers.platform && !e.modifiers.control {
+                    v.close_key_held = false;
+                }
             }))
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
@@ -1098,9 +1119,38 @@ mod win_keys {
     }
 }
 
+/// What the close-window shortcut does in Hotkey settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloseShortcutUse {
+    /// It is the hotkey being set on the row `.0`.
+    SetHotkey(usize),
+    /// A key repeat of the shortcut that set a hotkey: ignored.
+    Repeat,
+    /// It closes the window.
+    Close,
+}
+
+/// [`CloseShortcutUse`] while the row `capturing` takes a hotkey, and with the shortcut that set one still held.
+fn close_shortcut_use(capturing: Option<usize>, close_key_held: bool) -> CloseShortcutUse {
+    match capturing {
+        Some(index) => CloseShortcutUse::SetHotkey(index),
+        None if close_key_held => CloseShortcutUse::Repeat,
+        None => CloseShortcutUse::Close,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{hotkey_column_width, row_a11y, row_fill, toolbar_required_width};
+    use super::{close_shortcut_use, hotkey_column_width, row_a11y, row_fill, toolbar_required_width, CloseShortcutUse};
+
+    /// Cmd+W while a row takes a hotkey sets it; held down, its repeats don't close the window until it comes up.
+    #[test]
+    fn a_held_close_shortcut_that_set_a_hotkey_does_not_close_the_window() {
+        assert_eq!(close_shortcut_use(Some(2), false), CloseShortcutUse::SetHotkey(2));
+        assert_eq!(close_shortcut_use(Some(2), true), CloseShortcutUse::SetHotkey(2));
+        assert_eq!(close_shortcut_use(None, true), CloseShortcutUse::Repeat);
+        assert_eq!(close_shortcut_use(None, false), CloseShortcutUse::Close);
+    }
     use sharex_theme::Rgba8;
 
     #[test]
