@@ -332,8 +332,13 @@ impl HotkeyInfo {
         self.hotkey.key_code() != 0 && !self.is_only_modifiers()
     }
 
-    /// The text shown for the hotkey (`HotkeyInfo.ToString`): `Ctrl + Shift + Print Screen`.
+    /// The text shown for the hotkey (`HotkeyInfo.ToString`): `Ctrl + Shift + Print Screen`, using `Cmd` and `Option`
+    /// in place of `Win` and `Alt` on macOS (D167).
     pub fn display(&self) -> String {
+        self.display_on(crate::sys::MACOS_LABELS)
+    }
+
+    fn display_on(&self, macos: bool) -> String {
         let mut text = String::new();
         let k = self.hotkey;
         if k.control() {
@@ -343,10 +348,12 @@ impl HotkeyInfo {
             text += &format!("{} + ", tr(h::HotkeyInfo_Shift));
         }
         if k.alt() {
-            text += &format!("{} + ", tr(h::HotkeyInfo_Alt));
+            let alt = if macos { "Option" } else { tr(h::HotkeyInfo_Alt) };
+            text += &format!("{alt} + ");
         }
         if self.win {
-            text += &format!("{} + ", tr(h::HotkeyInfo_Win));
+            let win = if macos { "Cmd" } else { tr(h::HotkeyInfo_Win) };
+            text += &format!("{win} + ");
         }
         let code = k.key_code();
         if self.is_only_modifiers() {
@@ -390,5 +397,44 @@ mod tests {
         assert_eq!(InputKey::from_names("Snapshot, Control").key_code(), 44);
         assert_eq!(HotkeyInfo::new(k).display(), "Ctrl + Shift + Print Screen");
         assert_eq!(InputKey(0).to_names(), "None");
+    }
+
+    #[test]
+    fn macos_hotkey_labels_show_cmd_and_option() {
+        let cmd_w = HotkeyInfo { hotkey: InputKey::new(87, false, false, false), win: true };
+        assert_eq!(cmd_w.display_on(true), "Cmd + W");
+        assert_eq!(cmd_w.display_on(false), "Win + W");
+        assert_eq!(cmd_w.display(), cmd_w.display_on(crate::sys::MACOS_LABELS));
+
+        let alt_print = HotkeyInfo::new(InputKey::new(InputKey::PRINT_SCREEN, false, false, true));
+        assert_eq!(alt_print.display_on(true), "Option + Print Screen");
+        assert_eq!(alt_print.display_on(false), "Alt + Print Screen");
+        assert_eq!(alt_print.display(), alt_print.display_on(crate::sys::MACOS_LABELS));
+
+        let all = HotkeyInfo { hotkey: InputKey::new(65, true, true, true), win: true };
+        assert_eq!(all.display_on(true), "Ctrl + Shift + Option + Cmd + A");
+        assert_eq!(all.display_on(false), "Ctrl + Shift + Alt + Win + A");
+
+        let only_cmd = HotkeyInfo { hotkey: InputKey::NONE, win: true };
+        assert_eq!(only_cmd.display_on(true), "Cmd + ...");
+        assert_eq!(only_cmd.display_on(false), "Win + ...");
+
+        let only_alt = HotkeyInfo::new(InputKey::new(InputKey::MENU, false, false, true));
+        assert_eq!(only_alt.display_on(true), "Option + ...");
+        assert_eq!(only_alt.display_on(false), "Alt + ...");
+
+        assert_eq!(HotkeyInfo::default().display_on(true), "None");
+        assert_eq!(HotkeyInfo::default().display_on(false), "None");
+    }
+
+    #[test]
+    fn hotkey_json_serialization_keeps_csharp_names_regardless_of_display_labels() {
+        let info = HotkeyInfo { hotkey: InputKey::new(87, false, false, true), win: true };
+        let json = serde_json::to_string(&info).unwrap();
+        assert_eq!(json, r#"{"Hotkey":"W, Alt","Win":true}"#);
+        let parsed: HotkeyInfo = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed, info);
+        assert_eq!(parsed.display_on(true), "Option + Cmd + W");
+        assert_eq!(parsed.display_on(false), "Alt + Win + W");
     }
 }

@@ -238,11 +238,12 @@ mod tests {
     #[test]
     fn gnome_kde_and_generic_wayland_snippets_include_commands() {
         let hk = hotkey_with_win(HotkeyType::RectangleRegion, 44, true, false, true, false);
+        let shortcut = hk.hotkey_info.display();
 
         let gnome = build_snippet(std::slice::from_ref(&hk), &Compositor::Gnome);
         assert!(gnome.contains("GNOME Settings"), "{gnome}");
         assert!(gnome.contains("Command:  sharex-trigger -RectangleRegion"), "{gnome}");
-        assert!(gnome.contains("Shortcut: Ctrl + Alt + Print Screen"), "{gnome}");
+        assert!(gnome.contains(&format!("Shortcut: {shortcut}")), "{gnome}");
 
         let kde = build_snippet(std::slice::from_ref(&hk), &Compositor::Kde);
         assert!(kde.contains("KDE System Settings"), "{kde}");
@@ -250,7 +251,7 @@ mod tests {
 
         let niri = build_snippet(std::slice::from_ref(&hk), &Compositor::Niri);
         assert!(niri.contains("niri"), "{niri}");
-        assert!(niri.contains("Ctrl + Alt + Print Screen  ->  sharex-trigger -RectangleRegion"), "{niri}");
+        assert!(niri.contains(&format!("{shortcut}  ->  sharex-trigger -RectangleRegion")), "{niri}");
     }
 
     #[test]
