@@ -20,3 +20,7 @@ image.workspace = true
 tiny-skia.workspace = true
 anyhow.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+# GPUI's headless test windows (`transparent.rs` tests).
+gpui = { workspace = true, features = ["test-support"] }

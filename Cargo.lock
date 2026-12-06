@@ -8717,6 +8717,7 @@ dependencies = [
  "libwayshot-xcap",
  "log",
  "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
  "objc2-core-graphics",
  "serde_json",
  "wayland-client",

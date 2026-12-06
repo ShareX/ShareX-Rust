@@ -284,6 +284,12 @@ fn grab_monitors_in_turn(list: &[xcap::Monitor], infos: &[MonitorInfo]) -> Resul
 }
 
 fn grab_monitor(monitor: &xcap::Monitor, info: &MonitorInfo) -> Result<RgbaImage> {
+    // macOS: xcap's capture draws the pointer's window too (#1510); our own leaves it out.
+    #[cfg(target_os = "macos")]
+    match monitor.id().ok().and_then(sys::macos_capture::display_image) {
+        Some(image) => return Ok(image),
+        None => log::debug!("capture of {} without the pointer failed; using xcap's capture, which has it", info.name),
+    }
     monitor.capture_image().with_context(|| format!("capturing {}", info.name))
 }
 
@@ -329,9 +335,14 @@ fn xcap_windows() -> Vec<WindowInfo> {
     };
     let Ok(list) = xcap::Window::all() else { return Vec::new() };
     let own_pid = std::process::id();
+    // macOS lists the menu bar, the Dock, Notification Centre and the pointer's window too: only app windows count.
+    let app_windows = sys::app_window_ids();
     let mut windows: Vec<WindowInfo> = list.into_iter()
         .filter_map(|w| {
             if w.is_minimized().unwrap_or(true) || w.pid().ok() == Some(own_pid) {
+                return None;
+            }
+            if app_windows.as_ref().is_some_and(|ids| w.id().is_ok_and(|id| !ids.contains(&id))) {
                 return None;
             }
             let (x, y, wd, ht) = (w.x().ok()?, w.y().ok()?, w.width().ok()?, w.height().ok()?);
@@ -665,7 +676,14 @@ pub fn active_window() -> Option<(WindowInfo, PixelRect)> {
                 (w, bounds)
             });
         }
-        let w = xcap::Window::all().ok()?.into_iter().find(|w| w.is_focused().unwrap_or(false))?;
+        // On macOS only an app's window can be the active one: the Dock and the menu bar belong to the active app
+        // when it is the Dock, and are not windows to capture (#1500).
+        let app_windows = sys::app_window_ids();
+        let w = xcap::Window::all()
+            .ok()?
+            .into_iter()
+            .filter(|w| app_windows.as_ref().is_none_or(|ids| w.id().is_ok_and(|id| ids.contains(&id))))
+            .find(|w| w.is_focused().unwrap_or(false))?;
         let mut bounds = PixelRect { x: w.x().ok()?, y: w.y().ok()?, width: w.width().ok()?, height: w.height().ok()? };
         sys::window_rects(&mut [&mut bounds]);
         Some((WindowInfo { title: w.title().unwrap_or_default(), app_name: w.app_name().unwrap_or_default(), pid: w.pid().unwrap_or(0), bounds, handle: w.id().map(u64::from).unwrap_or(0) }, bounds))
