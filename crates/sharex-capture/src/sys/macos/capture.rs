@@ -1,6 +1,8 @@
 //! A monitor's pixels on macOS without the pointer (#1510). xcap draws a display with `CGWindowListCreateImage` over
 //! every window (`kCGWindowListOptionAll`), and the Window Server's pointer window is one of them, so the arrow was in
 //! every capture whether Show cursor was on or not. This draws the windows below the pointer's window instead.
+//! The pointer's window is the Window Server's window at the cursor level (`kCGCursorWindowLevel`); with none listed (or no
+//! list, as over SSH) every window is drawn, as xcap does.
 
 use image::RgbaImage;
 

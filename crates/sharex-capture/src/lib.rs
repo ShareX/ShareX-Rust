@@ -286,8 +286,9 @@ fn grab_monitors_in_turn(list: &[xcap::Monitor], infos: &[MonitorInfo]) -> Resul
 fn grab_monitor(monitor: &xcap::Monitor, info: &MonitorInfo) -> Result<RgbaImage> {
     // macOS: xcap's capture draws the pointer's window too (#1510); our own leaves it out.
     #[cfg(target_os = "macos")]
-    if let Some(image) = monitor.id().ok().and_then(sys::macos_capture::display_image) {
-        return Ok(image);
+    match monitor.id().ok().and_then(sys::macos_capture::display_image) {
+        Some(image) => return Ok(image),
+        None => log::debug!("capture of {} without the pointer failed; using xcap's capture, which has it", info.name),
     }
     monitor.capture_image().with_context(|| format!("capturing {}", info.name))
 }
