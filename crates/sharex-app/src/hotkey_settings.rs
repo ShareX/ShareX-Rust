@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 
 /// How long after a capture ends the key that ended it can still arrive (see `HotkeySettingsWindow::capture_ended`).
 const CAPTURE_KEY_GRACE: Duration = Duration::from_millis(500);
+/// `Keys.W`, the key of the close-window shortcut (Cmd+W on macOS) when a capture takes it.
+const KEY_W: i32 = 87;
 
 pub struct HotkeySettingsWindow {
     selected: Option<usize>,
@@ -774,6 +776,14 @@ impl Render for HotkeySettingsWindow {
                     cx.stop_propagation();
                 }
             }))
+            // The close-window shortcut (Cmd+W on macOS, #1531) is a binding too: while capturing it is the hotkey
+            // being set, and it never reaches the key listeners, so it is applied here.
+            .capture_action(cx.listener(|v, _: &sharex_ui::close_shortcut::CloseWindow, _, cx| {
+                let Some(index) = v.capturing else { return };
+                v.seen_while_capturing = Some(KEY_W);
+                v.apply_key(index, KEY_W, (false, false, false, true), cx);
+                cx.stop_propagation();
+            }))
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .relative()
@@ -1133,5 +1143,11 @@ mod tests {
         let a11y = row_a11y("Capture region", "Ctrl + Print Screen", 2, true);
         assert_eq!((a11y.name.as_ref(), a11y.description.as_deref()), ("Capture region", Some("Ctrl + Print Screen")));
         assert_eq!((a11y.index, a11y.selected, a11y.focused), (2, true, false));
+    }
+
+    /// Cmd+W taken by a capture (#1531) sets the same key as a W pressed on any other platform.
+    #[test]
+    fn the_close_shortcut_captured_is_the_w_key() {
+        assert_eq!(super::gpui_key_code("w"), Some(super::KEY_W));
     }
 }

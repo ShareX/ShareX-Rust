@@ -1,8 +1,10 @@
-//! Window operations GPUI does not offer, on macOS ([`super::native`]): keeping a window above the others.
+//! Window operations GPUI does not offer, on macOS ([`super::native`]): keeping a window above the others, and
+//! closing one as its close button does.
 
 use super::macos_dialogs::ns_window;
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel, NSWindowLevel};
+use objc2::runtime::AnyObject;
+use objc2::{msg_send, sel, MainThreadMarker};
+use objc2_app_kit::{NSApplication, NSFloatingWindowLevel, NSNormalWindowLevel, NSWindowLevel, NSWindowStyleMask};
 
 /// `Topmost` (Avalonia's `NSWindow.level`): the floating level keeps the window above normal windows without
 /// activating it. A popup ShareX shows as a plain window (the Actions toolbar, a pinned image), which GPUI puts at the
@@ -17,6 +19,24 @@ pub(super) fn set_topmost(window: &gpui::Window, topmost: bool) -> bool {
         ns_window.setLevel(new_level);
     }
     true
+}
+
+/// Cmd+W (#1531): `performClose:` to the key window, as a Window menu's Close item sends it, which clicks the close
+/// button; a window without one (`NSWindowStyleMaskClosable`) is left alone rather than beep. AppKit asks GPUI's
+/// `windowShouldClose:`, which runs the window's `on_window_should_close` inside GPUI's app borrow, and this is called
+/// from a key binding inside that borrow too, so the close is sent on the run loop's next pass instead of now.
+pub(super) fn perform_close_key_window() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(ns_window) = NSApplication::sharedApplication(mtm).keyWindow() else { return };
+    if !ns_window.styleMask().contains(NSWindowStyleMask::Closable) {
+        return;
+    }
+    let sender: Option<&AnyObject> = None;
+    // SAFETY: `performSelector:withObject:afterDelay:` is NSObject's, on the main thread (`mtm`); `performClose:`
+    // takes a sender object, and nil is a valid one.
+    unsafe {
+        let _: () = msg_send![&*ns_window, performSelector: sel!(performClose:), withObject: sender, afterDelay: 0.0f64];
+    }
 }
 
 /// The level a window at `level` moves to for `topmost`, or `None` when it stays where it is.

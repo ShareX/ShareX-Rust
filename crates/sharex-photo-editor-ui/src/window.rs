@@ -201,6 +201,8 @@ pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &m
         window.set_window_title(&title);
         // Its text boxes' Cut, Copy and Paste flyout is `PhotoEditorTheme`'s, not Fluent's.
         sharex_ui::text_menu::set_flyout_look(window, cx, true, crate::menu_bar::text_box_flyout_look);
+        // Cmd+W is its own Close (Ctrl+W, D161), which closes the document rather than the window (#1531).
+        sharex_ui::close_shortcut::leave_to_window(window, cx);
         let settings_panels = settings.panels.clone();
         let (settings_foreground, settings_background) = (settings.foreground.clone(), settings.background.clone());
         // `Settings.Swatches.AddRange(DefaultSwatches)` when the window opens with none.

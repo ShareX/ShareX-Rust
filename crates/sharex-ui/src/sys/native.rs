@@ -54,6 +54,18 @@ pub fn close_windows_through_gpui(cx: &mut App) {
     let _ = cx;
 }
 
+/// The platform's shortcut that closes the key window ([`crate::close_shortcut`], #1531): Cmd+W on macOS, where a
+/// Window menu's Close item has it; none elsewhere (the C# app has none, and Alt+F4 is the system's own).
+pub const CLOSE_WINDOW_KEYS: Option<&str> = if cfg!(target_os = "macos") { Some("cmd-w") } else { None };
+
+/// Closes the app's key window as its close button does, so the window's `on_window_should_close` still saves or asks
+/// first; a window without a close button (a capture overlay, a pinned image) is left alone. Only macOS binds a
+/// shortcut to this ([`CLOSE_WINDOW_KEYS`]); elsewhere it does nothing.
+pub fn close_key_window_like_close_button() {
+    #[cfg(target_os = "macos")]
+    super::macos_window::perform_close_key_window();
+}
+
 /// Keeps a window above the others (`Topmost`). Like Avalonia, this does not activate it.
 pub fn set_topmost(window: &mut Window, topmost: bool) {
     #[cfg(windows)]
