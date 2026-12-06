@@ -207,9 +207,12 @@ impl InspectWindow {
             return;
         }
         let own_handle = self.own_handle;
-        let listed = cx.background_executor().spawn(async move { iw::visible_windows(own_handle) });
+        let listed = sharex_ui::large_stack::spawn("inspect-windows", move || iw::visible_windows(own_handle));
         self.list_load = Some(cx.spawn_in(window, async move |this, cx| {
-            let listed = listed.await;
+            let listed = listed.await.unwrap_or_else(|e| {
+                log::error!("{e}");
+                Vec::new()
+            });
             let _ = this.update_in(cx, |this, window, cx| {
                 this.clear_window_list(window);
                 this.windows = listed
@@ -282,7 +285,9 @@ impl InspectWindow {
             }) {
                 match job {
                     Job::Read { handle, is_top_level } => {
-                        let (d, icon) = cx.background_executor().spawn(async move { (iw::details(handle), iw::icon(handle)) }).await;
+                        let Ok((d, icon)) = sharex_ui::large_stack::spawn("inspect-window-details", move || (iw::details(handle), iw::icon(handle))).await else {
+                            continue;
+                        };
                         let _ = this.update_in(cx, |this, window, cx| {
                             if this.selected.is_some_and(|(h, _)| h == handle) {
                                 this.show_window_info(handle, is_top_level, &d, icon, window, cx);
@@ -436,11 +441,11 @@ impl InspectWindow {
         }
         cx.spawn(async move |_, cx| {
             cx.background_executor().timer(BACKDROP_DELAY).await;
-            let screens = cx.background_executor().spawn(async { backdrop_screens() }).await;
+            let screens = sharex_ui::large_stack::spawn("inspect-backdrop", backdrop_screens).await.ok();
             // No pickers for an Inspect window closed meanwhile (a window manager that doesn't minimize it leaves it
             // on screen, where it can be closed).
             if cx.update(|cx| own.update(cx, |_, _, _| ()).is_ok()) {
-                cx.update(|cx| pick_point(instruction, Some(screens), cx, done));
+                cx.update(|cx| pick_point(instruction, screens, cx, done));
             }
         })
         .detach();

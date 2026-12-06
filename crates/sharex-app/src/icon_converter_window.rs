@@ -222,7 +222,7 @@ impl IconConverterWindow {
         cx.notify();
         let version = self.load_version;
         cx.spawn_in(window, async move |this, cx| {
-            let loaded = cx.background_executor().spawn(async move { decode(path) }).await;
+            let loaded = sharex_ui::large_stack::spawn_opt("icon-converter-decode", move || decode(path)).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.load_version != version {
                     return;
@@ -269,7 +269,7 @@ impl IconConverterWindow {
                     cx.notify();
                 });
             };
-            let icon = match cx.background_executor().spawn(async move { ic::convert(&source, &sizes, bit_depth) }).await {
+            let icon = match sharex_ui::large_stack::spawn_fallible("icon-converter-convert", move || ic::convert(&source, &sizes, bit_depth)).await {
                 Ok(icon) => icon,
                 Err(e) => {
                     log::warn!("failed to create the icon: {e:#}");
@@ -288,7 +288,7 @@ impl IconConverterWindow {
             };
             let saved = {
                 let path = path.clone();
-                cx.background_executor().spawn(async move { ic::save_icon(&icon, &path) }).await
+                sharex_ui::large_stack::spawn_fallible("icon-converter-save", move || ic::save_icon(&icon, &path)).await
             };
             let status = match saved {
                 Ok(()) => status_with(s::IconConverterViewModel_Icon_saved, &path.to_string_lossy()),

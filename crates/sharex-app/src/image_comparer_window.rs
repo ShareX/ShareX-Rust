@@ -77,9 +77,9 @@ impl ImageComparerWindow {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = receiver.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let load = cx.background_executor().spawn({
+            let load = sharex_ui::large_stack::spawn_opt("image-comparer-load", {
                 let path = path.clone();
-                async move {
+                move || {
                     let image = sharex_imaging::load_image(&path).ok()?;
                     let preview = ic::preview(&image);
                     Some((image, preview))
@@ -108,9 +108,15 @@ impl ImageComparerWindow {
         cx.notify();
         let (Some(a), Some(b)) = (&self.images[0], &self.images[1]) else { return };
         let (a, b) = (a.image.clone(), b.image.clone());
-        let work = cx.background_executor().spawn(async move { ic::compare(&a, &b, ic::MAX_PREVIEW_DIMENSION) });
+        let work = sharex_ui::large_stack::spawn("image-comparer", move || ic::compare(&a, &b, ic::MAX_PREVIEW_DIMENSION));
         cx.spawn(async move |this, cx| {
-            let comparison = work.await;
+            let comparison = match work.await {
+                Ok(comparison) => comparison,
+                Err(e) => {
+                    log::error!("{e}");
+                    return;
+                }
+            };
             let diff = crate::main_window::thumbnails::to_render_image(comparison.diff.clone());
             let _ = this.update(cx, |this, cx| {
                 this.comparison = Some(ComparisonView { comparison, diff });

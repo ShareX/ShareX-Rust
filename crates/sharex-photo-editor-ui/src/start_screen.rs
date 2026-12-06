@@ -5,7 +5,7 @@ use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::window::PhotoEditorWindow;
 use gpui::{
-    div, img, prelude::FluentBuilder, px, AppContext, Context, FontWeight, ImageSource, InteractiveElement, IntoElement, MouseButton,
+    div, img, prelude::FluentBuilder, px, Context, FontWeight, ImageSource, InteractiveElement, IntoElement, MouseButton,
     ObjectFit, ParentElement, RenderImage, StatefulInteractiveElement, Styled, StyledImage,
 };
 use sharex_icons::photo_editor as icons;
@@ -84,7 +84,7 @@ fn thumbnail(view: &mut PhotoEditorWindow, path: &Path, width: u32, cx: &mut Con
     }
     view.thumbnails.0.insert(key.clone(), Thumb::Loading);
     let decode_path = key.0.clone();
-    let task = cx.background_spawn(async move { decode(&decode_path, width) });
+    let task = sharex_ui::large_stack::spawn_opt("photo-editor-start-thumb", move || decode(&decode_path, width));
     cx.spawn(async move |this, cx| {
         let result = task.await;
         let _ = this.update(cx, |v, cx| {

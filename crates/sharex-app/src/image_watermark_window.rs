@@ -401,20 +401,18 @@ impl ImageWatermarkWindow {
         let (format, quality, background) = (self.format, self.quality, self.background_color());
         self.preview_task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(100)).await;
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let preview = watermark::create_preview(&file, &watermark_image, &options, format, quality, background)?;
-                    let size = preview_size_text(preview.width, preview.height);
-                    if preview.data.is_empty() {
-                        return anyhow::Ok((None, size));
-                    }
-                    let image = image::load_from_memory(&preview.data)?.into_rgba8();
-                    let (w, h) = image.dimensions();
-                    let render = sharex_editor::surface::render_image(&image, 0, 0, w, h);
-                    Ok((Some(Preview { image: render, source: Arc::new(image), width: w, height: h }), size))
-                })
-                .await;
+            let result = sharex_ui::large_stack::spawn_fallible("image-watermark-preview", move || {
+                let preview = watermark::create_preview(&file, &watermark_image, &options, format, quality, background)?;
+                let size = preview_size_text(preview.width, preview.height);
+                if preview.data.is_empty() {
+                    return anyhow::Ok((None, size));
+                }
+                let image = image::load_from_memory(&preview.data)?.into_rgba8();
+                let (w, h) = image.dimensions();
+                let render = sharex_editor::surface::render_image(&image, 0, 0, w, h);
+                Ok((Some(Preview { image: render, source: Arc::new(image), width: w, height: h }), size))
+            })
+            .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.preview_version != version {
                     return;
@@ -499,10 +497,10 @@ impl ImageWatermarkWindow {
         self.message.clear();
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { watermark::watermark_images(&images, &watermark_image, &options, format, quality, background, &folder, &file_name) })
-                .await;
+            let result = sharex_ui::large_stack::spawn_fallible("image-watermark", move || {
+                watermark::watermark_images(&images, &watermark_image, &options, format, quality, background, &folder, &file_name)
+            })
+            .await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {

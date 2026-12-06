@@ -1063,7 +1063,7 @@ impl MainWindow {
                 let job = sharex_uploaders::Job { proxy: crate::upload::job_proxy(&state.config), ..Default::default() };
                 let url = url.clone();
                 let title = title.clone();
-                let deleting = cx.background_executor().spawn(async move {
+                let deleting = sharex_ui::large_stack::spawn_opt("s3-remote-delete", move || {
                     let key = sharex_uploaders::s3::try_get_object_key(&settings, &url)?;
                     match sharex_uploaders::s3::delete_object(&job, &settings, &key) {
                         Ok(()) => Some(()),

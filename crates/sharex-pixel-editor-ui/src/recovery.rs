@@ -176,6 +176,7 @@ impl Recovery {
         let names: Vec<String> = jobs.iter().map(|j| j.name.clone()).collect();
         self.writing = std::thread::Builder::new()
             .name("pixel-editor-recovery".into())
+            .stack_size(sharex_ui::large_stack::STACK_SIZE)
             .spawn(move || {
                 let mut failed = Vec::new();
                 for job in jobs {

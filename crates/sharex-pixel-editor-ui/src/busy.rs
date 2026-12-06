@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use gpui::{AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Styled, Window, div, px, relative};
+use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled, Window, div, px, relative};
 use sharex_l10n::{pixel_editor as s, tr};
 use sharex_theme::Rgba8;
 use sharex_ui::hsla;
@@ -91,13 +91,8 @@ impl PixelEditorWindow {
             })
             .detach();
         }
-        // `RunBusyAsync` catches whatever the work throws: a panic is an error too, so the count always goes down.
-        let task = cx.background_spawn(async move {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(progress))).unwrap_or_else(|panic| {
-                let text = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_default();
-                Err(anyhow::anyhow!("{text}"))
-            })
-        });
+        // `RunBusyAsync` catches whatever the work throws: a panic or thread-spawn failure is an error too, so the count always goes down.
+        let task = sharex_ui::large_stack::spawn_fallible("pixel-editor-busy", move || work(progress));
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |v, window, cx| {

@@ -341,38 +341,36 @@ impl AfterUploadWindow {
         }
         let proxy = crate::upload::job_proxy(&crate::state::AppState::get(cx).config);
         self._load = Some(cx.spawn_in(window, async move |this, cx| {
-            let loaded = cx
-                .background_executor()
-                .spawn(async move {
-                    let image = match initial {
-                        InitialPreview::File(path) => match sharex_imaging::load_image(&path) {
-                            Ok(i) => Some(Arc::new(i)),
-                            Err(e) => {
-                                log::warn!("cannot load {} for the After upload window: {e}", path.display());
-                                None
-                            }
-                        },
-                        InitialPreview::Captured => captured,
-                        InitialPreview::None => None,
-                    };
-                    // `WebHelpers.DownloadImageAsync`: an image the URL returns. The decoder turns away anything else.
-                    let image = image.or_else(|| {
-                        if !download {
-                            return None;
+            let loaded = sharex_ui::large_stack::spawn_opt("after-upload-preview", move || {
+                let image = match initial {
+                    InitialPreview::File(path) => match sharex_imaging::load_image(&path) {
+                        Ok(i) => Some(Arc::new(i)),
+                        Err(e) => {
+                            log::warn!("cannot load {} for the After upload window: {e}", path.display());
+                            None
                         }
-                        let job = sharex_uploaders::Job { proxy, ..Default::default() };
-                        let bytes = sharex_uploaders::http::download_bytes(&job, &url, MAX_PREVIEW_BYTES).map_err(|e| log::warn!("downloading the After upload preview failed: {e:#}")).ok()?;
-                        image::load_from_memory(&bytes).ok().map(|i| Arc::new(i.into_rgba8()))
-                    });
-                    image.map(|source| {
-                        let mut bgra = (*source).clone();
-                        for px in bgra.pixels_mut() {
-                            px.0.swap(0, 2);
-                        }
-                        Preview { render: Arc::new(RenderImage::new([image::Frame::new(bgra)])), source }
-                    })
+                    },
+                    InitialPreview::Captured => captured,
+                    InitialPreview::None => None,
+                };
+                // `WebHelpers.DownloadImageAsync`: an image the URL returns. The decoder turns away anything else.
+                let image = image.or_else(|| {
+                    if !download {
+                        return None;
+                    }
+                    let job = sharex_uploaders::Job { proxy, ..Default::default() };
+                    let bytes = sharex_uploaders::http::download_bytes(&job, &url, MAX_PREVIEW_BYTES).map_err(|e| log::warn!("downloading the After upload preview failed: {e:#}")).ok()?;
+                    image::load_from_memory(&bytes).ok().map(|i| Arc::new(i.into_rgba8()))
+                });
+                image.map(|source| {
+                    let mut bgra = (*source).clone();
+                    for px in bgra.pixels_mut() {
+                        px.0.swap(0, 2);
+                    }
+                    Preview { render: Arc::new(RenderImage::new([image::Frame::new(bgra)])), source }
                 })
-                .await;
+            })
+            .await;
             let _ = this.update(cx, |this, cx| {
                 this.preview = loaded;
                 cx.notify();

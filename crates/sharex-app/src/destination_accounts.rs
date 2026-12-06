@@ -302,15 +302,18 @@ fn run<T: Send + 'static>(
 ) {
     let generation = ui.update(cx, |ui, _| ui.restart(page));
     let job = job(cx, ui, page);
-    let work = cx.background_executor().spawn(async move { work(job) });
+    let work = sharex_ui::large_stack::spawn("destination-account", move || work(job));
     let ui = ui.clone();
     cx.spawn(async move |cx| {
-        let result = work.await;
+        let outcome = work.await;
         cx.update(|cx| {
             if !ui.read(cx).is_current(page, generation) {
                 return;
             }
-            let (text, connected) = apply(result, cx);
+            let (text, connected) = match outcome {
+                Ok(result) => apply(result, cx),
+                Err(e) => (e.to_string(), Some(false)),
+            };
             ui.update(cx, |ui, cx| {
                 ui.set_status(page, text, connected);
                 cx.notify();

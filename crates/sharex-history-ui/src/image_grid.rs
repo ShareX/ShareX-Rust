@@ -237,7 +237,7 @@ impl HistoryView {
             }
             grid.in_flight += 1;
             // Off the UI thread: the shell reads a file it has not seen before to make its thumbnail.
-            let task = cx.background_executor().spawn(async move {
+            let task = sharex_ui::large_stack::spawn_fallible("history-grid-thumb", move || {
                 load_in_order(source, || load_shell_thumbnail(&path, w, h), || load_thumbnail(&path, w, h))
             });
             cx.spawn(async move |this, cx| {

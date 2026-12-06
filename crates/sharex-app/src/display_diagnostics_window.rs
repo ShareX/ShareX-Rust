@@ -130,7 +130,7 @@ impl DisplayDiagnosticsWindow {
                 }
                 _ => return,
             };
-            let result = cx.background_executor().spawn(async move { write_report(path, &text) }).await;
+            let result = sharex_ui::large_stack::spawn_fallible("diagnostics-save", move || write_report(path, &text)).await;
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(path) => {
                     let message = tr(m::DisplayDiagnosticsWindow_Saved0).replace("{0}", &path.to_string_lossy());

@@ -115,15 +115,17 @@ impl EditorView {
         }
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_spawn(async move { fetch(&url) }).await;
+            let result = sharex_ui::large_stack::spawn_fallible("editor-start-url", move || {
+                let bytes = fetch(&url)?;
+                anyhow::Ok(image::load_from_memory(&bytes).map(|img| img.to_rgba8()))
+            })
+            .await;
             let _ = this.update_in(cx, |v, window, cx| match result {
-                Ok(bytes) => match image::load_from_memory(&bytes) {
-                    Ok(img) => {
-                        v.modal = None;
-                        v.load(img.to_rgba8(), None, window, cx);
-                    }
-                    Err(_) => v.start_status(tr(s::EditorView_UrlDoesNotPointToValidImage).to_string(), cx),
-                },
+                Ok(Ok(img)) => {
+                    v.modal = None;
+                    v.load(img, None, window, cx);
+                }
+                Ok(Err(_)) => v.start_status(tr(s::EditorView_UrlDoesNotPointToValidImage).to_string(), cx),
                 Err(e) => v.start_status(tr(s::EditorView_FailedToDownloadImageFormat).replace("{0}", &e.to_string()), cx),
             });
         })

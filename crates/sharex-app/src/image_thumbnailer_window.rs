@@ -375,10 +375,10 @@ impl ImageThumbnailerWindow {
         self.message = tr(s::ImageThumbnailerViewModel_Generating).to_string();
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { thumbnailer::generate_thumbnails(&images, width, height, quality, &folder, &file_name) })
-                .await;
+            let result = sharex_ui::large_stack::spawn_fallible("image-thumbnailer", move || {
+                thumbnailer::generate_thumbnails(&images, width, height, quality, &folder, &file_name)
+            })
+            .await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {

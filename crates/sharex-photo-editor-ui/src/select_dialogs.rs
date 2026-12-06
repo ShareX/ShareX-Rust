@@ -273,13 +273,21 @@ impl PhotoEditorWindow {
                     let Some(selection) = v.doc_if(id).and_then(|d| d.selection().cloned()) else { return };
                     // `RunBusyAsync(name + "...")`, without progress.
                     v.begin_busy(&format!("{}...", tr(name)), window, cx);
-                    let task = cx.background_executor().spawn(async move { modify.apply(&selection, value) });
+                    let task = sharex_ui::large_stack::spawn("photo-editor-modify-selection", move || modify.apply(&selection, value));
                     cx.spawn_in(window, async move |this, cx| {
-                        let result = task.await;
-                        let _ = this.update_in(cx, |v, _, cx| {
+                        let outcome = task.await;
+                        let _ = this.update_in(cx, |v, window, cx| {
                             v.end_busy(cx);
-                            if let Some(doc) = v.doc_if(id) {
-                                finish_selection(doc, result, tr(name));
+                            match outcome {
+                                Ok(result) => {
+                                    if let Some(doc) = v.doc_if(id) {
+                                        finish_selection(doc, result, tr(name));
+                                    }
+                                }
+                                Err(e) => {
+                                    let text = tr(s::PhotoEditorWindow_OperationFailed).replacen("{0}", tr(name), 1).replacen("{1}", &e.to_string(), 1);
+                                    v.show_message(text, window, cx);
+                                }
                             }
                             cx.notify();
                         });

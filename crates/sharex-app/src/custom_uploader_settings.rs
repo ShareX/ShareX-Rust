@@ -708,7 +708,7 @@ impl CustomUploaderSettings {
         self.testing = true;
         self.select(Some(selected as usize), window, cx);
         self.status = tr(m::CustomUploaderSettingsWindow_Testing).replace("{0}", &item.display_name());
-        let task = cx.background_executor().spawn(async move {
+        let task = sharex_ui::large_stack::spawn("custom-uploader-test", move || {
             let job = Job { proxy, ..Default::default() };
             let interaction: Arc<dyn Interaction> = Arc::new(NoInteraction);
             const LOGO: &[u8] = include_bytes!("../../../legacy/ShareX.HelpersLib/Resources/ShareX_Logo.png");
@@ -725,7 +725,10 @@ impl CustomUploaderSettings {
             sharex_uploaders::services::custom(&job, &temp, kind, 0, data, file_name, &input, &interaction)
         });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
+            let result = task.await.unwrap_or_else(|e| sharex_uploaders::UploadResult {
+                errors: vec![e.to_string()],
+                ..Default::default()
+            });
             let _ = this.update(cx, |this, cx| {
                 this.testing = false;
                 this.last_response = result.response_info.clone();

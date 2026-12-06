@@ -644,9 +644,9 @@ impl PhotoEditorWindow {
         }
         let (action, history) = (action.to_string(), history.to_string());
         let _ = self.begin_busy(&format!("{history}..."), window, cx);
-        let task = cx.background_executor().spawn(async move { run() });
+        let task = sharex_ui::large_stack::spawn("photo-editor-edit-doc", run);
         cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
+            let result = task.await.unwrap_or_else(|e| EditResult::Failed(e.to_string()));
             let _ = this.update_in(cx, |v, window, cx| {
                 v.end_busy(cx);
                 v.finish_edit_document(doc_id, &action, &history, result, window, cx);

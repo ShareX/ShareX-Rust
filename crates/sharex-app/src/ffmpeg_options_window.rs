@@ -993,15 +993,15 @@ impl FfmpegOptionsWindow {
         let ffmpeg_path = self.resolved_ffmpeg_path(cx);
         let platform = self.model.platform;
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    list_ffmpeg_devices(&ffmpeg_path, platform)
-                        .map_err(|e| format!("{e:#}"))
-                        .map(|d| (ffmpeg_path.clone(), d))
-                        .map_err(|e| (ffmpeg_path, e))
-                })
-                .await;
+            let err_path = ffmpeg_path.clone();
+            let result = sharex_ui::large_stack::spawn("ffmpeg-devices", move || {
+                list_ffmpeg_devices(&ffmpeg_path, platform)
+                    .map_err(|e| format!("{e:#}"))
+                    .map(|d| (ffmpeg_path.clone(), d))
+                    .map_err(|e| (ffmpeg_path, e))
+            })
+            .await
+            .unwrap_or_else(|e| Err((err_path, e.to_string())));
             let _ = this.update_in(cx, |view, window, cx| {
                 match result {
                     Ok((path, devices)) => view.model.apply_discovered_devices(&path, Ok(devices)),
@@ -1024,10 +1024,7 @@ impl FfmpegOptionsWindow {
 
         let ffmpeg_path = self.resolved_ffmpeg_path(cx);
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { probe_ffmpeg_version(&ffmpeg_path).map_err(|e| format!("{e:#}")) })
-                .await;
+            let result = sharex_ui::large_stack::spawn_fallible("ffmpeg-version", move || probe_ffmpeg_version(&ffmpeg_path).map_err(|e| format!("{e:#}"))).await;
             let _ = this.update_in(cx, |view, _, cx| {
                 view.model.testing_ffmpeg = false;
                 view.model.test_status = Some(match result {

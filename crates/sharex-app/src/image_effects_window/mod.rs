@@ -115,7 +115,7 @@ fn apply_preset_index(image: RgbaImage, presets: &[ImageEffectPreset], selected:
         done(Some(image), cx);
         return;
     };
-    let work = cx.background_executor().spawn(async move { sharex_image_effects::apply_preset(&preset, &image) });
+    let work = sharex_ui::large_stack::spawn_opt("image-effects-preset", move || sharex_image_effects::apply_preset(&preset, &image));
     cx.spawn(async move |cx| {
         let result = work.await;
         let _ = cx.update(|cx| done(result, cx));
@@ -573,15 +573,13 @@ impl ImageEffectsWindow {
                 cx.background_executor().timer(delay).await;
             }
             let started = Instant::now();
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let out = sharex_image_effects::apply_preset(&preset, &source)?;
-                    let (w, h) = out.dimensions();
-                    let image = sharex_editor::surface::render_image(&out, 0, 0, w, h);
-                    Some(Preview { image, rgba: Arc::new(out), width: w, height: h })
-                })
-                .await;
+            let result = sharex_ui::large_stack::spawn_opt("image-effects-preview", move || {
+                let out = sharex_image_effects::apply_preset(&preset, &source)?;
+                let (w, h) = out.dimensions();
+                let image = sharex_editor::surface::render_image(&out, 0, 0, w, h);
+                Some(Preview { image, rgba: Arc::new(out), width: w, height: h })
+            })
+            .await;
             let elapsed = started.elapsed().as_millis();
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.preview_version != version {
@@ -756,16 +754,16 @@ impl ImageEffectsWindow {
 
     /// The selected preset applied to the image (`ApplySelectedPresetAsync`), off the UI thread; `None` with no preset
     /// selected.
-    fn apply_selected(&self, cx: &mut Context<Self>) -> Option<Task<Option<RgbaImage>>> {
+    fn apply_selected(&self) -> Option<sharex_ui::large_stack::LargeStackOptionTask<RgbaImage>> {
         let preset = self.model.preset().cloned()?;
         let source = self.source.clone();
-        Some(cx.background_executor().spawn(async move { sharex_image_effects::apply_preset(&preset, &source) }))
+        Some(sharex_ui::large_stack::spawn_opt("image-effects-apply", move || sharex_image_effects::apply_preset(&preset, &source)))
     }
 
     /// `SaveCommand`: the result saved where the save dialog says, as the extension there says. With no preset
     /// selected there is no result, and no dialog.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(result) = self.apply_selected(cx) else { return };
+        let Some(result) = self.apply_selected() else { return };
         // `HelpersOptions.LastSaveDirectory` while it exists, else the image's own folder.
         let start = sharex_core::paths::last_save_directory()
             .or_else(|| Path::new(&self.file_path).parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf))
@@ -782,7 +780,7 @@ impl ImageEffectsWindow {
                 path.set_file_name(name);
             }
             let target = path.clone();
-            let saved = cx.background_executor().spawn(async move { image.save(&target) }).await;
+            let saved = sharex_ui::large_stack::spawn_fallible("image-effects-save", move || anyhow::Ok(image.save(&target)?)).await;
             let _ = this.update(cx, |this, cx| {
                 match saved {
                     Ok(()) => {
@@ -801,7 +799,7 @@ impl ImageEffectsWindow {
 
     /// `UploadCommand`: the result through the workflow's image task (`UploadManager.RunImageTask`).
     fn upload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(result) = self.apply_selected(cx) else { return };
+        let Some(result) = self.apply_selected() else { return };
         let task = self.task.clone();
         cx.spawn_in(window, async move |_, cx| {
             if let Some(image) = result.await {

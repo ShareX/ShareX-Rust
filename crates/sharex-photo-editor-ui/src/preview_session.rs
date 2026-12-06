@@ -118,7 +118,7 @@ impl PhotoEditorWindow {
         let Some(session) = self.preview_session.as_mut() else { return };
         session.version += 1;
         let (id, version, backup, region) = (session.id, session.version, session.backup.clone(), session.region);
-        let task = cx.background_executor().spawn(async move { compute(&backup, region, &filter) });
+        let task = sharex_ui::large_stack::spawn_opt("photo-editor-filter-preview", move || compute(&backup, region, &filter));
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |v, cx| {
@@ -194,7 +194,7 @@ impl PhotoEditorWindow {
         session.version += 1;
         let (backup, region, doc_id) = (session.backup.clone(), session.region, session.doc);
         let _ = self.begin_busy(&format!("{history}..."), window, cx);
-        let task = cx.background_executor().spawn(async move { compute(&backup, region, &filter) });
+        let task = sharex_ui::large_stack::spawn_opt("photo-editor-filter-apply", move || compute(&backup, region, &filter));
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |v, cx| {

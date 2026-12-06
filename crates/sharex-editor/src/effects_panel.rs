@@ -342,11 +342,12 @@ impl EditorView {
         session.running = true;
         let (def, values, original, version, id) = (session.def, session.values.clone(), session.original.clone(), session.version, session.id);
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_spawn(async move { def.apply(&original, &values) }).await;
+            let result = sharex_ui::large_stack::spawn("editor-effect-preview", move || def.apply(&original, &values)).await;
             let _ = this.update_in(cx, |v, window, cx| {
                 // A preview of a closed session is dropped.
                 let Some(session) = v.effects.session.as_mut().filter(|s| s.id == id) else { return };
                 session.running = false;
+                let Ok(result) = result else { return };
                 // Something else replaced the image (undo, a new file): this preview is stale.
                 if !Arc::ptr_eq(&v.editor.document.image, &session.shown) {
                     return;

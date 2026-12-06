@@ -743,7 +743,7 @@ pub(crate) fn release_image(id: u64, cx: &mut App) {
     };
     let original = Arc::downgrade(&image);
     // A full screen capture takes a while to scale: off the UI thread, and the full image is dropped when it is done.
-    let work = cx.background_executor().spawn(async move { crate::main_window::thumbnails::shrunk_for_thumbnail(&image, bound) });
+    let work = sharex_ui::large_stack::spawn_opt("task-release-image", move || crate::main_window::thumbnails::shrunk_for_thumbnail(&image, bound));
     cx.spawn(async move |cx| {
         if let Some(small) = work.await {
             cx.update(|cx| {

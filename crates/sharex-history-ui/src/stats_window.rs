@@ -421,7 +421,7 @@ impl StatsView {
         let path = self.db_path.clone();
         let now = Local::now().naive_local();
         let first_day = locale::first_day_of_week();
-        let task = cx.background_executor().spawn(async move {
+        let task = sharex_ui::large_stack::spawn_fallible("history-stats-load", move || {
             let items = History::open(&path)?.load()?;
             anyhow::Ok(HistoryStats::calculate(&items, now, first_day))
         });
@@ -600,7 +600,7 @@ impl StatsView {
         };
         self.sharing = true;
         cx.notify();
-        let task = cx.background_executor().spawn(async move { snapshot::render(&request) });
+        let task = sharex_ui::large_stack::spawn_opt("history-stats-share", move || snapshot::render(&request));
         cx.spawn(async move |this, cx| {
             let image = task.await;
             let _ = this.update(cx, |this, cx| {

@@ -139,7 +139,7 @@ impl QrCodeWindow {
             return;
         }
         let size = self.effective_size();
-        let work = cx.background_executor().spawn(async move { qr::generate(&text, size) });
+        let work = sharex_ui::large_stack::spawn_opt("qr-generate", move || qr::generate(&text, size));
         cx.spawn(async move |this, cx| {
             let image = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -199,9 +199,12 @@ impl QrCodeWindow {
 
     fn scan_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.scanning = true;
-        let work = cx.background_executor().spawn(async move { sharex_imaging::load_image(&path).map(|i| qr::scan(&i)).unwrap_or_default() });
+        let work = sharex_ui::large_stack::spawn("qr-scan", move || sharex_imaging::load_image(&path).map(|i| qr::scan(&i)).unwrap_or_default());
         cx.spawn_in(window, async move |this, cx| {
-            let results = work.await;
+            let results = work.await.unwrap_or_else(|e| {
+                log::error!("{e}");
+                Vec::new()
+            });
             let _ = this.update_in(cx, |this, window, cx| this.apply_scan(results, window, cx));
         })
         .detach();
@@ -260,9 +263,9 @@ impl QrCodeWindow {
             sharex_ui::save_dialog::FileType::new(tr(t::QRCodeWindow_SVG_image), &["svg"]),
         ];
         let receiver = sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&suggested_file_name(&text)), &types, cx);
-        cx.spawn_in(window, async move |_, cx| {
+        cx.spawn_in(window, async move |_, _cx| {
             let Ok(Ok(Some(path))) = receiver.await else { return };
-            let work = cx.background_executor().spawn(async move { save_qr(&text, size, &path) });
+            let work = sharex_ui::large_stack::spawn_fallible("qr-save", move || save_qr(&text, size, &path));
             if let Err(e) = work.await {
                 log::error!("saving the QR code failed: {e:#}");
             }

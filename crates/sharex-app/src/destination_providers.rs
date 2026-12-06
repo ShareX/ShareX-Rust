@@ -60,11 +60,24 @@ fn run_provider_task<T: Send + 'static>(
 ) {
     let generation = ui.update(cx, |ui, _| ui.restart(request_key));
     let job = accounts::job(cx, ui, request_key);
-    let work = cx.background_executor().spawn(async move { work(job) });
+    let work = sharex_ui::large_stack::spawn("destination-provider", move || work(job));
     let ui = ui.clone();
     cx.spawn(async move |cx| {
-        let result = work.await;
+        let outcome = work.await;
         cx.update(|cx| {
+            let result = match outcome {
+                Ok(result) => result,
+                Err(e) => {
+                    if ui.read(cx).is_current(request_key, generation) && !ui.read(cx).closed() {
+                        ui.update(cx, |ui, cx| {
+                            ui.set_status(request_key, e.to_string(), Some(false));
+                            cx.notify();
+                        });
+                        cx.refresh_windows();
+                    }
+                    return;
+                }
+            };
             if persist_token(&result, cx) && ui.read(cx).closed() {
                 AppState::get_mut(cx).save_uploaders();
             }
@@ -764,7 +777,7 @@ fn toggle_mega_expand(ui: &Entity<DestinationUiState>, node_id: u64, expand: boo
         cancel,
         ..Default::default()
     };
-    let work = cx.background_executor().spawn(async move {
+    let work = sharex_ui::large_stack::spawn("mega-folders", move || {
         mega::get_folders(&job, &session_id, &master_key, parent_arg.as_deref())
     });
     let ui_ref = ui.clone();
@@ -776,8 +789,8 @@ fn toggle_mega_expand(ui: &Entity<DestinationUiState>, node_id: u64, expand: boo
             }
             ui_ref.update(cx, |ui, cx| {
                 match result {
-                    Ok(folders) => ui.mega_tree.apply_loaded(node_id, folders),
-                    Err(_) => ui.mega_tree.apply_error(node_id),
+                    Ok(Ok(folders)) => ui.mega_tree.apply_loaded(node_id, folders),
+                    Ok(Err(_)) | Err(_) => ui.mega_tree.apply_error(node_id),
                 }
                 cx.notify();
             });

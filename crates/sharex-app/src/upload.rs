@@ -310,13 +310,13 @@ fn download_then_upload(item_id: u64, url: String, path: PathBuf, kind: DataKind
     let state = AppState::get(cx);
     let cancel = state.tasks.iter().find(|t| t.id == item_id).and_then(|t| t.upload_cancel.clone()).unwrap_or_default();
     let download_job = Job { progress: None, cancel, proxy: job_proxy(&state.config), known_hosts: None, early_url: None };
-    let work = cx.background_executor().spawn(async move {
+    let work = sharex_ui::large_stack::spawn("upload-download-source", move || {
         let data = sharex_uploaders::http::download_file(&download_job, &url, &path).and_then(|_| Ok(std::fs::read(&path)?));
         let image = data.as_ref().ok().filter(|_| kind == DataKind::Image).and_then(|d| image::load_from_memory(d).ok()).map(|i| Arc::new(i.to_rgba8()));
         (data.map_err(|e| e.to_string()), image)
     });
     cx.spawn(async move |cx| {
-        let (data, image) = work.await;
+        let (data, image) = work.await.unwrap_or_else(|e| (Err(e.to_string()), None));
         cx.update(|cx| match data {
             // `if (!StopRequested)` after `DoThreadJob`: a task stopped (or removed) while its file was read neither uploads
             // nor opens a window.
@@ -532,7 +532,7 @@ fn begin(
     }
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(crate::upload_dialogs::AppInteraction::new(cx));
     let secrets = AppState::get(cx).secrets.clone();
-    let work = cx.background_executor().spawn(async move {
+    let work = sharex_ui::large_stack::spawn("upload-task", move || {
         let started = std::time::Instant::now();
         // A downloaded image, for the task thumbnail.
         let mut downloaded_image = None;
@@ -645,7 +645,9 @@ fn begin(
     })
     .detach();
     cx.spawn(async move |cx| {
-        let (result, elapsed, cancelled, downloaded_image, routed) = work.await;
+        let (result, elapsed, cancelled, downloaded_image, routed) = work.await.unwrap_or_else(|e| {
+            (UploadResult { errors: vec![e.to_string()], ..Default::default() }, 0, false, None, None)
+        });
         let (host, route_tags) = final_route(routed.as_ref(), host, route_tags);
         let last_progress = *progress.lock().unwrap();
         // `ThreadDoWork`: a URL copied early that the upload never got (stopped, or no URL) is taken off the clipboard,

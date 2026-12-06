@@ -262,28 +262,33 @@ impl PhotoEditorWindow {
         mask_ops::threshold(hole.make_mut(), 1);
         let mut pixels = raster.surface.pixmap().clone();
         let progress = self.begin_busy(tr(s::EditorCommands_ContentAwareFillEllipsis), window, cx);
-        let task = cx.background_executor().spawn(async move {
+        let task = sharex_ui::large_stack::spawn("photo-editor-inpaint", move || {
             let mut report = |p: f32| progress.store(p.to_bits(), std::sync::atomic::Ordering::Relaxed);
-            let result = inpainting::fill(&mut pixels, &hole, 3, None, Some(&mut report));
+            let result = inpainting::fill(&mut pixels, &hole, 3, None, Some(&mut report)).map_err(|e| e.message().to_string());
             (pixels, result)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let (pixels, result) = task.await;
+            let outcome = task.await;
             let _ = this.update_in(cx, |v, window, cx| {
                 v.end_busy(cx);
                 // The window took no input meanwhile (the busy layer over it); a document that went has nowhere to
                 // take the result.
                 let Some(i) = v.docs.iter().position(|e| e.id == id) else { return };
-                match result {
-                    Ok(()) => {
+                match outcome {
+                    Ok((pixels, Ok(()))) => {
                         if let Some(raster) = raster_of(&mut v.docs[i].doc, layer) {
                             raster.surface = sharex_photo_editor::surface::Surface::from_pixmap(pixels);
                         }
                     }
                     // `RunBusyAsync` reports it; the command goes on to its commit all the same.
+                    Ok((_, Err(msg))) => {
+                        let busy = tr(s::EditorCommands_ContentAwareFillEllipsis);
+                        let text = tr(s::PhotoEditorWindow_OperationFailed).replacen("{0}", busy.trim_end_matches('.'), 1).replacen("{1}", &msg, 1);
+                        v.show_message(text, window, cx);
+                    }
                     Err(e) => {
                         let busy = tr(s::EditorCommands_ContentAwareFillEllipsis);
-                        let text = tr(s::PhotoEditorWindow_OperationFailed).replacen("{0}", busy.trim_end_matches('.'), 1).replacen("{1}", e.message(), 1);
+                        let text = tr(s::PhotoEditorWindow_OperationFailed).replacen("{0}", busy.trim_end_matches('.'), 1).replacen("{1}", &e.to_string(), 1);
                         v.show_message(text, window, cx);
                     }
                 }

@@ -107,7 +107,7 @@ pub fn update_progress(average: Option<f64>, cx: &mut App) {
     }
     // Drawn off the main thread: the first text loads the system fonts.
     let size = crate::platform::small_icon_size();
-    let icon = cx.background_executor().spawn(async move { progress_icon(progress, size, UPLOAD_PROGRESS_FILL) });
+    let icon = sharex_ui::large_stack::spawn_opt("tray-progress-icon", move || progress_icon(progress, size, UPLOAD_PROGRESS_FILL));
     cx.spawn(async move |cx| {
         let icon = icon.await;
         let _ = cx.update(|cx| {

@@ -87,11 +87,20 @@ impl PhotoEditorWindow {
         let Some(id) = self.active.map(|i| self.docs[i].id) else { return };
         let sample = self.with_tools(window, cx, |_, h| h.sample_image(true));
         let _ = self.begin_busy(tr(s::EditorCommands_SelectingSubject), window, cx);
-        let task = cx.background_executor().spawn(async move { retouch::select_subject(&sample) });
+        let task = sharex_ui::large_stack::spawn("photo-editor-select-subject", move || retouch::select_subject(&sample));
         cx.spawn_in(window, async move |this, cx| {
-            let mask = task.await;
-            let _ = this.update_in(cx, |v, _, cx| {
+            let outcome = task.await;
+            let _ = this.update_in(cx, |v, window, cx| {
                 v.end_busy(cx);
+                let mask = match outcome {
+                    Ok(mask) => mask,
+                    Err(e) => {
+                        let busy = tr(s::EditorCommands_SelectingSubject);
+                        let text = tr(s::PhotoEditorWindow_OperationFailed).replacen("{0}", busy.trim_end_matches('.'), 1).replacen("{1}", &e.to_string(), 1);
+                        v.show_message(text, window, cx);
+                        return;
+                    }
+                };
                 // The document it was worked out for, if it is still open.
                 let Some(entry) = v.docs.iter_mut().find(|e| e.id == id) else { return };
                 entry.doc.set_selection(Some(mask));

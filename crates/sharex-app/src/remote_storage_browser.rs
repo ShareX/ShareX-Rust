@@ -206,19 +206,24 @@ impl RemoteStorageBrowserWindow {
         cx.notify();
         let provider = self.provider();
         let job = self.job();
-        let work = cx.background_executor().spawn(async move { operation(provider.as_ref(), &job) });
+        let work = sharex_ui::large_stack::spawn("remote-storage", move || operation(provider.as_ref(), &job));
         cx.spawn_in(window, async move |this, cx| {
             let result = work.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.model.busy = false;
                 match result {
-                    Ok(value) => {
+                    Ok(Ok(value)) => {
                         if let Some(status) = success {
                             this.model.status_text = status;
                         }
                         done(this, value, window, cx);
                     }
-                    Err(RemoteStorageError::Cancelled) => {}
+                    Ok(Err(RemoteStorageError::Cancelled)) => {}
+                    Ok(Err(e)) => {
+                        log::warn!("Remote storage operation failed: {e}");
+                        this.model.status_text = tr(t::RemoteStorageBrowser_OperationFailed).to_string();
+                        this.show_error(e.to_string(), window, cx);
+                    }
                     Err(e) => {
                         log::warn!("Remote storage operation failed: {e}");
                         this.model.status_text = tr(t::RemoteStorageBrowser_OperationFailed).to_string();

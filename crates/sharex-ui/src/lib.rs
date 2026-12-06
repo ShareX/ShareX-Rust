@@ -37,6 +37,7 @@ pub mod hairline;
 pub mod layout_round;
 pub mod line_text;
 pub mod icon;
+pub mod large_stack;
 pub mod launch;
 pub mod menu;
 pub mod message_box;

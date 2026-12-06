@@ -159,9 +159,12 @@ fn open(start: Start, cx: &mut App) {
     let owner = cx.active_window();
     let area = (f32::from(screen.bounds.size.width), f32::from(screen.bounds.size.height));
     let scale = screen.scale;
-    let loading = cx.background_executor().spawn(async move { load_start(start, area, scale) });
+    let loading = sharex_ui::large_stack::spawn("image-viewer-open", move || load_start(start, area, scale));
     cx.spawn(async move |cx| {
-        let opening = loading.await;
+        let opening = loading.await.unwrap_or_else(|e| {
+            log::error!("{e}");
+            Opening { playlist: Playlist::default(), name: None, decoded: None, pick: false }
+        });
         cx.update(|cx| open_window(opening, screen, owner, cx));
     })
     .detach();
@@ -283,7 +286,10 @@ impl ImageViewer {
         cx.spawn_in(window, async move |this, cx| {
             let path = receiver.await.ok().and_then(|r| r.ok()).flatten().and_then(|paths| paths.into_iter().next());
             let opening = match path {
-                Some(path) => Some(cx.background_executor().spawn(async move { load_start(Start::File(path), (w, h), scale) }).await),
+                Some(path) => sharex_ui::large_stack::spawn("image-viewer-pick", move || load_start(Start::File(path), (w, h), scale))
+                    .await
+                    .map_err(|e| log::error!("{e}"))
+                    .ok(),
                 None => None,
             };
             let _ = this.update_in(cx, |this, window, cx| match opening {
@@ -349,9 +355,9 @@ impl ImageViewer {
         self.loading = true;
         let request = self.request;
         let (w, h, scale) = self.screen;
-        let load = cx.background_executor().spawn({
+        let load = sharex_ui::large_stack::spawn_fallible("image-viewer-load", {
             let path = path.clone();
-            async move { load_file(&path, (w, h), scale) }
+            move || load_file(&path, (w, h), scale)
         });
         cx.spawn(async move |this, cx| {
             let result = load.await;
@@ -444,10 +450,20 @@ impl ImageViewer {
         }
         self.resampling = Some(target);
         let version = self.version;
-        let task = cx.background_executor().spawn(async move { resample(&image, target) });
+        let task = sharex_ui::large_stack::spawn("image-viewer-resample", move || resample(&image, target));
         cx.spawn(async move |this, cx| {
-            let texture = task.await;
+            let outcome = task.await;
             let _ = this.update(cx, |this, cx| {
+                let texture = match outcome {
+                    Ok(texture) => texture,
+                    Err(e) => {
+                        log::error!("{e}");
+                        if this.version == version {
+                            this.resampling = None;
+                        }
+                        return;
+                    }
+                };
                 if this.version != version {
                     this.stale.push(texture);
                     return;

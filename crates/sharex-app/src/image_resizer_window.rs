@@ -459,18 +459,16 @@ impl ImageResizerWindow {
         let background = image::Rgba([self.background.r, self.background.g, self.background.b, 255]);
         self.preview_task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(100)).await;
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    let bytes = resizer::create_preview(&file, width, height, mode, format, quality, background)?;
-                    if bytes.is_empty() {
-                        return Ok(None);
-                    }
-                    let image = image::load_from_memory(&bytes)?.into_rgba8();
-                    let (w, h) = image.dimensions();
-                    anyhow::Ok(Some((sharex_editor::surface::render_image(&image, 0, 0, w, h), w, h, Arc::new(image))))
-                })
-                .await;
+            let result = sharex_ui::large_stack::spawn_fallible("image-resizer-preview", move || {
+                let bytes = resizer::create_preview(&file, width, height, mode, format, quality, background)?;
+                if bytes.is_empty() {
+                    return Ok(None);
+                }
+                let image = image::load_from_memory(&bytes)?.into_rgba8();
+                let (w, h) = image.dimensions();
+                anyhow::Ok(Some((sharex_editor::surface::render_image(&image, 0, 0, w, h), w, h, Arc::new(image))))
+            })
+            .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.preview_version != version {
                     return;
@@ -534,10 +532,10 @@ impl ImageResizerWindow {
         self.message.clear();
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { resizer::resize_images(&images, width, height, mode, format, quality, background, &folder, &file_name) })
-                .await;
+            let result = sharex_ui::large_stack::spawn_fallible("image-resizer", move || {
+                resizer::resize_images(&images, width, height, mode, format, quality, background, &folder, &file_name)
+            })
+            .await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {

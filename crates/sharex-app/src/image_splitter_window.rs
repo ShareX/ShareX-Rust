@@ -197,7 +197,7 @@ impl ImageSplitterWindow {
         self.busy = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let result = cx.background_executor().spawn(async move { splitter::split_image_file(&file, rows, columns, &folder) }).await;
+            let result = sharex_ui::large_stack::spawn_fallible("image-splitter", move || splitter::split_image_file(&file, rows, columns, &folder)).await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match result {

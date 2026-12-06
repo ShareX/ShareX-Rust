@@ -109,7 +109,10 @@ impl EffectTextures {
             return;
         }
         let image = source.clone();
-        let job = std::thread::Builder::new().name("effect texture".into()).spawn(move || make_texture(&image, key, blurred.as_deref()));
+        let job = std::thread::Builder::new()
+            .name("effect texture".into())
+            .stack_size(sharex_ui::large_stack::STACK_SIZE)
+            .spawn(move || make_texture(&image, key, blurred.as_deref()));
         if let Ok(job) = job {
             self.pending.push(PendingTexture { key: k, source, job });
         }

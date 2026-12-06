@@ -371,7 +371,7 @@ impl AnalyzeImageWindow {
         let default_prompt = tr(t::AnalyzeImageViewModel_What_is_in_this_image).to_string();
         let proxy = crate::upload::job_proxy(&AppState::get(cx).config);
         let started = Instant::now();
-        let work = cx.background_executor().spawn(async move {
+        let work = sharex_ui::large_stack::spawn_fallible("analyze-image", move || {
             let source = match &path {
                 Some(p) => ai::Source::File(p),
                 None => ai::Source::Image(&image),

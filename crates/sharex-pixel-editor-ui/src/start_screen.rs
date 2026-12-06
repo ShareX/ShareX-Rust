@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    AppContext, Context, FontWeight, ImageSource, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, RenderImage,
+    Context, FontWeight, ImageSource, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement, RenderImage,
     StatefulInteractiveElement, Styled, StyledImage, div, img, prelude::FluentBuilder, px,
 };
 use sharex_icons::pixel_editor as icons;
@@ -88,7 +88,7 @@ fn thumbnail(view: &mut PixelEditorWindow, path: &Path, size: u32, cx: &mut Cont
     }
     view.start.thumbnails.insert(key.clone(), Thumb::Loading);
     let decode_path = key.0.clone();
-    let task = cx.background_spawn(async move { start::thumbnail(&decode_path).and_then(|b| render_image(&fit_crisp(&b, size))) });
+    let task = sharex_ui::large_stack::spawn_opt("pixel-editor-start-thumb", move || start::thumbnail(&decode_path).and_then(|b| render_image(&fit_crisp(&b, size))));
     cx.spawn(async move |this, cx| {
         let result = task.await;
         let _ = this.update(cx, |v, cx| {

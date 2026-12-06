@@ -293,7 +293,7 @@ impl VideoConverterWindow {
         let auto_open = self.options.auto_open_folder;
         let (tx, rx) = async_channel::unbounded::<f64>();
         let target = output.clone();
-        let work = cx.background_executor().spawn(async move {
+        let work = sharex_ui::large_stack::spawn_fallible("video-converter", move || {
             vc::convert(
                 &ffmpeg,
                 &args,

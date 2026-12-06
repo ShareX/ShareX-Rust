@@ -347,13 +347,12 @@ pub fn process_image_upload(image: image::RgbaImage, mut task: TaskSettings, cx:
 /// task's after capture jobs (`RunImageTask`), else the text with the custom text format. The bitmap is decoded off the
 /// UI thread; when it cannot be (`TryGetBitmap` returns null), the text goes instead.
 pub fn drag_drop_upload(upload: sharex_ui::drop_target::DropUpload, task: TaskSettings, cx: &mut App) {
-    use gpui::AppContext as _;
     use sharex_ui::drop_target::DropUpload;
     match upload {
         DropUpload::Files(files) => upload_files(files, task, cx),
         DropUpload::Text(text) => upload_text(text, task, true, cx),
         DropUpload::Image { bitmap, or_text } => {
-            let decoding = cx.background_spawn(async move { bitmap.decode() });
+            let decoding = sharex_ui::large_stack::spawn_opt("drop-upload-decode", move || bitmap.decode());
             cx.spawn(async move |cx| {
                 let image = decoding.await;
                 let _ = cx.update(|cx| match image {
@@ -577,7 +576,7 @@ fn download_url(url: String, upload: bool, task: TaskSettings, cx: &mut App) {
             None
         } else {
             let head_url = url.clone();
-            cx.background_executor().spawn(async move { sharex_uploaders::http::file_name_from_server(&head_job, &head_url) }).await
+            sharex_ui::large_stack::spawn_opt("upload-head-filename", move || sharex_uploaders::http::file_name_from_server(&head_job, &head_url)).await
         };
         let file_name = downloaded_file_name(server_name, file_name);
         let requested = cx.update(|cx| {
@@ -660,20 +659,18 @@ pub fn upload_data_url_or_download_image(url: String, task: TaskSettings, cx: &m
             ..Default::default()
         };
         cx.spawn(async move |cx| {
-            let loaded = cx
-                .background_executor()
-                .spawn(async move {
-                    let nonce = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_nanos())
-                        .unwrap_or(0);
-                    let temp_path = std::env::temp_dir().join(format!("sharex-ext-{}-{nonce}.tmp", std::process::id()));
-                    let res = sharex_uploaders::http::download_file(&job, &download_url, &temp_path)
-                        .and_then(|()| sharex_imaging::load_image(&temp_path));
-                    let _ = std::fs::remove_file(&temp_path);
-                    res.ok()
-                })
-                .await;
+            let loaded = sharex_ui::large_stack::spawn_opt("upload-url-image", move || {
+                let nonce = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                let temp_path = std::env::temp_dir().join(format!("sharex-ext-{}-{nonce}.tmp", std::process::id()));
+                let res = sharex_uploaders::http::download_file(&job, &download_url, &temp_path)
+                    .and_then(|()| sharex_imaging::load_image(&temp_path));
+                let _ = std::fs::remove_file(&temp_path);
+                res.ok()
+            })
+            .await;
             cx.update(|cx| match loaded {
                 Some(image) => crate::tasks::run_capture_task(image, TaskMetadata::default(), task, cx),
                 None => download_and_upload_url(url, task, cx),
