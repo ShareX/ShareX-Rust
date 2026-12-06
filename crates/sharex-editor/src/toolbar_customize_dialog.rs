@@ -382,7 +382,7 @@ impl Render for ToolbarCustomizationDialog {
                                     }))
                                 })
                                 .tooltip(|w, cx| sharex_ui::tooltip::Tooltip::view(tr(s::ToolbarCustomizationDialogView_ClickandpressashortcutBackspaceorDeleteclearsit).into(), w, cx))
-                                .child(if item.hotkey_editable { value } else { String::new() }),
+                                .child(if item.hotkey_editable { sharex_ui::keys::shortcut_text(&value).into_owned() } else { String::new() }),
                         )
                 };
                 div()

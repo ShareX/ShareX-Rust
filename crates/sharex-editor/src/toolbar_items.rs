@@ -284,6 +284,14 @@ impl ToolbarLayout {
         self.items.iter().find(|i| i.hotkeys().into_iter().any(|h| hotkey_matches(h, key, modifiers)))
     }
 
+    /// [`Self::item_for_key`] for a GPUI keystroke. Where Cmd does what Ctrl does (macOS, D161) a hotkey saved as
+    /// `Ctrl+R` runs with Cmd+R too; a hotkey set to Cmd itself (`Meta+R`) still matches as pressed and wins.
+    pub fn item_for_keystroke_on(&self, key: &str, modifiers: &gpui::Modifiers, macos: bool) -> Option<&LayoutItem> {
+        let as_pressed = HotkeyModifiers::from(modifiers);
+        let as_ctrl = HotkeyModifiers::cmd_as_ctrl_on(modifiers, macos);
+        self.item_for_key(key, as_pressed).or_else(|| if as_ctrl == as_pressed { None } else { self.item_for_key(key, as_ctrl) })
+    }
+
     pub fn to_options(&self) -> Vec<ToolbarItemOptions> {
         self.items.iter().map(LayoutItem::to_options).collect()
     }
@@ -296,6 +304,15 @@ pub struct HotkeyModifiers {
     pub shift: bool,
     pub alt: bool,
     pub meta: bool,
+}
+
+impl HotkeyModifiers {
+    /// The modifiers of a keystroke with Cmd read as Ctrl where it is the shortcut key (`macos`, D161): Cmd gives
+    /// `control` and no `meta`. Elsewhere they are the keystroke's own.
+    pub fn cmd_as_ctrl_on(m: &gpui::Modifiers, macos: bool) -> Self {
+        let cmd = macos && m.platform;
+        HotkeyModifiers { control: m.control || cmd, shift: m.shift, alt: m.alt, meta: m.platform && !cmd }
+    }
 }
 
 impl From<&gpui::Modifiers> for HotkeyModifiers {
@@ -632,6 +649,38 @@ mod tests {
         assert!(!hotkey_matches("OemTilde", "~", NONE));
         assert_eq!(Hotkey::from_keystroke("~", NONE).unwrap().format(), "Shift+OemTilde");
         assert!(Hotkey::from_keystroke("shift", NONE).is_none());
+    }
+
+    /// #1586: on macOS a tool hotkey saved as `Ctrl+R` runs with Cmd+R as well as with Control+R; a hotkey set to
+    /// Cmd itself still matches as pressed and wins; elsewhere Cmd (the Windows key) is not Ctrl.
+    #[test]
+    fn a_ctrl_hotkey_runs_with_cmd_on_macos_only() {
+        let with = |hotkeys: &[&str]| {
+            let mut options: Vec<ToolbarItemOptions> = Vec::new();
+            for (name, hotkey) in ["Rectangle", "Ellipse"].into_iter().zip(hotkeys) {
+                let mut o = opt(name);
+                o.hotkey = (*hotkey).to_string();
+                options.push(o);
+            }
+            ToolbarLayout::editor(&options)
+        };
+        let key = |m: &gpui::Modifiers, layout: &ToolbarLayout, macos: bool| layout.item_for_keystroke_on("r", m, macos).map(|i| i.id.clone());
+        let cmd = gpui::Modifiers { platform: true, ..Default::default() };
+        let control = gpui::Modifiers { control: true, ..Default::default() };
+        let ctrl_r = with(&["Ctrl+R", ""]);
+        assert_eq!(key(&control, &ctrl_r, true).as_deref(), Some("Rectangle"));
+        assert_eq!(key(&cmd, &ctrl_r, true).as_deref(), Some("Rectangle"), "Cmd+R runs a Ctrl+R hotkey on macOS");
+        assert_eq!(key(&cmd, &ctrl_r, false), None, "the Windows key is not Ctrl elsewhere");
+        // Cmd with Shift is not Ctrl alone.
+        let cmd_shift = gpui::Modifiers { platform: true, shift: true, ..Default::default() };
+        assert_eq!(key(&cmd_shift, &ctrl_r, true), None);
+        // A hotkey set to Cmd itself matches as pressed, and wins over a Ctrl hotkey the same press reads as.
+        let both = with(&["Ctrl+R", "Meta+R"]);
+        assert_eq!(key(&cmd, &both, true).as_deref(), Some("Ellipse"));
+        assert_eq!(key(&control, &both, true).as_deref(), Some("Rectangle"));
+        assert_eq!(key(&cmd, &with(&["", "Meta+R"]), true).as_deref(), Some("Ellipse"));
+        assert_eq!(HotkeyModifiers::cmd_as_ctrl_on(&cmd, true), HotkeyModifiers { control: true, ..NONE });
+        assert_eq!(HotkeyModifiers::cmd_as_ctrl_on(&cmd, false), HotkeyModifiers { meta: true, ..NONE });
     }
 
     #[test]
