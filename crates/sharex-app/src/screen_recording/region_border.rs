@@ -154,9 +154,47 @@ pub(crate) fn match_layer_monitor(region: PixelRect, cx: &App) -> Option<LayerMo
     Some(LayerMonitor {
         bounds: PixelRect::new(mon.bounds.x, mon.bounds.y, mon.bounds.width, mon.bounds.height),
         logical: mon.logical,
-        scale: mon.scale_factor.max(0.5),
+        scale: mon.pixels_per_point().max(0.5),
         display_id,
     })
+}
+
+/// Resolves the work area and desktop-pixels-per-point scale from an enumerated monitor list
+/// and optional desktop work-area overrides for `point` (in desktop pixels).
+pub(crate) fn desktop_screen_from_monitors(
+    monitors: &[sharex_capture::MonitorInfo],
+    work_areas: &[(crate::sys::DesktopRect, crate::sys::DesktopRect)],
+    point: (i32, i32),
+) -> Option<(crate::actions_toolbar::Rect, f32)> {
+    let mon = monitors
+        .iter()
+        .find(|m| m.bounds.contains(point.0, point.1))
+        .or_else(|| monitors.iter().find(|m| m.primary))
+        .or_else(|| monitors.first())?;
+    let bounds = (
+        mon.bounds.x,
+        mon.bounds.y,
+        mon.bounds.width as i32,
+        mon.bounds.height as i32,
+    );
+    let work = work_areas
+        .iter()
+        .find(|(b, _)| *b == bounds)
+        .map_or_else(
+            || crate::actions_toolbar::Rect::new(bounds.0, bounds.1, bounds.2, bounds.3),
+            |(_, w)| crate::actions_toolbar::Rect::new(w.0, w.1, w.2, w.3),
+        );
+    Some((work, mon.pixels_per_point().max(0.5)))
+}
+
+/// Returns the monitor work area and desktop-pixels-per-point scale at `point`.
+///
+/// Matches [`crate::actions_toolbar::placement`], including on mixed-scale macOS and Wayland
+/// desktops where all monitors share the largest output scale's pixel grid.
+pub(crate) fn desktop_screen_at(point: (i32, i32)) -> Option<(crate::actions_toolbar::Rect, f32)> {
+    let work_areas = crate::sys::monitor_work_areas();
+    let monitors = sharex_region::overlay::gpui_monitors().ok()?;
+    desktop_screen_from_monitors(&monitors, &work_areas, point)
 }
 
 /// Converts a physical desktop `region` (with 1px outer border) into monitor-local logical
@@ -249,9 +287,7 @@ impl RegionOutlineWindow {
         let frame_y = region.y.saturating_sub(BORDER_PIXELS);
         let frame_w = region.width.saturating_add((BORDER_PIXELS * 2) as u32) as i32;
         let frame_h = region.height.saturating_add((BORDER_PIXELS * 2) as u32) as i32;
-        let screens = crate::actions_toolbar::screens();
-        let scale = crate::actions_toolbar::screen_at(&screens, (frame_x, frame_y))
-            .map_or(1.0, |s| s.scale);
+        let scale = desktop_screen_at((frame_x, frame_y)).map_or(1.0, |(_, s)| s);
         let logical_size = size(px(frame_w as f32 / scale), px(frame_h as f32 / scale));
         let (bounds, display_id) =
             crate::actions_toolbar::placement((frame_x, frame_y), logical_size, cx)
@@ -393,6 +429,55 @@ mod tests {
         assert_eq!(
             second,
             Bounds::new(point(px(99.0), px(99.0)), size(px(402.0), px(302.0)))
+        );
+    }
+
+    #[test]
+    fn desktop_screen_uses_shared_desktop_grid_scale_on_mixed_scale_macos() {
+        let monitors = [
+            sharex_capture::MonitorInfo {
+                id: 1,
+                name: "Built-in Retina Display".into(),
+                primary: true,
+                bounds: sharex_capture::PixelRect {
+                    x: 0,
+                    y: 0,
+                    width: 3840,
+                    height: 2160,
+                },
+                scale_factor: 2.0,
+                logical: (0.0, 0.0, 1920.0, 1080.0),
+            },
+            sharex_capture::MonitorInfo {
+                id: 2,
+                name: "External 1080p".into(),
+                primary: false,
+                // On macOS, `sharex-capture` scales all monitor bounds by `max_scale` (2.0).
+                bounds: sharex_capture::PixelRect {
+                    x: 3840,
+                    y: 0,
+                    width: 3840,
+                    height: 2160,
+                },
+                scale_factor: 1.0,
+                logical: (1920.0, 0.0, 1920.0, 1080.0),
+            },
+        ];
+
+        let (work_primary, scale_primary) =
+            desktop_screen_from_monitors(&monitors, &[], (1000, 700)).unwrap();
+        assert_eq!(scale_primary, 2.0);
+        assert_eq!(
+            work_primary,
+            crate::actions_toolbar::Rect::new(0, 0, 3840, 2160)
+        );
+
+        let (work_secondary, scale_secondary) =
+            desktop_screen_from_monitors(&monitors, &[], (4240, 300)).unwrap();
+        assert_eq!(scale_secondary, 2.0);
+        assert_eq!(
+            work_secondary,
+            crate::actions_toolbar::Rect::new(3840, 0, 3840, 2160)
         );
     }
 }

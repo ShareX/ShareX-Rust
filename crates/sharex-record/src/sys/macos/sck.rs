@@ -10,7 +10,8 @@ use objc2::runtime::{AnyClass, AnyObject, NSObject, NSObjectProtocol};
 use objc2::{AnyThread, DefinedClass, define_class, msg_send, sel};
 use objc2_core_foundation::{CFString, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    CGDisplayBounds, CGDisplayPixelsHigh, CGDisplayPixelsWide, kCGColorSpaceSRGB,
+    CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayMode, CGDisplayPixelsHigh,
+    CGDisplayPixelsWide, kCGColorSpaceSRGB,
 };
 use objc2_core_media::{CMSampleBuffer, CMTimeMake};
 use objc2_core_video::kCVImageBufferYCbCrMatrix_ITU_R_709_2;
@@ -107,36 +108,53 @@ impl ShareableContent {
             let disp = array.objectAtIndex(i);
             let display_id: u32 = unsafe { msg_send![&*disp, displayID] };
             let bounds = CGDisplayBounds(display_id);
-            let pixel_width = CGDisplayPixelsWide(display_id) as u32;
-            let pixel_height = CGDisplayPixelsHigh(display_id) as u32;
+            // `CGDisplayPixelsWide`/`High` and `SCDisplay.width`/`height` report logical points on
+            // scaled Retina modes (#1506); read hardware backing pixels from `CGDisplayMode`.
+            let display_mode = CGDisplayCopyDisplayMode(display_id);
+            let mode_pixel_width = CGDisplayMode::pixel_width(display_mode.as_deref()) as u32;
+            let mode_pixel_height = CGDisplayMode::pixel_height(display_mode.as_deref()) as u32;
             let sc_width: isize = unsafe { msg_send![&*disp, width] };
             let sc_height: isize = unsafe { msg_send![&*disp, height] };
+            let point_width = if bounds.size.width > 0.0 {
+                bounds.size.width
+            } else {
+                sc_width.max(0) as f64
+            };
+            let point_height = if bounds.size.height > 0.0 {
+                bounds.size.height
+            } else {
+                sc_height.max(0) as f64
+            };
+            let pixel_width = if mode_pixel_width > 0 {
+                mode_pixel_width
+            } else {
+                let cg_width = CGDisplayPixelsWide(display_id) as u32;
+                if cg_width > 0 {
+                    cg_width
+                } else {
+                    sc_width.max(0) as u32
+                }
+            };
+            let pixel_height = if mode_pixel_height > 0 {
+                mode_pixel_height
+            } else {
+                let cg_height = CGDisplayPixelsHigh(display_id) as u32;
+                if cg_height > 0 {
+                    cg_height
+                } else {
+                    sc_height.max(0) as u32
+                }
+            };
             let info = MacDisplayInfo {
                 display_id,
                 bounds_points: PointRect::new(
                     bounds.origin.x,
                     bounds.origin.y,
-                    if bounds.size.width > 0.0 {
-                        bounds.size.width
-                    } else {
-                        sc_width.max(0) as f64
-                    },
-                    if bounds.size.height > 0.0 {
-                        bounds.size.height
-                    } else {
-                        sc_height.max(0) as f64
-                    },
+                    point_width,
+                    point_height,
                 ),
-                pixel_width: if pixel_width > 0 {
-                    pixel_width
-                } else {
-                    sc_width.max(0) as u32
-                },
-                pixel_height: if pixel_height > 0 {
-                    pixel_height
-                } else {
-                    sc_height.max(0) as u32
-                },
+                pixel_width,
+                pixel_height,
             };
             out.push((SendObj(disp), info));
         }
