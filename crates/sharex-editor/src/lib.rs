@@ -8,6 +8,7 @@ pub mod tools;
 pub mod view;
 mod overlays;
 pub mod cursors;
+mod drawn_cursors;
 pub mod font_picker;
 pub mod annotation_canvas;
 pub mod annotation_layers;
