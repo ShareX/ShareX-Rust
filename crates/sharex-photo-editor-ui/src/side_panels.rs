@@ -326,7 +326,7 @@ impl PhotoEditorWindow {
             }, cx);
             return;
         }
-        if e.modifiers.control {
+        if crate::menu_bar::ctrl_held(&e.modifiers) {
             let mask = channel.mask.deep_clone();
             doc.set_selection(Some(mask));
             doc.commit(tr(s::EditorCommands_LoadSelection));
@@ -470,7 +470,7 @@ impl PhotoEditorWindow {
             }, cx);
             return;
         }
-        if e.modifiers.control {
+        if crate::menu_bar::ctrl_held(&e.modifiers) {
             self.docs[i].doc.active_path = Some(ActivePath::Saved(n));
             self.run_panel(panel_commands::path_to_selection, window, cx);
             return;

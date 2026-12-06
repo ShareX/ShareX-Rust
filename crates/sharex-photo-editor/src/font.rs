@@ -147,11 +147,22 @@ pub fn families() -> &'static [String] {
             }
             return names;
         }
-        let mut names: Vec<String> = database().faces().filter_map(|f| f.families.first().map(|(n, _)| n.clone())).collect();
+        let mut names: Vec<String> = database()
+            .faces()
+            .filter_map(|f| f.families.first().map(|(n, _)| n.clone()))
+            .filter(|n| user_visible(n, cfg!(target_vendor = "apple")))
+            .collect();
         names.sort_by(|a, b| compare_ignore_case(a, b));
         names.dedup();
         names
     })
+}
+
+/// Whether a family is one the system lists. On macOS CoreText's family list (`SKFontManager.FontFamilies` there)
+/// leaves out the system's private families, whose names start with a dot (`.SF NS`, `.ADT Slab Numeric`) and which
+/// can't be asked for by name; the font database finds them in the system folders all the same.
+fn user_visible(family: &str, apple: bool) -> bool {
+    !(apple && family.starts_with('.'))
 }
 
 /// A string upper-cased as `OrdinalIgnoreCase` compares it: UTF-16 code units after a simple upper-casing.
@@ -937,6 +948,17 @@ fn push_reversed(pb: &mut PathBuilder, path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_private_families_are_not_listed() {
+        assert!(!user_visible(".ADT Slab Numeric", true));
+        assert!(!user_visible(".SF NS", true));
+        assert!(user_visible("Helvetica", true));
+        assert!(user_visible(".Odd Name", false));
+        if cfg!(target_vendor = "apple") {
+            assert!(families().iter().all(|f| !f.starts_with('.')));
+        }
+    }
 
     #[test]
     fn a_family_fontconfig_only_substitutes_is_not_installed() {

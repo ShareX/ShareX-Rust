@@ -47,6 +47,15 @@ pub(crate) fn target_screen(cx: &mut App) -> Option<sharex_ui::window_place::Tar
     })
 }
 
+/// After an editor window opens: on macOS ShareX becomes the active app (`Window.Activate`), so the editor takes the
+/// keyboard when it was opened from another process (`sharex -PhotoEditor`, #1523) or a hotkey over another app; a
+/// window macOS orders in doesn't activate its app. The other systems activate the new window themselves.
+pub(crate) fn bring_app_forward(cx: &mut App) {
+    if cfg!(target_os = "macos") {
+        cx.activate(true);
+    }
+}
+
 /// Runs `open` with [`target_screen`] once the current update returns: the Tools menu, the task list, the thumbnails
 /// and their shortcuts run inside the main window's update, where its screen can't be read.
 pub(crate) fn on_target_screen(cx: &mut App, open: impl FnOnce(Option<sharex_ui::window_place::TargetScreen>, &mut App) + 'static) {
@@ -65,6 +74,7 @@ pub fn open(files: Vec<PathBuf>, image: Option<image::RgbaImage>, task: Option<T
         let task = task.unwrap_or_else(|| AppState::get(cx).default_task_settings());
         let services = services(&task, cx);
         sharex_photo_editor_ui::show(services, files, image.map(|i| (i, Some("Screenshot".to_string()))), cx);
+        bring_app_forward(cx);
     });
 }
 
@@ -75,5 +85,6 @@ pub fn open_task(image: image::RgbaImage, task: &TaskSettings, done: impl FnOnce
     cx.defer(move |cx| {
         let services = services(&task, cx);
         sharex_photo_editor_ui::show_task(services, image, Some("Screenshot".to_string()), Box::new(done), cx);
+        bring_app_forward(cx);
     });
 }

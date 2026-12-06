@@ -295,8 +295,34 @@ pub fn command_for(keystroke: &gpui::Keystroke, editor: &PhotoEditorWindow, cx: 
 }
 
 /// Whether a keystroke is a gesture, as [`command_for`] matches them (the Pixel editor matches its own commands with
-/// it too).
+/// it too). On macOS Cmd also works where the gesture says Ctrl (D161), as in the main window: Cmd is the macOS
+/// shortcut key, and the C# editors take only Control there.
 pub fn keystroke_matches(g: &commands::Gesture, keystroke: &gpui::Keystroke, cx: &App) -> bool {
+    keystroke_is(g, keystroke, cx) || command_as_ctrl(keystroke, cfg!(target_os = "macos")).is_some_and(|k| keystroke_is(g, &k, cx))
+}
+
+/// Whether Ctrl is held for a click, a wheel turn or a key the editors read Ctrl from themselves: Ctrl, or on macOS
+/// Cmd as well (D161), since Control with a click is the macOS right click.
+pub fn ctrl_held(m: &gpui::Modifiers) -> bool {
+    ctrl_or_cmd(m, cfg!(target_os = "macos"))
+}
+
+fn ctrl_or_cmd(m: &gpui::Modifiers, macos: bool) -> bool {
+    m.control || (macos && m.platform)
+}
+
+/// The keystroke with Cmd read as Ctrl, on macOS (`macos`) when Cmd is held without Ctrl; `None` otherwise.
+fn command_as_ctrl(keystroke: &gpui::Keystroke, macos: bool) -> Option<gpui::Keystroke> {
+    let m = &keystroke.modifiers;
+    (macos && m.platform && !m.control).then(|| {
+        let mut k = keystroke.clone();
+        k.modifiers.platform = false;
+        k.modifiers.control = true;
+        k
+    })
+}
+
+fn keystroke_is(g: &commands::Gesture, keystroke: &gpui::Keystroke, cx: &App) -> bool {
     let m = &keystroke.modifiers;
     let mapper = cx.keyboard_mapper().clone();
     {
@@ -332,6 +358,29 @@ pub fn keystroke_matches(g: &commands::Gesture, keystroke: &gpui::Keystroke, cx:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cmd_holds_ctrl_for_clicks_on_macos_only() {
+        let m = |control, platform| gpui::Modifiers { control, platform, ..Default::default() };
+        assert!(ctrl_or_cmd(&m(false, true), true));
+        assert!(!ctrl_or_cmd(&m(false, true), false));
+        assert!(ctrl_or_cmd(&m(true, false), false));
+        assert!(!ctrl_or_cmd(&m(false, false), true));
+    }
+
+    /// D161: on macOS Cmd+Z reads as Ctrl+Z; Cmd with Ctrl, Cmd elsewhere and Ctrl alone stay as pressed.
+    #[test]
+    fn cmd_reads_as_ctrl_on_macos_only() {
+        let k = |s: &'static str| gpui::Keystroke::parse(s).unwrap();
+        let as_ctrl = command_as_ctrl(&k("cmd-shift-z"), true).unwrap();
+        assert_eq!(as_ctrl.key, "z");
+        assert!(as_ctrl.modifiers.control && as_ctrl.modifiers.shift && !as_ctrl.modifiers.platform);
+        assert!(command_as_ctrl(&k("cmd-z"), false).is_none());
+        assert!(command_as_ctrl(&k("ctrl-cmd-z"), true).is_none());
+        assert!(command_as_ctrl(&k("ctrl-z"), true).is_none());
+        let g = commands::parse("Ctrl+Shift+Z").unwrap();
+        assert!(commands::matches(&g, &as_ctrl.key, as_ctrl.modifiers.control, as_ctrl.modifiers.shift, as_ctrl.modifiers.alt, as_ctrl.modifiers.platform));
+    }
 
     #[gpui::test]
     fn the_text_box_flyout_is_122_by_94_for_cut_copy_and_paste(cx: &mut gpui::TestAppContext) {

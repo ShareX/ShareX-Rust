@@ -1314,7 +1314,7 @@ impl PhotoEditorWindow {
         let (x, y) = self.canvas_point(e.position);
         let notches = sharex_ui::wheel::notches(e.delta, e.modifiers.shift);
         let view = &mut self.docs[i].view;
-        match crate::wheel::wheel_action(notches, e.modifiers.control || e.modifiers.alt, e.modifiers.shift) {
+        match crate::wheel::wheel_action(notches, crate::menu_bar::ctrl_held(&e.modifiers) || e.modifiers.alt, e.modifiers.shift) {
             crate::wheel::WheelAction::Zoom(f) => view.zoom_at(view.zoom * f, (x as f64, y as f64)),
             crate::wheel::WheelAction::Pan(dx, dy) => view.pan = (view.pan.0 + dx, view.pan.1 + dy),
         }
@@ -1747,7 +1747,7 @@ impl Render for PhotoEditorWindow {
                     cx.stop_propagation();
                     v.menu_keys.keys.window_took_key();
                     v.end_text_editing_now(false, window, cx);
-                } else if k.key == "enter" && k.modifiers.control {
+                } else if k.key == "enter" && crate::menu_bar::ctrl_held(&k.modifiers) {
                     cx.stop_propagation();
                     v.menu_keys.keys.window_took_key();
                     v.end_text_editing_now(true, window, cx);

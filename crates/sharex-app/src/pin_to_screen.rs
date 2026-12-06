@@ -226,9 +226,9 @@ pub fn pin(image: RgbaImage, location: Option<(i32, i32)>, task: &TaskSettings, 
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         // A plain popup at exactly these desktop pixels, without Windows 11's frame.
-        crate::platform::make_menu_popup(window, true, Some((x, y, w, h)), cx);
-        // Kept on top at the floating level, as the toolbar or pin is after Stay on top is turned off and on again;
-        // otherwise at the normal level, so other windows can cover it.
+        crate::platform::make_popup(window, true, Some((x, y, w, h)), top_most, cx);
+        // On top, or at the normal level so other windows can cover it: on macOS the floating level, as after Stay
+        // on top is turned off and on again; on Windows `make_popup` above settles it after the update.
         crate::platform::set_topmost(window, top_most);
         // The same on X11 (nothing elsewhere): no frame, off the taskbar, on top, and moved to its place, which the
         // window manager doesn't take from GPUI (#1169).

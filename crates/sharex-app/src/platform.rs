@@ -63,6 +63,13 @@ pub fn show_window(window: &mut Window, cx: &App) {
 /// place take effect right after the current app update (`sys::place_popup`, #416); open the window on the display
 /// that holds `rect` (`display_id`) so it starts out close to it.
 pub fn make_menu_popup(window: &mut Window, activate: bool, rect: Option<(i32, i32, i32, i32)>, cx: &App) {
+    make_popup(window, activate, rect, true, cx);
+}
+
+/// [`make_menu_popup`] for a popup that is top-most only when `topmost` (the Actions toolbar and a pinned image with
+/// Stay on top off): on Windows the deferred move puts it `HWND_NOTOPMOST` instead, which a [`set_topmost`] call
+/// inside the update would lose, as the move comes after it. Elsewhere `topmost` is left to [`set_topmost`].
+pub fn make_popup(window: &mut Window, activate: bool, rect: Option<(i32, i32, i32, i32)>, topmost: bool, cx: &App) {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::Graphics::Dwm::{
@@ -89,14 +96,14 @@ pub fn make_menu_popup(window: &mut Window, activate: bool, rect: Option<(i32, i
             SetWindowLongPtrW(h, GWL_STYLE, (WS_POPUP | visible_bit) as isize);
             let rect = rect.or(have.then(|| (visible.left, visible.top, visible.right - visible.left, visible.bottom - visible.top)));
             // Activated with the move: an activation reports the modifier keys to GPUI, which fails inside the update.
-            crate::sys::place_popup(h as isize, rect, activate, cx);
+            crate::sys::place_popup(h as isize, rect, activate, topmost, cx);
             DwmSetWindowAttribute(h, DWMWA_NCRENDERING_POLICY as u32, &policy as *const _ as _, 4);
             DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR as u32, &none as *const u32 as _, 4);
             DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &corners as *const _ as _, 4);
         }
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = (window, activate, rect, cx);
+    let _ = (window, activate, rect, topmost, cx);
 }
 
 /// Makes a window a notification: a plain topmost popup at `rect` (desktop pixels: x, y, width, height) that never

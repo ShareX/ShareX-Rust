@@ -529,9 +529,9 @@ fn open(cx: &mut App) {
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         // A plain popup without Windows 11's frame, activated (`Activate()`), where GPUI placed it.
-        crate::platform::make_menu_popup(window, true, None, cx);
-        // Kept on top at the floating level, as the toolbar or pin is after Stay on top is turned off and on again;
-        // otherwise at the normal level, so other windows can cover it.
+        crate::platform::make_popup(window, true, None, topmost, cx);
+        // On top, or at the normal level so other windows can cover it: on macOS the floating level, as after Stay
+        // on top is turned off and on again; on Windows `make_popup` above settles it after the update.
         crate::platform::set_topmost(window, topmost);
         // The same on X11 (nothing elsewhere), as Avalonia's X11 backend gives a window without decorations and
         // `ShowInTaskbar="False"`: no frame, off the taskbar and the pager, above the others only with Stay on top. Its

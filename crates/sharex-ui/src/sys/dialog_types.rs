@@ -96,6 +96,15 @@ mod tests {
         assert_eq!(with_default_extension(PathBuf::from("/tmp/shot"), None), PathBuf::from("/tmp/shot"));
     }
 
+    /// D160: a JPEG saved from the macOS panel keeps the `.jpeg` the panel gives it (UTType's preferred extension); only a
+    /// name with no extension at all gets the type's own first one, `.jpg`.
+    #[test]
+    fn a_jpeg_chosen_in_the_panel_keeps_its_extension() {
+        let jpeg = FileType::new("JPEG", &["jpg", "jpeg", "jpe", "jfif"]);
+        assert_eq!(with_default_extension(PathBuf::from("/tmp/shot.jpeg"), Some(&jpeg)), PathBuf::from("/tmp/shot.jpeg"));
+        assert_eq!(with_default_extension(PathBuf::from("/tmp/shot"), Some(&jpeg)), PathBuf::from("/tmp/shot.jpg"));
+    }
+
     #[test]
     fn an_open_panel_is_limited_to_its_types_unless_one_lists_every_file() {
         let images = OpenOptions::file().file_types(vec![FileType::new("Images", &[".png", "JPG"]), FileType::new("JPEG", &["jpg", "jpeg"])]);

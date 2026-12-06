@@ -857,7 +857,7 @@ impl PixelEditorWindow {
                             }
                             let _ = up_view.update(cx, |v, cx| {
                                 if v.timeline.drag.is_some_and(|d| d.button == e.button) {
-                                    v.grid_release(e.modifiers.control, cx);
+                                    v.grid_release(sharex_photo_editor_ui::commands::ctrl_held(&e.modifiers), cx);
                                 }
                             });
                         });
