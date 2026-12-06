@@ -416,9 +416,14 @@ fn is_gpui_vsync_noise(file: Option<&str>, line: Option<u32>, message: &str) -> 
 /// out: macOS on every window close (61 lines in a few days), Windows around a drop (`windows_close.rs`). There is no
 /// window left to tell, so nothing is lost. Only that error is dropped, on every platform; "window not found" is
 /// GPUI's answer for an id it no longer has, so a live window never produces it, and any other error of the handler
-/// (a failure inside an observer, say) or of another handler still shows.
-fn is_removed_window_status_noise(message: &str) -> bool {
-    message.strip_prefix("handling active status change for window ").is_some_and(|rest| rest.ends_with(": window not found"))
+/// (a failure inside an observer, say) or of another handler still shows. It must come from GPUI's `window.rs`
+/// (`file`, the caller of its `log_err`: GPUI's records have no target of their own outside its own workspace), any
+/// version, so the same text from anywhere else is not dropped.
+fn is_removed_window_status_noise(file: Option<&str>, message: &str) -> bool {
+    let Some(file) = file else { return false };
+    let file = file.replace('\\', "/");
+    file.contains("/gpui-pre") && file.ends_with("/src/window.rs")
+        && message.strip_prefix("handling active status change for window ").is_some_and(|rest| rest.ends_with(": window not found"))
 }
 
 /// GPUI's error for a window event it dropped because the app was already being updated: on Windows, a native call
@@ -460,7 +465,7 @@ fn init_logger() {
                 return;
             }
             let message = record.args().to_string();
-            if is_gpui_vsync_noise(record.file(), record.line(), &message) || is_removed_window_status_noise(&message) {
+            if is_gpui_vsync_noise(record.file(), record.line(), &message) || is_removed_window_status_noise(record.file(), &message) {
                 return;
             }
             match guard_record(record.target(), record.level(), &message) {
@@ -599,14 +604,22 @@ mod tests {
 
     #[test]
     fn only_the_active_status_error_for_a_removed_window_is_dropped() {
+        let file = Some("/home/u/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.15/src/window.rs");
         let gone = "handling active status change for window WindowId(7v1): window not found";
-        assert!(super::is_removed_window_status_noise(gone));
+        assert!(super::is_removed_window_status_noise(file, gone));
+        // Windows' paths, and GPUI's macOS copy of the window code, are GPUI's too.
+        assert!(super::is_removed_window_status_noise(Some(r"C:\Users\a\.cargo\registry\src\x\gpui-pre-0.3.16\src\window.rs"), gone));
+        assert!(super::is_removed_window_status_noise(Some("/r/gpui-pre-apple-0.3.15/vendor/gpui/src/window.rs"), gone));
         // The same handler failing for a window that still exists, another handler, or another cause still logs.
-        assert!(!super::is_removed_window_status_noise("handling active status change for window WindowId(7v1): RefCell already borrowed"));
-        assert!(!super::is_removed_window_status_noise("handling active status change for window WindowId(7v1): window not found: more"));
-        assert!(!super::is_removed_window_status_noise("handling visibility change for window WindowId(7v1): window not found"));
-        assert!(!super::is_removed_window_status_noise("handling active status change: window not found"));
-        assert!(!super::is_removed_window_status_noise("window not found"));
+        assert!(!super::is_removed_window_status_noise(file, "handling active status change for window WindowId(7v1): RefCell already borrowed"));
+        assert!(!super::is_removed_window_status_noise(file, "handling active status change for window WindowId(7v1): window not found: more"));
+        assert!(!super::is_removed_window_status_noise(file, "handling visibility change for window WindowId(7v1): window not found"));
+        assert!(!super::is_removed_window_status_noise(file, "handling active status change: window not found"));
+        assert!(!super::is_removed_window_status_noise(file, "window not found"));
+        // The same text from another source, or from none, is not GPUI's.
+        assert!(!super::is_removed_window_status_noise(Some("crates/sharex-app/src/window.rs"), gone));
+        assert!(!super::is_removed_window_status_noise(Some("/r/gpui-pre-0.3.15/src/app.rs"), gone));
+        assert!(!super::is_removed_window_status_noise(None, gone));
     }
 
     #[test]
