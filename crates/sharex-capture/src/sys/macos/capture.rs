@@ -6,7 +6,11 @@ use image::RgbaImage;
 
 /// The display `display_id` (xcap's monitor id) as an upright RGBA image at the display's pixel size, without the
 /// pointer. `None` when the image can't be made, so the caller can fall back to xcap's.
+///
+/// `CGWindowListCreateImage` is deprecated in favour of ScreenCaptureKit; xcap's capture uses it too, and the move to
+/// ScreenCaptureKit is planned (`sys/macos/mod.rs`).
 #[cfg(target_os = "macos")]
+#[allow(deprecated)]
 pub(crate) fn display_image(display_id: u32) -> Option<RgbaImage> {
     use crate::sys::macos_windows::{list, pointer_window};
     use objc2_core_graphics::{CGDataProvider, CGDisplayBounds, CGImage, CGWindowImageOption, CGWindowListCreateImage, CGWindowListOption};
@@ -36,7 +40,7 @@ fn to_rgba(data: &[u8], width: usize, height: usize, bytes_per_row: usize) -> Op
     for row in data.chunks(bytes_per_row).take(height) {
         buffer.extend_from_slice(&row[..width * 4]);
     }
-    for bgra in buffer.chunks_exact_mut(4) {
+    for bgra in buffer.as_chunks_mut::<4>().0 {
         bgra.swap(0, 2);
     }
     RgbaImage::from_raw(width as u32, height as u32, buffer)

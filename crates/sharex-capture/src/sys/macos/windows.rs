@@ -37,8 +37,7 @@ pub(crate) fn app_window_ids(rows: &[WindowRow]) -> std::collections::HashSet<u3
 /// one, so everything below it leaves them all out.
 pub(crate) fn pointer_window(rows: &[WindowRow]) -> Option<u32> {
     rows.iter()
-        .filter(|r| r.owner == "Window Server" && r.layer > STATUS_LAYER && r.width >= 1.0 && r.height >= 1.0 && r.width <= POINTER_MAX && r.height <= POINTER_MAX)
-        .next_back()
+        .rfind(|r| r.owner == "Window Server" && r.layer > STATUS_LAYER && r.width >= 1.0 && r.height >= 1.0 && r.width <= POINTER_MAX && r.height <= POINTER_MAX)
         .map(|r| r.id)
 }
 
@@ -148,7 +147,7 @@ mod tests {
         assert_eq!(pointer_window(&rows), None);
         // Not the menu bar (24), a status item (25), another app's window, nor a big Window Server window.
         for r in [row(1, 24, "Window Server", 28.0, 40.0), row(2, 25, "Window Server", 28.0, 40.0), row(3, 2_147_483_630, "Dock", 28.0, 40.0), row(4, 2_147_483_630, "Window Server", 1920.0, 1080.0), row(5, 2_147_483_630, "Window Server", 0.0, 0.0)] {
-            assert_eq!(pointer_window(&[r.clone()]), None, "{r:?}");
+            assert_eq!(pointer_window(std::slice::from_ref(&r)), None, "{r:?}");
         }
         // Several candidates: the lowest, so all of them are left out.
         let rows = [row(7, 2_147_483_630, "Window Server", 28.0, 40.0), row(8, 100, "Window Server", 30.0, 30.0), row(9, 0, "Finder", 800.0, 600.0)];
