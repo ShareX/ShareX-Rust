@@ -129,15 +129,18 @@ pub fn is_registered_in(home: &Path, layout: Layout, browser: Browser, host: &Pa
     !targets.is_empty() && targets.iter().all(|m| points_at(m, browser, host))
 }
 
+/// Whether any manifest in any folder starts this host: after turning on failed part of the way, the box stays on
+/// while one does, so unticking can remove it.
+pub fn is_partly_registered_in(home: &Path, layout: Layout, browser: Browser, host: &Path) -> bool {
+    all_manifests(home, layout, browser).iter().any(|m| points_at(m, browser, host))
+}
+
 /// Removes the manifests from every folder (regular files only) and, when `on`, writes them again pointing at `host`,
-/// as the C# app removes the key before writing it. Turning on with no browser installed changes nothing and says so.
-/// Every file is tried, so one browser's folder refusing the write doesn't keep the others from being registered; the
-/// error names each file that failed, one per line.
+/// as the C# app removes the key before writing it. Turning on with no browser installed removes a manifest an
+/// earlier build left, writes nothing and says so. Every file is tried, so one browser's folder refusing the write
+/// doesn't keep the others from being registered; the error names each file that failed, one per line.
 pub fn set_in(home: &Path, layout: Layout, browser: Browser, host: &Path, on: bool) -> Result<(), String> {
     let targets = target_manifests(home, layout, browser);
-    if on && targets.is_empty() {
-        return Err(not_installed(browser).into());
-    }
     let mut errors = Vec::new();
     let mut not_removed = Vec::new();
     for manifest in all_manifests(home, layout, browser) {
@@ -148,7 +151,9 @@ pub fn set_in(home: &Path, layout: Layout, browser: Browser, host: &Path, on: bo
             not_removed.push(manifest);
         }
     }
-    if on {
+    if on && targets.is_empty() {
+        errors.insert(0, not_installed(browser).to_string());
+    } else if on {
         let contents = manifest_json(browser, host);
         for manifest in targets.iter().filter(|m| !not_removed.contains(m)) {
             if let Err(e) = write(manifest, &contents) {
@@ -204,6 +209,12 @@ fn current_host() -> Result<PathBuf, String> {
 pub fn enabled(layout: Layout, browser: Browser) -> bool {
     let (Some(home), Ok(host)) = (dirs::home_dir(), current_host()) else { return false };
     is_registered_in(&home, layout, browser, &host)
+}
+
+/// Whether any manifest for this browser starts this host (see [`is_partly_registered_in`]).
+pub fn partly_enabled(layout: Layout, browser: Browser) -> bool {
+    let (Some(home), Ok(host)) = (dirs::home_dir(), current_host()) else { return false };
+    is_partly_registered_in(&home, layout, browser, &host)
 }
 
 /// Registers or removes the host; the error is shown to the user. Turning off works without a host.
@@ -377,6 +388,29 @@ mod tests {
         assert!(error.starts_with(&format!("Writing {} failed", all[0].display())) && !error.contains('\n'), "{error}");
         assert!(all[2].is_file() && all[3].is_file());
         assert!(!is_registered_in(&home, layout, Browser::Chrome, host));
+        // Brave's and Edge's were written, so the box stays on and unticking removes them.
+        assert!(is_partly_registered_in(&home, layout, Browser::Chrome, host));
+        set_in(&home, layout, Browser::Chrome, host, false).unwrap();
+        assert!(!all[2].exists() && !all[3].exists());
+        assert!(!is_partly_registered_in(&home, layout, Browser::Chrome, host));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn turning_on_with_no_browser_removes_a_manifest_an_earlier_build_left() {
+        let layout = Layout::MacOs;
+        let home = temp_home("leftover");
+        let host = Path::new("/opt/ShareX/sharex-native-messaging-host");
+        // An earlier build wrote Firefox's manifest, which sits outside Firefox's own folder, before Firefox had run.
+        let firefox = &all_manifests(&home, layout, Browser::Firefox)[0];
+        std::fs::create_dir_all(firefox.parent().unwrap()).unwrap();
+        std::fs::write(firefox, manifest_json(Browser::Firefox, host)).unwrap();
+        assert!(target_manifests(&home, layout, Browser::Firefox).is_empty());
+        assert!(!is_registered_in(&home, layout, Browser::Firefox, host));
+        assert!(is_partly_registered_in(&home, layout, Browser::Firefox, host));
+        // Ticking says Firefox wasn't found, removes the manifest first and leaves the box off.
+        assert_eq!(set_in(&home, layout, Browser::Firefox, host, true).unwrap_err(), not_installed(Browser::Firefox));
+        assert!(!firefox.exists() && !is_partly_registered_in(&home, layout, Browser::Firefox, host));
         let _ = std::fs::remove_dir_all(&home);
     }
 

@@ -119,7 +119,9 @@ fn browser_card(browser: Browser, get: fn(&States) -> bool, set: fn(&mut States,
             Row::check(tr(check), move |cx| get(&state(cx)), move |on, cx| {
                 set(cx.default_global::<States>(), on);
                 if let Err(e) = integration::set_browser(browser, on) {
-                    if on {
+                    // The box goes back to off unless a manifest was written anyway (one browser's folder refused
+                    // it), so unticking can still remove what was written (D074).
+                    if on && !integration::browser_partly_enabled(browser) {
                         set(cx.default_global::<States>(), false);
                     }
                     let window = cx.active_window();
