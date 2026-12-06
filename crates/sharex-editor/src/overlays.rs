@@ -71,18 +71,39 @@ impl EditorView {
 
     /// `EditorContextMenu`.
     pub(crate) fn context_menu_element(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        use sharex_icons::app as i;
         let position = self.context_menu?;
+        let view = cx.entity();
+        let entries = self.context_menu_entries(cx);
+        let dismiss = view.clone();
+        Some(
+            gpui::deferred(
+                gpui::anchored().position(position).snap_to_window().child(Menu::new("editor-context-menu", entries, MenuStyle::Context).on_dismiss(
+                    move |_, cx| {
+                        dismiss.update(cx, |v, cx| {
+                            v.context_menu = None;
+                            cx.notify();
+                        })
+                    },
+                )),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
+    }
+
+    /// The entries of the context menu, with the gestures as the system names them (Cmd for Ctrl on macOS, #1575).
+    pub(crate) fn context_menu_entries(&self, cx: &mut Context<Self>) -> Vec<MenuEntry> {
+        use sharex_icons::app as i;
         let view = cx.entity();
         let has_selection = self.editor.selected().is_some();
         let has_annotations = !self.editor.document.annotations.is_empty();
         type Command = fn(&mut EditorView, &mut Window, &mut Context<EditorView>);
         let item = |icon: &'static str, label: &'static str, gesture: &'static str, f: Command| {
             let v = view.clone();
-            MenuEntry::item(Some(icon), label, Some(gesture), move |w, cx| v.update(cx, |this, cx| f(this, w, cx)))
+            MenuEntry::item(Some(icon), label, Some(&sharex_ui::keys::shortcut_text(gesture)), move |w, cx| v.update(cx, |this, cx| f(this, w, cx)))
         };
         let toggle_label = if self.toolbars_hidden { tr(s::MainViewModel_ShowToolbars) } else { tr(s::MainViewModel_HideToolbars) };
-        let entries = vec![
+        vec![
             item(i::UNDO, tr(s::EditorView_Undo), "Ctrl+Z", |v, w, cx| {
                 let c = v.editor.undo();
                 v.apply_changes(c, w, cx)
@@ -140,22 +161,7 @@ impl EditorView {
                 v.toolbars_hidden = !v.toolbars_hidden;
                 cx.notify();
             }),
-        ];
-        let dismiss = view.clone();
-        Some(
-            gpui::deferred(
-                gpui::anchored().position(position).snap_to_window().child(Menu::new("editor-context-menu", entries, MenuStyle::Context).on_dismiss(
-                    move |_, cx| {
-                        dismiss.update(cx, |v, cx| {
-                            v.context_menu = None;
-                            cx.notify();
-                        })
-                    },
-                )),
-            )
-            .with_priority(2)
-            .into_any_element(),
-        )
+        ]
     }
 
     /// The open dialog over the editor.

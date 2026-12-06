@@ -12,6 +12,21 @@ fn ctrl_held_on(m: &Modifiers, macos: bool) -> bool {
     m.control || (macos && m.platform)
 }
 
+/// A shortcut's text, or a tooltip that names one, as the shortcut key is called on this system: where Cmd does what
+/// Ctrl does (macOS, D161, D162) `Ctrl+S` reads `Cmd+S` and `Zoom (Ctrl + Wheel)` reads `Zoom (Cmd + Wheel)`; elsewhere
+/// the text is as it is. The key names in ShareX's own languages are `Ctrl` too, so no language is left out.
+pub fn shortcut_text(text: &str) -> std::borrow::Cow<'_, str> {
+    shortcut_text_on(text, crate::sys::CMD_IS_CTRL)
+}
+
+fn shortcut_text_on(text: &str, macos: bool) -> std::borrow::Cow<'_, str> {
+    if macos && text.contains("Ctrl") {
+        std::borrow::Cow::Owned(text.replace("Ctrl+", "Cmd+").replace("Ctrl + ", "Cmd + "))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
 /// Whether `key` (a GPUI key name) is the Delete key a list's `Keys.Delete` checks: Delete itself, or on macOS the key
 /// marked delete, which sends Backspace, as a Mac keyboard has Forward Delete only with fn. Backspace counts only on its
 /// own or with Shift (`m`): Cmd+Backspace is the Mac's Move to Trash, and Alt+Backspace deletes a word.
@@ -36,6 +51,25 @@ mod tests {
         assert!(ctrl_held_on(&cmd, true));
         assert!(!ctrl_held_on(&cmd, false));
         assert!(!ctrl_held_on(&shift, true));
+    }
+
+    #[test]
+    fn shortcut_text_names_cmd_on_macos_only() {
+        for (ctrl, cmd) in [
+            ("Ctrl+S", "Cmd+S"),
+            ("Ctrl+Shift+S", "Cmd+Shift+S"),
+            ("Save image (Ctrl+S)", "Save image (Cmd+S)"),
+            ("Zoom (Ctrl + Wheel)", "Zoom (Cmd + Wheel)"),
+            ("Zoom (Ctrl + Mausrad)", "Zoom (Cmd + Mausrad)"),
+            ("Rectangle (Ctrl+R, Q)", "Rectangle (Cmd+R, Q)"),
+        ] {
+            assert_eq!(shortcut_text_on(ctrl, true), cmd);
+            assert_eq!(shortcut_text_on(ctrl, false), ctrl);
+        }
+        // Other keys and words are left alone, and Escape stays.
+        for text in ["Escape", "Home", "PageUp", "Shift+Delete", "Alt+F4", "Control panel", "Ctrl"] {
+            assert_eq!(shortcut_text_on(text, true), text);
+        }
     }
 
     #[test]

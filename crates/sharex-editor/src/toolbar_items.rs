@@ -92,6 +92,8 @@ impl LayoutItem {
         }
         let name = tr(self.name);
         let header = if hotkeys.is_empty() { name.to_string() } else { format!("{name} ({})", hotkeys.join(", ")) };
+        // The hotkeys are saved as `Ctrl+...`; the tooltip names the shortcut key of the system (D161).
+        let header = sharex_ui::keys::shortcut_text(&header).into_owned();
         if self.kind == ItemKind::Builtin(ToolbarItem::ImageEffects) {
             tr(s::ToolbarCustomizationItemViewModel_FavoriteImageEffectsRightClick).replace("{0}", &header)
         } else {
