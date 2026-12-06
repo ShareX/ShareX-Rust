@@ -582,6 +582,14 @@ impl AnnotationLayers {
     }
 }
 
+#[cfg(test)]
+impl AnnotationLayers {
+    /// Where the layer of the annotations at rest (or under the one being edited) is painted.
+    pub(crate) fn below_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.below.as_ref().map(|l| l.bounds)
+    }
+}
+
 /// The layers of one frame, captured so painting does not borrow the canvas.
 #[derive(Clone, Default)]
 pub struct LayersFrame {

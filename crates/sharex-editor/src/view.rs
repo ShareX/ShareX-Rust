@@ -159,6 +159,8 @@ pub struct EditorView {
     layers: AnnotationLayers,
     effect_textures: EffectTextures,
     pub(crate) layer_dirty: bool,
+    /// Where the canvas was when the annotation layers last followed it.
+    layer_placement: Option<Placement>,
     pub(crate) stale: Vec<Arc<RenderImage>>,
     pub(crate) popup: Option<Popup>,
     pointer_down: bool,
@@ -228,7 +230,7 @@ pub(crate) enum InsertPlacement {
 }
 
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Placement {
     pub(crate) host: Bounds<Pixels>,
     pub(crate) origin: Point<Pixels>,
@@ -276,6 +278,7 @@ impl EditorView {
             layers: AnnotationLayers::default(),
             effect_textures: EffectTextures::default(),
             layer_dirty: true,
+            layer_placement: None,
             stale: Vec::new(),
             popup: None,
             color_picker: None,
@@ -1365,6 +1368,19 @@ impl EditorView {
         }
     }
 
+    /// Marks the annotation layers for drawing again when the canvas has moved since they were drawn: they are placed
+    /// in window coordinates, and a side panel's transition moves the canvas on every frame (#1516).
+    fn follow_canvas(&mut self, pl: Placement) {
+        if self.layer_placement.replace(pl) == Some(pl) {
+            return;
+        }
+        self.layer_dirty = true;
+        // While a text is typed the other shapes' layers are kept by a key that leaves the window position out.
+        if self.editor.editing_text().is_some() {
+            self.layers.clear(&mut self.stale);
+        }
+    }
+
     /// Renders the annotations of the visible image area at device resolution.
     fn ensure_layer(&mut self, pl: Placement, window: &Window) {
         if !self.layer_dirty {
@@ -1906,6 +1922,7 @@ impl Render for EditorView {
         }
         let pl = self.layout(window);
         self.ensure_tiles();
+        self.follow_canvas(pl);
         self.ensure_layer(pl, window);
         surface::drop_images(window, self.stale.drain(..));
 
@@ -2378,5 +2395,132 @@ impl EditorView {
         let (right, bottom) = (a.start.x + w, a.start.y + h);
         let changes = self.editor.expand_canvas_live(right, bottom);
         self.apply(changes, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::VisualTestContext;
+    use sharex_annotate::Point as P;
+    use std::time::Duration;
+
+    fn draw_frame(cx: &mut VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+    }
+
+    /// An editor with one rectangle drawn on its image, and, with `typing`, a text being typed.
+    fn editor(typing: bool, cx: &mut gpui::TestAppContext) -> (Entity<EditorView>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui::component::init(cx);
+            Theme::init(cx, sharex_theme::ThemeKind::Dark);
+        });
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let image = image::RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255]));
+            EditorView::new(image, EditorOptions::default(), EditorConfig::default(), cx)
+        });
+        view.update_in(cx, |v, window, cx| {
+            v.editor.set_tool(EditorTool::Rectangle);
+            v.editor.press(P::new(50.0, 50.0), Modifiers::default());
+            v.editor.drag(P::new(150.0, 120.0), Modifiers::default());
+            v.editor.release(P::new(150.0, 120.0), Modifiers::default());
+            if typing {
+                v.editor.set_tool(EditorTool::Text);
+                v.editor.press(P::new(200.0, 200.0), Modifiers::default());
+                v.editor.release(P::new(200.0, 200.0), Modifiers::default());
+                assert!(v.editor.editing_text().is_some());
+            }
+            v.layer_dirty = true;
+            window.refresh();
+            cx.notify();
+        });
+        draw_frame(cx);
+        (view, cx)
+    }
+
+    /// Where the annotations' layer is painted, from the image's corner.
+    fn layer_offset(view: &Entity<EditorView>, cx: &mut VisualTestContext) -> (f32, f32, f32) {
+        view.update(cx, |v, _| {
+            let layer = v.layers.below_bounds().expect("the annotations have a layer");
+            let origin = v.placement.origin;
+            (f32::from(layer.origin.x - origin.x), f32::from(layer.origin.y - origin.y), f32::from(origin.x))
+        })
+    }
+
+    /// Steps the running transition to its end, checking on every frame that the layer is where it was on the image.
+    /// Returns how far the image moved.
+    fn follow(
+        view: &Entity<EditorView>,
+        cx: &mut VisualTestContext,
+        before: (f32, f32, f32),
+        transition: fn(&mut PanelTransitions) -> &mut crate::transition::Transition,
+    ) -> f32 {
+        // The frame that sees the panel flip starts the transition.
+        cx.update(|window, _| window.refresh());
+        draw_frame(cx);
+        let mut positions = 0;
+        let mut last = before.2;
+        for step in 0..6 {
+            view.update(cx, |v, cx| {
+                transition(&mut v.anim).age(Duration::from_millis(55));
+                cx.notify();
+            });
+            draw_frame(cx);
+            let now = layer_offset(view, cx);
+            assert!((now.0 - before.0).abs() <= 1.0 && (now.1 - before.1).abs() <= 1.0, "step {step}: {before:?} {now:?}");
+            if (now.2 - last).abs() > 0.5 {
+                positions += 1;
+            }
+            last = now.2;
+        }
+        assert!(positions >= 3, "the canvas moved over several frames, not {positions}");
+        // At rest the same placement marks nothing.
+        view.update_in(cx, |v, window, _| {
+            assert!(!transition(&mut v.anim).animating());
+            assert!(!v.layer_dirty);
+            let pl = v.layout(window);
+            v.follow_canvas(pl);
+            assert!(!v.layer_dirty, "an idle frame marks the layer");
+        });
+        last - before.2
+    }
+
+    #[gpui::test]
+    fn the_annotations_follow_the_canvas_while_the_background_panel_moves(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor(false, cx);
+        for _open_then_close in 0..2 {
+            let before = layer_offset(&view, cx);
+            view.update(cx, |v, cx| v.toggle_background_panel(cx));
+            assert!(follow(&view, cx, before, |a| &mut a.background).abs() > 50.0);
+        }
+    }
+
+    #[gpui::test]
+    fn the_annotations_follow_the_canvas_while_the_effect_panel_moves(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor(false, cx);
+        let before = layer_offset(&view, cx);
+        let effect = sharex_imaging::effects::catalog().iter().find(|d| !d.immediate).expect("an effect with a panel");
+        view.update_in(cx, |v, window, cx| v.choose_effect(effect, window, cx));
+        assert!(follow(&view, cx, before, |a| &mut a.effect_panel) < -50.0);
+        let before = layer_offset(&view, cx);
+        view.update_in(cx, |v, window, cx| v.cancel_effect(window, cx));
+        assert!(follow(&view, cx, before, |a| &mut a.effect_panel) > 50.0);
+    }
+
+    #[gpui::test]
+    fn the_other_shapes_follow_the_canvas_while_a_text_is_typed(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor(true, cx);
+        let before = layer_offset(&view, cx);
+        view.update(cx, |v, cx| v.toggle_background_panel(cx));
+        follow(&view, cx, before, |a| &mut a.background);
+        // A window resize moves the canvas by whole pixels, which leaves the cached layers' keys the same.
+        let before = layer_offset(&view, cx);
+        let viewport = cx.update(|window, _| window.viewport_size());
+        cx.simulate_resize(size(viewport.width - px(200.0), viewport.height));
+        draw_frame(cx);
+        let now = layer_offset(&view, cx);
+        assert!(now.2 < before.2 - 50.0, "the canvas moved: {before:?} {now:?}");
+        assert!((now.0 - before.0).abs() <= 1.0 && (now.1 - before.1).abs() <= 1.0, "{before:?} {now:?}");
+        assert!(view.update(cx, |v, _| v.editor.editing_text().is_some()));
     }
 }
