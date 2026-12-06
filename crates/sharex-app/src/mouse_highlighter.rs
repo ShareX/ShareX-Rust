@@ -245,7 +245,7 @@ pub fn activate_on_startup(options: &MouseHighlighterOptions, cx: &mut App) {
 }
 
 fn start_failed(e: &anyhow::Error, cx: &mut App) {
-    let text = format!("{} {e}", tr(t::MouseHighlighter_StartFailed));
+    let text = format!("{} {}", tr(t::MouseHighlighter_StartFailed), sharex_core::text::sentence(&e.to_string()));
     sharex_ui::message_box::show_error(text, "ShareX".into(), |_| {}, cx);
 }
 

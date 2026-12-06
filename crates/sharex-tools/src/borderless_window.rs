@@ -101,6 +101,12 @@ pub fn backend() -> Option<&'static dyn Backend> {
     crate::sys::borderless_window::backend()
 }
 
+/// Whether this platform can make a window borderless at all: where it can't, the tool and its jobs aren't offered
+/// (D164, #1532).
+pub fn available() -> bool {
+    backend().is_some()
+}
+
 /// `MakeActiveWindowBorderless`: the foreground window, when there is one.
 pub fn foreground_window() -> Handle {
     crate::sys::borderless_window::foreground_window()

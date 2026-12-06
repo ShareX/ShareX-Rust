@@ -18,13 +18,11 @@ const WORKER_STACK_SIZE: usize = 8 * 1024 * 1024;
 
 /// Runs `work` on a thread of its own with a [`WORKER_STACK_SIZE`] stack and waits for it. GPUI's background
 /// executor runs on GCD's worker threads on macOS, whose 512 KB stack an import outgrows in a debug build (the zip
-/// reader and the settings' serde code), which ended ShareX with SIGILL. A panic in `work` goes on in the caller.
-fn on_large_stack<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
-    let worker = std::thread::Builder::new().name("settings transfer".into()).stack_size(WORKER_STACK_SIZE).spawn(work);
-    match worker {
-        Ok(handle) => handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-        Err(e) => panic!("cannot start the settings transfer thread: {e}"),
-    }
+/// reader and the settings' serde code), which ended ShareX with SIGILL. A panic in `work` goes on in the caller; a
+/// thread that can't be started is an error, which the export or import reports as its own.
+fn on_large_stack<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> std::io::Result<T> {
+    let handle = std::thread::Builder::new().name("settings transfer".into()).stack_size(WORKER_STACK_SIZE).spawn(work)?;
+    Ok(handle.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
 }
 
 /// `ExportSettings` and `ExportHistory`: both on, as in the view model.
@@ -234,7 +232,7 @@ fn export(cx: &mut App) {
         cx.update(|cx| set_busy(tr(m::ApplicationSettingsWindow_ExportingBackup).to_string(), cx));
         let target = path.clone();
         // The history is copied and the archive compressed here, not on the UI thread.
-        let result = cx.background_executor().spawn(async move { on_large_stack(move || transfer::export_archive(&target, entries, history_db.as_deref())) }).await;
+        let result = cx.background_executor().spawn(async move { on_large_stack(move || transfer::export_archive(&target, entries, history_db.as_deref())).map_err(sharex_core::settings::transfer::TransferError::from).and_then(|r| r) }).await;
         cx.update(|cx| match result {
             Ok(()) => set_status(tr(m::ApplicationSettingsWindow_BackupExportedTo).replace("{0}", &path.to_string_lossy()), cx),
             Err(e) => {
@@ -261,7 +259,7 @@ fn import(cx: &mut App) {
         }
         cx.update(|cx| set_busy(tr(m::ApplicationSettingsWindow_ImportingBackup).to_string(), cx));
         let source = path.clone();
-        let prepared = cx.background_executor().spawn(async move { on_large_stack(move || transfer::prepare_import(&source)) }).await;
+        let prepared = cx.background_executor().spawn(async move { on_large_stack(move || transfer::prepare_import(&source)).map_err(sharex_core::settings::transfer::TransferError::from).and_then(|r| r) }).await;
         cx.update(|cx| {
             let secrets = AppState::get(cx).secrets.clone();
             let result = prepared.and_then(|prepared| transfer::apply_import(AppState::get_mut(cx), prepared, secrets.as_ref()));
@@ -410,6 +408,6 @@ mod message_box_tests {
             let locals = [7u8; 2 * 1024 * 1024];
             std::hint::black_box(&locals)[12_345]
         });
-        assert_eq!(byte, 7);
+        assert_eq!(byte.unwrap(), 7);
     }
 }

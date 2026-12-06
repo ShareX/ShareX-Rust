@@ -32,3 +32,26 @@ pub fn magnifier_scroll_action_description(v: RegionCaptureMagnifierScrollAction
 pub fn enum_description(type_name: &str, value: &'static str) -> &'static str {
     describe(type_name, value)
 }
+
+/// `text` as a sentence of its own, its first letter upper case: an error's message (written as a clause, `not
+/// available on this platform`) after a translated sentence that ends with a full stop.
+pub fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clause_after_a_full_stop_starts_a_sentence() {
+        assert_eq!(sentence("not available on this platform"), "Not available on this platform");
+        assert_eq!(sentence("Already upper"), "Already upper");
+        assert_eq!(sentence("éclair"), "Éclair");
+        assert_eq!(sentence(""), "");
+    }
+}

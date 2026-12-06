@@ -7,7 +7,7 @@
 
 use sharex_imaging::effects::skia::{blur_pixmap, blur_reach};
 
-pub use crate::sys::mouse_highlighter::{MouseInput, Overlay, RawButtonEvent, INPUT_CAPACITY};
+pub use crate::sys::mouse_highlighter::{MouseInput, Overlay, RawButtonEvent, AVAILABLE, INPUT_CAPACITY};
 use tiny_skia::{Color, FillRule, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform};
 
 /// `MouseHighlightMode`.

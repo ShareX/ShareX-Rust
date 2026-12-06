@@ -23,6 +23,18 @@ pub(super) fn with_default_extension(path: PathBuf, t: Option<&FileType>) -> Pat
     }
 }
 
+/// The name a macOS save panel is given for the suggested `name` (#1524). The panel shows the name with the extension
+/// of the type it starts on after it, taking that extension off the name only when it is a declared type's: with a type
+/// macOS made up for an extension it doesn't know (`extension_is_dynamic`: the Photo editor's `.sxpe`, the settings
+/// backup's `.sxb`) the name showed it twice (`Untitled.sxpe.sxpe`), so the name goes without it and the panel adds it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) fn panel_name(name: &str, extension_is_dynamic: bool) -> &str {
+    match name.rfind('.') {
+        Some(dot) if extension_is_dynamic && dot > 0 => &name[..dot],
+        _ => name,
+    }
+}
+
 /// The extensions an open panel lets the user pick, which has one list where the Windows dialog has a choice of types:
 /// every extension of every type, lower case, each once. `None` (every file) for a folder picker, a picker without
 /// types, or one that lists every file (`*`) among its types, as choosing that type in the Windows dialog shows them all.
@@ -46,18 +58,23 @@ pub(super) fn save_extensions(types: &[FileType], suggested_name: Option<&str>) 
     unique(first.chain(rest).flat_map(|t| &t.extensions).filter(|e| *e != "*"))
 }
 
-/// macOS 15's save panel sometimes doubles the extension (`a.sql` comes back as `a.sql.s`, `a.txtx` as `a.txtx.txt`):
-/// the name without the extra one, as GPUI's own save prompt takes it off. A name with more dots
-/// (`ShareX-22.4.0-backup.sxb.sxb`) loses its last extension only when it is one of the dialog's `extensions`, given
-/// twice. Only asked on macOS 15 and later.
+/// macOS 15's save panel sometimes doubles the extension (`a.sql` comes back as `a.sql.s`,
+/// `ShareX-22.4.0-backup.sxb` as `ShareX-22.4.0-backup.sxb.sxb`): the name without the extra one, as GPUI's own save
+/// prompt takes it off. The last part goes when the part before it starts with it, whatever the case, and that part
+/// is one of the dialog's `extensions`, so `notes.2.2` or `a.b.b` stay as they are. A dialog without extensions keeps
+/// GPUI's rule for a name with two dots (`a.txtx.txt` comes back as `a.txtx`). Only asked on macOS 15 and later.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) fn without_doubled_extension(mut path: PathBuf, extensions: &[String]) -> PathBuf {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return path };
     let parts: Vec<&str> = name.split('.').collect();
     let doubled = match parts[..] {
-        [_, second, third] => !third.is_empty() && second.starts_with(third),
-        [.., second, third] if parts.len() > 3 => {
-            second.eq_ignore_ascii_case(third) && extensions.iter().any(|e| e.eq_ignore_ascii_case(third))
+        [.., before, last] if parts.len() >= 3 && !last.is_empty() => {
+            if extensions.is_empty() {
+                parts.len() == 3 && before.starts_with(last)
+            } else {
+                before.to_ascii_lowercase().starts_with(&last.to_ascii_lowercase())
+                    && extensions.iter().any(|e| e.eq_ignore_ascii_case(before))
+            }
         }
         _ => false,
     };
@@ -80,6 +97,16 @@ fn unique<'a>(extensions: impl Iterator<Item = &'a String>) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    /// A made-up type's extension is left to the panel, which shows it after the name (#1524); a declared type's stays.
+    #[test]
+    fn the_panel_adds_a_made_up_types_extension_itself() {
+        assert_eq!(panel_name("Untitled.sxpe", true), "Untitled");
+        assert_eq!(panel_name("ShareX-22.4.0-backup.sxb", true), "ShareX-22.4.0-backup");
+        assert_eq!(panel_name("Untitled.png", false), "Untitled.png");
+        assert_eq!(panel_name(".sxpe", true), ".sxpe");
+        assert_eq!(panel_name("Untitled", true), "Untitled");
+    }
+
     use super::*;
 
     #[test]
@@ -138,6 +165,20 @@ mod tests {
         assert_eq!(without_doubled_extension(PathBuf::from("/tmp/a.txtx.txt"), &none), PathBuf::from("/tmp/a.txtx"));
         assert_eq!(without_doubled_extension(PathBuf::from("/tmp/shot.png"), &none), PathBuf::from("/tmp/shot.png"));
         assert_eq!(without_doubled_extension(PathBuf::from("/tmp/shot.tar.gz"), &none), PathBuf::from("/tmp/shot.tar.gz"));
+    }
+
+    /// One rule for any number of dots: the part before the last is one of the dialog's extensions and starts with
+    /// the last, whatever the case.
+    #[test]
+    fn a_doubled_extension_goes_only_after_one_of_the_dialogs_extensions() {
+        let sql = vec!["sql".to_string()];
+        assert_eq!(without_doubled_extension(PathBuf::from("/tmp/a.sql.s"), &sql), PathBuf::from("/tmp/a.sql"));
+        assert_eq!(without_doubled_extension(PathBuf::from("/tmp/my.report.sql.s"), &sql), PathBuf::from("/tmp/my.report.sql"));
+        assert_eq!(without_doubled_extension(PathBuf::from("/tmp/A.SQL.s"), &sql), PathBuf::from("/tmp/A.SQL"));
+        let png = vec!["png".to_string()];
+        for kept in ["/tmp/notes.2.2", "/tmp/a.b.b", "/tmp/shot.png", "/tmp/a.png."] {
+            assert_eq!(without_doubled_extension(PathBuf::from(kept), &png), PathBuf::from(kept), "{kept}");
+        }
     }
 
     #[test]

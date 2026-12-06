@@ -7,6 +7,7 @@ pub mod auto_complete;
 pub mod border;
 pub mod code_menu;
 pub mod color_picker;
+pub mod close_shortcut;
 pub mod combo;
 pub mod date_picker;
 pub mod controls;
@@ -120,6 +121,7 @@ impl Theme {
         cx.set_global(Theme::new(kind));
         text_selection::init(cx);
         text_undo::init(cx);
+        close_shortcut::init(cx);
     }
 }
 

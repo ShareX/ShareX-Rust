@@ -845,7 +845,11 @@ impl Pages {
                     |c, v| c.screen_record_mouse_highlighter = v,
                     |e| e.recording_controls,
                 ),
-                mouse_highlighter_btn,
+            ]
+            .into_iter()
+            // It opens the Mouse highlighter page, which only platforms with the highlighter have (D164).
+            .chain(crate::menus::job_offered(sharex_core::enums::HotkeyType::MouseHighlighter).then_some(mouse_highlighter_btn))
+            .chain([
                 capture_check(
                     t,
                     m::TaskSettingsWindow_ShowRecordingTimer,
@@ -894,7 +898,8 @@ impl Pages {
                     |c, v| c.screen_record_duration = clamp_float_seconds(v, 0.0, 86400.0),
                     |e| e.duration_seconds,
                 ),
-            ],
+            ])
+            .collect(),
         )
         .search_terms(vec![
             s(m::TaskSettingsWindow_ScreenRecordingFPS),

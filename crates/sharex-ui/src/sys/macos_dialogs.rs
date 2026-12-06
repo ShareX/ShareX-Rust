@@ -11,7 +11,7 @@
 //! uniform type, it shows every file rather than hide some.
 
 use super::dialog_types::{
-    existing_directory, open_extensions, save_extensions, with_default_extension, without_doubled_extension,
+    existing_directory, open_extensions, panel_name, save_extensions, with_default_extension, without_doubled_extension,
 };
 use crate::open_dialog::{OpenOptions, OpenReceiver};
 use crate::save_dialog::{initial_type, FileType, SaveReceiver};
@@ -100,16 +100,20 @@ pub(crate) fn prompt_for_new_path(directory: &Path, suggested_name: Option<&str>
         if let Some(url) = existing_directory(&directory).and_then(NSURL::from_directory_path) {
             panel.setDirectoryURL(Some(&url));
         }
+        let extensions = save_extensions(&types, suggested_name.as_deref());
+        let content = (!extensions.is_empty()).then(|| content_types(&extensions, true, suggested_extension(suggested_name.as_deref()))).flatten();
         if let Some(name) = suggested_name.as_deref() {
-            panel.setNameFieldStringValue(&NSString::from_str(name));
+            // The panel starts on the suggested name's type, which `content_types` keeps even when it is made up.
+            let dynamic = content.is_some()
+                && suggested_extension(Some(name)).and_then(|e| UTType::typeWithFilenameExtension(&NSString::from_str(e))).is_some_and(|t| t.isDynamic());
+            panel.setNameFieldStringValue(&NSString::from_str(panel_name(name, dynamic)));
         }
         set_title(&panel, title.as_deref());
         panel.setCanCreateDirectories(true);
         // macOS 15 and later: the Format menu (`showsContentTypes`, gated above our macOS 13.4 deployment target),
         // and the doubled extension its panel sometimes gives back.
         let macos_15 = panel.respondsToSelector(sel!(setShowsContentTypes:));
-        let extensions = save_extensions(&types, suggested_name.as_deref());
-        if let Some(content) = (!extensions.is_empty()).then(|| content_types(&extensions, true, suggested_extension(suggested_name.as_deref()))).flatten() {
+        if let Some(content) = content {
             panel.setAllowedContentTypes(&content);
             if macos_15 {
                 panel.setShowsContentTypes(true);
