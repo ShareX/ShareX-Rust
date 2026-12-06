@@ -8,6 +8,7 @@ pub mod border;
 pub mod code_menu;
 pub mod color_picker;
 pub mod close_shortcut;
+pub mod edit_menu;
 pub mod combo;
 pub mod date_picker;
 pub mod controls;

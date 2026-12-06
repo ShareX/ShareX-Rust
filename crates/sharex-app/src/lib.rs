@@ -1093,6 +1093,8 @@ pub fn apply_language(cx: &mut App) {
     let code = language_code(AppState::get(cx).config.language);
     let selected = sharex_l10n::set_language(&code);
     log::info!("language: {selected}");
+    // The macOS Edit menu, in the new language (#1521).
+    sharex_ui::edit_menu::set(cx);
     cx.refresh_windows();
 }
 

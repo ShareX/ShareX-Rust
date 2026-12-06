@@ -66,6 +66,23 @@ pub fn close_key_window_like_close_button() {
     super::macos_window::perform_close_key_window();
 }
 
+/// Whether the system shows an application menu bar, where ShareX puts an Edit menu ([`crate::edit_menu`], #1521):
+/// macOS only.
+pub const HAS_APP_MENU_BAR: bool = cfg!(target_os = "macos");
+
+/// The Edit menu's Undo (`redo` false) or Redo for a system panel that is the key window (a save or open panel), whose
+/// text field would not get it from GPUI's menu. True when it went there; false, doing nothing, when the key window is
+/// ShareX's own or there is no menu bar.
+pub fn undo_in_system_panel(redo: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    return super::macos_window::undo_in_system_key_window(redo);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = redo;
+        false
+    }
+}
+
 /// Keeps a window above the others (`Topmost`). Like Avalonia, this does not activate it.
 pub fn set_topmost(window: &mut Window, topmost: bool) {
     #[cfg(windows)]
