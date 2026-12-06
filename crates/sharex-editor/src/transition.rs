@@ -19,6 +19,19 @@ pub(crate) const TOOLBARS: Duration = Duration::from_millis(200);
 /// The toolbars' slide distance (`translateY(-28px)` on the top one, `translateY(28px)` on the bottom one).
 pub(crate) const TOOLBAR_SLIDE: f32 = 28.0;
 
+/// The time the transitions read. Under test it stands still on each test's thread, so only `Transition::age` moves
+/// a transition and the time a slow machine spends drawing a frame doesn't finish it early (#1527).
+#[cfg(not(test))]
+fn now() -> Instant {
+    Instant::now()
+}
+
+#[cfg(test)]
+fn now() -> Instant {
+    thread_local! { static NOW: Instant = Instant::now(); }
+    NOW.with(|n| *n)
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Transition {
     open: bool,
@@ -41,7 +54,7 @@ impl Transition {
 
     /// Follows the panel's state; call it before reading the values in a frame.
     pub(crate) fn sync(&mut self, open: bool) {
-        self.sync_at(open, Instant::now());
+        self.sync_at(open, now());
     }
 
     fn sync_at(&mut self, open: bool, now: Instant) {
@@ -54,7 +67,7 @@ impl Transition {
 
     /// The progress of a property that takes `duration`: 0 closed, 1 open.
     pub(crate) fn value(&self, duration: Duration) -> f32 {
-        self.value_at(duration, Instant::now())
+        self.value_at(duration, now())
     }
 
     fn value_at(&self, duration: Duration, now: Instant) -> f32 {
@@ -72,7 +85,7 @@ impl Transition {
 
     /// Whether any of its properties is still moving, so the view should draw another frame.
     pub(crate) fn animating(&self) -> bool {
-        self.changed.is_some_and(|c| c.elapsed() < self.longest)
+        self.changed.is_some_and(|c| now().saturating_duration_since(c) < self.longest)
     }
 
     /// Whether the panel shows at all: open, or still closing.
