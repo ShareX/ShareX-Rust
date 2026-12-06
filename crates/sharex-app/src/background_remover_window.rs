@@ -232,11 +232,15 @@ impl BackgroundRemoverWindow {
 
     /// `OpenModelsFolder`: created first, then shown, and the list read again.
     fn open_models_folder(&mut self, cx: &mut Context<Self>) {
-        if let Err(e) = std::fs::create_dir_all(&self.models_folder) {
+        if !AppState::get(cx).paths.sandbox
+            && let Err(e) = std::fs::create_dir_all(&self.models_folder)
+        {
             log::warn!("creating the models folder failed: {e:#}");
             return;
         }
-        sharex_core::shell::open_path(&self.models_folder);
+        if self.models_folder.is_dir() {
+            sharex_core::shell::open_path(&self.models_folder);
+        }
         self.refresh_models(cx);
     }
 

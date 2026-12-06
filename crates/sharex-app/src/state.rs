@@ -79,7 +79,8 @@ impl AppState {
             secrets.migrate_fallback();
         }
         // Credentials an earlier build wrote into FileTypeRoutes.json move to the secret store.
-        if routes.snapshot().instances.iter().any(|i| sharex_uploaders::instances::has_inline_secrets(&i.settings))
+        if !paths.sandbox
+            && routes.snapshot().instances.iter().any(|i| sharex_uploaders::instances::has_inline_secrets(&i.settings))
             && let Err(e) = routes.update(|t| t.seal_inline_secrets(secrets.as_ref()))
         {
             log::warn!("{e}");
@@ -159,6 +160,46 @@ impl AppState {
     }
 }
 
+/// Temporary folder used in `-sandbox` mode for outputs that must be written to a file (such as screen recordings and
+/// URL downloads), keeping the user's personal folder untouched.
+///
+/// Allocated once per process under `std::env::temp_dir()` with an unguessable 64-bit random suffix and owner-only
+/// permissions (`0700` on Unix), never following pre-existing files or symlinks.
+pub(crate) fn sandbox_temp_folder() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| create_sandbox_temp_folder(&std::env::temp_dir())).clone()
+}
+
+fn create_sandbox_temp_folder(base: &std::path::Path) -> PathBuf {
+    use std::collections::hash_map::RandomState;
+    use std::hash::BuildHasher as _;
+
+    let pid = std::process::id();
+    for attempt in 0..32u32 {
+        let nonce = RandomState::new().hash_one((pid, attempt));
+        let candidate = base.join(format!("sharex-sandbox-{pid}-{nonce:016x}"));
+        match crate::sys::create_new_dir_owner_only(&candidate) {
+            Ok(()) => return candidate,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if sharex_core::sys::create_dir_all_owner_only(base).is_ok()
+                    && crate::sys::create_new_dir_owner_only(&candidate).is_ok()
+                {
+                    return candidate;
+                }
+                log::warn!("cannot create sandbox temp directory {}: {e}", candidate.display());
+                break;
+            }
+            Err(e) => {
+                log::warn!("cannot create sandbox temp directory {}: {e}", candidate.display());
+                break;
+            }
+        }
+    }
+    let nonce = RandomState::new().hash_one((pid, u32::MAX));
+    base.join(format!("sharex-sandbox-{pid}-{nonce:016x}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,5 +277,62 @@ mod tests {
         assert!(state.save_failure.is_some(), "expected save_uploaders failure to surface");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sandbox_load_and_save_write_nothing_to_personal_folder() {
+        let base = std::env::temp_dir().join(format!("sharex-app-state-sandbox-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let personal = base.join("ShareX");
+        let paths = AppPaths { personal_folder: personal.clone(), portable: false, sandbox: true };
+
+        let mut state = AppState::load(paths);
+        state.paths.create_folders(&state.screenshots_folder());
+        state.save();
+        state.save_uploaders();
+        assert_eq!(state.paths.log_file(), None);
+        assert_eq!(state.paths.sftp_known_hosts_file(), None);
+        assert!(!personal.exists(), "sandbox mode must not create {}", personal.display());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sandbox_temp_folder_uses_unguessable_owner_only_directory() {
+        let base = std::env::temp_dir().join(format!("sharex-sandbox-temp-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let dir_a = create_sandbox_temp_folder(&base);
+        let dir_b = create_sandbox_temp_folder(&base);
+        assert_ne!(dir_a, dir_b, "each allocation must pick an unguessable random suffix");
+        let name = dir_a.file_name().unwrap().to_string_lossy();
+        let prefix = format!("sharex-sandbox-{}-", std::process::id());
+        let suffix = name.strip_prefix(&prefix).expect("expected sharex-sandbox-<pid>-<hex>");
+        assert_eq!(suffix.len(), 16);
+        assert!(suffix.chars().all(|c| c.is_ascii_hexdigit()), "{suffix}");
+        assert!(dir_a.is_dir());
+
+        // `OnceLock` keeps the same per-process directory across calls.
+        assert_eq!(sandbox_temp_folder(), sandbox_temp_folder());
+        assert!(sandbox_temp_folder().is_dir());
+
+        // Atomic creation refuses pre-existing directories and symlinks.
+        let existing_err = crate::sys::create_new_dir_owner_only(&dir_a).unwrap_err();
+        assert_eq!(existing_err.kind(), std::io::ErrorKind::AlreadyExists);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let meta = std::fs::symlink_metadata(&dir_a).unwrap();
+            assert!(!meta.file_type().is_symlink());
+            assert_eq!(meta.permissions().mode() & 0o777, 0o700, "sandbox temp dir must be owner-only (0700)");
+
+            let link = base.join("precreated-link");
+            std::os::unix::fs::symlink(&dir_a, &link).unwrap();
+            let link_err = crate::sys::create_new_dir_owner_only(&link).unwrap_err();
+            assert_eq!(link_err.kind(), std::io::ErrorKind::AlreadyExists);
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

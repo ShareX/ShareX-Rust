@@ -205,8 +205,12 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
             let state = AppState::get(cx);
             let sub = sharex_core::task_helpers::get_screenshots_folder(&state.paths, &state.config, &TaskSettings::default(), &sharex_core::task_helpers::TaskMetadata::default());
             let folder = screenshots_folder_to_open(sub, state.screenshots_folder());
-            let _ = std::fs::create_dir_all(&folder);
-            tasks::open_path(&folder);
+            if !state.paths.sandbox {
+                let _ = std::fs::create_dir_all(&folder);
+            }
+            if folder.is_dir() {
+                tasks::open_path(&folder);
+            }
         }
         HotkeyType::DisableHotkeys => {
             let disabled = !AppState::get(cx).config.disable_hotkeys;
@@ -938,7 +942,14 @@ pub fn editor_services(task: &TaskSettings) -> sharex_editor::HostServices {
             let task = task.clone();
             std::rc::Rc::new(move |image, path, cx| {
                 // `SaveImageRequested`: the editor's file, or a new one named and placed as the task names a capture.
-                let path = path.unwrap_or_else(|| editor_new_file_path(&task, cx));
+                let path = match path {
+                    Some(path) => path,
+                    None if AppState::get(cx).paths.sandbox => {
+                        log::info!("Sandbox mode: skipped saving editor image to the screenshots folder");
+                        return None;
+                    }
+                    None => editor_new_file_path(&task, cx),
+                };
                 match save_image_creating_folder(&image, &path) {
                     Ok(()) => Some(path),
                     Err(e) => {
@@ -984,8 +995,11 @@ fn save_image_creating_folder(image: &image::RgbaImage, path: &std::path::Path) 
 /// saved to (`LastSaveDirectory`) or the file's own, with its name; the image is saved in the format the chosen name
 /// says. `done` gets the path, or `None` when the dialog was cancelled or the save failed.
 fn editor_save_image_dialog(image: image::RgbaImage, path: std::path::PathBuf, done: Box<dyn FnOnce(Option<std::path::PathBuf>, &mut App)>, cx: &mut App) {
+    let sandbox = AppState::get(cx).paths.sandbox;
     let folder = sharex_core::paths::last_save_directory().or_else(|| path.parent().map(std::path::Path::to_path_buf)).unwrap_or_default();
-    let _ = std::fs::create_dir_all(&folder);
+    if !sandbox {
+        let _ = std::fs::create_dir_all(&folder);
+    }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
     let receiver = sharex_ui::save_dialog::prompt_for_new_path(&folder, name.as_deref(), &sharex_ui::save_dialog::image_types(), cx);
     cx.spawn(async move |cx| {

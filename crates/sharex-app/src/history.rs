@@ -53,10 +53,19 @@ fn services(cx: &App) -> HistoryServices {
     }
 }
 
+/// The history database path (`AppPaths.HistoryFilePath`), or `None` in `-sandbox` mode so opening history never
+/// creates or mutates `History.db` inside the user's personal folder.
+fn history_db_path(paths: &sharex_core::AppPaths) -> Option<std::path::PathBuf> {
+    (!paths.sandbox).then(|| paths.history_file())
+}
+
 pub fn open_history(cx: &mut App) {
     let state = AppState::get(cx);
+    let Some(db) = history_db_path(&state.paths) else {
+        log::info!("Sandbox mode: history is disabled");
+        return;
+    };
     let settings = state.config.history_settings.clone();
-    let db = state.paths.history_file();
     let services = services(cx);
     let result = sharex_history_ui::open_history_window(db, settings, services, |s, cx| AppState::get_mut(cx).config.history_settings = s, cx);
     if let Err(e) = result {
@@ -66,8 +75,11 @@ pub fn open_history(cx: &mut App) {
 
 pub fn open_image_history(cx: &mut App) {
     let state = AppState::get(cx);
+    let Some(db) = history_db_path(&state.paths) else {
+        log::info!("Sandbox mode: image history is disabled");
+        return;
+    };
     let settings = state.config.image_history_settings.clone();
-    let db = state.paths.history_file();
     let services = services(cx);
     let result = sharex_history_ui::open_image_history_window(db, settings, services, |s, cx| AppState::get_mut(cx).config.image_history_settings = s, cx);
     if let Err(e) = result {
@@ -77,7 +89,10 @@ pub fn open_image_history(cx: &mut App) {
 
 /// `TaskHelpers.OpenStats`: the Share button runs the default task's after capture tasks on the picture of the page.
 pub fn open_stats(cx: &mut App) {
-    let db = AppState::get(cx).paths.history_file();
+    let Some(db) = history_db_path(&AppState::get(cx).paths) else {
+        log::info!("Sandbox mode: history stats are disabled");
+        return;
+    };
     let share: sharex_history_ui::ShareImage = Rc::new(|image, cx| {
         let task = AppState::get(cx).default_task_settings();
         let metadata = sharex_core::task_helpers::TaskMetadata { process_name: Some("ShareX".into()), ..Default::default() };
@@ -117,5 +132,14 @@ mod tests {
 
         let err = download_preview_image(None, "http://127.0.0.1:1/shot.png", Arc::new(AtomicBool::new(true))).unwrap_err();
         assert!(err.to_string().contains("cancelled"));
+    }
+
+    #[test]
+    fn sandbox_mode_has_no_history_db_path() {
+        let dir = std::path::PathBuf::from("/tmp/sharex-history-sandbox");
+        let sandbox = sharex_core::AppPaths { personal_folder: dir.clone(), portable: false, sandbox: true };
+        assert_eq!(super::history_db_path(&sandbox), None);
+        let normal = sharex_core::AppPaths { sandbox: false, ..sandbox };
+        assert_eq!(super::history_db_path(&normal), Some(dir.join("History.db")));
     }
 }
