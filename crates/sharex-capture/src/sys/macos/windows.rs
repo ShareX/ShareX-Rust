@@ -82,7 +82,7 @@ fn list() -> Option<Vec<WindowRow>> {
             // The bounds are a rectangle's dictionary representation; anything else gives no area.
             let b = b.downcast_ref::<CFDictionary>()?;
             // SAFETY: `b` is a live CFDictionary, and `rect` is a rectangle to fill.
-            unsafe { CGRectMakeWithDictionaryRepresentation(b, &mut rect) }.then_some(())
+            unsafe { CGRectMakeWithDictionaryRepresentation(Some(b), &mut rect) }.then_some(())
         });
         let (width, height) = if bounds.is_some() { (rect.size.width, rect.size.height) } else { (0.0, 0.0) };
         rows.push(WindowRow { id: id as u32, layer, owner, width, height });
