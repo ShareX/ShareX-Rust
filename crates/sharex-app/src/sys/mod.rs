@@ -43,6 +43,10 @@ pub mod startup;
 /// are the `CGDirectDisplayID`. Elsewhere they are unrelated numbers.
 pub const DISPLAY_IDS_ARE_CAPTURE_IDS: bool = cfg!(target_os = "macos");
 
+/// Whether the English labels that name the screen color picker's Ctrl+click say Cmd: on macOS the picker takes
+/// Cmd+click, as the system turns Ctrl+click into a right click (D172). Elsewhere they say Ctrl.
+pub const CMD_CLICK_LABELS: bool = cfg!(target_os = "macos");
+
 /// Makes ShareX the active app after it opens a window (`Window.Activate`): macOS doesn't activate an app for a
 /// window it orders in, so an editor opened from another process or over another app would miss the keyboard.
 #[cfg(target_os = "macos")]
