@@ -805,8 +805,9 @@ pub fn set_cursor_position(x: i32, y: i32) -> bool {
     }
 }
 
-/// The visible mouse cursor as an image and the desktop pixel its top left goes to (Windows). `screenshot` supplies
-/// the pixels under it, which the inverting parts of monochrome cursors (the text cursor) are drawn over.
+/// The visible mouse cursor as an image and the desktop pixel its top left goes to (Windows, macOS). `screenshot`
+/// supplies the pixels under it, which the inverting parts of monochrome cursors (the text cursor) are drawn over on
+/// Windows; macOS draws the cursor as the system shows it.
 pub fn cursor_image(screenshot: Option<&Screenshot>) -> Option<(RgbaImage, (i32, i32))> {
     #[cfg(target_os = "windows")]
     {
@@ -820,7 +821,12 @@ pub fn cursor_image(screenshot: Option<&Screenshot>) -> Option<(RgbaImage, (i32,
         };
         sys::windows::cursor_image(&background)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = screenshot;
+        sys::macos_cursor::cursor_image()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = screenshot;
         None

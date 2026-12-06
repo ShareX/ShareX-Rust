@@ -25,10 +25,11 @@ x11rb = { version = "0.13", default-features = false, features = ["randr", "xtes
 [target.'cfg(target_os = "macos")'.dependencies]
 # Scrolling capture's input: Quartz events for the keys and the wheel, and `NSRunningApplication` to bring the
 # target's app forward (the versions `sharex-record` and GPUI's dependencies already build).
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGEvent", "CGEventTypes", "CGRemoteOperation", "CGGeometry", "CGWindow", "CGImage", "CGDataProvider", "CGDirectDisplay"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColorSpace", "CGContext", "CGEvent", "CGEventTypes", "CGRemoteOperation", "CGGeometry", "CGWindow", "CGImage", "CGDataProvider", "CGDirectDisplay"] }
 # The window list's layers (#1509): the dictionaries `CGWindowListCopyWindowInfo` returns (the version xcap builds).
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFString"] }
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "NSRunningApplication"] }
+# The system cursor as an image for Show cursor (#1570): `NSCursor`, its `NSImage` as a `CGImage` drawn into a bitmap context.
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "libc", "NSRunningApplication", "NSCursor", "NSImage", "NSImageRep", "NSGraphicsContext", "objc2-core-graphics"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # HDR screenshot colour correction: DXGI Desktop Duplication of HDR displays, D3D11 to read the frame back, WIC's tone

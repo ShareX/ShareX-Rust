@@ -39,6 +39,11 @@ pub(crate) mod macos_windows;
 #[path = "macos/capture.rs"]
 pub(crate) mod macos_capture;
 
+/// The mouse cursor as an image (macOS, #1570); the module's pure parts are also built for the tests on every system.
+#[cfg(any(target_os = "macos", test))]
+#[path = "macos/cursor.rs"]
+pub(crate) mod macos_cursor;
+
 /// The ids of the app windows on screen (macOS layers from the normal one to below the Dock, #1509); `None` where every window xcap lists is one, or when
 /// the list can't be read.
 #[cfg(target_os = "macos")]
