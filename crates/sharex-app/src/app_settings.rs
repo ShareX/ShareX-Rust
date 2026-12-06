@@ -128,12 +128,29 @@ fn reset_thumbnail_size(config: &mut settings::ApplicationConfig) {
     config.thumbnail_size = settings::ApplicationConfig::default().thumbnail_size;
 }
 
-fn hotkey_type_names() -> Vec<SharedString> {
-    HotkeyType::ALL.iter().map(|h| SharedString::from(text::hotkey_type_description(*h))).collect()
+fn tray_action(label: sharex_l10n::Key, get: fn(&settings::ApplicationConfig) -> HotkeyType, set: fn(&mut settings::ApplicationConfig, HotkeyType), cx: &App) -> Row {
+    let jobs = tray_jobs(get(&AppState::get(cx).config));
+    let names = jobs.iter().map(|h| SharedString::from(text::hotkey_type_description(*h))).collect();
+    let shown = jobs.clone();
+    Row::combo(
+        tr(label),
+        names,
+        move |cx| {
+            let job = get(&AppState::get(cx).config);
+            shown.iter().position(|j| *j == job).unwrap_or(0)
+        },
+        move |i, cx| {
+            if let Some(&job) = jobs.get(i) {
+                set(&mut AppState::get_mut(cx).config, job);
+            }
+        },
+    )
 }
 
-fn tray_action(label: sharex_l10n::Key, get: fn(&settings::ApplicationConfig) -> HotkeyType, set: fn(&mut settings::ApplicationConfig, HotkeyType)) -> Row {
-    Row::combo(tr(label), hotkey_type_names(), move |cx| get(&AppState::get(cx).config).index(), move |i, cx| set(&mut AppState::get_mut(cx).config, HotkeyType::ALL[i]))
+/// The jobs a tray click offers: those that run on this system (D164), and `current`, so a job set elsewhere still
+/// shows.
+fn tray_jobs(current: HotkeyType) -> Vec<HotkeyType> {
+    HotkeyType::ALL.iter().copied().filter(|j| crate::menus::job_offered(*j) || *j == current).collect()
 }
 
 /// The personal folder path being edited on the Paths page (`PersonalFolderPath`), read from `PersonalPath.cfg`
@@ -312,9 +329,9 @@ pub fn pages(cx: &App) -> Vec<Page> {
                 Card::new(
                     tr(m::ApplicationSettingsWindow_TrayActions),
                     vec![
-                        tray_action(m::ApplicationSettingsWindow_OnTrayIconDoubleLeftClickLabel, |c| c.tray_left_double_click_action, |c, v| c.tray_left_double_click_action = v),
-                        tray_action(m::ApplicationSettingsWindow_OnTrayIconLeftClickLabel, |c| c.tray_left_click_action, |c, v| c.tray_left_click_action = v),
-                        tray_action(m::ApplicationSettingsWindow_OnTrayIconMiddleClickLabel, |c| c.tray_middle_click_action, |c, v| c.tray_middle_click_action = v),
+                        tray_action(m::ApplicationSettingsWindow_OnTrayIconDoubleLeftClickLabel, |c| c.tray_left_double_click_action, |c, v| c.tray_left_double_click_action = v, cx),
+                        tray_action(m::ApplicationSettingsWindow_OnTrayIconLeftClickLabel, |c| c.tray_left_click_action, |c, v| c.tray_left_click_action = v, cx),
+                        tray_action(m::ApplicationSettingsWindow_OnTrayIconMiddleClickLabel, |c| c.tray_middle_click_action, |c, v| c.tray_middle_click_action = v, cx),
                         Row::button(tr(m::ApplicationSettingsWindow_EditQuickTaskMenu), |_, cx| crate::quick_task_menu_editor::open(cx)),
                     ],
                 )
@@ -904,5 +921,19 @@ mod increment_tests {
         let Row::Size { width, height, .. } = thumbnail_size_row() else { panic!("the thumbnail size is a size row") };
         assert_eq!((width.step.to_string(), height.step.to_string()), ("1.0".into(), "1.0".into()));
         assert!(width.read_back && height.read_back);
+    }
+}
+
+#[cfg(test)]
+mod tray_action_tests {
+    use super::*;
+
+    /// A tray click offers only the jobs that run here (D164), and keeps the one set now so it still shows (#1532).
+    #[test]
+    fn a_tray_click_offers_the_jobs_that_run_here_and_the_one_set() {
+        assert!(tray_jobs(HotkeyType::RectangleRegion).iter().all(|j| crate::menus::job_offered(*j)));
+        for job in HotkeyType::ALL.iter() {
+            assert!(tray_jobs(*job).contains(job), "{job:?}");
+        }
     }
 }
