@@ -131,11 +131,12 @@ mod tests {
         assert_eq!(first.owner, "Finder");
     }
 
-    /// The real list: every kept window is on layer 0, and the menu bar is never among them.
+    /// The real list: every kept window is on layer 0, and the menu bar is never among them. Without a login session
+    /// (an SSH shell, a CI job) the Window Server gives no list, and there is nothing to check.
     #[cfg(target_os = "macos")]
     #[test]
     fn the_real_window_list_keeps_no_system_window() {
-        let rows = super::list().expect("the window list can be read");
+        let Some(rows) = super::list() else { return };
         let ids = on_screen_app_window_ids().unwrap();
         for r in rows.iter().filter(|r| ids.contains(&r.id)) {
             assert_eq!(r.layer, 0, "{r:?}");
