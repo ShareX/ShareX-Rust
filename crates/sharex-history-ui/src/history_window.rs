@@ -997,7 +997,7 @@ impl HistoryView {
                 crate::menu::copy_image(self);
                 true
             }
-            "delete" => {
+            k if sharex_ui::keys::delete_key(k) => {
                 self.confirm_delete(m.shift, window, cx);
                 true
             }

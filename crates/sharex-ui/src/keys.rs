@@ -12,6 +12,16 @@ fn ctrl_held_on(m: &Modifiers, macos: bool) -> bool {
     m.control || (macos && m.platform)
 }
 
+/// Whether `key` (a GPUI key name) is the Delete key a list's `Keys.Delete` checks: Delete itself, or on macOS the key
+/// marked delete, which sends Backspace, as a Mac keyboard has Forward Delete only with fn.
+pub fn delete_key(key: &str) -> bool {
+    delete_key_on(key, cfg!(target_os = "macos"))
+}
+
+fn delete_key_on(key: &str, macos: bool) -> bool {
+    key == "delete" || (macos && key == "backspace")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -25,5 +35,13 @@ mod tests {
         assert!(ctrl_held_on(&cmd, true));
         assert!(!ctrl_held_on(&cmd, false));
         assert!(!ctrl_held_on(&shift, true));
+    }
+
+    #[test]
+    fn the_mac_delete_key_counts_as_delete_on_macos_only() {
+        assert!(delete_key_on("delete", false) && delete_key_on("delete", true));
+        assert!(delete_key_on("backspace", true));
+        assert!(!delete_key_on("backspace", false));
+        assert!(!delete_key_on("d", true));
     }
 }
