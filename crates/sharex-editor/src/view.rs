@@ -1614,7 +1614,7 @@ impl EditorView {
             .chevron_margin(8.0, 4.0)
             .min_width(80.0)
             .open(zoom_open)
-            .tooltip(tr(s::EditorView_ZoomCtrlWheel))
+            .tooltip(sharex_ui::keys::shortcut_text(tr(s::EditorView_ZoomCtrlWheel)).into_owned())
             .on_click(cx.listener(|v, _, _, cx| {
                 v.popup = if v.popup == Some(Popup::Zoom) { None } else { Some(Popup::Zoom) };
                 cx.notify();
@@ -1712,13 +1712,13 @@ impl EditorView {
             .child(zoom)
             .child(div().mx(px(4.0)).h(px(38.0)).child(v_separator(&p).h(px(38.0))))
             .children(self.shows_task_buttons().then(|| task_buttons(self.task.is_some(), cx)))
-            .child(IconButton::new("copy", sharex_icons::app::CLIPBOARD).tooltip(tr(s::EditorView_CopyimagetoclipboardCtrlC)).on_click(cx.listener(|v, _, window, cx| v.copy_to_clipboard(window, cx))))
-            .child(IconButton::new("save", sharex_icons::app::SAVE).tooltip(tr(s::EditorView_SaveimageCtrlS)).on_click(cx.listener(|v, _, window, cx| v.save(false, window, cx))))
-            .child(IconButton::new("save-as", sharex_icons::app::SAVE_AS).tooltip(tr(s::EditorView_SaveimageasEllipsisCtrlShiftS)).on_click(cx.listener(|v, _, window, cx| v.save(true, window, cx))))
+            .child(IconButton::new("copy", sharex_icons::app::CLIPBOARD).tooltip(sharex_ui::keys::shortcut_text(tr(s::EditorView_CopyimagetoclipboardCtrlC)).into_owned()).on_click(cx.listener(|v, _, window, cx| v.copy_to_clipboard(window, cx))))
+            .child(IconButton::new("save", sharex_icons::app::SAVE).tooltip(sharex_ui::keys::shortcut_text(tr(s::EditorView_SaveimageCtrlS)).into_owned()).on_click(cx.listener(|v, _, window, cx| v.save(false, window, cx))))
+            .child(IconButton::new("save-as", sharex_icons::app::SAVE_AS).tooltip(sharex_ui::keys::shortcut_text(tr(s::EditorView_SaveimageasEllipsisCtrlShiftS)).into_owned()).on_click(cx.listener(|v, _, window, cx| v.save(true, window, cx))))
             // Pin, print and upload are the host's (disabled in the standalone editor, as in ShareX).
-            .child(IconButton::new("pin", sharex_icons::app::PIN).disabled(self.config.services.pin.is_none()).tooltip(tr(s::EditorView_PinimagetoscreenCtrlP)).on_click(cx.listener(|v, _, window, cx| v.hand_to_host(crate::file_menu::HostAction::Pin, window, cx))))
-            .child(IconButton::new("print", sharex_icons::app::PRINTER).disabled(self.config.services.print.is_none()).tooltip(tr(s::EditorView_PrintimageEllipsisCtrlShiftP)).on_click(cx.listener(|v, _, window, cx| v.hand_to_host(crate::file_menu::HostAction::Print, window, cx))))
-            .child(IconButton::new("upload", sharex_icons::app::CLOUD_UPLOAD).disabled(self.config.services.upload.is_none()).tooltip(tr(s::EditorView_UploadimageCtrlU)).on_click(cx.listener(|v, _, window, cx| v.hand_to_host(crate::file_menu::HostAction::Upload, window, cx))))
+            .child(IconButton::new("pin", sharex_icons::app::PIN).disabled(self.config.services.pin.is_none()).tooltip(sharex_ui::keys::shortcut_text(tr(s::EditorView_PinimagetoscreenCtrlP)).into_owned()).on_click(cx.listener(|v, _, window, cx| v.hand_to_host(crate::file_menu::HostAction::Pin, window, cx))))
+            .child(IconButton::new("print", sharex_icons::app::PRINTER).disabled(self.config.services.print.is_none()).tooltip(sharex_ui::keys::shortcut_text(tr(s::EditorView_PrintimageEllipsisCtrlShiftP)).into_owned()).on_click(cx.listener(|v, _, window, cx| v.hand_to_host(crate::file_menu::HostAction::Print, window, cx))))
+            .child(IconButton::new("upload", sharex_icons::app::CLOUD_UPLOAD).disabled(self.config.services.upload.is_none()).tooltip(sharex_ui::keys::shortcut_text(tr(s::EditorView_UploadimageCtrlU)).into_owned()).on_click(cx.listener(|v, _, window, cx| v.hand_to_host(crate::file_menu::HostAction::Upload, window, cx))))
     }
 }
 
@@ -1852,10 +1852,10 @@ impl ToolbarHost for EditorView {
         let v3 = view.clone();
         let v4 = view.clone();
         let mut entries = vec![
-            MenuEntry::item(Some(sharex_icons::app::FILE_ADD), tr(s::AnnotationToolbar_NewEllipsis), Some("Ctrl+N"), move |w, cx| {
+            MenuEntry::item(Some(sharex_icons::app::FILE_ADD), tr(s::AnnotationToolbar_NewEllipsis), Some(&sharex_ui::keys::shortcut_text("Ctrl+N")), move |w, cx| {
                 v4.update(cx, |v, cx| v.open_new_image_dialog(w, cx))
             }),
-            MenuEntry::item(Some(sharex_icons::app::FOLDER_OPEN), tr(s::AnnotationToolbar_OpenEllipsis), Some("Ctrl+O"), move |w, cx| {
+            MenuEntry::item(Some(sharex_icons::app::FOLDER_OPEN), tr(s::AnnotationToolbar_OpenEllipsis), Some(&sharex_ui::keys::shortcut_text("Ctrl+O")), move |w, cx| {
                 v1.update(cx, |v, cx| v.open(w, cx))
             }),
         ];
@@ -1888,10 +1888,10 @@ impl ToolbarHost for EditorView {
         }
         entries.extend([
             MenuEntry::Separator,
-            MenuEntry::item(Some(sharex_icons::app::SAVE), tr(s::AnnotationToolbar_Save), Some("Ctrl+S"), move |w, cx| {
+            MenuEntry::item(Some(sharex_icons::app::SAVE), tr(s::AnnotationToolbar_Save), Some(&sharex_ui::keys::shortcut_text("Ctrl+S")), move |w, cx| {
                 v2.update(cx, |v, cx| v.save(false, w, cx))
             }),
-            MenuEntry::item(Some(sharex_icons::app::SAVE_AS), tr(s::AnnotationToolbar_SaveasEllipsis), Some("Ctrl+Shift+S"), move |w, cx| {
+            MenuEntry::item(Some(sharex_icons::app::SAVE_AS), tr(s::AnnotationToolbar_SaveasEllipsis), Some(&sharex_ui::keys::shortcut_text("Ctrl+Shift+S")), move |w, cx| {
                 v3.update(cx, |v, cx| v.save(true, w, cx))
             }),
             MenuEntry::Separator,
@@ -2682,5 +2682,36 @@ mod tests {
         draw_frame(cx);
         assert_eq!(order(cx, &view), second_on_top);
         assert_eq!(drawn(cx), first_on_top);
+    }
+
+    /// The gestures of the entries of a menu, as written.
+    fn gestures(entries: &[MenuEntry]) -> Vec<String> {
+        entries
+            .iter()
+            .filter_map(|e| match e {
+                MenuEntry::Item { gesture, .. } => gesture.as_ref().map(|g| g.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// #1575: the menus name the shortcut key of the system: Ctrl, and Cmd on macOS, where Cmd does what Ctrl does
+    /// (D161). The keys without it (Home, PageUp, Escape) read the same everywhere.
+    #[gpui::test]
+    fn the_menus_and_tooltips_name_the_shortcut_key_of_the_system(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor(false, cx);
+        let key = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+        let other = if cfg!(target_os = "macos") { "Ctrl" } else { "Cmd" };
+        let (file, context) = view.update(cx, |v, cx| (gestures(&v.file_menu(cx)), gestures(&v.context_menu_entries(cx))));
+        for expected in ["N", "O", "S", "Shift+S"] {
+            assert!(file.contains(&format!("{key}+{expected}")), "{file:?}");
+        }
+        for expected in ["Z", "Y", "Shift+F", "X", "Shift+C", "V", "D", "H"] {
+            assert!(context.contains(&format!("{key}+{expected}")), "{context:?}");
+        }
+        for gesture in ["Home", "PageUp", "PageDown", "End"] {
+            assert!(context.iter().any(|g| g == gesture), "{context:?}");
+        }
+        assert!(file.iter().chain(&context).all(|g| !g.contains(other)), "{file:?} {context:?}");
     }
 }
