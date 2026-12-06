@@ -727,7 +727,7 @@ impl MainWindow {
             .pr(round(d.nav_panel_margin.right))
             .pb(round(d.nav_panel_margin.bottom));
         for (index, section) in sections.into_iter().enumerate() {
-            if matches!(index, 4 | 7 | 12 | 16) {
+            if menus::nav_separator_before(&section) {
                 panel = panel.child(nav_separator(scale, cx));
             }
             let is_menu = matches!(section.action, NavAction::Menu(_) | NavAction::Grid(_));
