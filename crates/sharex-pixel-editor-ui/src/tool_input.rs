@@ -214,7 +214,7 @@ impl PixelEditorWindow {
             return true;
         }
         // `CommandRegistry.Match`, matched as the Photo editor matches its gestures (the layout's keys).
-        if let Some(command) = crate::commands::find_by(&self.editor.settings, |g| sharex_photo_editor_ui::commands::keystroke_matches(g, k, cx)) {
+        if let Some(command) = sharex_photo_editor_ui::commands::first_match(k, cx, |test| crate::commands::find_by(&self.editor.settings, test)) {
             self.execute(command.id, window, cx);
             return true;
         }

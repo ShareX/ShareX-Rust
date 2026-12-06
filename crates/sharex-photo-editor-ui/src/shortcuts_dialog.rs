@@ -242,7 +242,9 @@ impl ShortcutsView {
                 cx.notify();
             }
             Press::Record(g) => {
-                record(&mut self.edits.borrow_mut(), id, &g, fires);
+                // Only the gestures that are this press as pressed move: a Ctrl+Z elsewhere stays when Cmd+Z is
+                // recorded, as an exact Cmd+Z wins over Cmd read as Ctrl (`menu_bar::first_match`).
+                record(&mut self.edits.borrow_mut(), id, &g, |g: &Gesture| crate::menu_bar::keystroke_is(g, &e.keystroke, cx));
                 cx.stop_propagation();
                 cx.notify();
             }

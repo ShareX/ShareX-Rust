@@ -51,6 +51,14 @@ mod dialog_types;
 mod bidi_layout;
 pub mod native;
 
+/// Whether Cmd counts as Ctrl for ShareX's `Keys.Control` checks (D162): on macOS, where Cmd is the shortcut key and
+/// Control with a click is the right click.
+pub(crate) const CMD_IS_CTRL: bool = cfg!(target_os = "macos");
+
+/// Whether Backspace counts as Delete where a list deletes its items on `Keys.Delete` (D163): on macOS the key marked
+/// delete sends Backspace, and a Mac keyboard has Forward Delete only with fn.
+pub(crate) const BACKSPACE_IS_DELETE: bool = cfg!(target_os = "macos");
+
 /// The numeric keypad's +, -, * or / (Avalonia's `Key.Add`, `Key.Subtract`, `Key.Multiply`, `Key.Divide`) as GPUI names
 /// them on X11 and Wayland ("add", "subtract", "multiply", "divide": the keysym's name without `KP_`), from a key event's
 /// `key` while the event is being dispatched, where GPUI names them otherwise; `None` for any other key.

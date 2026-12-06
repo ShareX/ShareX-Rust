@@ -126,7 +126,7 @@ pub(crate) fn prompt_for_new_path(directory: &Path, suggested_name: Option<&str>
                 let result = (response == NSModalResponseOK)
                     .then(|| panel.URL().filter(|url| url.isFileURL()).and_then(|url| url.to_file_path()))
                     .flatten()
-                    .map(|path| if macos_15 { without_doubled_extension(path) } else { path })
+                    .map(|path| if macos_15 { without_doubled_extension(path, &extensions) } else { path })
                     .map(|path| with_default_extension(path, start.as_ref()));
                 panel.orderOut(None);
                 let _ = sender.send(Ok(result));

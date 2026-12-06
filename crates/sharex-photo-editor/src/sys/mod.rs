@@ -9,6 +9,10 @@
 
 use std::path::PathBuf;
 
+/// Whether the family list leaves out the families whose names start with a dot: CoreText's list on Apple systems
+/// does, as those are the system's private families (`.SF NS`), which can't be asked for by name.
+pub(crate) const HIDES_DOT_FAMILIES: bool = cfg!(target_vendor = "apple");
+
 #[cfg(windows)]
 mod directwrite;
 #[cfg(windows)]

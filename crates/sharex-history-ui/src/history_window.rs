@@ -575,7 +575,7 @@ impl HistoryView {
         let id = self.items[index].id;
         if modifiers.shift {
             let anchor = self.anchor.unwrap_or(row);
-            if !modifiers.control {
+            if !sharex_ui::keys::ctrl_held(&modifiers) {
                 self.selection.clear();
             }
             let (a, b) = if anchor <= row { (anchor, row) } else { (row, anchor) };
@@ -997,7 +997,7 @@ impl HistoryView {
                 crate::menu::copy_image(self);
                 true
             }
-            "delete" => {
+            k if sharex_ui::keys::delete_key(k) => {
                 self.confirm_delete(m.shift, window, cx);
                 true
             }

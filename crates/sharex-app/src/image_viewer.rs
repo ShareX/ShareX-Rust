@@ -522,7 +522,7 @@ impl ImageViewer {
     fn on_scroll(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let line_height = f32::from(window.line_height());
         let notches = wheel_notches(e.delta, crate::sys::wheel_lines_per_notch(), line_height);
-        if e.modifiers.control {
+        if sharex_ui::keys::ctrl_held(&e.modifiers) {
             let viewport = window.viewport_size();
             if notches != 0.0
                 && let Some(layout) = self.layout((f32::from(viewport.width), f32::from(viewport.height)), window.scale_factor())

@@ -333,7 +333,7 @@ impl VideoPlayerWindow {
         let m = k.modifiers;
         let plain = !m.control && !m.alt && !m.shift && !m.platform;
         match k.key.as_str() {
-            "o" if m.control && !m.alt && !m.shift => self.browse(window, cx),
+            "o" if sharex_ui::keys::ctrl_held(&m) && !m.alt && !m.shift => self.browse(window, cx),
             "f11" => window.toggle_fullscreen(),
             "enter" if m.alt => window.toggle_fullscreen(),
             "escape" if window.is_fullscreen() => window.toggle_fullscreen(),

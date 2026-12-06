@@ -176,7 +176,7 @@ pub fn ctrl_click(
                     p.over_link
                 });
                 // Only a frame with Ctrl down, or one that takes the hand away, can change it.
-                if e.modifiers.control || showing {
+                if crate::keys::ctrl_held(&e.modifiers) || showing {
                     window.refresh();
                 }
             }
@@ -202,7 +202,7 @@ pub fn ctrl_click(
             let state = state.clone();
             move |e: &MouseDownEvent, window, cx| {
                 if e.button == MouseButton::Left
-                    && e.modifiers.control
+                    && crate::keys::ctrl_held(&e.modifiers)
                     && let Some(link) = link_at(&state, e.position, window, cx)
                 {
                     cx.stop_propagation();
@@ -217,7 +217,7 @@ pub fn ctrl_click(
                 |_, _, _| (),
                 move |_, _, window, cx| {
                     let at = pointer.read(cx).at;
-                    let over = window.modifiers().control && at.is_some_and(|at| link_at(&state, at, window, cx).is_some());
+                    let over = crate::keys::ctrl_held(&window.modifiers()) && at.is_some_and(|at| link_at(&state, at, window, cx).is_some());
                     if over != over_link {
                         pointer.update(cx, |p, _| p.over_link = over);
                         // Not during this draw: on the next frame.

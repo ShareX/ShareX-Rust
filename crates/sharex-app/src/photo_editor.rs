@@ -51,9 +51,7 @@ pub(crate) fn target_screen(cx: &mut App) -> Option<sharex_ui::window_place::Tar
 /// keyboard when it was opened from another process (`sharex -PhotoEditor`, #1523) or a hotkey over another app; a
 /// window macOS orders in doesn't activate its app. The other systems activate the new window themselves.
 pub(crate) fn bring_app_forward(cx: &mut App) {
-    if cfg!(target_os = "macos") {
-        cx.activate(true);
-    }
+    crate::sys::bring_app_forward(cx);
 }
 
 /// Runs `open` with [`target_screen`] once the current update returns: the Tools menu, the task list, the thumbnails

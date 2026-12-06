@@ -575,7 +575,7 @@ impl PhotoEditorWindow {
                             if let Some(i) = v.settings.swatches.iter().position(|h| *h == hex) {
                                 v.settings.swatches.remove(i);
                             }
-                        } else if e.modifiers.alt || e.modifiers.control {
+                        } else if e.modifiers.alt || crate::menu_bar::ctrl_held(&e.modifiers) {
                             v.set_background(color);
                         } else {
                             v.set_foreground(color);
