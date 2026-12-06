@@ -38,6 +38,14 @@ pub(crate) fn fallback_monitors() -> Option<Result<Vec<MonitorInfo>>> {
     }
 }
 
+/// The monitors from `wl_output` for a session where xcap can't list them at all because there is no X server to ask
+/// (#1423: xcap's Linux `Monitor::all` goes through XCB and RandR even on Wayland). The caller gives them the geometry
+/// the xcap list gets (`correct_monitors`: xdg-output's logical rectangles where libwayshot can read them).
+pub(crate) fn outputs_without_xcap() -> Result<Vec<MonitorInfo>> {
+    let version = probe_xdg_output_version().ok().flatten();
+    wl_output_monitors(version)
+}
+
 /// Whether an advertised `zxdg_output_manager_v1` version (`None`: not advertised) is one libwayshot accepts.
 pub(super) fn version_supported(version: Option<u32>) -> bool {
     version.is_some_and(|v| v >= REQUIRED_VERSION)
@@ -311,5 +319,38 @@ mod tests {
         assert_eq!(monitors[1].scale_factor, 1.0);
         assert_eq!(monitors[1].bounds, PixelRect { x: 1920, y: 0, width: 1080, height: 1920 });
         assert_eq!(monitors[1].logical, (1920.0, 0.0, 1080.0, 1920.0));
+    }
+
+    /// No xcap list (no X server, #1423): the compositor's outputs get the same geometry the xcap list gets. sway at 1.5x
+    /// tells `wl_output` the scale 2 (it is an integer) and the mode 2560 x 1440, and xdg-output 1707 x 960 logical; the
+    /// second output, 1920 x 1080 at 1.0, starts at 1707. The list then has the 1.5 scale and the one pixel grid.
+    #[test]
+    fn wl_output_monitors_get_the_xdg_output_geometry_the_xcap_list_gets() {
+        use crate::sys::linux::geometry::{apply_wayland, Output};
+        let mut a = RawWlOutput::new(1);
+        a.name = "DP-1".into();
+        a.current_mode = Some((2560, 1440));
+        a.scale = 2;
+        let mut b = RawWlOutput::new(2);
+        b.name = "HDMI-A-1".into();
+        b.x = 1707;
+        b.current_mode = Some((1920, 1080));
+        let mut monitors = monitors_from_wl_outputs(&[a, b]);
+        // As `wl_output` alone has it: the integer scale, and logical sizes from it.
+        assert_eq!(monitors[0].scale_factor, 2.0);
+        assert_eq!(monitors[0].logical, (0.0, 0.0, 1280.0, 720.0));
+        let outputs = [
+            Output { name: "DP-1".into(), logical: (0, 0, 1707, 960), pixels: (2560, 1440) },
+            Output { name: "HDMI-A-1".into(), logical: (1707, 0, 1920, 1080), pixels: (1920, 1080) },
+        ];
+        apply_wayland(&mut monitors, &outputs);
+        assert_eq!((monitors[0].scale_factor, monitors[1].scale_factor), (1.5, 1.5));
+        assert_eq!(monitors[0].logical, (0.0, 0.0, 1707.0, 960.0));
+        assert_eq!(monitors[0].bounds, PixelRect { x: 0, y: 0, width: 2560, height: 1440 });
+        assert_eq!(monitors[1].logical, (1707.0, 0.0, 1920.0, 1080.0));
+        assert_eq!(monitors[1].bounds, PixelRect { x: 2561, y: 0, width: 2880, height: 1620 });
+        // The names pair them with the outputs, and the first is the primary (it holds 0, 0).
+        assert_eq!((monitors[0].name.as_str(), monitors[1].name.as_str()), ("DP-1", "HDMI-A-1"));
+        assert!(monitors[0].primary && !monitors[1].primary);
     }
 }

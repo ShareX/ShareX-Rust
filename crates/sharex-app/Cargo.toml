@@ -91,6 +91,9 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSColor",
     "NSColorSpace",
     "NSResponder",
+    # A window opened from the tray menu is brought forward only when shown (`sys/macos_front.rs`).
+    "NSView",
+    "NSWindow",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",

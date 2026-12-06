@@ -159,7 +159,7 @@ impl PixelEditorWindow {
                     .h(px(h))
                     .overflow_hidden()
                     .child(canvas(|_, _, _| (), |b, _, window, _| crate::tiles_panel::paint_checker_dark(window, b)).absolute().inset_0())
-                    .children(image.map(|i| gpui::img(gpui::ImageSource::Render(i)).absolute().inset_0()))
+                    .children(image.map(|i| gpui::img(gpui::ImageSource::Render(i)).absolute().top_0().left_0().w(px(w)).h(px(h))))
                     .into_any_element(),
             );
         } else {

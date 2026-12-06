@@ -241,7 +241,58 @@ pub fn monitors() -> Result<Vec<MonitorInfo>> {
     if let Some(monitors) = sys::fallback_monitors() {
         return monitors;
     }
-    monitor_infos(&xcap_monitors()?)
+    Ok(list_monitors()?.infos)
+}
+
+/// Where the monitors are listed from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MonitorSource {
+    /// xcap's list, as everywhere xcap can list them (X11, Wayland with Xwayland, Windows, macOS).
+    Xcap,
+    /// The compositor's outputs: xcap's Linux `Monitor::all` asks XCB and RandR even on Wayland, so with no X server it
+    /// fails and the session is still a working Wayland one (#1423).
+    WaylandOutputs,
+    /// Nothing else to ask: xcap's own error is the answer.
+    XcapError,
+}
+
+/// Which list to use, given whether xcap could list the monitors and whether a Wayland compositor can be reached.
+fn monitor_source(xcap_listed: bool, wayland_display: bool) -> MonitorSource {
+    match (xcap_listed, wayland_display) {
+        (true, _) => MonitorSource::Xcap,
+        (false, true) => MonitorSource::WaylandOutputs,
+        (false, false) => MonitorSource::XcapError,
+    }
+}
+
+/// The monitors a capture works on, and xcap's own list of them when xcap could make one: it grabs the pixels when the
+/// compositor can't be asked for them directly. Without it (`xcap` is `None`) only a direct grab can capture.
+struct Listed {
+    xcap: Option<Vec<xcap::Monitor>>,
+    infos: Vec<MonitorInfo>,
+}
+
+fn list_monitors() -> Result<Listed> {
+    let xcap = xcap_monitors();
+    match monitor_source(xcap.is_ok(), sys::wayland_display()) {
+        MonitorSource::Xcap => {
+            let list = xcap?;
+            let infos = monitor_infos(&list)?;
+            Ok(Listed { xcap: Some(list), infos })
+        }
+        MonitorSource::WaylandOutputs => {
+            let why = xcap.err().map(|e| format!("{e:#}")).unwrap_or_default();
+            log::debug!("xcap can't list the monitors ({why}); using the Wayland outputs");
+            let mut infos = sys::wayland_monitors().with_context(|| format!("listing monitors: xcap failed ({why}), and so did the Wayland outputs"))?;
+            // The same geometry rules as xcap's list.
+            sys::correct_monitors(&mut infos);
+            if std::env::consts::OS == "linux" {
+                close_monitor_gaps(&mut infos);
+            }
+            Ok(Listed { xcap: None, infos })
+        }
+        MonitorSource::XcapError => Err(xcap.err().unwrap_or_else(|| anyhow::anyhow!("listing monitors"))),
+    }
 }
 
 /// xcap's monitors, or an error where xcap's Wayland backend would panic instead of listing them (a compositor
@@ -374,18 +425,25 @@ pub fn capture_all() -> Result<Screenshot> {
     // Hyprland lists its own windows (xcap sees none of the native Wayland ones); elsewhere they are listed first.
     let compositor_windows = sys::spawn_window_list();
     let early = compositor_windows.is_none().then(windows);
-    let list = xcap_monitors()?;
-    let mut infos = monitor_infos(&list)?;
+    let Listed { xcap: list, mut infos } = list_monitors()?;
     profile::mark("capture: windows and monitors listed");
-    let (shots, pointer) = match sys::direct_capture(&infos) {
-        Some(direct) => {
-            profile::mark("capture: monitors grabbed (direct)");
-            (direct.images, direct.pointer)
-        }
+    let (shots, pointer) = match list {
+        Some(list) => match sys::direct_capture(&infos) {
+            Some(direct) => {
+                profile::mark("capture: monitors grabbed (direct)");
+                (direct.images, direct.pointer)
+            }
+            None => {
+                let shots = sys::grab_monitors(&list, &infos)?;
+                profile::mark("capture: monitors grabbed (xcap)");
+                (shots, None)
+            }
+        },
+        // No xcap list (no X server, #1423): the compositor is the only source, or the capture fails saying why.
         None => {
-            let shots = sys::grab_monitors(&list, &infos)?;
-            profile::mark("capture: monitors grabbed (xcap)");
-            (shots, None)
+            let direct = sys::direct_capture_required(&infos)?;
+            profile::mark("capture: monitors grabbed (direct, no xcap)");
+            (direct.images, direct.pointer)
         }
     };
     for (info, shot) in infos.iter_mut().zip(&shots) {
@@ -506,6 +564,20 @@ pub fn capture_rect(rect: PixelRect) -> Result<RgbaImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1423: xcap's Linux monitor list goes through XCB, so with no X server it fails on a Wayland session that
+    /// works. Where xcap lists, nothing changes; where it can't and a compositor can be reached, the outputs are the
+    /// list; with neither, xcap's own error is the answer.
+    #[test]
+    fn the_monitor_list_comes_from_xcap_unless_it_fails_on_wayland() {
+        assert_eq!(monitor_source(true, false), MonitorSource::Xcap);
+        // Wayland with Xwayland: xcap lists, so the output is the same as before.
+        assert_eq!(monitor_source(true, true), MonitorSource::Xcap);
+        // Wayland without Xwayland.
+        assert_eq!(monitor_source(false, true), MonitorSource::WaylandOutputs);
+        // X11 (or any other system) where xcap fails: the xcap error stands.
+        assert_eq!(monitor_source(false, false), MonitorSource::XcapError);
+    }
 
     fn noise(width: u32, height: u32, seed: u32) -> RgbaImage {
         let mut state = seed.wrapping_mul(2_654_435_761).wrapping_add(1);

@@ -58,6 +58,16 @@ pub(crate) fn bring_app_forward(cx: &mut gpui::App) {
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn bring_app_forward(_cx: &mut gpui::App) {}
 
+#[cfg(target_os = "macos")]
+mod macos_front;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_front::bring_opened_windows_forward;
+
+/// Windows and the other systems show a window opened from the tray menu in front, with the focus when it asked for
+/// it, themselves; activating every new window would also bring back one opened minimized or without the focus.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn bring_opened_windows_forward(_opened: &[gpui::AnyWindowHandle], _cx: &mut gpui::App) {}
+
 #[cfg(unix)]
 pub mod quit_signals;
 

@@ -90,6 +90,9 @@ struct TrayMenuGlobal {
     shaped: bool,
     /// How many menus were opened: a watch for presses outside one menu ends when the next one opens.
     opened: u64,
+    /// The windows there were when the menu closed itself for an item (or on Escape), so the ones the item opens can
+    /// be brought to the front; `None` when it closed any other way, which opens nothing.
+    windows_before: Option<Vec<gpui::WindowId>>,
 }
 impl Global for TrayMenuGlobal {}
 
@@ -185,27 +188,64 @@ impl TrayMenuWindow {
 /// Closes the menu (after the current event, since the click may come from the menu itself). On Windows the window
 /// stays hidden for the next time; it draws one empty frame before it is hidden, so it never shows the old menu when
 /// shown again. Elsewhere it is removed.
+///
+/// A clicked item closes the menu before it runs, and what it runs may open a window. GPUI draws a new window's first
+/// frame with the menu's window still the one being updated, so the text boxes that frame makes are recorded as made
+/// in the menu's window, and GPUI panics ("window not found") when that window is gone before it tells their
+/// observers. The window is therefore removed in a second deferral, queued after everything the item did.
 pub fn close(cx: &mut App) {
-    cx.defer(|cx| {
-        let global = cx.default_global::<TrayMenuGlobal>();
-        if !std::mem::take(&mut global.open) {
-            return;
+    cx.defer(|cx| cx.defer(close_now));
+}
+
+fn close_now(cx: &mut App) {
+    let global = cx.default_global::<TrayMenuGlobal>();
+    if !std::mem::take(&mut global.open) {
+        return;
+    }
+    let kept = MenuWindow::current() == MenuWindow::Kept;
+    let before = global.windows_before.take();
+    let Some(handle) = (if kept { global.window } else { global.window.take() }) else { return };
+    if let Some(before) = before {
+        bring_new_windows_forward(&before, handle.window_id(), cx);
+    }
+    let _ = handle.update(cx, |view, window, cx| {
+        view.menu = None;
+        if kept {
+            cx.notify();
+            // The next menu is somewhere else: the window shows all of itself until it is cut to that one.
+            view.shown.borrow_mut().take();
+            sharex_ui::native::clear_shown_region(window, cx);
+            crate::platform::set_window_visible(window, false, cx);
+        } else {
+            window.remove_window();
         }
-        let kept = MenuWindow::current() == MenuWindow::Kept;
-        let Some(handle) = (if kept { global.window } else { global.window.take() }) else { return };
-        let _ = handle.update(cx, |view, window, cx| {
-            view.menu = None;
-            if kept {
-                cx.notify();
-                // The next menu is somewhere else: the window shows all of itself until it is cut to that one.
-                view.shown.borrow_mut().take();
-                sharex_ui::native::clear_shown_region(window, cx);
-                crate::platform::set_window_visible(window, false, cx);
-            } else {
-                window.remove_window();
-            }
-        });
     });
+}
+
+/// Brings the windows the menu's item opened (those not in `before`, other than the menu's own `menu` window) to the
+/// front where the system leaves them behind ([`crate::sys::bring_opened_windows_forward`]: macOS, where the tray icon
+/// and its menu don't activate ShareX, so Application settings... picked over the Finder opened behind it). A window
+/// opened minimized or without the focus (Scrolling capture's, a toast) is left as it is.
+fn bring_new_windows_forward(before: &[gpui::WindowId], menu: gpui::WindowId, cx: &mut App) {
+    let opened: Vec<_> = cx
+        .windows()
+        .into_iter()
+        .filter(|w| w.window_id() != menu && !before.contains(&w.window_id()) && !crate::platform::opened_without_focus(w.window_id(), cx))
+        .collect();
+    if !opened.is_empty() {
+        crate::sys::bring_opened_windows_forward(&opened, cx);
+    }
+}
+
+/// What the menu's own `on_close` does: the item clicked (or Escape) closes the menu before it runs, so the windows
+/// there are now are the ones the item didn't open, and [`close`] closes the menu.
+fn close_for_item(cx: &mut App) {
+    let windows = cx.windows().iter().map(|w| w.window_id()).collect();
+    let global = cx.default_global::<TrayMenuGlobal>();
+    if global.open {
+        global.windows_before = Some(windows);
+    }
+    close(cx);
 }
 
 /// Whether the tray menu or a context menu from [`show_context_menu`] is open.
@@ -381,7 +421,7 @@ pub fn show(physical: (i32, i32), cx: &mut App) {
         close(cx);
         return;
     }
-    let menu = cx.new(|_| FlyoutMenu::new("tray-menu", crate::menus::tray_menu, |_, cx| close(cx)).to_window_edges());
+    let menu = cx.new(|_| FlyoutMenu::new("tray-menu", crate::menus::tray_menu, |_, cx| close_for_item(cx)).to_window_edges());
     let Some(place) = place_at(physical) else { return };
     open_menu(place, menu.clone(), cx);
     // `TrayAutoExpandCaptureMenu`: the first item's submenu (Capture) opens with the menu.
@@ -407,7 +447,7 @@ pub fn show_context_menu(
     cx: &mut App,
 ) {
     let place = physical.and_then(place_at).or_else(|| fallback.map(|(bounds, local)| (bounds, local, None)));
-    let menu = cx.new(|_| FlyoutMenu::context("context-menu", source, |_, cx| close(cx)).to_window_edges());
+    let menu = cx.new(|_| FlyoutMenu::context("context-menu", source, |_, cx| close_for_item(cx)).to_window_edges());
     if let Some(place) = place {
         open_menu(place, menu, cx);
     }
@@ -417,7 +457,7 @@ pub fn show_context_menu(
 /// `MenuFlyoutPresenter` ([`FlyoutMenu::menu_flyout`]) in a popup at the pointer. It closes like the tray menu.
 #[cfg(any(windows, target_os = "macos"))]
 pub fn show_tray_icon_menu(physical: (i32, i32), source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static, cx: &mut App) {
-    let menu = cx.new(|_| FlyoutMenu::menu_flyout("tray-icon-menu", source, |_, cx| close(cx)).to_window_edges());
+    let menu = cx.new(|_| FlyoutMenu::menu_flyout("tray-icon-menu", source, |_, cx| close_for_item(cx)).to_window_edges());
     if let Some(place) = place_at(physical) {
         open_menu(place, menu, cx);
     }
@@ -496,6 +536,7 @@ fn open_menu((bounds, local, physical_rect): MenuPlace, menu: Entity<FlyoutMenu>
     };
     let global = cx.default_global::<TrayMenuGlobal>();
     global.open = true;
+    global.windows_before = None;
     global.opened += 1;
     let opened = global.opened;
     if native != 0 {

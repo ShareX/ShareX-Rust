@@ -333,6 +333,15 @@ pub fn browser_enabled(browser: Browser) -> bool {
     sys::with_registry(|registry| is_registered(registry, &entry)).unwrap_or(false) && manifest.is_file()
 }
 
+/// After turning on failed: whether something was registered anyway, so the box stays on for unticking to remove it.
+/// On macOS and Linux any manifest that starts this host counts (D074); Windows doesn't return errors to the page.
+pub fn browser_partly_enabled(browser: Browser) -> bool {
+    match sys::NATIVE_MESSAGING {
+        Some(layout) => native_messaging::partly_enabled(layout, browser),
+        None => browser_enabled(browser),
+    }
+}
+
 /// `CreateChromeExtensionSupport`, `CreateFirefoxAddonSupport`: removes the key, then writes it again when turning on.
 /// On Windows errors are only logged, as the C# app writes them to the debug log; on macOS and Linux, which write
 /// manifest files instead (D074), the error is returned for the page to show.

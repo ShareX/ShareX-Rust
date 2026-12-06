@@ -1510,6 +1510,7 @@ fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, pl
     let fallback = is_layer.then(|| config.clone());
     let config = Arc::new(config);
     let opened = cx.open_window(options, move |window, cx| {
+        crate::platform::note_opened_without_focus(window, cx);
         // Desktop pixels: on Windows GPUI's popup is turned into a plain popup at this exact place, and the pointer
         // is checked against the card's part of it.
         let scale = place.desktop_scale.unwrap_or_else(|| window.scale_factor());
