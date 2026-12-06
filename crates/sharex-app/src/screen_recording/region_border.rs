@@ -270,6 +270,7 @@ impl RegionOutlineWindow {
             };
             let title_layer = title.clone();
             match cx.open_window(options, move |window, cx| {
+                crate::platform::note_opened_without_focus(window, cx);
                 window.set_window_title(&title_layer);
                 crate::sys::layer_record::set_input_region(window, Some(&[]));
                 cx.new(|_| Self {
@@ -312,6 +313,7 @@ impl RegionOutlineWindow {
             ..Default::default()
         };
         let handle = cx.open_window(options, move |window, cx| {
+            crate::platform::note_opened_without_focus(window, cx);
             window.set_window_title(&title);
             crate::platform::make_menu_popup(
                 window,
