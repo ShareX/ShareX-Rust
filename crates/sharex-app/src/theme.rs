@@ -38,6 +38,41 @@ fn resolve(o: &ThemeOptions, appearance: impl FnOnce() -> WindowAppearance, acce
     (choice.palette(), icon_pack)
 }
 
+/// The light or dark appearance the system's own parts of ShareX's windows take (the macOS title bars, a save panel's
+/// sheet), as Avalonia's `SetFrameThemeVariant` gives them the app's theme: the chosen one, or `None` to follow the
+/// system's while the theme does (#1545). GPUI sets it on macOS only.
+fn frame_appearance(o: &ThemeOptions, palette: &Palette) -> Option<WindowAppearance> {
+    (!o.use_system_theme).then(|| if palette.is_dark() { WindowAppearance::Dark } else { WindowAppearance::Light })
+}
+
+/// The appearance last given to the system's parts of the windows; `None` while they follow the system's.
+#[derive(Default)]
+struct FrameAppearance(Option<WindowAppearance>);
+impl Global for FrameAppearance {}
+
+/// The palette and icon pack for `o` ([`resolve`]), with the system's parts of the windows given the theme's appearance
+/// ([`frame_appearance`]). Following the system again first drops the chosen appearance, so that GPUI reads the
+/// system's own and not the one ShareX set. Set only when it changes: each change is reported to the windows'
+/// appearance observers, which apply the theme again.
+fn resolve_and_set_frame(o: &ThemeOptions, cx: &mut App) -> (Palette, IconPack) {
+    if o.use_system_theme {
+        set_frame(None, cx);
+    }
+    let resolved = resolve(o, || cx.window_appearance(), sys::system_accent_color);
+    if let Some(appearance) = frame_appearance(o, &resolved.0) {
+        set_frame(Some(appearance), cx);
+    }
+    resolved
+}
+
+fn set_frame(appearance: Option<WindowAppearance>, cx: &mut App) {
+    let current = cx.default_global::<FrameAppearance>();
+    if current.0 != appearance {
+        current.0 = appearance;
+        cx.set_window_appearance(appearance);
+    }
+}
+
 /// `ApplicationThemeOptions.SetSpacing`: stores an area's spacing, clamped to 0..200, or none to follow compact mode.
 pub fn set_spacing(o: &mut ThemeOptions, area: SpacingArea, spacing: Option<i32>) {
     let spacing = clamp_spacing(spacing);
@@ -64,10 +99,10 @@ pub fn spacing(o: &ThemeOptions) -> Spacing {
 /// Applies the theme settings to every window. Redraws only when a color, the icon pack, the spacing or the scroll bar setting
 /// changed.
 pub fn apply(cx: &mut App) {
-    let options = &AppState::get(cx).config.theme_options;
-    let density = Density::for_spacing(spacing(options));
+    let options = AppState::get(cx).config.theme_options.clone();
+    let density = Density::for_spacing(spacing(&options));
     let always_expand_scroll_bars = options.always_expand_scroll_bars;
-    let (palette, icon_pack) = resolve(options, || cx.window_appearance(), sys::system_accent_color);
+    let (palette, icon_pack) = resolve_and_set_frame(&options, cx);
     if let Some(theme) = cx.try_global::<sharex_ui::Theme>()
         && theme.palette == palette
         && theme.icon_pack == icon_pack
@@ -102,7 +137,7 @@ pub fn apply(cx: &mut App) {
 
 /// Sets the theme up from the saved options alone, for a process that only shows a message box (no [`AppState`]).
 pub fn init_for_message_box(options: &ThemeOptions, cx: &mut App) {
-    let (palette, icon_pack) = resolve(options, || cx.window_appearance(), sys::system_accent_color);
+    let (palette, icon_pack) = resolve_and_set_frame(options, cx);
     sharex_ui::Theme::init(cx, palette.kind);
     let theme = cx.global_mut::<sharex_ui::Theme>();
     theme.palette = palette;
@@ -206,6 +241,16 @@ mod tests {
         let (p, _) = resolve(&o, || WindowAppearance::Dark, || None);
         assert_eq!(p.kind, ThemeKind::Dark);
         assert_eq!(p.accent_icon, DEFAULT_ACCENT);
+    }
+
+    /// #1545: the title bars take the chosen theme, and follow the system's while the theme does.
+    #[test]
+    fn the_title_bars_take_the_chosen_theme() {
+        let light = ThemeOptions { theme: "Light".into(), ..options() };
+        assert_eq!(frame_appearance(&light, &Palette::light()), Some(WindowAppearance::Light));
+        assert_eq!(frame_appearance(&options(), &Palette::dark()), Some(WindowAppearance::Dark));
+        let system = ThemeOptions { use_system_theme: true, ..options() };
+        assert_eq!(frame_appearance(&system, &Palette::light()), None);
     }
 
     #[test]
