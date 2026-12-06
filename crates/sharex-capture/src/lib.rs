@@ -76,6 +76,24 @@ pub struct MonitorInfo {
     pub id: u32,
 }
 
+impl MonitorInfo {
+    /// Desktop pixels per window point on this monitor: `scale_factor` when `floor(bounds.width / scale_factor)`
+    /// matches `floor(logical.2)` (xcap rounds logical width down at fractional scales on X11), else
+    /// `bounds.width / logical.2` (for mixed-scale Wayland and macOS), or `scale_factor.max(0.1)` when `logical.2` is
+    /// not a positive finite number.
+    pub fn pixels_per_point(&self) -> f32 {
+        let scale = if self.scale_factor.is_finite() { self.scale_factor.max(0.1) } else { 0.1 };
+        if !(self.logical.2.is_finite() && self.logical.2 > 0.0) {
+            return scale;
+        }
+        if (self.bounds.width as f32 / scale).floor() == self.logical.2.floor() {
+            scale
+        } else {
+            self.bounds.width as f32 / self.logical.2
+        }
+    }
+}
+
 /// A visible top-level window.
 #[derive(Clone, Debug)]
 pub struct WindowInfo {
@@ -591,6 +609,34 @@ mod tests {
         ];
         close_monitor_gaps(&mut apart);
         assert_eq!(apart[1].bounds.x, 2570);
+    }
+
+    #[test]
+    fn monitor_pixels_per_point_handles_x11_rounding_and_mixed_scale() {
+        let m = |width: u32, logical_width: f32, scale_factor: f32| MonitorInfo {
+            id: 0,
+            name: String::new(),
+            primary: false,
+            bounds: PixelRect { x: 0, y: 0, width, height: 100 },
+            scale_factor,
+            logical: (0.0, 0.0, logical_width, 100.0),
+        };
+        // X11 at fractional scales where xcap rounds logical width down.
+        assert_eq!(m(2560, 1706.0, 1.5).pixels_per_point(), 1.5);
+        assert_eq!(m(1366, 1092.0, 1.25).pixels_per_point(), 1.25);
+        // Exact integer/fractional match and macOS Retina.
+        assert_eq!(m(3000, 2000.0, 1.5).pixels_per_point(), 1.5);
+        assert_eq!(m(2880, 1920.0, 1.5).pixels_per_point(), 1.5);
+        // macOS 1x display captured next to a 2x Retina display.
+        assert_eq!(m(3840, 1920.0, 1.0).pixels_per_point(), 2.0);
+        // Mixed-scale Wayland: output at 1.0 scaled to a 2.0 desktop grid.
+        assert_eq!(m(1920, 960.0, 1.0).pixels_per_point(), 2.0);
+        // Non-positive or non-finite logical width and non-finite scale fall back safely.
+        assert_eq!(m(1920, 0.0, 1.5).pixels_per_point(), 1.5);
+        assert_eq!(m(1920, 0.0, 0.0).pixels_per_point(), 0.1);
+        assert_eq!(m(1920, f32::NAN, 1.5).pixels_per_point(), 1.5);
+        assert_eq!(m(1920, f32::INFINITY, 1.5).pixels_per_point(), 1.5);
+        assert_eq!(m(1920, 0.0, f32::INFINITY).pixels_per_point(), 0.1);
     }
 }
 

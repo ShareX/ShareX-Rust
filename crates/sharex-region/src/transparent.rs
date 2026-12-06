@@ -32,11 +32,11 @@ struct TransparentSelection {
 }
 
 impl TransparentSelection {
-    /// Desktop pixels per window point on a monitor: its bounds over its logical size, which is the scale the window
-    /// reports except on mixed-scale Wayland, where the desktop is on the largest scale's grid.
+    /// Desktop pixels per window point on a monitor ([`MonitorInfo::pixels_per_point`]): the monitor's scale factor
+    /// when `logical` is just the rounded scaled width (as on X11 at fractional scales), else its bounds over its
+    /// logical size (as on mixed-scale Wayland and macOS).
     fn pixels_per_point(&self, monitor: usize) -> f32 {
-        let m = &self.monitors[monitor];
-        if m.logical.2 > 0.0 { m.bounds.width as f32 / m.logical.2 } else { m.scale_factor.max(0.1) }
+        self.monitors[monitor].pixels_per_point()
     }
 
     /// `ToScreenPixel`: the desktop pixel under a window point, clamped to the screen.
