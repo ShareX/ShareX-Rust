@@ -289,7 +289,7 @@ impl HistoryView {
             let anchor = self.anchor.unwrap_or(index);
             let (a, b) = if anchor <= index { (anchor, index) } else { (index, anchor) };
             self.selection = (a..=b).map(|r| self.items[self.filtered[r]].id).collect();
-        } else if modifiers.control || modifiers.platform {
+        } else if sharex_ui::keys::ctrl_held(&modifiers) {
             if !self.selection.remove(&id) {
                 self.selection.insert(id);
             }
@@ -494,7 +494,7 @@ impl HistoryView {
                             sharex_ui::focus::list_clicked(&this.list_focus, index, this.cursor, window, cx);
                             this.popup = None;
                             if let Some(g) = this.grid.as_mut() {
-                                g.suppress_open = e.modifiers.control || e.modifiers.shift || e.modifiers.platform;
+                                g.suppress_open = sharex_ui::keys::ctrl_held(&e.modifiers) || e.modifiers.shift;
                             }
                             this.select_card(index, e.modifiers, cx);
                             this.file_drag.press(e.position);

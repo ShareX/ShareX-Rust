@@ -582,7 +582,7 @@ impl HistoryView {
             for r in a..=b {
                 self.selection.insert(self.items[self.filtered[r]].id);
             }
-        } else if modifiers.control || modifiers.platform {
+        } else if sharex_ui::keys::ctrl_held(&modifiers) {
             if !self.selection.remove(&id) {
                 self.selection.insert(id);
             }
@@ -778,7 +778,7 @@ impl HistoryView {
     /// The search box's keys for its suggestions (`AutoCompleteBox.OnKeyDown`).
     fn search_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let m = e.keystroke.modifiers;
-        if m.control || m.platform {
+        if sharex_ui::keys::ctrl_held(&m) {
             return;
         }
         let key = e.keystroke.key.as_str();
@@ -960,7 +960,7 @@ impl HistoryView {
             window.focus(&self.list_focus, cx);
             sharex_ui::focus::moved_without_adorner(window, cx);
         }
-        let ctrl = m.control || m.platform;
+        let ctrl = sharex_ui::keys::ctrl_held(&m);
         let row = self.cursor.unwrap_or(0);
         let page = 10;
         let handled = match key {
@@ -997,7 +997,7 @@ impl HistoryView {
                 crate::menu::copy_image(self);
                 true
             }
-            k if sharex_ui::keys::delete_key(k) => {
+            k if sharex_ui::keys::delete_key(k, &m) => {
                 self.confirm_delete(m.shift, window, cx);
                 true
             }
