@@ -12,7 +12,8 @@ pub enum Placement {
     /// `CenterScreen`: centred on the work area of its display, and no taller than it (`FitToWorkingArea`): on a
     /// short screen the window is capped to the work area and its content scrolls.
     CenterScreen,
-    /// `CenterOwner`: centred over this window rectangle (desktop pixels).
+    /// `CenterOwner`: centred over this window rectangle (desktop pixels; on macOS GPUI's points,
+    /// [`crate::native::owner_rect`]).
     CenterOwner(Option<(i32, i32, i32, i32)>),
 }
 
@@ -76,6 +77,12 @@ pub fn fit_window_size(fit: &RefCell<Fit>, width: Option<f32>, height: f32, plac
                 return;
             }
         }
+        // macOS: no desktop pixels, so the same centring in GPUI's points ([`place_over_owner_in_points`]).
+        if let Placement::CenterOwner(Some(owner)) = placement
+            && place_over_owner_in_points(owner, (width, height), window, cx)
+        {
+            return;
+        }
         let work = window.display(cx).map(|d| d.visible_bounds());
         let outer = window_rect(window);
         if let (Placement::CenterScreen, Some(work)) = (placement, work) {
@@ -117,6 +124,32 @@ pub fn fit_window_size(fit: &RefCell<Fit>, width: Option<f32>, height: f32, plac
     if (f32::from(viewport.height) - height).abs() > 0.5 || (f32::from(viewport.width) - width).abs() > 0.5 {
         resize_window(window, size(px(width), px(height)));
     }
+}
+
+/// Where a window of client `size` goes to be centred on `owner` once its content gave it its size, when the owner's
+/// rectangle is in GPUI's points ([`crate::native::OWNER_RECT_IN_POINTS`], macOS; #1556), and GPUI can't move a window
+/// it has opened but [`crate::native::set_frame_origin_in_points`] can: the frame (the client area and what the
+/// window has around it now), centred on the owner's frame and kept inside the visible area of the window's display
+/// ([`crate::window_place::centered_frame_on_owner`], the maths Windows and X11 place a window with). Returns false,
+/// leaving the window as it is, elsewhere.
+fn place_over_owner_in_points(owner: (i32, i32, i32, i32), (width, height): (f32, f32), window: &mut Window, cx: &mut App) -> bool {
+    if !crate::native::OWNER_RECT_IN_POINTS {
+        return false;
+    }
+    let Some(area) = window.display(cx).map(|d| d.visible_bounds()) else { return false };
+    let (frame, viewport) = (window.bounds().size, window.viewport_size());
+    let round = |v: Pixels| f32::from(v).round() as i32;
+    // What surrounds the client area: the title bar.
+    let (around_w, around_h) = (f32::from(frame.width - viewport.width), f32::from(frame.height - viewport.height));
+    let new_frame = ((width + around_w).ceil() as i32, (height + around_h).ceil() as i32);
+    let area = (round(area.origin.x), round(area.origin.y), round(area.size.width), round(area.size.height));
+    let (x, y) = crate::window_place::centered_frame_on_owner(owner, new_frame, area);
+    // The corner first, then the size: both run on the next turns, in this order, and a resize keeps the corner.
+    if !crate::native::set_frame_origin_in_points(window, cx, x, y) {
+        return false;
+    }
+    resize_window(window, size(px(width), px(height)));
+    true
 }
 
 /// Measures the element it is put in (absolutely, over it) into `cell`.

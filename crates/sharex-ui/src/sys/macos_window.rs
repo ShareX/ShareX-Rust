@@ -4,7 +4,45 @@
 use super::macos_dialogs::ns_window;
 use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol};
 use objc2::{msg_send, sel, MainThreadMarker};
-use objc2_app_kit::{NSApplication, NSFloatingWindowLevel, NSNormalWindowLevel, NSWindowAnimationBehavior, NSWindowLevel, NSWindowStyleMask};
+use objc2::rc::Retained;
+use objc2_app_kit::{NSApplication, NSFloatingWindowLevel, NSNormalWindowLevel, NSWindow, NSWindowAnimationBehavior, NSWindowLevel, NSWindowStyleMask};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+/// What a titled window's frame adds above its client area, in points: AppKit's frame for a content rectangle with the
+/// style of a ShareX dialog (title, close and minimise buttons), less the rectangle. 0 when AppKit isn't asked from the
+/// main thread.
+pub(super) fn title_bar_height() -> f32 {
+    let Some(mtm) = MainThreadMarker::new() else { return 0.0 };
+    let content = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(100.0, 100.0));
+    let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable;
+    let frame = NSWindow::frameRectForContentRect_styleMask(content, style, mtm);
+    (frame.size.height - content.size.height).max(0.0) as f32
+}
+
+/// Moves the window's frame so its top left corner is at `(x, y)` in the coordinates of `gpui::Window::bounds` (top
+/// left origin, y down, relative to the window's display). AppKit's origin is the bottom left of the primary screen
+/// with y up, so the window's own frame is the reference: the corner moves by the difference between where GPUI says
+/// the window is and where it is asked to be (x the same way, y the other). `setFrameTopLeftPoint:` is what GPUI itself
+/// calls to put a new window at its origin. The move is made on the main thread's next turn, not now: AppKit tells GPUI
+/// the window moved at once, and GPUI can't take that inside the update that is calling this (it would log "handling
+/// move for window" and miss the move), as its own macOS `Window::resize` is spawned for the same reason. A resize asked
+/// for after this one runs after it too, and keeps the corner.
+pub(super) fn set_frame_origin(window: &gpui::Window, cx: &gpui::App, x: i32, y: i32) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let Some(ns_window) = ns_window(window, mtm) else { return false };
+    let now = window.bounds();
+    let frame = ns_window.frame();
+    let top_left = NSPoint::new(
+        frame.origin.x + (f64::from(x) - f64::from(f32::from(now.origin.x))),
+        frame.origin.y + frame.size.height - (f64::from(y) - f64::from(f32::from(now.origin.y))),
+    );
+    cx.foreground_executor()
+        .spawn(async move {
+            ns_window.setFrameTopLeftPoint(top_left);
+        })
+        .detach();
+    true
+}
 
 /// `Topmost` (Avalonia's `NSWindow.level`): the floating level keeps the window above normal windows without
 /// activating it. A popup ShareX shows as a plain window (the Actions toolbar, a pinned image), which GPUI puts at the
@@ -78,9 +116,72 @@ fn topmost_level(level: NSWindowLevel, topmost: bool) -> Option<NSWindowLevel> {
     }
 }
 
+/// `NSMainMenuWindowLevel`: the level of the menu bar.
+const MAIN_MENU_LEVEL: NSWindowLevel = 24;
+
+/// The level a window that covers the menu bar needs: above the main menu's. GPUI puts a pop-up at the pop-up menu
+/// level (101), which already is, and a window that was lowered (Stay on top turned off, [`topmost_level`]) is put back.
+fn covering_level(level: NSWindowLevel) -> NSWindowLevel {
+    level.max(MAIN_MENU_LEVEL + 1)
+}
+
+/// The style a window that covers its screen has: borderless, keeping only what keeps it from taking the app's focus
+/// (`NSWindowStyleMaskNonactivatingPanel`). GPUI gives a window without a title bar the titled style with the title bar
+/// hidden, and AppKit keeps the frame of a titled window below the menu bar (`constrainFrameRect:toScreen:`), with
+/// rounded top corners, whatever its level (#1505).
+fn covering_style(style: NSWindowStyleMask) -> NSWindowStyleMask {
+    NSWindowStyleMask::Borderless | (style & NSWindowStyleMask::NonactivatingPanel)
+}
+
+/// Makes a window cover the whole screen it is on, the menu bar included (#1505, the Region capture overlay): a
+/// borderless style, a level above the menu bar's, and the screen's whole frame, not the part below the menu bar.
+/// Runs on the main thread's next turn, not now: the new frame makes AppKit tell GPUI at once that the window moved
+/// and resized, and GPUI can't take that inside the update that is calling this (as `Window::resize` does on macOS,
+/// it is spawned). False, doing nothing, when the window has no native window or screen.
+pub(super) fn cover_screen(window: &gpui::Window, cx: &gpui::App) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let Some(ns_window) = ns_window(window, mtm) else { return false };
+    // `NSWindow.screen` is nil for a window that isn't on a screen.
+    // SAFETY: `screen` is NSWindow's, answering `NSScreen` or nil, on the main thread (`mtm`).
+    let screen: Option<Retained<AnyObject>> = unsafe { msg_send![&*ns_window, screen] };
+    let Some(screen) = screen else { return false };
+    // SAFETY: `frame` is NSScreen's, answering its `NSRect`.
+    let frame: NSRect = unsafe { msg_send![&*screen, frame] };
+    cx.foreground_executor()
+        .spawn(async move {
+            apply_cover(&ns_window, frame);
+        })
+        .detach();
+    true
+}
+
+/// Changing the style mask of a key window takes the key from it and drops its first responder (the content view GPUI
+/// types into), so the overlay would get no keys (Escape, the arrow keys). It is made key again with the first
+/// responder it had, as GPUI does when it shows a window.
+fn apply_cover(ns_window: &NSWindow, frame: NSRect) {
+    let was_key = ns_window.isKeyWindow();
+    // SAFETY: `firstResponder` is NSWindow's, answering an `NSResponder` or nil, on the main thread.
+    let responder: Option<Retained<AnyObject>> = unsafe { msg_send![ns_window, firstResponder] };
+    ns_window.setStyleMask(covering_style(ns_window.styleMask()));
+    ns_window.setLevel(covering_level(ns_window.level()));
+    ns_window.setFrame_display(frame, true);
+    if was_key {
+        let nobody: Option<&AnyObject> = None;
+        // SAFETY: `makeKeyAndOrderFront:` takes a sender, nil is valid; `makeFirstResponder:` takes the `NSResponder`
+        // the window had (or nil) and answers whether it accepted it, on the main thread.
+        unsafe {
+            let _: () = msg_send![ns_window, makeKeyAndOrderFront: nobody];
+            if let Some(responder) = responder {
+                let _: bool = msg_send![ns_window, makeFirstResponder: &*responder];
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::topmost_level;
+    use super::{covering_level, covering_style, topmost_level};
+    use objc2_app_kit::NSWindowStyleMask;
 
     #[test]
     fn topmost_raises_a_normal_window_to_floating_and_back() {
@@ -102,5 +203,25 @@ mod tests {
     #[test]
     fn a_popup_not_kept_on_top_goes_to_the_normal_level() {
         assert_eq!(topmost_level(101, false), Some(0));
+    }
+
+    /// The Region capture overlay (#1505) is at the pop-up menu level, above the menu bar's 24; a window that was lowered
+    /// to the normal level goes above it.
+    #[test]
+    fn a_covering_window_is_above_the_menu_bar() {
+        assert_eq!(covering_level(101), 101);
+        assert_eq!(covering_level(3), 25);
+        assert_eq!(covering_level(0), 25);
+        assert_eq!(covering_level(24), 25);
+    }
+
+    #[test]
+    fn a_covering_window_is_borderless_and_keeps_its_panel_behaviour() {
+        let popup = NSWindowStyleMask::Titled | NSWindowStyleMask::FullSizeContentView | NSWindowStyleMask::NonactivatingPanel;
+        let covering = covering_style(popup);
+        assert!(!covering.contains(NSWindowStyleMask::Titled));
+        assert!(!covering.contains(NSWindowStyleMask::FullSizeContentView));
+        assert!(covering.contains(NSWindowStyleMask::NonactivatingPanel));
+        assert_eq!(covering_style(NSWindowStyleMask::Titled | NSWindowStyleMask::Closable), NSWindowStyleMask::Borderless);
     }
 }
