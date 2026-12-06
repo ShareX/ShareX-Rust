@@ -23,6 +23,18 @@ pub(super) fn with_default_extension(path: PathBuf, t: Option<&FileType>) -> Pat
     }
 }
 
+/// The name a macOS save panel is given for the suggested `name` (#1524). The panel shows the name with the extension
+/// of the type it starts on after it, taking that extension off the name only when it is a declared type's: with a type
+/// macOS made up for an extension it doesn't know (`extension_is_dynamic`: the Photo editor's `.sxpe`, the settings
+/// backup's `.sxb`) the name showed it twice (`Untitled.sxpe.sxpe`), so the name goes without it and the panel adds it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(super) fn panel_name(name: &str, extension_is_dynamic: bool) -> &str {
+    match name.rfind('.') {
+        Some(dot) if extension_is_dynamic && dot > 0 => &name[..dot],
+        _ => name,
+    }
+}
+
 /// The extensions an open panel lets the user pick, which has one list where the Windows dialog has a choice of types:
 /// every extension of every type, lower case, each once. `None` (every file) for a folder picker, a picker without
 /// types, or one that lists every file (`*`) among its types, as choosing that type in the Windows dialog shows them all.
@@ -80,6 +92,16 @@ fn unique<'a>(extensions: impl Iterator<Item = &'a String>) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    /// A made-up type's extension is left to the panel, which shows it after the name (#1524); a declared type's stays.
+    #[test]
+    fn the_panel_adds_a_made_up_types_extension_itself() {
+        assert_eq!(panel_name("Untitled.sxpe", true), "Untitled");
+        assert_eq!(panel_name("ShareX-22.4.0-backup.sxb", true), "ShareX-22.4.0-backup");
+        assert_eq!(panel_name("Untitled.png", false), "Untitled.png");
+        assert_eq!(panel_name(".sxpe", true), ".sxpe");
+        assert_eq!(panel_name("Untitled", true), "Untitled");
+    }
+
     use super::*;
 
     #[test]
