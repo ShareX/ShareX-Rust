@@ -792,8 +792,15 @@ mod linux {
 
 /// A tool's own tray icon next to ShareX's: Auto capture's while it is hidden in the tray, the screen recording's
 /// while it records (their `TrayIcon`s, drawn with `TrayIconImage` from an app icon). A left click runs `on_click`, a
-/// right click opens its menu if it has one. Dropping it removes the icon.
+/// right click opens its menu if it has one. Dropping it removes the icon. An app icon it shows is drawn again when
+/// the tray's mode changes ([`TrayMode`]).
 pub struct ToolTrayIcon {
+    icon: std::rc::Rc<ToolIcon>,
+    _mode: gpui::Subscription,
+}
+
+/// The icon of a [`ToolTrayIcon`].
+pub struct ToolIcon {
     #[cfg(any(windows, target_os = "macos"))]
     icon: TrayIcon,
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -802,10 +809,12 @@ pub struct ToolTrayIcon {
     handle: ksni::blocking::Handle<linux::ToolTray>,
     #[cfg(all(unix, not(target_os = "macos")))]
     latest: std::sync::Arc<std::sync::Mutex<linux::ToolTrayLatest>>,
+    /// The app icon shown, to draw again for another mode; `None` while it shows another image (a percentage).
+    app_icon: std::cell::RefCell<Option<AppIcon>>,
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-impl Drop for ToolTrayIcon {
+impl Drop for ToolIcon {
     fn drop(&mut self) {
         let handle = self.handle.clone();
         std::thread::spawn(move || {
@@ -814,8 +823,22 @@ impl Drop for ToolTrayIcon {
     }
 }
 
+impl std::ops::Deref for ToolTrayIcon {
+    type Target = ToolIcon;
+    fn deref(&self) -> &ToolIcon {
+        &self.icon
+    }
+}
+
 /// An RGBA image and its size.
 pub type TrayImage = (Vec<u8>, u32, u32);
+
+/// An app icon for a tray: its key, and its colour or `None` for the tray's own (white or black).
+#[derive(Clone, PartialEq)]
+struct AppIcon {
+    key: String,
+    color: Option<[u8; 4]>,
+}
 
 /// The size, in pixels, an app icon is drawn at for a tray: on Windows the small icon size, the image the system
 /// picks from `TrayIconImage`'s multi-size icon; elsewhere 32px, which the host scales to its panel.
@@ -825,31 +848,93 @@ pub fn tray_image_size() -> u32 {
 
 /// Whether the tray's icons are drawn black (`TrayIconImage.GetThemeIconColor`): on Windows when the taskbar is light
 /// (`SystemUsesLightTheme`), on macOS when the system's mode is (not the theme ShareX gives its windows), elsewhere
-/// when the system theme is.
+/// when the system theme is. On macOS an icon in the tray's own colour is a template image instead
+/// ([`is_template`]), which the menu bar colours for its own look.
 fn light_tray(cx: &App) -> bool {
     crate::sys::light_taskbar()
         .unwrap_or_else(|| matches!(cx.window_appearance(), gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight))
 }
 
+/// The tray's mode, [`light_tray`], as it was when the tools' tray icons were last drawn. Setting it again (on a
+/// change, [`system_mode_changed`]) has them drawn again.
+pub struct TrayMode(pub bool);
+impl Global for TrayMode {}
+
+/// Called when the system's light or dark mode or colours may have changed: when the tray's mode did, the tools'
+/// tray icons are drawn again for it (#1582). ShareX's own icon is the same in both.
+pub fn system_mode_changed(cx: &mut App) {
+    let light = light_tray(cx);
+    if cx.try_global::<TrayMode>().is_none_or(|mode| mode.0 != light) {
+        cx.set_global(TrayMode(light));
+    }
+}
+
+/// Whether an app icon goes to the tray as a template image: on macOS, an icon in the tray's own colour from the
+/// modern pack (one colour). The menu bar draws a template image in the colour of its own look, which can differ from
+/// the system's mode (it follows the wallpaper under it), and draws it again when that changes (#1581). The
+/// legacy pack's icons have colours of their own, and a template would keep only their outline.
+fn is_template(color: Option<[u8; 4]>, cx: &App) -> bool {
+    template_icon(cfg!(target_os = "macos"), color, sharex_ui::Theme::get(cx).icon_pack)
+}
+
+/// [`is_template`] on macOS (`macos`) or elsewhere.
+fn template_icon(macos: bool, color: Option<[u8; 4]>, pack: sharex_icons::IconPack) -> bool {
+    macos && color.is_none() && pack == sharex_icons::IconPack::Modern
+}
+
 /// An app icon drawn for a tray in `color`, or in the tray's icon colour, white or black (`TrayIconImage`).
 pub fn app_icon_image(key: &str, color: Option<[u8; 4]>, cx: &App) -> Option<TrayImage> {
-    let light = light_tray(cx);
+    draw_app_icon(key, color, cx).map(|(image, _)| image)
+}
+
+/// [`app_icon_image`], and whether it is a template image ([`is_template`]), drawn black.
+fn draw_app_icon(key: &str, color: Option<[u8; 4]>, cx: &App) -> Option<(TrayImage, bool)> {
+    let template = is_template(color, cx);
+    let light = template || light_tray(cx);
     let color = color.unwrap_or(if light { [0, 0, 0, 255] } else { [255, 255, 255, 255] });
     let bitmap = sharex_icons::rasterize(key, sharex_ui::Theme::get(cx).icon_pack, !light, color, tray_image_size())?;
-    Some((bitmap.rgba, bitmap.width, bitmap.height))
+    Some(((bitmap.rgba, bitmap.width, bitmap.height), template))
 }
 
 impl ToolTrayIcon {
     /// Shows a tray icon `id` (one per tool) drawing the app icon `icon`, with `tooltip`.
     pub fn new(id: &'static str, icon: &str, tooltip: &str, on_click: impl Fn(&mut App) + 'static, cx: &mut App) -> Option<Self> {
-        let image = app_icon_image(icon, None, cx)?;
-        Self::with_image(id, image, tooltip, on_click, None, cx)
+        Self::with_app_icon(id, icon, None, tooltip, on_click, None, cx)
+    }
+
+    /// Shows a tray icon `id` drawing the app icon `key` in `color` ([`app_icon_image`]), with `tooltip`, and `menu`
+    /// on a right click.
+    pub fn with_app_icon(
+        id: &'static str,
+        key: &str,
+        color: Option<[u8; 4]>,
+        tooltip: &str,
+        on_click: impl Fn(&mut App) + 'static,
+        menu: Option<ToolMenu>,
+        cx: &mut App,
+    ) -> Option<Self> {
+        let (image, template) = draw_app_icon(key, color, cx)?;
+        let icon = Self::create(id, image, template, tooltip, on_click, menu, cx)?;
+        *icon.app_icon.borrow_mut() = Some(AppIcon { key: key.to_owned(), color });
+        Some(icon)
     }
 
     /// Shows a tray icon `id` with `image` and `tooltip`, and `menu` on a right click.
     pub fn with_image(
         id: &'static str,
+        image: TrayImage,
+        tooltip: &str,
+        on_click: impl Fn(&mut App) + 'static,
+        menu: Option<ToolMenu>,
+        cx: &mut App,
+    ) -> Option<Self> {
+        Self::create(id, image, false, tooltip, on_click, menu, cx)
+    }
+
+    fn create(
+        id: &'static str,
         (rgba, w, h): TrayImage,
+        template: bool,
         tooltip: &str,
         on_click: impl Fn(&mut App) + 'static,
         menu: Option<ToolMenu>,
@@ -861,39 +946,86 @@ impl ToolTrayIcon {
             None => cx.default_global::<ToolMenus>().0.remove(id),
         };
         #[cfg(any(windows, target_os = "macos"))]
-        {
+        let icon = {
             let image = tray_icon::Icon::from_rgba(rgba, w, h).map_err(|e| log::error!("tool tray icon: {e}")).ok()?;
-            let icon = TrayIconBuilder::new()
-                .with_id(id)
-                .with_icon(image)
+            let builder = TrayIconBuilder::new().with_id(id);
+            #[cfg(target_os = "macos")]
+            let builder = if template { builder.with_icon_templated(image) } else { builder.with_icon(image) };
+            #[cfg(windows)]
+            let builder = {
+                let _ = template;
+                builder.with_icon(image)
+            };
+            let icon = builder
                 .with_tooltip(tooltip)
                 .with_menu_on_left_click(false)
                 .build()
                 .map_err(|e| log::error!("creating the {id} tray icon failed: {e}"))
                 .ok()?;
             listen(cx);
-            Some(Self { icon })
-        }
+            ToolIcon { icon, app_icon: Default::default() }
+        };
         #[cfg(all(unix, not(target_os = "macos")))]
-        {
+        let icon = {
+            let _ = template;
             let nodes = menu.map(|m| linux::tool_menu(id, m(cx), cx)).unwrap_or_default();
             let (handle, latest) = linux::spawn_tool(id, tooltip.to_owned(), linux::ksni_icon(&rgba, w, h), nodes, cx)?;
-            Some(Self { id, handle, latest })
+            ToolIcon { id, handle, latest, app_icon: Default::default() }
+        };
+        let icon = std::rc::Rc::new(icon);
+        let weak = std::rc::Rc::downgrade(&icon);
+        let mode = cx.observe_global::<TrayMode>(move |cx| {
+            if let Some(icon) = weak.upgrade() {
+                icon.redraw(cx);
+            }
+        });
+        Some(Self { icon, _mode: mode })
+    }
+}
+
+impl ToolIcon {
+    /// Shows the app icon `key` in `color` ([`app_icon_image`]) instead, drawn again when the tray's mode changes.
+    pub fn set_app_icon(&self, key: &str, color: Option<[u8; 4]>, cx: &App) {
+        let wanted = AppIcon { key: key.to_owned(), color };
+        if let Some((image, template)) = draw_app_icon(key, color, cx) {
+            self.show(image, template, cx);
+            *self.app_icon.borrow_mut() = Some(wanted);
         }
     }
 
     /// Shows `image` instead.
-    pub fn set_image(&self, (rgba, w, h): TrayImage, cx: &App) {
+    pub fn set_image(&self, image: TrayImage, cx: &App) {
+        self.app_icon.borrow_mut().take();
+        self.show(image, false, cx);
+    }
+
+    /// Draws the app icon it shows again, for the tray's mode now.
+    fn redraw(&self, cx: &App) {
+        let Some(shown) = self.app_icon.borrow().clone() else { return };
+        if let Some((image, template)) = draw_app_icon(&shown.key, shown.color, cx) {
+            self.show(image, template, cx);
+        }
+    }
+
+    fn show(&self, (rgba, w, h): TrayImage, template: bool, cx: &App) {
         #[cfg(any(windows, target_os = "macos"))]
         {
             let _ = cx;
             let result = tray_icon::Icon::from_rgba(rgba, w, h).map_err(|e| e.to_string());
-            if let Err(e) = result.and_then(|icon| self.icon.set_icon(Some(icon)).map_err(|e| e.to_string())) {
+            #[cfg(target_os = "macos")]
+            let result = result.and_then(|icon| if template { self.icon.set_icon_templated(Some(icon)) } else { self.icon.set_icon(Some(icon)) }.map_err(|e| e.to_string()));
+            #[cfg(windows)]
+            let result = {
+                let _ = template;
+                result.and_then(|icon| self.icon.set_icon(Some(icon)).map_err(|e| e.to_string()))
+            };
+            if let Err(e) = result {
                 log::error!("tool tray icon: {e}");
             }
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
+            let _ = template;
             let icon = linux::ksni_icon(&rgba, w, h);
             linux::update_tool(&self.handle, &self.latest, |l| l.icon = icon, cx);
         }
@@ -932,6 +1064,17 @@ impl ToolTrayIcon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On macOS a tool's tray icon in the tray's own colour is a template image, which the menu bar colours for its
+    /// look (D173); one with a colour of its own, a legacy pack icon, or any icon elsewhere is drawn as it is.
+    #[test]
+    fn a_tool_tray_icon_in_the_tray_colour_is_a_template_on_macos() {
+        use sharex_icons::IconPack;
+        assert!(template_icon(true, None, IconPack::Modern));
+        assert!(!template_icon(true, Some([255, 0, 0, 255]), IconPack::Modern));
+        assert!(!template_icon(true, None, IconPack::Legacy));
+        assert!(!template_icon(false, None, IconPack::Modern));
+    }
 
     #[test]
     fn a_second_click_is_a_double_click_only_with_a_double_click_action() {

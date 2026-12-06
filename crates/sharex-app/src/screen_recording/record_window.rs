@@ -869,9 +869,7 @@ impl ScreenRecordWindow {
         }
         if shown.is_none_or(|s| s.image != wanted.image) {
             if let Some((key, color)) = wanted.image.app_icon() {
-                if let Some(image) = crate::tray::app_icon_image(key, color, cx) {
-                    tray.icon.set_image(image, cx);
-                }
+                tray.icon.set_app_icon(key, color, cx);
             } else if let RecordTrayImage::Progress(progress) = wanted.image {
                 // Drawn off the main thread: the first text loads the system fonts.
                 let size = crate::platform::small_icon_size();
@@ -936,16 +934,14 @@ fn tray_menu_entries(tray: &RecordTray, handle: WindowHandle<ScreenRecordWindow>
 fn show_tray(handle: WindowHandle<ScreenRecordWindow>, cx: &mut App) {
     let _ = handle.update(cx, |view, _, cx| {
         let wanted = view.tray_state.clone();
-        let Some(image) = wanted.image.app_icon().and_then(|(key, color)| crate::tray::app_icon_image(key, color, cx)) else {
-            return;
-        };
+        let Some((key, color)) = wanted.image.app_icon() else { return };
         let menu_state = Rc::new(RefCell::new(wanted.clone()));
         let shared = menu_state.clone();
         let menu: crate::tray::ToolMenu = Rc::new(move |_| tray_menu_entries(&shared.borrow(), handle));
         let on_click = move |cx: &mut App| {
             let _ = handle.update(cx, |view, _, cx| view.start_stop(cx));
         };
-        if let Some(icon) = ToolTrayIcon::with_image("screen-recording", image, &wanted.tooltip, on_click, Some(menu), cx) {
+        if let Some(icon) = ToolTrayIcon::with_app_icon("screen-recording", key, color, &wanted.tooltip, on_click, Some(menu), cx) {
             view.tray = Some(RecordTrayIcon { icon, menu: menu_state });
             view.tray_shown = Some(wanted);
         }
