@@ -837,10 +837,18 @@ impl Pages {
                     move |cx| t.overrides("UseDefaultCaptureSettings", cx) && t.shown(cx).capture().capture_transparent,
                 ),
                 self.check(m::TaskSettingsWindow_CaptureClientAreaForWindowCaptures, "CaptureSettings.CaptureClientArea", g),
-                self.check(m::TaskSettingsWindow_HideTaskbarWhenItIntersectsACapturedWindow, "CaptureSettings.CaptureAutoHideTaskbar", g),
-                self.check(m::TaskSettingsWindow_AutomaticallyHideDesktopIcons, "CaptureSettings.CaptureAutoHideDesktopIcons", g),
-                self.check(m::TaskSettingsWindow_HDRScreenshotColorCorrector, "CaptureSettings.HDRScreenshotColorCorrection", g),
-            ],
+            ]
+            .into_iter()
+            // The taskbar, the desktop icons and the HDR correction are Windows calls; elsewhere they do nothing
+            // (D164, #1532).
+            .chain(shows_windows_capture_options(std::env::consts::OS).then(|| {
+                [
+                    self.check(m::TaskSettingsWindow_HideTaskbarWhenItIntersectsACapturedWindow, "CaptureSettings.CaptureAutoHideTaskbar", g),
+                    self.check(m::TaskSettingsWindow_AutomaticallyHideDesktopIcons, "CaptureSettings.CaptureAutoHideDesktopIcons", g),
+                    self.check(m::TaskSettingsWindow_HDRScreenshotColorCorrector, "CaptureSettings.HDRScreenshotColorCorrection", g),
+                ]
+            }).into_iter().flatten())
+            .collect(),
         ));
 
         let ui_region = ui.clone();
@@ -2319,6 +2327,12 @@ fn remove_uploader_filter(task: &mut TaskSettings, defaults: &TaskSettings, inde
     }
 }
 
+/// Whether the Capture page has the options that only Windows carries out on `os` (`std::env::consts::OS`): hiding
+/// the taskbar and the desktop icons, and the HDR colour correction (D164, #1532).
+fn shows_windows_capture_options(os: &str) -> bool {
+    os == "windows"
+}
+
 fn pages(
     t: Target,
     filters_editor: &Entity<UploaderFiltersEditorState>,
@@ -2353,7 +2367,10 @@ fn pages(
     pages.push(child(p.uploader_filters_page(filters_editor)));
     pages.push(p.tools_page(ui));
     pages.push(child(p.image_editor_page()));
-    pages.push(child(p.mouse_highlighter_page(ui)));
+    // Only where the highlighter can run (D164, #1532).
+    if crate::menus::job_offered(sharex_core::enums::HotkeyType::MouseHighlighter) {
+        pages.push(child(p.mouse_highlighter_page(ui)));
+    }
     pages.push(p.actions_page(actions));
     pages.push(p.watch_folders_page(watch_folders));
     pages.push(p.advanced_page());
@@ -2466,6 +2483,14 @@ fn index_or_first(index: i32, count: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D164 (#1532): the taskbar, desktop icon and HDR options are Windows calls, shown on Windows only.
+    #[test]
+    fn windows_capture_options_are_shown_on_windows_only() {
+        assert!(shows_windows_capture_options("windows"));
+        assert!(!shows_windows_capture_options("macos"));
+        assert!(!shows_windows_capture_options("linux"));
+    }
     use chrono::TimeZone as _;
 
     #[test]

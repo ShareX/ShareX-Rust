@@ -18,6 +18,10 @@ pub struct RawButtonEvent {
 /// `MouseHighlighterInputBuffer.Capacity`: button events kept between two frames.
 pub const INPUT_CAPACITY: usize = 256;
 
+/// Whether this platform has a global mouse hook and overlays for the highlighter: Windows and Linux (where a Wayland
+/// session still refuses at run time, D147). Elsewhere the tool isn't offered (D164, #1532).
+pub const AVAILABLE: bool = cfg!(any(target_os = "windows", target_os = "linux"));
+
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]

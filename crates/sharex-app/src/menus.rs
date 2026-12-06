@@ -235,6 +235,20 @@ fn workflow_entries(hotkeys: &[sharex_core::settings::HotkeySettings], only_edit
     items
 }
 
+/// Whether ShareX offers `job` on this platform: the Borderless window and the Mouse highlighter only where they can
+/// run (D164, #1532). ShareX lists them everywhere and they can only fail. A hotkey already set to one still runs it.
+pub fn job_offered(job: HotkeyType) -> bool {
+    offered_with(job, sharex_tools::borderless_window::available(), sharex_tools::mouse_highlighter::AVAILABLE)
+}
+
+fn offered_with(job: HotkeyType, borderless: bool, highlighter: bool) -> bool {
+    match job {
+        HotkeyType::BorderlessWindow | HotkeyType::ActiveWindowBorderless => borderless,
+        HotkeyType::MouseHighlighter => highlighter,
+        _ => true,
+    }
+}
+
 /// `TaskHelpers.FindMenuIcon`.
 pub fn job_icon(job: HotkeyType) -> &'static str {
     use HotkeyType::*;
@@ -391,11 +405,18 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
             vec![
                 ToolEntry { action: Rc::new(job(HotkeyType::ColorPicker)), ..t!(MainMenuBuilder_ColorPicker, i::PALETTE) },
                 ruler,
-                ToolEntry { action: Rc::new(crate::mouse_highlighter_settings::show), ..t!(MainMenuBuilder_MouseHighlighter, i::MOUSE_HIGHLIGHTER) },
+            ]
+            .into_iter()
+            .chain(job_offered(HotkeyType::MouseHighlighter).then(|| ToolEntry {
+                action: Rc::new(crate::mouse_highlighter_settings::show),
+                ..t!(MainMenuBuilder_MouseHighlighter, i::MOUSE_HIGHLIGHTER)
+            }))
+            .chain([
                 pin_to_screen,
                 classic_ruler,
                 ToolEntry { action: Rc::new(job(HotkeyType::ScreenColorPicker)), ..t!(MainMenuBuilder_ScreenColorPicker, i::SCREEN_COLOR_PICKER) },
-            ],
+            ])
+            .collect(),
         ),
         ToolCategory::new(
             tr(m::MainMenuBuilder_ToolCategoryImages),
@@ -442,13 +463,16 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
         ),
         ToolCategory::new(
             tr(m::MainMenuBuilder_ToolCategorySystem),
-            vec![
-                ToolEntry { action: Rc::new(job(HotkeyType::BorderlessWindow)), ..t!(MainMenuBuilder_BorderlessWindow, i::BORDERLESS_WINDOW) },
+            job_offered(HotkeyType::BorderlessWindow)
+                .then(|| ToolEntry { action: Rc::new(job(HotkeyType::BorderlessWindow)), ..t!(MainMenuBuilder_BorderlessWindow, i::BORDERLESS_WINDOW) })
+                .into_iter()
+                .chain([
                 { let mut clipboard_viewer = t!(MainMenuBuilder_ClipboardViewer, i::CLIPBOARD_VIEWER); clipboard_viewer.action = Rc::new(job(HotkeyType::ClipboardViewer)); clipboard_viewer },
                 inspect_window,
                 { let mut monitor_test = t!(MainMenuBuilder_MonitorTest, i::MONITOR_TEST); monitor_test.action = Rc::new(job(HotkeyType::MonitorTest)); monitor_test },
                 network_monitor,
-            ],
+            ])
+            .collect(),
         ),
     ]
 }
@@ -862,6 +886,18 @@ mod tests {
         // Without workflows the tray's menu is empty, the main window's has the item alone.
         assert!(workflow_entries(&[], false, true).is_empty());
         assert_eq!(labels(workflow_entries(&[], false, false)), vec![tr(m::MainMenuBuilder_AddWorkflowsFromHotkeySettings).to_string()]);
+    }
+
+    /// D164 (#1532): the Borderless window jobs and the Mouse highlighter are offered only where they can run.
+    #[test]
+    fn windows_only_tools_are_offered_only_where_they_run() {
+        for job in [HotkeyType::BorderlessWindow, HotkeyType::ActiveWindowBorderless] {
+            assert!(offered_with(job, true, false));
+            assert!(!offered_with(job, false, true));
+        }
+        assert!(offered_with(HotkeyType::MouseHighlighter, false, true));
+        assert!(!offered_with(HotkeyType::MouseHighlighter, true, false));
+        assert!(offered_with(HotkeyType::ColorPicker, false, false));
     }
 
     /// Restart as administrator is a Windows item: ShareX can't restart elevated on macOS or Linux (D159, #1501).

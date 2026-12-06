@@ -178,7 +178,7 @@ impl BorderlessWindow {
             }
             Err(e) => {
                 log::warn!("failed to toggle borderless window state: {e:#}");
-                self.error = tr(t::BorderlessWindowViewModel_Unable_to_toggle).replace("{0}", &e.to_string());
+                self.error = tr(t::BorderlessWindowViewModel_Unable_to_toggle).replace("{0}", &sharex_core::text::sentence(&e.to_string()));
             }
         }
         cx.notify();
