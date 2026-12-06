@@ -105,6 +105,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSValue",
     # The current locale's language and country, for the Automatic language (`sys/macos_locale.rs`, #1417).
     "NSLocale",
+    # The system's light or dark mode for the menu bar's icons (`sys/other.rs`, `AppleInterfaceStyle`).
+    "NSUserDefaults",
 ] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
