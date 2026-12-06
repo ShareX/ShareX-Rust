@@ -185,26 +185,33 @@ impl TrayMenuWindow {
 /// Closes the menu (after the current event, since the click may come from the menu itself). On Windows the window
 /// stays hidden for the next time; it draws one empty frame before it is hidden, so it never shows the old menu when
 /// shown again. Elsewhere it is removed.
+///
+/// A clicked item closes the menu before it runs, and what it runs may open a window. GPUI draws a new window's first
+/// frame with the menu's window still the one being updated, so the text boxes that frame makes are recorded as made
+/// in the menu's window, and GPUI panics ("window not found") when that window is gone before it tells their
+/// observers. The window is therefore removed in a second deferral, queued after everything the item did.
 pub fn close(cx: &mut App) {
-    cx.defer(|cx| {
-        let global = cx.default_global::<TrayMenuGlobal>();
-        if !std::mem::take(&mut global.open) {
-            return;
+    cx.defer(|cx| cx.defer(close_now));
+}
+
+fn close_now(cx: &mut App) {
+    let global = cx.default_global::<TrayMenuGlobal>();
+    if !std::mem::take(&mut global.open) {
+        return;
+    }
+    let kept = MenuWindow::current() == MenuWindow::Kept;
+    let Some(handle) = (if kept { global.window } else { global.window.take() }) else { return };
+    let _ = handle.update(cx, |view, window, cx| {
+        view.menu = None;
+        if kept {
+            cx.notify();
+            // The next menu is somewhere else: the window shows all of itself until it is cut to that one.
+            view.shown.borrow_mut().take();
+            sharex_ui::native::clear_shown_region(window, cx);
+            crate::platform::set_window_visible(window, false, cx);
+        } else {
+            window.remove_window();
         }
-        let kept = MenuWindow::current() == MenuWindow::Kept;
-        let Some(handle) = (if kept { global.window } else { global.window.take() }) else { return };
-        let _ = handle.update(cx, |view, window, cx| {
-            view.menu = None;
-            if kept {
-                cx.notify();
-                // The next menu is somewhere else: the window shows all of itself until it is cut to that one.
-                view.shown.borrow_mut().take();
-                sharex_ui::native::clear_shown_region(window, cx);
-                crate::platform::set_window_visible(window, false, cx);
-            } else {
-                window.remove_window();
-            }
-        });
     });
 }
 
