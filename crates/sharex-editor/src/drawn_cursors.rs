@@ -65,7 +65,7 @@ fn poly(points: &[(f32, f32)], close: bool) -> Path {
     if close {
         b.close();
     }
-    // A single point still has a path: a zero length line draws its round cap as a dot.
+    // Fewer than two distinct points make no path; a tiny circle there still draws something.
     b.finish().unwrap_or_else(|| PathBuilder::from_circle(points[0].0, points[0].1, 0.5).expect("a circle"))
 }
 
@@ -93,10 +93,10 @@ fn hand() -> Path {
 /// The up and down arrows of the size cursors, one pair under each transform: all the lines first, then the heads.
 fn size_arrows(pm: &mut Pixmap, transforms: &[Transform]) {
     for t in transforms {
-        line(pm, &poly(&[(MID, 5.0), (MID, 27.0)], false), *t);
+        line(pm, &poly(&[(MID, 5.5), (MID, 27.5)], false), *t);
     }
     for t in transforms {
-        shape(pm, &poly(&[(MID, 1.5), (22.5, 9.5), (10.5, 9.5)], true), *t);
+        shape(pm, &poly(&[(MID, 2.0), (22.5, 10.0), (10.5, 10.0)], true), *t);
         shape(pm, &poly(&[(MID, 31.0), (22.5, 23.0), (10.5, 23.0)], true), *t);
     }
 }
