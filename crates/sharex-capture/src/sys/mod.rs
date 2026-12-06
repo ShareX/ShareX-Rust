@@ -146,6 +146,33 @@ pub(crate) fn direct_capture(_monitors: &[crate::MonitorInfo]) -> Option<crate::
 #[cfg(target_os = "linux")]
 pub(crate) use linux::direct_capture;
 
+/// [`linux::direct_capture_required`]; the other systems always have xcap's list to capture with.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn direct_capture_required(_monitors: &[crate::MonitorInfo]) -> anyhow::Result<crate::DirectCapture> {
+    anyhow::bail!("this system captures through xcap only")
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::direct_capture_required;
+
+/// [`linux::wayland_display`]; only Linux has a Wayland session.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn wayland_display() -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::wayland_display;
+
+/// [`linux::wayland_monitors`]; only Linux lists monitors from Wayland outputs.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn wayland_monitors() -> anyhow::Result<Vec<crate::MonitorInfo>> {
+    anyhow::bail!("this system lists monitors through xcap only")
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use linux::wayland_monitors;
+
 /// [`linux::spawn_window_list`]; the other systems list windows through [`crate::windows`] only.
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn spawn_window_list() -> Option<NoWindowList> {
