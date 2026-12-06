@@ -119,10 +119,27 @@ pub(super) fn cover_screen(window: &gpui::Window, cx: &gpui::App) -> bool {
     true
 }
 
+/// Changing the style mask of a key window takes the key from it and drops its first responder (the content view GPUI
+/// types into), so the overlay would get no keys (Escape, the arrow keys). It is made key again with the first
+/// responder it had, as GPUI does when it shows a window.
 fn apply_cover(ns_window: &NSWindow, frame: NSRect) {
+    let was_key = ns_window.isKeyWindow();
+    // SAFETY: `firstResponder` is NSWindow's, answering an `NSResponder` or nil, on the main thread.
+    let responder: Option<Retained<AnyObject>> = unsafe { msg_send![ns_window, firstResponder] };
     ns_window.setStyleMask(covering_style(ns_window.styleMask()));
     ns_window.setLevel(covering_level(ns_window.level()));
     ns_window.setFrame_display(frame, true);
+    if was_key {
+        let nobody: Option<&AnyObject> = None;
+        // SAFETY: `makeKeyAndOrderFront:` takes a sender, nil is valid; `makeFirstResponder:` takes the `NSResponder`
+        // the window had (or nil) and answers whether it accepted it, on the main thread.
+        unsafe {
+            let _: () = msg_send![ns_window, makeKeyAndOrderFront: nobody];
+            if let Some(responder) = responder {
+                let _: bool = msg_send![ns_window, makeFirstResponder: &*responder];
+            }
+        }
+    }
 }
 
 #[cfg(test)]
