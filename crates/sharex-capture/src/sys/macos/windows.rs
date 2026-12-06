@@ -37,6 +37,20 @@ pub(crate) fn app_window_ids(rows: &[WindowRow]) -> std::collections::HashSet<u3
     rows.iter().filter(|r| is_app_window(r)).map(|r| r.id).collect()
 }
 
+/// `kCGCursorWindowLevel` (`CGWindowLevelForKey(kCGCursorWindowLevelKey)`), 2147483630: the level of the pointer's
+/// window, and of nothing else the Window Server draws.
+const CURSOR_LAYER: i32 = 2_147_483_630;
+
+/// The window of the Window Server that draws the pointer (#1510): the one at exactly the cursor level
+/// (`kCGCursorWindowLevel`). `rows` are topmost first, so the first is the topmost; everything below it leaves the
+/// pointer out. `None` with no such window, and the caller keeps every window, the pointer too, as xcap does.
+///
+/// A level above the status items (25) is not enough: a small window of the Window Server on layer 100 is not the
+/// pointer, and drawing only below it would hide the menus above that.
+pub(crate) fn pointer_window(rows: &[WindowRow]) -> Option<u32> {
+    rows.iter().find(|r| r.layer == CURSOR_LAYER && r.owner == "Window Server" && r.width >= 1.0 && r.height >= 1.0).map(|r| r.id)
+}
+
 /// The ids of the app windows on screen now; `None` when the list can't be read.
 #[cfg(target_os = "macos")]
 pub(crate) fn on_screen_app_window_ids() -> Option<std::collections::HashSet<u32>> {
@@ -44,7 +58,7 @@ pub(crate) fn on_screen_app_window_ids() -> Option<std::collections::HashSet<u32
 }
 
 #[cfg(target_os = "macos")]
-fn list() -> Option<Vec<WindowRow>> {
+pub(crate) fn list() -> Option<Vec<WindowRow>> {
     use objc2_core_foundation::{CFDictionary, CFNumber, CFNumberType, CFString, CFType, CGRect};
     use objc2_core_graphics::{CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption};
 
@@ -101,7 +115,7 @@ mod tests {
     /// A list as #1509 and #1500 saw it (3840x2160 at 2x is 1920x1080 points), topmost first.
     fn list() -> Vec<WindowRow> {
         vec![
-            row(1, 25, "Window Server", 28.0, 40.0),
+            row(1, CURSOR_LAYER, "Window Server", 28.0, 40.0),
             row(2, 24, "Window Server", 1920.0, 24.0),
             row(3, 21, "Notification Centre", 1920.0, 1080.0),
             row(4, 20, "Dock", 1920.0, 1080.0),
@@ -154,6 +168,36 @@ mod tests {
         assert!(!is_app_window(&row(1, 0, "Window Server", 800.0, 600.0)));
         assert!(!is_app_window(&row(1, 0, "Finder", 0.0, 600.0)));
         assert!(!is_app_window(&row(1, 0, "Finder", 800.0, 0.5)));
+    }
+
+    #[test]
+    fn the_pointer_window_is_the_window_server_window_at_the_cursor_level() {
+        // The pointer's window sits at `kCGCursorWindowLevel`, above everything else: row 1 of the list.
+        let mut rows = list();
+        assert_eq!(pointer_window(&rows), Some(1));
+        // No pointer window in a list (a Mac without one): nothing to leave out.
+        rows.remove(0);
+        assert_eq!(pointer_window(&rows), None);
+        // Not the menu bar (24), a status item (25), a small Window Server window on layer 100 (above the status
+        // items, not at the cursor level), another app's window, nor one with no area.
+        for r in [
+            row(1, 24, "Window Server", 28.0, 40.0),
+            row(2, 25, "Window Server", 28.0, 40.0),
+            row(3, 100, "Window Server", 28.0, 40.0),
+            row(4, CURSOR_LAYER - 1, "Window Server", 28.0, 40.0),
+            row(5, CURSOR_LAYER, "Dock", 28.0, 40.0),
+            row(6, CURSOR_LAYER, "Window Server", 0.0, 0.0),
+        ] {
+            assert_eq!(pointer_window(std::slice::from_ref(&r)), None, "{r:?}");
+        }
+        // A layer 100 window above the pointer's own does not take its place; the topmost match wins.
+        let rows = [
+            row(7, 100, "Window Server", 30.0, 30.0),
+            row(8, CURSOR_LAYER, "Window Server", 28.0, 40.0),
+            row(9, CURSOR_LAYER, "Window Server", 28.0, 40.0),
+            row(10, 0, "Finder", 800.0, 600.0),
+        ];
+        assert_eq!(pointer_window(&rows), Some(8));
     }
 
     #[test]
