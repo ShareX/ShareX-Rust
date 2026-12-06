@@ -106,7 +106,7 @@ pub(crate) fn prompt_for_new_path(directory: &Path, suggested_name: Option<&str>
             // The panel starts on the suggested name's type, which `content_types` keeps even when it is made up.
             let dynamic = content.is_some()
                 && suggested_extension(Some(name)).and_then(|e| UTType::typeWithFilenameExtension(&NSString::from_str(e))).is_some_and(|t| t.isDynamic());
-            panel.setNameFieldStringValue(&NSString::from_str(panel_name(name, dynamic)));
+            panel.setNameFieldStringValue(&NSString::from_str(panel_name(name, &extensions, dynamic)));
         }
         set_title(&panel, title.as_deref());
         panel.setCanCreateDirectories(true);

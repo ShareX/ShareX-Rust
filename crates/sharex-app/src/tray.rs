@@ -824,7 +824,8 @@ pub fn tray_image_size() -> u32 {
 }
 
 /// Whether the tray's icons are drawn black (`TrayIconImage.GetThemeIconColor`): on Windows when the taskbar is light
-/// (`SystemUsesLightTheme`), elsewhere when the system theme is.
+/// (`SystemUsesLightTheme`), on macOS when the system's mode is (not the theme ShareX gives its windows), elsewhere
+/// when the system theme is.
 fn light_tray(cx: &App) -> bool {
     crate::sys::light_taskbar()
         .unwrap_or_else(|| matches!(cx.window_appearance(), gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight))

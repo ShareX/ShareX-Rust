@@ -89,8 +89,24 @@ pub fn wheel_lines_per_notch() -> f32 {
 }
 
 /// Whether the taskbar is light; the tray follows the system theme here, so `None`.
+#[cfg(not(target_os = "macos"))]
 pub fn light_taskbar() -> Option<bool> {
     None
+}
+
+/// Whether the menu bar is light: the system's mode (`AppleInterfaceStyle`, `Dark` in dark mode and absent in light),
+/// read without the appearance ShareX gives its own windows (#1545), which GPUI's window appearance reports.
+#[cfg(target_os = "macos")]
+pub fn light_taskbar() -> Option<bool> {
+    use objc2_foundation::{ns_string, NSUserDefaults};
+    let style = NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("AppleInterfaceStyle"));
+    Some(light_interface_style(style.map(|s| s.to_string()).as_deref()))
+}
+
+/// [`light_taskbar`] from the `AppleInterfaceStyle` default.
+#[cfg(any(target_os = "macos", test))]
+fn light_interface_style(style: Option<&str>) -> bool {
+    !style.is_some_and(|s| s.eq_ignore_ascii_case("dark"))
 }
 
 /// The user's UI language (`CultureInfo.CurrentUICulture`): the locale the environment names for messages.
@@ -124,7 +140,14 @@ fn messages_language(lc_all: Option<&str>, lc_messages: Option<&str>, lang: Opti
 
 #[cfg(test)]
 mod tests {
-    use super::messages_language;
+    use super::{light_interface_style, messages_language};
+
+    #[test]
+    fn the_menu_bar_is_light_unless_the_system_style_is_dark() {
+        assert!(light_interface_style(None));
+        assert!(!light_interface_style(Some("Dark")));
+        assert!(light_interface_style(Some("Light")));
+    }
 
     #[test]
     fn messages_language_follows_icu_order() {
