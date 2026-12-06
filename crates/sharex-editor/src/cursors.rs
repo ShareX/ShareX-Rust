@@ -1,5 +1,5 @@
 //! The Cursor tool's images (`WindowsCursorBitmapRenderer`): the split, no-move and pan cursors are bundled `.cur`
-//! files; the others are the system cursors (Windows).
+//! files; the others are the system cursors (Windows), or, where the platform gives none, drawn in code.
 
 use image::RgbaImage;
 use sharex_annotate::CursorType;
@@ -52,7 +52,8 @@ pub fn decode_cur(data: &[u8]) -> Option<RgbaImage> {
     sharex_ui::cursor::decode_cur(data).map(|c| c.image)
 }
 
-/// The image of a cursor type (`CreateAnnotationBitmap`), cached; `None` where the platform has no such cursor.
+/// The image of a cursor type (`CreateAnnotationBitmap`), cached: the bundled one, the system cursor, or one drawn in
+/// code where the platform gives no system images (#1517).
 pub fn cursor_image(t: CursorType) -> Option<RgbaImage> {
     static CACHE: OnceLock<Mutex<HashMap<CursorType, Option<RgbaImage>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -61,7 +62,7 @@ pub fn cursor_image(t: CursorType) -> Option<RgbaImage> {
         .entry(t)
         .or_insert_with(|| match bundled(t) {
             Some(data) => decode_cur(data),
-            None => system_id(t).and_then(sharex_capture::system_cursor_image),
+            None => system_id(t).and_then(sharex_capture::system_cursor_image).or_else(|| crate::drawn_cursors::drawn_cursor(t)),
         })
         .clone()
 }
@@ -78,6 +79,17 @@ mod tests {
                 assert!(image.width() > 0 && image.pixels().any(|p| p.0[3] > 0), "{t:?} is empty");
             }
         }
+    }
+
+    /// #1517: every type has an image on every platform, as the Cursor tool places nothing without one.
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn every_cursor_type_has_an_image_off_windows() {
+        for t in CursorType::ALL {
+            let image = cursor_image(t).unwrap_or_else(|| panic!("{t:?} has no image"));
+            assert!(image.width() > 0 && image.pixels().any(|p| p.0[3] > 0), "{t:?} is empty");
+        }
+        assert!(cursor_image(CursorType::Default).is_some() && cursor_image(CursorType::Arrow).is_some());
     }
 }
 

@@ -5,7 +5,7 @@ use super::macos_dialogs::ns_window;
 use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol};
 use objc2::{msg_send, sel, MainThreadMarker};
 use objc2::rc::Retained;
-use objc2_app_kit::{NSApplication, NSFloatingWindowLevel, NSNormalWindowLevel, NSWindow, NSWindowLevel, NSWindowStyleMask};
+use objc2_app_kit::{NSApplication, NSFloatingWindowLevel, NSNormalWindowLevel, NSWindow, NSWindowAnimationBehavior, NSWindowLevel, NSWindowStyleMask};
 use objc2_foundation::NSRect;
 
 /// `Topmost` (Avalonia's `NSWindow.level`): the floating level keeps the window above normal windows without
@@ -20,6 +20,16 @@ pub(super) fn set_topmost(window: &gpui::Window, topmost: bool) -> bool {
     if let Some(new_level) = topmost_level(level, topmost) {
         ns_window.setLevel(new_level);
     }
+    true
+}
+
+/// Turns off the animation AppKit plays as the window closes (#1511). GPUI gives a pop-up the utility window's
+/// behaviour, which fades it out, so a window that is closed is still on screen for a moment, and a screenshot taken
+/// after it shows it. False, doing nothing, when the window has no AppKit window.
+pub(super) fn close_without_animation(window: &gpui::Window) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let Some(ns_window) = ns_window(window, mtm) else { return false };
+    ns_window.setAnimationBehavior(NSWindowAnimationBehavior::None);
     true
 }
 

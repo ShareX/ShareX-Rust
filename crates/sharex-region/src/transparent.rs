@@ -12,6 +12,25 @@ use sharex_theme::Rgba8;
 use sharex_ui::hsla;
 use std::collections::HashMap;
 
+/// Removes the selection windows and calls `then` once they are gone, which is when the screen can be captured
+/// without them (#1511). `Window::remove_window` only starts it: GPUI on macOS closes the native window on a later
+/// turn of the main loop, after the update that removed it, and that close fades the window out (a pop-up has AppKit's
+/// utility window animation), so a capture that follows at once, or 50 ms later as C#'s `CaptureDelay` has it, found the
+/// selection's outline still on screen. So the windows' close animation is turned off first, and `then` runs from a
+/// task queued after the close, on a later turn, so that the close has run when it does.
+fn remove_windows_then(handles: Vec<AnyWindowHandle>, cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+    for h in handles {
+        let _ = h.update(cx, |_, window, _| {
+            sharex_ui::native::close_without_animation(window);
+            window.remove_window();
+        });
+    }
+    cx.spawn(async move |cx| {
+        cx.update(then);
+    })
+    .detach();
+}
+
 /// `MinimumRectangleSize`: the selection must be wider and taller than this.
 const MINIMUM_SIZE: u32 = 5;
 
@@ -67,13 +86,9 @@ impl TransparentSelection {
         }
         let handles: Vec<AnyWindowHandle> = self.slots.values().map(|(_, h)| *h).collect();
         cx.notify();
-        // Let the cleared overlay render before the windows go away, so no border is left on screen.
-        cx.defer(move |cx| {
-            for h in handles {
-                let _ = h.update(cx, |_, window, _| window.remove_window());
-            }
-            done(result, cx);
-        });
+        // No frame is drawn before this runs (`defer` runs when the update ends), so the cleared overlay is not painted
+        // first: what takes the outline off the screen is the windows' removal, which `then` waits for.
+        cx.defer(move |cx| remove_windows_then(handles, cx, move |cx| done(result, cx)));
     }
 
     fn on_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -286,4 +301,30 @@ pub fn select_transparent_region(screen: PixelRect, lock_cursor: bool, cx: &mut 
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    /// #1511: the capture is started from `then`, which must find the windows gone, and not run inside the update that
+    /// removes them.
+    #[gpui::test]
+    fn the_capture_waits_until_the_selection_windows_are_gone(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui::init);
+        let windows: Vec<AnyWindowHandle> = (0..2).map(|_| cx.add_window(|_, _| gpui::EmptyView).into()).collect();
+        assert_eq!(cx.update(|cx| cx.windows().len()), 2);
+        let seen = Rc::new(RefCell::new(None));
+        let called_inside = Rc::new(Cell::new(true));
+        cx.update(|cx| {
+            let record = seen.clone();
+            remove_windows_then(windows, cx, move |cx| *record.borrow_mut() = Some(cx.windows().len()));
+            called_inside.set(seen.borrow().is_some());
+        });
+        assert!(!called_inside.get(), "then must not run inside the update that removes the windows");
+        cx.run_until_parked();
+        assert_eq!(*seen.borrow(), Some(0), "then runs once, with no selection window left");
+    }
 }
