@@ -86,7 +86,8 @@ impl TransparentSelection {
         }
         let handles: Vec<AnyWindowHandle> = self.slots.values().map(|(_, h)| *h).collect();
         cx.notify();
-        // Let the cleared overlay render before the windows go away, so no border is left on screen.
+        // No frame is drawn before this runs (`defer` runs when the update ends), so the cleared overlay is not painted
+        // first: what takes the outline off the screen is the windows' removal, which `then` waits for.
         cx.defer(move |cx| remove_windows_then(handles, cx, move |cx| done(result, cx)));
     }
 
