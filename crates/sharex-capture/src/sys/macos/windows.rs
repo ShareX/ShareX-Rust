@@ -32,6 +32,21 @@ pub(crate) fn app_window_ids(rows: &[WindowRow]) -> std::collections::HashSet<u3
     rows.iter().filter(|r| is_app_window(r)).map(|r| r.id).collect()
 }
 
+/// The window of the Window Server that draws the pointer (#1510): a small window of the Window Server on a layer
+/// above the status items (25), where `kCGCursorWindowLevel` is. `rows` are topmost first; with several, the lowest
+/// one, so everything below it leaves them all out.
+pub(crate) fn pointer_window(rows: &[WindowRow]) -> Option<u32> {
+    rows.iter()
+        .filter(|r| r.owner == "Window Server" && r.layer > STATUS_LAYER && r.width >= 1.0 && r.height >= 1.0 && r.width <= POINTER_MAX && r.height <= POINTER_MAX)
+        .next_back()
+        .map(|r| r.id)
+}
+
+/// `kCGStatusWindowLevel`: the menu bar's status items.
+const STATUS_LAYER: i32 = 25;
+/// The pointer's window is the pointer's size (28x40 points on a Mac with a default pointer); a larger one is not it.
+const POINTER_MAX: f64 = 256.0;
+
 /// The ids of the app windows on screen now; `None` when the list can't be read.
 #[cfg(target_os = "macos")]
 pub(crate) fn on_screen_app_window_ids() -> Option<std::collections::HashSet<u32>> {
@@ -39,7 +54,7 @@ pub(crate) fn on_screen_app_window_ids() -> Option<std::collections::HashSet<u32
 }
 
 #[cfg(target_os = "macos")]
-fn list() -> Option<Vec<WindowRow>> {
+pub(crate) fn list() -> Option<Vec<WindowRow>> {
     use objc2_core_foundation::{CFDictionary, CFNumber, CFNumberType, CFString, CGRect};
     use objc2_core_graphics::{CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption};
     use std::ffi::c_void;
@@ -89,7 +104,7 @@ mod tests {
     /// A list as #1509 and #1500 saw it (3840x2160 at 2x is 1920x1080 points), topmost first.
     fn list() -> Vec<WindowRow> {
         vec![
-            row(1, 25, "Window Server", 28.0, 40.0),
+            row(1, 2_147_483_630, "Window Server", 28.0, 40.0),
             row(2, 24, "Window Server", 1920.0, 24.0),
             row(3, 21, "Notification Centre", 1920.0, 1080.0),
             row(4, 20, "Dock", 1920.0, 1080.0),
@@ -121,6 +136,23 @@ mod tests {
         assert!(!is_app_window(&row(1, 0, "Window Server", 800.0, 600.0)));
         assert!(!is_app_window(&row(1, 0, "Finder", 0.0, 600.0)));
         assert!(!is_app_window(&row(1, 0, "Finder", 800.0, 0.5)));
+    }
+
+    #[test]
+    fn the_pointer_window_is_the_small_window_server_window_above_the_status_items() {
+        // The pointer's window sits at `kCGCursorWindowLevel`, above everything else: row 1 of the list.
+        let mut rows = list();
+        assert_eq!(pointer_window(&rows), Some(1));
+        // No pointer window in a list (a Mac without one): nothing to leave out.
+        rows.remove(0);
+        assert_eq!(pointer_window(&rows), None);
+        // Not the menu bar (24), a status item (25), another app's window, nor a big Window Server window.
+        for r in [row(1, 24, "Window Server", 28.0, 40.0), row(2, 25, "Window Server", 28.0, 40.0), row(3, 2_147_483_630, "Dock", 28.0, 40.0), row(4, 2_147_483_630, "Window Server", 1920.0, 1080.0), row(5, 2_147_483_630, "Window Server", 0.0, 0.0)] {
+            assert_eq!(pointer_window(&[r.clone()]), None, "{r:?}");
+        }
+        // Several candidates: the lowest, so all of them are left out.
+        let rows = [row(7, 2_147_483_630, "Window Server", 28.0, 40.0), row(8, 100, "Window Server", 30.0, 30.0), row(9, 0, "Finder", 800.0, 600.0)];
+        assert_eq!(pointer_window(&rows), Some(8));
     }
 
     #[test]

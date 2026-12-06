@@ -33,6 +33,12 @@ pub(crate) mod macos_wallpaper;
 #[path = "macos/windows.rs"]
 pub(crate) mod macos_windows;
 
+/// The monitor pixels without the pointer (macOS, #1510); the module's pure parts are also built for the tests on
+/// every system.
+#[cfg(any(target_os = "macos", test))]
+#[path = "macos/capture.rs"]
+pub(crate) mod macos_capture;
+
 /// The ids of the app windows on screen (macOS layer 0, #1509); `None` where every window xcap lists is one, or when
 /// the list can't be read.
 #[cfg(target_os = "macos")]
@@ -214,7 +220,7 @@ pub(crate) fn window_rects(_: &mut [&mut crate::PixelRect]) {}
 #[cfg(target_os = "linux")]
 pub(crate) use linux::window_rects;
 
-/// [`windows::grab_monitors`]; elsewhere xcap grabs one monitor after another.
+/// [`windows::grab_monitors`]; elsewhere xcap grabs one monitor after another, on macOS without the pointer's window.
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn grab_monitors(list: &[xcap::Monitor], infos: &[crate::MonitorInfo]) -> anyhow::Result<Vec<image::RgbaImage>> {
     crate::grab_monitors_in_turn(list, infos)
