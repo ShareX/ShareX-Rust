@@ -58,6 +58,34 @@ pub(crate) fn bring_app_forward(cx: &mut gpui::App) {
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn bring_app_forward(_cx: &mut gpui::App) {}
 
+/// Whether the system draws a tray icon given as a template image in the colour of the tray's own look (macOS's menu
+/// bar, D173), so a tool's tray icon in the tray's own colour is given as one.
+pub const TRAY_TEMPLATES: bool = cfg!(target_os = "macos");
+
+/// Gives `builder` the tray icon `icon`, as a template image when `template` (macOS's `NSImage.template`).
+#[cfg(target_os = "macos")]
+pub(crate) fn tray_icon_builder(builder: tray_icon::TrayIconBuilder, icon: tray_icon::Icon, template: bool) -> tray_icon::TrayIconBuilder {
+    if template { builder.with_icon_templated(icon) } else { builder.with_icon(icon) }
+}
+
+/// Gives `builder` the tray icon `icon`; Windows has no template images ([`TRAY_TEMPLATES`]).
+#[cfg(windows)]
+pub(crate) fn tray_icon_builder(builder: tray_icon::TrayIconBuilder, icon: tray_icon::Icon, _template: bool) -> tray_icon::TrayIconBuilder {
+    builder.with_icon(icon)
+}
+
+/// Shows `icon` on `tray`, as a template image when `template` (macOS's `NSImage.template`).
+#[cfg(target_os = "macos")]
+pub(crate) fn set_tray_icon(tray: &tray_icon::TrayIcon, icon: tray_icon::Icon, template: bool) -> tray_icon::Result<()> {
+    if template { tray.set_icon_templated(Some(icon)) } else { tray.set_icon(Some(icon)) }
+}
+
+/// Shows `icon` on `tray`; Windows has no template images ([`TRAY_TEMPLATES`]).
+#[cfg(windows)]
+pub(crate) fn set_tray_icon(tray: &tray_icon::TrayIcon, icon: tray_icon::Icon, _template: bool) -> tray_icon::Result<()> {
+    tray.set_icon(Some(icon))
+}
+
 #[cfg(target_os = "macos")]
 mod macos_front;
 #[cfg(target_os = "macos")]
