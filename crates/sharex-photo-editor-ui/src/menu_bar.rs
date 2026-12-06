@@ -298,13 +298,13 @@ pub fn command_for(keystroke: &gpui::Keystroke, editor: &PhotoEditorWindow, cx: 
 /// it too). On macOS Cmd also works where the gesture says Ctrl (D161), as in the main window: Cmd is the macOS
 /// shortcut key, and the C# editors take only Control there.
 pub fn keystroke_matches(g: &commands::Gesture, keystroke: &gpui::Keystroke, cx: &App) -> bool {
-    keystroke_is(g, keystroke, cx) || command_as_ctrl(keystroke, cfg!(target_os = "macos")).is_some_and(|k| keystroke_is(g, &k, cx))
+    keystroke_is(g, keystroke, cx) || command_as_ctrl(keystroke, crate::sys::CMD_IS_CTRL).is_some_and(|k| keystroke_is(g, &k, cx))
 }
 
 /// Whether Ctrl is held for a click, a wheel turn or a key the editors read Ctrl from themselves: Ctrl, or on macOS
 /// Cmd as well (D161), since Control with a click is the macOS right click.
 pub fn ctrl_held(m: &gpui::Modifiers) -> bool {
-    ctrl_or_cmd(m, cfg!(target_os = "macos"))
+    ctrl_or_cmd(m, crate::sys::CMD_IS_CTRL)
 }
 
 fn ctrl_or_cmd(m: &gpui::Modifiers, macos: bool) -> bool {

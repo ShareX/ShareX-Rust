@@ -43,6 +43,17 @@ pub mod startup;
 /// are the `CGDirectDisplayID`. Elsewhere they are unrelated numbers.
 pub const DISPLAY_IDS_ARE_CAPTURE_IDS: bool = cfg!(target_os = "macos");
 
+/// Makes ShareX the active app after it opens a window (`Window.Activate`): macOS doesn't activate an app for a
+/// window it orders in, so an editor opened from another process or over another app would miss the keyboard.
+#[cfg(target_os = "macos")]
+pub(crate) fn bring_app_forward(cx: &mut gpui::App) {
+    cx.activate(true);
+}
+
+/// Windows and the other systems activate a new window, and its app, themselves.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn bring_app_forward(_cx: &mut gpui::App) {}
+
 #[cfg(unix)]
 pub mod quit_signals;
 

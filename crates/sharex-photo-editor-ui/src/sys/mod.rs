@@ -4,6 +4,10 @@
 /// title bar leaves room for on the left instead.
 pub const DRAWS_CAPTION_BUTTONS: bool = !cfg!(target_os = "macos");
 
+/// Whether Cmd also works where a gesture or a click says Ctrl (D161): on macOS, where Cmd is the shortcut key and
+/// Control with a click is the right click.
+pub const CMD_IS_CTRL: bool = cfg!(target_os = "macos");
+
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

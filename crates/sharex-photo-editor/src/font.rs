@@ -150,7 +150,7 @@ pub fn families() -> &'static [String] {
         let mut names: Vec<String> = database()
             .faces()
             .filter_map(|f| f.families.first().map(|(n, _)| n.clone()))
-            .filter(|n| user_visible(n, cfg!(target_vendor = "apple")))
+            .filter(|n| user_visible(n, sys::HIDES_DOT_FAMILIES))
             .collect();
         names.sort_by(|a, b| compare_ignore_case(a, b));
         names.dedup();
@@ -955,7 +955,7 @@ mod tests {
         assert!(!user_visible(".SF NS", true));
         assert!(user_visible("Helvetica", true));
         assert!(user_visible(".Odd Name", false));
-        if cfg!(target_vendor = "apple") {
+        if sys::HIDES_DOT_FAMILIES {
             assert!(families().iter().all(|f| !f.starts_with('.')));
         }
     }

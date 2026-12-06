@@ -5,7 +5,7 @@ use gpui::Modifiers;
 /// Whether a key press, click or wheel turn counts as one with Ctrl held, as ShareX's `KeyModifiers.Control` checks
 /// do: Ctrl itself, or Cmd on macOS, where Cmd is the shortcut key and Control with a click is the right click.
 pub fn ctrl_held(m: &Modifiers) -> bool {
-    ctrl_held_on(m, cfg!(target_os = "macos"))
+    ctrl_held_on(m, crate::sys::CMD_IS_CTRL)
 }
 
 fn ctrl_held_on(m: &Modifiers, macos: bool) -> bool {
@@ -15,7 +15,7 @@ fn ctrl_held_on(m: &Modifiers, macos: bool) -> bool {
 /// Whether `key` (a GPUI key name) is the Delete key a list's `Keys.Delete` checks: Delete itself, or on macOS the key
 /// marked delete, which sends Backspace, as a Mac keyboard has Forward Delete only with fn.
 pub fn delete_key(key: &str) -> bool {
-    delete_key_on(key, cfg!(target_os = "macos"))
+    delete_key_on(key, crate::sys::BACKSPACE_IS_DELETE)
 }
 
 fn delete_key_on(key: &str, macos: bool) -> bool {
