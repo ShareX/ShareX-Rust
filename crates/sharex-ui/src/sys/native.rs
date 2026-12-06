@@ -83,6 +83,19 @@ pub fn undo_in_system_panel(redo: bool) -> bool {
     }
 }
 
+/// Closes a window without the system's closing animation, so that it is off the screen as soon as it is closed (#1511,
+/// the transparent region capture's selection windows, which a screenshot follows): on macOS GPUI's pop-ups fade out.
+/// Elsewhere it does nothing, as a window has no such animation to wait for. Returns false when it did nothing.
+pub fn close_without_animation(window: &Window) -> bool {
+    #[cfg(target_os = "macos")]
+    return super::macos_window::close_without_animation(window);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        false
+    }
+}
+
 /// Keeps a window above the others (`Topmost`). Like Avalonia, this does not activate it.
 pub fn set_topmost(window: &mut Window, topmost: bool) {
     #[cfg(windows)]
