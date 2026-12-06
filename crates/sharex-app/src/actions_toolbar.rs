@@ -776,6 +776,7 @@ impl ActionsToolbarWindow {
             ..Default::default()
         };
         let opened = cx.open_window(options, move |window, cx| {
+            crate::platform::note_opened_without_focus(window, cx);
             // A plain popup without the Windows 11 frame, where GPUI placed it; it never takes the focus. Its exact
             // place and size follow after this event.
             crate::platform::make_menu_popup(window, false, None, cx);

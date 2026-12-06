@@ -17,6 +17,27 @@ pub use sharex_ui::native::{
     system_handle, window_rect, Owner,
 };
 
+/// The windows opened without the focus (`WindowOptions::focus` false: Scrolling capture's, toasts, the After
+/// upload window, the recording's border), which nothing brings to the front for having just opened
+/// (`tray_menu::bring_new_windows_forward`).
+#[derive(Default)]
+struct OpenedWithoutFocus(Vec<gpui::WindowId>);
+impl gpui::Global for OpenedWithoutFocus {}
+
+/// Records that `window`, being opened, was opened without the focus.
+pub fn note_opened_without_focus(window: &Window, cx: &mut App) {
+    let id = window.window_handle().window_id();
+    let open: Vec<_> = cx.windows().iter().map(|w| w.window_id()).collect();
+    let noted = &mut cx.default_global::<OpenedWithoutFocus>().0;
+    noted.retain(|w| open.contains(w));
+    noted.push(id);
+}
+
+/// Whether the window was opened without the focus ([`note_opened_without_focus`]).
+pub fn opened_without_focus(window: gpui::WindowId, cx: &App) -> bool {
+    cx.try_global::<OpenedWithoutFocus>().is_some_and(|noted| noted.0.contains(&window))
+}
+
 /// Shows or hides a window without closing it. Returns whether the window was visible before hiding. On Windows the
 /// window shows or hides right after the current app update (`sys::show_later`, #1039).
 pub fn set_window_visible(window: &mut Window, visible: bool, cx: &App) -> bool {

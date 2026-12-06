@@ -267,6 +267,7 @@ pub fn show(task: TaskItem, upload_ms: Option<u128>, auto_close: bool, cx: &mut 
         ..Default::default()
     };
     let opened = cx.open_window(options, move |window, cx| {
+        crate::platform::note_opened_without_focus(window, cx);
         window.set_window_title(&title);
         cx.new(|cx| AfterUploadWindow::new(task, formats, auto_close, window, cx))
     });

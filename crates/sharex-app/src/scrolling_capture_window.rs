@@ -77,6 +77,7 @@ pub fn start_stop(task: TaskSettings, cx: &mut App) {
         ..Default::default()
     };
     let opened = cx.open_window(options, move |window, cx| {
+        crate::platform::note_opened_without_focus(window, cx);
         window.set_window_title(&title);
         cx.new(|cx| ScrollingCaptureWindow::new(task, window, cx))
     });
