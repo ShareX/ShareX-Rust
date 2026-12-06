@@ -343,10 +343,10 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         log::error!("copying the image failed: {e:#}");
     }
 
-    let target = (encoded.is_some() && saves_to_screenshots_folder(jobs)).then(|| {
-        let folder = task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &metadata);
-        task_helpers::handle_exists_file(folder.join(&item.file_name), image_settings.file_exist_action)
-    });
+    let target = capture_save_target(&state.paths, &state.config, &task, &metadata, &item.file_name, encoded.is_some());
+    if state.paths.sandbox && encoded.is_some() && saves_to_screenshots_folder(jobs, false) {
+        log::info!("Sandbox mode: skipped saving image to file: {}", item.file_name);
+    }
     match target {
         // "Ask what to do": the File exists window answers while the task waits, listed, without holding up the app.
         Some(ExistingFile::Ask(path)) => {
@@ -388,8 +388,31 @@ fn encodes_image(jobs: AfterCaptureTasks) -> bool {
 }
 
 /// Whether the image is saved in the screenshots folder: `SaveImageToFile`, and `AnalyzeImage`, which opens that file.
-fn saves_to_screenshots_folder(jobs: AfterCaptureTasks) -> bool {
-    jobs.contains(AfterCaptureTasks::SaveImageToFile) || jobs.contains(AfterCaptureTasks::AnalyzeImage)
+/// Skipped in `-sandbox` mode, which writes no settings or data files.
+fn saves_to_screenshots_folder(jobs: AfterCaptureTasks, sandbox: bool) -> bool {
+    !sandbox && (jobs.contains(AfterCaptureTasks::SaveImageToFile) || jobs.contains(AfterCaptureTasks::AnalyzeImage))
+}
+
+/// Whether a thumbnail image is saved to disk (`SaveThumbnailImageToFile`), skipped in `-sandbox` mode.
+fn saves_thumbnail_to_file(jobs: AfterCaptureTasks, sandbox: bool) -> bool {
+    !sandbox && jobs.contains(AfterCaptureTasks::SaveThumbnailImageToFile)
+}
+
+/// The screenshots-folder target for a captured image, or `None` when nothing should be written to disk (including in
+/// `-sandbox` mode).
+fn capture_save_target(
+    paths: &sharex_core::AppPaths,
+    config: &sharex_core::settings::ApplicationConfig,
+    task: &TaskSettings,
+    metadata: &TaskMetadata,
+    file_name: &str,
+    has_encoded: bool,
+) -> Option<ExistingFile> {
+    if !has_encoded || !saves_to_screenshots_folder(task.after_capture_job, paths.sandbox) {
+        return None;
+    }
+    let folder = task_helpers::get_screenshots_folder(paths, config, task, metadata);
+    Some(task_helpers::handle_exists_file(folder.join(file_name), task.image().file_exist_action))
 }
 
 /// Lists the task in the main window while it waits for a window (File exists, Save with dialog), or updates its row.
@@ -432,10 +455,13 @@ fn after_image_saved(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded
     // path as it was and the task carries on, uploading the same data.
     if jobs.contains(AfterCaptureTasks::SaveImageToFileWithDialog) && encoded.is_some() {
         // `HelpersOptions.LastSaveDirectory` while it exists, else the task's folder.
+        let sandbox = AppState::get(cx).paths.sandbox;
         let dir = sharex_core::paths::last_save_directory()
             .or_else(|| item.file_path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)))
             .unwrap_or_else(|| AppState::get(cx).screenshots_folder());
-        let _ = std::fs::create_dir_all(&dir);
+        if !sandbox {
+            let _ = std::fs::create_dir_all(&dir);
+        }
         let name = item.file_name.clone();
         let (image, image_settings) = (item.image.clone(), task.image());
         // The task is listed as working while the dialog is open.
@@ -522,7 +548,8 @@ fn dialog_settled(item: &mut TaskItem, chosen: Option<PathBuf>, saved_path: Opti
 /// `DeleteFile` task may remove after the upload: the one the task saved itself, never one saved in the dialog.
 fn finish_capture_task(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
     let jobs = task.after_capture_job;
-    let image = item.image.clone().filter(|_| encoded.is_some() && jobs.contains(AfterCaptureTasks::SaveThumbnailImageToFile));
+    let sandbox = AppState::get(cx).paths.sandbox;
+    let image = item.image.clone().filter(|_| encoded.is_some() && saves_thumbnail_to_file(jobs, sandbox));
     let Some(image) = image else {
         return after_thumbnail(item, encoded, delete_path, metadata, task, cx);
     };
@@ -906,6 +933,12 @@ pub fn add_to_history(item: &TaskItem, kind: &str, host: &str, metadata: &TaskMe
     add_to_history_with_tags(item, kind, host, metadata, &[], cx);
 }
 
+/// Whether finished tasks should be persisted to `History.db`: disabled when `HistorySaveTasks` is off or in `-sandbox`
+/// mode.
+fn should_record_history(state: &AppState) -> bool {
+    state.config.history_save_tasks && !state.paths.sandbox
+}
+
 /// Same as [`add_to_history`], additionally attaching extra key-value tags (such as R008 §3.8 route and
 /// instance metadata) without changing the `History.db` schema.
 pub fn add_to_history_with_tags(
@@ -919,7 +952,7 @@ pub fn add_to_history_with_tags(
     // `TaskManager.Task_TaskCompleted`: a task with a file or a link joins the recent tasks, history or not.
     crate::recent_tasks::add(item, cx);
     let state = AppState::get(cx);
-    if !state.config.history_save_tasks || state.paths.sandbox {
+    if !should_record_history(state) {
         return;
     }
     let url = item.url.clone().unwrap_or_default();
@@ -1028,11 +1061,63 @@ mod tests {
     #[test]
     fn analyze_image_saves_the_capture_for_its_window() {
         let analyze = AfterCaptureTasks::AnalyzeImage;
-        assert!(encodes_image(analyze) && saves_to_screenshots_folder(analyze));
+        assert!(encodes_image(analyze) && saves_to_screenshots_folder(analyze, false));
+        assert!(!saves_to_screenshots_folder(analyze, true));
         // The QR code scan reads the task's file, so on its own nothing is saved, as in `DoAfterCaptureJobs`.
         assert!(!encodes_image(AfterCaptureTasks::ScanQRCode));
-        assert!(encodes_image(AfterCaptureTasks::UploadImageToHost) && !saves_to_screenshots_folder(AfterCaptureTasks::UploadImageToHost));
-        assert!(saves_to_screenshots_folder(AfterCaptureTasks::SaveImageToFile));
+        assert!(encodes_image(AfterCaptureTasks::UploadImageToHost) && !saves_to_screenshots_folder(AfterCaptureTasks::UploadImageToHost, false));
+        assert!(saves_to_screenshots_folder(AfterCaptureTasks::SaveImageToFile, false));
+        assert!(!saves_to_screenshots_folder(AfterCaptureTasks::SaveImageToFile, true));
+    }
+
+    #[test]
+    fn sandbox_mode_skips_saving_captures_thumbnails_and_history_to_personal_folder() {
+        let base = std::env::temp_dir().join(format!("sharex-tasks-sandbox-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let personal = base.join("ShareX");
+        let paths = sharex_core::AppPaths { personal_folder: personal.clone(), portable: false, sandbox: true };
+
+        let mut state = AppState::load(paths.clone());
+        state.paths.create_folders(&state.screenshots_folder());
+        state.save();
+        assert!(!personal.exists(), "sandbox startup/save must not create personal_folder");
+
+        // Default task (`CopyImageToClipboard | SaveImageToFile`) plus thumbnail and analyze flags.
+        let mut task = state.default_task_settings();
+        assert!(task.after_capture_job.contains(AfterCaptureTasks::CopyImageToClipboard));
+        assert!(task.after_capture_job.contains(AfterCaptureTasks::SaveImageToFile));
+
+        let image = noisy(16, 16);
+        let encoded = prepare_image(&image, &task.image()).unwrap();
+        let metadata = TaskMetadata { image_size: Some(image.dimensions()), ..Default::default() };
+        let file_name = task_helpers::get_file_name(&mut state.config, &task, Some(encoded.extension()), &metadata);
+
+        // In sandbox mode, disk save targets and thumbnail saves are skipped, and history recording is disabled.
+        assert_eq!(capture_save_target(&state.paths, &state.config, &task, &metadata, &file_name, true), None);
+        task.after_capture_job |= AfterCaptureTasks::SaveThumbnailImageToFile | AfterCaptureTasks::AnalyzeImage | AfterCaptureTasks::UploadImageToHost;
+        assert_eq!(capture_save_target(&state.paths, &state.config, &task, &metadata, &file_name, true), None);
+        assert!(!saves_thumbnail_to_file(task.after_capture_job, true));
+        assert!(saves_thumbnail_to_file(task.after_capture_job, false));
+        assert!(!should_record_history(&state));
+
+        // The in-memory task preview still works when `file_path` is `None`.
+        let mut tasks = vec![big(1, None)];
+        release(&mut tasks, 1, sharex_core::drawing::DSize { width: 200, height: 150 }, 1.0);
+        assert!(tasks[0].file_path.is_none());
+        assert_eq!(dimensions(&tasks[0]), Some((500, 141)));
+
+        // Non-sandbox mode still resolves a target under `personal_folder/Screenshots/...` and records history.
+        state.paths.sandbox = false;
+        assert!(should_record_history(&state));
+        let normal_target = capture_save_target(&state.paths, &state.config, &task, &metadata, &file_name, true);
+        match normal_target {
+            Some(ExistingFile::Use(path)) => assert!(path.starts_with(personal.join("Screenshots")), "{}", path.display()),
+            other => panic!("expected screenshots target outside sandbox, got {other:?}"),
+        }
+
+        // Still nothing created inside `personal_folder`.
+        assert!(!personal.exists(), "sandbox capture must leave personal_folder untouched");
+        let _ = std::fs::remove_dir_all(&base);
     }
     use std::cell::{Cell, RefCell};
     use std::pin::pin;

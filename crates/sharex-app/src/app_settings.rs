@@ -258,11 +258,16 @@ fn folder_missing_box(folder: &std::path::Path) -> MessageBox {
 /// the next start; the settings and history in the old folder stay where they are. Returns the box to show when the
 /// file cannot be written.
 fn flush_personal_path(cx: &mut App) -> Option<MessageBox> {
-    let edit = cx.default_global::<PersonalPathEdit>();
-    if !std::mem::take(&mut edit.dirty) {
+    let text = {
+        let edit = cx.default_global::<PersonalPathEdit>();
+        if !std::mem::take(&mut edit.dirty) {
+            return None;
+        }
+        sharex_core::paths::sanitize_personal_path(&edit.text)
+    };
+    if AppState::get(cx).paths.sandbox {
         return None;
     }
-    let text = sharex_core::paths::sanitize_personal_path(&edit.text);
     let file = sharex_core::paths::personal_path_config_file();
     match sharex_core::paths::write_personal_path_config(&file, &text) {
         Ok(changed) => {

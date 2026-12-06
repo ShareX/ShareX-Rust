@@ -901,6 +901,21 @@ fn continue_after_selection(
     }
 }
 
+/// Output folder for a screen recording: uses a temporary sandbox directory in `-sandbox` mode so
+/// recordings never write into the user's personal folder.
+fn recording_output_folder(
+    paths: &sharex_core::AppPaths,
+    config: &sharex_core::settings::ApplicationConfig,
+    task: &TaskSettings,
+    metadata: &TaskMetadata,
+) -> PathBuf {
+    if paths.sandbox {
+        crate::state::sandbox_temp_folder()
+    } else {
+        task_helpers::get_screenshots_folder(paths, config, task, metadata)
+    }
+}
+
 fn begin_live_recording(
     output: ScreenRecordOutput,
     start_method: ScreenRecordStartMethod,
@@ -919,7 +934,7 @@ fn begin_live_recording(
     let (requested_path, file_exist_action) = {
         let state = AppState::get_mut(cx);
         state.config.screen_record_region = DRect::from(region);
-        let folder = task_helpers::get_screenshots_folder(
+        let folder = recording_output_folder(
             &state.paths,
             &state.config,
             &task,
@@ -2493,5 +2508,23 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "temp output left behind: {leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sandbox_mode_directs_screen_recordings_outside_personal_folder() {
+        let personal = std::env::temp_dir().join(format!("sharex-record-sandbox-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&personal);
+        let config = sharex_core::settings::ApplicationConfig::default();
+        let task = TaskSettings::default();
+        let metadata = TaskMetadata::default();
+
+        let sandbox_paths = sharex_core::AppPaths { personal_folder: personal.clone(), portable: false, sandbox: true };
+        let sandbox_dir = recording_output_folder(&sandbox_paths, &config, &task, &metadata);
+        assert!(!sandbox_dir.starts_with(&personal), "sandbox recording folder {} must not be inside {}", sandbox_dir.display(), personal.display());
+
+        let normal_paths = sharex_core::AppPaths { sandbox: false, ..sandbox_paths };
+        let normal_dir = recording_output_folder(&normal_paths, &config, &task, &metadata);
+        assert!(normal_dir.starts_with(personal.join("Screenshots")));
+        assert!(!personal.exists());
     }
 }

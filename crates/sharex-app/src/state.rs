@@ -79,7 +79,8 @@ impl AppState {
             secrets.migrate_fallback();
         }
         // Credentials an earlier build wrote into FileTypeRoutes.json move to the secret store.
-        if routes.snapshot().instances.iter().any(|i| sharex_uploaders::instances::has_inline_secrets(&i.settings))
+        if !paths.sandbox
+            && routes.snapshot().instances.iter().any(|i| sharex_uploaders::instances::has_inline_secrets(&i.settings))
             && let Err(e) = routes.update(|t| t.seal_inline_secrets(secrets.as_ref()))
         {
             log::warn!("{e}");
@@ -159,6 +160,12 @@ impl AppState {
     }
 }
 
+/// Temporary folder used in `-sandbox` mode for outputs that must be written to a file (such as screen recordings and
+/// URL downloads), keeping the user's personal folder untouched.
+pub(crate) fn sandbox_temp_folder() -> PathBuf {
+    std::env::temp_dir().join(format!("sharex-sandbox-{}", std::process::id()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,5 +243,22 @@ mod tests {
         assert!(state.save_failure.is_some(), "expected save_uploaders failure to surface");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sandbox_load_and_save_write_nothing_to_personal_folder() {
+        let base = std::env::temp_dir().join(format!("sharex-app-state-sandbox-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let personal = base.join("ShareX");
+        let paths = AppPaths { personal_folder: personal.clone(), portable: false, sandbox: true };
+
+        let mut state = AppState::load(paths);
+        state.paths.create_folders(&state.screenshots_folder());
+        state.save();
+        state.save_uploaders();
+        assert_eq!(state.paths.log_file(), None);
+        assert_eq!(state.paths.sftp_known_hosts_file(), None);
+        assert!(!personal.exists(), "sandbox mode must not create {}", personal.display());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

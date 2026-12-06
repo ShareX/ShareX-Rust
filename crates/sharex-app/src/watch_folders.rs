@@ -143,10 +143,16 @@ fn task_settings(owner: Owner, cx: &App) -> Option<TaskSettings> {
     }
 }
 
+/// Whether a watched file should be moved into the screenshots folder before uploading; skipped in `-sandbox` mode so
+/// nothing is written into the user's personal folder.
+fn should_move_to_screenshots_folder(folder: &WatchFolderSettings, sandbox: bool) -> bool {
+    !sandbox && folder.move_files_to_screenshots_folder
+}
+
 /// The trigger: moved to the screenshots folder when the folder asks for it, then uploaded.
 fn ready(owner: Owner, folder: WatchFolderSettings, path: PathBuf, cx: &mut App) {
     let Some(task) = task_settings(owner, cx) else { return };
-    if !folder.move_files_to_screenshots_folder {
+    if !should_move_to_screenshots_folder(&folder, AppState::get(cx).paths.sandbox) {
         return crate::upload_jobs::upload_file(path, task, cx);
     }
     let name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
@@ -193,5 +199,12 @@ mod tests {
         defaults.watch_folder_list = vec![WatchFolderSettings { folder_path: "C:\\in".into(), ..Default::default() }];
         assert!(!defaults.watch_folder_enabled);
         assert_ne!(Owner::Default, Owner::Hotkey(0));
+    }
+
+    #[test]
+    fn sandbox_mode_does_not_move_watched_files_to_screenshots_folder() {
+        let folder = WatchFolderSettings { move_files_to_screenshots_folder: true, ..Default::default() };
+        assert!(should_move_to_screenshots_folder(&folder, false));
+        assert!(!should_move_to_screenshots_folder(&folder, true));
     }
 }
