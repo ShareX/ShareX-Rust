@@ -530,6 +530,8 @@ fn try_open(cx: &mut App) -> anyhow::Result<()> {
             options.window_background = WindowBackgroundAppearance::Transparent;
             let s = state.clone();
             cx.open_window(options, move |window, cx| {
+                // macOS: the whole display, menu bar included, not the part below it (#1505).
+                sharex_ui::native::cover_screen(window, cx);
                 window.set_window_title(title);
                 if overlay_takes_keys(style, focus) {
                     let handle = s.read(cx).focus.clone();
