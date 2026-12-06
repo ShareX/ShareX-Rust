@@ -484,14 +484,15 @@ pub fn title_bar_height() -> f32 {
 
 /// Moves a window's frame, title bar included, so its top left corner is at `(x, y)` in the coordinates of
 /// `Window::bounds` ([`owner_rect`]), as GPUI's own `setFrameTopLeftPoint:` places a window it opens. Only macOS has
-/// this ([`OWNER_RECT_IN_POINTS`]), as GPUI there can't move a window it has opened; false, doing nothing, elsewhere
-/// and when the window has no native window yet.
-pub fn set_frame_origin_in_points(window: &Window, x: i32, y: i32) -> bool {
+/// this ([`OWNER_RECT_IN_POINTS`]), as GPUI there can't move a window it has opened. The move happens on the main
+/// thread's next turn, outside the current update (AppKit reports it to GPUI at once); a resize asked for after this
+/// runs after it. False, doing nothing, elsewhere and when the window has no native window yet.
+pub fn set_frame_origin_in_points(window: &Window, cx: &App, x: i32, y: i32) -> bool {
     #[cfg(target_os = "macos")]
-    return super::macos_window::set_frame_origin(window, x, y);
+    return super::macos_window::set_frame_origin(window, cx, x, y);
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (window, x, y);
+        let _ = (window, cx, x, y);
         false
     }
 }

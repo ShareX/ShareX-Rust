@@ -144,8 +144,8 @@ fn place_over_owner_in_points(owner: (i32, i32, i32, i32), (width, height): (f32
     let new_frame = ((width + around_w).ceil() as i32, (height + around_h).ceil() as i32);
     let area = (round(area.origin.x), round(area.origin.y), round(area.size.width), round(area.size.height));
     let (x, y) = crate::window_place::centered_frame_on_owner(owner, new_frame, area);
-    // The corner first: a resize keeps it where it is.
-    if !crate::native::set_frame_origin_in_points(window, x, y) {
+    // The corner first, then the size: both run on the next turns, in this order, and a resize keeps the corner.
+    if !crate::native::set_frame_origin_in_points(window, cx, x, y) {
         return false;
     }
     resize_window(window, size(px(width), px(height)));

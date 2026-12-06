@@ -22,8 +22,11 @@ pub(super) fn title_bar_height() -> f32 {
 /// left origin, y down, relative to the window's display). AppKit's origin is the bottom left of the primary screen
 /// with y up, so the window's own frame is the reference: the corner moves by the difference between where GPUI says
 /// the window is and where it is asked to be (x the same way, y the other). `setFrameTopLeftPoint:` is what GPUI itself
-/// calls to put a new window at its origin.
-pub(super) fn set_frame_origin(window: &gpui::Window, x: i32, y: i32) -> bool {
+/// calls to put a new window at its origin. The move is made on the main thread's next turn, not now: AppKit tells GPUI
+/// the window moved at once, and GPUI can't take that inside the update that is calling this (it would log "handling
+/// move for window" and miss the move), as its own macOS `Window::resize` is spawned for the same reason. A resize asked
+/// for after this one runs after it too, and keeps the corner.
+pub(super) fn set_frame_origin(window: &gpui::Window, cx: &gpui::App, x: i32, y: i32) -> bool {
     let Some(mtm) = MainThreadMarker::new() else { return false };
     let Some(ns_window) = ns_window(window, mtm) else { return false };
     let now = window.bounds();
@@ -32,7 +35,11 @@ pub(super) fn set_frame_origin(window: &gpui::Window, x: i32, y: i32) -> bool {
         frame.origin.x + (f64::from(x) - f64::from(f32::from(now.origin.x))),
         frame.origin.y + frame.size.height - (f64::from(y) - f64::from(f32::from(now.origin.y))),
     );
-    ns_window.setFrameTopLeftPoint(top_left);
+    cx.foreground_executor()
+        .spawn(async move {
+            ns_window.setFrameTopLeftPoint(top_left);
+        })
+        .detach();
     true
 }
 

@@ -153,11 +153,20 @@ fn centered_on_owner_in_points(owner: (i32, i32, i32, i32), display_id: Option<D
     }
     let display = display_id.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display())?;
     let area = whole_points(display.visible_bounds());
-    // The frame is no taller than the area: a window that asks for more is cut to it.
-    let size = size.min(&display.visible_bounds().size);
-    let frame = ((f32::from(size.width)).ceil() as i32, (f32::from(size.height) + crate::native::title_bar_height()).ceil() as i32);
+    // The frame, title bar included, is no larger than the area: a client area that asks for more is cut to what is
+    // left of it under the title bar.
+    let title_bar = crate::native::title_bar_height();
+    let visible = display.visible_bounds().size;
+    let (w, h) = client_fitting_area((f32::from(size.width), f32::from(size.height)), (f32::from(visible.width), f32::from(visible.height)), title_bar);
+    let size = Size { width: gpui::px(w), height: gpui::px(h) };
+    let frame = ((f32::from(size.width)).ceil() as i32, (f32::from(size.height) + title_bar).ceil() as i32);
     let (x, y) = centered_frame_on_owner(owner, frame, area);
     Some(Bounds::new(gpui::point(gpui::px(x as f32), gpui::px(y as f32)), size))
+}
+
+/// A client area of `size` cut so that its frame, `title_bar` taller, is no larger than the `visible` area.
+fn client_fitting_area(size: (f32, f32), visible: (f32, f32), title_bar: f32) -> (f32, f32) {
+    (size.0.min(visible.0), size.1.min((visible.1 - title_bar).max(0.0)))
 }
 
 /// GPUI bounds as whole points (x, y, width, height).
@@ -878,6 +887,19 @@ mod tests {
         assert_eq!(centered_frame_on_owner((-300, -100, 400, 200), (480, 228), area), (0, 25));
         // Taller than the area: that axis stays centred on the owner (`ApplyScreenConstraint` skips it).
         assert_eq!(centered_frame_on_owner((300, 200, 900, 600), (480, 1000), area), (510, 200 + (600 - 1000) / 2));
+    }
+
+    /// A dialog as tall as the screen: its frame (client area plus the 28pt title bar) must fit the visible area, or the
+    /// constraint skips that axis and the window runs off the screen.
+    #[test]
+    fn a_tall_client_area_is_cut_so_that_its_frame_fits_the_visible_area() {
+        assert_eq!(client_fitting_area((480.0, 900.0), (1440.0, 875.0), 28.0), (480.0, 847.0));
+        assert_eq!(client_fitting_area((2000.0, 300.0), (1440.0, 875.0), 28.0), (1440.0, 300.0));
+        assert_eq!(client_fitting_area((480.0, 228.0), (1440.0, 875.0), 28.0), (480.0, 228.0));
+        // The frame is then the area's height, so it stays inside it.
+        let (_, h) = client_fitting_area((480.0, 900.0), (1440.0, 875.0), 28.0);
+        let area = (0, 25, 1440, 875);
+        assert_eq!(centered_frame_on_owner((300, 200, 900, 600), (480, (h + 28.0) as i32), area), (510, 25));
     }
 
     /// Windows and X11 keep their results: `owner_origin` is the same centring (and constraint) in device pixels.
