@@ -278,7 +278,7 @@ impl RulerOverlay {
             "v" => self.ruler.set_axis(Axis::Vertical),
             "space" => self.ruler.toggle_axis(),
             "delete" => self.ruler.clear(),
-            "c" if k.modifiers.control => {
+            "c" if sharex_ui::keys::ctrl_held(&k.modifiers) => {
                 if let Some(text) = self.ruler.measurement_text() {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }

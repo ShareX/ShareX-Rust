@@ -575,7 +575,7 @@ impl HistoryView {
         let id = self.items[index].id;
         if modifiers.shift {
             let anchor = self.anchor.unwrap_or(row);
-            if !modifiers.control {
+            if !sharex_ui::keys::ctrl_held(&modifiers) {
                 self.selection.clear();
             }
             let (a, b) = if anchor <= row { (anchor, row) } else { (row, anchor) };

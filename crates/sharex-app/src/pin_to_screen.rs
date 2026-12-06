@@ -523,7 +523,7 @@ impl PinnedImage {
         };
         let direction = if dy > 0.0 { 1 } else if dy < 0.0 { -1 } else { return };
         let m = e.modifiers;
-        if m.control {
+        if sharex_ui::keys::ctrl_held(&m) {
             self.change_opacity(direction * self.options.opacity_step.max(1), cx);
         } else if !m.shift && !m.alt && !m.platform {
             self.change_scale(direction * self.options.scale_step.max(1), window, cx);
@@ -539,7 +539,7 @@ impl PinnedImage {
             }
             return cx.stop_propagation();
         }
-        if k.modifiers.control && k.key == "c" {
+        if sharex_ui::keys::ctrl_held(&k.modifiers) && k.key == "c" {
             self.copy();
             return cx.stop_propagation();
         }
@@ -552,7 +552,7 @@ impl PinnedImage {
         if self.minimized {
             return;
         }
-        if k.modifiers.control {
+        if sharex_ui::keys::ctrl_held(&k.modifiers) {
             self.change_opacity(direction * self.options.opacity_step.max(1), cx);
         } else {
             self.change_scale(direction * self.options.scale_step.max(1), window, cx);
