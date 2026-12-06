@@ -1,5 +1,6 @@
 //! Window operations GPUI does not offer, on macOS ([`super::native`]): keeping a window above the others, closing
-//! one as its close button does, and the Edit menu's Undo and Redo in the system's own panels.
+//! one as its close button does, resizing one about its centre, and the Edit menu's Undo and Redo in the system's own
+//! panels.
 
 use super::macos_dialogs::ns_window;
 use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol};
@@ -67,6 +68,34 @@ pub(super) fn close_without_animation(window: &gpui::Window) -> bool {
     let Some(ns_window) = ns_window(window, mtm) else { return false };
     ns_window.setAnimationBehavior(NSWindowAnimationBehavior::None);
     true
+}
+
+/// Gives a window's content `size` (points) with its centre where it was: a window that opened centred at a first
+/// guess of its height and then sizes to its content stays centred. GPUI's `resize` (`setContentSize:`) keeps the top
+/// left corner, which left the editors' dialogs (opened 140 points high) half their growth below the middle. Like
+/// GPUI's, the frame changes on the run loop's next pass: AppKit tells GPUI of the new size at once, which must not
+/// happen inside the GPUI update that asks for it. The new origin is kept on whole device pixels.
+pub(super) fn resize_about_center(window: &gpui::Window, size: gpui::Size<gpui::Pixels>, cx: &gpui::App) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let Some(ns_window) = ns_window(window, mtm) else { return false };
+    let scale = f64::from(window.scale_factor());
+    let (width, height) = (f64::from(f32::from(size.width)), f64::from(f32::from(size.height)));
+    cx.foreground_executor()
+        .spawn(async move {
+            let content = ns_window.contentRectForFrameRect(ns_window.frame());
+            let (x, y) = about_center((content.origin.x, content.origin.y, content.size.width, content.size.height), (width, height), scale);
+            let frame = ns_window.frameRectForContentRect(NSRect::new(NSPoint::new(x, y), NSSize::new(width, height)));
+            ns_window.setFrame_display(frame, true);
+        })
+        .detach();
+    true
+}
+
+/// The origin of a `size` rectangle with the centre of `rect` (x, y, width, height), on whole device pixels at
+/// `scale`. AppKit's origin is the bottom left corner, which doesn't change the centre.
+fn about_center(rect: (f64, f64, f64, f64), size: (f64, f64), scale: f64) -> (f64, f64) {
+    let snap = |v: f64| (v * scale).round() / scale;
+    (snap(rect.0 + (rect.2 - size.0) / 2.0), snap(rect.1 + (rect.3 - size.1) / 2.0))
 }
 
 /// Cmd+W (#1531): `performClose:` to the key window, as a Window menu's Close item sends it, which clicks the close
@@ -180,8 +209,17 @@ fn apply_cover(ns_window: &NSWindow, frame: NSRect) {
 
 #[cfg(test)]
 mod tests {
-    use super::{covering_level, covering_style, topmost_level};
+    use super::{about_center, covering_level, covering_style, topmost_level};
     use objc2_app_kit::NSWindowStyleMask;
+
+    /// A dialog opened 140 points high, centred at y 400, keeps that centre at 270 points (65 points lower
+    /// before), on whole device pixels.
+    #[test]
+    fn a_resize_about_the_centre_keeps_the_middle() {
+        assert_eq!(about_center((100.0, 330.0, 480.0, 140.0), (480.0, 270.0), 2.0), (100.0, 265.0));
+        assert_eq!(about_center((0.0, 0.0, 100.0, 100.0), (99.0, 99.0), 2.0), (0.5, 0.5));
+        assert_eq!(about_center((0.0, 0.0, 100.0, 100.0), (99.0, 99.0), 1.0), (1.0, 1.0));
+    }
 
     #[test]
     fn topmost_raises_a_normal_window_to_floating_and_back() {
