@@ -124,7 +124,16 @@ pub fn open(cx: &mut App) {
         window.on_window_should_close(cx, closing);
         // The root takes the focus back when the focused control goes (the reset question's buttons), so Escape
         // and Tab still reach the window.
-        cx.new(|cx| HotkeySettingsWindow { selected: None, capturing: None, capture_ended: None, seen_while_capturing: None, close_key_held: false, task_menu: None, confirm_reset: false, show_snippet: false, snippet_copied: false, focus: sharex_ui::focus::initial_focus(window, cx), language: sharex_l10n::language(), min_width })
+        cx.new(|cx| {
+            // A Cmd released in another app never reaches this window: leaving it ends the close shortcut's hold.
+            cx.observe_window_activation(window, |v: &mut HotkeySettingsWindow, window, _| {
+                if !window.is_window_active() {
+                    v.close_key_held = false;
+                }
+            })
+            .detach();
+            HotkeySettingsWindow { selected: None, capturing: None, capture_ended: None, seen_while_capturing: None, close_key_held: false, task_menu: None, confirm_reset: false, show_snippet: false, snippet_copied: false, focus: sharex_ui::focus::initial_focus(window, cx), language: sharex_l10n::language(), min_width }
+        })
     });
     match result {
         Ok(handle) => cx.global_mut::<OpenWindow>().0 = Some(handle),
@@ -215,6 +224,8 @@ impl HotkeySettingsWindow {
     /// reach the window, and the pressed keys are read until a key that is not a modifier.
     fn toggle_capture(&mut self, index: usize, cx: &mut Context<Self>) {
         self.selected = Some(index);
+        // A click on a row is not the close shortcut's key repeat.
+        self.close_key_held = false;
         if self.capturing == Some(index) {
             self.stop_capture(None, cx);
             return;
