@@ -95,6 +95,8 @@ pub fn show(cx: &mut App) {
         let options = overlay_window_options(style, if style == OverlayStyle::LayerShell { layer_bounds } else { bounds }, display_id, true);
         let title = title.clone();
         cx.open_window(options, move |window, cx| {
+            // macOS: the whole display, menu bar included, not the part below it (#1505).
+            sharex_ui::native::cover_screen(window, cx);
             window.set_window_title(&title);
             let view = cx.new(|cx| MonitorTestWindow::new(window, cx));
             // `Activate(); Focus();`

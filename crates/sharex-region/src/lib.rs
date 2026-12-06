@@ -2168,6 +2168,8 @@ fn start_with(
             let state_for_window = state.clone();
             sharex_capture::without_open_animation(|| {
                 cx.open_window(options, move |window, cx| {
+                    // macOS: the whole display, menu bar included, not the part below it (#1505).
+                    sharex_ui::native::cover_screen(window, cx);
                     if overlay_takes_keys(style, focus) {
                         let handle = state_for_window.read(cx).focus.clone();
                         window.focus(&handle, cx);

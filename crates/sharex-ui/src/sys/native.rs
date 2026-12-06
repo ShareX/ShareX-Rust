@@ -489,6 +489,21 @@ pub fn place_unframed_fitted(window: &mut Window, startup: crate::window_place::
     }
 }
 
+/// Makes a window cover the whole screen it is on, the menu bar included, as the Region capture overlay must (#1505): on
+/// macOS a borderless style, a level above the menu bar's and the screen's whole frame, applied right after the current
+/// update. GPUI opens a window without a title bar in the titled style, whose frame AppKit keeps below the menu bar,
+/// with rounded top corners. Returns false, doing nothing, elsewhere (the overlay covers its display as it opens) and
+/// when the window has no native window yet.
+pub fn cover_screen(window: &Window, cx: &App) -> bool {
+    #[cfg(target_os = "macos")]
+    return super::macos_window::cover_screen(window, cx);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (window, cx);
+        false
+    }
+}
+
 /// Moves and sizes a window that [`placed_window_rect`] gives the rectangle of: [`set_window_rect`], and on X11 the
 /// window's frame goes to `rect` (and a window the window manager hasn't placed yet opens there; a frameless one keeps
 /// that size, as Avalonia's `CanResize="False"` asks).
