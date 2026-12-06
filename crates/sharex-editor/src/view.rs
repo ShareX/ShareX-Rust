@@ -31,6 +31,13 @@ use crate::annotation_layers::{AnnotationLayers, EffectTextures, LayerTarget, La
 use crate::scroll_bars::{Axis, Bar, Part, ScrollPress};
 const ZOOM_LEVELS: [f32; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
 
+/// The zoom at which an image of `image_w` x `image_h` fits a window of `viewport_w` x `viewport_h` less the canvas
+/// margin, at most 100%: an image that fits is not magnified.
+fn fit_zoom(viewport_w: f32, viewport_h: f32, image_w: f32, image_h: f32) -> f32 {
+    let (w, h) = (viewport_w - 2.0 * CANVAS_MARGIN, viewport_h - 2.0 * CANVAS_MARGIN);
+    (w / image_w).min(h / image_h).min(1.0)
+}
+
 /// How the editor is hosted.
 #[derive(Clone)]
 pub struct EditorConfig {
@@ -152,6 +159,9 @@ pub struct EditorView {
     renderer: Renderer,
     pub(crate) focus: FocusHandle,
     pub(crate) zoom: f32,
+    /// "Zoom to fit on open" is on and the image just opened has not been fitted yet: the first frame with a canvas
+    /// size does it (`QueueZoomToFitOnOpenIfNeeded`).
+    zoom_to_fit_pending: bool,
     /// Scroll offset into the zoomed content, in logical pixels.
     pub(crate) scroll: Point<f32>,
     tiles: Vec<ImageTile>,
@@ -263,6 +273,7 @@ impl EditorView {
         editor.set_cursor_images(Box::new(crate::cursors::cursor_image));
         // Where the wallpaper lookup is slow (Linux), start it now so it is ready when picked (`MainViewModel`).
         sharex_capture::prewarm_desktop_wallpaper();
+        let zoom_to_fit_pending = editor.options.zoom_to_fit_on_open;
         Self {
             toolbar_layout,
             editor,
@@ -272,6 +283,7 @@ impl EditorView {
             renderer: Renderer::new(),
             focus: cx.focus_handle(),
             zoom: 1.0,
+            zoom_to_fit_pending,
             scroll: Point::default(),
             tiles: Vec::new(),
             tiles_key: 0,
@@ -399,13 +411,31 @@ impl EditorView {
 
     pub fn zoom_to_fit(&mut self, window: &Window, cx: &mut Context<Self>) {
         let viewport = window.viewport_size();
-        let w = f32::from(viewport.width) - 2.0 * CANVAS_MARGIN;
-        let h = f32::from(viewport.height) - 2.0 * CANVAS_MARGIN;
         let (iw, ih) = (self.editor.document.width() as f32, self.editor.document.height() as f32);
-        let zoom = (w / iw).min(h / ih).min(1.0);
-        self.zoom = zoom;
+        self.zoom = fit_zoom(f32::from(viewport.width), f32::from(viewport.height), iw, ih);
         self.layer_dirty = true;
         cx.notify();
+    }
+
+    /// "Zoom to fit on open": once the canvas has a size, an image that does not fit it is zoomed to fit, once
+    /// (`TryApplyPendingZoomToFitOnOpen`; an image that fits stays at 100%, it is not magnified).
+    fn apply_pending_zoom_to_fit(&mut self, window: &Window) {
+        if !self.zoom_to_fit_pending {
+            return;
+        }
+        let viewport = window.viewport_size();
+        let (w, h) = (f32::from(viewport.width) - 2.0 * CANVAS_MARGIN, f32::from(viewport.height) - 2.0 * CANVAS_MARGIN);
+        // The window has no size yet: the next frame tries again.
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        self.zoom_to_fit_pending = false;
+        let (iw, ih) = (self.editor.document.width() as f32, self.editor.document.height() as f32);
+        let zoom = fit_zoom(f32::from(viewport.width), f32::from(viewport.height), iw, ih);
+        if zoom < self.zoom {
+            self.zoom = zoom;
+            self.layer_dirty = true;
+        }
     }
 
     fn step_zoom(&mut self, up: bool, anchor: Option<Point<Pixels>>, cx: &mut Context<Self>) {
@@ -1350,6 +1380,7 @@ impl EditorView {
         self.editor.set_tool(tool);
         self.file_path = path;
         self.zoom = 1.0;
+        self.zoom_to_fit_pending = self.editor.options.zoom_to_fit_on_open;
         self.scroll = Point::default();
         self.layer_dirty = true;
         window.set_window_title(&self.title());
@@ -1921,6 +1952,7 @@ impl Render for EditorView {
         if self.anim.background.animating() || self.anim.effect_panel.animating() || self.anim.browser.animating() || self.anim.toolbars.animating() {
             window.request_animation_frame();
         }
+        self.apply_pending_zoom_to_fit(window);
         let pl = self.layout(window);
         self.ensure_tiles();
         self.follow_canvas(pl);
@@ -2559,5 +2591,72 @@ mod tests {
         assert!(now.2 < before.2 - 50.0, "the canvas moved: {before:?} {now:?}");
         assert!((now.0 - before.0).abs() <= 1.0 && (now.1 - before.1).abs() <= 1.0, "{before:?} {now:?}");
         assert!(view.update(cx, |v, _| v.editor.interacting_id().is_some()));
+    }
+
+    /// An editor of `width` x `height` pixels with "Zoom to fit on open" on or off, before its first frame.
+    fn editor_of(width: u32, height: u32, fit_on_open: bool, cx: &mut gpui::TestAppContext) -> (Entity<EditorView>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui::component::init(cx);
+            Theme::init(cx, sharex_theme::ThemeKind::Dark);
+        });
+        cx.add_window_view(|_, cx| {
+            let image = image::RgbaImage::from_pixel(width, height, image::Rgba([255, 255, 255, 255]));
+            let options = EditorOptions { zoom_to_fit_on_open: fit_on_open, ..EditorOptions::default() };
+            EditorView::new(image, options, EditorConfig::default(), cx)
+        })
+    }
+
+    fn zoom_of(view: &Entity<EditorView>, cx: &mut VisualTestContext) -> f32 {
+        view.update(cx, |v, _| v.zoom)
+    }
+
+    /// "Zoom to fit on open" (#1573): an image larger than the canvas opens zoomed to fit once the view has its size;
+    /// with the option off, or an image that fits, it opens at 100%.
+    #[gpui::test]
+    fn a_large_image_opens_zoomed_to_fit_when_the_option_is_on(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor_of(3840, 2160, true, cx);
+        draw_frame(cx);
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let expected = ((f32::from(viewport.width) - 16.0) / 3840.0).min((f32::from(viewport.height) - 16.0) / 2160.0);
+        assert!(expected < 1.0);
+        assert_eq!(zoom_of(&view, cx), expected);
+        // The image fits the canvas, and the layers are drawn for that zoom.
+        view.update(cx, |v, _| assert!(v.placement.zoom == expected));
+    }
+
+    #[gpui::test]
+    fn the_image_opens_at_100_percent_with_the_option_off_or_when_it_fits(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor_of(3840, 2160, false, cx);
+        draw_frame(cx);
+        assert_eq!(zoom_of(&view, cx), 1.0, "option off");
+        let (view, cx) = editor_of(400, 300, true, cx);
+        draw_frame(cx);
+        assert_eq!(zoom_of(&view, cx), 1.0, "a small image is not magnified");
+    }
+
+    #[gpui::test]
+    fn the_image_is_fitted_once_and_a_loaded_image_is_fitted_again(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor_of(3840, 2160, true, cx);
+        draw_frame(cx);
+        let fitted = zoom_of(&view, cx);
+        assert!(fitted < 1.0);
+        // The user zooms to 100%: later frames leave it.
+        view.update(cx, |v, cx| v.set_zoom(1.0, None, cx));
+        draw_frame(cx);
+        draw_frame(cx);
+        assert_eq!(zoom_of(&view, cx), 1.0, "fitted once");
+        // A new image replaces it (File > Open): it is fitted too, as C# does when the annotations are cleared.
+        view.update_in(cx, |v, window, cx| v.load(image::RgbaImage::from_pixel(4000, 3000, image::Rgba([0, 0, 0, 255])), None, window, cx));
+        draw_frame(cx);
+        let viewport = cx.update(|window, _| window.viewport_size());
+        let expected = ((f32::from(viewport.width) - 16.0) / 4000.0).min((f32::from(viewport.height) - 16.0) / 3000.0);
+        assert_eq!(zoom_of(&view, cx), expected);
+    }
+
+    #[test]
+    fn the_fit_zoom_is_the_smaller_ratio_and_never_magnifies() {
+        assert_eq!(fit_zoom(1016.0, 768.0, 1000.0, 1000.0), 752.0 / 1000.0);
+        assert_eq!(fit_zoom(1016.0, 768.0, 2000.0, 100.0), 1000.0 / 2000.0);
+        assert_eq!(fit_zoom(1016.0, 768.0, 400.0, 300.0), 1.0);
     }
 }
