@@ -1375,8 +1375,9 @@ impl EditorView {
             return;
         }
         self.layer_dirty = true;
-        // While a text is typed the other shapes' layers are kept by a key that leaves the window position out.
-        if self.editor.editing_text().is_some() {
+        // While a text is typed or a shape is dragged, the other shapes' layers are kept by a key that leaves the
+        // window position out.
+        if self.editor.editing_text().is_some() || self.editor.interacting_id().is_some() {
             self.layers.clear(&mut self.stale);
         }
     }
@@ -2522,5 +2523,37 @@ mod tests {
         assert!(now.2 < before.2 - 50.0, "the canvas moved: {before:?} {now:?}");
         assert!((now.0 - before.0).abs() <= 1.0 && (now.1 - before.1).abs() <= 1.0, "{before:?} {now:?}");
         assert!(view.update(cx, |v, _| v.editor.editing_text().is_some()));
+    }
+
+    #[gpui::test]
+    fn the_other_shapes_follow_the_canvas_while_a_shape_is_dragged(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor(false, cx);
+        view.update(cx, |v, cx| {
+            // A second rectangle, pressed on its edge and moved, not released.
+            v.editor.set_tool(EditorTool::Rectangle);
+            v.editor.press(P::new(200.0, 150.0), Modifiers::default());
+            v.editor.drag(P::new(300.0, 220.0), Modifiers::default());
+            v.editor.release(P::new(300.0, 220.0), Modifiers::default());
+            v.editor.set_tool(EditorTool::Select);
+            v.editor.press(P::new(200.0, 185.0), Modifiers::default());
+            v.editor.drag(P::new(210.0, 195.0), Modifiers::default());
+            assert!(v.editor.interacting_id().is_some() && v.editor.interaction_changed());
+            v.layer_dirty = true;
+            cx.notify();
+        });
+        draw_frame(cx);
+        // The layer under the dragged shape holds the first rectangle.
+        let before = layer_offset(&view, cx);
+        view.update(cx, |v, cx| v.toggle_background_panel(cx));
+        follow(&view, cx, before, |a| &mut a.background);
+        // A window resize moves the canvas by whole pixels, which leaves the cached layers' keys the same.
+        let before = layer_offset(&view, cx);
+        let viewport = cx.update(|window, _| window.viewport_size());
+        cx.simulate_resize(size(viewport.width - px(200.0), viewport.height));
+        draw_frame(cx);
+        let now = layer_offset(&view, cx);
+        assert!(now.2 < before.2 - 50.0, "the canvas moved: {before:?} {now:?}");
+        assert!((now.0 - before.0).abs() <= 1.0 && (now.1 - before.1).abs() <= 1.0, "{before:?} {now:?}");
+        assert!(view.update(cx, |v, _| v.editor.interacting_id().is_some()));
     }
 }
