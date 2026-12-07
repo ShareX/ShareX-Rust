@@ -197,6 +197,45 @@ pub(crate) fn desktop_screen_at(point: (i32, i32)) -> Option<(crate::actions_too
     desktop_screen_from_monitors(&monitors, &work_areas, point)
 }
 
+/// The outline window's frame (desktop pixels: x, y, width, height): the region with [`BORDER_PIXELS`] around it, as
+/// C# draws it. Where the system places windows on whole points ([`crate::sys::WINDOWS_PLACED_IN_POINTS`]) the frame is
+/// widened to whole points instead (see [`outline_frame_in_points`]).
+pub fn outline_frame(region: PixelRect, scale: f32) -> (i32, i32, i32, i32) {
+    if crate::sys::WINDOWS_PLACED_IN_POINTS {
+        outline_frame_in_points(region, scale)
+    } else {
+        outline_frame_in_pixels(region)
+    }
+}
+
+/// The region with [`BORDER_PIXELS`] around it.
+fn outline_frame_in_pixels(region: PixelRect) -> (i32, i32, i32, i32) {
+    let grow = (BORDER_PIXELS * 2) as u32;
+    (
+        region.x.saturating_sub(BORDER_PIXELS),
+        region.y.saturating_sub(BORDER_PIXELS),
+        i32::try_from(region.width.saturating_add(grow)).unwrap_or(i32::MAX),
+        i32::try_from(region.height.saturating_add(grow)).unwrap_or(i32::MAX),
+    )
+}
+
+/// The frame at least [`BORDER_PIXELS`] outside `region`, with its edges widened outwards to whole points. At 2x a
+/// frame 1px outside starts half a point out, which macOS rounds onto the region, so the outline's top row was in a
+/// scrolling capture. At a whole-number scale the edges are whole logical pixels; at a fractional scale they are the
+/// nearest desktop pixels at or outside a whole point.
+fn outline_frame_in_points(region: PixelRect, scale: f32) -> (i32, i32, i32, i32) {
+    let scale = if scale.is_finite() && scale > 0.0 { f64::from(scale) } else { 1.0 };
+    let edge = |start: i32, length: u32| {
+        let lo = (f64::from(start.saturating_sub(BORDER_PIXELS)) / scale).floor();
+        let hi = ((f64::from(start) + f64::from(length) + f64::from(BORDER_PIXELS)) / scale).ceil();
+        let px0 = (lo * scale).floor() as i32;
+        (px0, ((hi * scale).ceil() as i32).saturating_sub(px0).max(BORDER_PIXELS * 2 + 1))
+    };
+    let (x, w) = edge(region.x, region.width);
+    let (y, h) = edge(region.y, region.height);
+    (x, y, w, h)
+}
+
 /// Converts a physical desktop `region` (with 1px outer border) into monitor-local logical
 /// coordinates clamped within the monitor's logical bounds.
 pub fn monitor_local_border_rect(
@@ -284,11 +323,9 @@ impl RegionOutlineWindow {
             }
         }
 
-        let frame_x = region.x.saturating_sub(BORDER_PIXELS);
-        let frame_y = region.y.saturating_sub(BORDER_PIXELS);
-        let frame_w = region.width.saturating_add((BORDER_PIXELS * 2) as u32) as i32;
-        let frame_h = region.height.saturating_add((BORDER_PIXELS * 2) as u32) as i32;
-        let scale = desktop_screen_at((frame_x, frame_y)).map_or(1.0, |(_, s)| s);
+        let corner = (region.x.saturating_sub(BORDER_PIXELS), region.y.saturating_sub(BORDER_PIXELS));
+        let scale = desktop_screen_at(corner).map_or(1.0, |(_, s)| s);
+        let (frame_x, frame_y, frame_w, frame_h) = outline_frame(region, scale);
         let logical_size = size(px(frame_w as f32 / scale), px(frame_h as f32 / scale));
         let (bounds, display_id) =
             crate::actions_toolbar::placement((frame_x, frame_y), logical_size, cx)
@@ -370,6 +407,48 @@ impl Render for RegionOutlineWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_outline_frame_in_points_lies_outside_the_region_on_whole_points() {
+        // At 1x it is the region with 1px around it.
+        assert_eq!(outline_frame_in_points(PixelRect::new(460, 220, 1261, 781), 1.0), (459, 219, 1263, 783));
+        // At 2x a half point out would be rounded onto the region, so it goes a whole point out.
+        let (x, y, w, h) = outline_frame_in_points(PixelRect::new(460, 220, 1261, 781), 2.0);
+        assert_eq!((x, y, w, h), (458, 218, 1264, 784));
+        // The region's right and bottom edges are 1721 and 1001, and the frame ends past them.
+        assert!(x <= 459 && y <= 219 && x + w > 1721 && y + h > 1001);
+        assert_eq!((x % 2, y % 2, w % 2, h % 2), (0, 0, 0, 0));
+        // At fractional scales the edges can land on part points, but the frame never reaches into the region.
+        for scale in [1.25, 1.5, 1.75, 2.25, 2.5] {
+            for r in [PixelRect::new(100, 101, 50, 51), PixelRect::new(-7, 3, 1, 999), PixelRect::new(461, 219, 1261, 781)] {
+                let (x, y, w, h) = outline_frame_in_points(r, scale);
+                let (right, bottom) = (r.x + r.width as i32, r.y + r.height as i32);
+                assert!(x < r.x && y < r.y && x + w > right && y + h > bottom, "{scale} {x} {y} {w} {h}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_outline_frame_in_pixels_is_the_region_with_one_pixel_around_it() {
+        // What the outline window used before frames were widened to points, and what C# draws.
+        let old = |r: PixelRect| {
+            (
+                r.x.saturating_sub(BORDER_PIXELS),
+                r.y.saturating_sub(BORDER_PIXELS),
+                r.width.saturating_add((BORDER_PIXELS * 2) as u32) as i32,
+                r.height.saturating_add((BORDER_PIXELS * 2) as u32) as i32,
+            )
+        };
+        for r in [PixelRect::new(460, 220, 1261, 781), PixelRect::new(100, 101, 50, 51), PixelRect::new(-1920, -5, 7, 3)] {
+            assert_eq!(outline_frame_in_pixels(r), old(r));
+        }
+        assert_eq!(outline_frame_in_pixels(PixelRect::new(i32::MIN, 0, u32::MAX, 1)), (i32::MIN, -1, i32::MAX, 3));
+        if !crate::sys::WINDOWS_PLACED_IN_POINTS {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                assert_eq!(outline_frame(PixelRect::new(100, 101, 50, 51), scale), (99, 100, 52, 53));
+            }
+        }
+    }
 
     #[test]
     fn dash_segments_alternate_and_clip_to_length() {

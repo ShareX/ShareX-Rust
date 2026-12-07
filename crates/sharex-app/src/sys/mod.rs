@@ -47,6 +47,11 @@ pub const DISPLAY_IDS_ARE_CAPTURE_IDS: bool = cfg!(target_os = "macos");
 /// Cmd+click, as the system turns Ctrl+click into a right click (D172). Elsewhere they say Ctrl.
 pub const CMD_CLICK_LABELS: bool = cfg!(target_os = "macos");
 
+/// Whether the system places windows on whole points rather than desktop pixels: macOS rounds a window's frame to
+/// points, so at 2x a window 1px outside a region is moved onto it. Windows and the other systems place a window on
+/// the pixel it is given.
+pub const WINDOWS_PLACED_IN_POINTS: bool = cfg!(target_os = "macos");
+
 /// Makes ShareX the active app after it opens a window (`Window.Activate`): macOS doesn't activate an app for a
 /// window it orders in, so an editor opened from another process or over another app would miss the keyboard.
 #[cfg(target_os = "macos")]
