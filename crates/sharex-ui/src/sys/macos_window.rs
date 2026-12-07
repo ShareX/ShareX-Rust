@@ -94,38 +94,58 @@ thread_local! {
 /// is a minimise ([`super::native::release_modeless_dialogs`]): AppKit takes a child window into the Dock with its
 /// parent, and Windows leaves a window shown with `Show(owner)` on screen when its owner is hidden (it hides it only
 /// when the owner is minimised). They go back on the owner when it comes out of the Dock. Modal dialogs stay, as their
-/// owner can't be closed or minimised under them. False when the window has no AppKit window.
+/// owner can't be closed or minimised under them. An owner already in the Dock keeps them: AppKit ordered them out with
+/// it, as Windows hides owned windows while their owner is minimised. False when the window has no AppKit window.
 pub(super) fn release_modeless_dialogs(window: &gpui::Window) -> bool {
     let Some(mtm) = MainThreadMarker::new() else { return false };
     let Some(owner) = ns_window(window, mtm) else { return false };
-    let Some(children) = owner.childWindows() else { return true };
+    if owner.isMiniaturized() {
+        return true;
+    }
     let owner_number = owner.windowNumber();
-    let mut released = false;
-    for child in children.iter() {
+    for child in owner.childWindows().iter().flat_map(|c| c.iter()) {
         let number = child.windowNumber();
         let modeless = MODELESS.with_borrow_mut(|m| m.iter_mut().find(|e| e.0 == number).map(|e| e.1 = Some(owner_number)).is_some());
         if modeless {
             owner.removeChildWindow(&child);
-            released = true;
         }
     }
-    if released {
+    // Also for a dialog released earlier that was itself in the Dock when its owner last came back.
+    if MODELESS.with_borrow(|m| m.iter().any(|e| e.1 == Some(owner_number))) {
         observe_once(&owner, "NSWindowDidDeminiaturizeNotification", move |mtm| {
             let app = NSApplication::sharedApplication(mtm);
             let Some(owner) = app.windowWithWindowNumber(owner_number) else { return };
-            let numbers: Vec<isize> = MODELESS.with_borrow_mut(|m| {
-                m.iter_mut().filter(|e| e.1 == Some(owner_number)).map(|e| {
-                    e.1 = None;
-                    e.0
-                }).collect()
-            });
-            for child in numbers.into_iter().filter_map(|n| app.windowWithWindowNumber(n)).filter(|c| c.isVisible()) {
-                // SAFETY: both are live windows of this app, on the main thread; the dialog was this owner's child.
-                unsafe { owner.addChildWindow_ordered(&child, NSWindowOrderingMode::Above) };
+            let numbers: Vec<isize> = MODELESS.with_borrow(|m| m.iter().filter(|e| e.1 == Some(owner_number)).map(|e| e.0).collect());
+            for child in numbers.into_iter().filter_map(|n| app.windowWithWindowNumber(n)) {
+                reattach(&owner, &child);
             }
         });
     }
     true
+}
+
+/// Puts a dialog [`release_modeless_dialogs`] took off `owner` back on it, now that the owner is out of the Dock. A
+/// dialog minimised meanwhile goes back when it comes out of the Dock itself, if its owner is on screen then; until
+/// then it stays marked, so the owner's next hide and return still count it. A hidden one stays off.
+fn reattach(owner: &NSWindow, child: &NSWindow) {
+    let (owner_number, number) = (owner.windowNumber(), child.windowNumber());
+    if child.isMiniaturized() {
+        observe_once(child, "NSWindowDidDeminiaturizeNotification", move |mtm| {
+            let app = NSApplication::sharedApplication(mtm);
+            let still_released = MODELESS.with_borrow(|m| m.iter().any(|e| e.0 == number && e.1 == Some(owner_number)));
+            if let (true, Some(owner), Some(child)) = (still_released, app.windowWithWindowNumber(owner_number), app.windowWithWindowNumber(number))
+                && owner.isVisible()
+            {
+                reattach(&owner, &child);
+            }
+        });
+        return;
+    }
+    MODELESS.with_borrow_mut(|m| m.iter_mut().filter(|e| e.0 == number).for_each(|e| e.1 = None));
+    if child.isVisible() {
+        // SAFETY: both are live windows of this app, on the main thread; the dialog was this owner's child.
+        unsafe { owner.addChildWindow_ordered(child, NSWindowOrderingMode::Above) };
+    }
 }
 
 /// Gives the dialogs of `owner` (and theirs) the owner's new level, or their own when that is higher, as a dialog keeps
@@ -238,12 +258,14 @@ fn observe_once(window: &NSWindow, name: &str, f: impl Fn(MainThreadMarker) + 's
         let token = token.clone();
         let center = center.clone();
         move |_note: std::ptr::NonNull<AnyObject>| {
+            // Taken first, so a notification `f` posts again doesn't run it twice.
             let Some(t) = token.take() else { return };
-            // SAFETY: the token `addObserverForName:` returned, removed once.
-            let () = unsafe { msg_send![&*center, removeObserver: &*t] };
+            // `f` runs before the observer goes, as removing it can release this block while it runs.
             if let Some(mtm) = MainThreadMarker::new() {
                 f(mtm);
             }
+            // SAFETY: the token `addObserverForName:` returned, removed once.
+            let () = unsafe { msg_send![&*center, removeObserver: &*t] };
         }
     });
     let name = objc2_foundation::NSString::from_str(name);
@@ -289,14 +311,31 @@ pub(super) fn set_topmost(window: &gpui::Window, topmost: bool) -> bool {
     let Some(mtm) = MainThreadMarker::new() else { return false };
     let Some(ns_window) = ns_window(window, mtm) else { return false };
     let level = ns_window.level();
-    if let Some(new_level) = topmost_level(level, topmost) {
+    let number = ns_window.windowNumber();
+    // A dialog's own level takes the change, even when it is at its owner's level already, so its owner's Stay on top
+    // going off later brings it back to its own; it stays at least at its owner's.
+    let own = DIALOG_LEVELS.with_borrow_mut(|levels| {
+        levels.iter_mut().find(|e| e.0 == number).map(|e| {
+            e.1 = topmost_level(e.1, topmost).unwrap_or(e.1);
+            e.1
+        })
+    });
+    let wanted = match (own, ns_window.parentWindow()) {
+        (Some(own), Some(owner)) => dialog_topmost_level(level, own, owner.level()),
+        _ => topmost_level(level, topmost),
+    };
+    if let Some(new_level) = wanted {
         ns_window.setLevel(new_level);
-        // A dialog's own level is now this one, so its owner's Stay on top going off later brings it back here.
-        let number = ns_window.windowNumber();
-        DIALOG_LEVELS.with_borrow_mut(|levels| levels.iter_mut().filter(|e| e.0 == number).for_each(|e| e.1 = new_level));
         follow_owner_level(&ns_window);
     }
     true
+}
+
+/// The level a dialog at `level` moves to when its own level becomes `own` under an owner at `owner`, or `None` when
+/// it stays where it is.
+fn dialog_topmost_level(level: NSWindowLevel, own: NSWindowLevel, owner: NSWindowLevel) -> Option<NSWindowLevel> {
+    let wanted = followed_level(own, owner);
+    (wanted != level).then_some(wanted)
 }
 
 /// Turns off the animation AppKit plays as the window closes (#1511). GPUI gives a pop-up the utility window's
@@ -449,7 +488,7 @@ fn apply_cover(ns_window: &NSWindow, frame: NSRect) {
 
 #[cfg(test)]
 mod tests {
-    use super::{about_center, covering_level, covering_style, followed_level, raised_level, topmost_level, OwnerButtons};
+    use super::{about_center, covering_level, covering_style, dialog_topmost_level, followed_level, raised_level, topmost_level, OwnerButtons};
     use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel, NSWindowStyleMask};
 
     #[test]
@@ -466,6 +505,18 @@ mod tests {
         assert_eq!(followed_level(NSNormalWindowLevel, NSFloatingWindowLevel), NSFloatingWindowLevel);
         assert_eq!(followed_level(NSNormalWindowLevel, NSNormalWindowLevel), NSNormalWindowLevel);
         assert_eq!(followed_level(NSFloatingWindowLevel, NSNormalWindowLevel), NSFloatingWindowLevel);
+    }
+
+    /// A dialog already at its kept-on-top owner's level and made topmost itself stays there, and when the owner's Stay
+    /// on top goes off it keeps its own floating level instead of dropping to normal; one made not topmost under a
+    /// floating owner stays at the owner's level.
+    #[test]
+    fn a_dialog_at_its_owner_level_keeps_its_own_topmost() {
+        let own = topmost_level(NSNormalWindowLevel, true).unwrap_or(NSNormalWindowLevel);
+        assert_eq!(dialog_topmost_level(NSFloatingWindowLevel, own, NSFloatingWindowLevel), None);
+        assert_eq!(followed_level(own, NSNormalWindowLevel), NSFloatingWindowLevel);
+        assert_eq!(dialog_topmost_level(NSFloatingWindowLevel, NSNormalWindowLevel, NSFloatingWindowLevel), None);
+        assert_eq!(dialog_topmost_level(NSFloatingWindowLevel, NSNormalWindowLevel, NSNormalWindowLevel), Some(NSNormalWindowLevel));
     }
 
     #[test]
