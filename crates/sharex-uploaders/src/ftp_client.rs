@@ -338,12 +338,34 @@ impl Drop for StopWatcher {
     }
 }
 
+const TRUST_HINT: &str = "If you trust this server, add its certificate file to the account or turn on accepting an invalid certificate.";
+
+/// A TLS failure in words. A refused server certificate says why in plain words instead of rustls' debug text
+/// (`invalid peer certificate: Other(OtherError(CaUsedAsEndEntity))`), and how to trust the server.
 fn tls_message(detail: &str) -> String {
-    let mut m = format!("TLS error: {detail}");
-    if detail.to_ascii_lowercase().contains("cert") {
-        m.push_str(". If you trust this server, add its certificate file to the account or turn on accepting an invalid certificate.");
+    let lower = detail.to_ascii_lowercase();
+    if !lower.contains("cert") {
+        return format!("TLS error: {detail}");
     }
-    m
+    match certificate_problem(&lower) {
+        Some(reason) => format!("TLS error: the server's certificate was refused because {reason}. {TRUST_HINT}"),
+        None => format!("TLS error: {detail}. {TRUST_HINT}"),
+    }
+}
+
+/// Why rustls refused the server certificate, from its error text (`CertificateError` names, or the wording of the
+/// variants that carry context), already lower-cased.
+fn certificate_problem(lower: &str) -> Option<&'static str> {
+    const PROBLEMS: &[(&[&str], &str)] = &[
+        (&["causedasendentity"], "it is a certificate authority's own certificate, as a self-signed certificate often is"),
+        (&["unknownissuer"], "it is not signed by a trusted authority (it may be self-signed)"),
+        (&["notvalidforname", "not valid for name"], "it was issued for another host name"),
+        (&["notvalidyet", "not valid yet"], "it is not valid yet"),
+        (&["expired"], "it has expired"),
+        (&["revoked"], "it has been revoked"),
+        (&["badsignature"], "its signature is not valid"),
+    ];
+    PROBLEMS.iter().find(|(needles, _)| needles.iter().any(|n| lower.contains(n))).map(|(_, reason)| *reason)
 }
 
 /// A short message for an FTP error, with no credential.
@@ -495,5 +517,29 @@ mod tests {
         let a = FtpAccount { password: Some("hunter2-secret".into()), ..Default::default() };
         let e = FtpError::UnexpectedResponse(suppaftp::types::Response { status: Status::NotLoggedIn, body: b"530 bad password hunter2-secret".to_vec() });
         assert!(!describe(&a, &e).contains("hunter2"));
+    }
+
+    #[test]
+    fn refused_certificates_say_why_in_words() {
+        // The texts rustls gives for the usual refusals, as seen against a local self-signed vsftpd.
+        let cases = [
+            ("invalid peer certificate: Other(OtherError(CaUsedAsEndEntity))", "certificate authority's own certificate"),
+            ("invalid peer certificate: UnknownIssuer", "not signed by a trusted authority"),
+            ("invalid peer certificate: NotValidForName", "another host name"),
+            ("certificate not valid for name \"a.test\"; certificate is only valid for DnsName(\"b.test\")", "another host name"),
+            ("invalid peer certificate: Expired", "has expired"),
+            ("certificate expired: verification time 2 (UNIX), but certificate is not valid after 1 (1 seconds ago)", "has expired"),
+            ("certificate not valid yet: verification time 1 (UNIX), but certificate is not valid before 2 (1 seconds from now)", "not valid yet"),
+            ("invalid peer certificate: Revoked", "revoked"),
+            ("invalid peer certificate: BadSignature", "signature is not valid"),
+        ];
+        for (detail, reason) in cases {
+            let m = tls_message(detail);
+            assert!(m.starts_with("TLS error: the server's certificate was refused because "), "{m}");
+            assert!(m.contains(reason) && m.ends_with(TRUST_HINT) && !m.contains("OtherError"), "{detail}: {m}");
+        }
+        // An unknown certificate problem keeps rustls' text, with the hint; anything else is passed on as it is.
+        assert_eq!(tls_message("invalid peer certificate: Something"), format!("TLS error: invalid peer certificate: Something. {TRUST_HINT}"));
+        assert_eq!(tls_message("handshake failure"), "TLS error: handshake failure");
     }
 }
