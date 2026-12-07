@@ -45,6 +45,8 @@ pub fn keep_keyboard_off(window: &gpui::Window) {
         let center = center.clone();
         move |_: NonNull<AnyObject>| {
             let observers = OBSERVERS.with_borrow_mut(|o| o.iter().position(|e| e.0 == number).map(|i| o.swap_remove(i).1));
+            // This block's own observer is the last token (`tokens` below), so it is removed after the others, as the
+            // last thing the block does; removing an observer while its notification is delivered is allowed.
             for token in observers.into_iter().flatten() {
                 // SAFETY: a token `addObserverForName:` returned, removed once, as its entry was taken.
                 let () = unsafe { msg_send![&*center, removeObserver: &*token] };
@@ -57,6 +59,7 @@ pub fn keep_keyboard_off(window: &gpui::Window) {
         // posting (main) thread, as no queue is given.
         unsafe { msg_send![&*center, addObserverForName: &*name, object: &*ns_window, queue: std::ptr::null::<AnyObject>(), usingBlock: &**block] }
     };
+    // `forget`'s own token goes last: it removes the tokens in this order.
     let tokens = vec![observe("NSWindowDidBecomeKeyNotification", &give_back), observe("NSWindowWillCloseNotification", &forget)];
     OBSERVERS.with_borrow_mut(|o| o.push((number, tokens)));
     if ns_window.isKeyWindow() {

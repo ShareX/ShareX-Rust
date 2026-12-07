@@ -123,20 +123,24 @@ pub(super) fn release_modeless_dialogs(window: &gpui::Window) -> bool {
     true
 }
 
-/// Waits for `window` (the dialog numbered `number`, or its owner) to come out of the Dock, then tries again to put
-/// the dialog back on its owner ([`reattach`]). A dialog has one such wait at a time: a new one replaces the last, and
-/// closing the dialog ends it ([`detach_on_close`]).
+/// Waits for `window` (the dialog numbered `number`, or its owner) to come out of the Dock, or to be ordered in again
+/// when it is hidden without being in the Dock, then tries again to put the dialog back on its owner ([`reattach`]). A
+/// dialog has one such wait at a time: a new one replaces the last, and closing the dialog ends it
+/// ([`detach_on_close`]).
 fn wait_to_reattach(window: &NSWindow, number: isize) {
-    let observer = observe_once(window, "NSWindowDidDeminiaturizeNotification", move |mtm| {
+    // Closed meanwhile: nothing to wait for, so nothing is observed.
+    if !MODELESS.with_borrow(|m| m.iter().any(|e| e.number == number)) {
+        return;
+    }
+    // A window ordered out without being minimised never leaves the Dock; ordered in, its occlusion state changes.
+    let name = if window.isMiniaturized() || window.isVisible() { "NSWindowDidDeminiaturizeNotification" } else { "NSWindowDidChangeOcclusionStateNotification" };
+    let observer = observe_once(window, name, move |mtm| {
         MODELESS.with_borrow_mut(|m| m.iter_mut().filter(|e| e.number == number).for_each(|e| e.waiter = None));
         reattach(number, mtm);
     });
     let replaced = MODELESS.with_borrow_mut(|m| m.iter_mut().find(|e| e.number == number).map(|e| e.waiter.replace(observer)));
-    match replaced {
-        Some(Some(old)) => old.cancel(),
-        Some(None) => {}
-        // Closed meanwhile: nothing to wait for.
-        None => {}
+    if let Some(Some(old)) = replaced {
+        old.cancel();
     }
 }
 
