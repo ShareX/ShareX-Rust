@@ -7,7 +7,7 @@ use sharex_ui::fonts::TextFont as _;
 use crate::image_preview::{image_preview, PreviewImage};
 use crate::state::AppState;
 use gpui::component::Sizable as _;
-use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
+use gpui::component::input::{InputEvent, InputState, Position, RopeExt, Textarea, TextareaState};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, Global,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
@@ -607,6 +607,19 @@ fn error_text(p: &Palette) -> Rgba8 {
 
 /// The card around the dialog content (`Border.input-card` and its siblings): margin 18,14, `Background.Panel`,
 /// 1px border, radius 6.
+/// The line pitch of the Email message and YouTube description boxes: Inter 13's own line spacing, which Avalonia
+/// keeps unrounded in a multi-line `TextBox` (15.73, where the textarea's default would be taller and push the text
+/// down).
+fn multi_line_height() -> f32 {
+    13.0 * sharex_ui::fonts::INTER_LINE_HEIGHT
+}
+
+/// A `TextBlock.field-label`: secondary text in the window's SemiBold, 5 above its field, its line rounded up as
+/// Avalonia rounds a `TextBlock` (18 at 100%).
+fn field_label(text: &'static str, p: &Palette) -> gpui::Div {
+    div().flex_none().h(px(sharex_ui::form::text_block_line_scaled(13.0))).text_color(hsla(p.text_secondary)).child(text)
+}
+
 fn card(p: &Palette) -> gpui::Div {
     div().relative().mx(px(18.0)).my(px(14.0)).bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0))
 }
@@ -741,6 +754,22 @@ const INPUT_BOX_SIZE: (f32, f32) = (520.0, 120.0);
 const INPUT_BOX_MIN_WIDTH: f32 = 384.0;
 /// `InputBoxWindow`'s `MaxWidth`.
 const INPUT_BOX_MAX_WIDTH: f32 = 1000.0;
+
+/// `EmailWindow`'s `Width` and `Height`, then `MinWidth` and `MinHeight`.
+const EMAIL_SIZE: (f32, f32) = (620.0, 480.0);
+const EMAIL_MIN_SIZE: (f32, f32) = (480.0, 360.0);
+/// `YouTubeVideoOptionsWindow`'s `Width` and `Height`, then `MinWidth` and `MinHeight`.
+const YOUTUBE_SIZE: (f32, f32) = (600.0, 460.0);
+const YOUTUBE_MIN_SIZE: (f32, f32) = (500.0, 380.0);
+/// `OutputBoxWindow`'s `Width` and `Height`, then `MinWidth` and `MinHeight`.
+const OUTPUT_BOX_SIZE: (f32, f32) = (900.0, 650.0);
+const OUTPUT_BOX_MIN_SIZE: (f32, f32) = (520.0, 360.0);
+/// The `Margin` and `RowSpacing` of the grid of `EmailWindow`, `YouTubeVideoOptionsWindow` and `InputBoxWindow`.
+const CARD_GRID: (f32, f32) = (16.0, 12.0);
+/// The `Margin` and `RowSpacing` of `OutputBoxWindow`'s grid.
+const OUTPUT_GRID: (f32, f32) = (12.0, 10.0);
+/// ShareX's `TextBox` and `ComboBox` styles' `MinHeight`.
+const TEXT_BOX_HEIGHT: f32 = 40.0;
 
 /// Formats the window title for `InputBoxWindow` (`ShareX - {0}`), using `"Input"` when empty.
 fn input_box_display_title(title: &str) -> &str {
@@ -1202,14 +1231,17 @@ fn open_prompt(req: PromptRequest, cx: &mut App) {
             (tr(u::ParserSelectWindow_ShareX_Select).to_string(), layout.width, layout.height, min_w, min_h, false, PromptReply::Value(Arc::new(Mutex::new(Some(reply.clone())))))
         }
         PromptRequest::OutputBox { title, reply, .. } => {
-            (output_box_window_title(title), 900.0, 650.0, 520.0, 360.0, true, PromptReply::Ack(Arc::new(Mutex::new(Some(reply.clone())))))
+            let ((w, h), (min_w, min_h)) = (OUTPUT_BOX_SIZE, OUTPUT_BOX_MIN_SIZE);
+            (output_box_window_title(title), w, h, min_w, min_h, true, PromptReply::Ack(Arc::new(Mutex::new(Some(reply.clone())))))
         }
         PromptRequest::Email { reply, .. } => {
-            (tr(u::EmailWindow_ShareX_Send_email).to_string(), 620.0, 480.0, 480.0, 360.0, true, PromptReply::Email(Arc::new(Mutex::new(Some(reply.clone())))))
+            let ((w, h), (min_w, min_h)) = (EMAIL_SIZE, EMAIL_MIN_SIZE);
+            (tr(u::EmailWindow_ShareX_Send_email).to_string(), w, h, min_w, min_h, true, PromptReply::Email(Arc::new(Mutex::new(Some(reply.clone())))))
         }
         PromptRequest::YouTube { reply, .. } => {
             // `YouTubeVideoOptionsWindow.axaml`: 600 x 460, at least 500 x 380, resizable.
-            (tr(u::YouTubeVideoOptionsWindow_ShareX_YouTube_video_options).to_string(), 600.0, 460.0, 500.0, 380.0, true, PromptReply::YouTube(Arc::new(Mutex::new(Some(reply.clone())))))
+            let ((w, h), (min_w, min_h)) = (YOUTUBE_SIZE, YOUTUBE_MIN_SIZE);
+            (tr(u::YouTubeVideoOptionsWindow_ShareX_YouTube_video_options).to_string(), w, h, min_w, min_h, true, PromptReply::YouTube(Arc::new(Mutex::new(Some(reply.clone())))))
         }
         PromptRequest::PickInstance { prompt, reply } => {
             // The picker shows the file, the route and the reason above the Select-style option list.
@@ -1310,7 +1342,14 @@ impl PromptDialog {
             }
             PromptRequest::OutputBox { title, text, .. } => {
                 let textarea = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false).default_value(text.clone())));
-                window.focus(&focus, cx);
+                // `OnOpened`: `OutputTextBox.Focus()`, then `CaretIndex = 0`.
+                let t = textarea.clone();
+                window.on_next_frame(move |window, cx| {
+                    t.update(cx, |s, cx| {
+                        s.focus(window, cx);
+                        s.set_cursor_position(Position::new(0, 0), window, cx);
+                    });
+                });
                 PromptBody::OutputBox { title, text, textarea }
             }
             PromptRequest::Email { to_email, subject, body, .. } => {
@@ -1332,10 +1371,14 @@ impl PromptDialog {
                         cx.notify();
                     }
                 }));
-                // `EmailWindow.OnOpened` focuses `MessageTextBox`.
+                // `EmailWindow.OnOpened` focuses `MessageTextBox` with the caret after its text.
                 let m = message_state.clone();
                 window.on_next_frame(move |window, cx| {
-                    m.update(cx, |s, cx| s.focus(window, cx));
+                    m.update(cx, |s, cx| {
+                        s.focus(window, cx);
+                        let end = s.text().offset_to_position(s.text().len());
+                        s.set_cursor_position(end, window, cx);
+                    });
                 });
                 PromptBody::Email { to_email: to_state, subject: subject_state, message: message_state }
             }
@@ -1428,6 +1471,16 @@ impl PromptDialog {
             PromptBody::YouTube { .. } => self.reply.resolve_youtube(None),
         }
         close(window, cx);
+    }
+
+    /// The `Margin` and `RowSpacing` of the window's grid, for the prompts laid out as their C# window is; `None` for
+    /// the select prompt (only its buttons) and the destination picker (no C# window).
+    fn content_grid(&self) -> Option<(f32, f32)> {
+        match self.body {
+            PromptBody::Email { .. } | PromptBody::YouTube { .. } | PromptBody::InputBox { .. } => Some(CARD_GRID),
+            PromptBody::OutputBox { .. } => Some(OUTPUT_GRID),
+            PromptBody::Select(_) | PromptBody::PickInstance(_) => None,
+        }
     }
 
     fn header(&self, p: &Palette, cx: &App) -> impl IntoElement {
@@ -1591,7 +1644,8 @@ impl PromptDialog {
                 }
                 card(p).flex_1().min_h_0().flex().flex_col().child(info).child(list.vertical_scroll_bar(&scroll, cx)).into_any_element()
             }
-            PromptBody::OutputBox { textarea, title, .. } => card(p)
+            // `OutputBoxWindow.axaml`: the text box straight on the window's background, filling the row above the buttons.
+            PromptBody::OutputBox { textarea, title, .. } => div()
                 .flex_1()
                 .min_h_0()
                 .flex()
@@ -1611,7 +1665,7 @@ impl PromptDialog {
                         .text_font("Cascadia Mono")
                         .text_size(px(12.0))
                         .font_weight(FontWeight::NORMAL)
-                        // Named after the title above it (D034). Cascadia Mono 12 lines are 14 apart in ShareX.
+                        // Named after the title, now only in the title bar (D034). Cascadia Mono 12 lines are 14 apart in ShareX.
                         .child(sharex_ui::text_area::clipped(gpui::component::Size::XSmall, sharex_ui::text_menu::textarea(Textarea::new(textarea).appearance(false).aria_label(output_box_display_title(title).to_string()).readonly(true).with_size(gpui::component::Size::XSmall).text_size(px(12.0)).line_height(px(14.0)).h_full(), textarea))),
                 )
                 .into_any_element(),
@@ -1619,7 +1673,7 @@ impl PromptDialog {
                 // `EmailWindow.axaml`: `Border.section-card` (radius 8, padding 16) with To, Subject and Message.
                 let field_box = |state: &Entity<InputState>, name: &'static str, placeholder: &'static str, cx: &App| {
                     content_text(div())
-                        .h(px(32.0))
+                        .h(px(TEXT_BOX_HEIGHT))
                         .px(px(8.0))
                         .flex()
                         .items_center()
@@ -1650,7 +1704,7 @@ impl PromptDialog {
                             .flex()
                             .flex_col()
                             .gap(px(5.0))
-                            .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(u::EmailWindow_To_email)))
+                            .child(field_label(tr(u::EmailWindow_To_email), p))
                             .child(field_box(to_email, tr(u::EmailWindow_To_email), tr(u::EmailWindow_name_example_com), cx)),
                     )
                     .child(
@@ -1659,7 +1713,7 @@ impl PromptDialog {
                             .flex()
                             .flex_col()
                             .gap(px(5.0))
-                            .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(u::EmailWindow_Subject)))
+                            .child(field_label(tr(u::EmailWindow_Subject), p))
                             .child(field_box(subject, tr(u::EmailWindow_Subject), tr(u::EmailWindow_Email_subject), cx)),
                     )
                     .child(
@@ -1669,7 +1723,7 @@ impl PromptDialog {
                             .flex()
                             .flex_col()
                             .gap(px(5.0))
-                            .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(u::EmailWindow_Message)))
+                            .child(field_label(tr(u::EmailWindow_Message), p))
                             .child(
                                 content_text(div())
                                     .flex_1()
@@ -1686,7 +1740,7 @@ impl PromptDialog {
                                     .px(px(1.0))
                                     .py(px(7.0))
                                     .font_weight(FontWeight::NORMAL)
-                                    .child(sharex_ui::text_area::wrap_room(message, sharex_ui::text_menu::textarea(Textarea::new(message).appearance(false).aria_label(tr(u::EmailWindow_Message)).with_size(gpui::component::Size::Size(px(16.0))).h_full(), message), cx)),
+                                    .child(sharex_ui::text_area::wrap_room(message, sharex_ui::text_menu::textarea(Textarea::new(message).appearance(false).aria_label(tr(u::EmailWindow_Message)).with_size(gpui::component::Size::Size(px(16.0))).line_height(px(multi_line_height())).h_full(), message), cx)),
                             ),
                     )
                     .into_any_element()
@@ -1694,9 +1748,9 @@ impl PromptDialog {
             PromptBody::YouTube { title, description, visibility, visibility_open } => {
                 // `YouTubeVideoOptionsWindow.axaml`: `Border.section-card` (radius 8, padding 16) holding Title, the
                 // Description filling the rest, and Visibility, 12 apart; each label 5 above its control.
-                let label = |text: &'static str| div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text);
+                let label = |text: &'static str| field_label(text, p);
                 let title_box = content_text(div())
-                    .h(px(32.0))
+                    .h(px(TEXT_BOX_HEIGHT))
                     .px(px(8.0))
                     .flex()
                     .items_center()
@@ -1731,7 +1785,7 @@ impl PromptDialog {
                     .py(px(7.0))
                     .font_weight(FontWeight::NORMAL)
                     .child(sharex_ui::text_area::wrap_room(description, sharex_ui::text_menu::textarea(
-                        Textarea::new(description).appearance(false).aria_label(tr(u::YouTubeVideoOptionsWindow_Description)).with_size(gpui::component::Size::Size(px(16.0))).h_full(),
+                        Textarea::new(description).appearance(false).aria_label(tr(u::YouTubeVideoOptionsWindow_Description)).with_size(gpui::component::Size::Size(px(16.0))).line_height(px(multi_line_height())).h_full(),
                         description,
                     ), cx));
                 let visibility_combo = self.visibility_combo(*visibility, *visibility_open, p, window, cx);
@@ -1754,7 +1808,8 @@ impl PromptDialog {
         }
     }
 
-    /// The Visibility `ComboBox`, stretched across the card.
+    /// The Visibility `ComboBox`, stretched across the card: ShareX's `ComboBox` style (MinHeight 40, padding 8,6) over
+    /// Fluent's template, with its drop-down glyph.
     fn visibility_combo(&self, selected: usize, open: bool, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         use sharex_ui::combo::{self, ComboKeys};
         let names = youtube_visibility_names();
@@ -1778,7 +1833,7 @@ impl PromptDialog {
             let select = select.clone();
             move |i, w, cx| select(i, w, cx)
         });
-        let trigger = sharex_ui::a11y::name(sharex_ui::fields::combo("youtube-visibility", names.get(selected).cloned(), "", true, p), tr(u::YouTubeVideoOptionsWindow_Visibility))
+        let trigger = sharex_ui::a11y::name(sharex_ui::form::combo_box("youtube-visibility", names.get(selected).cloned().unwrap_or_default(), 0.0, true, open, p).h(px(TEXT_BOX_HEIGHT)).cursor_pointer(), tr(u::YouTubeVideoOptionsWindow_Visibility))
             .w_full()
             .on_click(cx.listener(|this, e, _, cx| {
                 if sharex_ui::dismiss::just_closed("youtube-visibility", e) {
@@ -1825,8 +1880,13 @@ impl PromptDialog {
                     .child(content_text(dialog_button("upload-selected", "Upload to selected", 96.0, true, enabled, p)).when(enabled, |b| b.on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))));
             }
             PromptBody::OutputBox { text, .. } => {
+                // `OutputBoxWindow.axaml`: Copy all (`Button.compact`) left, Close (primary, `IsDefault` and `IsCancel`)
+                // right, both 96 wide and 40 high.
                 let text = text.clone();
-                row = row
+                row = div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
                     .child(content_text(dialog_button("copy-all", tr(h::OutputBoxWindow_Copy_all), 96.0, false, !text.is_empty(), p)).when(!text.is_empty(), |b| {
                         b.on_click(move |_, _, _| {
                             let _ = crate::tasks::copy_text(&text);
@@ -1836,26 +1896,28 @@ impl PromptDialog {
                     .child(content_text(dialog_button("close", tr(h::OutputBoxWindow_Close), 96.0, true, true, p)).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))));
             }
             PromptBody::Email { .. } => {
-                // `EmailWindow.axaml`: right-aligned Send (primary) then Cancel, MinHeight 32, MinWidth 96, Spacing 7.
+                // `EmailWindow.axaml`: right-aligned Send (primary, `IsDefault`) then Cancel (`IsCancel`), `Button.compact`
+                // (MinWidth 96), Spacing 7; 40 high, as ShareX's `Button` style's `Height` wins over its MinHeight 32.
                 row = div()
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_end()
                     .gap(px(7.0))
-                    .child(content_text(dialog_button("send", tr(u::EmailWindow_Send), 96.0, true, true, p).h(px(32.0))).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))))
-                    .child(content_text(dialog_button("cancel", tr(u::EmailWindow_Cancel), 96.0, false, true, p).h(px(32.0))).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))));
+                    .child(content_text(dialog_button("send", tr(u::EmailWindow_Send), 96.0, true, true, p)).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))))
+                    .child(content_text(dialog_button("cancel", tr(u::EmailWindow_Cancel), 96.0, false, true, p)).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))));
             }
             PromptBody::YouTube { .. } => {
-                // OK (primary, the default button) then Cancel, right-aligned: MinHeight 32, MinWidth 96, Spacing 7.
+                // OK (primary, the default button) then Cancel, right-aligned: `Button.compact` (MinWidth 96), Spacing 7, and
+                // 40 high like the Email prompt's.
                 row = div()
                     .flex_none()
                     .flex()
                     .items_center()
                     .justify_end()
                     .gap(px(7.0))
-                    .child(content_text(dialog_button("ok", tr(u::YouTubeVideoOptionsWindow_OK), 96.0, true, true, p).h(px(32.0))).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))))
-                    .child(content_text(dialog_button("cancel", tr(u::YouTubeVideoOptionsWindow_Cancel), 96.0, false, true, p).h(px(32.0))).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))));
+                    .child(content_text(dialog_button("ok", tr(u::YouTubeVideoOptionsWindow_OK), 96.0, true, true, p)).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))))
+                    .child(content_text(dialog_button("cancel", tr(u::YouTubeVideoOptionsWindow_Cancel), 96.0, false, true, p)).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))));
             }
         }
         row
@@ -1867,23 +1929,21 @@ impl Render for PromptDialog {
         sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx);
         let (p, font_family, line_height) = (theme.palette.clone(), theme.font_family, theme.line_height);
-        // `EmailWindow`, `YouTubeVideoOptionsWindow` and `InputBoxWindow` have no banner header: their content (a card,
-        // or the input box's text box) and the button row, 16 in and 12 apart.
-        let is_email = matches!(self.body, PromptBody::Email { .. } | PromptBody::YouTube { .. });
-        let is_input_box = matches!(self.body, PromptBody::InputBox { .. });
+        // `EmailWindow`, `YouTubeVideoOptionsWindow`, `InputBoxWindow` and `OutputBoxWindow` have no banner header: their
+        // content (a card, or a text box) and the button row ([`Self::content_grid`]).
         let content = if matches!(self.body, PromptBody::Select(_)) {
             // `ParserSelectWindow` is only its buttons: no header and no Cancel or OK.
             div().relative().size_full().child(self.body(&p, window, cx))
-        } else if is_email || is_input_box {
-            // `Margin="16"`, `RowSpacing="12"`: the content then the button row. The input box's rows are both `Auto`, so
-            // they sit at the top of its 120 high window.
+        } else if let Some((margin, spacing)) = self.content_grid() {
+            // The window's `Grid`: its `Margin`, then the content and the button row `RowSpacing` apart. The input box's
+            // rows are both `Auto`, so they sit at the top of its 120 high window.
             div()
                 .relative()
                 .size_full()
-                .p(px(16.0))
+                .p(px(margin))
                 .flex()
                 .flex_col()
-                .gap(px(12.0))
+                .gap(px(spacing))
                 .child(self.body(&p, window, cx))
                 .child(self.footer(&p, cx))
         } else {
@@ -1998,6 +2058,53 @@ mod tests {
         assert_eq!(attr("MaxWidth"), INPUT_BOX_MAX_WIDTH);
         // The height is fixed: the window opens with it as its minimum and gets it as its maximum.
         assert_eq!((attr("MinHeight"), attr("MaxHeight")), (INPUT_BOX_SIZE.1, INPUT_BOX_SIZE.1));
+    }
+
+    /// The first `name="…"` attribute after `from` in `xaml`, as a number.
+    fn xaml_attr(xaml: &str, from: &str, name: &str) -> f32 {
+        let start = xaml.find(from).unwrap_or_else(|| panic!("{from} not found"));
+        let key = format!(" {name}=\"");
+        let at = xaml[start..].find(&key).unwrap_or_else(|| panic!("{name} not after {from}")) + start + key.len();
+        xaml[at..].split('"').next().unwrap().parse().unwrap_or_else(|_| panic!("{name} after {from} is not a number"))
+    }
+
+    /// The value of `<Setter Property="{property}" Value="…"/>` in the `<Style Selector="{selector}">` of `xaml`.
+    fn xaml_setter(xaml: &str, selector: &str, property: &str) -> f32 {
+        let style = format!("<Style Selector=\"{selector}\">");
+        let start = xaml.find(&style).unwrap_or_else(|| panic!("{style} not found")) + style.len();
+        let body = &xaml[start..start + xaml[start..].find("</Style>").unwrap()];
+        let key = format!("<Setter Property=\"{property}\" Value=\"");
+        let at = body.find(&key).unwrap_or_else(|| panic!("{property} not set in {selector}")) + key.len();
+        body[at..].split('"').next().unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn prompt_windows_follow_the_csharp_xaml() {
+        let email = include_str!("../../../legacy/ShareX.UploadersLib/Presentation/Email/EmailWindow.axaml");
+        let youtube = include_str!("../../../legacy/ShareX.UploadersLib/Presentation/YouTube/YouTubeVideoOptionsWindow.axaml");
+        let output = include_str!("../../../legacy/ShareX.HelpersLib/Presentation/OutputBox/OutputBoxWindow.axaml");
+        let input = include_str!("../../../legacy/ShareX.HelpersLib/Presentation/InputBox/InputBoxWindow.axaml");
+        let styles = include_str!("../../../legacy/ShareX.Avalonia/Theming/ControlStyles.axaml");
+        let size = |xaml: &str| (xaml_attr(xaml, "<Window", "Width"), xaml_attr(xaml, "<Window", "Height"));
+        let min_size = |xaml: &str| (xaml_attr(xaml, "<Window", "MinWidth"), xaml_attr(xaml, "<Window", "MinHeight"));
+        // The grid under `ThemeVariantScope`: its margin, and the spacing between the content and the button row.
+        let grid = |xaml: &str| (xaml_attr(xaml, "<ThemeVariantScope>", "Margin"), xaml_attr(xaml, "<ThemeVariantScope>", "RowSpacing"));
+        assert_eq!((size(email), min_size(email)), (EMAIL_SIZE, EMAIL_MIN_SIZE));
+        assert_eq!((size(youtube), min_size(youtube)), (YOUTUBE_SIZE, YOUTUBE_MIN_SIZE));
+        assert_eq!((size(output), min_size(output)), (OUTPUT_BOX_SIZE, OUTPUT_BOX_MIN_SIZE));
+        assert_eq!((grid(email), grid(youtube), grid(input)), (CARD_GRID, CARD_GRID, CARD_GRID));
+        assert_eq!(grid(output), OUTPUT_GRID);
+        // The cards' padding and corners, and each field label's 5 below it.
+        for xaml in [email, youtube] {
+            assert_eq!(xaml_setter(xaml, "Border.section-card", "Padding"), 16.0);
+            assert_eq!(xaml_setter(xaml, "Border.section-card", "CornerRadius"), 8.0);
+            assert!(xaml.contains("<Setter Property=\"Margin\" Value=\"0,0,0,5\"/>"));
+            // `Button.compact`'s MinHeight 32 is under ShareX's `Button` style's `Height`, which the prompts' buttons get.
+            assert_eq!(xaml_setter(xaml, "Button.compact", "MinWidth"), 96.0);
+        }
+        assert_eq!(xaml_setter(styles, "TextBox", "MinHeight"), TEXT_BOX_HEIGHT);
+        assert_eq!(xaml_setter(styles, "ComboBox", "MinHeight"), TEXT_BOX_HEIGHT);
+        assert_eq!(xaml_setter(styles, "Button", "Height"), 40.0);
     }
 
     #[test]
