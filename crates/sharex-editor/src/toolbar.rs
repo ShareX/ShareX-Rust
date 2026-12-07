@@ -430,12 +430,12 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
                 );
                 if open {
                     let entries = host.file_menu(cx);
-                    wrapper = wrapper.child(deferred(
-                        div().absolute().top(px(44.0)).left_0().occlude().child(
-                            Menu::new("file-menu-popup", entries, MenuStyle::Flyout).uniform_padding().on_dismiss(move |_, cx| {
-                                entity.update(cx, |h, cx| h.set_popup(None, cx));
-                            }),
-                        ),
+                    // Under the button; the menu is a layer of its own that keeps itself on the screen, past the
+                    // window's edge where it can ([`Menu`]), as C#'s popup does.
+                    wrapper = wrapper.child(div().absolute().top(px(44.0)).left_0().child(
+                        Menu::new("file-menu-popup", entries, MenuStyle::Flyout).uniform_padding().on_dismiss(move |_, cx| {
+                            entity.update(cx, |h, cx| h.set_popup(None, cx));
+                        }),
                     ));
                 }
                 row = row.child(wrapper);
@@ -463,13 +463,12 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
                     if host.popup() == Some(Popup::FavoriteEffects) {
                         let entity = cx.entity();
                         let entries = host.favorite_effects_menu(cx);
-                        wrapper = wrapper.child(deferred(
-                            // `PlacementMode.BottomEdgeAlignedLeft`: the menu's top on the button's bottom edge.
-                            div().absolute().top(px(m.button())).left_0().occlude().child(
-                                Menu::new("favorite-effects-menu", entries, MenuStyle::Context).uniform_padding().on_dismiss(move |_, cx| {
-                                    entity.update(cx, |h, cx| h.set_popup(None, cx));
-                                }),
-                            ),
+                        // `PlacementMode.BottomEdgeAlignedLeft`: the menu's top on the button's bottom edge, past the
+                        // window's edge where it doesn't fit in it ([`Menu`]).
+                        wrapper = wrapper.child(div().absolute().top(px(m.button())).left_0().child(
+                            Menu::new("favorite-effects-menu", entries, MenuStyle::Context).uniform_padding().on_dismiss(move |_, cx| {
+                                entity.update(cx, |h, cx| h.set_popup(None, cx));
+                            }),
                         ));
                     }
                     row = row.child(wrapper);

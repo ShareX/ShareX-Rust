@@ -75,9 +75,10 @@ impl EditorView {
         let view = cx.entity();
         let entries = self.context_menu_entries(cx);
         let dismiss = view.clone();
+        // At the pointer; the menu keeps itself on the screen, past the window's edge where it can ([`Menu`]).
         Some(
             gpui::deferred(
-                gpui::anchored().position(position).snap_to_window().child(Menu::new("editor-context-menu", entries, MenuStyle::Context).on_dismiss(
+                gpui::anchored().position(position).child(Menu::new("editor-context-menu", entries, MenuStyle::Context).on_dismiss(
                     move |_, cx| {
                         dismiss.update(cx, |v, cx| {
                             v.context_menu = None;
