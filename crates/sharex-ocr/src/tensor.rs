@@ -12,11 +12,18 @@ pub(crate) struct BgrImage {
     pub width: usize,
     pub height: usize,
     pub data: Vec<u8>,
+    /// Its mipmap levels, built the first time a draw needs them and kept, as Skia keeps an image's: the recognizer
+    /// shrinks every tall line from the same image.
+    mips: std::sync::OnceLock<Vec<BgrImage>>,
 }
 
 impl BgrImage {
     fn new(width: usize, height: usize) -> Self {
-        Self { width, height, data: vec![0; width * height * 3] }
+        Self { width, height, data: vec![0; width * height * 3], mips: std::sync::OnceLock::new() }
+    }
+
+    fn mips(&self) -> &[BgrImage] {
+        self.mips.get_or_init(|| build_mips(self))
     }
 
     fn pixel(&self, x: isize, y: isize) -> [f32; 3] {
@@ -201,7 +208,7 @@ impl Affine {
 /// (`MipChoice`), which is checked pixel for pixel against SkiaSharp, for three channels.
 struct Shrink<'a> {
     base: &'a BgrImage,
-    levels: Vec<BgrImage>,
+    levels: &'a [BgrImage],
     /// The level sampled first (`None` for the image itself), and the mapping onto it.
     upper: Option<usize>,
     upper_inverse: Affine,
@@ -212,14 +219,14 @@ struct Shrink<'a> {
 
 impl<'a> Shrink<'a> {
     fn new(base: &'a BgrImage, inverse: Affine) -> Self {
-        let none = Shrink { base, levels: Vec::new(), upper: None, upper_inverse: inverse, lower: None, lower_scale: (1.0, 1.0) };
+        let none = Shrink { base, levels: &[], upper: None, upper_inverse: inverse, lower: None, lower_scale: (1.0, 1.0) };
         let level = mip_level(&inverse);
         if level <= 0.0 {
             return none;
         }
         let num = level.floor() as usize;
         let weight = level - num as f32;
-        let levels = build_mips(base);
+        let levels = base.mips();
         let upper = if num > 0 {
             if num > levels.len() {
                 return none;
@@ -412,14 +419,15 @@ mod tests {
     }
 
     #[test]
-    fn a_quarter_size_blends_two_mip_levels() {
-        // 8 to 2 pixels: level 1.5, so half the first level (2 x 2 averages) and half the second (4 x 4).
+    fn a_strong_shrink_blends_the_image_and_its_first_mip_level() {
+        // 8 to 3 pixels: level -log2(3/8) - 0.5 = 0.915, so the image itself (upper) blended 91.5% towards its first
+        // level (lower). A step from 0 to 255 after column 2: the first output pixel reads 0 from the image and 21 from
+        // the level ([0, 127, 255, 255]), so the blend gives 19, unlike either one alone.
         let mut image = BgrImage::new(8, 8);
-        image.data = (0..64u32).flat_map(|i| [((i % 8) * 30) as u8; 3]).collect();
-        assert_eq!(mip_level(&Affine { a: 4.0, b: 0.0, c: 0.0, d: 0.0, e: 4.0, f: 0.0 }), 1.5);
-        let out = resize(&image, 2, 2);
-        // Level 1 at x = 1: 0.5 between columns 0 (15) and 1 (75) = 45; level 2: column 0 (45) exactly.
-        assert_eq!(out.data[0], 45);
+        image.data = (0..64u32).flat_map(|i| [if i % 8 < 3 { 0 } else { 255 }; 3]).collect();
+        let level = mip_level(&Affine { a: 8.0 / 3.0, b: 0.0, c: 0.0, d: 0.0, e: 8.0 / 3.0, f: 0.0 });
+        assert!((level - 0.915).abs() < 0.001, "{level}");
+        assert_eq!(resize(&image, 3, 3).data[0], 19);
     }
 
     #[test]

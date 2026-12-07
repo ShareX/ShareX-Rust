@@ -6496,8 +6496,12 @@ fn matrix_digital_rain(source: &RgbaImage, v: &Values) -> RgbaImage {
             }
             // `canvas.DrawText` with a plain paint: the system's hinted glyph masks, as Skia draws them.
             let c = [to_byte(28.0 + intensity * 118.0), to_byte(120.0 + intensity * 135.0), to_byte(28.0 + intensity * 118.0), alpha];
-            let text = String::from_utf16_lossy(&[unit]);
-            draw_text(&mut canvas.as_mut(), &font, &text, x0 as f32, y0 as f32 + baseline, c, Transform::identity(), None);
+            if text_backend().is_some() {
+                let text = String::from_utf16_lossy(&[unit]);
+                draw_text(&mut canvas.as_mut(), &font, &text, x0 as f32, y0 as f32 + baseline, c, Transform::identity(), None);
+            } else {
+                canvas.fill_path(path, &paint(c), tiny_skia::FillRule::Winding, transform, None);
+            }
         }
     }
     from_pixmap(&canvas)
