@@ -38,8 +38,8 @@ platform yet. Regenerate the rows with `scripts/feature-completion.py` and updat
 
 | Platform | Verified | Built | Done | Partial | Not checked | Not started | Rows |
 |---|---|---|---|---|---|---|---|
-| Windows | 89% | 100% | 217 | 10 | 22 | 0 | 249 |
-| Linux | 70% | 100% | 135 | 76 | 35 | 1 | 247 |
+| Windows | 90% | 100% | 220 | 7 | 22 | 0 | 249 |
+| Linux | 70% | 100% | 134 | 76 | 35 | 1 | 246 |
 | macOS | 87% | 99% | 203 | 20 | 19 | 3 | 245 |
 
 Counted on 2026-12-07. Linux rows are now compared with the C# app's cross-platform build (ShareX/ShareX `cross-platform`)
