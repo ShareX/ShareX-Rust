@@ -19,8 +19,14 @@ use std::ptr::NonNull;
 thread_local! {
     /// The observers of each passive window, by window number, removed when it closes.
     static OBSERVERS: RefCell<Vec<(isize, Vec<Retained<AnyObject>>)>> = const { RefCell::new(Vec::new()) };
-    /// The one-shot monitor waiting for the button to be let go before a window gives the keyboard back.
-    static WAITING: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+    /// The windows waiting for the button to be let go before they give the keyboard back, and the monitors (global and
+    /// local, those AppKit gave) that wait for it.
+    static WAITING: RefCell<Waiting> = const { RefCell::new(Waiting { windows: Vec::new(), monitors: None }) };
+}
+
+struct Waiting {
+    windows: Vec<isize>,
+    monitors: Option<Vec<Retained<AnyObject>>>,
 }
 
 /// `NSEventMaskLeftMouseUp`, `NSEventMaskRightMouseUp` and `NSEventMaskOtherMouseUp`.
@@ -75,43 +81,79 @@ pub fn keep_keyboard_off(window: &gpui::Window) {
 /// Ordered out, the key window hands the keyboard back to the active app; ordered in again without being made key,
 /// it shows as it did. While a button is held (a click on the window made it key, as a press on the recorder bar does)
 /// it waits until the button is let go: ordered out, the window would lose the press, and a drag by the bar's timer
-/// stopped after its first moves (#1632). It is ordered out and in on the run loop's next turn after the release, once
+/// stopped after its first moves (#1632). The release is watched in ShareX and in other apps (a drag in another app
+/// can be under way when the window becomes key), and the window is ordered out and in on the main queue after it, once
 /// the window has had the button-up event.
 fn give_back_keyboard(window: &NSWindow) {
     // SAFETY: a class method with no arguments returning an integer.
     let pressed: usize = unsafe { msg_send![objc2::class!(NSEvent), pressedMouseButtons] };
     if pressed == 0 {
+        // A release the monitors missed leaves nothing waiting.
+        let waiting = stop_waiting();
         window.orderOut(None);
         window.orderFrontRegardless();
-        return;
-    }
-    if WAITING.with_borrow(|w| w.is_some()) {
+        hand_back_later(waiting.into_iter().filter(|n| *n != window.windowNumber()).collect());
         return;
     }
     let number = window.windowNumber();
-    let released = RcBlock::new(move |event: NonNull<AnyObject>| -> *mut AnyObject {
-        if let Some(monitor) = WAITING.with_borrow_mut(Option::take) {
-            // SAFETY: the monitor `addLocalMonitorForEventsMatchingMask:` returned, removed once as it was taken.
-            let () = unsafe { msg_send![objc2::class!(NSEvent), removeMonitor: &*monitor] };
+    let watching = WAITING.with_borrow_mut(|w| {
+        if !w.windows.contains(&number) {
+            w.windows.push(number);
         }
-        if let Some(mtm) = MainThreadMarker::new()
-            && let Some(w) = objc2_app_kit::NSApplication::sharedApplication(mtm).windowWithWindowNumber(number)
-            && w.isKeyWindow()
-        {
-            let nil = std::ptr::null::<AnyObject>();
-            // SAFETY: `performSelector:withObject:afterDelay:` retains the window until it runs both, in this order,
-            // on the main run loop.
-            unsafe {
-                let () = msg_send![&*w, performSelector: objc2::sel!(orderOut:), withObject: nil, afterDelay: 0.0f64];
-                let () = msg_send![&*w, performSelector: objc2::sel!(orderFrontRegardless), withObject: nil, afterDelay: 0.0f64];
-            }
-        }
+        w.monitors.is_some()
+    });
+    if watching {
+        return;
+    }
+    let global = RcBlock::new(|_: NonNull<AnyObject>| hand_back_later(stop_waiting()));
+    let local = RcBlock::new(|event: NonNull<AnyObject>| -> *mut AnyObject {
+        hand_back_later(stop_waiting());
         event.as_ptr()
     });
-    // SAFETY: AppKit copies the block and calls it on the main thread; the monitor is kept until the block removes it.
-    let monitor: Option<Retained<AnyObject>> =
-        unsafe { msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: BUTTON_UP_MASK, handler: &*released] };
-    WAITING.with_borrow_mut(|w| *w = monitor);
+    // SAFETY: AppKit copies the blocks and calls them on the main thread; the monitors are kept until `stop_waiting`
+    // removes them. Mouse events need no Accessibility permission for a global monitor.
+    let global: Option<Retained<AnyObject>> =
+        unsafe { msg_send![objc2::class!(NSEvent), addGlobalMonitorForEventsMatchingMask: BUTTON_UP_MASK, handler: &*global] };
+    let local: Option<Retained<AnyObject>> =
+        unsafe { msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: BUTTON_UP_MASK, handler: &*local] };
+    let monitors: Vec<Retained<AnyObject>> = global.into_iter().chain(local).collect();
+    WAITING.with_borrow_mut(|w| w.monitors = Some(monitors));
+}
+
+/// Removes the monitors waiting for the release, and returns the windows that were waiting.
+fn stop_waiting() -> Vec<isize> {
+    let (windows, monitors) = WAITING.with_borrow_mut(|w| (std::mem::take(&mut w.windows), w.monitors.take()));
+    for monitor in monitors.into_iter().flatten() {
+        // SAFETY: a monitor `addGlobalMonitor…` or `addLocalMonitor…` returned, removed once as it was taken.
+        let () = unsafe { msg_send![objc2::class!(NSEvent), removeMonitor: &*monitor] };
+    }
+    windows
+}
+
+/// Orders each of `windows` out and in on the main queue, if it is still open, shown and key by then: a window GPUI
+/// closes in the meantime (its close also runs on the main queue) is looked up by number and left alone.
+fn hand_back_later(windows: Vec<isize>) {
+    if windows.is_empty() {
+        return;
+    }
+    let block = RcBlock::new(move || {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+        for &number in &windows {
+            if let Some(w) = app.windowWithWindowNumber(number)
+                && w.isVisible()
+                && w.isKeyWindow()
+            {
+                w.orderOut(None);
+                w.orderFrontRegardless();
+            }
+        }
+    });
+    // SAFETY: the main operation queue copies the block and runs it on the main thread.
+    unsafe {
+        let queue: Retained<AnyObject> = msg_send![objc2::class!(NSOperationQueue), mainQueue];
+        let () = msg_send![&*queue, addOperationWithBlock: &*block];
+    }
 }
 
 fn ns_window(window: &gpui::Window, _mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
