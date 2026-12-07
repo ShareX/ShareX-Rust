@@ -190,6 +190,18 @@ pub fn images_equal(a: &RgbaImage, b: &RgbaImage) -> bool {
     a.dimensions() == b.dimensions() && a.as_raw() == b.as_raw()
 }
 
+/// Whether `current` is `stitched` with only a few rows changed (at most an eighth of them): the view didn't scroll
+/// and something small moved in it, as a caret does when the Down arrow moves it down a page that stays put until
+/// the caret leaves it (TextEdit on macOS turns the page by half a view at a time, #1625).
+fn only_a_few_rows_changed(stitched: &RgbaImage, current: &RgbaImage) -> bool {
+    if stitched.dimensions() != current.dimensions() || current.width() == 0 {
+        return false;
+    }
+    let stride = current.width() as usize * 4;
+    let changed = stitched.as_raw().chunks_exact(stride).zip(current.as_raw().chunks_exact(stride)).filter(|(a, b)| a != b).count();
+    changed <= current.height() as usize / 8
+}
+
 /// `ScrollingCaptureManager.StartCapture`: activates the window, waits, optionally scrolls to the top, then captures,
 /// scrolls and stitches until two frames in a row are the same, a frame cannot be stitched or `stop` is set.
 /// `on_frame` hears the result so far after each frame. Returns how it ended and the result.
@@ -202,6 +214,9 @@ pub fn run(
     let mut stitcher = Stitcher::new(options.auto_ignore_bottom_edge);
     let mut result: Option<RgbaImage> = None;
     let mut previous: Option<RgbaImage> = None;
+    // The last frame stitched on. A frame that only differs from it in a few rows adds nothing to the page; C# stitches
+    // it all the same, and the moved caret breaks the match, so a part of the page was lost (#1625).
+    let mut stitched: Option<RgbaImage> = None;
 
     target.activate();
     sleep_unless_stopped(options.start_delay, stop);
@@ -225,12 +240,16 @@ pub fn run(
         let timer = Instant::now();
 
         if let Some(last) = &last {
-            match stitcher.combine(result.as_ref(), last) {
-                Some(new_result) => {
-                    on_frame(&new_result);
-                    result = Some(new_result);
+            let unscrolled = stitched.as_ref().is_some_and(|s| only_a_few_rows_changed(s, last));
+            if !unscrolled {
+                match stitcher.combine(result.as_ref(), last) {
+                    Some(new_result) => {
+                        on_frame(&new_result);
+                        result = Some(new_result);
+                        stitched = Some(last.clone());
+                    }
+                    None => break,
                 }
-                None => break,
             }
         }
 
@@ -461,6 +480,84 @@ mod tests {
         assert_eq!(target.log[1], "top");
         assert_eq!(target.log[2], "MouseWheel 2");
         assert!(frames >= 4);
+    }
+
+    /// A view that stays put while a caret (a bar a few rows tall) moves down it, and turns half a view once the caret
+    /// leaves it, as TextEdit does with the Down arrow (#1625).
+    struct PagingTarget {
+        page: RgbaImage,
+        top: u32,
+        height: u32,
+        caret: u32,
+    }
+
+    impl ScrollTarget for PagingTarget {
+        fn activate(&mut self) {}
+        fn scroll_to_top(&mut self) {}
+        fn scroll(&mut self, _: ScrollMethod, _: u32) {
+            let last_top = self.page.height() - self.height;
+            if self.top == last_top && self.caret + 30 >= self.height {
+                return;
+            }
+            self.caret += 30;
+            if self.caret + 10 > self.height {
+                let turn = (self.height / 2).min(last_top - self.top);
+                self.top += turn;
+                self.caret -= turn;
+            }
+        }
+        fn capture(&mut self) -> Option<RgbaImage> {
+            let mut frame = image::imageops::crop_imm(&self.page, 0, self.top, self.page.width(), self.height).to_image();
+            for y in self.caret..(self.caret + 10).min(self.height) {
+                for x in 100..104 {
+                    frame.put_pixel(x, y, Rgba([0, 0, 255, 255]));
+                }
+            }
+            Some(frame)
+        }
+    }
+
+    #[test]
+    fn run_skips_frames_where_only_the_caret_moved() {
+        let full = page(300, 2000);
+        let mut target = PagingTarget { page: full.clone(), top: 0, height: 400, caret: 0 };
+        let options = ScrollingOptions {
+            start_delay: Duration::ZERO,
+            scroll_delay: Duration::ZERO,
+            auto_ignore_bottom_edge: true,
+            scroll_method: ScrollMethod::DownArrow,
+            ..Default::default()
+        };
+        let stop = AtomicBool::new(false);
+        let (status, result) = run(&mut target, &options, &stop, |_| {});
+        let result = result.unwrap();
+        assert_eq!(status, ScrollingStatus::Successful);
+        assert_eq!(result.height(), full.height());
+        // The page is whole, apart from the caret drawn where each stitched frame had it.
+        let caret_free = |img: &RgbaImage| {
+            let mut img = img.clone();
+            for y in 0..img.height() {
+                for x in 100..104 {
+                    img.put_pixel(x, y, Rgba([0, 0, 0, 0]));
+                }
+            }
+            img
+        };
+        assert_eq!(caret_free(&result), caret_free(&full));
+    }
+
+    #[test]
+    fn only_a_few_rows_changed_needs_the_same_size_and_few_rows() {
+        let a = page(300, 400);
+        let mut b = a.clone();
+        for y in 0..50 {
+            b.put_pixel(150, y, Rgba([1, 2, 3, 255]));
+        }
+        assert!(only_a_few_rows_changed(&a, &b));
+        b.put_pixel(150, 50, Rgba([1, 2, 3, 255]));
+        assert!(!only_a_few_rows_changed(&a, &b));
+        assert!(!only_a_few_rows_changed(&a, &page(300, 401)));
+        assert!(only_a_few_rows_changed(&a, &a));
     }
 
     #[test]
