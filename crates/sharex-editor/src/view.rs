@@ -2241,7 +2241,9 @@ impl EditorView {
 /// for an after capture task (`UseContinueWorkflow`) and "Run after capture tasks" otherwise; Cancel closes the editor
 /// The pack of the task buttons' icons whatever pack the user picked: the Modern play and X are drawn in white on the
 /// green and red buttons. The Legacy pack's full-colour play (blue) and X (red) are hard to see on them, so unlike
-/// C#'s `IconPresenter` they have no Legacy variant (D181).
+/// C#'s `IconPresenter` they have no Legacy variant (D181). The play icon also has no `Margin="4,0,0,0"`: that margin
+/// moves the Legacy glyph, which sits left of its box's centre, to the middle of the circle, while the Modern glyph is
+/// already set right of centre in its box (as a triangle is centred by eye), so the margin would push it off centre.
 const TASK_BUTTON_ICON_PACK: sharex_icons::IconPack = sharex_icons::IconPack::Modern;
 
 /// as its close button does (`RequestClose`, which asks first when there are unsaved changes). Both icons come from
@@ -2296,7 +2298,7 @@ fn task_buttons(continue_workflow: bool, cx: &mut Context<EditorView>) -> impl I
                 .border_color(hsla(continue_border))
                 .hover(move |s| s.bg(hsla(continue_border)))
                 .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(SharedString::from(tr(continue_tip)), window, cx))
-                .child(div().ml(px(4.0)).child(icon(sharex_icons::app::PLAY, 20.0, fg).pack(TASK_BUTTON_ICON_PACK)))
+                .child(icon(sharex_icons::app::PLAY, 20.0, fg).pack(TASK_BUTTON_ICON_PACK))
                 .on_click(cx.listener(|v, _, window, cx| v.continue_task(window, cx))),
         )
 }
