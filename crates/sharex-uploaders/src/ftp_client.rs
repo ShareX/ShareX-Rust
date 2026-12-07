@@ -355,7 +355,7 @@ fn tls_message(detail: &str) -> String {
 
 /// Why rustls refused the server certificate, from its error text (`CertificateError` names, or the wording of the
 /// variants that carry context), already lower-cased.
-fn certificate_problem(lower: &str) -> Option<&'static str> {
+pub(crate) fn certificate_problem(lower: &str) -> Option<&'static str> {
     const PROBLEMS: &[(&[&str], &str)] = &[
         (&["causedasendentity"], "it is a certificate authority's own certificate, as a self-signed certificate often is"),
         (&["unknownissuer"], "it is not signed by a trusted authority (it may be self-signed)"),
