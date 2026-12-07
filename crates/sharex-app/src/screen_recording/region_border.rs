@@ -380,6 +380,8 @@ impl RegionOutlineWindow {
                 BORDER_PIXELS,
                 cx,
             );
+            // Nor the keyboard: the keys Scrolling capture sends go to the window under it.
+            crate::sys::keep_keyboard_off(window);
             cx.new(|_| Self {
                 accent,
                 overlay_rect: None,

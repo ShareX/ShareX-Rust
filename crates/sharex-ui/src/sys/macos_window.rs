@@ -62,7 +62,7 @@ pub(super) fn attach_to_owner(window: &gpui::Window, owner: isize, modal: bool) 
     if modal {
         OwnerButtons::hold(&parent);
     } else {
-        MODELESS.with_borrow_mut(|m| m.push((child.windowNumber(), None)));
+        MODELESS.with_borrow_mut(|m| m.push(Modeless { number: child.windowNumber(), released_from: None, waiter: None }));
     }
     detach_on_close(&child, owner, modal);
     true
@@ -84,10 +84,19 @@ thread_local! {
     static DIALOG_LEVELS: std::cell::RefCell<Vec<(isize, NSWindowLevel)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// An open modeless dialog (`Show(owner)`).
+struct Modeless {
+    /// Its window number.
+    number: isize,
+    /// The owner it was taken off while that owner was hidden ([`release_modeless_dialogs`]), until it is back on it.
+    released_from: Option<isize>,
+    /// Its one wait for a window to come out of the Dock before it goes back on its owner ([`wait_to_reattach`]).
+    waiter: Option<Observer>,
+}
+
 thread_local! {
-    /// The open modeless dialogs (`Show(owner)`) by window number, with the owner each was taken off while that owner
-    /// was hidden ([`release_modeless_dialogs`]).
-    static MODELESS: std::cell::RefCell<Vec<(isize, Option<isize>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The open modeless dialogs.
+    static MODELESS: std::cell::RefCell<Vec<Modeless>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Takes the modeless dialogs (`Show(owner)`, the icon pack prompt) off `window` before ShareX hides it, which on macOS
@@ -105,46 +114,58 @@ pub(super) fn release_modeless_dialogs(window: &gpui::Window) -> bool {
     let owner_number = owner.windowNumber();
     for child in owner.childWindows().iter().flat_map(|c| c.iter()) {
         let number = child.windowNumber();
-        let modeless = MODELESS.with_borrow_mut(|m| m.iter_mut().find(|e| e.0 == number).map(|e| e.1 = Some(owner_number)).is_some());
+        let modeless = MODELESS.with_borrow_mut(|m| m.iter_mut().find(|e| e.number == number).map(|e| e.released_from = Some(owner_number)).is_some());
         if modeless {
             owner.removeChildWindow(&child);
+            wait_to_reattach(&owner, number);
         }
-    }
-    // Also for a dialog released earlier that was itself in the Dock when its owner last came back.
-    if MODELESS.with_borrow(|m| m.iter().any(|e| e.1 == Some(owner_number))) {
-        observe_once(&owner, "NSWindowDidDeminiaturizeNotification", move |mtm| {
-            let app = NSApplication::sharedApplication(mtm);
-            let Some(owner) = app.windowWithWindowNumber(owner_number) else { return };
-            let numbers: Vec<isize> = MODELESS.with_borrow(|m| m.iter().filter(|e| e.1 == Some(owner_number)).map(|e| e.0).collect());
-            for child in numbers.into_iter().filter_map(|n| app.windowWithWindowNumber(n)) {
-                reattach(&owner, &child);
-            }
-        });
     }
     true
 }
 
-/// Puts a dialog [`release_modeless_dialogs`] took off `owner` back on it, now that the owner is out of the Dock. A
-/// dialog minimised meanwhile goes back when it comes out of the Dock itself, if its owner is on screen then; until
-/// then it stays marked, so the owner's next hide and return still count it. A hidden one stays off.
-fn reattach(owner: &NSWindow, child: &NSWindow) {
-    let (owner_number, number) = (owner.windowNumber(), child.windowNumber());
+/// Waits for `window` (the dialog numbered `number`, or its owner) to come out of the Dock, then tries again to put
+/// the dialog back on its owner ([`reattach`]). A dialog has one such wait at a time: a new one replaces the last, and
+/// closing the dialog ends it ([`detach_on_close`]).
+fn wait_to_reattach(window: &NSWindow, number: isize) {
+    let observer = observe_once(window, "NSWindowDidDeminiaturizeNotification", move |mtm| {
+        MODELESS.with_borrow_mut(|m| m.iter_mut().filter(|e| e.number == number).for_each(|e| e.waiter = None));
+        reattach(number, mtm);
+    });
+    let replaced = MODELESS.with_borrow_mut(|m| m.iter_mut().find(|e| e.number == number).map(|e| e.waiter.replace(observer)));
+    match replaced {
+        Some(Some(old)) => old.cancel(),
+        Some(None) => {}
+        // Closed meanwhile: nothing to wait for.
+        None => {}
+    }
+}
+
+/// Puts the dialog numbered `number` back on the owner [`release_modeless_dialogs`] took it off. While the owner is in
+/// the Dock or hidden it waits for the owner, and while the dialog itself is in the Dock it waits for the dialog, so a
+/// dialog minimised meanwhile goes back once both are on screen, however often either went away. A hidden dialog stays
+/// off. Back on its owner it takes the owner's level again, or its own when that is higher ([`followed_level`]).
+fn reattach(number: isize, mtm: MainThreadMarker) {
+    let Some(owner_number) = MODELESS.with_borrow(|m| m.iter().find(|e| e.number == number).and_then(|e| e.released_from)) else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    let (Some(owner), Some(child)) = (app.windowWithWindowNumber(owner_number), app.windowWithWindowNumber(number)) else { return };
+    if owner.isMiniaturized() || !owner.isVisible() {
+        return wait_to_reattach(&owner, number);
+    }
     if child.isMiniaturized() {
-        observe_once(child, "NSWindowDidDeminiaturizeNotification", move |mtm| {
-            let app = NSApplication::sharedApplication(mtm);
-            let still_released = MODELESS.with_borrow(|m| m.iter().any(|e| e.0 == number && e.1 == Some(owner_number)));
-            if let (true, Some(owner), Some(child)) = (still_released, app.windowWithWindowNumber(owner_number), app.windowWithWindowNumber(number))
-                && owner.isVisible()
-            {
-                reattach(&owner, &child);
-            }
-        });
+        return wait_to_reattach(&child, number);
+    }
+    MODELESS.with_borrow_mut(|m| m.iter_mut().filter(|e| e.number == number).for_each(|e| e.released_from = None));
+    if !child.isVisible() {
         return;
     }
-    MODELESS.with_borrow_mut(|m| m.iter_mut().filter(|e| e.0 == number).for_each(|e| e.1 = None));
-    if child.isVisible() {
-        // SAFETY: both are live windows of this app, on the main thread; the dialog was this owner's child.
-        unsafe { owner.addChildWindow_ordered(child, NSWindowOrderingMode::Above) };
+    // SAFETY: both are live windows of this app, on the main thread; the dialog was this owner's child.
+    unsafe { owner.addChildWindow_ordered(&child, NSWindowOrderingMode::Above) };
+    if let Some(own) = DIALOG_LEVELS.with_borrow(|levels| levels.iter().find(|e| e.0 == number).map(|e| e.1)) {
+        let wanted = followed_level(own, owner.level());
+        if child.level() != wanted {
+            child.setLevel(wanted);
+        }
+        follow_owner_level(&child);
     }
 }
 
@@ -243,15 +264,35 @@ fn detach_on_close(child: &NSWindow, owner: isize, modal: bool) {
             parent.removeChildWindow(&child);
         }
         DIALOG_LEVELS.with_borrow_mut(|levels| levels.retain(|e| e.0 != number));
-        MODELESS.with_borrow_mut(|m| m.retain(|e| e.0 != number));
+        // Its wait for a window to come out of the Dock goes with it.
+        let closed = MODELESS.with_borrow_mut(|m| m.iter().position(|e| e.number == number).map(|pos| m.swap_remove(pos)));
+        if let Some(waiter) = closed.and_then(|e| e.waiter) {
+            waiter.cancel();
+        }
         if modal {
             OwnerButtons::release(owner, mtm);
         }
     });
 }
 
+/// A pending [`observe_once`].
+struct Observer {
+    center: Retained<AnyObject>,
+    token: std::rc::Rc<std::cell::Cell<Option<Retained<AnyObject>>>>,
+}
+
+impl Observer {
+    /// Stops observing before the notification comes; nothing once it has.
+    fn cancel(&self) {
+        if let Some(t) = self.token.take() {
+            // SAFETY: the token `addObserverForName:` returned, removed once (the handler takes it first too).
+            let () = unsafe { msg_send![&*self.center, removeObserver: &*t] };
+        }
+    }
+}
+
 /// Runs `f` on the main thread the first time `window` posts the notification `name`, then stops observing.
-fn observe_once(window: &NSWindow, name: &str, f: impl Fn(MainThreadMarker) + 'static) {
+fn observe_once(window: &NSWindow, name: &str, f: impl Fn(MainThreadMarker) + 'static) -> Observer {
     let center: Retained<AnyObject> = unsafe { msg_send![objc2::class!(NSNotificationCenter), defaultCenter] };
     let token: std::rc::Rc<std::cell::Cell<Option<Retained<AnyObject>>>> = Default::default();
     let handler = block2::RcBlock::new({
@@ -275,6 +316,7 @@ fn observe_once(window: &NSWindow, name: &str, f: impl Fn(MainThreadMarker) + 's
         msg_send![&*center, addObserverForName: &*name, object: window, queue: std::ptr::null::<AnyObject>(), usingBlock: &*handler]
     };
     token.set(Some(observer));
+    Observer { center, token }
 }
 
 /// Moves the window's frame so its top left corner is at `(x, y)` in the coordinates of `gpui::Window::bounds` (top
