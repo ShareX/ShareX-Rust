@@ -36,6 +36,32 @@ const RECORD_BG: Rgba8 = Rgba8::rgb(0xB8323F);
 const RECORD_HOVER: Rgba8 = Rgba8::rgb(0xCA3E4B);
 const RECORD_PRESSED: Rgba8 = Rgba8::rgb(0xA02935);
 
+/// An unchecked (or disabled) toggle: the bar's style only restyles `:checked`, so these keep Fluent's own
+/// `ToggleButtonBackground` and `ToggleButtonBackgroundDisabled` (`SystemControlBackgroundBaseLowBrush`, the base colour
+/// at `0x33`) and `ToggleButtonBackgroundPointerOver` (`SystemBaseHighColor` at opacity 0.1), drawn over the bar. The
+/// 1 px edge is the fill at half strength, as Avalonia's transparent border leaves it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct OffToggleColors {
+    /// `ToggleButtonForeground`: `SystemControlForegroundBaseHighBrush`, the base colour itself.
+    foreground: Rgba8,
+    background: Rgba8,
+    edge: Rgba8,
+    hover: Rgba8,
+    hover_edge: Rgba8,
+}
+
+impl OffToggleColors {
+    fn new(p: &Palette) -> Self {
+        let base = if p.is_dark() { Rgba8::WHITE } else { Rgba8::BLACK };
+        let over = |alpha: f32| {
+            let mix = |b: u8, t: u8| (b as f32 + (t as f32 - b as f32) * alpha).round() as u8;
+            let bar = p.background_toolbar;
+            Rgba8 { r: mix(bar.r, base.r), g: mix(bar.g, base.g), b: mix(bar.b, base.b), a: 255 }
+        };
+        Self { foreground: base, background: over(0.2), edge: over(0.1), hover: over(0.1), hover_edge: over(0.05) }
+    }
+}
+
 /// `24x36` drag grip dimensions (`ScreenRecorderBarWindow.axaml.cs`).
 const GRIP_WIDTH: f32 = 24.0;
 const BUTTON_HEIGHT: f32 = 36.0;
@@ -46,6 +72,12 @@ const REGION_GAP_LOGICAL: f32 = 8.0;
 const CONTROL_PAD_X: f32 = 10.0;
 const CONTROL_GAP: f32 = 6.0;
 const CONTROL_MARGIN: f32 = 3.0;
+const CONTROL_MARGIN_Y: f32 = 2.0;
+/// `ErrorMessage`: a plain `TextBlock` (13 px SemiBold, `Text.Secondary`) 6 px under the toolbar, at most 550 wide and
+/// centred in the card when the card is wider. Its line is 18 px high, as Avalonia rounds the line up.
+const ERROR_MAX_WIDTH: f32 = 550.0;
+const ERROR_LINE: f32 = 18.0;
+const ERROR_SPACING: f32 = 6.0;
 const CONTROL_BORDER: f32 = 2.0;
 const CONTROL_ICON: f32 = 16.0;
 /// The card around the toolbar: 2 px of padding and a 1 px border on each side.
@@ -644,10 +676,11 @@ pub fn open(
     let (bounds, display_id) = actions_toolbar::placement(pos, logical_size, cx)
         .unwrap_or_else(|| (Bounds::centered(None, logical_size, cx), None));
 
+    // `if (!native) Title = Strings.TaskSettingsWindow_ScreenRecorder;` (the XAML's title is the native one).
     let title = SharedString::from(if native {
         tr(m::TaskSettingsWindow_NativeRecorder)
     } else {
-        tr(m::MainMenuBuilder_ScreenRecording)
+        tr(m::TaskSettingsWindow_ScreenRecorder)
     });
 
     // Show the goldenrod region outline behind the setup bar. It opens first, so it is behind the bar, and joins the
@@ -807,6 +840,13 @@ pub fn open(
             });
             true
         });
+        // Opened from GPUI bounds alone, the bar came up 1 px left of and 4 px above where `PositionNearRegion` puts
+        // C#'s (Windows, 100%); where the desktop rectangle can be set, the bar takes exactly that place, as the
+        // recording window does.
+        if crate::platform::window_rect(window).is_some() {
+            let px_size = |logical: f32| (logical * scale).ceil() as i32;
+            crate::platform::set_window_rect(window, (pos.0, pos.1, px_size(bar_width), px_size(bar_height)), cx);
+        }
         view
     });
 
@@ -976,7 +1016,7 @@ fn estimated_bar_height(active_panel: Option<ActivePanel>, has_error: bool) -> f
         Some(ActivePanel::Highlighter) => 480.0,
         Some(ActivePanel::Options) => 310.0,
     };
-    if has_error { base + 30.0 } else { base }
+    if has_error { base + ERROR_SPACING + ERROR_LINE } else { base }
 }
 
 impl ScreenRecorderBarWindow {
@@ -1233,7 +1273,10 @@ impl ScreenRecorderBarWindow {
         } else {
             p.text_disabled
         };
-        let hover_bg = hsla(p.control_background_hover);
+        let off = OffToggleColors::new(p);
+        // The icon takes the toggle's own foreground: Fluent's `ToggleButtonForeground` (the base colour, white in the
+        // dark theme) when unchecked. The labels keep the global `TextBlock` colour, which `fg` gives them.
+        let icon_fg = if enabled && !checked { off.foreground } else { fg };
         let base = div()
             .id(id)
             .h(px(BUTTON_HEIGHT))
@@ -1248,20 +1291,17 @@ impl ScreenRecorderBarWindow {
                 d.bg(accent_gradient(p)).border_color(hsla(p.accent_border))
             })
             .when(!checked && enabled, |d| {
-                d.bg(hsla(p.control_background))
-                    .border_color(hsla(p.border))
-                    .hover(move |s| s.bg(hover_bg))
+                d.bg(hsla(off.background))
+                    .border_color(hsla(off.edge))
+                    .hover(move |s| s.bg(hsla(off.hover)).border_color(hsla(off.hover_edge)))
             })
-            .when(!enabled, |d| {
-                d.bg(hsla(p.control_background_disabled))
-                    .border_color(hsla(p.border))
-            })
+            .when(!enabled, |d| d.bg(hsla(off.background)).border_color(hsla(off.edge)))
             .when(enabled, |d| d.cursor_pointer())
             .text_color(hsla(fg))
             // Start delay and the sources: `TwoLineToolTip`, centred. The cursor and highlighter's one line is the same
             // either way. None on a disabled toggle (a missing source that is off), which keeps it as its help text.
             .map(|d| if enabled { d.centered_tip(tooltip_text.clone()) } else { sharex_ui::a11y::help_text(d, tooltip_text.clone()) })
-            .child(icon(glyph, CONTROL_ICON, fg));
+            .child(icon(glyph, CONTROL_ICON, icon_fg));
 
         if show_labels {
             let state_text = if checked {
@@ -1298,15 +1338,15 @@ impl ScreenRecorderBarWindow {
             .items_center()
             .justify_center()
             .rounded_r(px(5.0))
-            .scaled_border_t(1.0)
-            .scaled_border_b(1.0)
-            .scaled_border_r(1.0)
+            // A whole `Button` with its 1 px border on every side (the left one is the line beside the toggle), and the
+            // 16 px `CreateIcon` chevron: 1 + 6 + 16 + 6 + 1 = 30, the `recorder-arrow` minimum.
+            .scaled_border(1.0)
             .border_color(hsla(p.border))
             .bg(hsla(p.control_background))
             .hover(move |s| s.bg(hover_bg))
             .cursor_pointer()
             .button_tip(tip.clone())
-            .child(icon(i::CHEVRON_DOWN, 14.0, p.text))
+            .child(icon(i::CHEVRON_DOWN, CONTROL_ICON, p.text))
     }
 
     fn render_source_panel(
@@ -2315,9 +2355,11 @@ impl Render for ScreenRecorderBarWindow {
             .child(icon(i::CLOSE, 16.0, p.text))
             .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx)));
 
+        // Every group and button has `Margin="3,2"`: 2 px above and below the 36 px controls.
         let toolbar = div()
             .flex()
             .items_center()
+            .py(px(CONTROL_MARGIN_Y))
             .child(grip)
             .child(record_btn)
             .child(start_delay)
@@ -2358,10 +2400,13 @@ impl Render for ScreenRecorderBarWindow {
         if let Some(error) = &self.error_message {
             card = card.child(
                 div()
-                    .px(px(8.0))
-                    .pb(px(4.0))
-                    .text_size(px(12.0))
-                    .text_color(hsla(RECORD_BG))
+                    .w_full()
+                    .max_w(px(ERROR_MAX_WIDTH))
+                    .self_center()
+                    .line_height(px(ERROR_LINE))
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(hsla(p.text_secondary))
                     .child(error.clone()),
             );
         }
@@ -2541,8 +2586,23 @@ mod tests {
     #[test]
     fn estimated_bar_height_expands_for_error_banner() {
         assert_eq!(estimated_bar_height(None, false), 46.0);
-        assert_eq!(estimated_bar_height(None, true), 76.0);
+        // C#'s bar with the error line was 70 px high on Windows at 100% (46 + 6 spacing + an 18 px line).
+        assert_eq!(estimated_bar_height(None, true), 70.0);
         assert!(estimated_bar_height(Some(ActivePanel::Options), true) > estimated_bar_height(Some(ActivePanel::Options), false));
+    }
+
+    #[test]
+    fn off_toggles_take_fluents_base_low_over_the_bar() {
+        // Measured on the C# bar (dark theme, Windows 100%): an unchecked toggle is #4E4E4E with a #393939 edge.
+        let dark = OffToggleColors::new(&Palette::dark());
+        assert_eq!(dark.background, Rgba8::rgb(0x4E4E4E));
+        assert_eq!(dark.edge, Rgba8::rgb(0x383838));
+        assert_eq!(dark.hover, Rgba8::rgb(0x383838));
+        // Its icon is white (#FFFFFF on the C# bar), not the theme's text colour.
+        assert_eq!(dark.foreground, Rgba8::WHITE);
+        // Light: the base is black over the bar's #FDFDFD.
+        let light = OffToggleColors::new(&Palette::light());
+        assert_eq!(light.background, Rgba8::rgb(0xCACACA));
     }
 
     #[test]
