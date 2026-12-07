@@ -645,6 +645,8 @@ pub fn show(cx: &mut App) {
     };
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        // Kept as the window opens, so a second request after it finds it open.
+        cx.default_global::<WindowGlobal>().0 = window.window_handle().downcast::<MouseHighlighterWindow>();
         let settings = default_options_view(window, cx);
         // Saved when it closes, as `SettingManager.SaveApplicationConfigAsync` runs after each change.
         window.on_window_should_close(cx, |_, cx| {
@@ -653,10 +655,11 @@ pub fn show(cx: &mut App) {
         });
         cx.new(|_| MouseHighlighterWindow { settings, scroll: gpui::ScrollHandle::new() })
     });
-    match opened {
-        Ok(handle) => cx.default_global::<WindowGlobal>().0 = Some(handle),
-        Err(e) => log::error!("opening the mouse highlighter window failed: {e:#}"),
-    }
+    sharex_ui::when_open(opened, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the mouse highlighter window failed: {e:#}");
+        }
+    });
 }
 
 #[cfg(test)]

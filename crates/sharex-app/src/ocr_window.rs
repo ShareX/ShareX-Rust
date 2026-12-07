@@ -227,12 +227,14 @@ fn show(image: RgbaImage, file_path: Option<PathBuf>, task: TaskSettings, on_clo
         view.update(cx, |v, cx| v.recognize(window, cx));
         view
     });
-    if let Err(e) = opened {
-        log::error!("opening the OCR window failed: {e:#}");
-        if let Some(done) = failed.take() {
-            done(String::new(), cx);
+    sharex_ui::when_open(opened, cx, move |opened, cx| {
+        if let Err(e) = opened {
+            log::error!("opening the OCR window failed: {e:#}");
+            if let Some(done) = failed.take() {
+                done(String::new(), cx);
+            }
         }
-    }
+    });
 }
 
 /// The preview's pointer state between events.

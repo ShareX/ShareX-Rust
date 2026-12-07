@@ -253,7 +253,8 @@ pub fn pin(image: RgbaImage, location: Option<(i32, i32)>, task: &TaskSettings, 
             PinnedImage { focus: Some(sharex_ui::focus::initial_focus(window, cx)), scaling: window.scale_factor(), ..view }
         })
     });
-    match opened {
+    let task = task.clone();
+    sharex_ui::when_open(opened, cx, move |opened, cx| match opened {
         Ok(handle) => {
             // Drops the windows closed since (`Closed += Windows.Remove`).
             let mut open = std::mem::take(&mut cx.default_global::<PinnedWindows>().0);
@@ -261,10 +262,10 @@ pub fn pin(image: RgbaImage, location: Option<(i32, i32)>, task: &TaskSettings, 
             open.push(handle);
             cx.global_mut::<PinnedWindows>().0 = open;
             // `TaskHelpers.PinToScreen` and the startup window's `ImagePinned`.
-            crate::sound::play(sharex_core::NotificationSound::ActionCompleted, task);
+            crate::sound::play(sharex_core::NotificationSound::ActionCompleted, &task);
         }
         Err(e) => log::error!("pinning the image failed: {e:#}"),
-    }
+    });
 }
 
 /// `PinToScreenManager.CloseAll`.
@@ -452,7 +453,13 @@ impl PinnedImage {
                 cx,
             );
             if sharex_ui::native::owned_dialog_kind() == gpui::WindowKind::Dialog {
-                let _ = this.update(cx, |view, _| view.options_dialog = dialog);
+                cx.spawn(async move |cx| {
+                    let dialog = dialog.await;
+                    let _ = this.update(cx, |view, _| view.options_dialog = dialog);
+                })
+                .detach();
+            } else {
+                dialog.detach();
             }
         });
     }
@@ -789,9 +796,11 @@ pub fn show_startup(task: TaskSettings, cx: &mut App) {
         window.focus(&focus, cx);
         cx.new(|_| StartupWindow { task, busy: false, error: None, focus })
     });
-    if let Err(e) = opened {
-        log::error!("opening Pin to screen failed: {e:#}");
-    }
+    sharex_ui::when_open(opened, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening Pin to screen failed: {e:#}");
+        }
+    });
 }
 
 struct StartupWindow {

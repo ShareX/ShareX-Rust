@@ -321,11 +321,14 @@ fn monitor_infos(list: &[xcap::Monitor]) -> Result<Vec<MonitorInfo>> {
     Ok(out)
 }
 
-/// Runs `open`, which opens windows on this thread, so that they appear without the system's open animation (Windows:
-/// `DWMWA_TRANSITIONS_FORCEDISABLED`, set before each window is first shown, like ShareX's Region Capture window).
-/// Elsewhere it just runs `open`.
-pub fn without_open_animation<R>(open: impl FnOnce() -> R) -> R {
-    sys::without_open_animation(open)
+/// While it is kept, windows opened on this thread appear without the system's open animation (Windows:
+/// `DWMWA_TRANSITIONS_FORCEDISABLED`, set before each window is first shown, like ShareX's Region Capture window). GPUI
+/// opens a window asynchronously, so the guard is kept until the windows it is for have opened. Elsewhere it does
+/// nothing.
+pub struct OpenAnimationOff(#[allow(dead_code)] sys::OpenAnimationOff);
+
+pub fn open_animation_off() -> OpenAnimationOff {
+    OpenAnimationOff(sys::open_animation_off())
 }
 
 /// One xcap image per monitor (`list[i]` for `infos[i]`), in order; the first monitor that fails, in that order, fails

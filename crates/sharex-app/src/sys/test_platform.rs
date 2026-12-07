@@ -29,7 +29,10 @@ impl TestDispatcher {
     }
 
     fn drain_main(&self) {
-        while let Some(runnable) = self.main_queue.lock().unwrap().pop_front() {
+        loop {
+            // The lock is let go before the task runs: a task dispatches others (GPUI Fast opens a window from one), and
+            // the queue's lock taken again on this thread would never come.
+            let Some(runnable) = self.main_queue.lock().unwrap().pop_front() else { break };
             runnable.run();
         }
     }

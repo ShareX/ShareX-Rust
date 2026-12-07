@@ -91,7 +91,7 @@ pub fn show(cx: &mut App) {
     // `WindowDecorations="None"`, `ShowInTaskbar="False"`, `CanResize="False"`, `Topmost="True"`, sized to the monitor.
     // On Wayland a layer-shell surface (exclusive keyboard: it is the only window); elsewhere, and where the compositor
     // has no layer-shell, the same popup as before.
-    let open = |style: OverlayStyle, cx: &mut App| {
+    let open = move |style: OverlayStyle, cx: &mut App| {
         let options = overlay_window_options(style, if style == OverlayStyle::LayerShell { layer_bounds } else { bounds }, display_id, true);
         let title = title.clone();
         cx.open_window(options, move |window, cx| {
@@ -108,17 +108,22 @@ pub fn show(cx: &mut App) {
             view
         })
     };
-    let opened = match open(style, cx) {
-        Err(e) if style == OverlayStyle::LayerShell && layer_shell_unsupported(&e) => {
-            log::warn!("Monitor test: layer-shell overlay unavailable ({e}); falling back to a normal window");
-            open(OverlayStyle::Windowed, cx)
+    // GPUI opens the window asynchronously, so the fallback waits for the first answer.
+    let opening = open(style, cx);
+    cx.spawn(async move |cx| {
+        let opened = match opening.await {
+            Err(e) if style == OverlayStyle::LayerShell && layer_shell_unsupported(&e) => {
+                log::warn!("Monitor test: layer-shell overlay unavailable ({e}); falling back to a normal window");
+                cx.update(|cx| open(OverlayStyle::Windowed, cx)).await
+            }
+            other => other,
+        };
+        // The only window: if the compositor closes the layer surface, the view and its subscriptions drop with it.
+        if let Err(e) = opened {
+            log::error!("opening the Monitor test window failed: {e:#}");
         }
-        other => other,
-    };
-    // The only window: if the compositor closes the layer surface, the view and its subscriptions drop with it.
-    if let Err(e) = opened {
-        log::error!("opening the Monitor test window failed: {e:#}");
-    }
+    })
+    .detach();
 }
 
 /// The combo boxes.

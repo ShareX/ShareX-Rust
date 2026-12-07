@@ -14,6 +14,6 @@ mod window_list;
 
 pub(crate) use cursor::*;
 pub(crate) use grab::grab_monitors;
-pub(crate) use transitions::without_open_animation;
+pub(crate) use transitions::{open_animation_off, OpenAnimationOff};
 pub(crate) use wallpaper::desktop_wallpaper;
 pub(crate) use window_list::*;

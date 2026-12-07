@@ -568,7 +568,9 @@ mod tests {
         cx.simulate_mouse_up(on, MouseButton::Right, Modifiers::none());
         cx.executor().advance_clock(SHOW_DELAY);
         cx.run_until_parked();
-        assert_eq!(built(), [false]);
+        // GPUI Fast drops a tooltip still waiting on its delay at the press, so nothing is built; one that waits again
+        // (the pointer moves on the element after the press) comes due shut.
+        assert!(!built().contains(&true), "no tooltip over the menu");
         // Once the pointer has left and come back, the tooltip opens again.
         cx.simulate_mouse_move(off, None, Modifiers::none());
         cx.run_until_parked();

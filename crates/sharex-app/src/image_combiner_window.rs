@@ -52,9 +52,11 @@ pub fn show(files: Vec<PathBuf>, task: TaskSettings, cx: &mut App) {
             view
         })
     });
-    if let Err(e) = opened {
-        log::error!("opening the Image combiner window failed: {e:#}");
-    }
+    sharex_ui::when_open(opened, cx, move |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the Image combiner window failed: {e:#}");
+        }
+    });
 }
 
 /// `TaskHelpers.CombineImages(imageFiles, orientation)`: the task list's Combine images submenu. Combines `files`

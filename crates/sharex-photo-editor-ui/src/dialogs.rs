@@ -498,34 +498,35 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
         });
         view
     });
-    OPENING.with(|o| {
-        let mut o = o.borrow_mut();
-        if let Some(i) = o.iter().position(|w| *w == owner_handle) {
-            o.remove(i);
-        }
-    });
-    let handle = match opened {
-        Ok(handle) => handle,
-        Err(e) => {
-            log::error!("opening the Photo editor's dialog failed: {e:#}");
-            // Drawn again without the blocker it was drawn with to open, before the next press.
-            owner.draw(cx).clear(cx);
-            // After the owner's update, which this runs inside, so that the owner can be reached.
-            if let Some(on_closed) = pending.borrow_mut().take() {
-                cx.defer(move |cx| on_closed(None, cx));
+    sharex_ui::when_open(opened, cx, move |opened, cx| {
+        OPENING.with(|o| {
+            let mut o = o.borrow_mut();
+            if let Some(i) = o.iter().position(|w| *w == owner_handle) {
+                o.remove(i);
             }
-            return;
+        });
+        let handle = match opened {
+            Ok(handle) => handle,
+            Err(e) => {
+                log::error!("opening the Photo editor's dialog failed: {e:#}");
+                // Drawn again without the blocker it was drawn with to open, before the next press.
+                let _ = owner_handle.update(cx, |_, owner, cx| owner.draw(cx).clear(cx));
+                if let Some(on_closed) = pending.borrow_mut().take() {
+                    cx.defer(move |cx| on_closed(None, cx));
+                }
+                return;
+            }
+        };
+        // `ShowDialog(owner)`: the owner takes no input until the dialog closes.
+        if native::set_window_enabled(owner_native, false) {
+            let _ = handle.update(cx, |v, _, _| v.disabled_owner = Some(owner_native));
         }
-    };
-    // `ShowDialog(owner)`: the owner takes no input until the dialog closes.
-    if native::set_window_enabled(owner_native, false) {
-        let _ = handle.update(cx, |v, _, _| v.disabled_owner = Some(owner_native));
-    }
-    OPENED.with(|o| o.set(o.get() + 1));
-    let dialog: AnyWindowHandle = handle.into();
-    let _ = handle.update(cx, |v, _, _| v.window = Some(dialog));
-    cx.default_global::<OpenDialogs>().0.push((owner_handle, dialog));
-    guard_keys(cx);
+        OPENED.with(|o| o.set(o.get() + 1));
+        let dialog: AnyWindowHandle = handle.into();
+        let _ = handle.update(cx, |v, _, _| v.window = Some(dialog));
+        cx.default_global::<OpenDialogs>().0.push((owner_handle, dialog));
+        guard_keys(cx);
+    });
 }
 
 /// A dialog window's view.

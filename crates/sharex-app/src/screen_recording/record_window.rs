@@ -562,13 +562,14 @@ impl ScreenRecordWindow {
         Bounds::new(point(px(left), px(top)), size(px(toolbar_w), px(TOOLBAR_HEIGHT)))
     }
 
-    /// Opens the live recording window around `state.recording_region`.
+    /// Opens the live recording window around `state.recording_region`. GPUI opens it asynchronously: the task gives
+    /// the window once it is open.
     pub fn open(
         state: RecordControlState,
         activate: bool,
         on_actions: OnRecordActions,
         cx: &mut App,
-    ) -> anyhow::Result<WindowHandle<Self>> {
+    ) -> gpui::Task<anyhow::Result<WindowHandle<Self>>> {
         let screen = super::region_border::desktop_screen_at((
             state.recording_region.x,
             state.recording_region.y,
@@ -591,7 +592,7 @@ impl ScreenRecordWindow {
             None
         };
 
-        if let Some(lm) = layer_monitor
+        let layer_opening = if let Some(lm) = layer_monitor
             && let Some(kind) =
                 crate::sys::layer_record::fullscreen_overlay_kind("sharex-record-overlay", true)
         {
@@ -615,7 +616,7 @@ impl ScreenRecordWindow {
             let title_layer = title.clone();
             let state_layer = state.clone();
             let on_actions_layer = on_actions.clone();
-            match cx.open_window(layer_options, move |window, cx| {
+            Some(cx.open_window(layer_options, move |window, cx| {
                 window.set_window_title(&title_layer);
                 let mut record_win = ScreenRecordWindow {
                     state: state_layer,
@@ -661,15 +662,10 @@ impl ScreenRecordWindow {
                     true
                 });
                 view
-            }) {
-                Ok(handle) => {
-                    show_tray(handle, cx);
-                    return Ok(handle);
-                }
-                Err(e) if crate::sys::layer_record::unsupported(&e) => {}
-                Err(e) => return Err(e),
-            }
-        }
+            }))
+        } else {
+            None
+        };
 
         let logical_size = size(
             px(geometry.window_width_logical),
@@ -705,7 +701,7 @@ impl ScreenRecordWindow {
             ..Default::default()
         };
 
-        let handle = cx.open_window(options, move |window, cx| {
+        let open_popup = move |cx: &mut App| cx.open_window(options, move |window, cx| {
             window.set_window_title(&title);
             let w_px = (geometry.window_width_logical * scale).ceil() as i32;
             let h_px = (geometry.window_height_logical * scale).ceil() as i32;
@@ -764,9 +760,23 @@ impl ScreenRecordWindow {
                 true
             });
             view
-        })?;
-        show_tray(handle, cx);
-        Ok(handle)
+        });
+        // The layer surface first where there is one; a compositor that turns it down gets the popup.
+        cx.spawn(async move |cx| {
+            if let Some(layer_opening) = layer_opening {
+                match layer_opening.await {
+                    Ok(handle) => {
+                        cx.update(|cx| show_tray(handle, cx));
+                        return Ok(handle);
+                    }
+                    Err(e) if crate::sys::layer_record::unsupported(&e) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            let handle = cx.update(open_popup).await?;
+            cx.update(|cx| show_tray(handle, cx));
+            Ok(handle)
+        })
     }
 
     pub fn start_stop(&mut self, cx: &mut Context<Self>) {

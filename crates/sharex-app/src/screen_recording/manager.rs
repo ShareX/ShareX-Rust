@@ -846,7 +846,9 @@ fn continue_after_selection(
     if capture.screen_record_show_bar {
         let use_gif_fps = is_gif
             || (!use_native && capture.ffmpeg_options.video_codec == FFmpegVideoCodec::gif);
-        match setup_bar::open(&task, region, capture_window, use_gif_fps, use_native, cx) {
+        let opening = setup_bar::open(&task, region, capture_window, use_gif_fps, use_native, cx);
+        // GPUI opens the bar asynchronously; its phase starts once it is open.
+        sharex_ui::when_open(opening, cx, move |opened, cx| match opened {
             Ok((handle, rx)) => {
                 cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::SetupBar(handle);
                 cx.spawn(async move |cx| {
@@ -887,7 +889,7 @@ fn continue_after_selection(
                 cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
                 sharex_ui::message_box::show_error(format!("{e:#}"), "ShareX".into(), |_| {}, cx);
             }
-        }
+        });
     } else {
         begin_live_recording(
             output,
@@ -1003,7 +1005,7 @@ fn launch_recording_window_and_runner(
     let cmd_tx_for_ui = cmd_tx.clone();
     let activate = start_method == ScreenRecordStartMethod::Region;
 
-    let record_window = match ScreenRecordWindow::open(
+    let opening = ScreenRecordWindow::open(
         control_state,
         activate,
         Box::new(move |actions, _| {
@@ -1020,125 +1022,129 @@ fn launch_recording_window_and_runner(
             }
         }),
         cx,
-    ) {
-        Ok(w) => w,
-        Err(e) => {
-            log::error!("opening ScreenRecordWindow failed: {e:#}");
-            cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
-            sharex_ui::message_box::show_error(format!("{e:#}"), "ShareX".into(), |_| {}, cx);
-            return;
-        }
-    };
-
-    cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Recording {
-        window: record_window,
-        cmd_tx,
-    };
-
-    // `MouseHighlighterManager.BeginRecordingAsync` with the task's options while it records: the user's own
-    // highlighting, on or off, is left as it is for after the recording. Platforms without a highlighter backend
-    // hide the option (D164, #1535) and ignore a saved `true` from a migrated config.
-    if should_start_recording_highlighter(
-        capture.screen_record_mouse_highlighter,
-        sharex_tools::mouse_highlighter::AVAILABLE,
-    ) {
-        crate::mouse_highlighter::begin_recording(&task.tools().mouse_highlighter_options, cx);
-        cx.default_global::<ScreenRecordGlobal>().highlighter_started_by_recording = true;
-    }
-
-    let (ev_tx, ev_rx) = async_channel::unbounded::<RunnerEvent>();
-    let ffmpeg_opts = capture.ffmpeg_options.clone();
-    let two_pass = capture.screen_record_two_pass_encoding;
-    let config = RecordingSessionConfig {
-        final_output_path: final_path,
-        replace_existing,
-        capture,
-        region,
-        capture_window,
-        is_gif,
-        use_native,
-    };
-
-    std::thread::Builder::new()
-        .name("sharex-screen-record".into())
-        .spawn(move || {
-            let session = RecordingSession::new(config, move |opts, cbs| {
-                if use_native {
-                    sharex_record::create_native_recorder(opts, cbs)
-                } else {
-                    sharex_record::ffmpeg::create_ffmpeg_recorder_with_two_pass(
-                        opts,
-                        ffmpeg_opts.clone(),
-                        two_pass,
-                        cbs,
-                    )
-                }
-            });
-            session.run(&cmd_rx, |ev| {
-                let _ = ev_tx.try_send(ev);
-            });
-        })
-        .ok();
-
-    cx.spawn(async move |cx| {
-        while let Ok(ev) = ev_rx.recv().await {
-            let done = cx.update(|cx| match ev {
-                RunnerEvent::State(state) => {
-                    if state == ScreenRecordState::Encoding {
-                        stop_recording_highlighter(cx);
-                    }
-                    let _ = record_window
-                        .update(cx, |view, win, cx| view.apply_state_change(state, win, cx));
-                    false
-                }
-                RunnerEvent::Countdown(dur) => {
-                    let _ = record_window.update(cx, |view, _, cx| view.apply_countdown(dur, cx));
-                    false
-                }
-                RunnerEvent::EncodingProgress(pct) => {
-                    let _ = record_window
-                        .update(cx, |view, _, cx| view.apply_encoding_progress(pct, cx));
-                    false
-                }
-                RunnerEvent::Diagnostic(msg) => {
-                    log::info!("screen recorder: {msg}");
-                    false
-                }
-                RunnerEvent::Finished(outcome) => {
-                    stop_recording_highlighter(cx);
-                    let _ = record_window.update(cx, |view, win, _| {
-                        view.remove_tray();
-                        win.remove_window();
-                    });
-                    match outcome {
-                        RecordingSessionOutcome::Completed { path, result } => {
-                            log::info!(
-                                "screen recording completed: {} (encoder: {}, frames: {}, dropped: {})",
-                                path.display(),
-                                result.encoder.name,
-                                result.video_frames,
-                                result.dropped_video_frames
-                            );
-                            finish_recording_handoff(path, metadata.clone(), task.clone(), cx);
-                        }
-                        RecordingSessionOutcome::Aborted => {
-                            cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
-                        }
-                        RecordingSessionOutcome::Failed(err) => {
-                            log::error!("screen recording failed: {err}");
-                            cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
-                            sharex_ui::message_box::show_error(err, "ShareX".into(), |_| {}, cx);
-                        }
-                    }
-                    true
-                }
-            });
-            if done {
-                break;
+    );
+    // GPUI opens the window asynchronously; the recording starts once it is open.
+    sharex_ui::when_open(opening, cx, move |opened, cx| {
+        let record_window = match opened {
+            Ok(w) => w,
+            Err(e) => {
+                log::error!("opening ScreenRecordWindow failed: {e:#}");
+                cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
+                sharex_ui::message_box::show_error(format!("{e:#}"), "ShareX".into(), |_| {}, cx);
+                return;
             }
+        };
+
+        cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Recording {
+            window: record_window,
+            cmd_tx,
+        };
+
+        // `MouseHighlighterManager.BeginRecordingAsync` with the task's options while it records: the user's own
+        // highlighting, on or off, is left as it is for after the recording. Platforms without a highlighter backend
+        // hide the option (D164, #1535) and ignore a saved `true` from a migrated config.
+        if should_start_recording_highlighter(
+            capture.screen_record_mouse_highlighter,
+            sharex_tools::mouse_highlighter::AVAILABLE,
+        ) {
+            crate::mouse_highlighter::begin_recording(&task.tools().mouse_highlighter_options, cx);
+            cx.default_global::<ScreenRecordGlobal>().highlighter_started_by_recording = true;
         }
-    })
-    .detach();
+
+        let (ev_tx, ev_rx) = async_channel::unbounded::<RunnerEvent>();
+        let ffmpeg_opts = capture.ffmpeg_options.clone();
+        let two_pass = capture.screen_record_two_pass_encoding;
+        let config = RecordingSessionConfig {
+            final_output_path: final_path,
+            replace_existing,
+            capture,
+            region,
+            capture_window,
+            is_gif,
+            use_native,
+        };
+
+        std::thread::Builder::new()
+            .name("sharex-screen-record".into())
+            .spawn(move || {
+                let session = RecordingSession::new(config, move |opts, cbs| {
+                    if use_native {
+                        sharex_record::create_native_recorder(opts, cbs)
+                    } else {
+                        sharex_record::ffmpeg::create_ffmpeg_recorder_with_two_pass(
+                            opts,
+                            ffmpeg_opts.clone(),
+                            two_pass,
+                            cbs,
+                        )
+                    }
+                });
+                session.run(&cmd_rx, |ev| {
+                    let _ = ev_tx.try_send(ev);
+                });
+            })
+            .ok();
+
+        cx.spawn(async move |cx| {
+            while let Ok(ev) = ev_rx.recv().await {
+                let done = cx.update(|cx| match ev {
+                    RunnerEvent::State(state) => {
+                        if state == ScreenRecordState::Encoding {
+                            stop_recording_highlighter(cx);
+                        }
+                        let _ = record_window
+                            .update(cx, |view, win, cx| view.apply_state_change(state, win, cx));
+                        false
+                    }
+                    RunnerEvent::Countdown(dur) => {
+                        let _ = record_window.update(cx, |view, _, cx| view.apply_countdown(dur, cx));
+                        false
+                    }
+                    RunnerEvent::EncodingProgress(pct) => {
+                        let _ = record_window
+                            .update(cx, |view, _, cx| view.apply_encoding_progress(pct, cx));
+                        false
+                    }
+                    RunnerEvent::Diagnostic(msg) => {
+                        log::info!("screen recorder: {msg}");
+                        false
+                    }
+                    RunnerEvent::Finished(outcome) => {
+                        stop_recording_highlighter(cx);
+                        let _ = record_window.update(cx, |view, win, _| {
+                            view.remove_tray();
+                            win.remove_window();
+                        });
+                        match outcome {
+                            RecordingSessionOutcome::Completed { path, result } => {
+                                log::info!(
+                                    "screen recording completed: {} (encoder: {}, frames: {}, dropped: {})",
+                                    path.display(),
+                                    result.encoder.name,
+                                    result.video_frames,
+                                    result.dropped_video_frames
+                                );
+                                finish_recording_handoff(path, metadata.clone(), task.clone(), cx);
+                            }
+                            RecordingSessionOutcome::Aborted => {
+                                cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
+                            }
+                            RecordingSessionOutcome::Failed(err) => {
+                                log::error!("screen recording failed: {err}");
+                                cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
+                                sharex_ui::message_box::show_error(err, "ShareX".into(), |_| {}, cx);
+                            }
+                        }
+                        true
+                    }
+                });
+                if done {
+                    break;
+                }
+            }
+        })
+        .detach();
+    });
 }
 
 fn should_start_recording_highlighter(

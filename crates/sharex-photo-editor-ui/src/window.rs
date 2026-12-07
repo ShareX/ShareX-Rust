@@ -167,8 +167,9 @@ pub(crate) trait BarTip: gpui::StatefulInteractiveElement + Sized {
 
 impl<E: gpui::StatefulInteractiveElement + Sized> BarTip for E {}
 
-/// Opens a Photo editor window where its settings say (`ApplySavedWindowState`), or centred on the host's screen.
-pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &mut App) -> anyhow::Result<WindowHandle<PhotoEditorWindow>> {
+/// Opens a Photo editor window where its settings say (`ApplySavedWindowState`), or centred on the host's screen. The
+/// window opens asynchronously (`sharex_ui::when_open`).
+pub(crate) fn open(services: PhotoEditorServices, task: Option<TaskSlot>, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHandle<PhotoEditorWindow>>> {
     let settings = EditorSettings::load(services.settings_file_path.as_deref());
     // GPUI's displays, or the monitors on X11, where GPUI has one display for all of them.
     let screens = sharex_ui::window_place::placement_screens(cx);

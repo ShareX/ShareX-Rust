@@ -63,6 +63,7 @@ fn editor_window_options(screen: Option<TargetScreen>, cx: &App) -> WindowOption
     }
 }
 
+/// Opens the editor on `image` in its own window; the task gives the window once it is open (`sharex_ui::when_open`).
 pub fn open_editor_window(
     image: image::RgbaImage,
     path: Option<PathBuf>,
@@ -70,9 +71,9 @@ pub fn open_editor_window(
     config: EditorConfig,
     screen: Option<TargetScreen>,
     cx: &mut App,
-) -> anyhow::Result<()> {
+) -> gpui::Task<anyhow::Result<gpui::AnyWindowHandle>> {
     let window_options = editor_window_options(screen, cx);
-    gpui::open_window(window_options, cx, |window, cx| {
+    let opening = gpui::open_window(window_options, cx, |window, cx| {
         let view = cx.new(|cx| {
             let mut v = EditorView::new(image, options, config, cx);
             if let Some(p) = &path {
@@ -94,12 +95,14 @@ pub fn open_editor_window(
         let v = view.clone();
         window.on_window_should_close(cx, move |window, cx| v.update(cx, |v, cx| v.should_close(window, cx)));
         view
-    })?;
-    Ok(())
+    });
+    cx.spawn(async move |_| opening.await.map(|(window, _)| window))
 }
 
 /// Opens the editor for an after capture task (`TaskHelpers.AnnotateImage`): Continue or Enter calls `done` with
 /// the edited image, Cancel, Escape or closing the window with `None`.
+///
+/// The window opens asynchronously; the task gives it once it is open (`sharex_ui::when_open`).
 pub fn open_editor_task(
     image: image::RgbaImage,
     options: EditorOptions,
@@ -107,9 +110,9 @@ pub fn open_editor_task(
     screen: Option<TargetScreen>,
     cx: &mut App,
     done: impl FnOnce(Option<image::RgbaImage>, &mut App) + 'static,
-) -> anyhow::Result<()> {
+) -> gpui::Task<anyhow::Result<gpui::AnyWindowHandle>> {
     let window_options = editor_window_options(screen, cx);
-    gpui::open_window(window_options, cx, |window, cx| {
+    let opening = gpui::open_window(window_options, cx, |window, cx| {
         let view = cx.new(|cx| {
             let mut v = EditorView::new(image, options, config, cx);
             v.task = Some(Box::new(done));
@@ -132,8 +135,8 @@ pub fn open_editor_task(
             true
         });
         view
-    })?;
-    Ok(())
+    });
+    cx.spawn(async move |_| opening.await.map(|(window, _)| window))
 }
 
 /// Opens the toolbar customization dialog in its own window (`ShowToolbarEditor` of the task settings): `layout` is
@@ -143,7 +146,7 @@ pub fn open_toolbar_customization(
     defaults: toolbar_items::ToolbarLayout,
     on_save: impl Fn(Vec<sharex_annotate::ToolbarItemOptions>, &mut App) + 'static,
     cx: &mut App,
-) -> anyhow::Result<()> {
+) -> gpui::Task<anyhow::Result<gpui::AnyWindowHandle>> {
     use toolbar_customize_dialog::{CancelCallback, SaveCallback, ToolbarCustomizationDialog};
     let bounds = Bounds::centered(None, size(px(722.0), px(642.0)), cx);
     let window_options = WindowOptions {
@@ -152,7 +155,7 @@ pub fn open_toolbar_customization(
         ..Default::default()
     };
     let on_save = std::rc::Rc::new(on_save);
-    gpui::open_window(window_options, cx, move |window, cx| {
+    let opening = gpui::open_window(window_options, cx, move |window, cx| {
         let save: SaveCallback = std::rc::Rc::new(move |items, window, cx| {
             on_save(items, cx);
             window.remove_window();
@@ -162,6 +165,6 @@ pub fn open_toolbar_customization(
         let handle = view.focus_handle(cx);
         window.focus(&handle, cx);
         view
-    })?;
-    Ok(())
+    });
+    cx.spawn(async move |_| opening.await.map(|(window, _)| window))
 }

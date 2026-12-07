@@ -81,14 +81,14 @@ pub fn start_stop(task: TaskSettings, cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| ScrollingCaptureWindow::new(task, window, cx))
     });
-    match opened {
+    sharex_ui::when_open(opened, cx, |opened, cx| match opened {
         Ok(handle) => {
             cx.default_global::<ScrollingCaptureGlobal>().window = Some(handle);
             // `Opened`: the first capture starts.
             let _ = handle.update(cx, |view, window, cx| view.start_stop(window, cx));
         }
         Err(e) => log::error!("opening the Scrolling capture window failed: {e:#}"),
-    }
+    });
 }
 
 /// The capture settings `task` reads its options from (`CaptureSettingsReference`).
@@ -448,10 +448,27 @@ impl ScrollingCaptureWindow {
         // `Options.ShowRegion`: the lime border 1px outside the region while it captures.
         if self.options.show_region {
             let region = sharex_record::PixelRect::new(rect.x, rect.y, rect.width, rect.height);
-            match RegionOutlineWindow::open(region, tr(s::ScrollingCaptureWindow_Title), BorderAccent::Scrolling, cx) {
-                Ok(handle) => self.border = Some(handle),
-                Err(e) => log::warn!("showing the scrolling capture region failed: {e:#}"),
-            }
+            let opening = RegionOutlineWindow::open(region, tr(s::ScrollingCaptureWindow_Title), BorderAccent::Scrolling, cx);
+            let this_capture = stop.clone();
+            cx.spawn(async move |this, cx| {
+                let handle = match opening.await {
+                    Ok(handle) => handle,
+                    Err(e) => return log::warn!("showing the scrolling capture region failed: {e:#}"),
+                };
+                // GPUI opens the border asynchronously: one that opens after its capture ended (or the window went)
+                // closes again.
+                let kept = this.update(cx, |this, _| {
+                    let current = this.capturing && Arc::ptr_eq(&this.stop, &this_capture);
+                    if current {
+                        this.border = Some(handle);
+                    }
+                    current
+                });
+                if !matches!(kept, Ok(true)) {
+                    cx.update(|cx| handle.update(cx, |_, window, _| window.remove_window())).ok();
+                }
+            })
+            .detach();
         }
         cx.notify();
         let options = loop_options(&self.options);

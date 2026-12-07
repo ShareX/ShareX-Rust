@@ -166,10 +166,12 @@ pub fn ask(path: PathBuf, cx: &mut App) -> async_channel::Receiver<Option<PathBu
         });
         view
     });
-    if let Err(e) = opened {
-        log::error!("opening the file exists window failed: {e:#}");
-        let _ = reply.try_send(None);
-    }
+    sharex_ui::when_open(opened, cx, move |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the file exists window failed: {e:#}");
+            let _ = reply.try_send(None);
+        }
+    });
     answer
 }
 

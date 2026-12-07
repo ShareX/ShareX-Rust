@@ -134,6 +134,31 @@ pub fn pointer_left_window(window: &gpui::Window) -> bool {
     sys::pointer_left_window(window)
 }
 
+/// Runs `then` once the window `opening` opens, with its handle, or with the error when it could not open. GPUI Fast
+/// opens a window asynchronously: `App::open_window` gives a task that opens it on the next turn of the main thread,
+/// outside the caller's update, and dropping that task cancels the window, so it must be awaited or detached.
+pub fn when_open<T: 'static>(
+    opening: gpui::Task<anyhow::Result<T>>,
+    cx: &mut App,
+    then: impl FnOnce(anyhow::Result<T>, &mut App) + 'static,
+) {
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| then(opened, cx));
+    })
+    .detach();
+}
+
+/// Opens a window whose handle the caller doesn't need ([`when_open`]), and logs the error when it could not open
+/// (`what` names the window).
+pub fn open_detached<T: 'static>(opening: gpui::Task<anyhow::Result<T>>, what: &'static str, cx: &mut App) {
+    when_open(opening, cx, move |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the {what} failed: {e:#}");
+        }
+    });
+}
+
 /// The bundled fonts, and the one way ShareX picks a font for GPUI to shape text with.
 ///
 /// The reference shapes every text with HarfBuzz, which kerns by default. GPUI's DirectWrite backend gives each run its

@@ -1072,8 +1072,8 @@ fn menu_layer((position, anchor): (Point<Pixels>, gpui::Anchor), open: &OpenMenu
             }
             close(&slot, view, cx)
         }))
-        // Flipped or pushed in where it doesn't fit, as a popup is.
-        .child(gpui::deferred(gpui::anchored().position(position).anchor(anchor).snap_to_window_with_margin(px(4.0)).child(open.menu.clone())).with_priority(MENU_PRIORITY))
+        // Flipped or pushed in where it doesn't fit, as a popup is, past the window where it can be.
+        .child(crate::dismiss::beyond(gpui::deferred(gpui::anchored().position(position).anchor(anchor).snap_to_window_with_margin(px(4.0)).child(open.menu.clone()))).with_priority(MENU_PRIORITY))
         .into_any_element()
 }
 
@@ -1403,14 +1403,14 @@ mod tests {
             look.item_height = 24.0;
             Rc::new(look)
         };
-        let (first, second, third) = cx.update(|cx| {
-            let a = cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty)).unwrap();
-            let b = cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty)).unwrap();
+        let a = cx.add_window(|_, _| gpui::Empty);
+        let b = cx.add_window(|_, _| gpui::Empty);
+        let (first, second) = cx.update(|cx| {
             a.update(cx, |_, window, cx| set_flyout_look(window, cx, false, look)).unwrap();
             b.update(cx, |_, window, cx| set_flyout_look(window, cx, true, look)).unwrap();
-            let c = cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty)).unwrap();
-            (a.window_id(), b.window_id(), c.window_id())
+            (a.window_id(), b.window_id())
         });
+        let third = cx.add_window(|_, _| gpui::Empty).window_id();
         cx.update(|cx| {
             assert_eq!(flyout_look(first, cx).map(|l| l.item_height), Some(24.0));
             // A window that asked for it leaves its box unfocused after a press outside the flyout; the other doesn't.
@@ -1430,7 +1430,7 @@ mod tests {
             gpui::init(cx);
             crate::Theme::init(cx, sharex_theme::ThemeKind::Dark);
         });
-        let window = cx.update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(|_| gpui::Empty)).unwrap());
+        let window = cx.add_window(|_, _| gpui::Empty);
         window
             .update(cx, |_, window, cx| {
                 let family = |masked: bool, text: &str, window: &mut Window, cx: &mut App| {

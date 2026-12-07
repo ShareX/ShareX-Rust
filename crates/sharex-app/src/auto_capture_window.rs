@@ -72,15 +72,16 @@ fn open(cx: &mut App, f: impl FnOnce(&mut AutoCaptureWindow, &mut Window, &mut C
     };
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        // Kept as the window opens, so a second request after it finds it open.
+        cx.default_global::<AutoCaptureGlobal>().window = window.window_handle().downcast::<AutoCaptureWindow>();
         cx.new(|cx| AutoCaptureWindow::new(window, cx))
     });
-    match opened {
+    sharex_ui::when_open(opened, cx, move |opened, cx| match opened {
         Ok(handle) => {
-            cx.default_global::<AutoCaptureGlobal>().window = Some(handle);
             let _ = handle.update(cx, |view, window, cx| f(view, window, cx));
         }
         Err(e) => log::error!("opening the Auto capture window failed: {e:#}"),
-    }
+    });
 }
 
 /// `TaskHelpers.OpenAutoCapture`.

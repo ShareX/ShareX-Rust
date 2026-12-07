@@ -2435,7 +2435,7 @@ fn open(t: Target, cx: &mut App) {
     let notification_buttons_state = cx.new(|_| notification_buttons::NotificationButtonsState::new());
     // `BuildActionsPage` → `AddDefaultExternalPrograms`: the image programs found on this system join the list.
     actions::add_default_programs(t, cx);
-    match sharex_ui::settings::open_settings_window(
+    let opening = sharex_ui::settings::open_settings_window(
         &title,
         move |cx| pages(t, &filters_editor, &ui_for_pages, &actions_state, &watch_folders_state, &notification_buttons_state, cx),
         |cx| {
@@ -2445,7 +2445,8 @@ fn open(t: Target, cx: &mut App) {
             cx.refresh_windows();
         },
         cx,
-    ) {
+    );
+    sharex_ui::when_open(opening, cx, move |opened, cx| match opened {
         Ok(handle) => {
             let ui_for_view = ui_state.clone();
             let _ = handle.update(cx, |view, window, cx| {
@@ -2481,7 +2482,7 @@ fn open(t: Target, cx: &mut App) {
             });
         }
         Err(e) => log::error!("{e:#}"),
-    }
+    });
 }
 
 /// Opens the default task settings.
@@ -3121,9 +3122,7 @@ fn open_editor_toolbar_editor(t: Target, cx: &mut App) {
         },
         cx,
     );
-    if let Err(e) = result {
-        log::error!("{e:#}");
-    }
+    sharex_ui::open_detached(result, "toolbar customization window", cx);
 }
 
 /// Customize toolbar... of Region Capture (`ShowRegionCaptureToolbarEditor`): the region items and the annotation tools.
@@ -3142,7 +3141,5 @@ fn open_region_toolbar_editor(t: Target, cx: &mut App) {
         },
         cx,
     );
-    if let Err(e) = result {
-        log::error!("{e:#}");
-    }
+    sharex_ui::open_detached(result, "toolbar customization window", cx);
 }

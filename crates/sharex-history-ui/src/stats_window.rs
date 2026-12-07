@@ -397,18 +397,17 @@ pub fn open_stats_window(db_path: PathBuf, share: Option<ShareImage>, cx: &mut A
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
-    let result = cx.open_window(options, move |window, cx| {
+    let opening = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        // Kept as the window opens, so a second request after it finds it open.
+        cx.global_mut::<OpenStats>().0 = window.window_handle().downcast::<StatsView>();
         cx.new(|cx| {
             let mut view = StatsView { db_path, stats: None, error: None, loading: false, span: PAST_YEAR, span_open: false, filter: StatsFilter::All, hover: None, calendar_bounds: Rc::default(), hour_plot: Rc::default(), share, sharing: false, focus: sharex_ui::focus::initial_focus(window, cx) };
             view.refresh(cx);
             view
         })
     });
-    match result {
-        Ok(handle) => cx.global_mut::<OpenStats>().0 = Some(handle),
-        Err(e) => log::error!("{e:#}"),
-    }
+    sharex_ui::open_detached(opening, "statistics window", cx);
 }
 
 impl StatsView {

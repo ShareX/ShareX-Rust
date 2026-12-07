@@ -75,9 +75,11 @@ pub fn open_history(cx: &mut App) {
     let settings = state.config.history_settings.clone();
     let services = services(cx);
     let result = sharex_history_ui::open_history_window(db, settings, services, |s, cx| AppState::get_mut(cx).config.history_settings = s, cx);
-    if let Err(e) = result {
-        log::error!("{e:#}");
-    }
+    sharex_ui::when_open(result, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("{e:#}");
+        }
+    });
 }
 
 pub fn open_image_history(cx: &mut App) {
@@ -89,9 +91,11 @@ pub fn open_image_history(cx: &mut App) {
     let settings = state.config.image_history_settings.clone();
     let services = services(cx);
     let result = sharex_history_ui::open_image_history_window(db, settings, services, |s, cx| AppState::get_mut(cx).config.image_history_settings = s, cx);
-    if let Err(e) = result {
-        log::error!("{e:#}");
-    }
+    sharex_ui::when_open(result, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("{e:#}");
+        }
+    });
 }
 
 /// `TaskHelpers.OpenStats`: the Share button runs the default task's after capture tasks on the picture of the page.

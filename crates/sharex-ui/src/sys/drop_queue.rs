@@ -1,5 +1,5 @@
 //! The events a drop target has read from the system and its window has not handled yet (`windows_drop`,
-//! `linux_drop`, `macos_drop`). The system calls the target while the app may be in use, so the target queues each event and a task
+//! `macos_drop`). The system calls the target while the app may be in use, so the target queues each event and a task
 //! hands them to the window's handler.
 
 use crate::drop_target::DropEvent;

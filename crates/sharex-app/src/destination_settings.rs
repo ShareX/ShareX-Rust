@@ -1063,6 +1063,8 @@ pub fn open(cx: &mut App) {
     let ui = cx.new(|_| DestinationUiState { open_remote_storage_browser: Some(Rc::new(|_, _, cx| crate::remote_storage_browser::open(cx))), ..Default::default() });
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        // Kept as the window opens, so a second request after it finds it open.
+        cx.global_mut::<OpenWindow>().0 = window.window_handle().downcast();
         let view = cx.new(|cx| {
             let (for_pages, for_select, for_close) = (ui.clone(), ui.clone(), ui.clone());
             let mut view = SettingsView::new(move |cx| settings_pages(&for_pages, cx), crate::main_window::refresh, window, cx);
@@ -1081,10 +1083,11 @@ pub fn open(cx: &mut App) {
         });
         cx.new(|_| DestinationSettingsRoot { view, ui })
     });
-    match result {
-        Ok(handle) => cx.global_mut::<OpenWindow>().0 = Some(handle),
-        Err(e) => log::error!("opening destination settings window failed: {e:#}"),
-    }
+    sharex_ui::when_open(result, cx, |result, _| {
+        if let Err(e) = result {
+            log::error!("opening destination settings window failed: {e:#}");
+        }
+    });
 }
 
 #[cfg(test)]

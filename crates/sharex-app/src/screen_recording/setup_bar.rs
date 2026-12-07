@@ -597,7 +597,8 @@ pub struct ScreenRecorderBarWindow {
     _subscriptions: Vec<Subscription>,
 }
 
-/// Opens the pre-recording setup bar and returns its handle and completion receiver.
+/// Opens the pre-recording setup bar. GPUI opens it asynchronously: the task gives its handle and completion receiver
+/// once it is open.
 pub fn open(
     task: &TaskSettings,
     region: PixelRect,
@@ -605,10 +606,10 @@ pub fn open(
     gif: bool,
     native: bool,
     cx: &mut App,
-) -> anyhow::Result<(
+) -> gpui::Task<anyhow::Result<(
     WindowHandle<ScreenRecorderBarWindow>,
     async_channel::Receiver<SetupBarResult>,
-)> {
+)>> {
     let (tx, rx) = async_channel::bounded(1);
     let draft = ScreenRecorderBarSettings::from_task_settings(task);
     let mut initial_sources = Vec::new();
@@ -649,14 +650,16 @@ pub fn open(
         tr(m::MainMenuBuilder_ScreenRecording)
     });
 
-    // Show the goldenrod region outline behind the setup bar.
-    let outline = RegionOutlineWindow::open(region, title.clone(), BorderAccent::Waiting, cx).ok();
+    // Show the goldenrod region outline behind the setup bar. It opens first, so it is behind the bar, and joins the
+    // bar once both are open.
+    let outline_opening = RegionOutlineWindow::open(region, title.clone(), BorderAccent::Waiting, cx);
 
     let reply_for_close = tx.clone();
     let draft_rc = Rc::new(RefCell::new(draft));
     let draft_for_close = draft_rc.clone();
     let sources_rc = initial_sources;
 
+    let mut layer_opening = None;
     if crate::sys::layer_record::use_layer_shell()
         && let Some(lm) = super::region_border::match_layer_monitor(region, cx)
     {
@@ -689,11 +692,10 @@ pub fn open(
             let draft_close_layer = draft_for_close.clone();
             let sources_layer = sources_rc.clone();
             let err_layer = initial_error.clone();
-            let outline_layer = outline;
             let tx_layer = tx.clone();
             let reply_close_layer = reply_for_close.clone();
 
-            match cx.open_window(layer_options, move |window, cx| {
+            layer_opening = Some(cx.open_window(layer_options, move |window, cx| {
                 window.set_window_title(&title_layer);
                 let view = cx.new(|cx| {
                     let focus = cx.focus_handle();
@@ -719,7 +721,7 @@ pub fn open(
                         options_tab: OptionsTab::Recording,
                         highlighter_view: None,
                         error_message: err_layer,
-                        outline: outline_layer,
+                        outline: None,
                         reply: Some(tx_layer),
                         closed: false,
                         refits_on_move: false,
@@ -740,11 +742,7 @@ pub fn open(
                     true
                 });
                 view
-            }) {
-                Ok(handle) => return Ok((handle, rx)),
-                Err(e) if crate::sys::layer_record::unsupported(&e) => {}
-                Err(e) => return Err(e),
-            }
+            }));
         }
     }
 
@@ -763,7 +761,7 @@ pub fn open(
         ..Default::default()
     };
 
-    let handle = cx.open_window(options, move |window, cx| {
+    let open_popup = move |cx: &mut App| cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         crate::platform::make_menu_popup(window, true, None, cx);
         let view = cx.new(|cx| {
@@ -789,7 +787,7 @@ pub fn open(
                 options_tab: OptionsTab::Recording,
                 highlighter_view: None,
                 error_message: initial_error,
-                outline,
+                outline: None,
                 reply: Some(tx),
                 closed: false,
                 refits_on_move: true,
@@ -810,9 +808,41 @@ pub fn open(
             true
         });
         view
-    })?;
+    });
 
-    Ok((handle, rx))
+    // The layer surface first where there is one; a compositor that turns it down gets the popup.
+    cx.spawn(async move |cx| {
+        let outline = outline_opening.await;
+        let mut bar = None;
+        if let Some(layer_opening) = layer_opening {
+            match layer_opening.await {
+                Err(e) if crate::sys::layer_record::unsupported(&e) => {}
+                other => bar = Some(other),
+            }
+        }
+        let bar = match bar {
+            Some(bar) => bar,
+            None => cx.update(open_popup).await,
+        };
+        if let Ok(outline) = outline {
+            cx.update(|cx| {
+                // The outline closes again when the bar did not open or was already closed.
+                let joined = bar.as_ref().ok().and_then(|bar| {
+                    bar.update(cx, |view, _, _| {
+                        if !view.closed {
+                            view.outline = Some(outline);
+                        }
+                        !view.closed
+                    })
+                    .ok()
+                });
+                if joined != Some(true) {
+                    let _ = outline.update(cx, |_, window, _| window.remove_window());
+                }
+            });
+        }
+        bar.map(|handle| (handle, rx))
+    })
 }
 
 /// The bar's logical `width`, held to the work area's width (`work_width_px`, in pixels) less 16 px as C# does

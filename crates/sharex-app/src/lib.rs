@@ -1498,9 +1498,10 @@ Do you want to abort the active screen recording?");
                     sharex_ui::launch::run_on(application, launch);
                     assert_eq!(borrowed.borrow().as_slice(), &[] as &[&str], "{flag}");
                 } else {
-                    // How GPUI runs a launch callback by itself: the editor waits for the borrowed callback.
+                    // How GPUI runs a launch callback by itself: the editor waits for the borrowed callback, but GPUI
+                    // Fast opens its window from a task, after the callback, never inside it.
                     application.run(launch);
-                    assert!(borrowed.borrow().contains(&"open_window"), "{flag}: {:?}", borrowed.borrow());
+                    assert!(!borrowed.borrow().contains(&"open_window"), "{flag}: {:?}", borrowed.borrow());
                 }
                 assert_eq!(opened_titles.borrow().as_slice(), &[expected_title], "{flag}");
                 let _ = std::fs::remove_dir_all(&dir);

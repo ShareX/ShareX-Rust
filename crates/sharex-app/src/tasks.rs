@@ -215,9 +215,14 @@ fn open_task_editor(image: image::RgbaImage, task: &TaskSettings, background: bo
     // Upload file (Ctrl+U) with Process images during file upload gets here inside the main window's update.
     crate::photo_editor::on_target_screen(cx, move |screen, cx| {
         crate::photo_editor::open_in_front(cx, |cx| {
-            if let Err(e) = sharex_editor::open_editor_task(image, options, config, screen, cx, done) {
-                log::error!("opening the editor failed: {e:#}");
-            }
+            let opening = sharex_editor::open_editor_task(image, options, config, screen, cx, done);
+            cx.spawn(async move |_| {
+                let opened = opening.await;
+                if let Err(e) = &opened {
+                    log::error!("opening the editor failed: {e:#}");
+                }
+                opened
+            })
         });
     });
 }

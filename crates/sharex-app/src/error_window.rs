@@ -117,9 +117,11 @@ pub fn show(report: ErrorReport, cx: &mut App) {
         crate::platform::set_topmost(window, true);
         cx.new(|cx| ErrorWindow::new(report, window, cx))
     });
-    if let Err(e) = opened {
-        log::error!("opening the error window failed: {e:#}");
-    }
+    sharex_ui::when_open(opened, cx, move |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the error window failed: {e:#}");
+        }
+    });
 }
 
 pub struct ErrorWindow {
