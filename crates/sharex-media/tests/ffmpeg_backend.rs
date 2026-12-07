@@ -1,7 +1,7 @@
-//! The Linux backend end to end on a clip FFmpeg makes: open, length and size, the first frame, the filmstrip, play,
-//! seek, frame steps and the end. Skipped when there is no `ffmpeg` on `PATH`. The clip has no sound, so no audio
-//! device is ever opened.
-#![cfg(target_os = "linux")]
+//! The FFmpeg backend (Linux and macOS) end to end on a clip FFmpeg makes: open, length and size, the first frame, the
+//! filmstrip, play, seek, frame steps and the end. Skipped when there is no `ffmpeg` on `PATH`. The clip has no sound,
+//! so no audio device is ever opened.
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use sharex_media::{Player, Status};
 use std::path::{Path, PathBuf};

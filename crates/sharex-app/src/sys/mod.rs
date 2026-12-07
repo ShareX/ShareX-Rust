@@ -157,7 +157,7 @@ pub mod sound;
 #[path = "sound_other.rs"]
 pub mod sound;
 
-/// Printing (`PrintHelper`): Windows, as in the reference, and macOS (D177).
+/// Printing (`PrintHelper`): Windows, as in the reference, and macOS (D178).
 #[cfg(windows)]
 #[path = "print_windows.rs"]
 pub mod print;
