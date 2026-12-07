@@ -14,8 +14,10 @@
 //!   text (`text/plain;charset=utf-8`, `UTF8_STRING` or `text/plain`), which reports it here with the image it carries
 //!   as well (`image/png`, then `image/jpeg`, as Avalonia reads it on X11, #1255); files still come as GPUI's file
 //!   drops, so the window keeps `on_drop::<ExternalPaths>` as well (#436).
-//! - macOS: GPUI's `NSView` takes file URLs only, so [`register`] returns `false` there and the window keeps GPUI's
-//!   file drops (#436).
+//! - macOS: GPUI's `NSWindow` takes file names only. `sys/macos_drop.rs` gives the window a subclass that takes the
+//!   drags with no file names as well, when they carry text (`public.utf8-plain-text`) or promise files (as a browser
+//!   drags an image), and reports them here with their image (`public.png`, else `public.tiff`); files still come as
+//!   GPUI's file drops, so the window keeps `on_drop::<ExternalPaths>` as well (#436).
 
 use gpui::{Pixels, Point};
 use std::cell::Cell;
@@ -249,8 +251,8 @@ pub fn virtual_file_count(descriptor: &[u8]) -> usize {
 
 /// Takes the drops on `window`, files, bitmaps and text, where the system lets ShareX read more than files (see the
 /// module docs). `on_event` runs on the UI thread, after the system's drag call has returned. Returns `false` when it
-/// cannot, and the window keeps GPUI's file drops (`on_drop::<ExternalPaths>`). On X11 and Wayland it takes text only,
-/// and files still come as GPUI's file drops.
+/// cannot, and the window keeps GPUI's file drops (`on_drop::<ExternalPaths>`). On X11, Wayland and macOS it takes text
+/// (and on macOS promised files) only, and files still come as GPUI's file drops.
 ///
 /// A file drag that the window itself started ([`crate::file_drag`]) is not taken as an upload, as `UpdateDropOverlay`
 /// refuses it while `_thumbnailDragSource` is set; the window hears of it with [`DropEvent::OwnOver`] and

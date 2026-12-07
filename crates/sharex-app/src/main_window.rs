@@ -429,7 +429,7 @@ pub type Rect = (i32, i32, i32, i32);
 
 /// The main window as the owner of a window shown over it, and its rectangle (on X11 too, from the X server, and on macOS
 /// from GPUI, [`crate::platform::owner_rect`]). The owner is `None` where the system has no owner to give a window
-/// (macOS), but the rectangle still centres the window over it.
+/// (Wayland), but the rectangle still centres the window over it.
 pub fn owner(cx: &mut App) -> Option<(Option<crate::platform::Owner>, Option<Rect>)> {
     let handle = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle)?;
     handle.update(cx, |_, window, _| (crate::platform::placed_owner(window), crate::platform::owner_rect(window))).ok()
