@@ -34,35 +34,67 @@ pub(super) fn window_number(window: &gpui::Window) -> Option<isize> {
 /// in its owner (a tool's message on the canvas) went behind the owner when the press ended, as AppKit brings the
 /// clicked window forward then, though the dialog had the keyboard. A child moves with its owner.
 ///
-/// Every window ShareX owns this way is a modal dialog (`ShowDialog(owner)`), which on Windows disables its owner, so
-/// the owner can't be closed or minimised under it; here the owner's own close and minimise buttons are turned off
-/// while it has a dialog ([`OwnerButtons`]), as AppKit would otherwise take the dialog off screen with its owner and keep
-/// it there, still open, while the owner is in the tray. A dialog over an owner at a higher level (a pin, a toolbar kept
-/// on top) takes the owner's level, as Windows makes the dialog of a topmost owner topmost. When the dialog closes it is
-/// taken off its owner (`removeChildWindow:`), since GPUI keeps a closed window (`setReleasedWhenClosed: NO`) and AppKit
-/// doesn't say a closed child leaves its parent, and the owner's buttons come back once its last dialog has gone. False
-/// when either has no AppKit window.
-pub(super) fn attach_to_owner(window: &gpui::Window, owner: isize) -> bool {
+/// A `modal` window (`ShowDialog(owner)`) on Windows disables its owner, so the owner can't be closed or minimised
+/// under it; here the owner's own close and minimise buttons are turned off while it has a modal dialog
+/// ([`OwnerButtons`]), as AppKit would otherwise take the dialog off screen with its owner and keep it there, still
+/// open, while the owner is in the tray. A window C# shows with `Show(owner)` (the icon pack prompt) leaves its owner's
+/// buttons alone, as there. A dialog over an owner at a higher level (a pin, a toolbar kept on top) takes the owner's
+/// level, as Windows makes the dialog of a topmost owner topmost, and follows it when the owner's level changes
+/// ([`follow_owner_level`]). When the dialog closes it is taken off its owner (`removeChildWindow:`), since GPUI keeps a
+/// closed window (`setReleasedWhenClosed: NO`) and AppKit doesn't say a closed child leaves its parent, and the owner's
+/// buttons come back once its last modal dialog has gone. False when either has no AppKit window.
+pub(super) fn attach_to_owner(window: &gpui::Window, owner: isize, modal: bool) -> bool {
     let Some(mtm) = MainThreadMarker::new() else { return false };
     let Some(child) = ns_window(window, mtm) else { return false };
     let Some(parent) = NSApplication::sharedApplication(mtm).windowWithWindowNumber(owner) else { return false };
     if parent == child {
         return false;
     }
-    if let Some(level) = raised_level(child.level(), parent.level()) {
+    let own_level = child.level();
+    DIALOG_LEVELS.with_borrow_mut(|levels| levels.push((child.windowNumber(), own_level)));
+    if let Some(level) = raised_level(own_level, parent.level()) {
         child.setLevel(level);
     }
     // SAFETY: both are live windows of this app, on the main thread; `child` is not `parent` nor one of its ancestors
     // (it was just created for this dialog).
     unsafe { parent.addChildWindow_ordered(&child, NSWindowOrderingMode::Above) };
-    OwnerButtons::hold(&parent);
-    detach_on_close(&child, owner);
+    if modal {
+        OwnerButtons::hold(&parent);
+    }
+    detach_on_close(&child, owner, modal);
     true
 }
 
 /// The level a dialog takes over its owner: the owner's, when the owner is above the dialog's own level.
 fn raised_level(child: NSWindowLevel, parent: NSWindowLevel) -> Option<NSWindowLevel> {
     (parent > child).then_some(parent)
+}
+
+/// The level of a dialog whose own level is `own` over an owner at `owner`.
+fn followed_level(own: NSWindowLevel, owner: NSWindowLevel) -> NSWindowLevel {
+    raised_level(own, owner).unwrap_or(own)
+}
+
+thread_local! {
+    /// The open dialogs attached to an owner, by window number, with the level each had of its own before it took its
+    /// owner's.
+    static DIALOG_LEVELS: std::cell::RefCell<Vec<(isize, NSWindowLevel)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Gives the dialogs of `owner` (and theirs) the owner's new level, or their own when that is higher, as a dialog keeps
+/// the level of an owner whose Stay on top is turned on or off while it is open.
+fn follow_owner_level(owner: &NSWindow) {
+    let Some(children) = owner.childWindows() else { return };
+    let level = owner.level();
+    for child in children.iter() {
+        let own = DIALOG_LEVELS.with_borrow(|levels| levels.iter().find(|e| e.0 == child.windowNumber()).map(|e| e.1));
+        let Some(own) = own else { continue };
+        let wanted = followed_level(own, level);
+        if child.level() != wanted {
+            child.setLevel(wanted);
+            follow_owner_level(&child);
+        }
+    }
 }
 
 /// `NSWindowCloseButton` and `NSWindowMiniaturizeButton`.
@@ -133,8 +165,9 @@ fn set_button_enabled(window: &NSWindow, kind: usize, on: bool) {
 }
 
 /// Takes `child` off its owner, numbered `owner`, as it closes (`NSWindowWillCloseNotification`), and gives the owner
-/// its buttons back after its last dialog. The observer goes with it.
-fn detach_on_close(child: &NSWindow, owner: isize) {
+/// its buttons back after its last modal dialog. The observer goes with it.
+fn detach_on_close(child: &NSWindow, owner: isize, modal: bool) {
+    let number = child.windowNumber();
     let center: Retained<AnyObject> = unsafe { msg_send![objc2::class!(NSNotificationCenter), defaultCenter] };
     let token: std::rc::Rc<std::cell::Cell<Option<Retained<AnyObject>>>> = Default::default();
     let handler = block2::RcBlock::new({
@@ -146,7 +179,10 @@ fn detach_on_close(child: &NSWindow, owner: isize) {
             if let Some(parent) = child.parentWindow() {
                 parent.removeChildWindow(&child);
             }
-            OwnerButtons::release(owner, mtm);
+            DIALOG_LEVELS.with_borrow_mut(|levels| levels.retain(|e| e.0 != number));
+            if modal {
+                OwnerButtons::release(owner, mtm);
+            }
             if let Some(t) = token.take() {
                 // SAFETY: the token `addObserverForName:` returned, removed once.
                 let () = unsafe { msg_send![&*center, removeObserver: &*t] };
@@ -198,6 +234,7 @@ pub(super) fn set_topmost(window: &gpui::Window, topmost: bool) -> bool {
     let level = ns_window.level();
     if let Some(new_level) = topmost_level(level, topmost) {
         ns_window.setLevel(new_level);
+        follow_owner_level(&ns_window);
     }
     true
 }
@@ -241,13 +278,14 @@ fn about_center(rect: (f64, f64, f64, f64), size: (f64, f64), scale: f64) -> (f6
 }
 
 /// Cmd+W (#1531): `performClose:` to the key window, as a Window menu's Close item sends it, which clicks the close
-/// button; a window without one (`NSWindowStyleMaskClosable`) is left alone rather than beep. AppKit asks GPUI's
+/// button; a window without one (`NSWindowStyleMaskClosable`), or whose button is off while it has a modal dialog
+/// ([`OwnerButtons`]), is left alone rather than beep. AppKit asks GPUI's
 /// `windowShouldClose:`, which runs the window's `on_window_should_close` inside GPUI's app borrow, and this is called
 /// from a key binding inside that borrow too, so the close is sent on the run loop's next pass instead of now.
 pub(super) fn perform_close_key_window() {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let Some(ns_window) = NSApplication::sharedApplication(mtm).keyWindow() else { return };
-    if !ns_window.styleMask().contains(NSWindowStyleMask::Closable) {
+    if !ns_window.styleMask().contains(NSWindowStyleMask::Closable) || !button_enabled(&ns_window, OWNER_BUTTONS[0]) {
         return;
     }
     let sender: Option<&AnyObject> = None;
@@ -351,7 +389,7 @@ fn apply_cover(ns_window: &NSWindow, frame: NSRect) {
 
 #[cfg(test)]
 mod tests {
-    use super::{about_center, covering_level, covering_style, raised_level, topmost_level, OwnerButtons};
+    use super::{about_center, covering_level, covering_style, followed_level, raised_level, topmost_level, OwnerButtons};
     use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel, NSWindowStyleMask};
 
     #[test]
@@ -359,6 +397,15 @@ mod tests {
         assert_eq!(raised_level(NSNormalWindowLevel, NSFloatingWindowLevel), Some(NSFloatingWindowLevel));
         assert_eq!(raised_level(NSNormalWindowLevel, NSNormalWindowLevel), None);
         assert_eq!(raised_level(NSFloatingWindowLevel, NSNormalWindowLevel), None);
+    }
+
+    /// Stay on top turned on and off under an open dialog: the dialog goes up with its owner and back to its own level,
+    /// never below it.
+    #[test]
+    fn a_dialog_follows_its_owner_level() {
+        assert_eq!(followed_level(NSNormalWindowLevel, NSFloatingWindowLevel), NSFloatingWindowLevel);
+        assert_eq!(followed_level(NSNormalWindowLevel, NSNormalWindowLevel), NSNormalWindowLevel);
+        assert_eq!(followed_level(NSFloatingWindowLevel, NSNormalWindowLevel), NSFloatingWindowLevel);
     }
 
     #[test]

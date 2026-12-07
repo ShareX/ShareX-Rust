@@ -88,7 +88,8 @@ fn show(cx: &mut App) {
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         if let Some((Some(owner), _)) = owner {
-            crate::platform::set_owner(window, owner);
+            // `Show(owner)`: not modal, so the main window can still be closed or minimised.
+            crate::platform::set_modeless_owner(window, owner);
         }
         window.on_window_should_close(cx, |_, cx| {
             close(cx);

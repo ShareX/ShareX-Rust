@@ -13,8 +13,8 @@ fn hwnd(window: &Window) -> Option<windows_sys::Win32::Foundation::HWND> {
 }
 
 pub use sharex_ui::native::{
-    native_handle, owner, owner_rect, placed_owner, placed_window_rect, set_owner, set_placed_window_rect, set_topmost, set_window_rect,
-    system_handle, window_rect, Owner,
+    native_handle, owner, owner_rect, placed_owner, placed_window_rect, set_modeless_owner, set_owner, set_placed_window_rect, set_topmost,
+    set_window_rect, system_handle, window_rect, Owner,
 };
 
 /// The windows opened without the focus (`WindowOptions::focus` false: Scrolling capture's, toasts, the After
