@@ -7,6 +7,7 @@
 
 use crate::PixelRect;
 use image::RgbaImage;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -106,7 +107,7 @@ impl Stitcher {
         let mut match_index = 0usize;
         let match_limit = current_height / 2;
 
-        let ignore_side_offset = 50.max(width / 20).min(width / 3);
+        let ignore_side_offset = ignore_side_offset(width);
         let compare_width = width - ignore_side_offset * 2;
         let compare_length = compare_width * 4;
         let result_row = |y: usize| row(result, y, ignore_side_offset, compare_length);
@@ -190,6 +191,51 @@ pub fn images_equal(a: &RgbaImage, b: &RgbaImage) -> bool {
     a.dimensions() == b.dimensions() && a.as_raw() == b.as_raw()
 }
 
+/// The columns left out on each side of a row when rows are compared (`ignoreSideOffset` in `CombineImages`): the
+/// edges of a scrolled view are often fixed (a scroll bar, a border).
+fn ignore_side_offset(width: usize) -> usize {
+    50.max(width / 20).min(width / 3)
+}
+
+/// Whether the view didn't scroll between `stitched` and `current` and only a caret moved in it, as when the Down arrow
+/// moves the caret down a page that stays put until the caret leaves it (TextEdit on macOS turns the page by half a
+/// view at a time, #1625). It takes both: at most an eighth of the rows changed, and at least a quarter of them are
+/// unchanged and show the page standing still. Such a row is one whose middle (the span [`Stitcher::combine`]
+/// compares) differs from the row above it: a row of background, or one that only crosses something that runs down the
+/// whole view (a scroll bar track, a border, a margin of its own colour, a table's grid lines), matches its neighbours
+/// at any offset and says nothing about whether the page moved, so a sparse page that did scroll a little is stitched
+/// as in C#. A fixed header and footer, or a fixed side pane wider than the left-out edges (a sidebar, a minimap),
+/// holding text on a quarter of the view's rows would still pass on such a page; nothing has been seen to do that. The
+/// eighth leaves room for a caret's old and new lines: in TextEdit at 2x, 52 of 798 rows changed (measured, #1625). A
+/// region shorter than about 16 caret heights never qualifies, and is stitched as in C#.
+fn only_the_caret_moved(stitched: &RgbaImage, current: &RgbaImage) -> bool {
+    if stitched.dimensions() != current.dimensions() || current.width() == 0 {
+        return false;
+    }
+    let width = current.width() as usize;
+    let stride = width * 4;
+    let side = ignore_side_offset(width);
+    let middle = |row: &[u8]| -> std::ops::Range<usize> {
+        if width > side * 2 { side * 4..(width - side) * 4 } else { 0..row.len() }
+    };
+    let height = current.height() as usize;
+    let (max_changed, min_held) = (height / 8, height / 4);
+    let (mut changed, mut held) = (0usize, 0usize);
+    let mut above: Option<&[u8]> = None;
+    for (a, b) in stitched.as_raw().chunks_exact(stride).zip(current.as_raw().chunks_exact(stride)) {
+        if a != b {
+            changed += 1;
+            if changed > max_changed {
+                return false;
+            }
+        } else if above.is_some_and(|up| up[middle(up)] != a[middle(a)]) {
+            held += 1;
+        }
+        above = Some(a);
+    }
+    held >= min_held
+}
+
 /// `ScrollingCaptureManager.StartCapture`: activates the window, waits, optionally scrolls to the top, then captures,
 /// scrolls and stitches until two frames in a row are the same, a frame cannot be stitched or `stop` is set.
 /// `on_frame` hears the result so far after each frame. Returns how it ended and the result.
@@ -201,7 +247,12 @@ pub fn run(
 ) -> (ScrollingStatus, Option<RgbaImage>) {
     let mut stitcher = Stitcher::new(options.auto_ignore_bottom_edge);
     let mut result: Option<RgbaImage> = None;
-    let mut previous: Option<RgbaImage> = None;
+    let mut previous: Option<Rc<RgbaImage>> = None;
+    // The last frame stitched on. With the Down arrow, a frame where only the caret moved adds nothing to the page; C#
+    // stitches it all the same, and the moved caret breaks the match, so a part of the page was lost (#1625). The
+    // other methods scroll the view on every step and are left as in C#.
+    let mut stitched: Option<Rc<RgbaImage>> = None;
+    let skip_caret_frames = options.scroll_method == ScrollMethod::DownArrow;
 
     target.activate();
     sleep_unless_stopped(options.start_delay, stop);
@@ -212,7 +263,7 @@ pub fn run(
     }
 
     while !stop.load(Ordering::Relaxed) {
-        let last = target.capture();
+        let last = target.capture().map(Rc::new);
 
         if let (Some(last), Some(previous)) = (&last, &previous) {
             if images_equal(last, previous) {
@@ -225,12 +276,16 @@ pub fn run(
         let timer = Instant::now();
 
         if let Some(last) = &last {
-            match stitcher.combine(result.as_ref(), last) {
-                Some(new_result) => {
-                    on_frame(&new_result);
-                    result = Some(new_result);
+            let unscrolled = skip_caret_frames && stitched.as_ref().is_some_and(|s| only_the_caret_moved(s, last));
+            if !unscrolled {
+                match stitcher.combine(result.as_ref(), last) {
+                    Some(new_result) => {
+                        on_frame(&new_result);
+                        result = Some(new_result);
+                        stitched = Some(Rc::clone(last));
+                    }
+                    None => break,
                 }
-                None => break,
             }
         }
 
@@ -461,6 +516,144 @@ mod tests {
         assert_eq!(target.log[1], "top");
         assert_eq!(target.log[2], "MouseWheel 2");
         assert!(frames >= 4);
+    }
+
+    /// A view that stays put while a caret (a bar a few rows tall) moves down it, and turns half a view once the caret
+    /// leaves it, as TextEdit does with the Down arrow (#1625).
+    struct PagingTarget {
+        page: RgbaImage,
+        top: u32,
+        height: u32,
+        caret: u32,
+    }
+
+    impl ScrollTarget for PagingTarget {
+        fn activate(&mut self) {}
+        fn scroll_to_top(&mut self) {}
+        fn scroll(&mut self, _: ScrollMethod, _: u32) {
+            let last_top = self.page.height() - self.height;
+            if self.top == last_top && self.caret + 30 >= self.height {
+                return;
+            }
+            self.caret += 30;
+            if self.caret + 10 > self.height {
+                let turn = (self.height / 2).min(last_top - self.top);
+                self.top += turn;
+                self.caret -= turn;
+            }
+        }
+        fn capture(&mut self) -> Option<RgbaImage> {
+            let mut frame = image::imageops::crop_imm(&self.page, 0, self.top, self.page.width(), self.height).to_image();
+            for y in self.caret..(self.caret + 10).min(self.height) {
+                for x in 100..104 {
+                    frame.put_pixel(x, y, Rgba([0, 0, 255, 255]));
+                }
+            }
+            Some(frame)
+        }
+    }
+
+    #[test]
+    fn run_skips_frames_where_only_the_caret_moved() {
+        let full = page(300, 2000);
+        let mut target = PagingTarget { page: full.clone(), top: 0, height: 400, caret: 0 };
+        let options = ScrollingOptions {
+            start_delay: Duration::ZERO,
+            scroll_delay: Duration::ZERO,
+            auto_ignore_bottom_edge: true,
+            scroll_method: ScrollMethod::DownArrow,
+            ..Default::default()
+        };
+        let stop = AtomicBool::new(false);
+        let (status, result) = run(&mut target, &options, &stop, |_| {});
+        let result = result.unwrap();
+        assert_eq!(status, ScrollingStatus::Successful);
+        assert_eq!(result.height(), full.height());
+        // The page is whole, apart from the caret drawn where each stitched frame had it.
+        let caret_free = |img: &RgbaImage| {
+            let mut img = img.clone();
+            for y in 0..img.height() {
+                for x in 100..104 {
+                    img.put_pixel(x, y, Rgba([0, 0, 0, 0]));
+                }
+            }
+            img
+        };
+        assert_eq!(caret_free(&result), caret_free(&full));
+    }
+
+    #[test]
+    fn only_the_caret_moved_needs_few_changed_rows_and_a_standing_page() {
+        let a = page(300, 400);
+        let mut b = a.clone();
+        for y in 0..50 {
+            b.put_pixel(150, y, Rgba([1, 2, 3, 255]));
+        }
+        assert!(only_the_caret_moved(&a, &b));
+        b.put_pixel(150, 50, Rgba([1, 2, 3, 255]));
+        assert!(!only_the_caret_moved(&a, &b));
+        assert!(!only_the_caret_moved(&a, &page(300, 401)));
+        assert!(only_the_caret_moved(&a, &a));
+        // A blank page: nothing unchanged holds anything, so it's no evidence the view stood still, nor is a column
+        // down the whole view (a scroll bar track) or a grid line in the middle.
+        let mut blank = RgbaImage::from_pixel(300, 400, Rgba([255, 255, 255, 255]));
+        for y in 0..400 {
+            for x in (290..300).chain(150..151) {
+                blank.put_pixel(x, y, Rgba([200, 200, 200, 255]));
+            }
+        }
+        let mut moved = blank.clone();
+        moved.put_pixel(150, 10, Rgba([0, 0, 0, 255]));
+        assert!(!only_the_caret_moved(&blank, &moved));
+    }
+
+    /// A mostly blank page, a paragraph in its middle and one more line at its end, scrolled by a small last step that
+    /// changes fewer than an eighth of the rows. Nothing that stands still holds anything, so with the Down arrow
+    /// every frame is still stitched, as with the wheel and in C#: the same frames and the same result. (C#'s matcher
+    /// itself misplaces that last step here, as blank rows match at any offset.)
+    #[test]
+    fn run_stitches_every_frame_of_a_sparse_page() {
+        let mut full = RgbaImage::from_pixel(300, 1300, Rgba([255, 255, 255, 255]));
+        let text = page(300, 1300);
+        for y in (600..640).chain(1260..1280) {
+            for x in 20..280 {
+                full.put_pixel(x, y, *text.get_pixel(x, y));
+            }
+        }
+        sparse_page_is_stitched_as_with_the_wheel(&full);
+        // The same with a scroll bar track down the whole view, which makes every blank row two colours.
+        for y in 0..1300 {
+            for x in 295..300 {
+                full.put_pixel(x, y, Rgba([200, 200, 200, 255]));
+            }
+        }
+        sparse_page_is_stitched_as_with_the_wheel(&full);
+    }
+
+    fn sparse_page_is_stitched_as_with_the_wheel(full: &RgbaImage) {
+        let frames = |top: u32| image::imageops::crop_imm(full, 0, top, 300, 1000).to_image();
+        let changed = frames(270).rows().zip(frames(300).rows()).filter(|(a, b)| !a.clone().eq(b.clone())).count();
+        assert!(changed <= 1000 / 8, "{changed} rows changed");
+        let outcome = |method| {
+            let mut target = FakeTarget { page: full.clone(), top: 0, height: 1000, step: 270, log: Vec::new() };
+            let options = ScrollingOptions {
+                start_delay: Duration::ZERO,
+                scroll_delay: Duration::ZERO,
+                auto_ignore_bottom_edge: false,
+                scroll_method: method,
+                ..Default::default()
+            };
+            let stop = AtomicBool::new(false);
+            let mut heights = Vec::new();
+            let (status, result) = run(&mut target, &options, &stop, |r| heights.push(r.height()));
+            (status, result, heights)
+        };
+        let wheel = outcome(ScrollMethod::MouseWheel);
+        let down = outcome(ScrollMethod::DownArrow);
+        assert_eq!(wheel.2.len(), 3);
+        assert_eq!(down.2, wheel.2);
+        assert_eq!(down.0, wheel.0);
+        assert!(down.1 == wheel.1);
     }
 
     #[test]
