@@ -307,7 +307,7 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
     cx.spawn(async move |cx| {
         // Hidden from the task, not here: a menu item runs inside the main window's click, where the window cannot
         // be updated, so hiding it here did nothing.
-        let hide = auto_hide && cx.update(crate::main_window::hide_for_capture);
+        let hide = auto_hide && crate::main_window::hide_for_capture_after_frame(cx).await;
         if delay > 0.0 {
             cx.background_executor().timer(Duration::from_secs_f64(delay)).await;
         }
@@ -865,7 +865,7 @@ pub fn transparent_region_from_menu(task: TaskSettings, hide: bool, cx: &mut App
         return transparent_region_in(task, false, cx);
     }
     cx.spawn(async move |cx| {
-        let hidden = cx.update(crate::main_window::hide_for_capture);
+        let hidden = crate::main_window::hide_for_capture_after_frame(cx).await;
         if hidden {
             cx.background_executor().timer(Duration::from_millis(250)).await;
         }
