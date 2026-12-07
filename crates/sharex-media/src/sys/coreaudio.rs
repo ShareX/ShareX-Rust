@@ -167,7 +167,9 @@ pub(crate) struct Output {
     /// Frames the queue holds before a write waits.
     target: usize,
     started: bool,
-    /// Seconds the device adds after the queue ([`device_latency`]).
+    /// Seconds the device adds after the queue ([`device_latency`]), read when the stream opens: when the default
+    /// output device changes during playback, the old device's figure stays until the next seek, pause or play opens a
+    /// new stream.
     device_latency: f64,
 }
 
@@ -302,6 +304,15 @@ mod tests {
     #[test]
     fn the_format_is_interleaved_native_floats() {
         assert_eq!(LINEAR_PCM, 0x6C70_636D);
+        assert_eq!(DEFAULT_OUTPUT_DEVICE, 0x644F_7574);
+        assert_eq!(SCOPE_GLOBAL, 0x676C_6F62);
+        assert_eq!(SCOPE_OUTPUT, 0x6F75_7470);
+        assert_eq!(DEVICE_LATENCY, 0x6C74_6E63);
+        assert_eq!(SAFETY_OFFSET, 0x7361_6674);
+        assert_eq!(BUFFER_FRAME_SIZE, 0x6673_697A);
+        assert_eq!(NOMINAL_SAMPLE_RATE, 0x6E73_7274);
+        assert_eq!(STREAMS, 0x7374_6D23);
+        assert_eq!(STREAM_LATENCY, DEVICE_LATENCY);
         assert_eq!(FLOAT_PACKED, 9);
         assert_eq!(std::mem::size_of::<AudioStreamBasicDescription>(), 40);
     }
@@ -310,9 +321,14 @@ mod tests {
     fn an_output_takes_silence_and_plays_it_out() {
         // A machine without a sound device (a build server) has nothing to play on, or a queue that opens but can't
         // start.
-        let Some(mut out) = Output::open(48_000, 2, 0.1, "Test") else { return };
+        let Some(mut out) = Output::open(48_000, 2, 0.1, "Test") else {
+            eprintln!("skipped: no output device to play on");
+            return;
+        };
         let silence = vec![0f32; 48_000 / 10 * 2];
+        // A queue that starts on a device that never plays waits out `STALL` here.
         if !out.write(&silence) {
+            eprintln!("skipped: the output device does not play");
             return;
         }
         for _ in 0..2 {
@@ -320,8 +336,12 @@ mod tests {
         }
         let held = out.queued();
         assert!(held > 0.0 && held <= 0.1 + BUFFER_FRAMES as f64 / 48_000.0, "{held}");
-        assert!(out.device_latency >= 0.0 && out.device_latency < 2.0, "{}", out.device_latency);
-        assert_eq!(out.latency(), held + out.device_latency);
+        // No upper bound: an AirPlay device as the default output adds about two seconds.
+        assert!(out.device_latency.is_finite() && out.device_latency >= 0.0, "{}", out.device_latency);
+        // The queue plays on meanwhile, so the latency lies between what it held before and after.
+        let latency = out.latency();
+        let after = out.queued();
+        assert!(latency >= after + out.device_latency - 1e-9 && latency <= held + out.device_latency + 1e-9, "{latency}");
         let until = Instant::now() + Duration::from_secs(2);
         while out.queued() > 0.0 && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(10));

@@ -7,9 +7,14 @@ use objc2_core_graphics::CGEvent;
 /// The pointer in desktop pixels: points times the largest monitor scale, as [`crate::monitors`] and the window list
 /// report positions on macOS.
 pub fn cursor_position() -> Option<(i32, i32)> {
+    cursor_position_at(crate::max_monitor_scale())
+}
+
+/// [`cursor_position`] with the largest monitor scale already known.
+pub(super) fn cursor_position_at(scale: f32) -> Option<(i32, i32)> {
     let event = CGEvent::new(None)?;
     let p = CGEvent::location(Some(&event));
-    Some(to_desktop_pixels((p.x, p.y), crate::max_monitor_scale()))
+    Some(to_desktop_pixels((p.x, p.y), scale))
 }
 
 /// Global points to desktop pixels at `scale`; a point between pixels belongs to the pixel it falls in.

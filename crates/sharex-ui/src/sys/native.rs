@@ -123,16 +123,24 @@ pub fn set_topmost(window: &mut Window, topmost: bool) {
 }
 
 /// A window that another window can belong to (`ShowDialog(owner)`): its `HWND` on Windows, its X window on X11
-/// ([`placed_owner`]).
+/// ([`placed_owner`]), its window number on macOS.
 #[derive(Clone, Copy)]
-pub struct Owner(#[cfg(windows)] HWND, #[cfg(any(target_os = "linux", target_os = "freebsd"))] u32);
+pub struct Owner(
+    #[cfg(windows)] HWND,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))] u32,
+    #[cfg(target_os = "macos")] isize,
+);
 
 pub fn owner(window: &Window) -> Option<Owner> {
     #[cfg(windows)]
     {
         hwnd(window).map(Owner)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        super::macos_window::window_number(window).map(Owner)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = window;
         None
@@ -141,7 +149,8 @@ pub fn owner(window: &Window) -> Option<Owner> {
 
 /// Makes `window` belong to `owner`, so Windows keeps it above its owner. An owner that is always on top is in the
 /// layer above all other windows, so the window joins that layer too. On X11, for an owner from [`placed_owner`], that
-/// is `WM_TRANSIENT_FOR`, left out when the owner isn't on screen (`super::x11::set_owner`).
+/// is `WM_TRANSIENT_FOR`, left out when the owner isn't on screen (`super::x11::set_owner`). On macOS the window becomes
+/// the owner's child window, which AppKit keeps above it (`super::macos_window::attach_to_owner`).
 pub fn set_owner(window: &mut Window, owner: Owner) {
     #[cfg(windows)]
     {
@@ -160,7 +169,11 @@ pub fn set_owner(window: &mut Window, owner: Owner) {
     }
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     super::x11::set_owner(window, owner.0);
-    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
+    #[cfg(target_os = "macos")]
+    if !super::macos_window::attach_to_owner(window, owner.0) {
+        log::warn!("dialog owner: the window or its owner has no AppKit window");
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd", target_os = "macos")))]
     let _ = (window, owner);
 }
 

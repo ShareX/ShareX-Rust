@@ -6,7 +6,9 @@ use super::macos_dialogs::ns_window;
 use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol};
 use objc2::{msg_send, sel, MainThreadMarker};
 use objc2::rc::Retained;
-use objc2_app_kit::{NSApplication, NSFloatingWindowLevel, NSNormalWindowLevel, NSWindow, NSWindowAnimationBehavior, NSWindowLevel, NSWindowStyleMask};
+use objc2_app_kit::{
+    NSApplication, NSFloatingWindowLevel, NSNormalWindowLevel, NSWindow, NSWindowAnimationBehavior, NSWindowLevel, NSWindowOrderingMode, NSWindowStyleMask,
+};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 /// What a titled window's frame adds above its client area, in points: AppKit's frame for a content rectangle with the
@@ -18,6 +20,31 @@ pub(super) fn title_bar_height() -> f32 {
     let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable | NSWindowStyleMask::Miniaturizable;
     let frame = NSWindow::frameRectForContentRect_styleMask(content, style, mtm);
     (frame.size.height - content.size.height).max(0.0) as f32
+}
+
+/// The window's number in the window server, which names it as an owner for [`attach_to_owner`]; `None` off the main
+/// thread or before it has an AppKit window.
+pub(super) fn window_number(window: &gpui::Window) -> Option<isize> {
+    let mtm = MainThreadMarker::new()?;
+    Some(ns_window(window, mtm)?.windowNumber())
+}
+
+/// Makes `window` a child window of the window numbered `owner` (`addChildWindow:ordered:`), the macOS form of an owned
+/// window: AppKit keeps it above its owner, whatever brings the owner forward. Without it, a dialog opened by a press
+/// in its owner (a tool's message on the canvas) went behind the owner when the press ended, as AppKit brings the
+/// clicked window forward then, though the dialog had the keyboard. A child moves with its owner, and closing it takes
+/// it off its owner. False when either has no AppKit window.
+pub(super) fn attach_to_owner(window: &gpui::Window, owner: isize) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let Some(child) = ns_window(window, mtm) else { return false };
+    let Some(parent) = NSApplication::sharedApplication(mtm).windowWithWindowNumber(owner) else { return false };
+    if parent == child {
+        return false;
+    }
+    // SAFETY: both are live windows of this app, on the main thread; `child` is not `parent` nor one of its ancestors
+    // (it was just created for this dialog).
+    unsafe { parent.addChildWindow_ordered(&child, NSWindowOrderingMode::Above) };
+    true
 }
 
 /// Moves the window's frame so its top left corner is at `(x, y)` in the coordinates of `gpui::Window::bounds` (top

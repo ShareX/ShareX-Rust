@@ -7,14 +7,17 @@ use objc2_app_kit::NSCursor;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo};
 
-/// The visible cursor as an image and the desktop pixel its top left goes to; `None` when the cursor is hidden.
+/// The system's current cursor as an image and the desktop pixel its top left goes to; `None` when there is no current
+/// cursor or its image can't be drawn. A cursor an app has hidden is still returned: `CGCursorIsVisible`, the only
+/// check for that, is deprecated without a replacement.
 pub fn cursor_image() -> Option<(RgbaImage, (i32, i32))> {
     // Deprecated for ScreenCaptureKit's `showsCursor`; the captures here come from the window list (xcap,
     // `CGWindowListCreateImage`), which never has the cursor, so this is the one way to draw it until ScreenCaptureKit
     // (R002 P3) replaces both.
     #[allow(deprecated)]
     let cursor = NSCursor::currentSystemCursor()?;
-    let scale = f64::from(crate::max_monitor_scale());
+    let max_scale = crate::max_monitor_scale();
+    let scale = f64::from(max_scale);
     let image = cursor.image();
     let size = image.size();
     let (width, height) = ((size.width * scale).round() as usize, (size.height * scale).round() as usize);
@@ -35,7 +38,7 @@ pub fn cursor_image() -> Option<(RgbaImage, (i32, i32))> {
     drop(context);
     unpremultiply(&mut rgba);
     let hot = cursor.hotSpot();
-    let (x, y) = super::pointer::cursor_position()?;
+    let (x, y) = super::pointer::cursor_position_at(max_scale)?;
     let left = x - (hot.x * scale).round() as i32;
     let top = y - (hot.y * scale).round() as i32;
     Some((RgbaImage::from_raw(width as u32, height as u32, rgba)?, (left, top)))

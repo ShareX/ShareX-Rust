@@ -67,7 +67,9 @@ fn job_info(show_dialog: bool, printer_override: &str) -> Result<(Retained<NSPri
     if let Some(printer) = printer {
         info.setPrinter(&printer);
     }
-    // The page fills the sheet: no margins, one sheet, centred where the printer can't print to the edge.
+    // The page fills the sheet: no margins and one sheet. The view is the whole sheet, so a printer that can't print to
+    // the edge may leave the page's edges off (not checked on paper); centring only places a page smaller than the
+    // sheet.
     info.setLeftMargin(0.0);
     info.setRightMargin(0.0);
     info.setTopMargin(0.0);
@@ -80,15 +82,15 @@ fn job_info(show_dialog: bool, printer_override: &str) -> Result<(Retained<NSPri
 }
 
 /// A job's settings carried from the panel, through the print thread, to the print operation, with the sheet they
-/// give in hundredths of an inch and whether the override named no printer. `info` is only read on the main thread;
-/// `NSPrintInfo` may be released on any thread, as it is when the page can't be rendered.
+/// give in hundredths of an inch and whether the override named no printer. `info` is read, changed and released only
+/// on the main thread: when the page can't be rendered, the settings go back there to be dropped.
 struct JobSettings {
     info: Retained<NSPrintInfo>,
     page: (u32, u32),
     invalid_override: bool,
 }
 
-// SAFETY: see above: `info` is read and changed only on the main thread, inside `on_main`.
+// SAFETY: see above: `info` is used and released only on the main thread, inside `on_main`.
 unsafe impl Send for JobSettings {}
 
 impl JobSettings {
@@ -151,9 +153,21 @@ fn on_main<R: Send, F: FnOnce(MainThreadMarker) -> R + Send>(f: F) -> Result<R, 
     result.ok_or_else(|| "the main thread did not run the print job".to_string())?
 }
 
+/// One print job at a time: a second job's panel or operation would run inside the first's modal loop, where AppKit
+/// raises `NSPrintOperationExistsException`, which can't unwind through Rust.
+static PRINTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Prints one page: `render` gets the sheet's size in hundredths of an inch and returns the page at any size, which is
-/// stretched over the whole sheet. `_owner` is not needed: the print panel is the app's own.
+/// stretched over the whole sheet. `_owner` is not needed: the print panel is the app's own. Call it from a thread of
+/// its own, never the main thread: the panel's and the operation's modal loops run on the main thread while this waits,
+/// and a job started while another is printing waits for it to end.
 pub fn print_page(_owner: isize, show_dialog: bool, printer_override: &str, render: &dyn Fn((u32, u32)) -> image::RgbaImage) -> Result<PrintOutcome, String> {
+    if MainThreadMarker::new().is_some() {
+        // The modal loops would run inside a GPUI callback, and a second job would wait on the main thread for the first.
+        debug_assert!(false, "print_page runs on a thread of its own");
+        return Err("printing was started on the main thread".into());
+    }
+    let _printing = PRINTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let override_name = printer_override.to_owned();
     // The panel first (`WindowsPrintDialog.Show`), so the page is laid out for the paper and orientation chosen in it.
     let chosen = on_main(move |mtm| -> Result<Option<JobSettings>, String> {
@@ -173,11 +187,18 @@ pub fn print_page(_owner: isize, show_dialog: bool, printer_override: &str, rend
         return Ok(PrintOutcome::default());
     };
     let (page, invalid_override) = (settings.page, settings.invalid_override);
-    // Opaque, so the image is three bytes a pixel.
-    let rgb = image::DynamicImage::ImageRgba8(render(page)).to_rgb8();
-    let mut encoded = std::io::Cursor::new(Vec::new());
-    rgb.write_to(&mut encoded, image::ImageFormat::Bmp).map_err(|e| format!("the page could not be prepared for printing: {e}"))?;
-    let encoded = encoded.into_inner();
+    let encoded = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| encode_page(render(page)))) {
+        Ok(Ok(encoded)) => encoded,
+        failed => {
+            let error = match failed {
+                Ok(Err(e)) => e,
+                _ => "the page could not be rendered for printing".to_string(),
+            };
+            // The settings are released on the main thread, as they are used there.
+            let _ = on_main(move |_| drop(settings));
+            return Err(error);
+        }
+    };
     let printed = on_main(move |mtm| -> Result<bool, String> {
         let info = settings.into_info();
         let paper = oriented(info.paperSize(), info.orientation());
@@ -198,6 +219,14 @@ pub fn print_page(_owner: isize, show_dialog: bool, printer_override: &str, rend
         return Err("the page was not printed: the print job failed or was cancelled".into());
     }
     Ok(PrintOutcome { printed, invalid_override })
+}
+
+/// The page as a BMP, opaque so the image is three bytes a pixel.
+fn encode_page(page: image::RgbaImage) -> Result<Vec<u8>, String> {
+    let rgb = image::DynamicImage::ImageRgba8(page).to_rgb8();
+    let mut encoded = std::io::Cursor::new(Vec::new());
+    rgb.write_to(&mut encoded, image::ImageFormat::Bmp).map_err(|e| format!("the page could not be prepared for printing: {e}"))?;
+    Ok(encoded.into_inner())
 }
 
 /// The default sheet in hundredths of an inch, for the preview: the default printer's paper, or the locale's (A4 or

@@ -71,6 +71,8 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSApplication",
     # The current key event's key code, for the numeric keypad (`sys/macos_keypad.rs`).
     "NSEvent",
+    # `NSWindowOrderingMode`, to keep a dialog above its owner as its child window (`sys/macos_window.rs`).
+    "NSGraphics",
     "NSOpenPanel",
     "NSPanel",
     "NSResponder",
