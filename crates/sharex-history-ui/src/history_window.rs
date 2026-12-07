@@ -219,7 +219,7 @@ pub fn open_history_window(
     services: HistoryServices,
     on_save: impl Fn(HistorySettings, &mut App) + 'static,
     cx: &mut App,
-) -> anyhow::Result<gpui::WindowHandle<HistoryView>> {
+) -> gpui::Task<anyhow::Result<gpui::WindowHandle<HistoryView>>> {
     open_window(db_path, WindowSettings::History(settings), services, Rc::new(move |s, cx| if let WindowSettings::History(s) = s { on_save(s, cx) }), cx)
 }
 
@@ -230,7 +230,7 @@ pub fn open_image_history_window(
     services: HistoryServices,
     on_save: impl Fn(ImageHistorySettings, &mut App) + 'static,
     cx: &mut App,
-) -> anyhow::Result<gpui::WindowHandle<HistoryView>> {
+) -> gpui::Task<anyhow::Result<gpui::WindowHandle<HistoryView>>> {
     open_window(db_path, WindowSettings::Images(settings), services, Rc::new(move |s, cx| if let WindowSettings::Images(s) = s { on_save(s, cx) }), cx)
 }
 
@@ -240,7 +240,7 @@ fn open_window(
     services: HistoryServices,
     on_save: Rc<dyn Fn(WindowSettings, &mut App)>,
     cx: &mut App,
-) -> anyhow::Result<gpui::WindowHandle<HistoryView>> {
+) -> gpui::Task<anyhow::Result<gpui::WindowHandle<HistoryView>>> {
     let images = matches!(settings, WindowSettings::Images(_));
     let (default_size, min_size, title) = if images {
         (gpui::size(px(1100.0), px(720.0)), gpui::size(px(720.0), px(500.0)), tr(s::HistoryWindows_ShareX_Image_History))

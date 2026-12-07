@@ -159,10 +159,10 @@ fn step(back: bool, window: &mut Window, cx: &mut App) -> bool {
     let skipped = |handle: &FocusHandle| {
         cx.try_global::<Skipped>().is_some_and(|s| s.contains(handle))
             || (!takes_part
-                && !window.is_action_available_in(&gpui::component::input::MoveLeft, handle)
-                && !window.is_action_available_in(&FocusNextControl, handle))
+                && !window.is_action_available_in(&gpui::component::input::MoveLeft, handle, cx)
+                && !window.is_action_available_in(&FocusNextControl, handle, cx))
     };
-    let in_modal = |handle: &FocusHandle| window.is_action_available_in(&InModal, handle);
+    let in_modal = |handle: &FocusHandle| window.is_action_available_in(&InModal, handle, cx);
     let pick = choose(start.as_ref(), &order, skipped, in_modal);
     match pick.or(start.clone()) {
         Some(handle) => window.focus(&handle, cx),
@@ -792,7 +792,7 @@ impl Element for FocusMark {
         let bounds = self.ring.map_or(bounds, |ring| ring(bounds));
         // A modal over the control hides its adorner, as the overlay covers Avalonia's adorner layer. The modal is
         // prepainted after the control (it is drawn over the window), and the adorner is painted after both.
-        let in_modal = window.focused(cx).is_some_and(|f| window.is_action_available_in(&InModal, &f));
+        let in_modal = window.focused(cx).is_some_and(|f| window.is_action_available_in(&InModal, &f, cx));
         if !in_modal {
             MODAL_DRAWN.set(false);
         }

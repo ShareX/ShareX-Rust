@@ -130,6 +130,8 @@ pub fn open(cx: &mut App) {
     };
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        // Kept as the window opens, so a second request after it finds it open.
+        cx.global_mut::<OpenEditor>().0 = window.window_handle().downcast::<QuickTaskMenuEditor>();
         window.on_window_should_close(cx, |_, cx| {
             closed(cx);
             true
@@ -148,10 +150,11 @@ pub fn open(cx: &mut App) {
         window.focus(&focus, cx);
         view
     });
-    match result {
-        Ok(handle) => cx.global_mut::<OpenEditor>().0 = Some(handle),
-        Err(e) => log::error!("opening the Quick task menu editor failed: {e:#}"),
-    }
+    sharex_ui::when_open(result, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the Quick task menu editor failed: {e:#}");
+        }
+    });
 }
 
 /// The window is gone: the next call opens a new one, and the settings are saved (`Closed`).

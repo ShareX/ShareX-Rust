@@ -37,9 +37,11 @@ pub fn show(cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| ImageSplitterWindow::new(window, cx))
     });
-    if let Err(e) = opened {
-        log::error!("opening the Image splitter window failed: {e:#}");
-    }
+    sharex_ui::when_open(opened, cx, move |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the Image splitter window failed: {e:#}");
+        }
+    });
 }
 
 /// The image, the output folder and the grid (`ImageFilePath`, `OutputFolderPath`, `ColumnCount`, `RowCount`).

@@ -204,13 +204,16 @@ pub fn open_tab(tab: usize, cx: &mut App) {
     };
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        // Kept as the window opens, so a second request after it finds it open.
+        cx.global_mut::<OpenWindow>().0 = window.window_handle().downcast();
         window.on_window_should_close(cx, closing);
         cx.new(|cx| DestinationSettingsWindow::new(tab.min(TABS.len() - 1), window, cx))
     });
-    match result {
-        Ok(handle) => cx.global_mut::<OpenWindow>().0 = Some(handle),
-        Err(e) => log::error!("opening destination settings window failed: {e:#}"),
-    }
+    sharex_ui::when_open(result, cx, |result, _| {
+        if let Err(e) = result {
+            log::error!("opening destination settings window failed: {e:#}");
+        }
+    });
 }
 
 /// Closing the window, by its caption's close button or Escape.

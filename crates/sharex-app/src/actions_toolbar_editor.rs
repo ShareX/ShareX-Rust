@@ -100,6 +100,8 @@ pub fn open(owner: Option<crate::platform::Owner>, owner_rect: Option<crate::act
     let closed = on_closed.clone();
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        // Kept as the window opens, so a second request after it finds it open.
+        cx.default_global::<OpenEditor>().0 = window.window_handle().downcast::<ActionsToolbarEditor>();
         if let Some(owner) = owner {
             crate::platform::set_owner(window, owner);
         }
@@ -114,9 +116,8 @@ pub fn open(owner: Option<crate::platform::Owner>, owner_rect: Option<crate::act
         window.focus(&focus, cx);
         view
     });
-    match result {
+    sharex_ui::when_open(result, cx, move |result, cx| match result {
         Ok(handle) => {
-            cx.global_mut::<OpenEditor>().0 = Some(handle);
             // The whole window, frame included, centred as Avalonia does it (after this event, like every move).
             if let (Some(owner), Some((work, _))) = (owner_rect, work) {
                 let _ = handle.update(cx, |_, window, cx| {
@@ -130,7 +131,7 @@ pub fn open(owner: Option<crate::platform::Owner>, owner_rect: Option<crate::act
             }
         }
         Err(e) => log::error!("opening the actions toolbar editor failed: {e:#}"),
-    }
+    });
 }
 
 /// Whether the editor is open.

@@ -145,6 +145,8 @@ pub fn show(task: Option<TaskSettings>, cx: &mut App) {
     };
 
     let opened = cx.open_window(options, move |window, cx| {
+        // Kept as the window opens, so that a second request finds it open.
+        cx.global_mut::<OpenDragDropWindow>().0 = window.window_handle().downcast();
         window.set_window_title(&title);
         crate::platform::set_topmost(window, true);
         // A plain topmost popup at the tile's place, without Windows 11's grey border, rounded corners and shadow,
@@ -165,10 +167,11 @@ pub fn show(task: Option<TaskSettings>, cx: &mut App) {
         })
     });
 
-    match opened {
-        Ok(handle) => cx.global_mut::<OpenDragDropWindow>().0 = Some(handle),
-        Err(e) => log::error!("opening the drag and drop upload window failed: {e:#}"),
-    }
+    sharex_ui::when_open(opened, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the drag and drop upload window failed: {e:#}");
+        }
+    });
 }
 
 impl Render for DragDropUploadWindow {

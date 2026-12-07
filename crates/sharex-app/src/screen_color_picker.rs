@@ -412,74 +412,119 @@ fn try_open(options: ScreenColorPickerOptions, done: Done, cx: &mut App) -> Resu
     let displays = cx.displays();
     let matched = match_monitors(&monitors, &displays);
     let title = tr(m::ScreenColorPicker);
-    for (position, index) in overlay_open_order(style, monitors.len(), focused).into_iter().enumerate() {
-        let monitor = &monitors[index];
-        let display = matched[index].map(|i| &displays[i]);
-        let bounds = overlay_bounds(monitor.logical, display.map(|d| d.bounds()), x_screens);
-        let display_id = display.map(|d| d.id());
-        let focus = index == focused;
-        let open = |style: OverlayStyle, cx: &mut App| -> anyhow::Result<WindowHandle<ScreenColorPicker>> {
-            let mut options = overlay_window_options(style, if style == OverlayStyle::LayerShell { layer_bounds(monitor) } else { bounds }, display_id, focus);
-            options.window_background = WindowBackgroundAppearance::Transparent;
-            let s = state.clone();
-            cx.open_window(options, move |window, cx| {
-                // macOS: the whole display, menu bar included, not the part below it (#1505).
-                sharex_ui::native::cover_screen(window, cx);
-                window.set_window_title(title);
-                if overlay_takes_keys(style, focus) {
-                    let handle = s.read(cx).focus.clone();
-                    window.focus(&handle, cx);
-                }
-                if focus {
-                    let keyboard = sharex_ui::native::take_overlay_keyboard(window);
-                    s.update(cx, |st, _| st.keyboard = keyboard);
-                }
-                s.clone()
-            })
-        };
-        let opened = match open(style, cx) {
-            Err(e) if style == OverlayStyle::LayerShell && position == 0 && layer_shell_unsupported(&e) => {
-                // A compositor without wlr-layer-shell (GNOME): normal windows over each monitor.
-                log::warn!("screen color picker: layer-shell overlay unavailable ({e}); falling back to normal windows");
-                style = OverlayStyle::Windowed;
-                state.update(cx, |st, _| st.layer = false);
-                open(style, cx)
+    // Each overlay: its monitor, the bounds of a window and of a layer surface, its display and whether it is the one
+    // under the pointer, which takes the keyboard.
+    let overlays: Vec<Overlay> = overlay_open_order(style, monitors.len(), focused)
+        .into_iter()
+        .map(|index| {
+            let monitor = &monitors[index];
+            let display = matched[index].map(|i| &displays[i]);
+            let bounds = overlay_bounds(monitor.logical, display.map(|d| d.bounds()), x_screens);
+            Overlay { index, bounds, layer_bounds: layer_bounds(monitor), display_id: display.map(|d| d.id()), focus: index == focused }
+        })
+        .collect();
+    let open = move |style: OverlayStyle, o: &Overlay, state: &Entity<ScreenColorPicker>, cx: &mut App| -> gpui::Task<anyhow::Result<WindowHandle<ScreenColorPicker>>> {
+        let mut options = overlay_window_options(style, if style == OverlayStyle::LayerShell { o.layer_bounds } else { o.bounds }, o.display_id, o.focus);
+        options.window_background = WindowBackgroundAppearance::Transparent;
+        let s = state.clone();
+        let (focus, index) = (o.focus, o.index);
+        cx.open_window(options, move |window, cx| {
+            // The slot before the window's first frame, which GPUI draws as it opens: without it that frame has no
+            // preview or magnifier and nothing asks for the next.
+            let any = window.window_handle();
+            s.update(cx, |st, _| {
+                st.slots.insert(any.window_id(), (index, any));
+            });
+            // macOS: the whole display, menu bar included, not the part below it (#1505).
+            sharex_ui::native::cover_screen(window, cx);
+            window.set_window_title(title);
+            if overlay_takes_keys(style, focus) {
+                let handle = s.read(cx).focus.clone();
+                window.focus(&handle, cx);
             }
-            other => other,
-        };
+            if focus {
+                let keyboard = sharex_ui::native::take_overlay_keyboard(window);
+                s.update(cx, |st, _| st.keyboard = keyboard);
+            }
+            s.clone()
+        })
+    };
+    // An overlay joined the pick as it opened; one that opened after the pick ended (Escape on an overlay already open,
+    // or a failed open) closes again, with the keyboard it may have taken. A failed open cancels the pick, so `done`
+    // gets `None`. False once it has ended.
+    let add = |opened: anyhow::Result<WindowHandle<ScreenColorPicker>>, state: &Entity<ScreenColorPicker>, cx: &mut App| -> bool {
         match opened {
-            Ok(handle) => {
-                let any: AnyWindowHandle = handle.into();
-                state.update(cx, |st, _| {
-                    st.slots.insert(any.window_id(), (index, any));
+            Ok(handle) if state.read(cx).closing => {
+                let keyboard = state.update(cx, |st, _| {
+                    st.slots.remove(&handle.window_id());
+                    st.keyboard.take()
                 });
-            }
-            Err(e) => {
-                let (opened, done, keyboard) = state.update(cx, |st, _| {
-                    st.closing = true;
-                    (st.slots.drain().map(|(_, (_, h))| h).collect::<Vec<AnyWindowHandle>>(), st.done.take(), st.keyboard.take())
-                });
-                for h in opened {
-                    let _ = h.update(cx, |_, window, _| window.remove_window());
-                }
                 if let Some(keyboard) = keyboard {
                     keyboard.give_back();
                 }
-                return Err((e, done.unwrap_or_else(|| Box::new(|_, _| {}))));
+                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                false
+            }
+            Ok(_) => true,
+            Err(e) => {
+                log::error!("screen color picker: {e:#}");
+                state.update(cx, |st, cx| st.complete(None, cx));
+                false
             }
         }
-    }
-    // A window closed by someone else (a compositor dropping a layer surface) cancels the pick.
-    let watched = state.downgrade();
-    let subscription = cx.on_window_closed(move |cx, id| {
-        let _ = watched.update(cx, |st, cx| {
-            if !st.closing && st.slots.contains_key(&id) {
-                st.complete(None, cx);
-            }
+    };
+    // GPUI opens a window asynchronously. The first overlay opens alone, as it shows whether layer surfaces work here;
+    // the others then open together.
+    cx.spawn(async move |cx| {
+        let mut overlays = overlays.into_iter();
+        let Some(first) = overlays.next() else { return };
+        let mut opened = cx.update(|cx| open(style, &first, &state, cx)).await;
+        if let Err(e) = &opened
+            && style == OverlayStyle::LayerShell
+            && layer_shell_unsupported(e)
+        {
+            // A compositor without wlr-layer-shell (GNOME): normal windows over each monitor.
+            log::warn!("screen color picker: layer-shell overlay unavailable ({e}); falling back to normal windows");
+            style = OverlayStyle::Windowed;
+            opened = cx.update(|cx| {
+                state.update(cx, |st, _| st.layer = false);
+                open(style, &first, &state, cx)
+            })
+            .await;
+        }
+        if !cx.update(|cx| add(opened, &state, cx)) {
+            return;
+        }
+        let rest: Vec<_> = cx.update(|cx| overlays.map(|o| open(style, &o, &state, cx)).collect());
+        // Every task is awaited, so that a window that opened after the pick ended is closed too.
+        for task in rest {
+            let opened = task.await;
+            cx.update(|cx| add(opened, &state, cx));
+        }
+        cx.update(|cx| {
+            // A window closed by someone else (a compositor dropping a layer surface) cancels the pick.
+            let watched = state.downgrade();
+            let subscription = cx.on_window_closed(move |cx, id| {
+                let _ = watched.update(cx, |st, cx| {
+                    if !st.closing && st.slots.contains_key(&id) {
+                        st.complete(None, cx);
+                    }
+                });
+            });
+            state.update(cx, |st, _| st.close_watch = Some(subscription));
         });
-    });
-    state.update(cx, |st, _| st.close_watch = Some(subscription));
+    })
+    .detach();
     Ok(())
+}
+
+/// Where one of the picker's overlays opens.
+struct Overlay {
+    index: usize,
+    bounds: Bounds<Pixels>,
+    layer_bounds: Bounds<Pixels>,
+    display_id: Option<gpui::DisplayId>,
+    focus: bool,
 }
 
 /// `TaskHelpers.OpenScreenColorPicker`: picks a color with the task's options, copies its text (`Format`, or

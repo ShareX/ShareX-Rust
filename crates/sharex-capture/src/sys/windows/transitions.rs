@@ -1,6 +1,6 @@
 //! Windows that open without DWM's open animation (`DWMWA_TRANSITIONS_FORCEDISABLED`, as ShareX's
-//! `RegionCaptureWindow` does). GPUI shows a window inside `open_window`, before the caller can see its handle, so a
-//! hook on this thread's window messages sets the attribute when the window is created, before it is first shown.
+//! `RegionCaptureWindow` does). GPUI shows a window as it opens, before the caller can see its handle, so a hook on this
+//! thread's window messages sets the attribute when the window is created, before it is first shown.
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
@@ -36,16 +36,18 @@ unsafe extern "system" fn on_message(code: i32, wparam: WPARAM, lparam: LPARAM) 
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
 
-/// Runs `open` with the hook installed for this thread, so every window it creates here opens without animation.
-pub(crate) fn without_open_animation<R>(open: impl FnOnce() -> R) -> R {
-    struct Unhook(HHOOK);
-    impl Drop for Unhook {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                unsafe { UnhookWindowsHookEx(self.0) };
-            }
+/// The hook, installed for this thread until it is dropped: every window created here meanwhile opens without
+/// animation.
+pub(crate) struct OpenAnimationOff(HHOOK);
+
+impl Drop for OpenAnimationOff {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { UnhookWindowsHookEx(self.0) };
         }
     }
-    let _hook = Unhook(unsafe { SetWindowsHookExW(WH_CALLWNDPROC, Some(on_message), std::ptr::null_mut(), GetCurrentThreadId()) });
-    open()
+}
+
+pub(crate) fn open_animation_off() -> OpenAnimationOff {
+    OpenAnimationOff(unsafe { SetWindowsHookExW(WH_CALLWNDPROC, Some(on_message), std::ptr::null_mut(), GetCurrentThreadId()) })
 }

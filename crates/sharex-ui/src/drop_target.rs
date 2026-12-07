@@ -10,10 +10,8 @@
 //!   the drag, the formats Avalonia reads, and takes it as a copy when it has files or text. GPUI's own file drop
 //!   events then no longer come for that window.
 //! - X11 and Wayland: GPUI reads the drag in its own event loop (XDND and the Wayland data device) and reports files
-//!   only. ShareX's copy of GPUI's Linux platform hands a drag with no local files to `sys/linux_drop.rs` when it offers
-//!   text (`text/plain;charset=utf-8`, `UTF8_STRING` or `text/plain`), which reports it here with the image it carries
-//!   as well (`image/png`, then `image/jpeg`, as Avalonia reads it on X11, #1255); files still come as GPUI's file
-//!   drops, so the window keeps `on_drop::<ExternalPaths>` as well (#436).
+//!   only, so [`register`] returns false and the window takes files through `on_drop::<ExternalPaths>`. Text and images
+//!   (#436, #1255) came through ShareX's copy of GPUI's Linux platform, which GPUI Fast doesn't use.
 //! - macOS: GPUI's `NSWindow` takes file names only. `sys/macos_drop.rs` gives the window a subclass that takes the
 //!   drags with no file names as well, when they carry text (`public.utf8-plain-text`) or promise files (as a browser
 //!   drags an image), and reports them here with their image (`public.png`, else `public.tiff`); files still come as

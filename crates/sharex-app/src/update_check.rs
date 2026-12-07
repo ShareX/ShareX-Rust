@@ -470,6 +470,8 @@ fn open_window(release: Release, opener: Opener, cx: &mut App) {
         if activate {
             window.activate_window();
         }
+        // Kept as the window opens, so that a second request finds it.
+        cx.global_mut::<OpenUpdateWindow>().0 = window.window_handle().downcast::<UpdateWindow>();
         cx.new(|cx| {
             if matches!(opener, Opener::Timer { .. }) {
                 // `if (StartAsync(...) == DialogResult.No) AutoUpdateEnabled = false`: closed any way but Open release page.
@@ -489,10 +491,7 @@ fn open_window(release: Release, opener: Opener, cx: &mut App) {
             }
         })
     });
-    match opened {
-        Ok(handle) => cx.global_mut::<OpenUpdateWindow>().0 = Some(handle),
-        Err(e) => log::error!("opening the update window failed: {e:#}"),
-    }
+    sharex_ui::open_detached(opened, "update window", cx);
 }
 
 /// The open update window.

@@ -43,7 +43,7 @@ Read the source when you debug a window, input, layout or control problem. Share
 | Layer | Crates | Source |
 |---|---|---|
 | GPUI Kit: controls, theme, assets | `gpui-kit`, `gpui-component`, `gpui-component-macros`, `gpui-base`, `gpui-kit-assets` | [ShareX/gpui-kit](https://github.com/ShareX/gpui-kit) (private), branch `sharex`: the upstream tag that `Cargo.toml` pins, plus the patches in its `PATCHES.md`. Clone it next to this checkout, as `../gpui-kit` |
-| GPUI itself: windows, input, text, rendering and the platform code | `gpui-pre` and `gpui-pre-*` | Not in that repo. They are snapshots of Zed's GPUI published to crates.io; each crate's `description` names the Zed commit. Cargo unpacks the source that gets built under `~/.cargo/registry/src/*/`. `cargo metadata --format-version 1` gives each crate's folder as `manifest_path` |
+| GPUI itself: windows, input, text, rendering and the platform code | `gpui-fast` and `gpui-fast-*` (GPUI Fast), with a few `gpui-pre-*` crates it shares with Zed's GPUI | Not in that repo. GPUI Fast is [longbridge/gpui-fast](https://github.com/longbridge/gpui-fast) (a copy: [ShareX/gpui-fast](https://github.com/ShareX/gpui-fast)), GPUI with its layout and rendering reworked to keep what did not change between frames, published to crates.io with a tag per version. Cargo unpacks the source that gets built under `~/.cargo/registry/src/*/`. `cargo metadata --format-version 1` gives each crate's folder as `manifest_path` |
 
 ```sh
 git clone -b sharex https://github.com/ShareX/gpui-kit.git ../gpui-kit
@@ -65,16 +65,18 @@ change to it that you haven't committed) and never commit it from such a build. 
 branch as its own commit with a row in `PATCHES.md`; ShareX only picks it up once its dependency points at it, which
 needs a PR of its own.
 
-`gpui-pre-linux` is the exception to the table above: ShareX builds it, patched, from the public
-[ShareX/gpui-pre-linux](https://github.com/ShareX/gpui-pre-linux) (see [DEPENDENCIES.md](DEPENDENCIES.md)). Cargo fetches
-it itself, with no clone or sign-in, and its source is under `~/.cargo/git/checkouts/`. To change it, commit on its
-`sharex` branch, add or update the row in its `PATCHES.md`, then move `rev` in the root `Cargo.toml` and update
-`Cargo.lock` in a PR of its own.
-
 When you move to a new GPUI Kit version, update `sharex` as `PATCHES.md` describes. With default features off,
-`Cargo.toml` must keep `gpui-pre` (the engine) and `x11` (Linux X11). `crates/sharex-ui/src/sys/windows.rs` wraps GPUI's
-`Platform` trait: compare the trait with the old version, because a new method that has a default builds without being
-passed through.
+`Cargo.toml` must keep `gpui-fast` (the engine) and `x11` (Linux X11); `startup_log.rs` names the `gpui-fast` version
+and its test checks it against `Cargo.lock`. `crates/sharex-ui/src/sys/windows.rs` and `sys/linux_platform.rs` wrap
+GPUI's `Platform` trait: compare the trait with the old version, because a new method that has a default builds
+without being passed through.
+
+0.13.0 moved ShareX from Zed's GPUI (`gpui-pre`) to GPUI Fast. Its `App::open_window` opens the window on a later
+turn of the main thread and returns a task, which cancels the window when dropped: act on the window with
+`sharex_ui::when_open`, or `sharex_ui::open_detached` when only a failure matters, never `let _ =`. A single window kept
+in a global stores its handle from the build closure (`window.window_handle().downcast()`), so a second request that
+comes before the task has finished finds it. ShareX's copy of GPUI's Linux crate (`ShareX/gpui-pre-linux`) does not
+apply to GPUI Fast, whose Linux crate is `gpui-fast-linux`, so its patches went with it: see `STATUS.md`.
 
 A build and its tests don't show what the app looks like, so compare screenshots of the old and the new version after
 an upgrade. With 0.12.0 everything built and passed while the text in every text box was near black on the dark theme:

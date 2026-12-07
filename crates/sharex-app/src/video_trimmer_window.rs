@@ -56,9 +56,7 @@ pub fn show(file: Option<PathBuf>, task: TaskSettings, cx: &mut App) {
             view
         })
     });
-    if let Err(e) = opened {
-        log::error!("opening the Video trimmer failed: {e:#}");
-    }
+    sharex_ui::open_detached(opened, "Video trimmer", cx);
 }
 
 /// `MinimumSelection`: a millisecond, or the whole video when it is shorter.

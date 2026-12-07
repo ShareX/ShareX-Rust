@@ -52,9 +52,7 @@ pub fn show(file: Option<PathBuf>, cx: &mut App) {
             view
         })
     });
-    if let Err(e) = opened {
-        log::error!("opening the Video player failed: {e:#}");
-    }
+    sharex_ui::open_detached(opened, "Video player", cx);
 }
 
 /// `FormatTime`: `m:ss` as `mm:ss`, or `h:mm:ss` from an hour on.

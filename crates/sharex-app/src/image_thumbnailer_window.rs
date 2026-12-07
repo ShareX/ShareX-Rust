@@ -48,9 +48,11 @@ pub fn show(cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| ImageThumbnailerWindow::new(window, cx))
     });
-    if let Err(e) = opened {
-        log::error!("opening the Image thumbnailer window failed: {e:#}");
-    }
+    sharex_ui::when_open(opened, cx, move |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the Image thumbnailer window failed: {e:#}");
+        }
+    });
 }
 
 /// The image list and its selection (`Images` and the ListBox's multiple selection, `SetSelectedImages`).

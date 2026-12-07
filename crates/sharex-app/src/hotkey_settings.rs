@@ -120,6 +120,8 @@ pub fn open(cx: &mut App) {
         ..Default::default()
     };
     let result = cx.open_window(options, move |window, cx| {
+        // Kept as the window opens, so that a second request finds it open.
+        cx.global_mut::<OpenWindow>().0 = window.window_handle().downcast();
         window.set_window_title(&title);
         window.on_window_should_close(cx, closing);
         // The root takes the focus back when the focused control goes (the reset question's buttons), so Escape
@@ -135,10 +137,11 @@ pub fn open(cx: &mut App) {
             HotkeySettingsWindow { selected: None, capturing: None, capture_ended: None, seen_while_capturing: None, close_key_held: false, task_menu: None, confirm_reset: false, show_snippet: false, snippet_copied: false, focus: sharex_ui::focus::initial_focus(window, cx), language: sharex_l10n::language(), min_width }
         })
     });
-    match result {
-        Ok(handle) => cx.global_mut::<OpenWindow>().0 = Some(handle),
-        Err(e) => log::error!("{e:#}"),
-    }
+    sharex_ui::when_open(result, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("{e:#}");
+        }
+    });
 }
 
 /// Closing the window, by its caption's close button or Escape: the hotkeys are registered again and saved.

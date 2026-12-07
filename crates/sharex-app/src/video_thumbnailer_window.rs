@@ -105,9 +105,7 @@ pub fn show(task: TaskSettings, cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| VideoThumbnailerWindow::new(task, ffmpeg, options, window, cx))
     });
-    if let Err(e) = opened {
-        log::error!("opening the Video thumbnailer failed: {e:#}");
-    }
+    sharex_ui::open_detached(opened, "Video thumbnailer", cx);
 }
 
 /// A `NumericUpDown` of the window.

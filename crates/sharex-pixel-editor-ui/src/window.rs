@@ -203,8 +203,9 @@ impl Tracked {
     }
 }
 
-/// Opens a Pixel editor window where its settings say (`ApplySavedWindowState`), or centred on the host's screen.
-pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Result<WindowHandle<PixelEditorWindow>> {
+/// Opens a Pixel editor window where its settings say (`ApplySavedWindowState`), or centred on the host's screen. The
+/// window opens asynchronously (`sharex_ui::when_open`).
+pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHandle<PixelEditorWindow>>> {
     let file = SettingsFile::load(services.settings_file_path.as_deref());
     // GPUI's displays, or the monitors on X11, where GPUI has one display for all of them.
     let screens = sharex_ui::window_place::placement_screens(cx);

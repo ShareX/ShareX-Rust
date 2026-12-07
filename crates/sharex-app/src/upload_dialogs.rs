@@ -211,16 +211,13 @@ fn open(kind: Kind, task: TaskSettings, show_dont_show_again: bool, done: Option
     };
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        // Kept as the window opens, so that a second request finds it.
+        if kind == Kind::Clipboard {
+            cx.set_global(ClipboardWindow(window.window_handle().downcast::<UploadDialog>()));
+        }
         cx.new(|cx| UploadDialog { _done: done, ..UploadDialog::new(kind, task, show_dont_show_again, window, cx) })
     });
-    match result {
-        Ok(handle) => {
-            if kind == Kind::Clipboard {
-                cx.set_global(ClipboardWindow(Some(handle)));
-            }
-        }
-        Err(e) => log::error!("opening the upload dialog failed: {e:#}"),
-    }
+    sharex_ui::open_detached(result, "upload dialog", cx);
 }
 
 impl UploadDialog {
@@ -1232,7 +1229,7 @@ fn open_prompt(req: PromptRequest, cx: &mut App) {
         }
         cx.new(|cx| PromptDialog::new(req, reply_for_view, opened_for_view, window, cx))
     });
-    match result {
+    sharex_ui::when_open(result, cx, move |result, cx| match result {
         Ok(handle) => {
             opened.store(true, Ordering::Release);
             let _ = handle.update(cx, |_, window, _| window.activate_window());
@@ -1241,7 +1238,7 @@ fn open_prompt(req: PromptRequest, cx: &mut App) {
             log::error!("opening the custom uploader prompt dialog failed: {e:#}");
             reply_handle.send_unavailable();
         }
-    }
+    });
 }
 
 impl PromptDialog {

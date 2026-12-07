@@ -40,9 +40,11 @@ pub fn show(file: Option<PathBuf>, cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| MetadataWindow::new(state, window, cx))
     });
-    if let Err(e) = opened {
-        log::error!("opening the Metadata window failed: {e:#}");
-    }
+    sharex_ui::when_open(opened, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the Metadata window failed: {e:#}");
+        }
+    });
 }
 
 /// `MetadataEntry`: a value with the first `http://` or `https://` link in it, which the window shows as a link.

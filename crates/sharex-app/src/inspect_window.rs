@@ -135,9 +135,11 @@ pub fn show(cx: &mut App) {
             this
         })
     });
-    if let Err(e) = opened {
-        log::error!("opening the Inspect window failed: {e:#}");
-    }
+    sharex_ui::when_open(opened, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the Inspect window failed: {e:#}");
+        }
+    });
 }
 
 /// The Select window list's key for `sharex_ui::dismiss`.
@@ -1183,6 +1185,7 @@ fn pick_point(
         keyboard: None,
     });
     let displays = cx.displays();
+    let mut opening = Vec::new();
     for (index, monitor) in monitors.iter().enumerate() {
         let (x, y, w, h) = monitor.logical;
         let display = displays.iter().find(|d| {
@@ -1205,7 +1208,13 @@ fn pick_point(
             ..Default::default()
         };
         let s = state.clone();
-        let opened: anyhow::Result<WindowHandle<Picker>> = cx.open_window(options, move |window, cx| {
+        let task: gpui::Task<anyhow::Result<WindowHandle<Picker>>> = cx.open_window(options, move |window, cx| {
+            // The slot before the window's first frame, which GPUI draws as it opens: without it that frame has no
+            // backdrop and nothing asks for the next.
+            let any = window.window_handle();
+            s.update(cx, |st, _| {
+                st.slots.insert(any.window_id(), (index, any));
+            });
             let rect = monitor_rect(&s, index, cx);
             platform::make_menu_popup(window, index == focused, Some(rect), cx);
             sharex_ui::native::place_popup_exactly(window, rect);
@@ -1217,21 +1226,34 @@ fn pick_point(
             }
             s.clone()
         });
-        match opened {
-            Ok(handle) => {
-                let any: AnyWindowHandle = handle.into();
-                state.update(cx, |st, _| {
-                    st.slots.insert(any.window_id(), (index, any));
-                });
-            }
-            Err(e) => {
-                // Close the pickers already open and give the Inspect window back.
-                log::error!("opening the window picker failed: {e:#}");
-                state.update(cx, |st, cx| st.complete(None, cx));
-                return;
-            }
-        }
+        opening.push(task);
     }
+    // GPUI opens the windows asynchronously; each joins the picker as it opens.
+    cx.spawn(async move |cx| {
+        for task in opening {
+            let opened = task.await;
+            cx.update(|cx| match opened {
+                // The pick ended before this window opened: it goes, with the keyboard it may have taken.
+                Ok(handle) if state.read(cx).done.is_none() => {
+                    let keyboard = state.update(cx, |st, _| {
+                        st.slots.remove(&handle.window_id());
+                        st.keyboard.take()
+                    });
+                    if let Some(keyboard) = keyboard {
+                        keyboard.give_back();
+                    }
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    // Close the pickers already open and give the Inspect window back.
+                    log::error!("opening the window picker failed: {e:#}");
+                    state.update(cx, |st, cx| st.complete(None, cx));
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 /// A monitor's desktop rectangle as `make_menu_popup` takes it.

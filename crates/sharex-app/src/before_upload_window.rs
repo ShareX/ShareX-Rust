@@ -272,11 +272,13 @@ pub fn ask(info: Info, task: TaskSettings, cx: &mut App) -> async_channel::Recei
         });
         view
     });
-    if let Err(e) = opened {
-        // `completion.TrySetResult(false)`: no upload.
-        log::error!("opening the Before upload window failed: {e:#}");
-        let _ = reply.try_send(None);
-    }
+    sharex_ui::when_open(opened, cx, move |opened, _| {
+        if let Err(e) = opened {
+            // `completion.TrySetResult(false)`: no upload.
+            log::error!("opening the Before upload window failed: {e:#}");
+            let _ = reply.try_send(None);
+        }
+    });
     answer
 }
 

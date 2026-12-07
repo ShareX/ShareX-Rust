@@ -92,7 +92,7 @@ pub fn apply_after_capture(image: RgbaImage, task: &sharex_core::settings::TaskS
         let on_closed: OnClosed = Box::new(move |presets: Vec<ImageEffectPreset>, selected: usize, cx: &mut App| {
             apply_preset_index(image, &presets, selected as i32, random, cx, done);
         });
-        open_with(Mode::Editor, Some(shown), String::new(), (presets, settings.selected_image_effect_preset), target, None, Some(on_closed), cx);
+        open_with(Mode::Editor, Some(shown), String::new(), (presets, settings.selected_image_effect_preset), target, None, Some(on_closed), cx, |_, _| {});
         return;
     }
     apply_preset_index(image, &presets, settings.selected_image_effect_preset, random, cx, done);
@@ -201,11 +201,11 @@ fn open_file(path: &Path, task: Option<TaskSettings>, cx: &mut App) {
     match task {
         Some(task) if target_of(&task) == Target::Unsaved => {
             let image = task.image();
-            open_with(Mode::Tool, Some(img), file_path, (image.image_effect_presets, image.selected_image_effect_preset), Target::Unsaved, Some(task), None, cx);
+            open_with(Mode::Tool, Some(img), file_path, (image.image_effect_presets, image.selected_image_effect_preset), Target::Unsaved, Some(task), None, cx, |_, _| {});
         }
         task => {
             let presets = stored_presets(Target::Default, cx);
-            open_with(Mode::Tool, Some(img), file_path, presets, Target::Default, task, None, cx);
+            open_with(Mode::Tool, Some(img), file_path, presets, Target::Default, task, None, cx, |_, _| {});
         }
     }
 }
@@ -240,11 +240,11 @@ fn open_presets(hotkey: Option<usize>, import: Option<String>, cx: &mut App) {
     }
     let target = hotkey.map_or(Target::Default, Target::Hotkey);
     let presets = stored_presets(target, cx);
-    let handle = open_with(Mode::Presets, None, String::new(), presets, target, None, None, cx);
-    cx.set_global(PresetsWindow(handle));
-    if let (Some(handle), Some(json)) = (handle, import) {
-        let _ = handle.update(cx, |view, window, cx| view.import_preset(&json, window, cx));
-    }
+    open_with(Mode::Presets, None, String::new(), presets, target, None, None, cx, move |handle, cx| {
+        if let Some(json) = import {
+            let _ = handle.update(cx, |view, window, cx| view.import_preset(&json, window, cx));
+        }
+    });
 }
 
 /// `TaskHelpers.ImportImageEffect`: a `.sxie` package from the command line (`-ImageEffect`, which opening the file
@@ -285,6 +285,7 @@ fn enable_image_effects_box() -> crate::message_box::MessageBox {
 /// What runs when an Editor mode window closes: the presets as edited and the selected one.
 type OnClosed = Box<dyn FnOnce(Vec<ImageEffectPreset>, usize, &mut App)>;
 
+/// Opens the window in `mode`; GPUI opens it asynchronously, and `on_open` runs with it once it is open.
 #[allow(clippy::too_many_arguments)]
 fn open_with(
     mode: Mode,
@@ -295,7 +296,8 @@ fn open_with(
     task: Option<TaskSettings>,
     on_closed: Option<OnClosed>,
     cx: &mut App,
-) -> Option<gpui::WindowHandle<ImageEffectsWindow>> {
+    on_open: impl FnOnce(gpui::WindowHandle<ImageEffectsWindow>, &mut App) + 'static,
+) {
     // Width 1180, Height 760, MinWidth 1040, MinHeight 620, CenterScreen.
     let bounds = sharex_ui::window_place::centered(None, size(px(1180.0), px(760.0)), cx);
     let title = SharedString::from(tr(s::ImageEffectsWindow_Title));
@@ -312,20 +314,23 @@ fn open_with(
     let fallback = (presets.0.clone(), presets.1.max(0) as usize);
     let handed = pending.clone();
     let opened = cx.open_window(options, move |window, cx| {
+        if mode == Mode::Presets {
+            // Kept as the window opens, so that a second request finds it open.
+            cx.set_global(PresetsWindow(window.window_handle().downcast()));
+        }
         window.set_window_title(&title);
         let on_closed = handed.borrow_mut().take();
         cx.new(|cx| ImageEffectsWindow::new(mode, source, file_path, presets, target, task, on_closed, window, cx))
     });
-    match opened {
-        Ok(handle) => Some(handle),
+    sharex_ui::when_open(opened, cx, move |opened, cx| match opened {
+        Ok(handle) => on_open(handle, cx),
         Err(e) => {
             log::error!("opening the Image effects window failed: {e:#}");
             if let Some(on_closed) = pending.borrow_mut().take() {
                 on_closed(fallback.0, fallback.1, cx);
             }
-            None
         }
-    }
+    });
 }
 
 /// The preview: the image the selected preset made.

@@ -53,9 +53,11 @@ pub fn show(cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| AnimatedGifMakerWindow::new(window, cx))
     });
-    if let Err(e) = opened {
-        log::error!("opening the Animated GIF maker failed: {e:#}");
-    }
+    sharex_ui::when_open(opened, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the Animated GIF maker failed: {e:#}");
+        }
+    });
 }
 
 /// A number typed in the delay or repeat box: a whole number within `min..=max`, or nothing (the last value stays).

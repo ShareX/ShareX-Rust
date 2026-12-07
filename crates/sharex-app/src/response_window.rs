@@ -106,13 +106,16 @@ pub fn show(result: UploadResult, cx: &mut App) {
             cx.global_mut::<OpenResponseWindow>().0 = None;
             true
         });
+        // Kept as the window opens, so that a second request finds it.
+        cx.global_mut::<OpenResponseWindow>().0 = window.window_handle().downcast::<ResponseWindow>();
         cx.new(|cx| ResponseWindow::new(result, window, cx))
     });
 
-    match opened {
-        Ok(handle) => cx.global_mut::<OpenResponseWindow>().0 = Some(handle),
-        Err(e) => log::error!("opening the response window failed: {e:#}"),
-    }
+    sharex_ui::when_open(opened, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the response window failed: {e:#}");
+        }
+    });
 }
 
 /// Builds the formatted text shown in the Result tab (`ResponseWindow.BuildResultText`).

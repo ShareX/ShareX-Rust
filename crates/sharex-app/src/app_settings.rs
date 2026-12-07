@@ -781,7 +781,8 @@ pub fn open(cx: &mut App) {
     }
     integration::refresh(cx);
     cx.set_global(PersonalPathEdit { text: sharex_core::paths::read_personal_path_config(&sharex_core::paths::personal_path_config_file()), dirty: false });
-    match sharex_ui::settings::open_settings_window(tr(m::ApplicationSettingsWindow_WindowTitle), pages, |cx| crate::main_window::refresh(cx), cx) {
+    let opening = sharex_ui::settings::open_settings_window(tr(m::ApplicationSettingsWindow_WindowTitle), pages, |cx| crate::main_window::refresh(cx), cx);
+    sharex_ui::when_open(opening, cx, |opened, cx| match opened {
         Ok(handle) => {
             cx.set_global(OpenWindow(Some(handle)));
             // `Reload` and opening the Integration page read the startup state again (`RefreshStartWithWindows`).
@@ -817,7 +818,7 @@ pub fn open(cx: &mut App) {
             });
         }
         Err(e) => log::error!("{e:#}"),
-    }
+    });
 }
 
 #[cfg(test)]

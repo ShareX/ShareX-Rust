@@ -396,11 +396,13 @@ pub fn show(
             }
         }), window, cx))
     });
-    if let Err(e) = opened {
-        // The reference continues without the window when it can't open (`completed(new AfterCaptureWindowResult(false, null))`
-        // drops the capture).
-        log::error!("opening the After capture window failed: {e:#}");
-    }
+    sharex_ui::when_open(opened, cx, |opened, _| {
+        if let Err(e) = opened {
+            // The reference continues without the window when it can't open (`completed(new AfterCaptureWindowResult(false, null))`
+            // drops the capture).
+            log::error!("opening the After capture window failed: {e:#}");
+        }
+    });
 }
 
 /// `AfterCaptureWindowIntegration.Show` for an already-saved recording or file (`file_path` set, no in-memory image).
@@ -443,12 +445,14 @@ pub fn show_file(
         });
         view
     });
-    if let Err(e) = opened {
-        log::error!("opening the After capture window for file failed: {e:#}");
-        if let Some(cb) = on_close.borrow_mut().take() {
-            cb(None, cx);
+    sharex_ui::when_open(opened, cx, move |opened, cx| {
+        if let Err(e) = opened {
+            log::error!("opening the After capture window for file failed: {e:#}");
+            if let Some(cb) = on_close.borrow_mut().take() {
+                cb(None, cx);
+            }
         }
-    }
+    });
 }
 
 /// `WindowStartupLocation="CenterScreen"` on the screen under the pointer (`PlaceOnCursorScreen`): centred in that

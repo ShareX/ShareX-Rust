@@ -217,10 +217,12 @@ pub fn show(task: TaskSettings, continued: impl FnOnce(TaskSettings, &mut App) +
         }
         cx.new(|_| QuickTaskMenuWindow { menu })
     });
-    if let Err(e) = opened {
-        // The capture is dropped, as when the C# menu's window closes without a choice.
-        log::error!("opening the Quick task menu failed: {e:#}");
-    }
+    sharex_ui::when_open(opened, cx, |opened, _| {
+        if let Err(e) = opened {
+            // The capture is dropped, as when the C# menu's window closes without a choice.
+            log::error!("opening the Quick task menu failed: {e:#}");
+        }
+    });
 }
 
 /// The menu window's size in device pixels at `scale`: exactly the menu (it casts no shadow). The height is the

@@ -32,7 +32,7 @@
 //! after, so Linux lays it out as Windows and C# do.
 
 use crate::bidi::has_right_to_left;
-use gpui::{FontId, FontRun, GlyphId, LineLayout, ShapedGlyph, ShapedRun, point, px};
+use gpui::{FontId, FontRun, GlyphId, LineLayout, ShapedGlyph, ShapedGlyphs, ShapedRun, point, px};
 use unicode_bidi::{BidiClass, BidiInfo, Level, bidi_class};
 
 /// U+200E LEFT-TO-RIGHT MARK: a strong left-to-right character with no glyph and no advance.
@@ -98,7 +98,7 @@ pub fn without_marks(text: &str, marks: &[usize], layout: LineLayout) -> LineLay
                     Some(ShapedGlyph { index: glyph.index - before * LRM.len(), ..glyph })
                 })
                 .collect();
-            (!glyphs.is_empty()).then_some(ShapedRun { font_id: run.font_id, glyphs })
+            (!glyphs.is_empty()).then_some(ShapedRun { font_id: run.font_id, glyphs: ShapedGlyphs::from_vec(glyphs) })
         })
         .collect();
     LineLayout { runs, len: text.len(), ..layout }
@@ -186,7 +186,7 @@ pub fn reorder(text: &str, layout: LineLayout, design_advance: impl Fn(FontId, G
             let glyph = ShapedGlyph { position: point(px(glyph_x), glyph.position.y), ..glyph.clone() };
             match runs.last_mut() {
                 Some(run) if run.font_id == *font_id => run.glyphs.push(glyph),
-                _ => runs.push(ShapedRun { font_id: *font_id, glyphs: vec![glyph] }),
+                _ => runs.push(ShapedRun { font_id: *font_id, glyphs: ShapedGlyphs::from_vec(vec![glyph]) }),
             }
         }
         x += cluster.width;
@@ -453,10 +453,10 @@ mod tests {
             ascent: px(18.0),
             descent: px(5.0),
             runs: vec![
-                ShapedRun { font_id: FontId(0), glyphs: vec![glyph(0, 0.0), glyph(1, 10.0), glyph(2, 20.0)] },
+                ShapedRun { font_id: FontId(0), glyphs: ShapedGlyphs::from_vec(vec![glyph(0, 0.0), glyph(1, 10.0), glyph(2, 20.0)]) },
                 ShapedRun {
                     font_id: FontId(1),
-                    glyphs: vec![glyph(3, 25.0), glyph(5, 35.0), glyph(7, 45.0), glyph(9, 50.0)],
+                    glyphs: ShapedGlyphs::from_vec(vec![glyph(3, 25.0), glyph(5, 35.0), glyph(7, 45.0), glyph(9, 50.0)]),
                 },
             ],
             len: text.len(),
@@ -515,10 +515,10 @@ mod tests {
             runs: vec![
                 ShapedRun {
                     font_id: FONT,
-                    glyphs: vec![glyph(0, 0.0), glyph(3, 0.0), glyph(5, 8.0), glyph(6, 12.0), glyph(7, 16.0), glyph(8, 20.0)],
+                    glyphs: ShapedGlyphs::from_vec(vec![glyph(0, 0.0), glyph(3, 0.0), glyph(5, 8.0), glyph(6, 12.0), glyph(7, 16.0), glyph(8, 20.0)]),
                 },
-                ShapedRun { font_id: FontId(1), glyphs: vec![glyph(9, 20.0)] },
-                ShapedRun { font_id: FONT, glyphs: vec![glyph(12, 25.0)] },
+                ShapedRun { font_id: FontId(1), glyphs: ShapedGlyphs::from_vec(vec![glyph(9, 20.0)]) },
+                ShapedRun { font_id: FONT, glyphs: ShapedGlyphs::from_vec(vec![glyph(12, 25.0)]) },
             ],
             len: text.len() + 6,
         };

@@ -205,14 +205,18 @@ fn open(image: Arc<RgbaImage>, settings: PrintSettings, preview_only: bool, owne
         window.activate_window();
         cx.new(|cx| PrintWindow::new(image, settings, preview_only, placement, view_lock, window, cx))
     });
-    match opened {
-        Ok(_) => {
-            if let Some(lock) = &lock {
+    sharex_ui::when_open(opened, cx, move |opened, cx| match opened {
+        // Not when the window closed again before this ran: its close released nothing, and the owner would stay
+        // disabled.
+        Ok(handle) => {
+            if let Some(lock) = &lock
+                && handle.update(cx, |_, _, _| ()).is_ok()
+            {
                 lock.hold();
             }
         }
         Err(e) => log::error!("opening the Print window failed: {e:#}"),
-    }
+    });
 }
 
 pub struct PrintWindow {
@@ -581,9 +585,11 @@ pub fn show_preview(image: Arc<RgbaImage>, settings: PrintSettings, owner: share
         window.set_window_title(&title);
         cx.new(|_| PrintPreview { image, settings, page: render, size: (pw, ph) })
     });
-    if let Err(e) = opened {
-        log::error!("opening the print preview failed: {e:#}");
-    }
+    sharex_ui::when_open(opened, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the print preview failed: {e:#}");
+        }
+    });
 }
 
 pub struct PrintPreview {

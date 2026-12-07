@@ -1510,6 +1510,8 @@ fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, pl
     let fallback = is_layer.then(|| config.clone());
     let config = Arc::new(config);
     let opened = cx.open_window(options, move |window, cx| {
+        // Kept as the window opens, so the next notification replaces this one from then on.
+        cx.default_global::<NotificationGlobal>().window = window.window_handle().downcast::<NotificationWindow>();
         crate::platform::note_opened_without_focus(window, cx);
         // Desktop pixels: on Windows GPUI's popup is turned into a plain popup at this exact place, and the pointer
         // is checked against the card's part of it.
@@ -1538,8 +1540,8 @@ fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, pl
             view
         })
     });
-    match opened {
-        Ok(handle) => cx.default_global::<NotificationGlobal>().window = Some(handle),
+    sharex_ui::when_open(opened, cx, move |opened, cx| match opened {
+        Ok(_) => {}
         Err(e) => {
             let (fall_back, remember_refused) = fallback_action(fallback.is_some(), crate::sys::layer_toast::unsupported(&e));
             if remember_refused {
@@ -1559,7 +1561,7 @@ fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, pl
                 show_system(config, generation, cx);
             }
         }
-    }
+    });
 }
 
 pub struct NotificationWindow {

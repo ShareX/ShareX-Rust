@@ -264,9 +264,11 @@ pub fn show(cx: &mut App) {
         view.update(cx, |v, cx| v.refresh(window, cx));
         view
     });
-    if let Err(e) = opened {
-        log::error!("opening the clipboard viewer failed: {e:#}");
-    }
+    sharex_ui::when_open(opened, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the clipboard viewer failed: {e:#}");
+        }
+    });
 }
 
 /// One read for the worker, which does them one at a time in the order they were asked.

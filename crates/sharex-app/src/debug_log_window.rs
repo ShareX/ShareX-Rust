@@ -45,12 +45,15 @@ pub fn show(cx: &mut App) {
     };
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        // Kept as the window opens, so a second request after it finds it open.
+        cx.global_mut::<OpenDebugLogWindow>().0 = window.window_handle().downcast();
         cx.new(|cx| DebugLogWindow::new(window, cx))
     });
-    match opened {
-        Ok(handle) => cx.global_mut::<OpenDebugLogWindow>().0 = Some(handle),
-        Err(e) => log::error!("opening the debug log window failed: {e:#}"),
-    }
+    sharex_ui::when_open(opened, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the debug log window failed: {e:#}");
+        }
+    });
 }
 
 pub struct DebugLogWindow {

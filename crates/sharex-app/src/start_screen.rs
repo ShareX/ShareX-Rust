@@ -325,13 +325,15 @@ pub fn show(on_closed: impl FnOnce(&mut App) + 'static, cx: &mut App) {
         window.focus(&focus, cx);
         view
     });
-    if let Err(e) = opened {
-        log::error!("opening the start screen failed: {e:#}");
-        // Without the window, ShareX still starts, and the start screen comes again next time.
-        if let Some(f) = fallback.borrow_mut().take() {
-            f(cx);
+    sharex_ui::when_open(opened, cx, move |opened, cx| {
+        if let Err(e) = opened {
+            log::error!("opening the start screen failed: {e:#}");
+            // Without the window, ShareX still starts, and the start screen comes again next time.
+            if let Some(f) = fallback.borrow_mut().take() {
+                f(cx);
+            }
         }
-    }
+    });
 }
 
 /// `OnClosed`: turns both first-run prompts off, saves, and lets ShareX start. Runs once.

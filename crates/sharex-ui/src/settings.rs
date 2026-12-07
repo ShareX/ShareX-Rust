@@ -2200,13 +2200,14 @@ fn status_banner(text: String, busy: Option<std::time::Duration>, p: &sharex_the
 const SETTINGS_MIN_HEIGHT: f32 = 600.0;
 
 /// Opens a settings window (`WindowStartupLocation.CenterScreen`, 950x720, normal title bar). Its width, and its
-/// minimum width, is `ShareX.Density.Settings.WindowWidth` (950 at the default spacing).
+/// minimum width, is `ShareX.Density.Settings.WindowWidth` (950 at the default spacing). The window opens
+/// asynchronously ([`crate::when_open`]).
 pub fn open_settings_window(
     title: &str,
     pages: impl Fn(&App) -> Vec<Page> + 'static,
     on_change: impl Fn(&mut App) + 'static,
     cx: &mut App,
-) -> anyhow::Result<gpui::WindowHandle<SettingsView>> {
+) -> gpui::Task<anyhow::Result<gpui::WindowHandle<SettingsView>>> {
     let width = Theme::get(cx).density.settings_window_width;
     let bounds = crate::window_place::centered(None, gpui::size(px(width), px(720.0)), cx);
     let title = SharedString::from(title.to_string());
@@ -2217,11 +2218,10 @@ pub fn open_settings_window(
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
-    let handle = cx.open_window(options, move |window, cx| {
+    cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         cx.new(|cx| SettingsView::new(pages, on_change, window, cx))
-    })?;
-    Ok(handle)
+    })
 }
 
 /// Follows a change of the settings windows spacing in an open settings window (`Width` and `MinWidth` are

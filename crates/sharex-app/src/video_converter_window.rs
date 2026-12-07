@@ -90,9 +90,7 @@ pub fn show(file: Option<PathBuf>, task: TaskSettings, cx: &mut App) {
             view
         })
     });
-    if let Err(e) = opened {
-        log::error!("opening the Video converter failed: {e:#}");
-    }
+    sharex_ui::open_detached(opened, "Video converter", cx);
 }
 
 pub struct VideoConverterWindow {

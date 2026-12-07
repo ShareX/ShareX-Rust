@@ -2151,23 +2151,40 @@ fn start_with(
     let wayland = session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref());
     let mut style = overlay_style(std::env::consts::OS, wayland);
     let x_screens = displays_are_x_screens(std::env::consts::OS, wayland);
-    for (position, index) in overlay_open_order(style, monitors.len(), cursor_monitor).into_iter().enumerate() {
-        let monitor = &monitors[index];
-        let display = matched[index].map(|i| &displays[i]);
-        let bounds = overlay_bounds(monitor.logical, display.map(|d| d.bounds()), x_screens);
-        // Layer surfaces: the output's logical size (`monitor.logical`, never 0x0). GPUI's `wl_output` bounds use
-        // the integer scale, so under a fractional scale `monitor.logical` is the real logical rect.
-        let layer_bounds = {
-            let (x, y, w, h) = monitor.logical;
-            Bounds::new(point(px(x), px(y)), size(px(w.max(1.0)), px(h.max(1.0))))
-        };
-        let display_id = display.map(|d| d.id());
-        let focus = index == cursor_monitor;
-        let open = |style: OverlayStyle, cx: &mut App| -> anyhow::Result<WindowHandle<RegionCapture>> {
-            let options = overlay_window_options(style, if style == OverlayStyle::LayerShell { layer_bounds } else { bounds }, display_id, focus);
-            let state_for_window = state.clone();
-            sharex_capture::without_open_animation(|| {
+    // Each overlay: its monitor, the bounds of a window and of a layer surface, its display and whether it is the one
+    // under the pointer, which takes the keyboard.
+    let overlays: Vec<(usize, Bounds<Pixels>, Bounds<Pixels>, Option<gpui::DisplayId>, bool)> = overlay_open_order(style, monitors.len(), cursor_monitor)
+        .into_iter()
+        .map(|index| {
+            let monitor = &monitors[index];
+            let display = matched[index].map(|i| &displays[i]);
+            let bounds = overlay_bounds(monitor.logical, display.map(|d| d.bounds()), x_screens);
+            // Layer surfaces: the output's logical size (`monitor.logical`, never 0x0). GPUI's `wl_output` bounds use
+            // the integer scale, so under a fractional scale `monitor.logical` is the real logical rect.
+            let layer_bounds = {
+                let (x, y, w, h) = monitor.logical;
+                Bounds::new(point(px(x), px(y)), size(px(w.max(1.0)), px(h.max(1.0))))
+            };
+            (index, bounds, layer_bounds, display.map(|d| d.id()), index == cursor_monitor)
+        })
+        .collect();
+    let monitor_count = monitors.len();
+    // GPUI opens each window asynchronously, so the overlays open one after another in a task, with the open animation
+    // off until the last has opened.
+    let animation = sharex_capture::open_animation_off();
+    cx.spawn(async move |cx| {
+        let _animation = animation;
+        for (position, (index, bounds, layer_bounds, display_id, focus)) in overlays.into_iter().enumerate() {
+            let open = |style: OverlayStyle, cx: &mut App| -> gpui::Task<anyhow::Result<WindowHandle<RegionCapture>>> {
+                let options = overlay_window_options(style, if style == OverlayStyle::LayerShell { layer_bounds } else { bounds }, display_id, focus);
+                let state_for_window = state.clone();
                 cx.open_window(options, move |window, cx| {
+                    // The slot before the window's first frame, which GPUI draws as it opens: without it that frame
+                    // is empty and nothing asks for the next.
+                    let any = window.window_handle();
+                    state_for_window.update(cx, |s, _| {
+                        s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layers: AnnotationLayers::default(), layer_dirty: true, dim: None, stale: Vec::new(), magnifier: Default::default(), toolbar_bounds: Default::default(), fps: Default::default(), profiled: false });
+                    });
                     // macOS: the whole display, menu bar included, not the part below it (#1505).
                     sharex_ui::native::cover_screen(window, cx);
                     if overlay_takes_keys(style, focus) {
@@ -2181,54 +2198,67 @@ fn start_with(
                     }
                     state_for_window.clone()
                 })
-            })
-        };
-        let opened = match open(style, cx) {
-            Err(e) if style == OverlayStyle::LayerShell && position == 0 && layer_shell_unsupported(&e) => {
+            };
+            let mut opened = cx.update(|cx| open(style, cx)).await;
+            if let Err(e) = &opened
+                && style == OverlayStyle::LayerShell
+                && position == 0
+                && layer_shell_unsupported(e)
+            {
                 // A compositor without wlr-layer-shell (GNOME): every overlay becomes a normal window, so the
                 // capture is never half layer-shell and half toplevel.
                 eprintln!("layer-shell overlay unavailable ({e}); falling back to normal windows");
                 style = OverlayStyle::Windowed;
-                open(style, cx)
+                opened = cx.update(|cx| open(style, cx)).await;
             }
-            other => other,
-        };
-        let handle = match opened {
-            Ok(h) => h,
-            Err(e) => {
-                let (opened, keyboard) = state.update(cx, |s, _| (s.slots.drain().map(|(_, slot)| slot.handle).collect::<Vec<AnyWindowHandle>>(), s.keyboard.take()));
-                for h in opened {
-                    let _ = h.update(cx, |_, window, _| window.remove_window());
+            let opened = cx.update(|cx| match opened {
+                // The capture ended (Escape on an overlay already open) before this one opened: it goes, with the
+                // keyboard it may have taken as it opened.
+                Ok(handle) if state.read(cx).completion.is_none() => {
+                    let keyboard = state.update(cx, |s, _| {
+                        s.slots.remove(&handle.window_id());
+                        s.keyboard.take()
+                    });
+                    if let Some(keyboard) = keyboard {
+                        keyboard.give_back();
+                    }
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                    false
                 }
-                if let Some(keyboard) = keyboard {
-                    keyboard.give_back();
+                Ok(_) => {
+                    sharex_capture::profile::mark_with(|| format!("region: overlay {index} opened"));
+                    true
                 }
-                if state.read(cx).options.active_monitor_mode {
-                    sharex_capture::clip_cursor(None);
+                // The overlays already open close, and `done` hears that nothing was captured.
+                Err(e) => {
+                    eprintln!("region capture failed: opening the overlay of monitor {index}: {e:#}");
+                    sharex_capture::profile::finish("region capture failed");
+                    state.update(cx, |s, cx| s.cancel(cx));
+                    false
                 }
-                return Err(e);
+            });
+            if !opened {
+                return;
             }
-        };
-        let any: AnyWindowHandle = handle.into();
-        state.update(cx, |s, _| {
-            s.slots.insert(any.window_id(), Slot { monitor: index, handle: any, layers: AnnotationLayers::default(), layer_dirty: true, dim: None, stale: Vec::new(), magnifier: Default::default(), toolbar_bounds: Default::default(), fps: Default::default(), profiled: false });
+        }
+        cx.update(|cx| {
+            sharex_capture::profile::expect_frames(monitor_count);
+            // A compositor can close one overlay by itself (layer surface `closed`: monitor unplugged, session
+            // locked). That would strand the other overlays and never call `done`, so it cancels the whole capture.
+            // Registered after the windows are open so that a failed open does not trigger it; `finish` takes
+            // `completion` first, so the closes it causes itself are ignored.
+            let watched = state.downgrade();
+            let subscription = cx.on_window_closed(move |cx, id| {
+                let _ = watched.update(cx, |s, cx| {
+                    if s.completion.is_some() && s.slots.contains_key(&id) {
+                        s.cancel(cx);
+                    }
+                });
+            });
+            state.update(cx, |s, _| s.close_watch = Some(subscription));
         });
-        sharex_capture::profile::mark_with(|| format!("region: overlay {index} opened"));
-    }
-    sharex_capture::profile::expect_frames(monitors.len());
-    // A compositor can close one overlay by itself (layer surface `closed`: monitor unplugged, session locked).
-    // That would strand the other overlays and never call `done`, so it cancels the whole capture. Registered after
-    // the windows are open so that the cleanup above does not trigger it; `finish` takes `completion` first, so
-    // the closes it causes itself are ignored.
-    let watched = state.downgrade();
-    let subscription = cx.on_window_closed(move |cx, id| {
-        let _ = watched.update(cx, |s, cx| {
-            if s.completion.is_some() && s.slots.contains_key(&id) {
-                s.cancel(cx);
-            }
-        });
-    });
-    state.update(cx, |s, _| s.close_watch = Some(subscription));
+    })
+    .detach();
     Ok(())
 }
 

@@ -88,15 +88,16 @@ pub fn show(providers: Vec<Provider>, cx: &mut App) {
     };
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        // Kept as the window opens, so that a second request closes this one.
+        cx.global_mut::<OpenRemoteStorageBrowser>().0 = window.window_handle().downcast::<RemoteStorageBrowserWindow>();
         cx.new(|cx| RemoteStorageBrowserWindow::new(providers, proxy, window, cx))
     });
-    match opened {
+    sharex_ui::when_open(opened, cx, |opened, cx| match opened {
         Ok(handle) => {
-            cx.global_mut::<OpenRemoteStorageBrowser>().0 = Some(handle);
             let _ = handle.update(cx, |this, window, cx| this.browse(this.provider().root_path(), window, cx));
         }
         Err(e) => log::error!("opening the remote storage browser failed: {e:#}"),
-    }
+    });
 }
 
 pub struct RemoteStorageBrowserWindow {

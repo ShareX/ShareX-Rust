@@ -66,9 +66,11 @@ pub fn show(files: Vec<PathBuf>, cx: &mut App) {
             view
         })
     });
-    if let Err(e) = opened {
-        log::error!("opening the Image converter window failed: {e:#}");
-    }
+    sharex_ui::when_open(opened, cx, move |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the Image converter window failed: {e:#}");
+        }
+    });
 }
 
 /// `OutputFormatOptions`, in `ImageConverterOutputFormat` order.

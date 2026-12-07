@@ -48,13 +48,16 @@ pub fn show(cx: &mut App) {
         ..Default::default()
     };
     let opened = cx.open_window(options, move |window, cx| {
+        // Kept as the window opens, so that a second request finds it open.
+        cx.global_mut::<OpenWindow>().0 = window.window_handle().downcast();
         window.set_window_title(&title);
         cx.new(|cx| DisplayDiagnosticsWindow::new(window, cx))
     });
-    match opened {
-        Ok(handle) => cx.global_mut::<OpenWindow>().0 = Some(handle),
-        Err(e) => log::error!("opening the display diagnostics window failed: {e:#}"),
-    }
+    sharex_ui::when_open(opened, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the display diagnostics window failed: {e:#}");
+        }
+    });
 }
 
 pub struct DisplayDiagnosticsWindow {

@@ -528,6 +528,8 @@ fn open(cx: &mut App) {
     };
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        // Kept as the window opens, so a second request after it finds it open.
+        cx.default_global::<OpenToolbar>().bar = window.window_handle().downcast::<ActionsToolbarWindow>();
         // A plain popup without Windows 11's frame, activated (`Activate()`), where GPUI placed it.
         crate::platform::make_popup(window, true, None, topmost, cx);
         // On top, or at the normal level so other windows can cover it: on macOS the floating level, as after Stay
@@ -565,9 +567,8 @@ fn open(cx: &mut App) {
             }
         })
     });
-    match opened {
+    sharex_ui::when_open(opened, cx, move |opened, cx| match opened {
         Ok(h) => {
-            cx.default_global::<OpenToolbar>().bar = Some(h);
             // `OnOpened`: placed at exactly these desktop pixels (after this event, like every move), so moves are
             // clamped and saved from now on.
             let _ = h.update(cx, |view, window, cx| {
@@ -586,7 +587,7 @@ fn open(cx: &mut App) {
             });
         }
         Err(e) => log::error!("opening the actions toolbar failed: {e:#}"),
-    }
+    });
 }
 
 impl ActionsToolbarWindow {
@@ -775,7 +776,12 @@ impl ActionsToolbarWindow {
             app_id: Some("ShareX".into()),
             ..Default::default()
         };
+        // Showing from now on, so a close before the window has opened takes it away again.
+        self.tooltip_shown = true;
+        let epoch = self.hover_epoch;
         let opened = cx.open_window(options, move |window, cx| {
+            // Kept as the window opens, so the next tooltip and the bar's close find it.
+            cx.default_global::<OpenToolbar>().tooltip = window.window_handle().downcast::<TooltipWindow>();
             crate::platform::note_opened_without_focus(window, cx);
             // A plain popup without the Windows 11 frame, where GPUI placed it; it never takes the focus. Its exact
             // place and size follow after this event.
@@ -783,19 +789,33 @@ impl ActionsToolbarWindow {
             let content = Some(sharex_ui::tooltip::Tooltip::content_styled(text, style, window, cx));
             cx.new(|_| TooltipWindow { content })
         });
-        match opened {
-            Ok(t) => {
-                cx.default_global::<OpenToolbar>().tooltip = Some(t);
-                match physical {
-                    Some(rect) => {
-                        let native = t.update(cx, |_, window, _| crate::platform::native_handle(window)).unwrap_or(0);
-                        self.show_tooltip_later(native, rect, cx);
+        cx.spawn(async move |this, cx| {
+            let opened = opened.await;
+            cx.update(|cx| {
+                let t = match opened {
+                    Ok(t) => t,
+                    Err(e) => {
+                        log::warn!("opening a toolbar tooltip failed: {e:#}");
+                        let _ = this.update(cx, |view, _| view.tooltip_shown = false);
+                        return;
                     }
-                    None => self.tooltip_shown = true,
+                };
+                // The pointer left, or the bar closed, before the window opened.
+                if !this.update(cx, |view, _| view.tooltip_shown && view.hover_epoch == epoch).unwrap_or(false) {
+                    let tooltip = &mut cx.default_global::<OpenToolbar>().tooltip;
+                    if *tooltip == Some(t) {
+                        *tooltip = None;
+                    }
+                    let _ = t.update(cx, |_, window, _| window.remove_window());
+                    return;
                 }
-            }
-            Err(e) => log::warn!("opening a toolbar tooltip failed: {e:#}"),
-        }
+                if let Some(rect) = physical {
+                    let native = t.update(cx, |_, window, _| crate::platform::native_handle(window)).unwrap_or(0);
+                    crate::sys::show_popup_at(native, Some(rect), false);
+                }
+            });
+        })
+        .detach();
     }
 
     /// Shows the tooltip window at `rect` after this event, unless the tooltip was closed or replaced meanwhile.

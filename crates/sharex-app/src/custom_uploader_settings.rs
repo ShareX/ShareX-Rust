@@ -322,6 +322,8 @@ pub fn open(cx: &mut App) {
     };
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        // Kept as the window opens, so a second request after it finds it open.
+        cx.global_mut::<OpenWindow>().0 = window.window_handle().downcast();
         window.on_window_should_close(cx, closing);
         cx.new(|cx| {
             let search = cx.new(|cx| InputState::new(window, cx));
@@ -351,10 +353,11 @@ pub fn open(cx: &mut App) {
             view
         })
     });
-    match result {
-        Ok(handle) => cx.global_mut::<OpenWindow>().0 = Some(handle),
-        Err(e) => log::error!("{e:#}"),
-    }
+    sharex_ui::when_open(result, cx, |result, _| {
+        if let Err(e) = result {
+            log::error!("{e:#}");
+        }
+    });
 }
 
 /// The uploader the window opens on: the image uploader's, within the list; none when the list is empty.
