@@ -1604,7 +1604,7 @@ impl CustomUploaderSettings {
                             .child(group(
                                 tr(m::CustomUploaderSettingsWindow_Result),
                                 text_area(result, 90.0, cx)
-                                    .child(sharex_ui::text_area::clipped_wrapping(gpui::component::Size::XSmall, sharex_ui::text_menu::textarea(mono(Textarea::new(result).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_Result)).readonly(true)), result).variables(self.syntax_menu(SyntaxTarget::SyntaxTestResult, cx))))
+                                    .child(sharex_ui::text_area::clipped_wrapping(gpui::component::Size::XSmall, result, sharex_ui::text_menu::textarea(mono(Textarea::new(result).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_Result)).readonly(true)), result).variables(self.syntax_menu(SyntaxTarget::SyntaxTestResult, cx)), cx))
                                     .into_any_element(),
                             )),
                     )

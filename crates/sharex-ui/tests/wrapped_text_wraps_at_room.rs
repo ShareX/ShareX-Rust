@@ -55,17 +55,20 @@ fn wrapping_states(code: &str) -> Vec<(String, usize)> {
         let line = code[line_start..].lines().next().unwrap_or_default();
         // The statement may start a few lines up (`let x = cx.new(|cx| {` then the state on its own lines).
         let name = state_name(line).or_else(|| code[..line_start].lines().rev().take(4).find_map(state_name));
-        if let Some(name) = name {
-            states.push((name.to_string(), code[..at].lines().count()));
-        }
+        // A state made where it is stored (`RowControl::Lines(cx.new(…))`) has no name: its file must use a wrapper.
+        states.push((name.unwrap_or(UNNAMED).to_string(), code[..at].lines().count()));
     }
     states
 }
 
-/// Whether the text at `at` is inside the argument list of a call to one of `calls`.
+/// The name given to a state made without one.
+const UNNAMED: &str = "?";
+
+/// Whether the text at `at` is inside the argument list of a call to one of the wrappers, and a `text_area_box` is
+/// told that its text area wraps (its fourth argument, `wraps`, is `true`).
 fn inside(source: &str, at: usize, calls: &[&str]) -> bool {
     let before = &source[..at];
-    let Some(start) = calls.iter().filter_map(|w| before.rfind(w).map(|i| i + w.len())).max() else {
+    let Some((start, call)) = calls.iter().filter_map(|w| before.rfind(w).map(|i| (i + w.len(), *w))).max() else {
         return false;
     };
     let mut depth = 1i32;
@@ -79,7 +82,28 @@ fn inside(source: &str, at: usize, calls: &[&str]) -> bool {
             return false;
         }
     }
-    true
+    call != "text_area_box(" || argument(source, start, 3).is_some_and(|a| a == "true")
+}
+
+/// The `n`th argument (from 0) of the call whose argument list starts at `start`, trimmed.
+fn argument(source: &str, start: usize, n: usize) -> Option<&str> {
+    let (mut depth, mut index, mut from) = (0i32, 0, start);
+    for (i, c) in source[start..].char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth == 0 => return (index == n).then(|| source[from..start + i].trim()),
+            ')' | ']' | '}' => depth -= 1,
+            ',' if depth == 0 => {
+                if index == n {
+                    return Some(source[from..start + i].trim());
+                }
+                index += 1;
+                from = start + i + 1;
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether the text area made at `at` is drawn through a wrapper: inside one there, or bound to a name
@@ -112,6 +136,17 @@ fn wrapping_states_are_found_by_their_statement() {
     let code = "let a = cx.new(|cx| x(TextareaState::new(window, cx)));\nlet b = cx.new(|cx| x(TextareaState::new(window, cx).soft_wrap(false)));\nlet c = cx.new(|cx| {\n    x(\n        TextareaState::new(window, cx)\n            .soft_wrap(true),\n    )\n});";
     let names: Vec<String> = wrapping_states(code).into_iter().map(|(n, _)| n).collect();
     assert_eq!(names, ["a", "c"]);
+    assert_eq!(wrapping_states("Row::Lines(cx.new(|cx| x(TextareaState::new(window, cx))))").len(), 1);
+}
+
+#[test]
+fn a_text_area_box_counts_only_when_told_it_wraps() {
+    let code = "text_area_box(&s, Top, size, true, enabled, &p, Textarea::new(&s), cx)";
+    assert!(inside(code, code.find("Textarea::new").unwrap(), WRAPS));
+    let code = "text_area_box(&s, Top, size, false, enabled, &p, Textarea::new(&s), cx)";
+    assert!(!inside(code, code.find("Textarea::new").unwrap(), WRAPS));
+    let code = "text_area::wrap_room(&s, f(Textarea::new(&s)), cx)";
+    assert!(inside(code, code.find("Textarea::new").unwrap(), WRAPS));
 }
 
 #[test]
@@ -136,6 +171,12 @@ fn every_wrapping_text_area_wraps_at_its_room() {
             checked += 1;
             // Each `Textarea::new` of this state, by name, inside one of the wrappers.
             let mut drawn = false;
+            if name == UNNAMED {
+                if !WRAPS.iter().any(|w| code.contains(w)) {
+                    missing.push(format!("{rel}:{line}: a wrapping state is drawn without text_area::wrap_room"));
+                }
+                continue;
+            }
             for (at, ctor) in code.match_indices("Textarea::new(") {
                 let arg_start = at + ctor.len();
                 let Some(len) = code[arg_start..].find(')') else { continue };

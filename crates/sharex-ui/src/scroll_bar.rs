@@ -1882,6 +1882,10 @@ mod tests {
         let [vertical, horizontal, _] = layout(v, c, true, true);
         assert_eq!(vertical.map(|b| b.right()), Some(viewport.right() - px(10.0)));
         assert_eq!(horizontal, None);
+        // `clipped_wrapping`: the clip's editor padding comes off as well, so the bar lies at the clip's edge.
+        let (v, c) = text_area_geometry(viewport, content, false, Some((px(4.0), px(0.0))), crate::text_area::WRAP_MARGIN);
+        let [vertical, _, _] = layout(v, c, true, true);
+        assert_eq!(vertical.map(|b| b.right()), Some(viewport.right() - px(4.0) - px(10.0)));
     }
 
     mod wheel {

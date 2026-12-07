@@ -376,7 +376,7 @@ impl Render for QrCodeWindow {
             .px(px(8.0 - f32::from(gpui::component::Size::XSmall.input_px())))
             .py(px(6.0))
             .relative()
-            .child(sharex_ui::text_area::clipped_wrapping(gpui::component::Size::XSmall, sharex_ui::text_links::ctrl_click(
+            .child(sharex_ui::text_area::clipped_wrapping(gpui::component::Size::XSmall, &self.text, sharex_ui::text_links::ctrl_click(
                 "qr-content-links",
                 &self.text,
                 sharex_ui::text_menu::textarea(
@@ -389,7 +389,7 @@ impl Render for QrCodeWindow {
                 |url, _, _| sharex_core::shell::open_url(url),
                 window,
                 cx,
-            )))
+            ), cx))
             .children(fields::textarea_watermark(&self.text, tr(t::QRCodeWindow_Enter_text_or_a_URL_to_encode), 8.0, 4.0, cx));
         let size_row = div()
             .flex()

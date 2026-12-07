@@ -2085,7 +2085,7 @@ impl DestinationSettingsWindow {
                                         .right(px(6.0))
                                         .bottom(px(6.0))
                                         // Named after the label above it (D034).
-                                        .child(sharex_ui::text_area::wrap_room(sharex_ui::text_menu::textarea(Textarea::new(&self.settings_json_input).appearance(false).aria_label("Per-instance uploader settings JSON (independent from other instances and UploadersConfig.json)").h_full(), &self.settings_json_input)))
+                                        .child(sharex_ui::text_area::wrap_room(&self.settings_json_input, sharex_ui::text_menu::textarea(Textarea::new(&self.settings_json_input).appearance(false).aria_label("Per-instance uploader settings JSON (independent from other instances and UploadersConfig.json)").h_full(), &self.settings_json_input), cx))
                                         .children(textarea_watermark(&self.settings_json_input, "{ }", 0.0, 0.0, cx)),
                                 ),
                         )
