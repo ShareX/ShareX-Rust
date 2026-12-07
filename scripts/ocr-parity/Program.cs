@@ -7,6 +7,7 @@ using ShareX.OCR;
 using SkiaSharp;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+Console.OutputEncoding = System.Text.Encoding.UTF8;
 using SKBitmap bitmap = SKBitmap.Decode(args[1]);
 Stopwatch load = Stopwatch.StartNew();
 using PaddleOCREngine engine = new(args[0]);
