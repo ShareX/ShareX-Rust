@@ -336,6 +336,13 @@ pub struct FlyoutMenu {
     look: Option<Rc<MenuLook>>,
     /// Where the menu was in the window in the last frame (inside its border).
     bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// Its submenus are drawn past the window where GPUI Fast can, as Avalonia's menus are popups of their own: not in a
+    /// window that is only the menu or stands for the work area, nor in a preview ([`FlyoutMenu::beyond_window`]).
+    beyond_window: bool,
+    /// The area the menu could take when it was last drawn past its window, in window coordinates
+    /// (`Window::beyond_window_area`): the screen it is on, which its submenus and its height go by instead of the
+    /// window. `None` while it is drawn in the window.
+    room: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// Its frame's corner radius in the last frame.
     radius: f32,
     /// The level: 0 for the menu itself, one more for each submenu.
@@ -614,6 +621,8 @@ impl FlyoutMenu {
             unfocusable: false,
             priority: 3,
             bounds: Default::default(),
+            beyond_window: true,
+            room: Default::default(),
             radius: 0.0,
             look: None,
         }
@@ -628,6 +637,7 @@ impl FlyoutMenu {
     /// The menu only drawn, as the spacing preview shows it: the pointer and the wheel go through it.
     pub fn passive(mut self) -> Self {
         self.passive = true;
+        self.beyond_window = false;
         self
     }
 
@@ -642,6 +652,7 @@ impl FlyoutMenu {
     /// popup: it may be as tall as the window, without the 4px it keeps from the edges of a window it is drawn in.
     pub fn in_own_window(mut self) -> Self {
         self.own_window = true;
+        self.beyond_window = false;
         self
     }
 
@@ -650,7 +661,20 @@ impl FlyoutMenu {
     /// reach the window's edges instead of keeping 4px from them.
     pub fn to_window_edges(mut self) -> Self {
         self.edge_margin = 0.0;
+        self.beyond_window = false;
         self
+    }
+
+    /// Whether its host should draw the menu past its window (`Deferred::beyond_window`), as its submenus are: true
+    /// but for a menu in a window of its own, one that stands for the work area, and a preview.
+    pub fn beyond_window(&self) -> bool {
+        self.beyond_window
+    }
+
+    /// The area the menu may take, in window coordinates: the screen it was last drawn on when it is drawn past its
+    /// window ([`Self::room`]), else the window.
+    fn area(&self, window: &Window) -> Bounds<Pixels> {
+        self.room.get().unwrap_or_else(|| Bounds::new(gpui::Point::default(), window.viewport_size()))
     }
 
     /// A menu that never takes the keyboard focus, as a C# `ContextMenu` with `Focusable = false` (the name pattern
@@ -678,8 +702,9 @@ impl FlyoutMenu {
         self
     }
 
-    /// How tall the menu may be in a window `viewport` tall before it scrolls: 4px short of the window's top and
-    /// bottom ([`EDGE_MARGIN`]), or the whole window when it is the menu's own or stands for the work area.
+    /// How tall the menu may be in an area `viewport` tall (the window, or the screen when it is drawn past the window)
+    /// before it scrolls: 4px short of its top and bottom ([`EDGE_MARGIN`]), or the whole window when it is the menu's
+    /// own or stands for the work area.
     fn max_height(&self, viewport: Pixels) -> Pixels {
         if self.own_window { viewport } else { viewport - px(2.0 * self.edge_margin) }
     }
@@ -764,6 +789,9 @@ impl FlyoutMenu {
                     unfocusable: false,
                     priority: self.priority,
                     bounds: Default::default(),
+                    beyond_window: self.beyond_window,
+                    // Its parent's screen until it learns its own, so its first frame goes by the screen too.
+                    room: Rc::new(std::cell::Cell::new(self.room.get())),
                     radius: 0.0,
                     look: self.look.clone(),
                     depth,
@@ -1071,14 +1099,14 @@ impl FlyoutMenu {
     }
 
     /// Whether the submenu of row `index` opens to the left: when it does not fit right of this menu (or this menu
-    /// already opened to the left) and it fits on the left.
+    /// already opened to the left) and it fits on the left, in the window or, drawn past it, on the screen.
     fn submenu_opens_left(&self, index: usize, child: &OpenSubmenu, window: &Window, cx: &App) -> bool {
         let Some(row) = self.row_bounds.borrow().get(index).copied() else { return self.prefer_left };
         let width = child.size(cx).width;
-        let viewport = window.viewport_size().width;
+        let area = self.area(window);
         let margin = px(self.edge_margin);
-        let fits_right = row.right() - px(SUBMENU_OVERLAP) + width <= viewport - margin;
-        let fits_left = row.left() + px(SUBMENU_OVERLAP) - width >= margin;
+        let fits_right = row.right() - px(SUBMENU_OVERLAP) + width <= area.right() - margin;
+        let fits_left = row.left() + px(SUBMENU_OVERLAP) - width >= area.left() + margin;
         if self.prefer_left { fits_left || !fits_right } else { !fits_right && fits_left }
     }
 
@@ -1153,7 +1181,7 @@ impl Render for FlyoutMenu {
         // A separator's line as drawn below (rounded up to device pixels), so the sums match what is laid out.
         let heights: Vec<f32> = entries.iter().map(|e| entry_height_with(e, style, &d, window.scale_factor(), &|v| v)).collect();
         let extent = 8.0 + heights.iter().sum::<f32>();
-        let area = f32::from(self.max_height(window.viewport_size().height)) - 2.0 * crate::border::width_at(1.0, window.scale_factor()) - presenter.top - presenter.bottom;
+        let area = f32::from(self.max_height(self.area(window).size.height)) - 2.0 * crate::border::width_at(1.0, window.scale_factor()) - presenter.top - presenter.bottom;
         let laid_out_max = (self.scroll.bounds().size.height > px(0.0)).then(|| f32::from(self.scroll.max_offset().y));
         // In a window sized to it, the list and the room for it in device pixels, which is how the window was sized:
         // the logical sums above can be off by a pixel or two at a fractional scale, either way.
@@ -1379,7 +1407,7 @@ impl Render for FlyoutMenu {
                             };
                             wrapper = wrapper.child(
                                 anchor.child(
-                                    gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(self.edge_margin)).child(child.view())).with_priority(self.priority + self.id.len()),
+                                    beyond(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(self.edge_margin)).child(child.view())), self.beyond_window).with_priority(self.priority + self.id.len()),
                                 ),
                             );
                         }
@@ -1416,10 +1444,33 @@ impl Render for FlyoutMenu {
             })
             // A menu taller than the window scrolls (the presenter's `ScrollViewer`, `FluentMenuScrollViewer`), keeping
             // its margin from the window's edges ([`Self::max_height`]).
-            .max_h(self.max_height(window.viewport_size().height))
+            .max_h(self.max_height(self.area(window).size.height))
             .child({
-                let store = self.bounds.clone();
-                gpui::canvas(move |bounds, _, _| store.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0()
+                let (store, room) = (self.bounds.clone(), self.room.clone());
+                let view = cx.entity().downgrade();
+                // The root closes on a press the window doesn't see, which GPUI Fast hands only to the listeners of
+                // layers drawn past the window: on its title bar or frame, another window, the desktop
+                // (`ListenForNonClientClick`, `WindowDeactivated`; [`crate::dismiss`]).
+                let close = (self.depth == 0 && self.beyond_window).then(|| self.on_close.clone());
+                gpui::canvas(
+                    move |bounds, window, cx| {
+                        store.set(Some(bounds));
+                        // Drawn past the window, the menu goes by the screen; a change draws it again.
+                        let area = crate::dismiss::beyond_window_area(window);
+                        if room.replace(area) != area {
+                            cx.defer(move |cx| {
+                                let _ = view.update(cx, |_, cx| cx.notify());
+                            });
+                        }
+                    },
+                    move |_, _, window, _| {
+                        if let Some(close) = close.clone() {
+                            crate::dismiss::close_on_press_outside_window(window, move |window, cx| close(window, cx));
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0()
             })
             .flex()
             .flex_col()
@@ -1590,7 +1641,7 @@ impl FlyoutMenu {
             }
             let anchor = div().absolute().top_0();
             let anchor = if left { anchor.left(px(SUBMENU_OVERLAP - f32::from(child.size(cx).width))) } else { anchor.right(px(SUBMENU_OVERLAP)) };
-            wrapper = wrapper.child(anchor.child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(self.edge_margin)).child(child.view())).with_priority(self.priority + self.id.len())));
+            wrapper = wrapper.child(anchor.child(beyond(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(self.edge_margin)).child(child.view())), self.beyond_window).with_priority(self.priority + self.id.len())));
         }
         wrapper.into_any_element()
     }
@@ -1680,6 +1731,11 @@ fn bar_key(key: Key, row_focused: bool) -> BarPress {
         Key::Escape => BarPress::Header(BarKey::Escape),
         Key::Tab | Key::BackTab => BarPress::Menu,
     }
+}
+
+/// `layer` drawn past its window where GPUI Fast can when `beyond` ([`crate::dismiss::beyond`]).
+fn beyond(layer: gpui::Deferred, beyond: bool) -> gpui::Deferred {
+    if beyond { crate::dismiss::beyond(layer) } else { layer }
 }
 
 /// The full-window layer under a popup of `kind` that `on_close` closes ([`crate::dismiss::layer`]); render it with
@@ -2003,6 +2059,88 @@ mod tests {
     }
 
     use super::*;
+
+    /// A window that shows `menu` at `at` until it closes, drawn past the window over the window-wide dismiss layer, the
+    /// way the main window's menus are.
+    struct Host {
+        menu: Entity<FlyoutMenu>,
+        at: gpui::Point<Pixels>,
+        closed: Rc<std::cell::Cell<bool>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::border::set_scale(window);
+            let open = !self.closed.get();
+            let closed = self.closed.clone();
+            div().size_full().when(open, |d| {
+                d.child(crate::dismiss::layer(crate::dismiss::Kind::ContextMenu, 2, move |window, _| {
+                    closed.set(true);
+                    window.refresh();
+                }))
+                .child(
+                    crate::dismiss::beyond(gpui::deferred(gpui::anchored().position(self.at).snap_to_window_with_margin(px(EDGE_MARGIN)).child(self.menu.clone())))
+                        .with_priority(3),
+                )
+            })
+        }
+    }
+
+    /// A menu opened near the bottom right of a small window opens past it onto the screen, where GPUI Fast can, with
+    /// its top left at the pointer instead of pushed back into the window; its items past the window take a click, and
+    /// a press the window doesn't see closes it.
+    #[gpui::test]
+    fn a_menu_near_the_edge_of_a_small_window_opens_past_it_and_closes_on_a_press_elsewhere(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::new(sharex_theme::ThemeKind::Dark)));
+        let closed = Rc::new(std::cell::Cell::new(false));
+        let ran: Rc<std::cell::Cell<Option<usize>>> = Rc::default();
+        let (on_close, on_ran, host_closed) = (closed.clone(), ran.clone(), closed.clone());
+        let window = cx.open_window(gpui::size(px(200.0), px(120.0)), move |_, cx| {
+            let entries: Vec<FlyoutEntry> = (0..8)
+                .map(|i| {
+                    let ran = on_ran.clone();
+                    FlyoutEntry::item(format!("Item {i}"), "", move |_| ran.set(Some(i)))
+                })
+                .collect();
+            let menu = cx.new(|_| {
+                FlyoutMenu::context("edge-menu", move |_| entries.clone(), move |window, _| {
+                    on_close.set(true);
+                    window.refresh();
+                })
+            });
+            Host { menu, at: gpui::point(px(150.0), px(90.0)), closed: host_closed }
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        // The screen around the window, which starts 500px in from its left and top.
+        cx.update(|window, _| window.simulate_popup_room(Some(Bounds::new(gpui::point(px(-500.0), px(-500.0)), gpui::size(px(1920.0), px(1080.0))))));
+        let menu = window.update(&mut cx, |host, _, _| host.menu.clone()).unwrap();
+        // GPUI Fast keeps what didn't change: the host is drawn again, twice, as the menu goes by the screen from the
+        // frame after it learns it.
+        let redraw = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..2 {
+                window.update(cx, |_, _, cx| cx.notify()).unwrap();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                cx.run_until_parked();
+            }
+        };
+        redraw(&mut cx);
+        let bounds = cx.update(|_, cx| menu.read(cx).bounds.get()).expect("drawn");
+        // Inside its 1px border, at the pointer rather than pushed into the window.
+        assert_eq!(bounds.origin, gpui::point(px(151.0), px(91.0)), "at the pointer, not pushed into the window");
+        assert!(bounds.bottom() > px(120.0) && bounds.right() > px(200.0), "past the window: {bounds:?}");
+        assert!(cx.update(|_, cx| menu.read(cx).room.get()).is_some(), "it goes by the screen");
+        // A click on an item below the window's bottom edge runs it: the press, outside the client area, is the menu's,
+        // not a press on the title bar or elsewhere that closes it first.
+        cx.simulate_click(gpui::point(px(180.0), px(140.0)), gpui::Modifiers::none());
+        assert!(ran.get().is_some(), "the item past the window ran");
+        // Open again: GPUI Fast's press nowhere in the window (another app, the desktop) reaches the menu's listener.
+        closed.set(false);
+        ran.set(None);
+        redraw(&mut cx);
+        cx.simulate_mouse_down(gpui::point(px(-1_000_000.0), px(-1_000_000.0)), gpui::MouseButton::Left, gpui::Modifiers::none());
+        assert!(closed.get(), "a press outside the window closes the menu");
+        assert_eq!(ran.get(), None);
+    }
 
     #[test]
     fn a_menu_bar_menu_leaves_its_header_keys_while_the_header_has_the_keyboard() {

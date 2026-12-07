@@ -138,10 +138,12 @@ fn cover(kind: Kind, on_close: impl Fn(&mut Window, &mut App) + 'static) -> gpui
                 move |_, _, window, _| {
                     // `ListenForNonClientClick`: a left press on the window's own title bar or frame (a right one opens
                     // the system menu, which closes nothing). Windows sends it to the app at a point outside the client
-                    // area, where no layer is; it goes on to the system (a move).
+                    // area, where no layer is; it goes on to the system (a move). A press on a popup drawn past the
+                    // window ([`beyond`]) comes at such a point too, so this waits for the bubble phase, where the
+                    // popup under it has already stopped it (each menu stops the left presses on itself).
                     let frame = frame.clone();
                     window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
-                        if phase == DispatchPhase::Capture
+                        if phase == DispatchPhase::Bubble
                             && !PASSING.get()
                             && closes_on_frame_press(e.button, e.position, window.viewport_size())
                         {
@@ -154,6 +156,42 @@ fn cover(kind: Kind, on_close: impl Fn(&mut Window, &mut App) + 'static) -> gpui
             .absolute()
             .size_0(),
         )
+}
+
+/// `layer`, a popup drawn deferred, shown past its window where GPUI Fast and the platform can (Windows, X11, Wayland),
+/// as Avalonia's popups are windows of their own: a menu near the window's edge, or taller than the window, opens
+/// beyond it instead of being pushed in or scrolled. On Wayland the compositor places it and ShareX doesn't learn the
+/// screen, so a menu there still goes by the window's height and picks its submenus' side in the window. Its input, focus and accessibility stay the window's. A press the
+/// window cannot see then reaches only the layer's own listeners, so a layer drawn past the window closes itself on it
+/// ([`close_on_press_outside_window`]).
+pub fn beyond(layer: gpui::Deferred) -> gpui::Deferred {
+    layer.beyond_window()
+}
+
+/// While a layer drawn past its window ([`beyond`]) prepaints: the area it may take, the visible part of its screen, in
+/// window coordinates. `None` in the window, and where the platform places popups itself (Wayland).
+pub fn beyond_window_area(window: &Window) -> Option<gpui::Bounds<Pixels>> {
+    window.beyond_window_area()
+}
+
+/// Calls `close` on a press the window cannot see while the popup that registers it (from its paint, inside a layer
+/// drawn past the window, [`beyond`]) is drawn: on another window, the desktop, or one taking the activation from the
+/// window, which GPUI Fast hands only to the popups' listeners, at a point nowhere in the window
+/// ([`is_press_the_window_cannot_see`]). A press on the popup itself, even past the window's edge, is the popup's, and
+/// one in the window or on its title bar is left to [`layer`].
+pub fn close_on_press_outside_window(window: &mut Window, close: impl Fn(&mut Window, &mut App) + 'static) {
+    window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+        if phase == DispatchPhase::Capture && !PASSING.get() && is_press_the_window_cannot_see(e.position) {
+            close(window, cx);
+            forget();
+        }
+    });
+}
+
+/// Whether a press at `position` is the one GPUI Fast hands popups for a press the window cannot see: at -1,000,000
+/// on both axes, where nothing is drawn (its `outside_press::POSITION`, private to it).
+pub fn is_press_the_window_cannot_see(position: Point<Pixels>) -> bool {
+    position.x <= gpui::px(-999_999.0) && position.y <= gpui::px(-999_999.0)
 }
 
 /// Whether a press at `position` is outside a window's client area of size `viewport`: on its native title bar or frame.
