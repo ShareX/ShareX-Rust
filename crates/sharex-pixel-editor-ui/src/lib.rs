@@ -98,40 +98,41 @@ impl Global for SharedWindow {}
 pub fn show(services: PixelEditorServices, files: Vec<PathBuf>, cx: &mut App) {
     let files: Vec<PathBuf> = files.into_iter().filter(|p| p.is_file()).collect();
     let existing = cx.try_global::<SharedWindow>().and_then(|w| w.0);
-    let handle = match existing.filter(|h| h.update(cx, |v, window, cx| v.bring_to_front(window, cx)).is_ok()) {
-        Some(handle) => handle,
-        None => match window::open(services, cx) {
-            Ok(handle) => {
-                let shared = cx.default_global::<SharedWindow>();
-                shared.0 = Some(handle);
-                if !std::mem::replace(&mut shared.1, true) {
-                    // Quitting ShareX closes the window without its close handler; C# saves on `Closing` then too.
-                    cx.on_app_quit(|cx| {
-                        if let Some(handle) = cx.try_global::<SharedWindow>().and_then(|w| w.0) {
-                            let _ = handle.update(cx, |v, window, _| {
-                                v.track_placement(window);
-                                v.save_settings();
-                            });
-                        }
-                        async {}
-                    })
-                    .detach();
-                }
-                handle
+    let open_files = move |handle: WindowHandle<PixelEditorWindow>, cx: &mut App| {
+        if files.is_empty() {
+            return;
+        }
+        let _ = handle.update(cx, |v, window, cx| {
+            for path in files {
+                v.open_file(&path, window, cx);
             }
-            Err(e) => {
-                log::error!("the Pixel editor window could not be opened: {e:#}");
-                return;
-            }
-        },
+        });
     };
-    if files.is_empty() {
+    if let Some(handle) = existing.filter(|h| h.update(cx, |v, window, cx| v.bring_to_front(window, cx)).is_ok()) {
+        open_files(handle, cx);
         return;
     }
-    let _ = handle.update(cx, |v, window, cx| {
-        for path in files {
-            v.open_file(&path, window, cx);
+    let opening = window::open(services, cx);
+    sharex_ui::when_open(opening, cx, move |opened, cx| match opened {
+        Ok(handle) => {
+            let shared = cx.default_global::<SharedWindow>();
+            shared.0 = Some(handle);
+            if !std::mem::replace(&mut shared.1, true) {
+                // Quitting ShareX closes the window without its close handler; C# saves on `Closing` then too.
+                cx.on_app_quit(|cx| {
+                    if let Some(handle) = cx.try_global::<SharedWindow>().and_then(|w| w.0) {
+                        let _ = handle.update(cx, |v, window, _| {
+                            v.track_placement(window);
+                            v.save_settings();
+                        });
+                    }
+                    async {}
+                })
+                .detach();
+            }
+            open_files(handle, cx);
         }
+        Err(e) => log::error!("the Pixel editor window could not be opened: {e:#}"),
     });
 }
 

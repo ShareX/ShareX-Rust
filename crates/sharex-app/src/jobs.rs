@@ -690,9 +690,8 @@ pub fn open_image_editor(cx: &mut App) {
         ..Default::default()
     };
     crate::photo_editor::on_target_screen(cx, move |screen, cx| {
-        if let Err(e) = sharex_editor::open_editor_window(sharex_editor::blank_image(), None, options, config, screen, cx) {
-            log::error!("{e:#}");
-        }
+        let opening = sharex_editor::open_editor_window(sharex_editor::blank_image(), None, options, config, screen, cx);
+        log_editor_open_error(opening, cx);
     });
 }
 
@@ -706,9 +705,17 @@ pub fn annotate_image(image: image::RgbaImage, cx: &mut App) {
         run_tasks: Some(editor_run_tasks(task)),
         ..Default::default()
     };
-    if let Err(e) = sharex_editor::open_editor_window(image, None, options, config, crate::photo_editor::target_screen(cx), cx) {
-        log::error!("{e:#}");
-    }
+    let opening = sharex_editor::open_editor_window(image, None, options, config, crate::photo_editor::target_screen(cx), cx);
+    log_editor_open_error(opening, cx);
+}
+
+/// Logs the error of an editor window that could not open; the window opens asynchronously (`sharex_ui::when_open`).
+fn log_editor_open_error(opening: gpui::Task<anyhow::Result<gpui::AnyWindowHandle>>, cx: &mut App) {
+    sharex_ui::when_open(opening, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("{e:#}");
+        }
+    });
 }
 
 /// `TaskHelpers.AnnotateImageFromFile`: opens an image file in the editor.
@@ -736,9 +743,8 @@ fn open_editor_on_file(path: &std::path::Path, task: Option<TaskSettings>, optio
             };
             let path = path.to_path_buf();
             crate::photo_editor::on_target_screen(cx, move |screen, cx| {
-                if let Err(e) = sharex_editor::open_editor_window(image, Some(path), options, config, screen, cx) {
-                    log::error!("{e:#}");
-                }
+                let opening = sharex_editor::open_editor_window(image, Some(path), options, config, screen, cx);
+                log_editor_open_error(opening, cx);
             });
         }
         Err(e) => log::error!("{e:#}"),

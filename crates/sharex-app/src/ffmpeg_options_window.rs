@@ -693,9 +693,11 @@ pub fn open(
         window.set_window_title(&title);
         cx.new(|cx| FfmpegOptionsWindow::new(initial, fps, duration, draw_cursor, on_save, window, cx))
     });
-    if let Err(e) = opened {
-        log::error!("opening the FFmpeg options window failed: {e:#}");
-    }
+    sharex_ui::when_open(opened, cx, move |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the FFmpeg options window failed: {e:#}");
+        }
+    });
 }
 
 /// Convenience helper for opening `FFmpegOptionsWindow` directly against default task settings

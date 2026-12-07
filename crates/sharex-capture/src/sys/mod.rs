@@ -262,11 +262,14 @@ pub(crate) fn grab_monitors(list: &[xcap::Monitor], infos: &[crate::MonitorInfo]
 #[cfg(target_os = "windows")]
 pub(crate) use windows::grab_monitors;
 
-/// [`windows::without_open_animation`]; the other systems have no open animation to turn off here.
+/// [`windows::open_animation_off`]; the other systems have no open animation to turn off here.
 #[cfg(not(target_os = "windows"))]
-pub(crate) fn without_open_animation<R>(open: impl FnOnce() -> R) -> R {
-    open()
+pub(crate) struct OpenAnimationOff;
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn open_animation_off() -> OpenAnimationOff {
+    OpenAnimationOff
 }
 
 #[cfg(target_os = "windows")]
-pub(crate) use windows::without_open_animation;
+pub(crate) use windows::{open_animation_off, OpenAnimationOff};

@@ -194,7 +194,10 @@ fn close_now(cx: &mut App) {
     let before = global.windows_before.take();
     let Some(handle) = global.window.take() else { return };
     if let Some(before) = before {
-        bring_new_windows_forward(&before, handle.window_id(), cx);
+        // GPUI opens a window on a later turn of the main thread: this task, queued after the item's windows, finds
+        // them open.
+        let menu = handle.window_id();
+        cx.spawn(async move |cx| cx.update(|cx| bring_new_windows_forward(&before, menu, cx))).detach();
     }
     let _ = handle.update(cx, |view, window, _| {
         view.menu = None;
@@ -233,21 +236,18 @@ pub(crate) fn is_open(cx: &mut App) -> bool {
     cx.default_global::<TrayMenuGlobal>().open
 }
 
-/// Creates the menu window over `bounds`, the menu to open at `at` in it.
-fn create_window(bounds: Bounds<Pixels>, at: Point<Pixels>, display: Option<DisplayId>, cx: &mut App) -> Option<WindowHandle<TrayMenuWindow>> {
+/// Creates the menu window over `bounds`, the menu to open at `at` in it, once GPUI has opened it.
+async fn create_window(bounds: Bounds<Pixels>, at: Point<Pixels>, display: Option<DisplayId>, cx: &mut gpui::AsyncApp) -> Option<WindowHandle<TrayMenuWindow>> {
     let mut how = MenuWindow::current();
-    let mut result = open_menu_window(how, bounds, at, display, cx);
+    let mut result = cx.update(|cx| open_menu_window(how, bounds, at, display, cx)).await;
     if how == MenuWindow::Overlay && result.as_ref().is_err_and(sharex_region::overlay::layer_shell_unsupported) {
         log::warn!("the compositor has no layer-shell; menus open in a popup window from now on");
         LAYER_SHELL_REFUSED.store(true, Ordering::Relaxed);
         how = MenuWindow::Fresh;
-        result = open_menu_window(how, bounds, at, display, cx);
+        result = cx.update(|cx| open_menu_window(how, bounds, at, display, cx)).await;
     }
     match result {
-        Ok(handle) => {
-            cx.default_global::<TrayMenuGlobal>().window = Some(handle);
-            Some(handle)
-        }
+        Ok(handle) => Some(handle),
         Err(e) => {
             log::error!("creating the tray menu window failed: {e:#}");
             None
@@ -280,7 +280,7 @@ fn window_kind(_how: MenuWindow) -> WindowKind {
     WindowKind::PopUp
 }
 
-fn open_menu_window(how: MenuWindow, bounds: Bounds<Pixels>, at: Point<Pixels>, display: Option<DisplayId>, cx: &mut App) -> anyhow::Result<WindowHandle<TrayMenuWindow>> {
+fn open_menu_window(how: MenuWindow, bounds: Bounds<Pixels>, at: Point<Pixels>, display: Option<DisplayId>, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHandle<TrayMenuWindow>>> {
     if how == MenuWindow::Fresh {
         // X11: only the pixel under the pointer shows until the menu is drawn and the window cut to it
         // ([`show_only_menu`]).
@@ -336,7 +336,10 @@ fn wait_for_pointer(cx: &mut Context<TrayMenuWindow>) {
             if !this.update(cx, |view, _| view.awaiting_pointer).unwrap_or(false) {
                 return;
             }
-            let asked = cx.update(ask_for_pointer);
+            let asked = match cx.update(ask_for_pointer) {
+                Some(asking) => asking.await.ok(),
+                None => None,
+            };
             cx.background_executor().timer(POINTER_ASK).await;
             if let Some(asked) = asked {
                 let _ = asked.update(cx, |_, window, _| window.remove_window());
@@ -350,7 +353,7 @@ fn wait_for_pointer(cx: &mut Context<TrayMenuWindow>) {
 /// Sway tells a surface that appears under a still pointer where it is only once the pointer moves or another surface
 /// appears, so one appears: 1x1, empty, without input, and the caller removes it again.
 #[cfg(target_os = "linux")]
-fn ask_for_pointer(cx: &mut App) -> Option<WindowHandle<gpui::Empty>> {
+fn ask_for_pointer(cx: &mut App) -> Option<gpui::Task<anyhow::Result<WindowHandle<gpui::Empty>>>> {
     use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(point(px(0.0), px(0.0)), size(px(1.0), px(1.0))))),
@@ -369,15 +372,14 @@ fn ask_for_pointer(cx: &mut App) -> Option<WindowHandle<gpui::Empty>> {
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
-    cx.open_window(options, |window, cx| {
+    Some(cx.open_window(options, |window, cx| {
         window.set_input_region(Some(&[]));
         cx.new(|_| gpui::Empty)
-    })
-    .ok()
+    }))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn ask_for_pointer(_cx: &mut App) -> Option<WindowHandle<gpui::Empty>> {
+fn ask_for_pointer(_cx: &mut App) -> Option<gpui::Task<anyhow::Result<WindowHandle<gpui::Empty>>>> {
     None
 }
 
@@ -470,8 +472,37 @@ fn open_menu((bounds, local, physical_rect): MenuPlace, menu: Entity<FlyoutMenu>
     }
     // A caller that gave a display's bounds gets the window on that display; otherwise the system chooses.
     let display = physical_rect.is_none().then(|| cx.displays().into_iter().find(|d| d.bounds() == bounds).map(|d| d.id())).flatten();
-    cx.default_global::<TrayMenuGlobal>().shaped = false;
-    let Some(handle) = create_window(bounds, local, display, cx) else { return };
+    // The menu counts as open from now on, while its window opens, so the next toggle closes it rather than opening a
+    // second one.
+    let global = cx.default_global::<TrayMenuGlobal>();
+    global.shaped = false;
+    global.open = true;
+    global.windows_before = None;
+    global.opened += 1;
+    let opened = global.opened;
+    cx.spawn(async move |cx| {
+        let handle = create_window(bounds, local, display, cx).await;
+        cx.update(|cx| show_in_window(handle, opened, menu, (bounds, local, physical_rect), cx));
+    })
+    .detach();
+}
+
+/// Shows the `opened`th menu in its new window, or removes the window when the menu was closed, or another opened,
+/// while the window was opening.
+fn show_in_window(handle: Option<WindowHandle<TrayMenuWindow>>, opened: u64, menu: Entity<FlyoutMenu>, (bounds, local, physical_rect): MenuPlace, cx: &mut App) {
+    let global = cx.default_global::<TrayMenuGlobal>();
+    let current = global.open && global.opened == opened;
+    let Some(handle) = handle else {
+        if current {
+            global.open = false;
+        }
+        return;
+    };
+    if !current {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+        return;
+    }
+    global.window = Some(handle);
     let shown = handle.update(cx, |view, window, cx| {
         view.menu = Some(menu);
         view.position = local;
@@ -494,14 +525,11 @@ fn open_menu((bounds, local, physical_rect): MenuPlace, menu: Entity<FlyoutMenu>
     });
     let Ok(native) = shown else {
         // The window is gone (closed by the system); make a new one next time.
-        cx.default_global::<TrayMenuGlobal>().window = None;
+        let global = cx.default_global::<TrayMenuGlobal>();
+        global.window = None;
+        global.open = false;
         return;
     };
-    let global = cx.default_global::<TrayMenuGlobal>();
-    global.open = true;
-    global.windows_before = None;
-    global.opened += 1;
-    let opened = global.opened;
     if native != 0 {
         // Moving the window onto another monitor waits until this event is done (`sys::show_popup_at`), and is
         // skipped when the menu was closed meanwhile.

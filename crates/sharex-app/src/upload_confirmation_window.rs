@@ -172,11 +172,13 @@ fn open_prompt(prompt: PendingPrompt, cx: &mut App) {
         });
         view
     });
-    if let Err(e) = opened {
-        log::error!("opening the upload confirmation window failed: {e:#}");
-        let _ = reply.try_send(Answer::default());
-        finish_queued_prompt(cx);
-    }
+    sharex_ui::when_open(opened, cx, move |opened, cx| {
+        if let Err(e) = opened {
+            log::error!("opening the upload confirmation window failed: {e:#}");
+            let _ = reply.try_send(Answer::default());
+            finish_queued_prompt(cx);
+        }
+    });
 }
 
 /// Opens the window (`…WindowIntegration.Show`: `window.Show()`, no owner, `CenterScreen`, whichever window the upload
@@ -382,16 +384,17 @@ mod tests {
         );
     }
 
-    /// The same prompts started the way GPUI starts a launch callback, without [`sharex_ui::launch::run_on`], are left
-    /// for the platform's first callback: the panic of #1277 on X11.
+    /// The same prompts started the way GPUI starts a launch callback, without [`sharex_ui::launch::run_on`], were left
+    /// for the platform's first callback: the panic of #1277 on X11. GPUI Fast opens a window from a task, which runs
+    /// after that callback, so the window no longer opens inside it.
     #[test]
-    fn without_the_launch_flush_prompts_open_inside_a_borrowed_platform_callback() {
+    fn without_the_launch_flush_prompts_still_open_after_a_borrowed_platform_callback() {
         let (platform, opened, borrowed) = crate::sys::test_platform::SilentStartupPlatform::with_borrowed_callback();
         let application = gpui::Application::with_platform(platform);
         application.on_reopen(sharex_ui::launch::flush_effects);
         application.run(|cx| drop(ask(Kind::MultiUpload(12), cx)));
         assert_eq!(opened.borrow().len(), 1);
-        assert!(borrowed.borrow().contains(&"open_window"), "{:?}", borrowed.borrow());
+        assert!(!borrowed.borrow().contains(&"open_window"), "{:?}", borrowed.borrow());
     }
 
     #[test]

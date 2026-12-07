@@ -103,6 +103,8 @@ pub fn show(cx: &mut App) {
     let product_name = crate::main_window::title(cx);
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
+        // Kept as the window opens, so a second request after it finds it open.
+        cx.global_mut::<OpenAboutWindow>().0 = window.window_handle().downcast::<AboutWindow>();
         window.on_window_should_close(cx, |_, cx| {
             cx.global_mut::<OpenAboutWindow>().0 = None;
             true
@@ -120,10 +122,11 @@ pub fn show(cx: &mut App) {
         });
         entity
     });
-    match opened {
-        Ok(handle) => cx.global_mut::<OpenAboutWindow>().0 = Some(handle),
-        Err(e) => log::error!("opening the About window failed: {e:#}"),
-    }
+    sharex_ui::when_open(opened, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the About window failed: {e:#}");
+        }
+    });
 }
 
 /// `LogoImage`: 160x160.

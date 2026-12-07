@@ -337,8 +337,10 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
         ..Default::default()
     };
     sharex_ui::own_frame::apply(&mut options);
-    let handle = cx.open_window(options, |window, cx| {
+    let opening = cx.open_window(options, move |window, cx| {
         window.set_window_title(&crate::progress_ui::shown_title(cx));
+        // Kept as the window opens, so a second request after it finds it open.
+        cx.global_mut::<MainWindowGlobal>().handle = window.window_handle().downcast::<MainWindow>();
         window.on_window_should_close(cx, closing);
         let task_list = task_list::TaskListView::new(&AppState::get(cx).config.task_list_view_column_widths);
         // The system's light or dark preference, on every system; it changes while the window is hidden too.
@@ -381,10 +383,15 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
             .detach();
         });
         view
-    })?;
-    cx.global_mut::<MainWindowGlobal>().handle = Some(handle);
-    drop::register(handle, cx);
-    crate::icon_pack_prompt::main_window_opened(cx);
+    });
+    // GPUI opens the window asynchronously; a window that could not open is logged here, not returned.
+    sharex_ui::when_open(opening, cx, |opened, cx| match opened {
+        Ok(handle) => {
+            drop::register(handle, cx);
+            crate::icon_pack_prompt::main_window_opened(cx);
+        }
+        Err(e) => log::error!("opening the main window failed: {e:#}"),
+    });
     Ok(())
 }
 

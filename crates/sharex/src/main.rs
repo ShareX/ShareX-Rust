@@ -234,10 +234,13 @@ fn main() {
                 // Without a file the start screen opens (`ShowStartScreen`), which can download an image by URL.
                 let fetch: sharex_editor::start_screen::FetchUrl = std::sync::Arc::new(|url: &str| sharex_uploaders::http::download_bytes(&sharex_uploaders::Job::default(), url, 100 * 1024 * 1024));
                 let config = EditorConfig { show_start_screen: path.is_none(), fetch_url: Some(fetch), ..Default::default() };
-                if let Err(e) = sharex_editor::open_editor_window(image, path, EditorOptions::default(), config, sharex_ui::window_place::pointer_screen(cx), cx) {
-                    log::error!("opening the editor failed: {e:#}");
-                    cx.quit();
-                }
+                let opening = sharex_editor::open_editor_window(image, path, EditorOptions::default(), config, sharex_ui::window_place::pointer_screen(cx), cx);
+                sharex_ui::when_open(opening, cx, |opened, cx| {
+                    if let Err(e) = opened {
+                        log::error!("opening the editor failed: {e:#}");
+                        cx.quit();
+                    }
+                });
             }
             Command::App(options) => {
                 if let Some(listener) = listener {
@@ -400,7 +403,7 @@ fn guard_record(target: &str, level: log::Level, message: &str) -> Option<String
     Some(message.to_string())
 }
 
-/// GPUI's vsync thread on Windows (`begin_vsync_thread`, gpui-pre-windows 0.3.15 `platform.rs` lines 480 and 494)
+/// GPUI's vsync thread on Windows (`begin_vsync_thread`, gpui-fast-windows 0.1.22 `platform.rs` lines 518 and 538)
 /// walks its window handles until the UI thread drops a destroyed window from the list, so a close can log
 /// "Invalid window handle" from `PostMessageW` and `RedrawWindow` there, once or once a vsync. It is harmless, and the
 /// fix belongs in GPUI (#1208); only those two lines are dropped, so the same error from anywhere else still shows.
@@ -408,7 +411,7 @@ fn guard_record(target: &str, level: log::Level, message: &str) -> Option<String
 fn is_gpui_vsync_noise(file: Option<&str>, line: Option<u32>, message: &str) -> bool {
     let Some(file) = file else { return false };
     let file = file.replace('\\', "/");
-    file.contains("gpui-pre-windows-0.3.15/") && file.ends_with("/src/platform.rs") && matches!(line, Some(480 | 494)) && message.contains("Invalid window handle")
+    file.contains("gpui-fast-windows-0.1.22/") && file.ends_with("/src/platform.rs") && matches!(line, Some(518 | 538)) && message.contains("Invalid window handle")
 }
 
 /// GPUI's error for an activation change it reports to a window it has already removed ("handling active status
@@ -418,11 +421,11 @@ fn is_gpui_vsync_noise(file: Option<&str>, line: Option<u32>, message: &str) -> 
 /// GPUI's answer for an id it no longer has, so a live window never produces it, and any other error of the handler
 /// (a failure inside an observer, say) or of another handler still shows. It must come from GPUI's `window.rs`
 /// (`file`, the caller of its `log_err`: GPUI's records have no target of their own outside its own workspace), any
-/// version, so the same text from anywhere else is not dropped.
+/// version of GPUI Fast or of the upstream GPUI it comes from, so the same text from anywhere else is not dropped.
 fn is_removed_window_status_noise(file: Option<&str>, message: &str) -> bool {
     let Some(file) = file else { return false };
     let file = file.replace('\\', "/");
-    file.contains("/gpui-pre") && file.ends_with("/src/window.rs")
+    (file.contains("/gpui-fast") || file.contains("/gpui-pre")) && file.ends_with("/src/window.rs")
         && message.strip_prefix("handling active status change for window ").is_some_and(|rest| rest.ends_with(": window not found"))
 }
 
@@ -590,23 +593,26 @@ mod tests {
 
     #[test]
     fn only_gpuis_two_vsync_lines_are_dropped() {
-        let file = r"C:\Users\a\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\gpui-pre-windows-0.3.15\src\platform.rs";
+        let file = r"C:\Users\a\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\gpui-fast-windows-0.1.22\src\platform.rs";
         let message = "Invalid window handle. (0x80070578)";
-        assert!(super::is_gpui_vsync_noise(Some(file), Some(480), message));
-        assert!(super::is_gpui_vsync_noise(Some(&file.replace('\\', "/")), Some(494), message));
+        assert!(super::is_gpui_vsync_noise(Some(file), Some(518), message));
+        assert!(super::is_gpui_vsync_noise(Some(&file.replace('\\', "/")), Some(538), message));
         // Another line of the same file, another file, another message or another GPUI version still logs.
-        assert!(!super::is_gpui_vsync_noise(Some(file), Some(305), message));
-        assert!(!super::is_gpui_vsync_noise(Some(&file.replace("platform.rs", "events.rs")), Some(480), message));
-        assert!(!super::is_gpui_vsync_noise(Some(file), Some(480), "Access is denied."));
-        assert!(!super::is_gpui_vsync_noise(Some(&file.replace("0.3.15", "0.3.16")), Some(480), message));
-        assert!(!super::is_gpui_vsync_noise(None, Some(480), message));
+        assert!(!super::is_gpui_vsync_noise(Some(file), Some(303), message));
+        assert!(!super::is_gpui_vsync_noise(Some(&file.replace("platform.rs", "events.rs")), Some(518), message));
+        assert!(!super::is_gpui_vsync_noise(Some(file), Some(518), "Access is denied."));
+        assert!(!super::is_gpui_vsync_noise(Some(&file.replace("0.1.22", "0.1.23")), Some(518), message));
+        assert!(!super::is_gpui_vsync_noise(Some(&file.replace("gpui-fast-windows-0.1.22", "gpui-pre-windows-0.3.15")), Some(480), message));
+        assert!(!super::is_gpui_vsync_noise(None, Some(518), message));
     }
 
     #[test]
     fn only_the_active_status_error_for_a_removed_window_is_dropped() {
-        let file = Some("/home/u/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-pre-0.3.15/src/window.rs");
+        let file = Some("/home/u/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/gpui-fast-0.1.22/src/window.rs");
         let gone = "handling active status change for window WindowId(7v1): window not found";
         assert!(super::is_removed_window_status_noise(file, gone));
+        // The upstream GPUI that GPUI Fast comes from has the same handler.
+        assert!(super::is_removed_window_status_noise(Some("/home/u/.cargo/registry/src/x/gpui-pre-0.3.15/src/window.rs"), gone));
         // Windows' paths, and GPUI's macOS copy of the window code, are GPUI's too.
         assert!(super::is_removed_window_status_noise(Some(r"C:\Users\a\.cargo\registry\src\x\gpui-pre-0.3.16\src\window.rs"), gone));
         assert!(super::is_removed_window_status_noise(Some("/r/gpui-pre-apple-0.3.15/vendor/gpui/src/window.rs"), gone));
@@ -618,7 +624,7 @@ mod tests {
         assert!(!super::is_removed_window_status_noise(file, "window not found"));
         // The same text from another source, or from none, is not GPUI's.
         assert!(!super::is_removed_window_status_noise(Some("crates/sharex-app/src/window.rs"), gone));
-        assert!(!super::is_removed_window_status_noise(Some("/r/gpui-pre-0.3.15/src/app.rs"), gone));
+        assert!(!super::is_removed_window_status_noise(Some("/r/gpui-fast-0.1.22/src/app.rs"), gone));
         assert!(!super::is_removed_window_status_noise(None, gone));
     }
 

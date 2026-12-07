@@ -37,9 +37,11 @@ pub fn show(preset: &ImageEffectPreset, effects_folder: PathBuf, owner: sharex_u
         window.set_window_title(&title);
         cx.new(|cx| PackagerWindow::new(json, &name, effects_folder, window, cx))
     });
-    if let Err(e) = opened {
-        log::error!("opening the Package preset window failed: {e:#}");
-    }
+    sharex_ui::when_open(opened, cx, move |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the Package preset window failed: {e:#}");
+        }
+    });
 }
 
 /// What Create package found wrong, or that it worked.

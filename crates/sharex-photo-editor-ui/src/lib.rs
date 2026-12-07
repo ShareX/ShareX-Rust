@@ -124,52 +124,67 @@ struct SharedWindow(Option<WindowHandle<PhotoEditorWindow>>);
 impl Global for SharedWindow {}
 
 /// `PhotoEditorIntegration.Show`: opens the editor, or brings its window to the front, and opens `files` (those that
-/// exist) and `image` (with its document title) in it. The `services` of a window already open stay its own.
-pub fn show(services: PhotoEditorServices, files: Vec<PathBuf>, image: Option<(image::RgbaImage, Option<String>)>, cx: &mut App) {
+/// exist) and `image` (with its document title) in it. The `services` of a window already open stay its own. The task
+/// gives the window once it is open (`sharex_ui::when_open`).
+pub fn show(services: PhotoEditorServices, files: Vec<PathBuf>, image: Option<(image::RgbaImage, Option<String>)>, cx: &mut App) -> gpui::Task<anyhow::Result<gpui::AnyWindowHandle>> {
     let files: Vec<PathBuf> = files.into_iter().filter(|p| p.is_file()).collect();
     let existing = cx.try_global::<SharedWindow>().and_then(|w| w.0);
-    let handle = match existing.filter(|h| h.update(cx, |v, window, cx| v.bring_to_front(window, cx)).is_ok()) {
-        Some(handle) => handle,
-        None => match window::open(services, None, cx) {
+    let open_documents = move |handle: WindowHandle<PhotoEditorWindow>, cx: &mut App| {
+        if files.is_empty() && image.is_none() {
+            return;
+        }
+        let _ = handle.update(cx, |v, window, cx| {
+            for path in files {
+                v.open_file(&path, window, cx);
+            }
+            if let Some((image, title)) = image {
+                v.open_image(image, title, window, cx);
+            }
+        });
+    };
+    if let Some(handle) = existing.filter(|h| h.update(cx, |v, window, cx| v.bring_to_front(window, cx)).is_ok()) {
+        open_documents(handle, cx);
+        return gpui::Task::ready(Ok(handle.into()));
+    }
+    let opening = window::open(services, None, cx);
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| match opened {
             Ok(handle) => {
                 cx.default_global::<SharedWindow>().0 = Some(handle);
-                handle
+                open_documents(handle, cx);
+                Ok(handle.into())
             }
             Err(e) => {
                 log::error!("the Photo editor window could not be opened: {e:#}");
-                return;
+                Err(e)
             }
-        },
-    };
-    if files.is_empty() && image.is_none() {
-        return;
-    }
-    let _ = handle.update(cx, |v, window, cx| {
-        for path in files {
-            v.open_file(&path, window, cx);
-        }
-        if let Some((image, title)) = image {
-            v.open_image(image, title, window, cx);
-        }
-    });
+        })
+    })
 }
 
 /// `PhotoEditorIntegration.ShowTaskDialog`: opens `image` in a Photo editor window of its own, and calls `done` with
-/// the edited image once that window closes.
-pub fn show_task(services: PhotoEditorServices, image: image::RgbaImage, title: Option<String>, done: TaskCallback, cx: &mut App) {
+/// the edited image once that window closes. The task gives the window once it is open (`sharex_ui::when_open`).
+pub fn show_task(services: PhotoEditorServices, image: image::RgbaImage, title: Option<String>, done: TaskCallback, cx: &mut App) -> gpui::Task<anyhow::Result<gpui::AnyWindowHandle>> {
     let done = Rc::new(std::cell::RefCell::new(Some(done)));
     let on_failure = done.clone();
-    match window::open(services, Some(done), cx) {
-        Ok(handle) => {
-            let _ = handle.update(cx, |v, window, cx| v.open_task_image(image, title, window, cx));
-        }
-        Err(e) => {
-            log::error!("the Photo editor window could not be opened: {e:#}");
-            if let Some(done) = on_failure.borrow_mut().take() {
-                done(None, cx);
+    let opening = window::open(services, Some(done), cx);
+    cx.spawn(async move |cx| {
+        let opened = opening.await;
+        cx.update(|cx| match opened {
+            Ok(handle) => {
+                let _ = handle.update(cx, |v, window, cx| v.open_task_image(image, title, window, cx));
+                Ok(handle.into())
             }
-        }
-    }
+            Err(e) => {
+                log::error!("the Photo editor window could not be opened: {e:#}");
+                if let Some(done) = on_failure.borrow_mut().take() {
+                    done(None, cx);
+                }
+                Err(e)
+            }
+        })
+    })
 }
 
 fn window_closed(handle: WindowHandle<PhotoEditorWindow>, cx: &mut App) {

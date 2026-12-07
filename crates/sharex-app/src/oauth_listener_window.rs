@@ -25,7 +25,8 @@ const GUESSED_HEIGHT: f32 = 160.0;
 
 /// The open window: [`OAuthListenerWindow::finish`] closes it once the sign-in has ended.
 pub struct Waiting {
-    handle: Option<WindowHandle<OAuthListenerWindow>>,
+    /// The window once it has opened (GPUI opens it asynchronously).
+    handle: Rc<Cell<Option<WindowHandle<OAuthListenerWindow>>>>,
     done: Rc<Cell<bool>>,
 }
 
@@ -33,7 +34,7 @@ impl Waiting {
     /// Closes the window without cancelling: the sign-in ended on its own.
     pub fn finish(self, cx: &mut App) {
         self.done.set(true);
-        if let Some(handle) = self.handle {
+        if let Some(handle) = self.handle.get() {
             let _ = handle.update(cx, |_, window, _| window.remove_window());
         }
     }
@@ -83,16 +84,20 @@ pub fn open(cancelled: Arc<AtomicBool>, on_cancel: impl Fn(&mut App) + 'static, 
             OAuthListenerWindow { opened: Instant::now(), focus, done: view_done, on_cancel, cancelled }
         })
     });
-    match opened {
+    let handle = Rc::new(Cell::new(None));
+    let (opened_handle, opened_done) = (handle.clone(), done.clone());
+    sharex_ui::when_open(opened, cx, move |opened, cx| match opened {
+        // The sign-in ended before the window opened.
+        Ok(handle) if opened_done.get() => {
+            let _ = handle.update(cx, |_, window, _| window.remove_window());
+        }
         Ok(handle) => {
             let _ = handle.update(cx, |_, window, _| window.activate_window());
-            Waiting { handle: Some(handle), done }
+            opened_handle.set(Some(handle));
         }
-        Err(e) => {
-            log::error!("opening the OAuth listener window failed: {e:#}");
-            Waiting { handle: None, done }
-        }
-    }
+        Err(e) => log::error!("opening the OAuth listener window failed: {e:#}"),
+    });
+    Waiting { handle, done }
 }
 
 impl OAuthListenerWindow {

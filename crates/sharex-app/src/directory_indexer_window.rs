@@ -69,9 +69,11 @@ pub fn show(cx: &mut App) {
             view
         })
     });
-    if let Err(e) = opened {
-        log::error!("opening the Directory indexer window failed: {e:#}");
-    }
+    sharex_ui::when_open(opened, cx, move |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the Directory indexer window failed: {e:#}");
+        }
+    });
 }
 
 /// `UploadManager.IndexFolder()`: asks for a folder, then indexes and uploads it with the default task settings

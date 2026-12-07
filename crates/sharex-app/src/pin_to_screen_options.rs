@@ -152,7 +152,8 @@ type OnSave = Rc<dyn Fn(PinToScreenOptions, &mut App)>;
 
 /// Opens the options window for `options`, above `owner` (the pinned image, which may be always on top) and centred on
 /// it (`CenterOwner`; `owner_rect` in desktop pixels, on the display `display`); Save hands the changed options to
-/// `on_save`. Returns the window, once open.
+/// `on_save`. The task gives the window once it is open, or `None` when it could not open (logged); GPUI opens it
+/// asynchronously.
 pub fn show(
     options: PinToScreenOptions,
     owner: Option<crate::platform::Owner>,
@@ -160,7 +161,7 @@ pub fn show(
     display: Option<gpui::DisplayId>,
     on_save: impl Fn(PinToScreenOptions, &mut App) + 'static,
     cx: &mut App,
-) -> Option<gpui::AnyWindowHandle> {
+) -> gpui::Task<Option<gpui::AnyWindowHandle>> {
     // 760x560, MinWidth 700, MinHeight 520, CenterOwner: on X11 too, where it is placed before it is mapped, as Avalonia
     // places it there (#1168, #1223).
     let bounds = sharex_ui::window_place::centered_on_owner(owner_rect, display, size(px(760.0), px(560.0)), cx);
@@ -185,7 +186,7 @@ pub fn show(
         }
         cx.new(|cx| OptionsWindow::new(options, on_save, window, cx))
     });
-    opened.map(Into::into).map_err(|e| log::error!("opening the Pin to screen options failed: {e:#}")).ok()
+    cx.spawn(async move |_| opened.await.map(Into::into).map_err(|e| log::error!("opening the Pin to screen options failed: {e:#}")).ok())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

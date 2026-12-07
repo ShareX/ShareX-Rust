@@ -188,9 +188,11 @@ fn open_window(opening: Opening, screen: Screen, owner: Option<AnyWindowHandle>,
         crate::platform::set_topmost(window, true);
         cx.new(|cx| ImageViewer::new(opening, owner, window, cx))
     });
-    if let Err(e) = opened {
-        log::error!("opening the image viewer failed: {e:#}");
-    }
+    sharex_ui::when_open(opened, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the image viewer failed: {e:#}");
+        }
+    });
 }
 
 pub struct ImageViewer {

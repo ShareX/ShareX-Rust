@@ -27,7 +27,7 @@ use sharex_ui::text_undo::SetText as _;
 type OnClosed = Rc<dyn Fn(Option<AIOptions>, &mut App)>;
 
 /// Opens the dialog over `owner` with a copy of `options`; `on_closed` gets the saved options, or `None` when it was
-/// cancelled or closed. Returns whether it opened.
+/// cancelled or closed, or when it could not open. Returns whether it is opening: the window opens asynchronously.
 pub fn show(options: AIOptions, owner: &mut Window, on_closed: impl Fn(Option<AIOptions>, &mut App) + 'static, cx: &mut App) -> bool {
     // Width 650, Height 590, MinWidth 580, MinHeight 540, CenterOwner.
     let dialog_size = size(px(650.0), px(590.0));
@@ -62,6 +62,7 @@ pub fn show(options: AIOptions, owner: &mut Window, on_closed: impl Fn(Option<AI
         on_closed(saved, cx);
     });
     let closed = on_closed.clone();
+    let failed = on_closed.clone();
     let opened = cx.open_window(window_options, move |window, cx| {
         window.set_window_title(&title);
         if let Some(owner) = owner_handle {
@@ -74,16 +75,16 @@ pub fn show(options: AIOptions, owner: &mut Window, on_closed: impl Fn(Option<AI
         });
         cx.new(|cx| OptionsDialog::new(options, on_closed, window, cx))
     });
-    match opened {
+    sharex_ui::when_open(opened, cx, move |opened, cx| match opened {
         Ok(_) => {
             sharex_ui::native::set_window_enabled(owner_native, false);
-            true
         }
         Err(e) => {
             log::error!("opening the Analyze image options failed: {e:#}");
-            false
+            failed(None, cx);
         }
-    }
+    });
+    true
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

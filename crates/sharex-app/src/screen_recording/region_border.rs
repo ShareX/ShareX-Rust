@@ -271,15 +271,16 @@ pub struct RegionOutlineWindow {
 }
 
 impl RegionOutlineWindow {
-    /// Opens a transparent border window 1px outside `region` (in desktop pixels).
+    /// Opens a transparent border window 1px outside `region` (in desktop pixels). GPUI opens it asynchronously: the
+    /// task gives the window once it is open.
     pub fn open(
         region: PixelRect,
         title: impl Into<SharedString>,
         accent: BorderAccent,
         cx: &mut App,
-    ) -> anyhow::Result<WindowHandle<Self>> {
+    ) -> gpui::Task<anyhow::Result<WindowHandle<Self>>> {
         let title = title.into();
-        if crate::sys::layer_record::use_layer_shell()
+        let layer_opening = if crate::sys::layer_record::use_layer_shell()
             && let Some(lm) = match_layer_monitor(region, cx)
             && let Some(kind) =
                 crate::sys::layer_record::fullscreen_overlay_kind("sharex-record-border", false)
@@ -308,7 +309,7 @@ impl RegionOutlineWindow {
                 ..Default::default()
             };
             let title_layer = title.clone();
-            match cx.open_window(options, move |window, cx| {
+            Some(cx.open_window(options, move |window, cx| {
                 crate::platform::note_opened_without_focus(window, cx);
                 window.set_window_title(&title_layer);
                 crate::sys::layer_record::set_input_region(window, Some(&[]));
@@ -316,13 +317,25 @@ impl RegionOutlineWindow {
                     accent,
                     overlay_rect: Some(rect),
                 })
-            }) {
-                Ok(handle) => return Ok(handle),
-                Err(e) if crate::sys::layer_record::unsupported(&e) => {}
-                Err(e) => return Err(e),
+            }))
+        } else {
+            None
+        };
+        // The layer surface first where there is one; a compositor that turns it down gets the popup.
+        cx.spawn(async move |cx| {
+            if let Some(layer_opening) = layer_opening {
+                match layer_opening.await {
+                    Ok(handle) => return Ok(handle),
+                    Err(e) if crate::sys::layer_record::unsupported(&e) => {}
+                    Err(e) => return Err(e),
+                }
             }
-        }
+            cx.update(|cx| Self::open_popup(region, title, accent, cx)).await
+        })
+    }
 
+    /// The border as a popup window cut to its frame, where there is no layer surface.
+    fn open_popup(region: PixelRect, title: SharedString, accent: BorderAccent, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHandle<Self>>> {
         let corner = (region.x.saturating_sub(BORDER_PIXELS), region.y.saturating_sub(BORDER_PIXELS));
         let scale = desktop_screen_at(corner).map_or(1.0, |(_, s)| s);
         let (frame_x, frame_y, frame_w, frame_h) = outline_frame(region, scale);
@@ -349,7 +362,7 @@ impl RegionOutlineWindow {
             app_id: Some("ShareX".into()),
             ..Default::default()
         };
-        let handle = cx.open_window(options, move |window, cx| {
+        cx.open_window(options, move |window, cx| {
             crate::platform::note_opened_without_focus(window, cx);
             window.set_window_title(&title);
             crate::platform::make_menu_popup(
@@ -371,8 +384,7 @@ impl RegionOutlineWindow {
                 accent,
                 overlay_rect: None,
             })
-        })?;
-        Ok(handle)
+        })
     }
 
     pub fn set_accent(&mut self, accent: BorderAccent, cx: &mut Context<Self>) {

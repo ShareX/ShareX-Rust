@@ -357,30 +357,32 @@ pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(D
         window.on_window_should_close(cx, move |_, cx| weak.update(cx, |v, cx| v.closing(cx)).unwrap_or(true));
         view
     });
-    let handle = match opened {
-        Ok(handle) => handle,
-        Err(e) => {
-            log::error!("opening the message box failed: {e:#}");
-            if let Some(on_closed) = pending.borrow_mut().take() {
-                on_closed(DialogResult::None, false, cx);
+    crate::when_open(opened, cx, move |opened, cx| {
+        let handle = match opened {
+            Ok(handle) => handle,
+            Err(e) => {
+                log::error!("opening the message box failed: {e:#}");
+                if let Some(on_closed) = pending.borrow_mut().take() {
+                    on_closed(DialogResult::None, false, cx);
+                }
+                return;
             }
+        };
+        // `ShowDialog(owner)`: the owner takes no input until the box closes.
+        let owner_disabled = owner.as_ref().is_some_and(|o| native::set_window_enabled(o.native, false));
+        let Ok(view) = handle.update(cx, |view, _, cx| {
+            if owner_disabled {
+                view.disabled_owner = owner.as_ref().map(|o| o.native);
+            }
+            cx.entity().downgrade()
+        }) else {
             return;
-        }
-    };
-    // `ShowDialog(owner)`: the owner takes no input until the box closes.
-    let owner_disabled = owner.as_ref().is_some_and(|o| native::set_window_enabled(o.native, false));
-    let Ok(view) = handle.update(cx, |view, _, cx| {
-        if owner_disabled {
-            view.disabled_owner = owner.as_ref().map(|o| o.native);
-        }
-        cx.entity().downgrade()
-    }) else {
-        return;
-    };
-    let entry = OpenBox { owner: owner.map(|o| o.handle), window: handle.into(), view, owner_disabled };
-    let boxes = &mut cx.default_global::<OpenBoxes>().0;
-    boxes.retain(|b| b.view.upgrade().is_some());
-    boxes.push(entry);
+        };
+        let entry = OpenBox { owner: owner.map(|o| o.handle), window: handle.into(), view, owner_disabled };
+        let boxes = &mut cx.default_global::<OpenBoxes>().0;
+        boxes.retain(|b| b.view.upgrade().is_some());
+        boxes.push(entry);
+    });
 }
 
 /// The box's window. Always a normal window with a title bar, on every platform (D048): on Linux and macOS GPUI has no

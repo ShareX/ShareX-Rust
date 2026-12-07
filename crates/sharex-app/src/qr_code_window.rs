@@ -56,9 +56,11 @@ pub fn show(start: Start, cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| QrCodeWindow::new(start, window, cx))
     });
-    if let Err(e) = opened {
-        log::error!("opening the QR code window failed: {e:#}");
-    }
+    sharex_ui::when_open(opened, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the QR code window failed: {e:#}");
+        }
+    });
 }
 
 /// `QRCodeScanMode`.

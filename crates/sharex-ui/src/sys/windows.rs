@@ -13,9 +13,8 @@
 //! the toolbar drag handles) and [`HIDDEN`] (`StandardCursorType.None`, the Photo editor's canvas while it draws the
 //! brush outline instead).
 //!
-//! It also wraps GPUI's text system ([`BidiTextSystem`]): GPUI's DirectWrite layout leaves right-to-left runs in logical
-//! order, so Arabic, Hebrew and Persian read back to front; each line with such text is put in visual order
-//! (`sys::bidi_layout`, #1284).
+//! GPUI Fast's DirectWrite text system lays right-to-left runs out in visual order itself, so its text system passes
+//! through unchanged (Zed's GPUI left them in logical order, which `sys::bidi_layout::reorder` put right, #1284).
 
 use crate::cursor::{CursorImage, CustomCursor};
 use futures_channel::oneshot;
@@ -52,8 +51,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 pub fn application() -> gpui::Application {
     let inner = gpui::platform::current_platform(false);
-    let text_system = Arc::new(BidiTextSystem { inner: inner.text_system() });
-    gpui::Application::with_platform(Rc::new(CursorPlatform { inner, text_system }))
+    gpui::Application::with_platform(Rc::new(CursorPlatform { inner }))
 }
 
 /// `StandardCursorType.Cross`: the system crosshair, not ShareX's.
@@ -329,7 +327,6 @@ fn subclass(window: &dyn PlatformWindow) {
 /// the wrapped platform behaves as it does on its own.
 struct CursorPlatform {
     inner: Rc<dyn Platform>,
-    text_system: Arc<BidiTextSystem>,
 }
 
 impl Platform for CursorPlatform {
@@ -357,7 +354,7 @@ impl Platform for CursorPlatform {
         self.inner.foreground_executor()
     }
     fn text_system(&self) -> Arc<dyn PlatformTextSystem> {
-        self.text_system.clone()
+        self.inner.text_system()
     }
     fn run(&self, on_finish_launching: Box<dyn 'static + FnOnce()>) {
         self.inner.run(on_finish_launching)
@@ -578,72 +575,6 @@ impl Platform for CursorPlatform {
     }
 }
 
-/// GPUI's DirectWrite text system, with right-to-left text put in visual order ([`super::bidi_layout`], #1284).
-/// Every other method passes through.
-struct BidiTextSystem {
-    inner: Arc<dyn PlatformTextSystem>,
-}
-
-impl PlatformTextSystem for BidiTextSystem {
-    fn layout_line(&self, text: &str, font_size: gpui::Pixels, runs: &[gpui::FontRun]) -> gpui::LineLayout {
-        let layout = self.inner.layout_line(text, font_size, runs);
-        let units_per_em = RefCell::new(HashMap::new());
-        super::bidi_layout::reorder(text, layout, |font_id, glyph_id| {
-            let units = *units_per_em
-                .borrow_mut()
-                .entry(font_id)
-                .or_insert_with(|| self.inner.font_metrics(font_id).units_per_em.max(1) as f32);
-            // One glyph's own advance inside a shaped cluster (a mark's is 0), not a sum standing for a width.
-            let advance = self.inner.advance(font_id, glyph_id).map_or(0.0, |a| a.width);
-            advance * f32::from(font_size) / units
-        })
-    }
-
-    fn add_fonts(&self, fonts: Vec<std::borrow::Cow<'static, [u8]>>) -> anyhow::Result<()> {
-        self.inner.add_fonts(fonts)
-    }
-    fn set_missing_glyph_sink(&self, sink: Option<Arc<dyn gpui::MissingGlyphSink>>) {
-        self.inner.set_missing_glyph_sink(sink)
-    }
-    fn all_font_names(&self) -> Vec<String> {
-        self.inner.all_font_names()
-    }
-    fn font_id(&self, descriptor: &gpui::Font) -> anyhow::Result<gpui::FontId> {
-        self.inner.font_id(descriptor)
-    }
-    fn prewarm_fonts(&self, font_ids: &[gpui::FontId]) {
-        self.inner.prewarm_fonts(font_ids)
-    }
-    fn font_metrics(&self, font_id: gpui::FontId) -> gpui::FontMetrics {
-        self.inner.font_metrics(font_id)
-    }
-    fn typographic_bounds(&self, font_id: gpui::FontId, glyph_id: gpui::GlyphId) -> anyhow::Result<gpui::Bounds<f32>> {
-        self.inner.typographic_bounds(font_id, glyph_id)
-    }
-    fn advance(&self, font_id: gpui::FontId, glyph_id: gpui::GlyphId) -> anyhow::Result<gpui::Size<f32>> {
-        self.inner.advance(font_id, glyph_id)
-    }
-    fn glyph_for_char(&self, font_id: gpui::FontId, ch: char) -> Option<gpui::GlyphId> {
-        self.inner.glyph_for_char(font_id, ch)
-    }
-    fn glyph_raster_bounds(&self, params: &gpui::RenderGlyphParams) -> anyhow::Result<gpui::Bounds<gpui::DevicePixels>> {
-        self.inner.glyph_raster_bounds(params)
-    }
-    fn rasterize_glyph(
-        &self,
-        params: &gpui::RenderGlyphParams,
-        raster_bounds: gpui::Bounds<gpui::DevicePixels>,
-    ) -> anyhow::Result<(gpui::Size<gpui::DevicePixels>, Vec<u8>)> {
-        self.inner.rasterize_glyph(params, raster_bounds)
-    }
-    fn recommended_rendering_mode(&self, font_id: gpui::FontId, font_size: gpui::Pixels) -> gpui::TextRenderingMode {
-        self.inner.recommended_rendering_mode(font_id, font_size)
-    }
-    fn glyph_dilation_for_color(&self, color: gpui::Hsla) -> u8 {
-        self.inner.glyph_dilation_for_color(color)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -709,11 +640,11 @@ mod tests {
         assert_eq!(translate(CursorStyle::PointingHand), (CursorStyle::PointingHand, None));
     }
 
-    /// Arabic, Hebrew and Persian through DirectWrite and the wrapper read from the right: a word's first letter is its
+    /// Arabic, Hebrew and Persian through GPUI Fast's DirectWrite layout read from the right: a word's first letter is its
     /// rightmost glyph, and in a mixed caption the Latin text stays on the left and the number left of the Arabic.
     #[test]
     fn right_to_left_text_reads_from_the_right() {
-        let text_system = BidiTextSystem { inner: gpui::platform::current_platform(false).text_system() };
+        let text_system = gpui::platform::current_platform(false).text_system();
         let font_id = text_system.font_id(&crate::fonts::font("Segoe UI")).unwrap();
         let layout = |text: &str| {
             let runs = [gpui::FontRun { len: text.len(), font_id }];
@@ -741,15 +672,15 @@ mod tests {
         assert_eq!(indices[..7], [0, 1, 2, 3, 4, 5, 6], "ShareX and its space first");
         assert_eq!(indices[7..10], [digits, digits + 1, digits + 2], "then the number, left to right");
         assert_eq!(*indices.last().unwrap(), arabic, "the Arabic word ends with its first letter");
-        // Persian's zero width non-joiner opens no gap: "ه" keeps the room DirectWrite gave it before "ص".
+        // Persian's zero width non-joiner opens no gap: "ب" starts where "ه" before it ends.
         let text = "به\u{200c}صورت";
-        let x_of = |glyphs: &[(usize, f32)], index: usize| glyphs.iter().find(|g| g.0 == index).unwrap().1;
-        let raw = text_system.inner.layout_line(text, gpui::px(20.0), &[gpui::FontRun { len: text.len(), font_id }]);
-        let raw: Vec<(usize, f32)> =
-            raw.runs.iter().flat_map(|r| r.glyphs.iter()).map(|g| (g.index, f32::from(g.position.x))).collect();
-        let shown = layout(text);
-        let heh = x_of(&raw, "به\u{200c}".len()) - x_of(&raw, 2);
-        assert!((x_of(&shown, 0) - x_of(&shown, 2) - heh).abs() < 0.01, "{raw:?} {shown:?}");
+        let laid = text_system.layout_line(text, gpui::px(20.0), &[gpui::FontRun { len: text.len(), font_id }]);
+        let glyph = |index: usize| laid.runs.iter().flat_map(|r| r.glyphs.iter()).find(|g| g.index == index).unwrap().clone();
+        let (beh, heh) = (glyph(0), glyph(2));
+        let units = text_system.font_metrics(font_id).units_per_em as f32;
+        let heh_advance = text_system.advance(font_id, heh.id).unwrap().width * 20.0 / units;
+        let gap = f32::from(beh.position.x) - f32::from(heh.position.x) - heh_advance;
+        assert!(gap.abs() < 0.01, "{gap} between the letters: {:?}", layout(text));
         let latin = layout("Application settings");
         assert_eq!(latin.len(), "Application settings".len());
     }

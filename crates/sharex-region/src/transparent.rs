@@ -260,6 +260,7 @@ pub fn select_transparent_region(screen: PixelRect, lock_cursor: bool, cx: &mut 
         done: Some(Box::new(done)),
     });
     let displays = cx.displays();
+    let mut opening = Vec::new();
     for (index, monitor) in monitors.iter().enumerate() {
         let display = displays.iter().find(|d| {
             let b = d.bounds();
@@ -285,7 +286,12 @@ pub fn select_transparent_region(screen: PixelRect, lock_cursor: bool, cx: &mut 
             ..Default::default()
         };
         let s = state.clone();
-        let handle: WindowHandle<TransparentSelection> = cx.open_window(options, move |window, cx| {
+        let task: gpui::Task<anyhow::Result<WindowHandle<TransparentSelection>>> = cx.open_window(options, move |window, cx| {
+            // The slot before the window's first frame, which GPUI draws as it opens.
+            let any = window.window_handle();
+            s.update(cx, |st, _| {
+                st.slots.insert(any.window_id(), (index, any));
+            });
             window.set_window_title("ShareX - Region capture (Transparent)");
             // macOS: the whole display, menu bar included, not the part below it (#1505).
             sharex_ui::native::cover_screen(window, cx);
@@ -294,12 +300,29 @@ pub fn select_transparent_region(screen: PixelRect, lock_cursor: bool, cx: &mut 
                 window.focus(&focus, cx);
             }
             s.clone()
-        })?;
-        let any: AnyWindowHandle = handle.into();
-        state.update(cx, |st, _| {
-            st.slots.insert(any.window_id(), (index, any));
         });
+        opening.push(task);
     }
+    // GPUI opens the windows asynchronously; each joins the selection as it opens.
+    cx.spawn(async move |cx| {
+        for task in opening {
+            let opened = task.await;
+            cx.update(|cx| match opened {
+                // The selection ended before this window opened.
+                Ok(handle) if state.read(cx).done.is_none() => {
+                    state.update(cx, |st, _| st.slots.remove(&handle.window_id()));
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+                Ok(_) => {}
+                // The windows already open close, and `done` hears that nothing was selected.
+                Err(e) => {
+                    eprintln!("transparent region selection failed: {e:#}");
+                    state.update(cx, |st, cx| st.complete(None, cx));
+                }
+            });
+        }
+    })
+    .detach();
     Ok(())
 }
 

@@ -7,12 +7,10 @@
 //! is over ([`start_with`]).
 //!
 //! - Windows: OLE's drag loop with the files as `CF_HDROP`, no drag image (`sys/windows_drag.rs`).
-//! - X11 and Wayland: ShareX's copy of GPUI's Linux platform (`gpui_linux::file_drag`), with the files as
-//!   `text/uri-list` and the same actions (`sys/linux_drag.rs`). GPUI itself has no outbound drag on X11, and on
-//!   Wayland its own drag offers the move action too, which would let a file manager move the file out of ShareX's
-//!   folder.
-//! - macOS: nothing yet, and the gesture stays disarmed so it never takes a click (#422). GPUI's drag starts after 2px
-//!   and takes the click before the files are known.
+//! - X11, Wayland and macOS: nothing, and the gesture stays disarmed so it never takes a click (#422). GPUI's drag
+//!   starts after 2px and takes the click before the files are known; on X11 it has no outbound drag, and on Wayland
+//!   its own drag offers the move action too, which would let a file manager move the file out of ShareX's folder.
+//!   ShareX's copy of GPUI's Linux platform had a drag ShareX could start, which GPUI Fast doesn't use.
 
 use gpui::{App, Pixels, Point, Size, Window, WindowId};
 use std::path::{Path, PathBuf};

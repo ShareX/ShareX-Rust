@@ -56,9 +56,11 @@ pub fn show(file: Option<PathBuf>, task: TaskSettings, cx: &mut App) {
             view
         })
     });
-    if let Err(e) = opened {
-        log::error!("opening the Animated GIF trimmer failed: {e:#}");
-    }
+    sharex_ui::when_open(opened, cx, |opened, _| {
+        if let Err(e) = opened {
+            log::error!("opening the Animated GIF trimmer failed: {e:#}");
+        }
+    });
 }
 
 /// The words for a trimmer error, localized when it is one of the trimmer's own.
