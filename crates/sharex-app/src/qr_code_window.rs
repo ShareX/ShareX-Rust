@@ -370,15 +370,21 @@ impl Render for QrCodeWindow {
             .flex_1()
             .min_h_0()
             .items_start()
-            // The text starts 9px in from the left and the top of the box, as the C# `TextBox` puts it (measured).
-            .pl(px(0.0))
-            .pt(px(0.0))
-            .pb(px(4.0))
+            // `Padding="8,6"`, less the extra-small text area's editor padding of 4 at the left and right: the text's
+            // room, where its lines start and wrap (#1636), in Inter 14 at its own line spacing, as the
+            // `TextPresenter` draws it.
+            .px(px(8.0 - f32::from(gpui::component::Size::XSmall.input_px())))
+            .py(px(6.0))
             .relative()
-            .child(div().size_full().relative().top(px(-3.0)).child(sharex_ui::text_links::ctrl_click(
+            .child(sharex_ui::text_area::clipped_wrapping(gpui::component::Size::XSmall, sharex_ui::text_links::ctrl_click(
                 "qr-content-links",
                 &self.text,
-                sharex_ui::text_area::wrap_room(sharex_ui::text_menu::textarea(Textarea::new(&self.text).appearance(false).aria_label(tr(t::QRCodeWindow_Content)).h_full(), &self.text)),
+                sharex_ui::text_menu::textarea(
+                    sharex_ui::content_text(gpui::component::Sizable::with_size(Textarea::new(&self.text).appearance(false), gpui::component::Size::XSmall).text_size(px(14.0)))
+                        .aria_label(tr(t::QRCodeWindow_Content))
+                        .h_full(),
+                    &self.text,
+                ),
                 // `LinkClicked`: `URLHelpers.OpenURL`.
                 |url, _, _| sharex_core::shell::open_url(url),
                 window,
