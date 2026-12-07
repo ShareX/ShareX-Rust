@@ -1,14 +1,20 @@
 //! Printing one page on macOS with AppKit's `NSPrintOperation`, as `PrintHelper.Print` does on Windows: the system's
-//! print panel when "Show print dialog" is on, or else the default printer; the "Default printer override" when it
-//! names a printer; and the rendered page as an image over the whole sheet. The reference can't print here
-//! (`PrintHelper.Print` throws `PlatformNotSupportedException` off Windows, D177).
+//! print panel unless "Don't show Windows print dialog" is ticked, or else the default printer; the "Default printer
+//! override" when it names a printer; and the rendered page as an image over the whole sheet. The reference can't print
+//! here (`PrintHelper.Print` throws `PlatformNotSupportedException` off Windows, D177).
 //!
-//! The page is rendered on the print thread; the print operation runs on the main thread, as AppKit's views and the
-//! print panel need, and that thread waits in the panel the way Windows waits in its print dialog.
+//! As Windows draws the page after its print dialog, for the device chosen there, the print panel runs first; the page
+//! is then rendered on the print thread for the paper and orientation chosen in it, and printed with those settings and
+//! no second panel. The panel and the print operation run on the main thread, as AppKit needs, from the main run loop
+//! rather than as blocks on the main dispatch queue, so GPUI's tasks and window frames, which that queue runs, go on
+//! while the panel is open and the job spools.
 
 use objc2::rc::Retained;
 use objc2::{AnyThread as _, MainThreadMarker, MainThreadOnly as _};
-use objc2_app_kit::{NSImage, NSImageScaling, NSImageView, NSPrintInfo, NSPrintOperation, NSPrinter, NSPrintingPaginationMode};
+use objc2_app_kit::{
+    NSImage, NSImageScaling, NSImageView, NSModalResponseOK, NSPaperOrientation, NSPrintInfo, NSPrintOperation, NSPrintPanel, NSPrintPanelOptions,
+    NSPrinter, NSPrintingPaginationMode,
+};
 use objc2_foundation::{NSData, NSPoint, NSRect, NSSize, NSString};
 use std::ffi::c_void;
 
@@ -32,6 +38,16 @@ fn hundredths(points: f64) -> u32 {
 /// A sheet in hundredths of an inch.
 fn sheet(size: NSSize) -> (u32, u32) {
     (hundredths(size.width), hundredths(size.height))
+}
+
+/// The sheet as it is printed: wider than high in landscape, higher than wide in portrait.
+fn oriented(size: NSSize, orientation: NSPaperOrientation) -> NSSize {
+    let landscape = orientation == NSPaperOrientation::Landscape;
+    if landscape == (size.width > size.height) || size.width == size.height {
+        size
+    } else {
+        NSSize::new(size.height, size.width)
+    }
 }
 
 /// The settings for one job, and whether the override named no printer. The override replaces the printer (the
@@ -63,55 +79,124 @@ fn job_info(show_dialog: bool, printer_override: &str) -> Result<(Retained<NSPri
     Ok((info, invalid_override))
 }
 
-unsafe extern "C" {
-    /// The main dispatch queue (`dispatch_get_main_queue()`), which GPUI's main thread runs.
-    static _dispatch_main_q: c_void;
-    fn dispatch_sync_f(queue: *const c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
+/// A job's settings carried from the panel, through the print thread, to the print operation, with the sheet they
+/// give in hundredths of an inch and whether the override named no printer. `info` is only read on the main thread;
+/// `NSPrintInfo` may be released on any thread, as it is when the page can't be rendered.
+struct JobSettings {
+    info: Retained<NSPrintInfo>,
+    page: (u32, u32),
+    invalid_override: bool,
 }
 
-/// Runs `f` on the main thread and waits for it.
-fn on_main<R: Send, F: FnOnce(MainThreadMarker) -> R + Send>(f: F) -> R {
+// SAFETY: see above: `info` is read and changed only on the main thread, inside `on_main`.
+unsafe impl Send for JobSettings {}
+
+impl JobSettings {
+    fn into_info(self) -> Retained<NSPrintInfo> {
+        self.info
+    }
+}
+
+unsafe extern "C" {
+    fn CFRunLoopGetMain() -> *mut c_void;
+    fn CFRunLoopPerformBlock(run_loop: *mut c_void, mode: *const c_void, block: &block2::Block<dyn Fn()>);
+    fn CFRunLoopWakeUp(run_loop: *mut c_void);
+    static kCFRunLoopCommonModes: *const c_void;
+}
+
+/// Takes the job out of its slot, runs it and stores its result; the addresses are the slots in [`on_main`].
+unsafe fn run_slot<G: FnOnce(MainThreadMarker) -> T, T>(job: usize, result: usize) {
+    // SAFETY: the caller passes the slots of `on_main`, which outlive this call, on the main thread.
+    let (job, result) = unsafe { (&mut *(job as *mut Option<G>), &mut *(result as *mut Option<T>)) };
+    if let Some(job) = job.take() {
+        *result = Some(job(unsafe { MainThreadMarker::new_unchecked() }));
+    }
+}
+
+/// `run_slot` for the types of these two slots.
+fn slot_runner<G: FnOnce(MainThreadMarker) -> T, T>(_: &Option<G>, _: &Option<T>) -> unsafe fn(usize, usize) {
+    run_slot::<G, T>
+}
+
+/// Runs `f` on the main thread and waits for it. It runs from the main run loop in its common modes, which modal
+/// panels' loops also run, not as a block on the main dispatch queue: a panel's modal loop inside a queue block would
+/// hold the queue, and GPUI's foreground tasks and frames with it. A panic in `f` comes back as an error instead of
+/// unwinding into AppKit.
+fn on_main<R: Send, F: FnOnce(MainThreadMarker) -> R + Send>(f: F) -> Result<R, String> {
+    let caught = move |mtm: MainThreadMarker| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || f(mtm))).map_err(|_| "printing failed on the main thread".to_string())
+    };
     if let Some(mtm) = MainThreadMarker::new() {
-        return f(mtm);
+        return caught(mtm);
     }
-    extern "C" fn run<R, F: FnOnce(MainThreadMarker) -> R>(context: *mut c_void) {
-        // SAFETY: `context` is the slot below, alive until `dispatch_sync_f` returns; this runs on the main queue, so
-        // on the main thread.
-        let slot = unsafe { &mut *context.cast::<(Option<F>, Option<R>)>() };
-        if let Some(f) = slot.0.take() {
-            slot.1 = Some(f(unsafe { MainThreadMarker::new_unchecked() }));
-        }
+    let mut job = Some(caught);
+    let mut result: Option<Result<R, String>> = None;
+    let run = slot_runner(&job, &result);
+    let (job_at, result_at) = ((&raw mut job) as usize, (&raw mut result) as usize);
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    let block = block2::RcBlock::new(move || {
+        // SAFETY: the slots live until `finished` below has this block's signal; CFRunLoop runs it once, on the main
+        // thread.
+        unsafe { run(job_at, result_at) };
+        let _ = done.send(());
+    });
+    // SAFETY: the main run loop lives as long as the process; the run loop keeps its own copy of the block.
+    unsafe {
+        let main = CFRunLoopGetMain();
+        CFRunLoopPerformBlock(main, kCFRunLoopCommonModes, &block);
+        CFRunLoopWakeUp(main);
     }
-    let mut slot: (Option<F>, Option<R>) = (Some(f), None);
-    // SAFETY: the main queue lives as long as the process; `dispatch_sync_f` returns once `run` has.
-    unsafe { dispatch_sync_f((&raw const _dispatch_main_q).cast(), (&raw mut slot).cast(), run::<R, F>) };
-    slot.1.expect("the main queue ran the print job")
+    drop(block);
+    finished.recv().map_err(|_| "the main thread did not run the print job".to_string())?;
+    result.ok_or_else(|| "the main thread did not run the print job".to_string())?
 }
 
 /// Prints one page: `render` gets the sheet's size in hundredths of an inch and returns the page at any size, which is
 /// stretched over the whole sheet. `_owner` is not needed: the print panel is the app's own.
 pub fn print_page(_owner: isize, show_dialog: bool, printer_override: &str, render: &dyn Fn((u32, u32)) -> image::RgbaImage) -> Result<PrintOutcome, String> {
     let override_name = printer_override.to_owned();
-    let (page, invalid_override) = on_main(|_| job_info(show_dialog, &override_name).map(|(info, invalid)| (sheet(info.paperSize()), invalid)))?;
+    // The panel first (`WindowsPrintDialog.Show`), so the page is laid out for the paper and orientation chosen in it.
+    let chosen = on_main(move |mtm| -> Result<Option<JobSettings>, String> {
+        let (info, invalid_override) = job_info(show_dialog, &override_name)?;
+        if show_dialog {
+            let panel = NSPrintPanel::printPanel(mtm);
+            // The printer, copies, paper and orientation; no page range for one page (`PD_NOPAGENUMS` on Windows).
+            panel.setOptions(NSPrintPanelOptions::ShowsCopies | NSPrintPanelOptions::ShowsPaperSize | NSPrintPanelOptions::ShowsOrientation);
+            if panel.runModalWithPrintInfo(&info) != NSModalResponseOK {
+                return Ok(None);
+            }
+        }
+        let page = sheet(oriented(info.paperSize(), info.orientation()));
+        Ok(Some(JobSettings { info, page, invalid_override }))
+    })??;
+    let Some(settings) = chosen else {
+        return Ok(PrintOutcome::default());
+    };
+    let (page, invalid_override) = (settings.page, settings.invalid_override);
     // Opaque, so the image is three bytes a pixel.
     let rgb = image::DynamicImage::ImageRgba8(render(page)).to_rgb8();
     let mut encoded = std::io::Cursor::new(Vec::new());
     rgb.write_to(&mut encoded, image::ImageFormat::Bmp).map_err(|e| format!("the page could not be prepared for printing: {e}"))?;
     let encoded = encoded.into_inner();
     let printed = on_main(move |mtm| -> Result<bool, String> {
-        let (info, _) = job_info(show_dialog, &override_name)?;
-        let paper = info.paperSize();
+        let info = settings.into_info();
+        let paper = oriented(info.paperSize(), info.orientation());
         let image = NSImage::initWithData(NSImage::alloc(), &NSData::from_vec(encoded)).ok_or_else(|| "the page could not be prepared for printing".to_string())?;
         let view = NSImageView::initWithFrame(NSImageView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), paper));
         view.setImageScaling(NSImageScaling::ScaleAxesIndependently);
         view.setImage(Some(&image));
         let operation = NSPrintOperation::printOperationWithView_printInfo(&view, &info);
-        operation.setShowsPrintPanel(show_dialog);
+        // The panel, if any, has run: its choices are in `info`.
+        operation.setShowsPrintPanel(false);
         operation.setShowsProgressPanel(true);
         // `PrintDocument.DocumentName`'s default.
         operation.setJobTitle(Some(&NSString::from_str("document")));
         Ok(operation.runOperation())
-    })?;
+    })??;
+    if !printed {
+        // With the panel already closed, this is a job that failed, or was cancelled in its progress panel.
+        return Err("the page was not printed: the print job failed or was cancelled".into());
+    }
     Ok(PrintOutcome { printed, invalid_override })
 }
 
@@ -138,5 +223,24 @@ mod tests {
     fn a_page_size_is_always_there() {
         let (w, h) = default_page_size().expect("a paper size");
         assert!(w > 500 && h > 500, "{w} x {h}");
+    }
+
+    #[test]
+    fn landscape_sheets_are_wider_than_high() {
+        let a4 = NSSize::new(595.0, 842.0);
+        let wide = NSSize::new(842.0, 595.0);
+        assert_eq!(oriented(a4, NSPaperOrientation::Portrait), a4);
+        assert_eq!(oriented(a4, NSPaperOrientation::Landscape), wide);
+        assert_eq!(oriented(wide, NSPaperOrientation::Landscape), wide);
+        assert_eq!(oriented(wide, NSPaperOrientation::Portrait), a4);
+    }
+
+    /// The override needs no printer to be told apart: a name no printer has is reported, an empty one is not.
+    #[test]
+    fn an_override_naming_no_printer_is_reported() {
+        let (_, invalid) = job_info(true, "no such printer").expect("settings with the panel");
+        assert!(invalid);
+        let (_, invalid) = job_info(true, "  ").expect("settings with the panel");
+        assert!(!invalid);
     }
 }

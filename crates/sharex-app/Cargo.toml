@@ -101,6 +101,7 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSImageView",
     "NSPrintInfo",
     "NSPrintOperation",
+    "NSPrintPanel",
     "NSPrinter",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
@@ -121,6 +122,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     # Printing (`sys/print_macos.rs`): the page's image data and the view's frame.
     "NSData",
     "NSGeometry",
+    # `NSPoint`, `NSRect` and `NSSize` are CoreGraphics' types, which this feature brings in (not only through AppKit's).
+    "objc2-core-foundation",
 ] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
