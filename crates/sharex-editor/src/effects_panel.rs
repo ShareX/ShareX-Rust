@@ -669,13 +669,21 @@ impl EditorView {
             }])
             .opacity(shown)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
             .children(search_box)
             .child(list);
 
-        // Closing, it no longer takes the pointer (`IsHitTestVisible`).
+        // Closing, it no longer takes the pointer (`IsHitTestVisible`). A press of any button outside the panel closes it
+        // (`OnEffectBrowserOverlayPointerPressed`), a right press on the toolbar's Image effects button too.
         let overlay = div().id("effect-browser-overlay").absolute().inset_0().flex().justify_center();
         let overlay = if open {
-            overlay.occlude().on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_effect_browser(window, cx)))
+            let close = || cx.listener(|this: &mut Self, _: &gpui::MouseDownEvent, window, cx| this.close_effect_browser(window, cx));
+            overlay
+                .occlude()
+                .on_mouse_down(MouseButton::Left, close())
+                .on_mouse_down(MouseButton::Right, close())
+                .on_mouse_down(MouseButton::Middle, close())
         } else {
             overlay
         };

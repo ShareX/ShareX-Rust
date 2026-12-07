@@ -332,14 +332,14 @@ fn observe_once(window: &NSWindow, name: &str, f: impl Fn(MainThreadMarker) + 's
 /// the window moved at once, and GPUI can't take that inside the update that is calling this (it would log "handling
 /// move for window" and miss the move), as its own macOS `Window::resize` is spawned for the same reason. A resize asked
 /// for after this one runs after it too, and keeps the corner.
-pub(super) fn set_frame_origin(window: &gpui::Window, cx: &gpui::App, x: i32, y: i32) -> bool {
+pub(super) fn set_frame_origin(window: &gpui::Window, cx: &gpui::App, x: f64, y: f64) -> bool {
     let Some(mtm) = MainThreadMarker::new() else { return false };
     let Some(ns_window) = ns_window(window, mtm) else { return false };
     let now = window.bounds();
     let frame = ns_window.frame();
     let top_left = NSPoint::new(
-        frame.origin.x + (f64::from(x) - f64::from(f32::from(now.origin.x))),
-        frame.origin.y + frame.size.height - (f64::from(y) - f64::from(f32::from(now.origin.y))),
+        frame.origin.x + (x - f64::from(f32::from(now.origin.x))),
+        frame.origin.y + frame.size.height - (y - f64::from(f32::from(now.origin.y))),
     );
     cx.foreground_executor()
         .spawn(async move {
@@ -347,6 +347,57 @@ pub(super) fn set_frame_origin(window: &gpui::Window, cx: &gpui::App, x: i32, y:
         })
         .detach();
     true
+}
+
+/// Moves the window's frame so its top left corner is at `(x, y)` in the points of the display `display` (top left
+/// origin, y down), as GPUI places a window it opens on a display: the corner is the display's `NSScreen` frame's top
+/// left corner plus the offset, so a window moved onto another display lands on that one. Without that display's screen
+/// it moves as [`set_frame_origin`] does, from where GPUI says the window is. On the main thread's next turn, as there.
+pub(super) fn set_frame_origin_on_display(window: &gpui::Window, cx: &gpui::App, x: f64, y: f64, display: u64) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let Some(ns_window) = ns_window(window, mtm) else { return false };
+    let Some(screen) = screen_frame(display) else { return set_frame_origin(window, cx, x, y) };
+    let top_left = NSPoint::new(screen.origin.x + x, screen.origin.y + screen.size.height - y);
+    cx.foreground_executor()
+        .spawn(async move {
+            ns_window.setFrameTopLeftPoint(top_left);
+        })
+        .detach();
+    true
+}
+
+/// The frame of the `NSScreen` whose `NSScreenNumber` (its `CGDirectDisplayID`, GPUI's display id) is `display`.
+fn screen_frame(display: u64) -> Option<NSRect> {
+    // SAFETY: class and instance messages AppKit documents, on the main thread (the caller holds a marker); every
+    // object is checked for nil before it is sent anything.
+    unsafe {
+        let screens: *mut AnyObject = msg_send![objc2::class!(NSScreen), screens];
+        if screens.is_null() {
+            return None;
+        }
+        let count: usize = msg_send![screens, count];
+        let key = objc2_foundation::NSString::from_str("NSScreenNumber");
+        for i in 0..count {
+            let screen: *mut AnyObject = msg_send![screens, objectAtIndex: i];
+            if screen.is_null() {
+                continue;
+            }
+            let description: *mut AnyObject = msg_send![screen, deviceDescription];
+            if description.is_null() {
+                continue;
+            }
+            let number: *mut AnyObject = msg_send![description, objectForKey: &*key];
+            if number.is_null() {
+                continue;
+            }
+            let number: usize = msg_send![number, unsignedIntegerValue];
+            if number as u64 == display {
+                let frame: NSRect = msg_send![screen, frame];
+                return Some(frame);
+            }
+        }
+    }
+    None
 }
 
 /// `Topmost` (Avalonia's `NSWindow.level`): the floating level keeps the window above normal windows without

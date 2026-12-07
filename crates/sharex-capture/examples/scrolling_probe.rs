@@ -18,7 +18,7 @@ fn main() -> anyhow::Result<()> {
     let out = args.get(2).cloned().unwrap_or_else(|| "scrolling-probe.png".into());
     let window = if title.is_empty() {
         std::thread::sleep(Duration::from_secs(3));
-        sharex_capture::active_window().map(|(w, client)| (w, client))
+        sharex_capture::active_window()
     } else {
         sharex_capture::windows().into_iter().find(|w| w.title.contains(&title)).map(|w| (w.clone(), w.bounds))
     };

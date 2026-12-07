@@ -6445,6 +6445,8 @@ fn matrix_digital_rain(source: &RgbaImage, v: &Values) -> RgbaImage {
         draw_layer(&mut canvas, &to_pixmap(source), 0, 0, Blend::SrcOver, alpha as f32 / 255.0);
     }
     let font_size = cell as f32 * 1.02;
+    let font = FontSpec::new("Consolas", font_size, false, false);
+    // The outlines, for the blurred glow.
     let mut glyphs: HashMap<u16, TextPath> = HashMap::new();
     let glow_sigma = 2.2 + glow * 3.4;
     let baseline = cell as f32 * 0.88;
@@ -6492,8 +6494,14 @@ fn matrix_digital_rain(source: &RgbaImage, v: &Values) -> RgbaImage {
                     fill_blurred(&mut canvas, &p, None, c, glow_sigma);
                 }
             }
+            // `canvas.DrawText` with a plain paint: the system's hinted glyph masks, as Skia draws them.
             let c = [to_byte(28.0 + intensity * 118.0), to_byte(120.0 + intensity * 135.0), to_byte(28.0 + intensity * 118.0), alpha];
-            canvas.fill_path(path, &paint(c), tiny_skia::FillRule::Winding, transform, None);
+            if text_backend().is_some() {
+                let text = String::from_utf16_lossy(&[unit]);
+                draw_text(&mut canvas.as_mut(), &font, &text, x0 as f32, y0 as f32 + baseline, c, Transform::identity(), None);
+            } else {
+                canvas.fill_path(path, &paint(c), tiny_skia::FillRule::Winding, transform, None);
+            }
         }
     }
     from_pixmap(&canvas)

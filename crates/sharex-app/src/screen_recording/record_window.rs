@@ -167,6 +167,21 @@ impl RecordWindowGeometry {
         work_area: Option<Rect>,
         scale: f32,
     ) -> Self {
+        let geometry = Self::compute_in_pixels(region, toolbar_logical_width, work_area, scale);
+        if crate::sys::WINDOWS_PLACED_IN_POINTS {
+            geometry.on_whole_points()
+        } else {
+            geometry
+        }
+    }
+
+    /// The layout in desktop pixels, as C# computes it.
+    fn compute_in_pixels(
+        region: PixelRect,
+        toolbar_logical_width: f32,
+        work_area: Option<Rect>,
+        scale: f32,
+    ) -> Self {
         let scale = scale.max(0.5);
         let frame_width_px = region.width as i32 + BORDER_PIXELS * 2;
         let frame_height_px = region.height as i32 + BORDER_PIXELS * 2;
@@ -231,6 +246,32 @@ impl RecordWindowGeometry {
             toolbar_height_px,
             toolbar_above,
             scale,
+        }
+    }
+
+    /// The same layout in a window whose edges lie on whole points, widened outwards, with the border and the bar where
+    /// they were on screen. macOS places windows on points: at 2x a window starting 1px outside the region starts half
+    /// a point out and is rounded onto it, so the border's top row was in the recording (#1634), as for the outline in
+    /// `region_border::outline_frame_in_points`. At a fractional scale the edges are the nearest pixels at or outside
+    /// a whole point.
+    fn on_whole_points(self) -> Self {
+        let scale = f64::from(self.scale);
+        let start = |px: i32| ((f64::from(px) / scale).floor() * scale).floor() as i32;
+        let (x, y) = (start(self.window_origin_px.0), start(self.window_origin_px.1));
+        let (dx, dy) = (self.window_origin_px.0 - x, self.window_origin_px.1 - y);
+        // The shift is under a point, so one point more than the size rounded up holds it whatever the shift is: the
+        // window isn't resized as the region is dragged by the timer and the shift changes.
+        let slack = if scale > 1.0 { 1.0 } else { 0.0 };
+        let whole = |logical: f32| (f64::from(logical) - 1e-4).ceil() as f32 + slack;
+        Self {
+            window_origin_px: (x, y),
+            window_width_logical: whole(self.window_width_logical),
+            window_height_logical: whole(self.window_height_logical),
+            frame_left_px: self.frame_left_px + dx,
+            frame_top_px: self.frame_top_px + dy,
+            toolbar_left_px: self.toolbar_left_px + dx,
+            toolbar_top_px: self.toolbar_top_px + dy,
+            ..self
         }
     }
 
@@ -997,6 +1038,18 @@ impl ScreenRecordWindow {
                 px(self.geometry.window_width_logical),
                 px(self.geometry.window_height_logical),
             );
+            // Where the window can be moved in points but has no desktop rectangle (macOS), it follows the region
+            // dragged by the timer (#1632).
+            let placed = sharex_ui::native::OWNER_RECT_IN_POINTS
+                .then(|| actions_toolbar::placement(self.geometry.window_origin_px, target, cx))
+                .flatten();
+            // `placement` gives the display under the region's corner and the origin in its points; the window's own
+            // bounds are in the points of the display holding most of it, so they are compared only on the same one.
+            if let Some((bounds, display)) = placed
+                && (display != window.display(cx).map(|d| d.id()) || window.bounds().origin != bounds.origin)
+            {
+                sharex_ui::native::move_frame_in_points(window, cx, bounds.origin, display);
+            }
             if window.viewport_size() != target {
                 window.resize(target);
             }
@@ -1443,9 +1496,38 @@ mod tests {
     }
 
     #[test]
+    fn whole_points_keep_the_border_and_bar_in_place() {
+        // At 2x the frame 1px outside a region at an even pixel starts half a point out.
+        let work = Rect::new(0, 0, 3840, 2160);
+        let region = PixelRect::new(444, 224, 1280, 772);
+        let px = RecordWindowGeometry::compute_in_pixels(region, TOOLBAR_WIDTH, Some(work), 2.0);
+        assert_eq!(px.window_origin_px.1 % 2, 1);
+        let pt = px.on_whole_points();
+        for v in [pt.window_origin_px.0, pt.window_origin_px.1] {
+            assert_eq!(v % 2, 0, "{pt:?}");
+        }
+        assert_eq!(pt.window_width_logical.fract(), 0.0);
+        assert_eq!(pt.window_height_logical.fract(), 0.0);
+        // The border, the bar and the region are where they were on screen, and the window still holds them.
+        let at = |g: &RecordWindowGeometry, x: i32, y: i32| (g.window_origin_px.0 + x, g.window_origin_px.1 + y);
+        assert_eq!(at(&pt, pt.frame_left_px, pt.frame_top_px), at(&px, px.frame_left_px, px.frame_top_px));
+        assert_eq!(at(&pt, pt.toolbar_left_px, pt.toolbar_top_px), at(&px, px.toolbar_left_px, px.toolbar_top_px));
+        assert_eq!(pt.region_for_origin(pt.window_origin_px, (1280, 772)), region);
+        assert!(pt.window_width_logical * 2.0 >= (pt.frame_left_px + pt.frame_width_px) as f32);
+        assert!(pt.window_height_logical * 2.0 >= (pt.toolbar_top_px + pt.toolbar_height_px) as f32);
+        // The size doesn't depend on where the region is, so a drag never resizes the window.
+        let moved = RecordWindowGeometry::compute_in_pixels(PixelRect::new(445, 225, 1280, 772), TOOLBAR_WIDTH, Some(work), 2.0);
+        let moved = moved.on_whole_points();
+        assert_eq!((moved.window_width_logical, moved.window_height_logical), (pt.window_width_logical, pt.window_height_logical));
+        // At 1x nothing moves.
+        let one = RecordWindowGeometry::compute_in_pixels(region, TOOLBAR_WIDTH, Some(work), 1.0);
+        assert_eq!(one.on_whole_points(), one);
+    }
+
+    #[test]
     fn geometry_places_toolbar_below_or_above_when_bottom_clipped() {
         let work = Rect::new(0, 0, 1920, 1080);
-        let mid = RecordWindowGeometry::compute(
+        let mid = RecordWindowGeometry::compute_in_pixels(
             PixelRect::new(200, 200, 640, 360),
             TOOLBAR_WIDTH,
             Some(work),
@@ -1459,7 +1541,7 @@ mod tests {
             PixelRect::new(200, 200, 640, 360)
         );
 
-        let bottom = RecordWindowGeometry::compute(
+        let bottom = RecordWindowGeometry::compute_in_pixels(
             PixelRect::new(200, 700, 640, 360),
             TOOLBAR_WIDTH,
             Some(work),
@@ -1477,7 +1559,7 @@ mod tests {
     #[test]
     fn geometry_keeps_toolbar_inside_work_area_for_fullscreen_region() {
         let work = Rect::new(0, 0, 3840, 2160);
-        let full = RecordWindowGeometry::compute(
+        let full = RecordWindowGeometry::compute_in_pixels(
             PixelRect::new(0, 0, 3840, 2160),
             TOOLBAR_WIDTH,
             Some(work),
