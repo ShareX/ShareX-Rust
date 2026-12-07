@@ -501,7 +501,7 @@ mod tests {
         assert_eq!(ran.get(), None);
     }
 
-    /// A trimmed item draws "…" and the end of its label in at most its width, and screen readers get the whole label.
+    /// A trimmed item is drawn at most its width wide (a 300px label, not the whole path).
     #[gpui::test]
     fn a_trimmed_item_keeps_the_end_of_its_label(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::new(sharex_theme::ThemeKind::Dark)));
