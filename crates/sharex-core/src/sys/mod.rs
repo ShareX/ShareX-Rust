@@ -1,5 +1,7 @@
 //! Platform code for `sharex-core` (R003 §6 rule 4): each function here picks the platform's module.
 
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
@@ -9,7 +11,18 @@ mod windows_clipboard;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod wayland_clipboard;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// The folder portable mode keeps its `ShareX` folder, `Portable` file and `PersonalPath.cfg` in: the executable's
+/// folder, except on macOS when the executable is inside an `.app` bundle, where it is the folder holding the
+/// bundle, so nothing is written into the signed bundle.
+pub fn portable_base_folder(application_folder: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Some(folder) = macos::app_bundle_parent(application_folder) {
+        return folder;
+    }
+    application_folder.to_path_buf()
+}
 
 /// `WindowsClipboard.SetImage`: puts `dib` (`CF_DIB`), `png` and `html` (`HTML Format`) on the Windows clipboard.
 #[cfg(windows)]
