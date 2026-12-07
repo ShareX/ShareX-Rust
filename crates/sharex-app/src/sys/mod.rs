@@ -27,6 +27,15 @@ mod macos_accessibility;
 mod macos_locale;
 #[cfg(target_os = "macos")]
 pub use macos_accessibility::request_hotkey_permission;
+#[cfg(target_os = "macos")]
+mod macos_passive;
+#[cfg(target_os = "macos")]
+pub use macos_passive::keep_keyboard_off;
+
+/// Keeps a window that only shows something over another app's window (a region border) from taking the keyboard:
+/// on macOS GPUI's pop-up can become key (`macos_passive`). Elsewhere such a window doesn't take it.
+#[cfg(not(target_os = "macos"))]
+pub fn keep_keyboard_off(_window: &gpui::Window) {}
 
 /// Asks for what hotkeys on media keys need, where the system asks for it (macOS's Accessibility permission). Returns
 /// whether they have it; elsewhere nothing is needed.
