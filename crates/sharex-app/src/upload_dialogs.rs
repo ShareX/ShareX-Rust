@@ -1802,7 +1802,8 @@ impl PromptDialog {
         match &self.body {
             PromptBody::InputBox { state, .. } => {
                 // `InputBoxWindow.axaml`: right-aligned OK (primary, `IsDefault`) then Cancel (`IsCancel`), `Button.compact`
-                // (MinWidth 96, MinHeight 32), Spacing 7.
+                // (MinWidth 96), Spacing 7; 40 high like ShareX's other buttons (measured on the C# window: its MinHeight 32
+                // doesn't lower them).
                 let (ok, cancel) = state.buttons.unwrap_or((tr(h::MyMessageBox_MyMessageBox_OK), tr(h::MyMessageBox_MyMessageBox_Cancel)));
                 row = div()
                     .flex_none()
@@ -1810,8 +1811,8 @@ impl PromptDialog {
                     .items_center()
                     .justify_end()
                     .gap(px(7.0))
-                    .child(content_text(dialog_button("ok", ok, 96.0, true, true, p).h(px(32.0))).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))))
-                    .child(content_text(dialog_button("cancel", cancel, 96.0, false, true, p).h(px(32.0))).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))));
+                    .child(content_text(dialog_button("ok", ok, 96.0, true, true, p)).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))))
+                    .child(content_text(dialog_button("cancel", cancel, 96.0, false, true, p)).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))));
             }
             // Not drawn: `ParserSelectWindow` has no button row.
             PromptBody::Select(_) => {}
