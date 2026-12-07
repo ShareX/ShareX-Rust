@@ -38,11 +38,12 @@ pub(super) fn window_number(window: &gpui::Window) -> Option<isize> {
 /// under it; here the owner's own close and minimise buttons are turned off while it has a modal dialog
 /// ([`OwnerButtons`]), as AppKit would otherwise take the dialog off screen with its owner and keep it there, still
 /// open, while the owner is in the tray. A window C# shows with `Show(owner)` (the icon pack prompt) leaves its owner's
-/// buttons alone, as there. A dialog over an owner at a higher level (a pin, a toolbar kept on top) takes the owner's
-/// level, as Windows makes the dialog of a topmost owner topmost, and follows it when the owner's level changes
-/// ([`follow_owner_level`]). When the dialog closes it is taken off its owner (`removeChildWindow:`), since GPUI keeps a
-/// closed window (`setReleasedWhenClosed: NO`) and AppKit doesn't say a closed child leaves its parent, and the owner's
-/// buttons come back once its last modal dialog has gone. False when either has no AppKit window.
+/// buttons alone, as there, and stays on screen when ShareX hides its owner ([`release_modeless_dialogs`]). A dialog
+/// over an owner at a higher level (a pin, a toolbar kept on top) takes the owner's level, as Windows makes the dialog
+/// of a topmost owner topmost, and follows it when the owner's level changes ([`follow_owner_level`]). When the dialog
+/// closes it is taken off its owner (`removeChildWindow:`), since GPUI keeps a closed window
+/// (`setReleasedWhenClosed: NO`) and AppKit doesn't say a closed child leaves its parent, and the owner's buttons come
+/// back once its last modal dialog has gone. False when either has no AppKit window.
 pub(super) fn attach_to_owner(window: &gpui::Window, owner: isize, modal: bool) -> bool {
     let Some(mtm) = MainThreadMarker::new() else { return false };
     let Some(child) = ns_window(window, mtm) else { return false };
@@ -60,6 +61,8 @@ pub(super) fn attach_to_owner(window: &gpui::Window, owner: isize, modal: bool) 
     unsafe { parent.addChildWindow_ordered(&child, NSWindowOrderingMode::Above) };
     if modal {
         OwnerButtons::hold(&parent);
+    } else {
+        MODELESS.with_borrow_mut(|m| m.push((child.windowNumber(), None)));
     }
     detach_on_close(&child, owner, modal);
     true
@@ -79,6 +82,50 @@ thread_local! {
     /// The open dialogs attached to an owner, by window number, with the level each had of its own before it took its
     /// owner's.
     static DIALOG_LEVELS: std::cell::RefCell<Vec<(isize, NSWindowLevel)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+thread_local! {
+    /// The open modeless dialogs (`Show(owner)`) by window number, with the owner each was taken off while that owner
+    /// was hidden ([`release_modeless_dialogs`]).
+    static MODELESS: std::cell::RefCell<Vec<(isize, Option<isize>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Takes the modeless dialogs (`Show(owner)`, the icon pack prompt) off `window` before ShareX hides it, which on macOS
+/// is a minimise ([`super::native::release_modeless_dialogs`]): AppKit takes a child window into the Dock with its
+/// parent, and Windows leaves a window shown with `Show(owner)` on screen when its owner is hidden (it hides it only
+/// when the owner is minimised). They go back on the owner when it comes out of the Dock. Modal dialogs stay, as their
+/// owner can't be closed or minimised under them. False when the window has no AppKit window.
+pub(super) fn release_modeless_dialogs(window: &gpui::Window) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let Some(owner) = ns_window(window, mtm) else { return false };
+    let Some(children) = owner.childWindows() else { return true };
+    let owner_number = owner.windowNumber();
+    let mut released = false;
+    for child in children.iter() {
+        let number = child.windowNumber();
+        let modeless = MODELESS.with_borrow_mut(|m| m.iter_mut().find(|e| e.0 == number).map(|e| e.1 = Some(owner_number)).is_some());
+        if modeless {
+            owner.removeChildWindow(&child);
+            released = true;
+        }
+    }
+    if released {
+        observe_once(&owner, "NSWindowDidDeminiaturizeNotification", move |mtm| {
+            let app = NSApplication::sharedApplication(mtm);
+            let Some(owner) = app.windowWithWindowNumber(owner_number) else { return };
+            let numbers: Vec<isize> = MODELESS.with_borrow_mut(|m| {
+                m.iter_mut().filter(|e| e.1 == Some(owner_number)).map(|e| {
+                    e.1 = None;
+                    e.0
+                }).collect()
+            });
+            for child in numbers.into_iter().filter_map(|n| app.windowWithWindowNumber(n)).filter(|c| c.isVisible()) {
+                // SAFETY: both are live windows of this app, on the main thread; the dialog was this owner's child.
+                unsafe { owner.addChildWindow_ordered(&child, NSWindowOrderingMode::Above) };
+            }
+        });
+    }
+    true
 }
 
 /// Gives the dialogs of `owner` (and theirs) the owner's new level, or their own when that is higher, as a dialog keeps
@@ -168,32 +215,42 @@ fn set_button_enabled(window: &NSWindow, kind: usize, on: bool) {
 /// its buttons back after its last modal dialog. The observer goes with it.
 fn detach_on_close(child: &NSWindow, owner: isize, modal: bool) {
     let number = child.windowNumber();
+    observe_once(child, "NSWindowWillCloseNotification", move |mtm| {
+        let app = NSApplication::sharedApplication(mtm);
+        if let Some(child) = app.windowWithWindowNumber(number)
+            && let Some(parent) = child.parentWindow()
+        {
+            parent.removeChildWindow(&child);
+        }
+        DIALOG_LEVELS.with_borrow_mut(|levels| levels.retain(|e| e.0 != number));
+        MODELESS.with_borrow_mut(|m| m.retain(|e| e.0 != number));
+        if modal {
+            OwnerButtons::release(owner, mtm);
+        }
+    });
+}
+
+/// Runs `f` on the main thread the first time `window` posts the notification `name`, then stops observing.
+fn observe_once(window: &NSWindow, name: &str, f: impl Fn(MainThreadMarker) + 'static) {
     let center: Retained<AnyObject> = unsafe { msg_send![objc2::class!(NSNotificationCenter), defaultCenter] };
     let token: std::rc::Rc<std::cell::Cell<Option<Retained<AnyObject>>>> = Default::default();
     let handler = block2::RcBlock::new({
         let token = token.clone();
         let center = center.clone();
-        let child = objc2::Message::retain(child);
         move |_note: std::ptr::NonNull<AnyObject>| {
-            let Some(mtm) = MainThreadMarker::new() else { return };
-            if let Some(parent) = child.parentWindow() {
-                parent.removeChildWindow(&child);
-            }
-            DIALOG_LEVELS.with_borrow_mut(|levels| levels.retain(|e| e.0 != number));
-            if modal {
-                OwnerButtons::release(owner, mtm);
-            }
-            if let Some(t) = token.take() {
-                // SAFETY: the token `addObserverForName:` returned, removed once.
-                let () = unsafe { msg_send![&*center, removeObserver: &*t] };
+            let Some(t) = token.take() else { return };
+            // SAFETY: the token `addObserverForName:` returned, removed once.
+            let () = unsafe { msg_send![&*center, removeObserver: &*t] };
+            if let Some(mtm) = MainThreadMarker::new() {
+                f(mtm);
             }
         }
     });
-    let name = objc2_foundation::NSString::from_str("NSWindowWillCloseNotification");
+    let name = objc2_foundation::NSString::from_str(name);
     // SAFETY: a live window on the main thread; a nil queue runs the block on the posting (main) thread, and the centre
     // copies the block.
     let observer: Retained<AnyObject> = unsafe {
-        msg_send![&*center, addObserverForName: &*name, object: child, queue: std::ptr::null::<AnyObject>(), usingBlock: &*handler]
+        msg_send![&*center, addObserverForName: &*name, object: window, queue: std::ptr::null::<AnyObject>(), usingBlock: &*handler]
     };
     token.set(Some(observer));
 }
@@ -234,6 +291,9 @@ pub(super) fn set_topmost(window: &gpui::Window, topmost: bool) -> bool {
     let level = ns_window.level();
     if let Some(new_level) = topmost_level(level, topmost) {
         ns_window.setLevel(new_level);
+        // A dialog's own level is now this one, so its owner's Stay on top going off later brings it back here.
+        let number = ns_window.windowNumber();
+        DIALOG_LEVELS.with_borrow_mut(|levels| levels.iter_mut().filter(|e| e.0 == number).for_each(|e| e.1 = new_level));
         follow_owner_level(&ns_window);
     }
     true

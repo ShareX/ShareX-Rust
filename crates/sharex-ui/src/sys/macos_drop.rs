@@ -197,6 +197,7 @@ extern "C-unwind" fn perform_drag_operation(this: &AnyObject, _: Sel, info: *mut
         return Bool::YES;
     }
     if target(this).is_some_and(|t| t.refused.get()) || !gpui_answers(this, sel!(performDragOperation:)) {
+        // AppKit sends no conclusion or exit after a NO, so `refused` stays set until the next drag's entry clears it.
         return Bool::NO;
     }
     // SAFETY: as in `dragging_entered`.

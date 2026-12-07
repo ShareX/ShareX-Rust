@@ -54,6 +54,7 @@ pub fn set_window_visible(window: &mut Window, visible: bool, cx: &App) -> bool 
         let _ = cx;
         // Elsewhere the window is minimized instead, which also takes it out of the screenshot.
         if !visible {
+            sharex_ui::native::release_modeless_dialogs(window);
             window.minimize_window();
             true
         } else {
