@@ -1084,7 +1084,9 @@ fn relay_up(
             Ok(n) => n,
         };
         if send_tls(remote, connection, writing, |c| c.writer().write_all(&buffer[..n])).is_err() {
-            break;
+            // The proxy stopped reading, often after answering early (a 407 to a large body): its
+            // answer is still for the other direction to read, so its side stays open.
+            return;
         }
     }
     let _ = send_tls(remote, connection, writing, |c| {
