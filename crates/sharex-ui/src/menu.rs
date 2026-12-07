@@ -180,8 +180,8 @@ impl RenderOnce for Menu {
         let open_sub = state.read(cx).open;
         let theme = Theme::get(cx);
         let p = theme.palette.clone();
-        // Flyout menus (`MenuFlyoutPresenter`): padding 0,2 (`FlyoutBorderThemePadding`, which the Menus spacing does
-        // not move), items with 6,2 margins (`MenuFlyoutPresenter MenuItem`) and separators 6,4. Their submenus
+        // Flyout menus (`MenuFlyoutPresenter`): no padding (ShareX's `MenuFlyout`, which the Menus spacing does not
+        // move) inside the 4px scroller margin ([`panel_inset`]), items with 6,2 margins (`MenuFlyoutPresenter MenuItem`) and separators 6,4. Their submenus
         // (`MenuItem`'s popup) are padded with `MenuFlyoutPresenterThemePadding` (6,2) instead; their items are still
         // the flyout's logical descendants, so they keep the 6,2 margins. Context menus (`ContextMenu`): padding
         // `ShareX.Density.Menu.Padding` (6,2), items and separators without margins. The two density paddings follow
@@ -340,7 +340,8 @@ impl RenderOnce for Menu {
                     let mut wrapper = div().relative().child(row);
                     if is_open {
                         // The submenu is a layer of its own: its top-left at the row's top-right, reaching back over the
-                        // row, and up by the panel's padding so its first row lines up with this one.
+                        // row, and up by its own inset so its first row lines up with this one.
+                        let nested_top = panel_inset(self.style, self.depth + 1, self.uniform_padding, &d).top;
                         let nested = Menu {
                             id: ElementId::Name(SharedString::from(format!("{:?}-sub-{i}", self.id))),
                             entries,
@@ -350,7 +351,7 @@ impl RenderOnce for Menu {
                             uniform_padding: self.uniform_padding,
                         };
                         wrapper = wrapper.child(
-                            div().absolute().top(px(-(item_my + padding.top + 1.0))).right(px(submenu_right)).child(
+                            div().absolute().top(px(-(item_my + nested_top + 1.0))).right(px(submenu_right)).child(
                                 gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(nested)).with_priority(PANEL_PRIORITY + 1 + self.depth),
                             ),
                         );
@@ -404,6 +405,11 @@ mod tests {
         assert_eq!(panel_inset(MenuStyle::Context, 0, true, &d), Thickness::all(6.0));
         assert_eq!(panel_inset(MenuStyle::Flyout, 0, false, &d), Thickness::hv(0.0, 4.0));
         assert_eq!(panel_inset(MenuStyle::Flyout, 1, false, &d), Thickness::hv(6.0, 6.0));
+        // At other Menus spacings C#'s ends keep the 4px scroller margin on top of the padding; a uniform menu doesn't.
+        let tight = Density::for_spacing(sharex_theme::Spacing::uniform(0));
+        let side = tight.menu_padding.left;
+        assert_eq!(panel_inset(MenuStyle::Context, 0, false, &tight), Thickness { left: side, right: side, top: tight.menu_padding.top + 4.0, bottom: tight.menu_padding.bottom + 4.0 });
+        assert_eq!(panel_inset(MenuStyle::Context, 0, true, &tight), Thickness::all(side));
     }
 
     #[test]
