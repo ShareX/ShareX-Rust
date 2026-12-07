@@ -302,12 +302,19 @@ fn socks(credentials: Option<(&'static str, &'static str)>) -> (i64, Arc<Mutex<S
         let mut reader = BufReader::new(s.try_clone().unwrap());
         let mut first = String::new();
         reader.read_line(&mut first).unwrap();
+        let mut length = 0usize;
         loop {
             let mut line = String::new();
             if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
                 break;
             }
+            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = v.trim().parse().unwrap();
+            }
         }
+        // The body is read before answering: closing with unread bytes resets the connection on Linux.
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
         let first = first.trim_end();
         let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}", first.len());
     });

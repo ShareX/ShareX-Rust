@@ -829,15 +829,22 @@ impl ureq::Resolver for Ipv6ProxyResolver {
 /// `proxy_url` is what [`ProxySettings::url_for`] built (`scheme://[user:password@]host[:port]`),
 /// so its credentials are passed on as they are, never decoded twice.
 fn client_proxy(proxy_url: &str) -> anyhow::Result<Option<ClientProxy>> {
-    let Some((scheme, host, port, _)) = parse_proxy_url(proxy_url) else {
+    let (scheme, rest) = match proxy_url.split_once("://") {
+        Some((scheme, rest)) => (Some(scheme), rest),
+        None => (None, proxy_url),
+    };
+    // The credentials come off first: a password may hold `/`, `?` or `#`, which end a host.
+    let (credentials, host_part) = match rest.rsplit_once('@') {
+        Some((credentials, host_part)) => (format!("{credentials}@"), host_part),
+        None => (String::new(), rest),
+    };
+    let Some((_, host, port, _)) = parse_proxy_url(host_part) else {
         log::warn!("upload proxy ignored: the proxy URL is malformed, uploading direct");
         return Ok(None);
     };
-    let Some(kind) = ProxyKind::from_scheme(scheme.as_deref()) else {
+    let Some(kind) = ProxyKind::from_scheme(scheme) else {
         anyhow::bail!(UNSUPPORTED_PROXY_SCHEME);
     };
-    let rest = proxy_url.split_once("://").map_or(proxy_url, |(_, rest)| rest);
-    let credentials = rest.rsplit_once('@').map(|(credentials, _)| format!("{credentials}@")).unwrap_or_default();
     let port = port.unwrap_or(kind.default_port());
     let (url, resolver) = match host.parse::<std::net::Ipv6Addr>() {
         // An https proxy is reached by the relay, which takes the address as it is.
@@ -958,10 +965,12 @@ impl TlsProxyRelay {
                 };
                 let (host, name, tls, failed) = (host.clone(), name.clone(), tls.clone(), failed.clone());
                 let _ = std::thread::Builder::new().name("upload-proxy-relay-conn".into()).spawn(move || {
-                    if let Err(e) = relay_connection(local, &host, port, name, tls, timeout) {
+                    if let Err(e) = relay_connection(&local, &host, port, name, tls, timeout) {
+                        // Stored before `local` closes, so ureq's error finds it.
+                        *failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(e.clone());
                         log::warn!("upload proxy: {e}");
-                        *failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(e);
                     }
+                    drop(local);
                 });
             }
         })?;
@@ -994,7 +1003,7 @@ fn proxy_tls_message(detail: &str) -> String {
 /// One connection ureq opened to the relay: connects to the proxy, finishes the TLS handshake,
 /// then carries bytes both ways until either side closes.
 fn relay_connection(
-    local: std::net::TcpStream,
+    local: &std::net::TcpStream,
     host: &str,
     port: u16,
     name: rustls::pki_types::ServerName<'static>,
@@ -1025,8 +1034,8 @@ fn relay_connection(
     let connection = std::sync::Mutex::new(connection);
     let writing = std::sync::Mutex::new(());
     std::thread::scope(|scope| {
-        scope.spawn(|| relay_up(&local, &remote, &connection, &writing));
-        relay_down(&local, &remote, &connection, &writing);
+        scope.spawn(|| relay_up(local, &remote, &connection, &writing));
+        relay_down(local, &remote, &connection, &writing);
     });
     Ok(())
 }
@@ -1082,7 +1091,9 @@ fn relay_up(
         c.send_close_notify();
         Ok(())
     });
-    let _ = remote.shutdown(std::net::Shutdown::Write);
+    // ureq is done with the connection (it never half-closes), so the proxy's side ends too, even
+    // when the proxy does not close after `close_notify`.
+    let _ = remote.shutdown(std::net::Shutdown::Both);
 }
 
 /// The proxy to ureq: records from the proxy are decrypted and the plaintext written to ureq,
@@ -1097,18 +1108,21 @@ fn relay_down(
     let (mut local_writer, mut remote_reader) = (local, remote);
     let mut buffer = vec![0u8; 32 * 1024];
     let mut plaintext = Vec::new();
-    'connection: loop {
+    loop {
         let n = match remote_reader.read(&mut buffer) {
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
-        let mut closed = false;
+        // `closed`: the proxy sent `close_notify`; `failed`: the TLS stream broke. Either way the
+        // plaintext already decrypted still goes to ureq.
+        let (mut closed, mut failed) = (false, false);
         let wants_write = {
             let mut connection = lock(connection);
             let mut incoming = &buffer[..n];
-            while !incoming.is_empty() {
+            while !incoming.is_empty() && !closed && !failed {
                 if !matches!(connection.read_tls(&mut incoming), Ok(1..)) || connection.process_new_packets().is_err() {
-                    break 'connection;
+                    failed = true;
+                    break;
                 }
                 let mut chunk = [0u8; 16 * 1024];
                 loop {
@@ -1119,7 +1133,10 @@ fn relay_down(
                         }
                         Ok(k) => plaintext.extend_from_slice(&chunk[..k]),
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                        Err(_) => break 'connection,
+                        Err(_) => {
+                            failed = true;
+                            break;
+                        }
                     }
                 }
             }
@@ -1131,10 +1148,10 @@ fn relay_down(
             }
             plaintext.clear();
         }
-        if wants_write && send_tls(remote, connection, writing, |_| Ok(())).is_err() {
+        if closed || failed {
             break;
         }
-        if closed {
+        if wants_write && send_tls(remote, connection, writing, |_| Ok(())).is_err() {
             break;
         }
     }
@@ -1844,8 +1861,10 @@ mod tests {
             // ureq's socks5 lets the proxy resolve host names, which is socks5h.
             ("socks5h://user:pass@proxy.local:1080", "socks5://user:pass@proxy.local:1080"),
             ("http://proxy.local", "http://proxy.local:80"),
-            // Credentials are passed on as the URL has them, not decoded again.
+            // Credentials are passed on as the URL has them, not decoded again, whatever they hold.
             ("http://u%41:p@ss@proxy.local:8080", "http://u%41:p@ss@proxy.local:8080"),
+            ("http://alice:p/s?s#@proxy.local:8080", "http://alice:p/s?s#@proxy.local:8080"),
+            ("socks5://:/x@proxy.local:1080", "socks5://:/x@proxy.local:1080"),
         ] {
             let proxy = proxy(url);
             assert_eq!(proxy.url, ureq_url, "{url}");
