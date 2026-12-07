@@ -464,7 +464,8 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
                         let entity = cx.entity();
                         let entries = host.favorite_effects_menu(cx);
                         wrapper = wrapper.child(deferred(
-                            div().absolute().top(px(m.button() + 4.0)).left_0().occlude().child(
+                            // `PlacementMode.BottomEdgeAlignedLeft`: the menu's top on the button's bottom edge.
+                            div().absolute().top(px(m.button())).left_0().occlude().child(
                                 Menu::new("favorite-effects-menu", entries, MenuStyle::Context).uniform_padding().on_dismiss(move |_, cx| {
                                     entity.update(cx, |h, cx| h.set_popup(None, cx));
                                 }),
