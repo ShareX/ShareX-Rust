@@ -57,7 +57,7 @@ pub mod wheel;
 pub mod window_place;
 mod sys;
 
-pub use sys::{application, file_thumbnail, native, set_min_size, FILE_THUMBNAILS};
+pub use sys::{application, file_thumbnail, native, set_max_size, set_min_size, FILE_THUMBNAILS};
 
 pub use icon::{icon, Icon};
 pub use launch::run;
