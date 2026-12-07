@@ -213,6 +213,8 @@ struct SocksRequest {
     target: String,
     port: u16,
     user: Option<(String, String)>,
+    /// The SOCKS4 user id.
+    user_id: String,
 }
 
 /// A SOCKS4/4a/5 proxy for one connection that answers the request itself after the handshake, as
@@ -247,7 +249,7 @@ fn socks(credentials: Option<(&'static str, &'static str)>) -> (i64, Arc<Mutex<S
                     out.push(b);
                 }
             };
-            let _user_id = until_nul(&mut s);
+            seen.user_id = until_nul(&mut s);
             // SOCKS4a: 0.0.0.x with the name after the user id.
             seen.target = if ip.octets()[..3] == [0, 0, 0] && ip.octets()[3] != 0 { until_nul(&mut s) } else { ip.to_string() };
             s.write_all(&[0, 0x5a, 0, 0, 0, 0, 0, 0]).unwrap();
@@ -326,7 +328,7 @@ fn socks5_proxies_get_the_host_name_and_the_credentials() {
         // Through a tunnel, the request line is the one a server gets, not the absolute form.
         assert_eq!(response.text, "GET /x?y=1 HTTP/1.1", "{scheme}");
         let seen = seen.lock().unwrap();
-        assert_eq!(*seen, SocksRequest { version: 5, target: "upload.sharex.test".into(), port: 8772, user: Some(("user".into(), "pass".into())) }, "{scheme}");
+        assert_eq!(*seen, SocksRequest { version: 5, target: "upload.sharex.test".into(), port: 8772, user: Some(("user".into(), "pass".into())), user_id: String::new() }, "{scheme}");
     }
 }
 
@@ -348,13 +350,15 @@ fn socks4a_proxies_get_the_host_name() {
 }
 
 #[test]
-fn socks4_proxies_get_an_address() {
+fn socks4_proxies_get_an_address_and_no_user_id() {
     // SOCKS4 carries only an IPv4 address: the name is resolved here first (an address stays as it is).
     let (port, seen) = socks(None);
-    let response = sharex_uploaders::http::send(&socks_job("socks4", port, "", ""), Method::Get, "http://192.0.2.1:9/x", &[], Body::None).unwrap();
+    let response = sharex_uploaders::http::send(&socks_job("socks4", port, "someone", "pw"), Method::Get, "http://192.0.2.1:9/x", &[], Body::None).unwrap();
     assert_eq!(response.text, "GET /x HTTP/1.1");
     let seen = seen.lock().unwrap();
     assert_eq!((seen.version, seen.target.as_str(), seen.port), (4, "192.0.2.1", 9));
+    // ureq sends an empty user id; .NET sends the username (D211).
+    assert_eq!(seen.user_id, "");
 }
 
 #[test]
