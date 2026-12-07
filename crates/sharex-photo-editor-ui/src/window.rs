@@ -1213,6 +1213,7 @@ impl PhotoEditorWindow {
             .min_w_0()
             .h_full()
             .on_scroll(cx.listener(Self::on_wheel))
+            .on_pinch(cx.listener(Self::on_pinch))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_pan_press))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_press))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_press))
@@ -1320,6 +1321,17 @@ impl PhotoEditorWindow {
             crate::wheel::WheelAction::Zoom(f) => view.zoom_at(view.zoom * f, (x as f64, y as f64)),
             crate::wheel::WheelAction::Pan(dx, dy) => view.pan = (view.pan.0 + dx, view.pan.1 + dy),
         }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// A trackpad pinch (#1522, macOS's magnify gesture): zooms by its magnification, keeping the point under its
+    /// centre in place, as Ctrl + wheel zooms around the pointer.
+    fn on_pinch(&mut self, e: &gpui::PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.active else { return };
+        let (x, y) = self.canvas_point(e.position);
+        let view = &mut self.docs[i].view;
+        view.zoom_at(sharex_ui::wheel::pinch_zoom(view.zoom, e.delta), (x as f64, y as f64));
         cx.stop_propagation();
         cx.notify();
     }

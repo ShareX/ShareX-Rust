@@ -788,6 +788,13 @@ impl EditorView {
         cx.notify();
     }
 
+    /// A trackpad pinch (#1522, macOS's magnify gesture): zooms by its magnification around its centre, as Ctrl +
+    /// wheel zooms around the pointer.
+    fn on_pinch(&mut self, e: &gpui::PinchEvent, cx: &mut Context<Self>) {
+        let zoom = sharex_ui::wheel::pinch_zoom(f64::from(self.zoom), e.delta) as f32;
+        self.set_zoom(zoom, Some(e.position), cx);
+    }
+
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // The effect browser and panel: Escape closes or cancels; keys typed into their boxes are not hotkeys.
         if self.effects_key(e.keystroke.key.as_str(), window, cx) || self.effects_typing(window, cx) {
@@ -1987,6 +1994,13 @@ impl Render for EditorView {
                 window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble {
                         v.update(cx, |this, cx| this.on_mouse_up(e, window, cx));
+                    }
+                });
+                let v = view.clone();
+                let hb = hitbox.clone();
+                window.on_mouse_event(move |e: &gpui::PinchEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && hb.is_hovered(window) {
+                        v.update(cx, |this, cx| this.on_pinch(e, cx));
                     }
                 });
                 let v = view.clone();
