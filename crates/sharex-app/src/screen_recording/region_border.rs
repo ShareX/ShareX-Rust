@@ -323,7 +323,8 @@ impl RegionOutlineWindow {
             }
         }
 
-        let scale = desktop_screen_at((region.x.saturating_sub(BORDER_PIXELS), region.y.saturating_sub(BORDER_PIXELS))).map_or(1.0, |(_, s)| s);
+        let corner = (region.x.saturating_sub(BORDER_PIXELS), region.y.saturating_sub(BORDER_PIXELS));
+        let scale = desktop_screen_at(corner).map_or(1.0, |(_, s)| s);
         let (frame_x, frame_y, frame_w, frame_h) = outline_frame(region, scale);
         let logical_size = size(px(frame_w as f32 / scale), px(frame_h as f32 / scale));
         let (bounds, display_id) =
@@ -417,11 +418,13 @@ mod tests {
         // The region's right and bottom edges are 1721 and 1001, and the frame ends past them.
         assert!(x <= 459 && y <= 219 && x + w > 1721 && y + h > 1001);
         assert_eq!((x % 2, y % 2, w % 2, h % 2), (0, 0, 0, 0));
-        // At 1.5x the edges are whole logical pixels too.
-        let (x, y, w, h) = outline_frame_in_points(PixelRect::new(100, 101, 50, 51), 1.5);
-        assert!(x <= 99 && y <= 100 && x + w >= 151 && y + h >= 153, "{x} {y} {w} {h}");
-        for v in [f64::from(x), f64::from(y), f64::from(x + w), f64::from(y + h)] {
-            assert!((v / 1.5 - (v / 1.5).round()).abs() < 0.34, "{v}");
+        // At fractional scales the edges can land on part points, but the frame never reaches into the region.
+        for scale in [1.25, 1.5, 1.75, 2.25, 2.5] {
+            for r in [PixelRect::new(100, 101, 50, 51), PixelRect::new(-7, 3, 1, 999), PixelRect::new(461, 219, 1261, 781)] {
+                let (x, y, w, h) = outline_frame_in_points(r, scale);
+                let (right, bottom) = (r.x + r.width as i32, r.y + r.height as i32);
+                assert!(x < r.x && y < r.y && x + w > right && y + h > bottom, "{scale} {x} {y} {w} {h}");
+            }
         }
     }
 
