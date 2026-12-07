@@ -107,7 +107,7 @@ impl Stitcher {
         let mut match_index = 0usize;
         let match_limit = current_height / 2;
 
-        let ignore_side_offset = 50.max(width / 20).min(width / 3);
+        let ignore_side_offset = ignore_side_offset(width);
         let compare_width = width - ignore_side_offset * 2;
         let compare_length = compare_width * 4;
         let result_row = |y: usize| row(result, y, ignore_side_offset, compare_length);
@@ -191,30 +191,47 @@ pub fn images_equal(a: &RgbaImage, b: &RgbaImage) -> bool {
     a.dimensions() == b.dimensions() && a.as_raw() == b.as_raw()
 }
 
+/// The columns left out on each side of a row when rows are compared (`ignoreSideOffset` in `CombineImages`): the
+/// edges of a scrolled view are often fixed (a scroll bar, a border).
+fn ignore_side_offset(width: usize) -> usize {
+    50.max(width / 20).min(width / 3)
+}
+
 /// Whether the view didn't scroll between `stitched` and `current` and only a caret moved in it, as when the Down arrow
 /// moves the caret down a page that stays put until the caret leaves it (TextEdit on macOS turns the page by half a
 /// view at a time, #1625). It takes both: at most an eighth of the rows changed, and at least a quarter of them are
-/// unchanged and hold something (not one colour across), as the page standing still is what shows it didn't scroll.
-/// Rows of plain background match at any offset, so a sparse page that did scroll a little is not taken for one that
-/// stood still. The eighth leaves room for a caret's old and new lines: in TextEdit at 2x, 52 of 798 rows changed
-/// (measured, #1625). A region shorter than about 16 caret heights never qualifies, and is stitched as in C#.
+/// unchanged and show the page standing still. Such a row is one whose middle (the span [`Stitcher::combine`]
+/// compares) differs from the row above it: a row of background, or one that only crosses something that runs down the
+/// whole view (a scroll bar track, a border, a margin of its own colour, a table's grid lines), matches its neighbours
+/// at any offset and says nothing about whether the page moved, so a sparse page that did scroll a little is stitched
+/// as in C#. A fixed header and footer that hold a quarter of the view's rows between them would still pass on such a
+/// page; nothing has been seen to do that. The eighth leaves room for a caret's old and new lines: in TextEdit at 2x,
+/// 52 of 798 rows changed (measured, #1625). A region shorter than about 16 caret heights never qualifies, and is
+/// stitched as in C#.
 fn only_the_caret_moved(stitched: &RgbaImage, current: &RgbaImage) -> bool {
     if stitched.dimensions() != current.dimensions() || current.width() == 0 {
         return false;
     }
-    let stride = current.width() as usize * 4;
+    let width = current.width() as usize;
+    let stride = width * 4;
+    let side = ignore_side_offset(width);
+    let middle = |row: &[u8]| -> std::ops::Range<usize> {
+        if width > side * 2 { side * 4..(width - side) * 4 } else { 0..row.len() }
+    };
     let height = current.height() as usize;
     let (max_changed, min_held) = (height / 8, height / 4);
     let (mut changed, mut held) = (0usize, 0usize);
+    let mut above: Option<&[u8]> = None;
     for (a, b) in stitched.as_raw().chunks_exact(stride).zip(current.as_raw().chunks_exact(stride)) {
         if a != b {
             changed += 1;
             if changed > max_changed {
                 return false;
             }
-        } else if a.as_chunks::<4>().0.iter().any(|px| px[..] != a[..4]) {
+        } else if above.is_some_and(|up| up[middle(up)] != a[middle(a)]) {
             held += 1;
         }
+        above = Some(a);
     }
     held >= min_held
 }
@@ -577,8 +594,14 @@ mod tests {
         assert!(!only_the_caret_moved(&a, &b));
         assert!(!only_the_caret_moved(&a, &page(300, 401)));
         assert!(only_the_caret_moved(&a, &a));
-        // A blank page: nothing unchanged holds anything, so it's no evidence the view stood still.
-        let blank = RgbaImage::from_pixel(300, 400, Rgba([255, 255, 255, 255]));
+        // A blank page: nothing unchanged holds anything, so it's no evidence the view stood still, nor is a column
+        // down the whole view (a scroll bar track) or a grid line in the middle.
+        let mut blank = RgbaImage::from_pixel(300, 400, Rgba([255, 255, 255, 255]));
+        for y in 0..400 {
+            for x in (290..300).chain(150..151) {
+                blank.put_pixel(x, y, Rgba([200, 200, 200, 255]));
+            }
+        }
         let mut moved = blank.clone();
         moved.put_pixel(150, 10, Rgba([0, 0, 0, 255]));
         assert!(!only_the_caret_moved(&blank, &moved));
@@ -597,7 +620,18 @@ mod tests {
                 full.put_pixel(x, y, *text.get_pixel(x, y));
             }
         }
-        let frames = |top: u32| image::imageops::crop_imm(&full, 0, top, 300, 1000).to_image();
+        sparse_page_is_stitched_as_with_the_wheel(&full);
+        // The same with a scroll bar track down the whole view, which makes every blank row two colours.
+        for y in 0..1300 {
+            for x in 295..300 {
+                full.put_pixel(x, y, Rgba([200, 200, 200, 255]));
+            }
+        }
+        sparse_page_is_stitched_as_with_the_wheel(&full);
+    }
+
+    fn sparse_page_is_stitched_as_with_the_wheel(full: &RgbaImage) {
+        let frames = |top: u32| image::imageops::crop_imm(full, 0, top, 300, 1000).to_image();
         let changed = frames(270).rows().zip(frames(300).rows()).filter(|(a, b)| !a.clone().eq(b.clone())).count();
         assert!(changed <= 1000 / 8, "{changed} rows changed");
         let outcome = |method| {
