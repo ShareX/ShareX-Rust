@@ -94,6 +94,15 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     # A window opened from the tray menu is brought forward only when shown (`sys/macos_front.rs`).
     "NSView",
     "NSWindow",
+    # Printing (`sys/print_macos.rs`, #1555): the page as an image in a view, printed with `NSPrintOperation`.
+    "NSCell",
+    "NSControl",
+    "NSImage",
+    "NSImageView",
+    "NSPrintInfo",
+    "NSPrintOperation",
+    "NSPrintPanel",
+    "NSPrinter",
 ] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
@@ -110,6 +119,11 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSLocale",
     # The system's light or dark mode for the menu bar's icons (`sys/other.rs`, `AppleInterfaceStyle`).
     "NSUserDefaults",
+    # Printing (`sys/print_macos.rs`): the page's image data and the view's frame.
+    "NSData",
+    "NSGeometry",
+    # `NSPoint`, `NSRect` and `NSSize` are CoreGraphics' types, which this feature brings in (not only through AppKit's).
+    "objc2-core-foundation",
 ] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]

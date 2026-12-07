@@ -1,4 +1,4 @@
-//! Printing on macOS and Linux: not yet, as in the reference, whose `PrintHelper.Print` throws
+//! Printing on Linux: not yet, as in the reference, whose `PrintHelper.Print` throws
 //! `PlatformNotSupportedException` there.
 
 /// Whether this system prints.

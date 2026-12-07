@@ -7,8 +7,8 @@
 //! scale image", larger only with "Allow image to enlarge", centred with "Center image position"), or at one hundredth
 //! of an inch per pixel otherwise.
 //!
-//! Windows prints with GDI ([`crate::sys::print`]); elsewhere there is no printing yet, as in the reference, whose
-//! `PrintHelper.Print` needs Windows.
+//! Windows prints with GDI and macOS with `NSPrintOperation` ([`crate::sys::print`]); on Linux there is no printing yet,
+//! as in the reference, whose `PrintHelper.Print` needs Windows.
 
 use crate::state::AppState;
 use gpui::App;
