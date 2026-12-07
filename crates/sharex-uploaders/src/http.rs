@@ -2026,7 +2026,9 @@ mod tests {
     #[test]
     fn https_proxy_that_refuses_the_connection_fails() {
         // A port nobody listens on: the relay cannot connect, and the request fails with the reason.
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        // Port 9 (discard) is outside the ephemeral range, so no relay or test listener takes it
+        // meanwhile, as a port freed by another listener could be.
+        let port = 9;
         let error = send(&https_proxy_job(port, "", ""), Method::Get, "http://192.0.2.1:9/x", &[], Body::None).unwrap_err().to_string();
         assert!(error.starts_with("Could not connect to the https proxy"), "{error}");
     }
