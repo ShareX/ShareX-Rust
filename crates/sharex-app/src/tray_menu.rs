@@ -4,11 +4,8 @@
 //! window as smoothly as in the main window. The menu closes when an
 //! item is chosen, on Escape, on a click outside it (also on another monitor) or when another window becomes active.
 //!
-//! Creating that window is most of the time it takes to open the menu (about 15 ms in a release build and 165 ms in
-//! a debug build, measured), so on Windows the window is created once, hidden, and moved and shown again each time.
-//!
-//! Elsewhere each menu gets its own window, removed when it closes: a window can only be "hidden" there by minimizing
-//! it, which compositors such as sway ignore, so a kept window stays over the screen and takes every click. On
+//! Each menu gets its own window, removed when it closes. Creating it is most of the time it takes to open the menu,
+//! about 15 ms in a release build (measured), short enough not to keep a hidden window around between menus. On
 //! Wayland, where neither the pointer's place nor a window's is known, the window is a layer surface over the whole
 //! output and the menu opens where the surface first reports the pointer ([`ask_for_pointer`]).
 //!
@@ -33,8 +30,6 @@ use std::time::Duration;
 /// How the menu's window is made and what becomes of it when the menu closes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuWindow {
-    /// Windows: one popup, hidden when the menu closes and moved and shown for the next one.
-    Kept,
     /// A popup of its own for each menu, removed when it closes.
     Fresh,
     /// Wayland with layer-shell: like [`MenuWindow::Fresh`], over the whole output, the menu at the pointer.
@@ -43,11 +38,7 @@ enum MenuWindow {
 
 impl MenuWindow {
     fn of(os: &str, wayland: bool, layer_shell_refused: bool) -> Self {
-        match os {
-            "windows" => Self::Kept,
-            "linux" if wayland && !layer_shell_refused => Self::Overlay,
-            _ => Self::Fresh,
-        }
+        if os == "linux" && wayland && !layer_shell_refused { Self::Overlay } else { Self::Fresh }
     }
 
     fn current() -> Self {
@@ -185,9 +176,7 @@ impl TrayMenuWindow {
     }
 }
 
-/// Closes the menu (after the current event, since the click may come from the menu itself). On Windows the window
-/// stays hidden for the next time; it draws one empty frame before it is hidden, so it never shows the old menu when
-/// shown again. Elsewhere it is removed.
+/// Closes the menu (after the current event, since the click may come from the menu itself) and removes its window.
 ///
 /// A clicked item closes the menu before it runs, and what it runs may open a window. GPUI draws a new window's first
 /// frame with the menu's window still the one being updated, so the text boxes that frame makes are recorded as made
@@ -202,23 +191,14 @@ fn close_now(cx: &mut App) {
     if !std::mem::take(&mut global.open) {
         return;
     }
-    let kept = MenuWindow::current() == MenuWindow::Kept;
     let before = global.windows_before.take();
-    let Some(handle) = (if kept { global.window } else { global.window.take() }) else { return };
+    let Some(handle) = global.window.take() else { return };
     if let Some(before) = before {
         bring_new_windows_forward(&before, handle.window_id(), cx);
     }
-    let _ = handle.update(cx, |view, window, cx| {
+    let _ = handle.update(cx, |view, window, _| {
         view.menu = None;
-        if kept {
-            cx.notify();
-            // The next menu is somewhere else: the window shows all of itself until it is cut to that one.
-            view.shown.borrow_mut().take();
-            sharex_ui::native::clear_shown_region(window, cx);
-            crate::platform::set_window_visible(window, false, cx);
-        } else {
-            window.remove_window();
-        }
+        window.remove_window();
     });
 }
 
@@ -251,15 +231,6 @@ fn close_for_item(cx: &mut App) {
 /// Whether the tray menu or a context menu from [`show_context_menu`] is open.
 pub(crate) fn is_open(cx: &mut App) -> bool {
     cx.default_global::<TrayMenuGlobal>().open
-}
-
-/// Creates the hidden menu window ahead of time, so the first right click on the tray icon is as fast as the others.
-/// Only on Windows: elsewhere a window cannot be kept hidden.
-pub fn prepare(cx: &mut App) {
-    if MenuWindow::current() == MenuWindow::Kept && cx.default_global::<TrayMenuGlobal>().window.is_none() {
-        let bounds = cx.primary_display().map(|d| d.bounds()).unwrap_or_else(|| Bounds::new(point(px(0.0), px(0.0)), size(px(800.0), px(600.0))));
-        create_window(bounds, point(px(0.0), px(0.0)), None, cx);
-    }
 }
 
 /// Creates the menu window over `bounds`, the menu to open at `at` in it.
@@ -310,7 +281,6 @@ fn window_kind(_how: MenuWindow) -> WindowKind {
 }
 
 fn open_menu_window(how: MenuWindow, bounds: Bounds<Pixels>, at: Point<Pixels>, display: Option<DisplayId>, cx: &mut App) -> anyhow::Result<WindowHandle<TrayMenuWindow>> {
-    let kept = how == MenuWindow::Kept;
     if how == MenuWindow::Fresh {
         // X11: only the pixel under the pointer shows until the menu is drawn and the window cut to it
         // ([`show_only_menu`]).
@@ -320,9 +290,8 @@ fn open_menu_window(how: MenuWindow, bounds: Bounds<Pixels>, at: Point<Pixels>, 
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id: display,
         titlebar: None,
-        // A window of its own menu opens shown, with the focus.
-        focus: !kept,
-        show: !kept,
+        focus: true,
+        show: true,
         kind: window_kind(how),
         is_movable: false,
         is_resizable: false,
@@ -334,9 +303,6 @@ fn open_menu_window(how: MenuWindow, bounds: Bounds<Pixels>, at: Point<Pixels>, 
     cx.open_window(options, move |window, cx| {
         // A plain popup: no Windows frame or border around the transparent window.
         crate::platform::make_menu_popup(window, false, None, cx);
-        if kept {
-            crate::platform::set_window_visible(window, false, cx);
-        }
         cx.new(|cx| {
             let activation = cx.observe_window_activation(window, |_, window, cx| {
                 // Only the window of the open menu closes it: one removed for the next menu does not.
@@ -498,17 +464,14 @@ fn work_area_place(physical: (i32, i32), bounds: crate::sys::DesktopRect, logica
 }
 
 fn open_menu((bounds, local, physical_rect): MenuPlace, menu: Entity<FlyoutMenu>, cx: &mut App) {
-    let kept = MenuWindow::current() == MenuWindow::Kept;
-    let global = cx.default_global::<TrayMenuGlobal>();
-    let existing = if kept { global.window } else { None };
-    // Elsewhere a menu still open goes, and the new one gets a window at its own place.
-    if !kept && let Some(old) = global.window.take() {
+    // A menu still open goes, and the new one gets a window at its own place.
+    if let Some(old) = cx.default_global::<TrayMenuGlobal>().window.take() {
         let _ = old.update(cx, |_, window, _| window.remove_window());
     }
     // A caller that gave a display's bounds gets the window on that display; otherwise the system chooses.
-    let display = (!kept && physical_rect.is_none()).then(|| cx.displays().into_iter().find(|d| d.bounds() == bounds).map(|d| d.id())).flatten();
+    let display = physical_rect.is_none().then(|| cx.displays().into_iter().find(|d| d.bounds() == bounds).map(|d| d.id())).flatten();
     cx.default_global::<TrayMenuGlobal>().shaped = false;
-    let Some(handle) = existing.or_else(|| create_window(bounds, local, display, cx)) else { return };
+    let Some(handle) = create_window(bounds, local, display, cx) else { return };
     let shown = handle.update(cx, |view, window, cx| {
         view.menu = Some(menu);
         view.position = local;
@@ -629,9 +592,8 @@ mod tests {
     }
 
     #[test]
-    fn only_windows_keeps_the_menu_window() {
-        assert_eq!(MenuWindow::of("windows", false, false), MenuWindow::Kept);
-        // A kept window would be minimized, which sway ignores: it would stay over the screen.
+    fn each_menu_gets_a_window_of_its_own() {
+        assert_eq!(MenuWindow::of("windows", false, false), MenuWindow::Fresh);
         assert_eq!(MenuWindow::of("linux", true, false), MenuWindow::Overlay);
         assert_eq!(MenuWindow::of("linux", true, true), MenuWindow::Fresh);
         assert_eq!(MenuWindow::of("linux", false, false), MenuWindow::Fresh);
