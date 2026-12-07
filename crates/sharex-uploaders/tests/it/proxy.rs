@@ -1,6 +1,7 @@
 //! Sends requests through a fake proxy and checks where they went: the absolute-form request line
 //! and the credentials for the proxy (`ProxyInfo.GetWebProxy`), local targets direct
-//! (`BypassOnLocal`), and no proxy credentials on a redirect hop that leaves the proxy.
+//! (`BypassOnLocal`), no proxy credentials on a redirect hop that leaves the proxy, and SOCKS4,
+//! SOCKS4a and SOCKS5 proxies (#1638).
 
 use sharex_uploaders::http::{Body, Job, Method, ProxySettings};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -203,4 +204,164 @@ fn bracketed_ipv6_proxies_work() {
     assert!(request.contains("GET http://192.0.2.1:9/x HTTP/1.1"), "{request}");
     assert!(request.to_ascii_lowercase().contains("proxy-authorization:"), "{request}");
     assert!(request.contains("basic dXNlcjpwYXNz"), "{request}");
+}
+
+/// What a fake SOCKS proxy saw: the version, the target it was asked for and the credentials.
+#[derive(Debug, Default, PartialEq)]
+struct SocksRequest {
+    version: u8,
+    target: String,
+    port: u16,
+    user: Option<(String, String)>,
+}
+
+/// A SOCKS4/4a/5 proxy for one connection that answers the request itself after the handshake, as
+/// if it were the target, with the request line it got. With `credentials` set, SOCKS5 asks for
+/// them and refuses others.
+fn socks(credentials: Option<(&'static str, &'static str)>) -> (i64, Arc<Mutex<SocksRequest>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port() as i64;
+    let seen = Arc::new(Mutex::new(SocksRequest::default()));
+    let store = seen.clone();
+    std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let byte = |s: &mut std::net::TcpStream| {
+            let mut b = [0u8; 1];
+            s.read_exact(&mut b).unwrap();
+            b[0]
+        };
+        let mut seen = SocksRequest { version: byte(&mut s), ..Default::default() };
+        if seen.version == 4 {
+            assert_eq!(byte(&mut s), 1, "CONNECT");
+            let mut rest = [0u8; 6];
+            s.read_exact(&mut rest).unwrap();
+            seen.port = u16::from_be_bytes([rest[0], rest[1]]);
+            let ip = std::net::Ipv4Addr::new(rest[2], rest[3], rest[4], rest[5]);
+            let until_nul = |s: &mut std::net::TcpStream| {
+                let mut out = Vec::new();
+                loop {
+                    let b = byte(s);
+                    if b == 0 {
+                        return String::from_utf8(out).unwrap();
+                    }
+                    out.push(b);
+                }
+            };
+            let _user_id = until_nul(&mut s);
+            // SOCKS4a: 0.0.0.x with the name after the user id.
+            seen.target = if ip.octets()[..3] == [0, 0, 0] && ip.octets()[3] != 0 { until_nul(&mut s) } else { ip.to_string() };
+            s.write_all(&[0, 0x5a, 0, 0, 0, 0, 0, 0]).unwrap();
+        } else {
+            let methods = byte(&mut s);
+            let mut offered = vec![0u8; methods as usize];
+            s.read_exact(&mut offered).unwrap();
+            if let Some((user, password)) = credentials {
+                assert!(offered.contains(&2), "{offered:?}");
+                s.write_all(&[5, 2]).unwrap();
+                assert_eq!(byte(&mut s), 1);
+                let field = |s: &mut std::net::TcpStream| {
+                    let mut out = vec![0u8; byte(s) as usize];
+                    s.read_exact(&mut out).unwrap();
+                    String::from_utf8(out).unwrap()
+                };
+                let given = (field(&mut s), field(&mut s));
+                let good = given == (user.to_string(), password.to_string());
+                seen.user = Some(given);
+                s.write_all(&[1, if good { 0 } else { 1 }]).unwrap();
+                if !good {
+                    *store.lock().unwrap() = seen;
+                    return;
+                }
+            } else {
+                s.write_all(&[5, 0]).unwrap();
+            }
+            let mut head = [0u8; 4];
+            s.read_exact(&mut head).unwrap();
+            assert_eq!(head[1], 1, "CONNECT");
+            seen.target = match head[3] {
+                1 => {
+                    let mut a = [0u8; 4];
+                    s.read_exact(&mut a).unwrap();
+                    std::net::Ipv4Addr::from(a).to_string()
+                }
+                3 => {
+                    let mut name = vec![0u8; byte(&mut s) as usize];
+                    s.read_exact(&mut name).unwrap();
+                    String::from_utf8(name).unwrap()
+                }
+                other => panic!("address type {other}"),
+            };
+            let mut port = [0u8; 2];
+            s.read_exact(&mut port).unwrap();
+            seen.port = u16::from_be_bytes(port);
+            s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).unwrap();
+        }
+        *store.lock().unwrap() = seen;
+        let mut reader = BufReader::new(s.try_clone().unwrap());
+        let mut first = String::new();
+        reader.read_line(&mut first).unwrap();
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+        }
+        let first = first.trim_end();
+        let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}", first.len());
+    });
+    (port, seen)
+}
+
+fn socks_job(scheme: &str, port: i64, username: &str, password: &str) -> Job {
+    let settings = ProxySettings { method: "Manual".into(), host: format!("{scheme}://127.0.0.1"), port, username: username.into(), password: password.into() };
+    Job { proxy: Some(settings), ..Default::default() }
+}
+
+#[test]
+fn socks5_proxies_get_the_host_name_and_the_credentials() {
+    // socks5 and socks5h both let the proxy resolve the name, as .NET does for both.
+    for scheme in ["socks5", "socks5h", "SOCKS5"] {
+        let (port, seen) = socks(Some(("user", "pass")));
+        let response = sharex_uploaders::http::send(&socks_job(scheme, port, "user", "pass"), Method::Get, "http://upload.sharex.test:8772/x?y=1", &[], Body::None).unwrap();
+        // Through a tunnel, the request line is the one a server gets, not the absolute form.
+        assert_eq!(response.text, "GET /x?y=1 HTTP/1.1", "{scheme}");
+        let seen = seen.lock().unwrap();
+        assert_eq!(*seen, SocksRequest { version: 5, target: "upload.sharex.test".into(), port: 8772, user: Some(("user".into(), "pass".into())) }, "{scheme}");
+    }
+}
+
+#[test]
+fn socks5_proxy_that_refuses_the_credentials_fails_the_request() {
+    let (port, seen) = socks(Some(("user", "pass")));
+    let result = sharex_uploaders::http::send(&socks_job("socks5", port, "user", "wrong"), Method::Get, "http://upload.sharex.test:8772/x", &[], Body::None);
+    assert!(result.is_err(), "{:?}", result.map(|r| r.status));
+    assert_eq!(seen.lock().unwrap().user, Some(("user".into(), "wrong".into())));
+}
+
+#[test]
+fn socks4a_proxies_get_the_host_name() {
+    let (port, seen) = socks(None);
+    let response = sharex_uploaders::http::send(&socks_job("socks4a", port, "", ""), Method::Post, "http://upload.sharex.test:8772/up", &[], Body::Bytes(b"x".to_vec(), None)).unwrap();
+    assert_eq!(response.text, "POST /up HTTP/1.1");
+    let seen = seen.lock().unwrap();
+    assert_eq!((seen.version, seen.target.as_str(), seen.port), (4, "upload.sharex.test", 8772));
+}
+
+#[test]
+fn socks4_proxies_get_an_address() {
+    // SOCKS4 carries only an IPv4 address: the name is resolved here first (an address stays as it is).
+    let (port, seen) = socks(None);
+    let response = sharex_uploaders::http::send(&socks_job("socks4", port, "", ""), Method::Get, "http://192.0.2.1:9/x", &[], Body::None).unwrap();
+    assert_eq!(response.text, "GET /x HTTP/1.1");
+    let seen = seen.lock().unwrap();
+    assert_eq!((seen.version, seen.target.as_str(), seen.port), (4, "192.0.2.1", 9));
+}
+
+#[test]
+fn socks_proxy_from_the_environment_style_url() {
+    // A proxy URL with the scheme in the host and the credentials in the settings, as Automatic builds it.
+    let (port, seen) = socks(None);
+    let response = sharex_uploaders::http::send(&socks_job("socks5h", port, "", ""), Method::Get, "http://upload.sharex.test:8772/", &[], Body::None).unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(seen.lock().unwrap().user, None);
 }

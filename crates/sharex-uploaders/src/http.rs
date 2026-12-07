@@ -416,30 +416,32 @@ impl ProxySettings {
     }
 
     /// `IsValidProxy` and `WebProxy("host:port", credentials)`: manual needs both a host and a
-    /// port. A host typed with a scheme works (`http://proxy.local` is the host `proxy.local`),
-    /// and an IPv6 host is bracketed as a proxy URL writes it. A username without a password
-    /// still authenticates (`NetworkCredential`).
+    /// port. A host typed with a scheme keeps it (`socks5://proxy.local` is a socks5 proxy, no
+    /// scheme is http), and an IPv6 host is bracketed as a proxy URL writes it. A scheme the HTTP
+    /// client does not take stays too, so the request fails as `SocketsHttpHandler`'s does. A
+    /// username without a password still authenticates (`NetworkCredential`).
     fn manual_url(&self) -> Option<String> {
         if self.host.is_empty() || !(1..=65535).contains(&self.port) {
             return None;
         }
-        let host = match self.host.split_once("://") {
-            Some((_, rest)) => rest,
-            None => self.host.as_str(),
+        let (scheme, host) = match self.host.split_once("://") {
+            Some((scheme, rest)) => (scheme.to_ascii_lowercase(), rest),
+            None => ("http".to_string(), self.host.as_str()),
         };
         let credentials = if self.username.is_empty() && self.password.is_empty() {
             None
         } else {
             Some((self.username.as_str(), self.password.as_str()))
         };
-        Some(build_proxy_url("http", credentials, host, Some(self.port as u16)))
+        Some(build_proxy_url(&scheme, credentials, host, Some(self.port as u16)))
     }
 
     /// The automatic method (`GetDefaultWebProxy` then `GetWebProxy`): legacy takes the system
     /// proxy's host and port and applies the settings' Username and Password to them, so the same
     /// happens to the proxy the environment names. The environment's own credentials are kept when
     /// the settings have none, percent-decoded as a URL writes them. `no_proxy` is the NO_PROXY list
-    /// for the target, already read.
+    /// for the target, already read. A proxy URL with a scheme the HTTP client does not take is
+    /// skipped and the request goes direct, as `HttpEnvironmentProxy` skips it.
     fn automatic_from(&self, from_env: Option<&str>, no_proxy: &str, target: &str) -> Option<String> {
         let from_env = from_env?;
         let (host, port) = url_host_port(target);
@@ -447,10 +449,15 @@ impl ProxySettings {
             return None;
         }
         let Some((scheme, host, port, credentials)) = parse_proxy_url(from_env) else {
-            log::warn!("upload proxy ignored: the environment's proxy URL is malformed, uploading direct");
+            log::warn!("upload proxy ignored: the automatic proxy's URL is malformed, uploading direct");
             return None;
         };
-        let scheme = scheme.as_deref().unwrap_or("http");
+        if ProxyKind::from_scheme(scheme.as_deref()).is_none() {
+            log::warn!("upload proxy ignored: the automatic proxy's URL has a scheme the HTTP client does not take, uploading direct");
+            return None;
+        }
+        let scheme = scheme.map(|s| s.to_ascii_lowercase()).unwrap_or_else(|| "http".to_string());
+        let scheme = scheme.as_str();
         let credentials = if !self.username.is_empty() || !self.password.is_empty() {
             Some((self.username.as_str(), self.password.as_str()))
         } else {
@@ -726,11 +733,12 @@ fn normalize_path(path: &str) -> String {
 
 /// `Proxy-Authorization` for a proxy URL that carries credentials: `basic` over `user:password`.
 /// ureq sends this itself when it tunnels https through the proxy, but not for plain http requests,
-/// so `send` adds it there (`WebProxy` credentials cover both). Socks proxies authenticate in their
+/// so `send` adds it there (`WebProxy` credentials cover both). An https proxy hears the same
+/// requests as an http one, inside TLS ([`TlsProxyRelay`]). Socks proxies authenticate in their
 /// handshake, not with a header, so they give `None`.
 fn proxy_authorization(proxy: &str) -> Option<String> {
     let (rest, is_http) = match proxy.split_once("://") {
-        Some((scheme, rest)) => (rest, scheme.eq_ignore_ascii_case("http")),
+        Some((scheme, rest)) => (rest, matches!(ProxyKind::from_scheme(Some(scheme)), Some(ProxyKind::Http | ProxyKind::Https))),
         None => (proxy, true),
     };
     if !is_http {
@@ -741,23 +749,53 @@ fn proxy_authorization(proxy: &str) -> Option<String> {
     Some(format!("basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"))))
 }
 
-/// The proxy as the HTTP client takes it, or a logged warning and `None` when it cannot: ureq
-/// speaks http proxies only, so an `https://` or `socks://` proxy is refused rather than failing
-/// every request. The proxy URL is never logged: it can carry credentials.
-fn client_proxy(proxy_url: &str) -> Option<ureq::Proxy> {
-    let Some((scheme, _, _, _)) = parse_proxy_url(proxy_url) else {
-        log::warn!("upload proxy ignored: the proxy URL is malformed, uploading direct");
-        return None;
-    };
-    if !scheme.as_deref().unwrap_or("http").eq_ignore_ascii_case("http") {
-        log::warn!("upload proxy ignored: the HTTP client speaks only http proxies, uploading direct");
-        return None;
+/// The proxy kinds .NET's `SocketsHttpHandler` takes: http, https (TLS to the proxy), socks4,
+/// socks4a, socks5 and socks5h. The scheme matches in any case, as `Uri` lower-cases it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProxyKind {
+    Http,
+    Https,
+    Socks4,
+    Socks4a,
+    Socks5,
+    Socks5h,
+}
+
+/// What `SocketsHttpHandler` says when a proxy has any other scheme (`net_http_invalid_proxy_scheme`).
+const UNSUPPORTED_PROXY_SCHEME: &str = "Only the 'http', 'https', 'socks4', 'socks4a', 'socks5', and 'socks5h' schemes are allowed for proxies.";
+
+impl ProxyKind {
+    /// The kind a proxy URL's scheme names; no scheme is http, as `WebProxy` reads it.
+    fn from_scheme(scheme: Option<&str>) -> Option<Self> {
+        let Some(scheme) = scheme else { return Some(Self::Http) };
+        Some(match scheme.to_ascii_lowercase().as_str() {
+            "http" => Self::Http,
+            "https" => Self::Https,
+            "socks4" => Self::Socks4,
+            "socks4a" => Self::Socks4a,
+            "socks5" => Self::Socks5,
+            "socks5h" => Self::Socks5h,
+            _ => return None,
+        })
     }
-    match ureq::Proxy::new(proxy_url) {
-        Ok(proxy) => Some(proxy),
-        Err(e) => {
-            log::warn!("upload proxy ignored: {e}, uploading direct");
-            None
+
+    /// The scheme ureq is given. ureq speaks plain http to a proxy, so an https proxy is handed to
+    /// it as the http proxy [`TlsProxyRelay`] stands in for. ureq's socks5 sends host names to the
+    /// proxy to resolve, which is socks5h, and what .NET does for both schemes.
+    fn ureq_scheme(self) -> &'static str {
+        match self {
+            Self::Http | Self::Https => "http",
+            Self::Socks4 => "socks4",
+            Self::Socks4a => "socks4a",
+            Self::Socks5 | Self::Socks5h => "socks5",
+        }
+    }
+
+    fn default_port(self) -> u16 {
+        match self {
+            Self::Http => 80,
+            Self::Https => 443,
+            Self::Socks4 | Self::Socks4a | Self::Socks5 | Self::Socks5h => 1080,
         }
     }
 }
@@ -766,23 +804,9 @@ fn client_proxy(proxy_url: &str) -> Option<ureq::Proxy> {
 /// answered by [`Ipv6ProxyResolver`]: never sent anywhere, never looked up.
 const IPV6_PROXY_HOSTNAME: &str = "sharex-ipv6-proxy.invalid";
 
-/// An IPv6 proxy as ureq can take it: ureq's URL parser splits host and port at the first colon,
-/// so an IPv6 address cannot ride in `Proxy::new`. Instead the agent is given a placeholder
-/// hostname it can parse, and its resolver answers that placeholder with the real address — with a
-/// proxy set, ureq resolves the proxy and nothing else.
-fn ipv6_proxy(proxy_url: &str) -> Option<(std::net::SocketAddr, String, String)> {
-    let (scheme, host, port, credentials) = parse_proxy_url(proxy_url)?;
-    if !scheme.as_deref().unwrap_or("http").eq_ignore_ascii_case("http") {
-        return None;
-    }
-    let address: std::net::Ipv6Addr = host.parse().ok()?;
-    let port = port.unwrap_or(80);
-    let netloc = format!("{IPV6_PROXY_HOSTNAME}:{port}");
-    let credentials = credentials.map(|(u, p)| format!("{u}:{p}@")).unwrap_or_default();
-    Some((std::net::SocketAddr::from((address, port)), netloc, credentials))
-}
-
 /// Answers the placeholder hostname with the proxy's address, and resolves anything else as usual.
+/// ureq's URL parser splits host and port at the first colon, so an IPv6 address cannot ride in
+/// `Proxy::new`; the agent is given the placeholder instead.
 struct Ipv6ProxyResolver {
     netloc: String,
     address: std::net::SocketAddr,
@@ -797,15 +821,75 @@ impl ureq::Resolver for Ipv6ProxyResolver {
     }
 }
 
-fn is_http(url: &str) -> bool {
-    url.len() >= 7 && url[..7].eq_ignore_ascii_case("http://")
+/// The proxy as ureq takes it: the URL ureq parses, and the resolver an IPv6 proxy needs. `None`
+/// when the URL cannot be read, which is logged and goes direct, as `WebProxy`'s constructor
+/// throws there and `ProxyInfo.GetWebProxy` gives no proxy. An unsupported scheme is an error, as
+/// `SocketsHttpHandler` fails the request. The proxy URL is never logged: it can carry credentials.
+///
+/// `proxy_url` is what [`ProxySettings::url_for`] built (`scheme://[user:password@]host[:port]`),
+/// so its credentials are passed on as they are, never decoded twice.
+fn client_proxy(proxy_url: &str) -> anyhow::Result<Option<ClientProxy>> {
+    let Some((scheme, host, port, _)) = parse_proxy_url(proxy_url) else {
+        log::warn!("upload proxy ignored: the proxy URL is malformed, uploading direct");
+        return Ok(None);
+    };
+    let Some(kind) = ProxyKind::from_scheme(scheme.as_deref()) else {
+        anyhow::bail!(UNSUPPORTED_PROXY_SCHEME);
+    };
+    let rest = proxy_url.split_once("://").map_or(proxy_url, |(_, rest)| rest);
+    let credentials = rest.rsplit_once('@').map(|(credentials, _)| format!("{credentials}@")).unwrap_or_default();
+    let port = port.unwrap_or(kind.default_port());
+    let (url, resolver) = match host.parse::<std::net::Ipv6Addr>() {
+        // An https proxy is reached by the relay, which takes the address as it is.
+        Ok(address) if kind != ProxyKind::Https => {
+            let netloc = format!("{IPV6_PROXY_HOSTNAME}:{port}");
+            let url = format!("{}://{credentials}{netloc}", kind.ureq_scheme());
+            (url, Some(Ipv6ProxyResolver { netloc, address: std::net::SocketAddr::from((address, port)) }))
+        }
+        _ => (format!("{}://{credentials}{}:{port}", kind.ureq_scheme(), bracket_ipv6(&host)), None),
+    };
+    Ok(Some(ClientProxy { kind, url, credentials, host, port, resolver }))
 }
 
-fn is_https(url: &str) -> bool {
-    url.len() >= 8 && url[..8].eq_ignore_ascii_case("https://")
+/// A proxy as [`client_proxy`] reads it for ureq.
+struct ClientProxy {
+    kind: ProxyKind,
+    /// The URL ureq parses.
+    url: String,
+    /// `user:password@` as the proxy URL has them, or empty.
+    credentials: String,
+    /// The proxy's host, without brackets, and its port.
+    host: String,
+    port: u16,
+    resolver: Option<Ipv6ProxyResolver>,
 }
 
-fn agent(proxy_url: Option<&str>, follow: bool, timeout: Option<Duration>) -> ureq::Agent {
+/// The roots an https proxy's certificate is checked against: the web roots, as for an upload
+/// target's (ureq's own). Tests put their own authority here.
+fn proxy_tls_config() -> Arc<rustls::ClientConfig> {
+    #[cfg(test)]
+    if let Some(config) = tests::PROXY_TLS.with(|c| c.borrow().clone()) {
+        return config;
+    }
+    crate::email::default_tls_config()
+}
+
+/// Keeps a [`TlsProxyRelay`] listening for as long as the agent that uses it lives.
+struct KeepRelay(#[allow(dead_code)] Arc<TlsProxyRelay>);
+
+impl ureq::Middleware for KeepRelay {
+    fn handle(&self, request: ureq::Request, next: ureq::MiddlewareNext) -> Result<ureq::Response, ureq::Error> {
+        next.handle(request)
+    }
+}
+
+/// An agent for one request and the relay its https proxy goes through, if any.
+struct Client {
+    agent: ureq::Agent,
+    relay: Option<Arc<TlsProxyRelay>>,
+}
+
+fn agent(proxy_url: Option<&str>, follow: bool, timeout: Option<Duration>) -> anyhow::Result<Client> {
     let mut builder = ureq::AgentBuilder::new().user_agent(&format!("ShareX/{}", sharex_core::settings::SHAREX_VERSION));
     if let Some(timeout) = timeout {
         // ureq's overall deadline: connecting, redirects and reading the body all count against it.
@@ -815,20 +899,255 @@ fn agent(proxy_url: Option<&str>, follow: bool, timeout: Option<Duration>) -> ur
         // `send` follows the redirect chain itself when a proxy is configured.
         builder = builder.redirects(0);
     }
-    let Some(proxy_url) = proxy_url else { return builder.build() };
-    match ipv6_proxy(proxy_url) {
-        // ureq cannot carry an IPv6 address through `Proxy::new`; see `ipv6_proxy`.
-        Some((address, netloc, credentials)) => match ureq::Proxy::new(format!("http://{credentials}{netloc}")) {
-            Ok(proxy) => builder = builder.proxy(proxy).resolver(Ipv6ProxyResolver { netloc, address }),
-            Err(e) => log::warn!("upload proxy ignored: {e}, uploading direct"),
-        },
-        None => {
-            if let Some(proxy) = client_proxy(proxy_url) {
-                builder = builder.proxy(proxy);
-            }
+    let Some(ClientProxy { kind, mut url, credentials, host, port, resolver }) = proxy_url.map(client_proxy).transpose()?.flatten() else {
+        return Ok(Client { agent: builder.build(), relay: None });
+    };
+    if let Some(resolver) = resolver {
+        builder = builder.resolver(resolver);
+    }
+    let mut relay = None;
+    if kind == ProxyKind::Https {
+        let started = TlsProxyRelay::start(&host, port, proxy_tls_config(), timeout)?;
+        // The relay is the http proxy ureq talks to; the credentials stay for ureq's CONNECT.
+        url = format!("http://{credentials}{}", started.address);
+        builder = builder.middleware(KeepRelay(started.clone()));
+        relay = Some(started);
+    }
+    match ureq::Proxy::new(&url) {
+        Ok(proxy) => Ok(Client { agent: builder.proxy(proxy).build(), relay }),
+        Err(e) => {
+            log::warn!("upload proxy ignored: {e}, uploading direct");
+            Ok(Client { agent: builder.build(), relay: None })
         }
     }
-    builder.build()
+}
+
+/// An https proxy (`https://`), which ureq 2 cannot reach itself: it speaks plain http to a proxy.
+/// The relay listens on a loopback port that ureq is given as an http proxy, and carries each
+/// connection ureq opens there to the real proxy inside TLS, with the proxy's certificate checked
+/// ([`proxy_tls_config`]). ureq then sends what it sends any http proxy, an absolute-form request
+/// for a plain http target and CONNECT for an https one, as `SocketsHttpHandler` does over its TLS
+/// connection to an https proxy. It stops listening when the agent that holds it is dropped;
+/// connections already open run until either side closes them.
+struct TlsProxyRelay {
+    address: std::net::SocketAddr,
+    closed: Arc<AtomicBool>,
+    /// Why the last connection to the proxy failed, for the error ureq reports without a reason
+    /// (it only sees the relay close the connection).
+    failure: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl TlsProxyRelay {
+    fn start(host: &str, port: u16, tls: Arc<rustls::ClientConfig>, timeout: Option<Duration>) -> anyhow::Result<Arc<Self>> {
+        let name = rustls::pki_types::ServerName::try_from(host.to_string())
+            .map_err(|_| anyhow::anyhow!("The https proxy's host name is not valid: {host}"))?;
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+        let address = listener.local_addr()?;
+        let closed = Arc::new(AtomicBool::new(false));
+        let failure = Arc::new(std::sync::Mutex::new(None));
+        let (stop, failed, host) = (closed.clone(), failure.clone(), host.to_string());
+        std::thread::Builder::new().name("upload-proxy-relay".into()).spawn(move || {
+            for local in listener.incoming() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let local = match local {
+                    Ok(local) => local,
+                    Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::Interrupted) => continue,
+                    Err(_) => break,
+                };
+                let (host, name, tls, failed) = (host.clone(), name.clone(), tls.clone(), failed.clone());
+                let _ = std::thread::Builder::new().name("upload-proxy-relay-conn".into()).spawn(move || {
+                    if let Err(e) = relay_connection(local, &host, port, name, tls, timeout) {
+                        log::warn!("upload proxy: {e}");
+                        *failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(e);
+                    }
+                });
+            }
+        })?;
+        Ok(Arc::new(Self { address, closed, failure }))
+    }
+
+    fn failure(&self) -> Option<String> {
+        self.failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+}
+
+impl Drop for TlsProxyRelay {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::SeqCst);
+        // Wakes the listener so it sees the flag and stops.
+        let _ = std::net::TcpStream::connect_timeout(&self.address, Duration::from_secs(1));
+    }
+}
+
+/// A TLS failure with the https proxy in words, a refused certificate with the reason
+/// ([`crate::ftp_client::certificate_problem`]).
+fn proxy_tls_message(detail: &str) -> String {
+    let lower = detail.to_ascii_lowercase();
+    match crate::ftp_client::certificate_problem(&lower) {
+        Some(reason) if lower.contains("cert") => format!("The https proxy's certificate was refused because {reason}."),
+        _ => format!("The TLS connection to the https proxy could not be established: {detail}"),
+    }
+}
+
+/// One connection ureq opened to the relay: connects to the proxy, finishes the TLS handshake,
+/// then carries bytes both ways until either side closes.
+fn relay_connection(
+    local: std::net::TcpStream,
+    host: &str,
+    port: u16,
+    name: rustls::pki_types::ServerName<'static>,
+    tls: Arc<rustls::ClientConfig>,
+    timeout: Option<Duration>,
+) -> Result<(), String> {
+    let addresses: Vec<_> = (host, port).to_socket_addrs().map_err(|e| format!("Could not resolve the https proxy {host}: {e}"))?.collect();
+    let mut remote = Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no address"));
+    for address in addresses {
+        remote = match timeout {
+            Some(timeout) => std::net::TcpStream::connect_timeout(&address, timeout),
+            None => std::net::TcpStream::connect(address),
+        };
+        if remote.is_ok() {
+            break;
+        }
+    }
+    let remote = remote.map_err(|e| format!("Could not connect to the https proxy: {e}"))?;
+    let _ = remote.set_nodelay(true);
+    let _ = local.set_nodelay(true);
+    let mut connection = rustls::ClientConnection::new(tls, name).map_err(|e| proxy_tls_message(&e.to_string()))?;
+    // A proxy that accepts and never answers does not hold the request past its deadline.
+    let _ = remote.set_read_timeout(timeout);
+    while connection.is_handshaking() {
+        connection.complete_io(&mut &remote).map_err(|e| proxy_tls_message(&e.to_string()))?;
+    }
+    let _ = remote.set_read_timeout(None);
+    let connection = std::sync::Mutex::new(connection);
+    let writing = std::sync::Mutex::new(());
+    std::thread::scope(|scope| {
+        scope.spawn(|| relay_up(&local, &remote, &connection, &writing));
+        relay_down(&local, &remote, &connection, &writing);
+    });
+    Ok(())
+}
+
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Hands plaintext to the TLS connection and writes the records it makes. The writing lock is held
+/// from encrypting to the last byte written, so records leave in order; the connection's lock only
+/// while encrypting, so the other direction keeps reading while a write waits on the proxy.
+fn send_tls(
+    remote: &std::net::TcpStream,
+    connection: &std::sync::Mutex<rustls::ClientConnection>,
+    writing: &std::sync::Mutex<()>,
+    give: impl FnOnce(&mut rustls::ClientConnection) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let _in_order = lock(writing);
+    let mut records = Vec::new();
+    {
+        let mut connection = lock(connection);
+        give(&mut connection)?;
+        while connection.wants_write() {
+            connection.write_tls(&mut records)?;
+        }
+    }
+    let mut remote = remote;
+    remote.write_all(&records)
+}
+
+/// ureq to the proxy: plaintext from ureq goes out encrypted. When ureq closes its side, the proxy
+/// hears `close_notify` and the end of the stream.
+fn relay_up(
+    local: &std::net::TcpStream,
+    remote: &std::net::TcpStream,
+    connection: &std::sync::Mutex<rustls::ClientConnection>,
+    writing: &std::sync::Mutex<()>,
+) {
+    use std::io::Write;
+    let mut local = local;
+    let mut buffer = vec![0u8; 16 * 1024];
+    loop {
+        let n = match local.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        if send_tls(remote, connection, writing, |c| c.writer().write_all(&buffer[..n])).is_err() {
+            break;
+        }
+    }
+    let _ = send_tls(remote, connection, writing, |c| {
+        c.send_close_notify();
+        Ok(())
+    });
+    let _ = remote.shutdown(std::net::Shutdown::Write);
+}
+
+/// The proxy to ureq: records from the proxy are decrypted and the plaintext written to ureq,
+/// outside the connection's lock. When the proxy closes, ureq's connection closes too.
+fn relay_down(
+    local: &std::net::TcpStream,
+    remote: &std::net::TcpStream,
+    connection: &std::sync::Mutex<rustls::ClientConnection>,
+    writing: &std::sync::Mutex<()>,
+) {
+    use std::io::Write;
+    let (mut local_writer, mut remote_reader) = (local, remote);
+    let mut buffer = vec![0u8; 32 * 1024];
+    let mut plaintext = Vec::new();
+    'connection: loop {
+        let n = match remote_reader.read(&mut buffer) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        let mut closed = false;
+        let wants_write = {
+            let mut connection = lock(connection);
+            let mut incoming = &buffer[..n];
+            while !incoming.is_empty() {
+                if !matches!(connection.read_tls(&mut incoming), Ok(1..)) || connection.process_new_packets().is_err() {
+                    break 'connection;
+                }
+                let mut chunk = [0u8; 16 * 1024];
+                loop {
+                    match connection.reader().read(&mut chunk) {
+                        Ok(0) => {
+                            closed = true;
+                            break;
+                        }
+                        Ok(k) => plaintext.extend_from_slice(&chunk[..k]),
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                        Err(_) => break 'connection,
+                    }
+                }
+            }
+            connection.wants_write()
+        };
+        if !plaintext.is_empty() {
+            if local_writer.write_all(&plaintext).is_err() {
+                break;
+            }
+            plaintext.clear();
+        }
+        if wants_write && send_tls(remote, connection, writing, |_| Ok(())).is_err() {
+            break;
+        }
+        if closed {
+            break;
+        }
+    }
+    let _ = local.shutdown(std::net::Shutdown::Both);
+    let _ = remote.shutdown(std::net::Shutdown::Both);
+}
+
+fn is_http(url: &str) -> bool {
+    url.len() >= 7 && url[..7].eq_ignore_ascii_case("http://")
+}
+
+fn is_https(url: &str) -> bool {
+    url.len() >= 8 && url[..8].eq_ignore_ascii_case("https://")
 }
 
 /// Sends a request. Returns the response, also for non-2xx statuses; `Err` only when no response came.
@@ -886,7 +1205,8 @@ pub fn send_with_timeout(job: &Job, method: Method, url: &str, headers: &[(Strin
 
 fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)], body: Body, follow: bool, timeout: Option<Duration>) -> anyhow::Result<ResponseInfo> {
     let proxy_url = job.proxy.as_ref().and_then(|p| p.url_for(url));
-    let mut request = agent(proxy_url.as_deref(), follow, timeout).request(method.as_str(), url);
+    let client = agent(proxy_url.as_deref(), follow, timeout)?;
+    let mut request = client.agent.request(method.as_str(), url);
     let mut cookie_header = None;
     for (k, v) in headers {
         if k.eq_ignore_ascii_case("cookie") {
@@ -955,6 +1275,10 @@ fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)],
             if job.is_cancelled() {
                 anyhow::bail!("cancelled");
             }
+            // ureq only saw the relay close the connection; the relay knows why.
+            if let Some(failure) = client.relay.as_ref().and_then(|relay| relay.failure()) {
+                anyhow::bail!(failure);
+            }
             return Err(e.into());
         }
     };
@@ -976,9 +1300,9 @@ fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)],
 /// add the manual `Proxy-Authorization` header that `send` adds on plain http hops, because ureq's own redirect loop
 /// would carry it to the next target: an authenticated proxy with a plain http download is a known gap, and https
 /// downloads authenticate in the CONNECT request as usual.
-fn download_request(job: &Job, method: &str, url: &str) -> ureq::Request {
+fn download_request(job: &Job, method: &str, url: &str) -> anyhow::Result<ureq::Request> {
     let proxy_url = job.proxy.as_ref().and_then(|p| p.url_for(url));
-    agent(proxy_url.as_deref(), true, None).request(method, url)
+    Ok(agent(proxy_url.as_deref(), true, None)?.agent.request(method, url))
 }
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(100);
@@ -986,7 +1310,7 @@ const HEAD_TIMEOUT: Duration = Duration::from_secs(100);
 /// `WebHelpers.GetFileNameFromWebServerAsync`: the `filename="..."` of a HEAD response's `Content-Disposition`.
 pub fn file_name_from_server(job: &Job, url: &str) -> Option<String> {
     // `HttpClientFactory.Create` keeps `HttpClient`'s 100 second timeout.
-    let response = match download_request(job, "HEAD", url).timeout(HEAD_TIMEOUT).call() {
+    let response = match download_request(job, "HEAD", url).ok()?.timeout(HEAD_TIMEOUT).call() {
         Ok(r) => r,
         Err(ureq::Error::Status(_, r)) => r,
         Err(_) => return None,
@@ -1006,7 +1330,7 @@ fn open_download(job: &Job, url: &str) -> anyhow::Result<(ProgressReader<Box<dyn
     if job.is_cancelled() {
         anyhow::bail!("cancelled");
     }
-    let response = match download_request(job, "GET", url).call() {
+    let response = match download_request(job, "GET", url)?.call() {
         Ok(r) => r,
         Err(ureq::Error::Status(code, r)) => anyhow::bail!("Response status code does not indicate success: {code} ({}).", r.status_text()),
         Err(e) => return Err(e.into()),
@@ -1077,7 +1401,7 @@ pub fn download_to_writer(job: &Job, url: &str, headers: &[(String, String)], de
     if job.is_cancelled() {
         anyhow::bail!("cancelled");
     }
-    let mut request = download_request(job, "GET", url);
+    let mut request = download_request(job, "GET", url)?;
     for (k, v) in headers {
         request = request.set(k, v);
     }
@@ -1173,6 +1497,11 @@ pub fn request(job: &Job, errors: &mut Vec<String>, method: Method, url: &str, h
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// The roots [`proxy_tls_config`] gives on this test's thread instead of the web roots.
+        pub(super) static PROXY_TLS: std::cell::RefCell<Option<Arc<rustls::ClientConfig>>> = const { std::cell::RefCell::new(None) };
+    }
 
     #[test]
     fn error_report_ends_with_a_stack_trace_section() {
@@ -1384,8 +1713,15 @@ mod tests {
     fn proxy_settings_host_typed_with_a_scheme() {
         for (host, url) in [
             ("http://proxy.local", "http://proxy.local:8080"),
-            ("https://proxy.local", "http://proxy.local:8080"),
+            ("HTTP://proxy.local", "http://proxy.local:8080"),
+            ("https://proxy.local", "https://proxy.local:8080"),
+            ("socks4://proxy.local", "socks4://proxy.local:8080"),
+            ("socks4a://proxy.local", "socks4a://proxy.local:8080"),
+            ("SOCKS5://proxy.local", "socks5://proxy.local:8080"),
+            ("socks5h://proxy.local", "socks5h://proxy.local:8080"),
             ("http://[2001:db8::1]", "http://[2001:db8::1]:8080"),
+            // Kept, so the request fails as .NET's does.
+            ("ftp://proxy.local", "ftp://proxy.local:8080"),
         ] {
             let settings = ProxySettings { method: "Manual".into(), host: host.into(), port: 8080, ..Default::default() };
             assert_eq!(settings.url_for("http://example.com/x").as_deref(), Some(url), "{host}");
@@ -1466,29 +1802,269 @@ mod tests {
         // Without a scheme ureq treats the proxy as http, and a username alone still authenticates.
         assert_eq!(proxy_authorization("user:pass@proxy:8080").as_deref(), Some("basic dXNlcjpwYXNz"));
         assert_eq!(proxy_authorization("http://user:@[2001:db8::1]:8080").as_deref(), Some("basic dXNlcjo="));
+        // An https proxy hears the same requests inside TLS.
+        assert_eq!(proxy_authorization("https://user:pass@proxy:443").as_deref(), Some("basic dXNlcjpwYXNz"));
         // No credentials to send, and socks proxies authenticate in their handshake instead.
         assert_eq!(proxy_authorization("http://proxy:8080"), None);
         assert_eq!(proxy_authorization("socks5://user:pass@proxy:1080"), None);
+        assert_eq!(proxy_authorization("socks5h://user:pass@proxy:1080"), None);
     }
 
     #[test]
-    fn client_proxy_rejects_what_it_cannot_use() {
-        assert!(client_proxy("http://proxy.local:8080").is_some());
-        assert!(client_proxy("http://user:pass@proxy.local:8080").is_some());
-        // ureq speaks http proxies only: https and socks are refused, not failed at request time.
-        assert!(client_proxy("https://proxy.local:8080").is_none());
-        assert!(client_proxy("socks5://user:pass@proxy:1080").is_none());
-        assert!(client_proxy("socks://proxy:1080").is_none());
+    fn proxy_kinds_are_the_schemes_dotnet_takes() {
+        for (scheme, kind) in [
+            (None, ProxyKind::Http),
+            (Some("http"), ProxyKind::Http),
+            (Some("HTTPS"), ProxyKind::Https),
+            (Some("socks4"), ProxyKind::Socks4),
+            (Some("socks4a"), ProxyKind::Socks4a),
+            (Some("Socks5"), ProxyKind::Socks5),
+            (Some("socks5h"), ProxyKind::Socks5h),
+        ] {
+            assert_eq!(ProxyKind::from_scheme(scheme), Some(kind), "{scheme:?}");
+        }
+        // `SocketsHttpHandler` refuses `socks://` (ureq would read it as socks5) and anything else.
+        for scheme in ["socks", "ftp", "socks6", ""] {
+            assert_eq!(ProxyKind::from_scheme(Some(scheme)), None, "{scheme}");
+        }
+    }
+
+    fn proxy(url: &str) -> ClientProxy {
+        client_proxy(url).unwrap().unwrap()
+    }
+
+    #[test]
+    fn client_proxy_gives_ureq_a_url_it_takes() {
+        for (url, ureq_url) in [
+            ("http://proxy.local:8080", "http://proxy.local:8080"),
+            ("http://user:pass@proxy.local:8080", "http://user:pass@proxy.local:8080"),
+            ("socks4://proxy.local:1080", "socks4://proxy.local:1080"),
+            ("socks4a://proxy.local", "socks4a://proxy.local:1080"),
+            ("socks5://user:pass@proxy.local:1080", "socks5://user:pass@proxy.local:1080"),
+            // ureq's socks5 lets the proxy resolve host names, which is socks5h.
+            ("socks5h://user:pass@proxy.local:1080", "socks5://user:pass@proxy.local:1080"),
+            ("http://proxy.local", "http://proxy.local:80"),
+            // Credentials are passed on as the URL has them, not decoded again.
+            ("http://u%41:p@ss@proxy.local:8080", "http://u%41:p@ss@proxy.local:8080"),
+        ] {
+            let proxy = proxy(url);
+            assert_eq!(proxy.url, ureq_url, "{url}");
+            ureq::Proxy::new(&proxy.url).unwrap();
+        }
+        let https = proxy("https://user:pass@proxy.local");
+        assert_eq!((https.kind, https.host.as_str(), https.port, https.credentials.as_str()), (ProxyKind::Https, "proxy.local", 443, "user:pass@"));
+        // A URL that cannot be read goes direct; a scheme the HTTP stack does not take fails.
+        assert!(client_proxy("http://[2001:db8::1").unwrap().is_none());
+        for url in ["socks://proxy:1080", "ftp://proxy.local:8080"] {
+            assert_eq!(client_proxy(url).err().map(|e| e.to_string()).as_deref(), Some(UNSUPPORTED_PROXY_SCHEME), "{url}");
+            assert!(agent(Some(url), true, None).is_err(), "{url}");
+        }
     }
 
     #[test]
     fn ipv6_proxies_go_through_a_placeholder_the_client_can_parse() {
-        let (address, netloc, credentials) = ipv6_proxy("http://user:pass@[2001:db8::1]:3128").unwrap();
-        assert_eq!(address, std::net::SocketAddr::from(([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1], 3128)));
-        assert_eq!(netloc, format!("{IPV6_PROXY_HOSTNAME}:3128"));
-        assert_eq!(credentials, "user:pass@");
-        assert!(ipv6_proxy("http://proxy.local:8080").is_none());
-        assert!(ipv6_proxy("socks5://[2001:db8::1]:1080").is_none());
+        for (url, scheme, port) in [("http://user:pass@[2001:db8::1]:3128", "http", 3128), ("socks5h://user:pass@[2001:db8::1]", "socks5", 1080)] {
+            let proxy = proxy(url);
+            let resolver = proxy.resolver.expect(url);
+            assert_eq!(resolver.address, std::net::SocketAddr::from(([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1], port)));
+            assert_eq!(resolver.netloc, format!("{IPV6_PROXY_HOSTNAME}:{port}"));
+            assert_eq!(proxy.url, format!("{scheme}://user:pass@{IPV6_PROXY_HOSTNAME}:{port}"));
+            ureq::Proxy::new(&proxy.url).unwrap();
+        }
+        assert!(proxy("http://proxy.local:8080").resolver.is_none());
+        // The relay connects to an IPv6 https proxy itself.
+        let https = proxy("https://[2001:db8::1]:8443");
+        assert!(https.resolver.is_none());
+        assert_eq!((https.host.as_str(), https.port), ("2001:db8::1", 8443));
+    }
+
+    #[test]
+    fn automatic_skips_schemes_it_cannot_use() {
+        // `HttpEnvironmentProxy` skips a proxy URL whose scheme the handler does not take, so the request goes direct.
+        let settings = ProxySettings { method: "Automatic".into(), ..Default::default() };
+        assert_eq!(settings.automatic_from(Some("socks://env:1080"), "", "https://example.com/x"), None);
+        assert_eq!(settings.automatic_from(Some("ftp://env:21"), "", "https://example.com/x"), None);
+        for (from_env, url) in [
+            ("https://env:3443", "https://env:3443"),
+            ("SOCKS4A://env:1080", "socks4a://env:1080"),
+            ("socks5h://u:p@env", "socks5h://u:p@env"),
+        ] {
+            assert_eq!(settings.automatic_from(Some(from_env), "", "https://example.com/x").as_deref(), Some(url), "{from_env}");
+        }
+    }
+
+    /// An https proxy on 127.0.0.1 with its own certificate: answers each request it reads with the
+    /// request line it got. Returns its port, a client config that trusts it (the web roots do not)
+    /// and what it received.
+    fn tls_proxy(answers: usize) -> (u16, Arc<rustls::ClientConfig>, Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, Write};
+        let mut params = rcgen::CertificateParams::new(Vec::new()).unwrap();
+        params.subject_alt_names = vec![rcgen::SanType::IpAddress("127.0.0.1".parse().unwrap())];
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let server = rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.der().clone()], rustls::pki_types::PrivateKeyDer::try_from(key.serialize_der()).unwrap())
+            .unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert.der().clone()).unwrap();
+        let client = rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap().with_root_certificates(roots).with_no_client_auth();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let received = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let store = received.clone();
+        let server = Arc::new(server);
+        std::thread::spawn(move || {
+            for _ in 0..answers {
+                let Ok((socket, _)) = listener.accept() else { return };
+                let connection = rustls::ServerConnection::new(server.clone()).unwrap();
+                let mut tls = rustls::StreamOwned::new(connection, socket);
+                let mut reader = std::io::BufReader::new(&mut tls);
+                let mut head = String::new();
+                let mut length = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap();
+                    }
+                    head.push_str(&line);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                drop(reader);
+                if head.is_empty() {
+                    // The handshake failed: nothing reached the proxy.
+                    continue;
+                }
+                let first = head.lines().next().unwrap_or("").to_string();
+                store.lock().unwrap().push(format!("{head}{}", String::from_utf8_lossy(&body)));
+                let _ = write!(tls, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}", first.len());
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            }
+        });
+        (port, Arc::new(client), received)
+    }
+
+    fn https_proxy_job(port: u16, username: &str, password: &str) -> Job {
+        let settings = ProxySettings { method: "Manual".into(), host: "https://127.0.0.1".into(), port: port.into(), username: username.into(), password: password.into() };
+        Job { proxy: Some(settings), ..Default::default() }
+    }
+
+    #[test]
+    fn https_proxy_carries_the_request_inside_tls() {
+        let (port, trust, received) = tls_proxy(2);
+        PROXY_TLS.with(|c| *c.borrow_mut() = Some(trust));
+        let job = https_proxy_job(port, "user", "pass");
+        // 192.0.2.1 is a documentation address: the proxy answers, so it is never reached.
+        let response = send(&job, Method::Post, "http://192.0.2.1:9/upload", &[], Body::Bytes(b"hello".to_vec(), Some("text/plain".into()))).unwrap();
+        assert_eq!(response.status, 200);
+        // As through an http proxy: the target in absolute form, the proxy's credentials, the body.
+        assert_eq!(response.text, "POST http://192.0.2.1:9/upload HTTP/1.1");
+        let request = received.lock().unwrap()[0].clone();
+        assert!(request.to_ascii_lowercase().contains("proxy-authorization: basic dxnlcjpwyxnz"), "{request}");
+        assert!(request.ends_with("\r\n\r\nhello"), "{request}");
+        // A second request gets its own connection through its own relay.
+        let response = send(&job, Method::Get, "http://192.0.2.1:9/second", &[], Body::None).unwrap();
+        assert_eq!(response.text, "GET http://192.0.2.1:9/second HTTP/1.1");
+        PROXY_TLS.with(|c| *c.borrow_mut() = None);
+    }
+
+    #[test]
+    fn https_proxy_tunnels_https_targets_with_connect() {
+        let (port, trust, received) = tls_proxy(1);
+        PROXY_TLS.with(|c| *c.borrow_mut() = Some(trust));
+        let job = https_proxy_job(port, "user", "pass");
+        // The fake proxy answers CONNECT with a body instead of a tunnel, so the request fails after it.
+        let _ = send(&job, Method::Get, "https://upload.example.com/x", &[], Body::None);
+        let request = received.lock().unwrap().first().cloned().unwrap_or_default();
+        assert!(request.starts_with("CONNECT upload.example.com:443 HTTP/1.1"), "{request}");
+        assert!(request.to_ascii_lowercase().contains("proxy-authorization: basic dxnlcjpwyxnz"), "{request}");
+        PROXY_TLS.with(|c| *c.borrow_mut() = None);
+    }
+
+    #[test]
+    fn https_proxy_with_an_unknown_certificate_fails_and_says_why() {
+        // The web roots do not know the proxy's certificate: the request fails, it never goes direct.
+        let (port, _, received) = tls_proxy(1);
+        let job = https_proxy_job(port, "", "");
+        let error = send(&job, Method::Get, "http://192.0.2.1:9/x", &[], Body::None).unwrap_err().to_string();
+        assert!(error.starts_with("The https proxy's certificate was refused because"), "{error}");
+        assert!(received.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn https_proxy_that_refuses_the_connection_fails() {
+        // A port nobody listens on: the relay cannot connect, and the request fails with the reason.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let error = send(&https_proxy_job(port, "", ""), Method::Get, "http://192.0.2.1:9/x", &[], Body::None).unwrap_err().to_string();
+        assert!(error.starts_with("Could not connect to the https proxy"), "{error}");
+    }
+
+    #[test]
+    fn manual_proxy_with_an_unsupported_scheme_fails_the_request() {
+        let settings = ProxySettings { method: "Manual".into(), host: "socks://127.0.0.1".into(), port: 1080, ..Default::default() };
+        let job = Job { proxy: Some(settings), ..Default::default() };
+        let error = send(&job, Method::Get, "http://192.0.2.1:9/x", &[], Body::None).unwrap_err().to_string();
+        assert_eq!(error, UNSUPPORTED_PROXY_SCHEME);
+    }
+
+    /// Real proxies (the WSL rig: squid, squid behind a TLS front, a SOCKS server): run with
+    /// `--ignored --nocapture` and `SHAREX_RIG_PROXIES` (proxy URLs separated by spaces, each as
+    /// `scheme://[user:pass@]host:port`, and `!` before one the upload must fail through),
+    /// `SHAREX_RIG_TARGET` (a plain http URL the proxies let through) and, for https proxies,
+    /// `SHAREX_RIG_CA` (the PEM of the authority that signed their certificate).
+    #[test]
+    #[ignore = "needs the WSL proxy rig"]
+    fn rig_proxies() {
+        use rustls::pki_types::pem::PemObject;
+        let (Ok(proxies), Ok(target)) = (std::env::var("SHAREX_RIG_PROXIES"), std::env::var("SHAREX_RIG_TARGET")) else {
+            panic!("set SHAREX_RIG_PROXIES and SHAREX_RIG_TARGET");
+        };
+        if let Ok(ca) = std::env::var("SHAREX_RIG_CA") {
+            let mut roots = rustls::RootCertStore::empty();
+            for cert in rustls::pki_types::CertificateDer::pem_file_iter(&ca).unwrap() {
+                roots.add(cert.unwrap()).unwrap();
+            }
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let config = rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions().unwrap().with_root_certificates(roots).with_no_client_auth();
+            PROXY_TLS.with(|c| *c.borrow_mut() = Some(Arc::new(config)));
+        }
+        let mut failures = Vec::new();
+        for proxy in proxies.split_whitespace() {
+            let (must_fail, proxy) = match proxy.strip_prefix('!') {
+                Some(proxy) => (true, proxy),
+                None => (false, proxy),
+            };
+            let (scheme, rest) = proxy.split_once("://").unwrap();
+            let (credentials, host_port) = rest.rsplit_once('@').map_or((None, rest), |(c, h)| (Some(c), h));
+            let (host, port) = host_port.rsplit_once(':').unwrap();
+            let (username, password) = credentials.and_then(|c| c.split_once(':')).unwrap_or(("", ""));
+            let settings = ProxySettings { method: "Manual".into(), host: format!("{scheme}://{host}"), port: port.parse().unwrap(), username: username.into(), password: password.into() };
+            let job = Job { proxy: Some(settings), ..Default::default() };
+            let body: Arc<[u8]> = Arc::from(vec![b'x'; 3 * 1024 * 1024]);
+            let result = send(&job, Method::Post, &target, &[], Body::Stream { data: body, content_type: Some("application/octet-stream".into()) });
+            let shown = if password.is_empty() { proxy.to_string() } else { proxy.replace(password, "***") };
+            match &result {
+                Ok(response) => println!("{shown}: {} {}", response.status, response.text.trim()),
+                Err(e) => println!("{shown}: error: {e}"),
+            }
+            let uploaded = result.is_ok_and(|response| response.status == 200 && response.text.contains("len=3145728"));
+            if uploaded == must_fail {
+                failures.push(shown);
+            }
+        }
+        PROXY_TLS.with(|c| *c.borrow_mut() = None);
+        assert!(failures.is_empty(), "{failures:?}");
     }
 
     #[test]
