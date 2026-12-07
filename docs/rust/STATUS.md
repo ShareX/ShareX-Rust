@@ -40,7 +40,7 @@ platform yet. Regenerate the rows with `scripts/feature-completion.py` and updat
 |---|---|---|---|---|---|---|---|
 | Windows | 89% | 100% | 217 | 10 | 22 | 0 | 249 |
 | Linux | 70% | 100% | 135 | 76 | 35 | 1 | 247 |
-| macOS | 87% | 99% | 202 | 21 | 19 | 3 | 245 |
+| macOS | 87% | 99% | 203 | 20 | 19 | 3 | 245 |
 
 Counted on 2026-12-07. Linux rows are now compared with the C# app's cross-platform build (ShareX/ShareX `cross-platform`)
 running on Linux, so far only on Hyprland (Wayland, 125%); X11, GNOME and KDE are not checked. The Image Editor is the
