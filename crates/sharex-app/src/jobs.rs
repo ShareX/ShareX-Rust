@@ -342,14 +342,13 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
         }
         let _ = cx.update(|cx| {
             let overlay = opens_overlay(kind, cx);
-            run_capture(kind, task, cx);
+            run_capture(kind, task, hide, cx);
             if auto_hide_notification {
                 crate::notification::release(cx);
             }
             if hide {
-                // A capture without an overlay brought the window back already, unless it failed. Under Region
-                // Capture's overlay, open by now, the window only comes back: activating it would take the keyboard
-                // from the overlay.
+                // A capture without an overlay brought the window back already, unless it failed. Region Capture's
+                // overlay opens right after this and takes the keyboard, so the window is only shown again.
                 crate::main_window::restore_after_capture(!overlay, cx);
             }
         });
@@ -445,7 +444,9 @@ fn opens_overlay(kind: CaptureKind, cx: &App) -> bool {
     kind == CaptureKind::Region || (kind == CaptureKind::LastRegion && AppState::get(cx).last_region.is_none())
 }
 
-fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
+/// With `restore_main_window` (the main window was hidden for this capture), a capture without an overlay brings the
+/// window back to the front once the screen and the foreground window have been read.
+fn run_capture(kind: CaptureKind, mut task: TaskSettings, restore_main_window: bool, cx: &mut App) {
     // `CaptureBase.Capture`: "Only apply effects to region capture" leaves the effects out of every other capture.
     if task.image().image_effect_only_region_capture && !matches!(kind, CaptureKind::Region | CaptureKind::LastRegion) {
         task.after_capture_job.set(sharex_core::AfterCaptureTasks::AddImageEffects, false);
@@ -468,11 +469,14 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
     if !interactive {
         // No overlay follows: the measured part ends here.
         sharex_capture::profile::finish("capture done (no overlay)");
-        // `CaptureBase`'s `finally`: a main window hidden for the capture comes back to the front before the after
-        // capture tasks run. Region Capture's overlay keeps the keyboard instead (`capture`).
-        crate::main_window::restore_after_capture(true, cx);
     }
-    let finish = |image: Option<image::RgbaImage>, meta: TaskMetadata, task: TaskSettings, cx: &mut App| {
+    let finish = move |image: Option<image::RgbaImage>, meta: TaskMetadata, task: TaskSettings, cx: &mut App| {
+        // `CaptureBase`'s `finally`: a main window hidden for the capture comes back to the front before the after
+        // capture tasks run, so a window they open comes in front of it. Region Capture's overlay keeps the keyboard
+        // instead (`capture`).
+        if restore_main_window {
+            crate::main_window::restore_after_capture(true, cx);
+        }
         if let Some(image) = image {
             // `CaptureBase.AfterCapture`: the capture sound, then the image's task.
             crate::sound::play(sharex_core::NotificationSound::Capture, &task);

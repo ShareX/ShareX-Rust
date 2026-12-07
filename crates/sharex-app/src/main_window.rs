@@ -632,8 +632,8 @@ pub fn hide_for_capture(cx: &mut App) -> bool {
 }
 
 /// Shows the main window [`hide_for_capture`] hid, once. With `activate` it is also brought to the front, as
-/// `CaptureBase` does once the capture is done (`MainWindowIntegration.Activate`); without it, it only comes back,
-/// for Region Capture, whose overlay is open by then and keeps the keyboard.
+/// `CaptureBase` does once the capture is done (`MainWindowIntegration.Activate`); without it, it is only shown again,
+/// for Region Capture, whose overlay opens right after and takes the keyboard.
 pub fn restore_after_capture(activate: bool, cx: &mut App) {
     let Some(g) = cx.try_global::<MainWindowGlobal>() else { return };
     if !g.hidden_for_capture {

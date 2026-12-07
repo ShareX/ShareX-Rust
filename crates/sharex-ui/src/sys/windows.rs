@@ -53,7 +53,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CBT_CREATEWNDW, CallNextHookEx, GWL_STYLE, GetWindowLongPtrW, HCBT_CREATEWND, IsIconic, IsZoomed, NCCALCSIZE_PARAMS,
-    SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WM_NCCALCSIZE, WS_BORDER, WS_CAPTION, WS_CHILD, WS_POPUP,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WM_NCCALCSIZE, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_POPUP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, GetCursor, HCURSOR, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP,
@@ -444,9 +444,12 @@ pub(crate) fn own_title_bar_top_border(dpi: u32) -> i32 {
 unsafe extern "system" fn cbt_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 && code as u32 == HCBT_CREATEWND {
         let hwnd = wparam as HWND;
-        // GPUI's window is the only top-level window it creates there; a child or a pop-up isn't it.
+        // GPUI's normal window: top-level, no parent or owner, `WS_EX_APPWINDOW` (`WindowsWindow::new`). Anything else
+        // created on the thread meanwhile (a child, a pop-up, a message-only window) isn't it.
         let create = unsafe { (*(lparam as *const CBT_CREATEWNDW)).lpcs };
-        let top_level = !create.is_null() && unsafe { (*create).style } as u32 & (WS_CHILD | WS_POPUP) == 0;
+        let top_level = !create.is_null() && unsafe {
+            (*create).style as u32 & (WS_CHILD | WS_POPUP) == 0 && (*create).hwndParent.is_null() && (*create).dwExStyle & WS_EX_APPWINDOW != 0
+        };
         let first = top_level && STATE.with_borrow_mut(|s| std::mem::take(&mut s.awaiting_own_title_bar));
         if first && unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0) } != 0 {
             STATE.with_borrow_mut(|s| {
