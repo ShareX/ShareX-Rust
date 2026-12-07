@@ -295,8 +295,10 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
     let capture_settings = task.capture();
     let delay = capture_settings.screenshot_delay.max(0.0);
     {
+        // `ScreenshotDelayJustOnce` resets the default delay only when this task's delay is that one
+        // (`UseDefaultCaptureSettings`); a hotkey with its own capture settings keeps both.
         let state = AppState::get_mut(cx);
-        if state.config.screenshot_delay_just_once && delay > 0.0 {
+        if task.use_default_capture_settings && state.config.screenshot_delay_just_once && delay > 0.0 {
             state.config.default_task_settings.capture_settings.get_or_insert_with(Default::default).screenshot_delay = 0.0;
         }
     }
@@ -468,13 +470,18 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
     match kind {
         CaptureKind::Fullscreen => {
             let image = screenshot.image.clone();
-            finish(Some(image), TaskMetadata::default(), task, cx);
+            // `CreateMetadata(CaptureHelpers.GetScreenWorkingArea())`: every monitor's work area.
+            let monitors: Vec<PixelRect> = screenshot.monitors.iter().map(|m| m.bounds).collect();
+            let meta = screen_work_area(&monitors).map(foreground_metadata).unwrap_or_default();
+            finish(Some(image), meta, task, cx);
         }
         CaptureKind::ActiveMonitor => {
             let (x, y) = cursor.unwrap_or(screenshot.origin);
             let rect = screenshot.monitor_at(x, y).map(|m| m.bounds);
             let image = rect.and_then(|r| screenshot.crop(r));
-            finish(image, TaskMetadata::default(), task, cx);
+            // `CreateMetadata(CaptureHelpers.GetActiveScreenWorkingArea())`.
+            let meta = rect.map(|r| foreground_metadata(monitor_work_area(r))).unwrap_or_default();
+            finish(image, meta, task, cx);
         }
         CaptureKind::Window(handle) => {
             let Some((window, client)) = sharex_capture::window_by_handle(handle) else { return };
@@ -484,8 +491,11 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
             finish(image, meta, task, cx);
         }
         CaptureKind::Monitor(index) => {
-            let image = screenshot.monitors.get(index).and_then(|m| screenshot.crop(m.bounds));
-            finish(image, TaskMetadata::default(), task, cx);
+            let rect = screenshot.monitors.get(index).map(|m| m.bounds);
+            let image = rect.and_then(|r| screenshot.crop(r));
+            // `CaptureMonitor`: `CreateMetadata(MonitorRectangle)`, the whole monitor.
+            let meta = rect.map(foreground_metadata).unwrap_or_default();
+            finish(image, meta, task, cx);
         }
         CaptureKind::ActiveWindow => {
             let Some((window, client)) = sharex_capture::active_window() else { return };
@@ -498,7 +508,7 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
             let r = task.capture().capture_custom_region;
             let rect = PixelRect { x: r.x, y: r.y, width: r.width.max(0) as u32, height: r.height.max(0) as u32 };
             let image = (rect.width > 0 && rect.height > 0).then(|| screenshot.crop(rect)).flatten();
-            finish(image, TaskMetadata::default(), task, cx);
+            finish(image, foreground_metadata(rect), task, cx);
         }
         CaptureKind::LastRegion => match AppState::get(cx).last_region {
             Some(rect) => {
@@ -516,6 +526,42 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
             None => region_capture(screenshot, task, cx),
         },
         CaptureKind::Region => region_capture(screenshot, task, cx),
+    }
+}
+
+/// `CaptureBase.CreateMetadata(insideRect)`: the foreground window's title and process name when that window holds
+/// `inside` whole and isn't Explorer's (the desktop or the taskbar), so a capture of a maximized window, or of a region
+/// inside a window, is named after it (`NameFormatPatternActiveWindow`); none otherwise.
+fn foreground_metadata(inside: PixelRect) -> TaskMetadata {
+    metadata_if_inside(sharex_capture::active_window().map(|(w, _)| w), inside)
+}
+
+fn metadata_if_inside(window: Option<sharex_capture::WindowInfo>, inside: PixelRect) -> TaskMetadata {
+    match window {
+        Some(w) if w.bounds.contains_rect(&inside) && !w.app_name.eq_ignore_ascii_case("explorer") => {
+            TaskMetadata { window_title: Some(w.title), process_name: Some(w.app_name), ..Default::default() }
+        }
+        _ => TaskMetadata::default(),
+    }
+}
+
+/// `Screen.WorkingArea` of the monitor with these bounds; the bounds where the system reports no work area (macOS,
+/// Wayland).
+fn monitor_work_area(bounds: PixelRect) -> PixelRect {
+    work_area_in(bounds, &crate::sys::monitor_work_areas())
+}
+
+/// `CaptureHelpers.GetScreenWorkingArea`: every monitor's work area combined. `None` without monitors.
+fn screen_work_area(monitors: &[PixelRect]) -> Option<PixelRect> {
+    let areas = crate::sys::monitor_work_areas();
+    monitors.iter().map(|m| work_area_in(*m, &areas)).reduce(|a, b| a.union(&b))
+}
+
+fn work_area_in(bounds: PixelRect, areas: &[(crate::sys::DesktopRect, crate::sys::DesktopRect)]) -> PixelRect {
+    let key = (bounds.x, bounds.y, bounds.width as i32, bounds.height as i32);
+    match areas.iter().find(|(b, _)| *b == key) {
+        Some(&(_, (x, y, w, h))) if w > 0 && h > 0 => PixelRect { x, y, width: w as u32, height: h as u32 },
+        _ => bounds,
     }
 }
 
@@ -884,12 +930,7 @@ fn transparent_region_in(task: TaskSettings, restore_main_window: bool, cx: &mut
                 }
                 let Some(image) = screenshot.crop(rect) else { return };
                 // `CreateMetadata(rect)`: the foreground window, when the selection is inside it.
-                let meta = match sharex_capture::active_window() {
-                    Some((w, _)) if w.bounds.contains_rect(&rect) && !w.app_name.eq_ignore_ascii_case("explorer") => {
-                        TaskMetadata { window_title: Some(w.title), process_name: Some(w.app_name), ..Default::default() }
-                    }
-                    _ => TaskMetadata::default(),
-                };
+                let meta = foreground_metadata(rect);
                 AppState::get_mut(cx).last_region = Some(rect);
                 AppState::get_mut(cx).last_regions = vec![rect];
                 crate::sound::play(sharex_core::NotificationSound::Capture, &task);
@@ -1355,5 +1396,50 @@ mod open_folder_tests {
         std::fs::create_dir_all(&sub).unwrap();
         assert_eq!(screenshots_folder_to_open(sub.clone(), dir.clone()), sub);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::{metadata_if_inside, work_area_in};
+    use sharex_capture::{PixelRect, WindowInfo};
+
+    fn rect(x: i32, y: i32, width: u32, height: u32) -> PixelRect {
+        PixelRect { x, y, width, height }
+    }
+
+    fn window(app: &str, bounds: PixelRect) -> WindowInfo {
+        WindowInfo { title: "CF Capture Target".into(), app_name: app.into(), pid: 1, bounds, handle: 1 }
+    }
+
+    #[test]
+    fn the_foreground_window_names_a_capture_inside_it() {
+        let w = window("powershell", rect(307, 200, 626, 413));
+        let meta = metadata_if_inside(Some(w.clone()), rect(350, 260, 400, 250));
+        assert_eq!(meta.process_name.as_deref(), Some("powershell"));
+        assert_eq!(meta.window_title.as_deref(), Some("CF Capture Target"));
+        // Edges count as inside, as `Rectangle.Contains(Rectangle)`.
+        assert!(metadata_if_inside(Some(w.clone()), w.bounds).process_name.is_some());
+        // Partly outside the window: no name.
+        assert_eq!(metadata_if_inside(Some(w), rect(1200, 700, 300, 200)).process_name, None);
+    }
+
+    #[test]
+    fn explorer_and_no_window_give_no_name() {
+        let desktop = window("Explorer", rect(0, 0, 1920, 1080));
+        assert_eq!(metadata_if_inside(Some(desktop), rect(0, 0, 1920, 1040)).process_name, None);
+        assert_eq!(metadata_if_inside(None, rect(0, 0, 10, 10)).window_title, None);
+    }
+
+    #[test]
+    fn a_maximized_window_holds_the_work_area_but_not_the_monitor() {
+        let monitor = rect(0, 0, 1920, 1080);
+        let work = work_area_in(monitor, &[((0, 0, 1920, 1080), (0, 0, 1920, 1040))]);
+        assert_eq!(work, rect(0, 0, 1920, 1040));
+        let maximized = window("Notepad", rect(0, 0, 1920, 1040));
+        assert_eq!(metadata_if_inside(Some(maximized.clone()), work).process_name.as_deref(), Some("Notepad"));
+        assert_eq!(metadata_if_inside(Some(maximized), monitor).process_name, None);
+        // No work area reported (macOS, Wayland): the monitor's bounds.
+        assert_eq!(work_area_in(monitor, &[]), monitor);
     }
 }
