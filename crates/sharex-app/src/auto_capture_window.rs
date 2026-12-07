@@ -360,7 +360,7 @@ impl AutoCaptureWindow {
         let hdr = self.task.capture().hdr_screenshot_color_correction;
         let task = capture_task(&self.task);
         let work = sharex_ui::large_stack::spawn_fallible("auto-capture", move || {
-            let mut image = sharex_capture::capture_rect(rect)?;
+            let mut image = sharex_capture::capture_rect_with_cursor(rect, show_cursor)?;
             if hdr {
                 sharex_capture::correct_hdr(&mut image, (rect.x, rect.y));
             }
