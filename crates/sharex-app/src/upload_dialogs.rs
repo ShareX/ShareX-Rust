@@ -1985,6 +1985,22 @@ mod tests {
     }
 
     #[test]
+    fn input_box_window_size_follows_the_csharp_xaml() {
+        let xaml = include_str!("../../../legacy/ShareX.HelpersLib/Presentation/InputBox/InputBoxWindow.axaml");
+        // The window's own attributes come first in the file, before the text box's `MinHeight`.
+        let attr = |name: &str| -> f32 {
+            let key = format!(" {name}=\"");
+            let start = xaml.find(&key).unwrap_or_else(|| panic!("{name} not in InputBoxWindow.axaml")) + key.len();
+            xaml[start..].split('"').next().unwrap().parse().unwrap()
+        };
+        assert_eq!((attr("Width"), attr("Height")), INPUT_BOX_SIZE);
+        assert_eq!(attr("MinWidth"), INPUT_BOX_MIN_WIDTH);
+        assert_eq!(attr("MaxWidth"), INPUT_BOX_MAX_WIDTH);
+        // The height is fixed: the window opens with it as its minimum and gets it as its maximum.
+        assert_eq!((attr("MinHeight"), attr("MaxHeight")), (INPUT_BOX_SIZE.1, INPUT_BOX_SIZE.1));
+    }
+
+    #[test]
     fn output_prompt_titles_match_legacy() {
         assert_eq!(output_box_display_title(""), "Output");
         assert_eq!(output_box_display_title("  "), "Output");
