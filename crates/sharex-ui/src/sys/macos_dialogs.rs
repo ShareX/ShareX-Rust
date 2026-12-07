@@ -195,7 +195,9 @@ fn suggested_extension(name: Option<&str>) -> Option<&str> {
 }
 
 /// The `NSWindow` of `owner` (else AppKit's key or main window), for the panel to open as a sheet on it; `None` when
-/// there is no visible unminiaturised app window free of another sheet, and the panel opens on its own.
+/// there is no visible unminiaturised app window free of another sheet, and the panel opens on its own. A popup
+/// (the tray menu, at `NSPopUpMenuWindowLevel`) is never the owner: GPUI lets every window become main, and the
+/// sheet would close with the menu, so the tray's Upload file opened nothing.
 fn owner_window(owner: Option<gpui::AnyWindowHandle>, mtm: MainThreadMarker, cx: &mut gpui::AsyncApp) -> Option<Retained<NSWindow>> {
     owner
         .and_then(|w| cx.update_window(w, |_, window, _| ns_window(window, mtm)).ok().flatten())
@@ -207,7 +209,20 @@ fn owner_window(owner: Option<gpui::AnyWindowHandle>, mtm: MainThreadMarker, cx:
 }
 
 fn can_host_sheet(window: &NSWindow) -> bool {
-    window.isVisible() && !window.isMiniaturized() && window.attachedSheet().is_none() && window.canBecomeMainWindow()
+    window.isVisible()
+        && !window.isMiniaturized()
+        && window.attachedSheet().is_none()
+        && window.canBecomeMainWindow()
+        && below_popup_level(window.level())
+}
+
+/// `NSPopUpMenuWindowLevel`, where GPUI puts `WindowKind::PopUp` windows.
+const POPUP_LEVEL: isize = 101;
+
+/// Whether a window at `level` is an ordinary or floating window (a pinned main window is floating) rather than a
+/// popup that closes on its own.
+fn below_popup_level(level: isize) -> bool {
+    level < POPUP_LEVEL
 }
 
 pub(super) fn ns_window(window: &gpui::Window, _mtm: MainThreadMarker) -> Option<Retained<NSWindow>> {
@@ -222,6 +237,16 @@ pub(super) fn ns_window(window: &gpui::Window, _mtm: MainThreadMarker) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Normal (0) and floating (3, a pinned window) windows can hold a panel's sheet; the tray menu's popup level
+    /// (101) and anything above it can't.
+    #[test]
+    fn a_popup_never_holds_a_panel_sheet() {
+        assert!(below_popup_level(0));
+        assert!(below_popup_level(3));
+        assert!(!below_popup_level(101));
+        assert!(!below_popup_level(1000));
+    }
 
     /// The save panel leaves out the made-up types of unknown extensions (`.jfif`) beside declared ones, but keeps a
     /// list of only made-up types, so a custom format still gets its Format entry.
