@@ -646,7 +646,7 @@ impl Write for SmtpStream {
     }
 }
 
-fn default_tls_config() -> Arc<rustls::ClientConfig> {
+pub(crate) fn default_tls_config() -> Arc<rustls::ClientConfig> {
     static CONFIG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
