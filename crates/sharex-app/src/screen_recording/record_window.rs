@@ -1043,10 +1043,12 @@ impl ScreenRecordWindow {
             let placed = sharex_ui::native::OWNER_RECT_IN_POINTS
                 .then(|| actions_toolbar::placement(self.geometry.window_origin_px, target, cx))
                 .flatten();
-            if let Some((bounds, _)) = placed
-                && window.bounds().origin != bounds.origin
+            // `placement` gives the display under the region's corner and the origin in its points; the window's own
+            // bounds are in the points of the display holding most of it, so they are compared only on the same one.
+            if let Some((bounds, display)) = placed
+                && (display != window.display(cx).map(|d| d.id()) || window.bounds().origin != bounds.origin)
             {
-                sharex_ui::native::move_frame_in_points(window, cx, bounds.origin);
+                sharex_ui::native::move_frame_in_points(window, cx, bounds.origin, display);
             }
             if window.viewport_size() != target {
                 window.resize(target);
