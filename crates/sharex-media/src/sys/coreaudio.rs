@@ -3,7 +3,8 @@
 //! blocks while it holds enough, and says how late the sound is.
 //!
 //! The queue calls back on a thread of its own when it has played a buffer; the buffer goes back to a pool that
-//! [`Output::write`] fills from.
+//! [`Output::write`] fills from. A returned buffer has left the queue, not reached the ear: the device's own latency,
+//! safety offset, I/O buffer and stream latency come after it (large on Bluetooth), so [`Output::latency`] adds them.
 
 use std::ffi::c_void;
 use std::sync::{Arc, Condvar, Mutex};
@@ -45,6 +46,67 @@ struct AudioQueueBuffer {
     packet_description_capacity: u32,
     packet_descriptions: *mut c_void,
     packet_description_count: u32,
+}
+
+/// `AudioObjectPropertyAddress`.
+#[repr(C)]
+struct PropertyAddress {
+    selector: u32,
+    scope: u32,
+    element: u32,
+}
+
+const fn code(c: &[u8; 4]) -> u32 {
+    u32::from_be_bytes(*c)
+}
+
+/// `kAudioObjectSystemObject`.
+const SYSTEM_OBJECT: u32 = 1;
+const DEFAULT_OUTPUT_DEVICE: u32 = code(b"dOut");
+const SCOPE_GLOBAL: u32 = code(b"glob");
+const SCOPE_OUTPUT: u32 = code(b"outp");
+const DEVICE_LATENCY: u32 = code(b"ltnc");
+const SAFETY_OFFSET: u32 = code(b"saft");
+const BUFFER_FRAME_SIZE: u32 = code(b"fsiz");
+const NOMINAL_SAMPLE_RATE: u32 = code(b"nsrt");
+const STREAMS: u32 = code(b"stm#");
+/// `kAudioStreamPropertyLatency`, the same code as the device's.
+const STREAM_LATENCY: u32 = code(b"ltnc");
+
+#[link(name = "CoreAudio", kind = "framework")]
+unsafe extern "C" {
+    fn AudioObjectGetPropertyData(
+        object: u32,
+        address: *const PropertyAddress,
+        qualifier_size: u32,
+        qualifier: *const c_void,
+        size: *mut u32,
+        data: *mut c_void,
+    ) -> OSStatus;
+}
+
+/// A fixed-size property of an audio object, or `None` when the object doesn't have it.
+fn property<T: Copy + Default>(object: u32, selector: u32, scope: u32) -> Option<T> {
+    let address = PropertyAddress { selector, scope, element: 0 };
+    let mut value = T::default();
+    let mut size = std::mem::size_of::<T>() as u32;
+    // SAFETY: `value` holds `size` bytes, and Core Audio writes at most that many.
+    let status = unsafe { AudioObjectGetPropertyData(object, &address, 0, std::ptr::null(), &mut size, (&raw mut value).cast()) };
+    (status == 0 && size as usize == std::mem::size_of::<T>()).then_some(value)
+}
+
+/// Seconds between a sample leaving the queue and being heard on the default output device, which the queue plays
+/// on: the device's latency, safety offset and I/O buffer and its first output stream's latency, at the device's rate.
+/// Zero when the device can't say.
+fn device_latency() -> f64 {
+    let Some(device) = property::<u32>(SYSTEM_OBJECT, DEFAULT_OUTPUT_DEVICE, SCOPE_GLOBAL).filter(|&d| d != 0) else { return 0.0 };
+    let rate = property::<f64>(device, NOMINAL_SAMPLE_RATE, SCOPE_GLOBAL).filter(|r| *r > 0.0);
+    let Some(rate) = rate else { return 0.0 };
+    let frames = |selector| property::<u32>(device, selector, SCOPE_OUTPUT).unwrap_or(0);
+    // The first output stream, the one the device's own figures leave out.
+    let stream = property::<u32>(device, STREAMS, SCOPE_OUTPUT).map_or(0, |s| property::<u32>(s, STREAM_LATENCY, SCOPE_GLOBAL).unwrap_or(0));
+    let total = u64::from(frames(DEVICE_LATENCY)) + u64::from(frames(SAFETY_OFFSET)) + u64::from(frames(BUFFER_FRAME_SIZE)) + u64::from(stream);
+    total as f64 / rate
 }
 
 #[link(name = "AudioToolbox", kind = "framework")]
@@ -105,6 +167,8 @@ pub(crate) struct Output {
     /// Frames the queue holds before a write waits.
     target: usize,
     started: bool,
+    /// Seconds the device adds after the queue ([`device_latency`]).
+    device_latency: f64,
 }
 
 // SAFETY: the queue may be used from any one thread at a time; `Output` is owned by one thread, and the callback only
@@ -141,7 +205,7 @@ impl Output {
             return None;
         }
         let target = ((f64::from(rate) * buffer) as usize).max(BUFFER_FRAMES);
-        let output = Output { queue, user, shared, rate, channels, target, started: false };
+        let output = Output { queue, user, shared, rate, channels, target, started: false, device_latency: device_latency() };
         // Enough buffers to hold `target` frames and one more that is being filled.
         for _ in 0..target.div_ceil(BUFFER_FRAMES) + 1 {
             let mut buffer: AudioQueueBufferRef = std::ptr::null_mut();
@@ -208,8 +272,14 @@ impl Output {
         }
     }
 
-    /// Seconds between a sample written now and when it is heard: the sound the queue holds.
+    /// Seconds between a sample written now and when it is heard: the sound the queue holds, then the device's own
+    /// latency.
     pub(crate) fn latency(&mut self) -> f64 {
+        self.queued() + self.device_latency
+    }
+
+    /// Seconds of sound in the queue.
+    fn queued(&self) -> f64 {
         lock(&self.shared).queued as f64 / f64::from(self.rate)
     }
 }
@@ -238,18 +308,24 @@ mod tests {
 
     #[test]
     fn an_output_takes_silence_and_plays_it_out() {
-        // A machine without a sound device (a build server) has nothing to play on.
+        // A machine without a sound device (a build server) has nothing to play on, or a queue that opens but can't
+        // start.
         let Some(mut out) = Output::open(48_000, 2, 0.1, "Test") else { return };
         let silence = vec![0f32; 48_000 / 10 * 2];
-        for _ in 0..3 {
+        if !out.write(&silence) {
+            return;
+        }
+        for _ in 0..2 {
             assert!(out.write(&silence));
         }
-        let held = out.latency();
+        let held = out.queued();
         assert!(held > 0.0 && held <= 0.1 + BUFFER_FRAMES as f64 / 48_000.0, "{held}");
+        assert!(out.device_latency >= 0.0 && out.device_latency < 2.0, "{}", out.device_latency);
+        assert_eq!(out.latency(), held + out.device_latency);
         let until = Instant::now() + Duration::from_secs(2);
-        while out.latency() > 0.0 && Instant::now() < until {
+        while out.queued() > 0.0 && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(out.latency(), 0.0);
+        assert_eq!(out.queued(), 0.0);
     }
 }
