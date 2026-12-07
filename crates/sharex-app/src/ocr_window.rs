@@ -1074,12 +1074,14 @@ impl OcrWindow {
             .text_size(px(14.0))
             .font_weight(FontWeight::NORMAL)
             .text_color(hsla(p.text))
-            // `Padding="18,4,18,12"`; the text area's own inset (9 left, 7 down, measured) comes off it.
+            // `Padding="18,4,18,12"`; the text area's own inset (9 left, 8 down, measured) comes off it.
             .pl(px(9.0))
             .pr(px(9.0))
             .pt(px(4.0))
             .pb(px(12.0))
-            .child(div().size_full().relative().top(px(-7.0)).child(sharex_ui::text_menu::textarea(Textarea::new(&self.text).appearance(false).text_size(px(15.0)).line_height(px(17.0)).disabled(!idle).aria_label(tr(t::OCRWindow_Result)).h_full(), &self.text)))
+            // Wrapped at the room's edge, as C# wraps at the scroll viewer inside the padding, and its lines Inter's
+            // 14px lines apart (16.94), as the `TextPresenter` spaces them, every line with text or not (#1636).
+            .child(div().size_full().relative().top(px(-8.0)).child(sharex_ui::text_area::wrap_room(&self.text, sharex_ui::text_menu::textarea(Textarea::new(&self.text).appearance(false).text_size(px(15.0)).line_height(px(14.0 * sharex_ui::fonts::INTER_LINE_HEIGHT)).disabled(!idle).aria_label(tr(t::OCRWindow_Result)).h_full(), &self.text), cx)))
             .when(self.no_text_found, |d| {
                 d.child(
                     div()
