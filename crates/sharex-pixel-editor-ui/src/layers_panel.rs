@@ -87,6 +87,12 @@ fn percent(opacity: i32) -> String {
     format!("{}%", opacity * 100 / 255)
 }
 
+/// The slider's value: the active layer's opacity. `Refresh` leaves the Avalonia slider alone with no active layer, so
+/// it keeps its default, 0 (thumb at the far left), and its text is empty.
+fn slider_opacity(active: Option<(BlendMode, i32)>) -> i32 {
+    active.map_or(0, |(_, opacity)| opacity)
+}
+
 impl PixelEditorWindow {
     /// `CommitOpacity`: one history state per opacity drag.
     /// Ends an opacity drag and records its change before the sprite changes or goes: later moves change nothing.
@@ -245,7 +251,7 @@ impl PixelEditorWindow {
         let blend = controls::combo_box_fluent("px-layers-blend", blend_name, 96.0)
             .when(active.is_none(), |d| d.opacity(0.4))
             .when_some(active, |d, (current, _)| d.on_click(cx.listener(move |v, e: &gpui::ClickEvent, window, cx| v.open_blend_list(e.position(), current, window, cx))));
-        let opacity = active.map_or(255, |(_, o)| o);
+        let opacity = slider_opacity(active);
         let focus = self.layers_panel.slider_focus.get_or_insert_with(|| cx.focus_handle()).clone();
         if self.layers_panel.slider_blur.is_none() {
             self.layers_panel.slider_blur = Some(cx.on_blur(&focus, window, |v, _, _| v.record_opacity()));
@@ -501,5 +507,12 @@ mod tests {
         assert_eq!(drop_slot(-40.0, 3), 0);
         assert_eq!(percent(128), "50%");
         assert_eq!(percent(254), "99%");
+    }
+
+    #[test]
+    fn the_slider_sits_at_zero_with_no_active_layer() {
+        assert_eq!(slider_opacity(None), 0);
+        assert_eq!(slider_opacity(Some((BlendMode::Normal, 255))), 255);
+        assert_eq!(slider_opacity(Some((BlendMode::Multiply, 64))), 64);
     }
 }
