@@ -500,7 +500,7 @@ struct Session {
     slots: Vec<Slot>,
     video: JoinHandle<()>,
     /// Set when the sound thread has played everything out; `None` without sound. The sound thread is not joined: a
-    /// write to a stalled server can block it, and it ends by itself once its FFmpeg is killed and the write returns.
+    /// write to a stalled sound output can block it, and it ends by itself once its FFmpeg is killed and the write returns.
     sound_done: Option<Arc<AtomicBool>>,
     /// Set when the pictures ran out, with the last one's time.
     video_end: Arc<Mutex<Option<Result<f64, String>>>>,
@@ -524,7 +524,7 @@ impl Session {
         // Set once the first picture is decoded (or there is none): finding it can take a while after a seek, and the
         // sound waits for it.
         let pictured = Arc::new(AtomicBool::new(false));
-        // Sound first, so the server is ready by the first picture. Without sound the first picture starts the clock.
+        // Sound first, so the output is ready by the first picture. Without sound the first picture starts the clock.
         let sound = source.probe.has_audio.then(|| Output::open(RATE, CHANNELS, AUDIO_BUFFER, "Video")).flatten();
         let has_sound = sound.is_some();
         let sound_done = sound.map(|out| {
@@ -590,7 +590,7 @@ impl Session {
 
     /// The pictures ran out, the last one has had its time and the sound has played out: `Ok(())` at the end, or
     /// FFmpeg's error.
-    /// A stalled sound server can't hold the end past the video's length: the clock runs on without it.
+    /// A stalled sound output can't hold the end past the video's length: the clock runs on without it.
     fn finished(&mut self, fps: f64, duration: f64) -> Option<Result<(), String>> {
         let end = self.video_end.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
         match end {
