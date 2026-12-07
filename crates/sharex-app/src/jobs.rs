@@ -428,7 +428,7 @@ fn window_image(rect: PixelRect, task: &TaskSettings, screenshot: &Screenshot) -
             if c.show_cursor
                 && let Some((cursor, (x, y))) = sharex_capture::cursor_image(None)
             {
-                image::imageops::overlay(&mut image, &cursor, (x - rect.x) as i64, (y - rect.y) as i64);
+                sharex_capture::draw_cursor(&mut image, &cursor, (x - rect.x) as i64, (y - rect.y) as i64);
             }
             return Some(image);
         }
@@ -850,7 +850,7 @@ pub fn save_region_options(task: &TaskSettings, o: &sharex_region::RegionOptions
 /// Draws the visible cursor into the screenshot (`CursorData.DrawCursor`).
 fn draw_cursor(screenshot: &mut Screenshot) {
     let Some((cursor, (x, y))) = sharex_capture::cursor_image(Some(screenshot)) else { return };
-    image::imageops::overlay(&mut screenshot.image, &cursor, (x - screenshot.origin.0) as i64, (y - screenshot.origin.1) as i64);
+    sharex_capture::draw_cursor(&mut screenshot.image, &cursor, (x - screenshot.origin.0) as i64, (y - screenshot.origin.1) as i64);
 }
 
 /// `CaptureRegionTransparent`: a rectangle drawn over the live desktop, captured once the selection is gone.
