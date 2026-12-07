@@ -607,6 +607,55 @@ fn error_text(p: &Palette) -> Rgba8 {
 
 /// The card around the dialog content (`Border.input-card` and its siblings): margin 18,14, `Background.Panel`,
 /// 1px border, radius 6.
+/// What Enter does when it reaches the prompt window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EnterAction {
+    Submit,
+    NewLine,
+    None,
+}
+
+/// Enter in a prompt, as C#'s default button and `TextBox` take it. Without a multi-line box Enter is the default
+/// button's (OK, Close). With one (Email, YouTube) a plain Enter has already been taken: a single-line box submits
+/// through its own `PressEnter`, the multi-line one inserts a line break. Ctrl+Enter, which GPUI Kit's text area passes
+/// on as a submit without inserting anything, is still a line break in the multi-line box (Avalonia's `TextBox` inserts
+/// one for Return with any modifier) and the default button elsewhere.
+fn enter_action(has_multi_line_box: bool, multi_line_focused: bool, control: bool) -> EnterAction {
+    match (has_multi_line_box, multi_line_focused, control) {
+        (false, _, _) => EnterAction::Submit,
+        (true, true, true) => EnterAction::NewLine,
+        (true, false, true) => EnterAction::Submit,
+        (true, _, false) => EnterAction::None,
+    }
+}
+
+/// The rows of a `Grid` with `RowDefinitions="*,Auto"` and `RowSpacing` `spacing`, arranged `available` high, its
+/// `Auto` row `auto` high (a whole number of device pixels), as Avalonia 12 lays them out with layout rounding
+/// (`Grid.SetFinalSizeMaxDiscrepancy`, then `Layoutable.ArrangeCore`): the star row's height, and the gap to the `Auto`
+/// row's origin. When the spacing leaves half a device pixel, the star row rounds (halves to even), comes back a device
+/// pixel when the two overshoot, and the `Auto` row's origin rounds on its own: 719 and 13 at 125% in the output box,
+/// where an even split would give 720 and 12.
+fn star_auto_rows(auto: f32, spacing: f32, available: f32, scale: f32) -> (f32, f32) {
+    let s = f64::from(scale);
+    let auto = (f64::from(auto) * s).round();
+    let spacing = f64::from(spacing) * s;
+    let final_size = (f64::from(available) * s).round() - spacing;
+    let star = (final_size - auto).max(0.0);
+    let mut sizes = [star.round_ties_even(), auto];
+    let error = sizes[0] - star;
+    let total = sizes[0] + sizes[1];
+    if total > final_size + 1e-6 && error > 0.0 {
+        // Over: the track rounded up the most gives a device pixel back (the `Auto` one never goes under its content).
+        sizes[0] -= 1.0;
+    } else if total < final_size - 1e-6 {
+        // Under: the track rounded down the most takes one, the star row first when it rounded down.
+        let i = if error < 0.0 { 0 } else { 1 };
+        sizes[i] += 1.0;
+    }
+    let origin = (sizes[0] + spacing).round_ties_even();
+    ((sizes[0] / s) as f32, ((origin - sizes[0]) / s) as f32)
+}
+
 /// The line pitch of the Email message and YouTube description boxes: Inter 13's own line spacing, which Avalonia
 /// keeps unrounded in a multi-line `TextBox` (15.73, where the textarea's default would be taller and push the text
 /// down).
@@ -1473,6 +1522,31 @@ impl PromptDialog {
         close(window, cx);
     }
 
+    /// Whether the prompt has a multi-line text box (the Email message, the YouTube description).
+    fn has_multi_line_box(&self) -> bool {
+        matches!(self.body, PromptBody::Email { .. } | PromptBody::YouTube { .. })
+    }
+
+    fn multi_line_box(&self) -> Option<&Entity<TextareaState>> {
+        match &self.body {
+            PromptBody::Email { message, .. } => Some(message),
+            PromptBody::YouTube { description, .. } => Some(description),
+            _ => None,
+        }
+    }
+
+    fn multi_line_box_focused(&self, window: &Window, cx: &App) -> bool {
+        self.multi_line_box().is_some_and(|b| gpui::Focusable::focus_handle(b, cx).is_focused(window))
+    }
+
+    /// `TextBox.OnKeyDown` with `AcceptsReturn`: Return inserts `NewLine` whatever the modifiers.
+    fn insert_new_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(b) = self.multi_line_box().cloned() {
+            b.update(cx, |s, cx| s.insert("
+".to_string(), window, cx));
+        }
+    }
+
     /// The `Margin` and `RowSpacing` of the window's grid, for the prompts laid out as their C# window is; `None` for
     /// the select prompt (only its buttons) and the destination picker (no C# window).
     fn content_grid(&self) -> Option<(f32, f32)> {
@@ -1937,6 +2011,16 @@ impl Render for PromptDialog {
         } else if let Some((margin, spacing)) = self.content_grid() {
             // The window's `Grid`: its `Margin`, then the content and the button row `RowSpacing` apart. The input box's
             // rows are both `Auto`, so they sit at the top of its 120 high window.
+            let body = self.body(&p, window, cx);
+            let (body, spacing) = if matches!(self.body, PromptBody::OutputBox { .. }) {
+                // Its 10px spacing is half a device pixel at 125% and 175%, which Avalonia's grid gives the gap.
+                let scale = window.scale_factor();
+                let available = f32::from(window.viewport_size().height) - 2.0 * sharex_ui::layout_round::round(margin, scale);
+                let (star, gap) = star_auto_rows(sharex_ui::layout_round::round_up(40.0, scale), spacing, available, scale);
+                (div().flex_none().h(px(star)).flex().child(body).into_any_element(), gap)
+            } else {
+                (body, spacing)
+            };
             div()
                 .relative()
                 .size_full()
@@ -1944,7 +2028,7 @@ impl Render for PromptDialog {
                 .flex()
                 .flex_col()
                 .gap(px(spacing))
-                .child(self.body(&p, window, cx))
+                .child(body)
                 .child(self.footer(&p, cx))
         } else {
             div()
@@ -1971,8 +2055,11 @@ impl Render for PromptDialog {
                 // `ParserSelectWindow` has no Escape handling and no default button: a focused option takes Enter.
                 _ if matches!(this.body, PromptBody::Select(_)) => {}
                 "escape" => this.cancel(window, cx),
-                // The multi-line boxes take Enter; the single-line ones submit through their own handlers.
-                "enter" if !matches!(this.body, PromptBody::Email { .. } | PromptBody::YouTube { .. }) || e.keystroke.modifiers.control => this.submit(window, cx),
+                "enter" => match enter_action(this.has_multi_line_box(), this.multi_line_box_focused(window, cx), e.keystroke.modifiers.control) {
+                    EnterAction::Submit => this.submit(window, cx),
+                    EnterAction::NewLine => this.insert_new_line(window, cx),
+                    EnterAction::None => {}
+                },
                 "up" => {
                     if let PromptBody::PickInstance(picker) = &mut this.body {
                         picker.move_selection(-1);
@@ -2031,8 +2118,6 @@ mod tests {
         assert_eq!(submission(Kind::Clipboard, "x"), None);
     }
 
-    use super::*;
-
     #[test]
     fn input_prompt_titles_and_fallbacks_match_legacy() {
         assert_eq!(input_box_display_title(""), "Input");
@@ -2076,6 +2161,28 @@ mod tests {
         let key = format!("<Setter Property=\"{property}\" Value=\"");
         let at = body.find(&key).unwrap_or_else(|| panic!("{property} not set in {selector}")) + key.len();
         body[at..].split('"').next().unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn ctrl_enter_in_a_multi_line_box_breaks_the_line() {
+        // The Email message or YouTube description focused: a line break, never Send or OK.
+        assert_eq!(enter_action(true, true, true), EnterAction::NewLine);
+        assert_eq!(enter_action(true, true, false), EnterAction::None);
+        // Focus elsewhere in those prompts: Ctrl+Enter is the default button, a plain Enter the box's own.
+        assert_eq!(enter_action(true, false, true), EnterAction::Submit);
+        assert_eq!(enter_action(true, false, false), EnterAction::None);
+        // The input and output boxes: Enter is the default button.
+        assert_eq!(enter_action(false, false, false), EnterAction::Submit);
+        assert_eq!(enter_action(false, false, true), EnterAction::Submit);
+    }
+
+    #[test]
+    fn output_box_rows_split_like_avalonia() {
+        // Measured on the C# output box: the text box ends 13 device pixels above the buttons at 125%, 15 at 150%.
+        let device = |(star, gap): (f32, f32), scale: f32| ((star * scale).round(), (gap * scale).round());
+        assert_eq!(device(star_auto_rows(40.0, 10.0, 626.0, 1.0), 1.0), (576.0, 10.0));
+        assert_eq!(device(star_auto_rows(40.0, 10.0, 782.0 / 1.25, 1.25), 1.25), (719.0, 13.0));
+        assert_eq!(device(star_auto_rows(40.0, 10.0, 939.0 / 1.5, 1.5), 1.5), (864.0, 15.0));
     }
 
     #[test]
