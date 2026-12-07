@@ -11,26 +11,25 @@
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
+use crate::image_preview::{image_preview, PreviewImage};
 use crate::tasks::TaskItem;
 use gpui::{
-    canvas, div, point, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, ClickEvent, Context, Corners, Entity,
-    FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
-    Render, RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, TitlebarOptions, Window, WindowBounds,
+    div, point, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, ClickEvent, Context, Entity,
+    FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Point,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, TitlebarOptions, Window, WindowBounds,
     WindowOptions,
 };
 use sharex_core::name_parser::NameParser;
 use sharex_core::settings::ClipboardFormat;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr, uploaders as u};
-use sharex_theme::{Palette, Rgba8};
+use sharex_theme::Palette;
 use sharex_ui::controls::IconButton;
 use sharex_ui::flyout::FlyoutMenu;
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::DataKind;
-use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -276,21 +275,13 @@ pub fn show(task: TaskItem, upload_ms: Option<u128>, auto_close: bool, cx: &mut 
     }
 }
 
-/// The preview image: the source for Copy image and its texture.
-struct Preview {
-    source: Arc<image::RgbaImage>,
-    render: Arc<RenderImage>,
-}
-
 pub struct AfterUploadWindow {
     task: TaskItem,
     formats: Vec<FormatItem>,
     /// `FormatList.SelectedIndex`: the first row to start with.
     selected: Option<usize>,
     file_exists: bool,
-    preview: Option<Preview>,
-    /// Where the image was drawn last, for the right click that opens its menu (`Image.ContextMenu`).
-    image_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    preview: Option<PreviewImage>,
     menu: Option<(Point<Pixels>, Entity<FlyoutMenu>)>,
     focus: FocusHandle,
     list_focus: FocusHandle,
@@ -309,7 +300,6 @@ impl AfterUploadWindow {
             selected,
             file_exists,
             preview: None,
-            image_bounds: Rc::default(),
             menu: None,
             focus: cx.focus_handle(),
             list_focus: cx.focus_handle().tab_stop(true),
@@ -363,13 +353,7 @@ impl AfterUploadWindow {
                     let bytes = sharex_uploaders::http::download_bytes(&job, &url, MAX_PREVIEW_BYTES).map_err(|e| log::warn!("downloading the After upload preview failed: {e:#}")).ok()?;
                     image::load_from_memory(&bytes).ok().map(|i| Arc::new(i.into_rgba8()))
                 });
-                image.map(|source| {
-                    let mut bgra = (*source).clone();
-                    for px in bgra.pixels_mut() {
-                        px.0.swap(0, 2);
-                    }
-                    Preview { render: Arc::new(RenderImage::new([image::Frame::new(bgra)])), source }
-                })
+                image.map(PreviewImage::new)
             })
             .await;
             let _ = this.update(cx, |this, cx| {
@@ -381,7 +365,7 @@ impl AfterUploadWindow {
 
     fn copy_image(&self) {
         if let Some(preview) = &self.preview
-            && let Err(e) = sharex_core::clipboard::copy_image(&preview.source)
+            && let Err(e) = sharex_core::clipboard::copy_image(preview.source())
         {
             log::error!("{e:#}");
         }
@@ -612,73 +596,16 @@ impl AfterUploadWindow {
     }
 
     fn preview_panel(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let image = self.preview.as_ref().map(|preview| (preview.render.clone(), preview.source.width() as f32, preview.source.height() as f32));
-        let drawn = self.image_bounds.clone();
-        let has_image = image.is_some();
-        let surface = canvas(
-            |_, _, _| (),
-            move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
-                drawn.set(None);
-                if let Some((render, w, h)) = &image {
-                    // `checkered-surface` loses to `panel-card`'s background in the reference, so none is drawn.
-                    // `Image Margin="10" Stretch="Uniform"`: as large as fits, centred, scaled up too.
-                    let inner = Bounds::new(bounds.origin + point(px(10.0), px(10.0)), size(bounds.size.width - px(20.0), bounds.size.height - px(20.0)));
-                    let target = uniform(inner, *w, *h);
-                    drawn.set(Some(target));
-                    let _ = window.paint_image(target, target, Corners::default(), render.clone(), 0, false);
-                }
-            },
-        )
-        .absolute()
-        .inset_0();
-        let drawn = self.image_bounds.clone();
-        let mut panel = panel_card(p)
-            .id("after-upload-preview")
-            .w(px(380.0))
-            .flex_none()
-            .relative()
-            .overflow_hidden()
-            .cursor_pointer()
-            .child(surface)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    // `OnPreviewPointerPressed`: the image in the image viewer, whether it came from the file, the
-                    // capture or the URL.
-                    if let Some(preview) = &this.preview {
-                        crate::image_viewer::show_image(preview.source.clone(), None, cx);
-                        cx.stop_propagation();
-                    }
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    if drawn.get().is_some_and(|b| b.contains(&e.position)) {
-                        this.open_menu(e.position, cx);
-                        cx.stop_propagation();
-                    }
-                }),
-            );
-        if let Some(preview) = &self.preview {
-            // `ImageSizeBadge`.
-            panel = panel.child(
-                div()
-                    .absolute()
-                    .right(px(8.0))
-                    .bottom(px(8.0))
-                    .px(px(7.0))
-                    .py(px(3.0))
-                    .rounded(px(4.0))
-                    .bg(hsla(Rgba8::argb(0xCC202020)))
-                    .text_size(px(12.0))
-                    .text_color(hsla(Rgba8::rgb(0xFFFFFF)))
-                    .child(format!("{} × {}", preview.source.width(), preview.source.height())),
-            );
-        }
-        panel.when(!has_image, |d| {
+        let panel = panel_card(p).id("after-upload-preview").w(px(380.0)).flex_none().relative().overflow_hidden();
+        match &self.preview {
+            Some(preview) => {
+                let entity = cx.entity().downgrade();
+                panel.child(image_preview("after-upload-image", preview, p).on_menu(move |position, _, cx| {
+                    let _ = entity.update(cx, |this, cx| this.open_menu(position, cx));
+                }))
+            }
             // `EmptyPreview`.
-            d.child(
+            None => panel.child(
                 div()
                     .absolute()
                     .inset_0()
@@ -689,8 +616,8 @@ impl AfterUploadWindow {
                     .gap(px(8.0))
                     .child(div().opacity(0.45).child(icon(i::LINK, 48.0, p.text_secondary)))
                     .child(tr(m::AfterUploadWindow_NoPreview)),
-            )
-        })
+            ),
+        }
     }
 
     fn buttons(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {

@@ -4,20 +4,21 @@
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
+use crate::image_preview::{image_preview, PreviewImage};
 use crate::state::AppState;
 use gpui::component::Sizable as _;
 use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui::{
-    canvas, div, point, prelude::FluentBuilder, px, AnyElement, App, AppContext, Bounds, Context, Corners, Entity, FocusHandle,
-    FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, RenderImage,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, WindowHandle,
+    div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, FocusHandle, FontWeight, Global,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Window, WindowHandle,
 };
 use sharex_core::settings::TaskSettings;
 use sharex_icons::app as i;
 use sharex_l10n::{helpers as h, main as m, tr, uploaders as u};
 use sharex_theme::{Palette, Rgba8};
 use sharex_ui::controls::{text_button_frame, ButtonContent};
-use sharex_ui::fields::{checkered, input, watermark};
+use sharex_ui::fields::{input, watermark};
 use sharex_ui::form::check_box;
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{accent_gradient, content_text, hsla, icon, Theme};
@@ -38,7 +39,7 @@ enum Kind {
 
 /// What the clipboard held when the content viewer opened (`ClipboardUploadWindow.LoadClipboardContent`).
 enum ClipboardContent {
-    Image(image::RgbaImage, Arc<RenderImage>),
+    Image(PreviewImage),
     Text(String),
     Files(Vec<PathBuf>),
     Empty,
@@ -171,9 +172,7 @@ fn read_clipboard() -> ClipboardContent {
     let Ok(mut clipboard) = arboard::Clipboard::new() else { return ClipboardContent::Empty };
     if let Ok(data) = clipboard.get_image() {
         if let Some(image) = image::RgbaImage::from_raw(data.width as u32, data.height as u32, data.bytes.into_owned()) {
-            let (w, h) = image.dimensions();
-            let render = sharex_editor::surface::render_image(&image, 0, 0, w, h);
-            return ClipboardContent::Image(image, render);
+            return ClipboardContent::Image(PreviewImage::new(Arc::new(image)));
         }
     }
     if let Some(text) = clipboard_text() {
@@ -328,7 +327,7 @@ impl UploadDialog {
                 }
             }
             Kind::Clipboard => match std::mem::replace(&mut self.clipboard, ClipboardContent::Empty) {
-                ClipboardContent::Image(image, _) => cx.defer(move |cx| crate::upload_jobs::process_image_upload(image, task, cx)),
+                ClipboardContent::Image(image) => cx.defer(move |cx| crate::upload_jobs::process_image_upload(Arc::unwrap_or_clone(image.into_source()), task, cx)),
                 ClipboardContent::Text(text) => cx.defer(move |cx| crate::upload_jobs::process_text_upload(text, task, cx)),
                 ClipboardContent::Files(files) => cx.defer(move |cx| crate::upload_jobs::upload_files(files, task, cx)),
                 ClipboardContent::Empty => {}
@@ -369,8 +368,9 @@ impl UploadDialog {
 
     fn clipboard_summary(&self, _cx: &App) -> String {
         match &self.clipboard {
-            ClipboardContent::Image(image, _) => {
-                tr(m::ClipboardUploadWindow_ImageSummary).replace("{0}", &image.width().to_string()).replace("{1}", &image.height().to_string())
+            ClipboardContent::Image(image) => {
+                let (w, h) = image.source().dimensions();
+                tr(m::ClipboardUploadWindow_ImageSummary).replace("{0}", &w.to_string()).replace("{1}", &h.to_string())
             }
             ClipboardContent::Text(text) => tr(m::ClipboardUploadWindow_TextSummary).replace("{0}", &text.encode_utf16().count().to_string()),
             ClipboardContent::Files(files) => tr(m::ClipboardUploadWindow_FileSummary).replace("{0}", &files.len().to_string()),
@@ -472,44 +472,8 @@ impl UploadDialog {
     fn clipboard_card(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let files_scroll = sharex_ui::focus::keyed_scroll("clipboard-files", window, cx);
         match &self.clipboard {
-            ClipboardContent::Image(image, render) => {
-                let (w, h) = (image.width() as f32, image.height() as f32);
-                let render = render.clone();
-                // `Image Margin="10" Stretch="Uniform"`: as large as fits, centred, scaled up too. Painted into that
-                // rectangle, as in the Before upload window: GPUI's `img` keeps the image's own aspect ratio and took
-                // its height from its width here, so the bottom was cut off (S1 bug 2).
-                let picture = canvas(
-                    |_, _, _| (),
-                    move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
-                        let inner = Bounds::new(bounds.origin + point(px(10.0), px(10.0)), gpui::size(bounds.size.width - px(20.0), bounds.size.height - px(20.0)));
-                        let target = crate::after_upload_window::uniform(inner, w, h);
-                        let _ = window.paint_image(target, target, Corners::default(), render.clone(), 0, false);
-                    },
-                )
-                .absolute()
-                .inset_0();
-                card(p).flex_1().min_h_0().child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(px(5.0))
-                        .overflow_hidden()
-                        // `OnImagePreviewPressed`: a left press shows the image in the image viewer.
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                if let ClipboardContent::Image(image, _) = &this.clipboard {
-                                    cx.stop_propagation();
-                                    crate::image_viewer::show_image(Arc::new(image.clone()), None, cx);
-                                }
-                            }),
-                        )
-                        .child(checkered(p.checker_base, p.checker_alt))
-                        .child(picture),
-                )
-                .into_any_element()
-            }
+            // `OnImagePreviewPressed`; the image's size is in the heading, so no badge.
+            ClipboardContent::Image(image) => card(p).flex_1().min_h_0().child(image_preview("clipboard-image", image, p).size_badge(false)).into_any_element(),
             ClipboardContent::Text(_) => self.text_card(true, p, cx),
             ClipboardContent::Files(files) => card(p)
                 .flex_1()
