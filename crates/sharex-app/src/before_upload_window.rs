@@ -458,8 +458,6 @@ impl BeforeUploadWindow {
             .py(px(7.0))
             .flex()
             .items_center()
-            .gap(px(7.0))
-            .child(icon(i::UPLOAD, 16.0, p.accent_icon))
             .child(div().line_height(px(LINE)).child(tr(m::BeforeUploadWindow_Destination)));
         let mut list = div().pl(px(4.0)).pr(px(4.0)).pt(px(2.0)).pb(px(8.0)).flex().flex_col();
         for (index, option) in self.options.iter().enumerate() {
@@ -503,9 +501,12 @@ impl BeforeUploadWindow {
         let render = preview.render.clone();
         let (w, h) = (preview.source.width() as f32, preview.source.height() as f32);
         let drawn = self.image_bounds.clone();
+        let (base, alt) = (p.checker_base, p.checker_alt);
         let surface = canvas(
             |_, _, _| (),
             move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+                // The image viewer's checkered background, inside the card's 1px border and radius 6.
+                sharex_ui::fields::paint_checkered_rounded(bounds, px(5.0), base, alt, window);
                 // `Image Margin="10" Stretch="Uniform"`: as large as fits, centred, scaled up too.
                 let inner = Bounds::new(bounds.origin + point(px(10.0), px(10.0)), size(bounds.size.width - px(20.0), bounds.size.height - px(20.0)));
                 let target = crate::after_upload_window::uniform(inner, w, h);
@@ -562,8 +563,8 @@ impl BeforeUploadWindow {
             .flex()
             .justify_end()
             .gap(px(7.0))
-            .child(compact("before-upload-cancel", ButtonContent::Text, tr(m::BeforeUploadWindow_Cancel)).on_click(cx.listener(|this, _, window, _| this.cancel(window))))
             .child(compact("before-upload-upload", ButtonContent::Primary, tr(m::BeforeUploadWindow_Upload)).on_click(cx.listener(|this, _, window, cx| this.upload(window, cx))))
+            .child(compact("before-upload-cancel", ButtonContent::Text, tr(m::BeforeUploadWindow_Cancel)).on_click(cx.listener(|this, _, window, _| this.cancel(window))))
     }
 }
 
