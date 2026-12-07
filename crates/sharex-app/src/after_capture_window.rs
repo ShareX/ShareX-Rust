@@ -18,12 +18,13 @@
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
+use crate::image_preview::{image_preview, PreviewImage};
 use crate::state::AppState;
 use gpui::component::input::InputState;
 use gpui::{
-    canvas, div, point, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, Context, Corners, Entity, FocusHandle,
-    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
-    RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    div, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, Context, Entity, FocusHandle, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use sharex_core::destinations::{FILE_DESTINATIONS, IMAGE_DESTINATIONS};
 use sharex_core::settings::TaskSettings;
@@ -32,14 +33,13 @@ use sharex_core::text::{after_capture_task_description, after_upload_task_descri
 use sharex_core::{AfterCaptureTasks, AfterUploadTasks};
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
-use sharex_theme::{Palette, Rgba8};
+use sharex_theme::Palette;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::IconButton;
 use sharex_ui::flyout::FlyoutMenu;
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{hsla, icon, Theme};
 use sharex_uploaders::UploadersConfig;
-use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -471,12 +471,6 @@ fn cursor_screen_placement(window_size: gpui::Size<Pixels>, cx: &App) -> Option<
 
 type Completed = Box<dyn FnOnce(Option<(TaskSettings, String)>, &mut App)>;
 
-/// The preview image: the source for Copy preview image and its texture.
-struct Preview {
-    source: Arc<image::RgbaImage>,
-    render: Arc<RenderImage>,
-}
-
 pub struct AfterCaptureWindow {
     task: TaskSettings,
     file_already_saved: bool,
@@ -489,10 +483,8 @@ pub struct AfterCaptureWindow {
     destination: Option<usize>,
     combo_open: bool,
     file_name: Entity<InputState>,
-    preview: Option<Preview>,
+    preview: Option<PreviewImage>,
     completed: Option<Completed>,
-    /// Where the image was drawn last, for the right click that opens its menu (`Image.ContextMenu`).
-    image_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     menu: Option<(Point<Pixels>, Entity<FlyoutMenu>)>,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -517,13 +509,7 @@ impl AfterCaptureWindow {
         let can_upload = crate::upload::upload_offered(system_disabled, setting_disabled) && !destinations.is_empty();
         let goals = available_goals(has_in_memory_image, can_upload);
         let goal = infer_goal(task.after_capture_job, &goals);
-        let preview = image.map(|image| {
-            let mut bgra = (*image).clone();
-            for px in bgra.pixels_mut() {
-                px.0.swap(0, 2);
-            }
-            Preview { render: Arc::new(RenderImage::new([image::Frame::new(bgra)])), source: image }
-        });
+        let preview = image.map(PreviewImage::new);
         let empty_preview_text = file_path
             .as_ref()
             .and_then(|p| p.file_name())
@@ -553,7 +539,6 @@ impl AfterCaptureWindow {
             file_name: input,
             preview,
             completed: Some(completed),
-            image_bounds: Rc::default(),
             menu: None,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
@@ -607,7 +592,7 @@ impl AfterCaptureWindow {
 
     fn copy_preview(&self) {
         if let Some(preview) = &self.preview
-            && let Err(e) = sharex_core::clipboard::copy_image(&preview.source)
+            && let Err(e) = sharex_core::clipboard::copy_image(preview.source())
         {
             log::error!("{e:#}");
         }
@@ -913,65 +898,16 @@ impl AfterCaptureWindow {
                     p,
                 ));
         };
-        let render = preview.render.clone();
-        let (w, h) = (preview.source.width() as f32, preview.source.height() as f32);
-        let (pw, ph) = (preview.source.width(), preview.source.height());
-        let drawn = self.image_bounds.clone();
-        let surface = canvas(
-            |_, _, _| (),
-            move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
-                // `checkered-surface` loses to `panel-card`'s background in the reference, so none is drawn.
-                // `Image Margin="10" Stretch="Uniform"`: as large as fits, centred, scaled up too.
-                let inner = Bounds::new(bounds.origin + point(px(10.0), px(10.0)), size(bounds.size.width - px(20.0), bounds.size.height - px(20.0)));
-                let target = crate::after_upload_window::uniform(inner, w, h);
-                drawn.set(Some(target));
-                let _ = window.paint_image(target, target, Corners::default(), render.clone(), 0, false);
-            },
-        )
-        .absolute()
-        .inset_0();
-        let drawn = self.image_bounds.clone();
+        let entity = cx.entity().downgrade();
         panel_card(p)
             .id("after-capture-preview")
             .flex_1()
             .min_w_0()
             .relative()
             .overflow_hidden()
-            .cursor_pointer()
-            .child(surface)
-            // `ImageSizeBadge`.
-            .child(
-                div()
-                    .absolute()
-                    .right(px(8.0))
-                    .bottom(px(8.0))
-                    .px(px(7.0))
-                    .py(px(3.0))
-                    .rounded(px(4.0))
-                    .bg(hsla(Rgba8::argb(0xCC202020)))
-                    .text_size(px(12.0))
-                    .text_color(hsla(Rgba8::rgb(0xFFFFFF)))
-                    .child(format!("{pw} × {ph}")),
-            )
-            // `OnPreviewPointerPressed`: a left press shows the image in the image viewer.
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    if let Some(preview) = &this.preview {
-                        crate::image_viewer::show_image(preview.source.clone(), None, cx);
-                        cx.stop_propagation();
-                    }
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    if drawn.get().is_some_and(|b| b.contains(&e.position)) {
-                        this.open_menu(e.position, cx);
-                        cx.stop_propagation();
-                    }
-                }),
-            )
+            .child(image_preview("after-capture-image", preview, p).on_menu(move |position, _, cx| {
+                let _ = entity.update(cx, |this, cx| this.open_menu(position, cx));
+            }))
     }
 }
 

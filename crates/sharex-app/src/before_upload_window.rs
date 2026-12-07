@@ -15,24 +15,23 @@
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
+use crate::image_preview::{image_preview, PreviewImage};
 use crate::state::AppState;
 use gpui::{
-    canvas, div, point, prelude::FluentBuilder, px, relative, size, App, AppContext, Bounds, Context, Corners, Entity, FocusHandle,
-    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
-    RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    div, prelude::FluentBuilder, px, relative, size, App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
+    TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use sharex_core::destinations::{DestinationList, FILE_DESTINATIONS, IMAGE_DESTINATIONS, TEXT_DESTINATIONS, URL_SHORTENERS};
 use sharex_core::settings::TaskSettings;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
-use sharex_theme::{Palette, Rgba8};
+use sharex_theme::Palette;
 use sharex_ui::controls::ButtonContent;
 use sharex_ui::flyout::FlyoutMenu;
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{hsla, icon, Theme};
 use sharex_uploaders::{RouteTarget, UploaderService, UploadersConfig};
-use std::cell::Cell;
-use std::rc::Rc;
 use std::sync::Arc;
 
 /// `Width="900" Height="560" MinWidth="720" MinHeight="460"`.
@@ -281,12 +280,6 @@ pub fn ask(info: Info, task: TaskSettings, cx: &mut App) -> async_channel::Recei
     answer
 }
 
-/// The preview image: the source for the viewer and Copy preview image, and its texture.
-struct Preview {
-    source: Arc<image::RgbaImage>,
-    render: Arc<RenderImage>,
-}
-
 pub struct BeforeUploadWindow {
     task: TaskSettings,
     file_name: String,
@@ -294,11 +287,9 @@ pub struct BeforeUploadWindow {
     selected: Option<usize>,
     /// The destination the task had when the window opened.
     initial: Option<usize>,
-    preview: Option<Preview>,
+    preview: Option<PreviewImage>,
     /// Until the window is answered.
     reply: Option<async_channel::Sender<Option<Picked>>>,
-    /// Where the image was drawn last, for the right click that opens its menu (`Image.ContextMenu`).
-    image_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     menu: Option<(Point<Pixels>, Entity<FlyoutMenu>)>,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -310,13 +301,7 @@ impl BeforeUploadWindow {
         cx.on_release(|v: &mut Self, _| v.reply(None)).detach();
         let options = destination_options(info.data, &task, &AppState::get(cx).uploaders);
         let selected = options.iter().position(|o| o.is_selected(&task));
-        let preview = info.image.map(|source| {
-            let mut bgra = (*source).clone();
-            for px in bgra.pixels_mut() {
-                px.0.swap(0, 2);
-            }
-            Preview { render: Arc::new(RenderImage::new([image::Frame::new(bgra)])), source }
-        });
+        let preview = info.image.map(PreviewImage::new);
         Self {
             task,
             file_name: info.file_name,
@@ -325,7 +310,6 @@ impl BeforeUploadWindow {
             initial: selected,
             preview,
             reply: Some(reply),
-            image_bounds: Rc::default(),
             menu: None,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
@@ -362,7 +346,7 @@ impl BeforeUploadWindow {
 
     fn copy_preview(&self) {
         if let Some(preview) = &self.preview
-            && let Err(e) = sharex_core::clipboard::copy_image(&preview.source)
+            && let Err(e) = sharex_core::clipboard::copy_image(preview.source())
         {
             log::error!("{e:#}");
         }
@@ -478,7 +462,7 @@ impl BeforeUploadWindow {
     }
 
     fn preview_panel(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let card = panel_card(p).id("before-upload-preview").flex_1().min_w_0().relative().overflow_hidden().cursor_pointer();
+        let card = panel_card(p).id("before-upload-preview").flex_1().min_w_0().relative().overflow_hidden();
         let Some(preview) = &self.preview else {
             // `EmptyPreview`: the file icon and the file name, or "No preview available".
             let text = if self.file_name.is_empty() { tr(m::BeforeUploadWindow_NoPreview).to_string() } else { self.file_name.clone() };
@@ -498,59 +482,10 @@ impl BeforeUploadWindow {
                         .child(div().max_w(px(320.0)).line_height(px(LINE)).text_center().text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(text))),
                 );
         };
-        let render = preview.render.clone();
-        let (w, h) = (preview.source.width() as f32, preview.source.height() as f32);
-        let drawn = self.image_bounds.clone();
-        let (base, alt) = (p.checker_base, p.checker_alt);
-        let surface = canvas(
-            |_, _, _| (),
-            move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
-                // The image viewer's checkered background, inside the card's 1px border and radius 6.
-                sharex_ui::fields::paint_checkered_rounded(bounds, px(5.0), base, alt, window);
-                // `Image Margin="10" Stretch="Uniform"`: as large as fits, centred, scaled up too.
-                let inner = Bounds::new(bounds.origin + point(px(10.0), px(10.0)), size(bounds.size.width - px(20.0), bounds.size.height - px(20.0)));
-                let target = crate::after_upload_window::uniform(inner, w, h);
-                drawn.set(Some(target));
-                let _ = window.paint_image(target, target, Corners::default(), render.clone(), 0, false);
-            },
-        )
-        .absolute()
-        .inset_0();
-        let drawn = self.image_bounds.clone();
-        card.child(surface)
-            // `ImageSizeBadge`.
-            .child(
-                div()
-                    .absolute()
-                    .right(px(8.0))
-                    .bottom(px(8.0))
-                    .px(px(7.0))
-                    .py(px(3.0))
-                    .rounded(px(4.0))
-                    .bg(hsla(Rgba8::argb(0xCC202020)))
-                    .text_size(px(12.0))
-                    .text_color(hsla(Rgba8::rgb(0xFFFFFF)))
-                    .child(format!("{} × {}", preview.source.width(), preview.source.height())),
-            )
-            // `OnPreviewPointerPressed`: a left press shows the image in the image viewer.
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                    if let Some(preview) = &this.preview {
-                        crate::image_viewer::show_image(preview.source.clone(), None, cx);
-                    }
-                    cx.stop_propagation();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                    if drawn.get().is_some_and(|b| b.contains(&e.position)) {
-                        this.open_menu(e.position, cx);
-                        cx.stop_propagation();
-                    }
-                }),
-            )
+        let entity = cx.entity().downgrade();
+        card.child(image_preview("before-upload-image", preview, p).on_menu(move |position, _, cx| {
+            let _ = entity.update(cx, |this, cx| this.open_menu(position, cx));
+        }))
     }
 
     fn buttons(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
