@@ -38,16 +38,32 @@ use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::controls::IconButton;
 use sharex_ui::flyout::FlyoutMenu;
 use sharex_ui::scroll_bar::ScrollBarExt;
+use sharex_ui::tooltip::TooltipExt as _;
 use sharex_ui::{hsla, icon, Theme};
 use sharex_uploaders::UploadersConfig;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// `Width="1040" Height="680" MinWidth="820" MinHeight="540"`.
-const WINDOW_SIZE: (f32, f32) = (1040.0, 680.0);
+/// Default window size (`1080 x 700`, `MinWidth="820" MinHeight="540"`) sized so every goal, destination, and task
+/// option fits on one screen without scrolling (D180).
+const WINDOW_SIZE: (f32, f32) = (1080.0, 700.0);
 const MIN_SIZE: (f32, f32) = (820.0, 540.0);
-/// The left column's width (`ColumnDefinitions="390,*"`).
-const LEFT_WIDTH: f32 = 390.0;
+/// Left column width sized for a horizontal goal bar and two-column option lists (D180).
+const LEFT_WIDTH: f32 = 480.0;
+const HEADER_PAD_X: f32 = 18.0;
+const HEADER_PAD_Y: f32 = 10.0;
+const BODY_MARGIN_TOP: f32 = 10.0;
+const BODY_MARGIN_BOTTOM: f32 = 12.0;
+const LEFT_COLUMN_GAP: f32 = 8.0;
+const OPTIONS_CARD_PADDING: f32 = 4.0;
+const OPTIONS_CONTENT_MARGIN_Y: f32 = 6.0;
+const SECTION_GAP: f32 = 8.0;
+const GOAL_OPTION_MIN_HEIGHT: f32 = 26.0;
+const TASK_OPTION_MIN_HEIGHT: f32 = 24.0;
+const TASK_ROW_GAP: f32 = 1.0;
+const COMBO_HEIGHT: f32 = 32.0;
+const FILE_NAME_HEIGHT: f32 = 32.0;
+const ACTION_BUTTON_HEIGHT: f32 = 34.0;
 /// A 13px `TextBlock` line, which Avalonia rounds up from 17.3 to whole device pixels: 18 at 100%, 22 device pixels
 /// at 125% and 26 at 150% (#1436).
 fn line() -> f32 {
@@ -60,9 +76,7 @@ fn line() -> f32 {
 pub enum Goal {
     None,
     CopyImage,
-    CopyFile,
     CopyFilePath,
-    CopyFolderPath,
     CopyUrl,
 }
 
@@ -71,9 +85,7 @@ impl Goal {
     fn text(self) -> (&'static str, &'static str) {
         match self {
             Goal::CopyImage => (tr(m::AfterCaptureWindow_GoalCopyImage), tr(m::AfterCaptureWindow_GoalCopyImageDescription)),
-            Goal::CopyFile => (tr(m::AfterCaptureWindow_GoalCopyFile), tr(m::AfterCaptureWindow_GoalCopyFileDescription)),
             Goal::CopyFilePath => (tr(m::AfterCaptureWindow_GoalCopyFilePath), tr(m::AfterCaptureWindow_GoalCopyFilePathDescription)),
-            Goal::CopyFolderPath => (tr(m::AfterCaptureWindow_GoalCopyFolderPath), tr(m::AfterCaptureWindow_GoalCopyFolderPathDescription)),
             Goal::CopyUrl => (tr(m::AfterCaptureWindow_GoalCopyUrl), tr(m::AfterCaptureWindow_GoalCopyUrlDescription)),
             Goal::None => ("", ""),
         }
@@ -97,7 +109,8 @@ impl Step {
     }
 }
 
-/// `AfterCaptureGoals.GoalCaptureTasks`: tasks that belong to a goal and are never optional extras.
+/// Tasks owned by clipboard goals and excluded from `Also`; `CopyFileToClipboard` and `CopyFolderPathToClipboard`
+/// are also excluded here so they do not clutter the After capture window (D180).
 const GOAL_CAPTURE_TASKS: [AfterCaptureTasks; 5] = [
     AfterCaptureTasks::CopyImageToClipboard,
     AfterCaptureTasks::CopyFileToClipboard,
@@ -116,7 +129,7 @@ pub fn available_goals(has_image: bool, can_upload: bool) -> Vec<Goal> {
     if has_image {
         goals.push(Goal::CopyImage);
     }
-    goals.extend([Goal::CopyFile, Goal::CopyFilePath, Goal::CopyFolderPath]);
+    goals.push(Goal::CopyFilePath);
     if can_upload {
         goals.push(Goal::CopyUrl);
     }
@@ -127,12 +140,8 @@ pub fn available_goals(has_image: bool, can_upload: bool) -> Vec<Goal> {
 pub fn infer_goal(capture: AfterCaptureTasks, available: &[Goal]) -> Goal {
     let goal = if capture.contains(AfterCaptureTasks::UploadImageToHost) {
         Goal::CopyUrl
-    } else if capture.contains(AfterCaptureTasks::CopyFileToClipboard) {
-        Goal::CopyFile
     } else if capture.contains(AfterCaptureTasks::CopyFilePathToClipboard) {
         Goal::CopyFilePath
-    } else if capture.contains(AfterCaptureTasks::CopyFolderPathToClipboard) {
-        Goal::CopyFolderPath
     } else if capture.contains(AfterCaptureTasks::CopyImageToClipboard) {
         Goal::CopyImage
     } else {
@@ -142,7 +151,7 @@ pub fn infer_goal(capture: AfterCaptureTasks, available: &[Goal]) -> Goal {
 }
 
 pub fn needs_saved_file(goal: Goal) -> bool {
-    matches!(goal, Goal::CopyFile | Goal::CopyFilePath | Goal::CopyFolderPath)
+    matches!(goal, Goal::CopyFilePath)
 }
 
 /// `GetRequiredTasks`: the steps a goal cannot work without, in the order they run. Recordings are already saved.
@@ -153,9 +162,7 @@ pub fn required_tasks(goal: Goal, file_already_saved: bool) -> Vec<Step> {
     }
     match goal {
         Goal::CopyImage => tasks.push(Step::Capture(AfterCaptureTasks::CopyImageToClipboard)),
-        Goal::CopyFile => tasks.push(Step::Capture(AfterCaptureTasks::CopyFileToClipboard)),
         Goal::CopyFilePath => tasks.push(Step::Capture(AfterCaptureTasks::CopyFilePathToClipboard)),
-        Goal::CopyFolderPath => tasks.push(Step::Capture(AfterCaptureTasks::CopyFolderPathToClipboard)),
         Goal::CopyUrl => {
             tasks.push(Step::Capture(AfterCaptureTasks::UploadImageToHost));
             tasks.push(Step::Upload(AfterUploadTasks::CopyURLToClipboard));
@@ -628,7 +635,7 @@ impl AfterCaptureWindow {
     /// up to whole device pixels, the subtitle's origin from the unrounded sum and the stack's height up (#1436).
     fn header_layout(scale: f32) -> (f32, f32, f32) {
         let (line_gaps, lines_height) = sharex_ui::layout_round::stack(&[sharex_ui::form::text_block_line_scaled(19.0), line()], 2.0, scale);
-        let height = 2.0 * sharex_ui::layout_round::round(12.0, scale) + lines_height.max(sharex_ui::layout_round::round_up(40.0, scale));
+        let height = 2.0 * sharex_ui::layout_round::round(HEADER_PAD_Y, scale) + lines_height.max(sharex_ui::layout_round::round_up(40.0, scale));
         (line_gaps[0], lines_height, height)
     }
 
@@ -639,8 +646,8 @@ impl AfterCaptureWindow {
         div()
             .flex_none()
             .bg(hsla(p.background_toolbar))
-            .px(px(sharex_ui::layout_round::round(18.0, scale)))
-            .py(px(sharex_ui::layout_round::round(12.0, scale)))
+            .px(px(sharex_ui::layout_round::round(HEADER_PAD_X, scale)))
+            .py(px(sharex_ui::layout_round::round(HEADER_PAD_Y, scale)))
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -668,42 +675,25 @@ impl AfterCaptureWindow {
             )
     }
 
-    /// A `RadioButton.goal-option`: the label in SemiBold and the description below it, both `TextBlock`s in the
-    /// secondary text color, the circle at the top (`VerticalContentAlignment="Top"`).
+    /// Compact single-line goal radio button; the description lives in its hover/screen-reader tooltip (D180).
     fn goal_option(&self, goal: Goal, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let checked = self.goal == goal;
         let (label, description) = goal.text();
         let ring = sharex_ui::form::radio_glyph(checked, "goal", p);
         let text = sharex_ui::form::radio_text(sharex_ui::form::RadioContent::TextBlock, true, p);
         let id = ("after-capture-goal", goal as usize);
-        // As Avalonia rounds it (#1436): `Margin="2,3"` and `Padding="7,1"` to the nearest device pixel (halves to
-        // even), each line up to whole device pixels and the two lines' `StackPanel` up as a whole, so an option is 45,
-        // 56 and 66 device pixels apart at 100%, 125% and 150%.
-        let scale = sharex_ui::border::scale();
-        let round = |v: f32| sharex_ui::layout_round::round(v, scale);
-        let (line_gaps, lines_height) = sharex_ui::layout_round::stack(&[line(), line()], 1.0, scale);
+        let gap = sharex_ui::layout_round::round(6.0, sharex_ui::border::scale());
         sharex_ui::a11y::radio_button(div().id(id), label, checked)
             .group("goal")
-            .mx(px(round(2.0)))
-            .my(px(round(3.0)))
-            .min_h(px(sharex_ui::layout_round::round_up(32.0, scale)))
+            .min_h(px(GOAL_OPTION_MIN_HEIGHT))
             .flex()
-            .items_start()
-            // `Padding="7,1"`: the content 7px after the circle, to the nearest device pixel (9 at 125%, 10 at 150%).
-            .gap(px(round(7.0)))
+            .items_center()
+            .gap(px(gap))
             .text_color(hsla(text.rest))
             .cursor_pointer()
-            // Fluent's template centres the circle in the first 32px; the content is at the top, after `Padding="7,1"`.
-            .child(div().pt(px(6.0)).child(ring))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .py(px(round(1.0)))
-                    .flex()
-                    .flex_col()
-                    .child(div().min_h(px(lines_height)).flex().flex_col().child(div().line_height(px(line())).child(label)).child(div().mt(px(line_gaps[0])).line_height(px(line())).font_weight(FontWeight::NORMAL).child(description))),
-            )
+            .child(ring)
+            .child(div().line_height(px(line())).child(label))
+            .tip(description)
             .on_click(cx.listener(move |this, _, _, cx| {
                 // `SelectGoal` and `UpdateGoalControls`.
                 this.goal = goal;
@@ -716,12 +706,32 @@ impl AfterCaptureWindow {
         div().line_height(px(line())).text_color(hsla(p.accent_text)).child(text)
     }
 
-    /// A `CheckBox.task-option`: `Margin="2,0"`; Fluent's template keeps it 32 high over the class's `MinHeight="28"`
-    /// (measured on the reference: one every 32px in its `ItemsControl`, which has no spacing). `Padding="7,1"` puts the
-    /// label 7px after the box, not Fluent's 8, to the nearest device pixel (#1436).
+    /// Compact checkbox row for `Required`, `Also`, and `After upload`, wrapping long translations cleanly.
     fn task_option(id: (&'static str, usize), label: &'static str, checked: bool, enabled: bool, p: &Palette, on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
         let gap = sharex_ui::layout_round::round(7.0, sharex_ui::border::scale());
-        sharex_ui::form::check_box(id, label, checked, enabled, p, on_toggle).my(px(0.0)).mx(px(2.0)).gap(px(gap))
+        let label_el = div().min_w_0().child(sharex_ui::line_text::wrapping(label));
+        sharex_ui::a11y::name(
+            sharex_ui::form::check_box_with(id, label_el, checked, enabled, p, on_toggle),
+            label,
+        )
+        .min_h(px(TASK_OPTION_MIN_HEIGHT))
+        .max_w_full()
+        .my(px(0.0))
+        .mx(px(0.0))
+        .gap(px(gap))
+    }
+
+    fn two_column_tasks(elements: Vec<gpui::Stateful<gpui::Div>>) -> gpui::Div {
+        let (left_items, right_items) = split_two_columns(elements);
+        let mut left = div().flex_1().min_w_0().flex().flex_col().gap(px(TASK_ROW_GAP));
+        for el in left_items {
+            left = left.child(el);
+        }
+        let mut right = div().flex_1().min_w_0().flex().flex_col().gap(px(TASK_ROW_GAP));
+        for el in right_items {
+            right = right.child(el);
+        }
+        div().w_full().flex().items_start().gap(px(8.0)).child(left).child(right)
     }
 
     fn destination_combo(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -743,14 +753,17 @@ impl AfterCaptureWindow {
             move |i, w, cx| select(i, w, cx)
         });
         let text = self.destination.and_then(|i| names.get(i).cloned());
-        // A plain `ComboBox HorizontalAlignment="Stretch"`: 40 high, the selected item in SemiBold.
-        let trigger = sharex_ui::fields::combo("after-capture-destination", text, "", true, p).w_full().font_weight(FontWeight::SEMIBOLD).on_click(cx.listener(|this, e, _, cx| {
-            if sharex_ui::dismiss::just_closed("after-capture-destination", e) {
-                return;
-            }
-            this.combo_open = !this.combo_open;
-            cx.notify();
-        }));
+        let trigger = sharex_ui::fields::combo("after-capture-destination", text, "", true, p)
+            .w_full()
+            .h(px(COMBO_HEIGHT))
+            .font_weight(FontWeight::SEMIBOLD)
+            .on_click(cx.listener(|this, e, _, cx| {
+                if sharex_ui::dismiss::just_closed("after-capture-destination", e) {
+                    return;
+                }
+                this.combo_open = !this.combo_open;
+                cx.notify();
+            }));
         let trigger = sharex_ui::a11y::name(combo::keyboard(trigger, &nav, keys, p, window, cx), tr(m::AfterCaptureWindow_Destinations));
         let mut el = div().relative().w_full().flex().child(trigger);
         if self.combo_open {
@@ -764,8 +777,7 @@ impl AfterCaptureWindow {
 
     /// The left card: the goals, the tasks the goal needs, the destination, the extras and the after upload tasks.
     fn options_card(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let caption = |text: &'static str| div().line_height(px(line())).font_weight(FontWeight::NORMAL).child(sharex_ui::line_text::wrapping(text));
-        let mut goals = div().flex().flex_col();
+        let mut goals = div().w_full().flex().flex_wrap().items_center().gap_x(px(14.0)).gap_y(px(4.0));
         for goal in self.goals.clone() {
             goals = goals.child(self.goal_option(goal, p, cx));
         }
@@ -773,62 +785,91 @@ impl AfterCaptureWindow {
         let scale = window.scale_factor();
         let uploads = self.goal == Goal::CopyUrl;
         let mut content = div()
-            // `Margin="8,6"` from the scroll content's top, to the nearest device pixel (halves to even).
             .mx(px(sharex_ui::layout_round::round(8.0, scale)))
-            .my(px(sharex_ui::layout_round::round(6.0, scale)))
+            .my(px(sharex_ui::layout_round::round(OPTIONS_CONTENT_MARGIN_Y, scale)))
             .flex()
             .flex_col()
-            .gap(px(12.0))
-            .child(section("after-capture-goal-heading", vec![Self::section_title(tr(m::AfterCaptureWindow_GoalHeading), p).into_any_element(), caption(tr(m::AfterCaptureWindow_GoalDescription)).into_any_element()], 2.0, window, cx))
-            .child(goals);
+            .gap(px(SECTION_GAP))
+            .child(section(
+                "after-capture-goal-heading",
+                vec![Self::section_title(tr(m::AfterCaptureWindow_GoalHeading), p).into_any_element(), goals.into_any_element()],
+                2.0,
+                window,
+                cx,
+            ));
         // `RequiredPanel`: shown while the goal needs a task; checked and disabled.
         if !required.is_empty() {
-            let mut items = div().flex().flex_col();
+            let mut items = div().w_full().flex().flex_wrap().items_center().gap_x(px(12.0)).gap_y(px(2.0));
             for (index, step) in required.iter().enumerate() {
                 items = items.child(Self::task_option(("after-capture-required", index), step.description(), true, false, p, |_, _, _| {}));
             }
-            content = content.child(section("after-capture-required", vec![Self::section_title(tr(m::AfterCaptureWindow_RequiredHeading), p).into_any_element(), items.into_any_element()], 2.0, window, cx));
+            content = content.child(section(
+                "after-capture-required",
+                vec![Self::section_title(tr(m::AfterCaptureWindow_RequiredHeading), p).into_any_element(), items.into_any_element()],
+                2.0,
+                window,
+                cx,
+            ));
         }
         // `DestinationPanel`: for the Copy URL goal.
         if uploads {
             let combo = self.destination_combo(p, window, cx);
-            content = content.child(section("after-capture-destination-panel", vec![Self::section_title(tr(m::AfterCaptureWindow_Destinations), p).into_any_element(), combo], 4.0, window, cx));
+            content = content.child(section(
+                "after-capture-destination-panel",
+                vec![Self::section_title(tr(m::AfterCaptureWindow_Destinations), p).into_any_element(), combo],
+                4.0,
+                window,
+                cx,
+            ));
         }
-        let mut also = div().flex().flex_col();
+        let mut also_items = Vec::new();
         for (index, (task, checked)) in self.capture_options.iter().copied().enumerate() {
             // `IsVisible="{Binding IsAvailable}"`: a hidden extra keeps its check.
             if !is_extra_available(task, self.goal, self.file_already_saved) {
                 continue;
             }
             let entity = cx.entity().downgrade();
-            also = also.child(Self::task_option(("after-capture-task", index), after_capture_task_description(task), checked, true, p, move |on, _, cx| {
+            also_items.push(Self::task_option(("after-capture-task", index), after_capture_task_description(task), checked, true, p, move |on, _, cx| {
                 let _ = entity.update(cx, |this, cx| {
                     this.capture_options[index].1 = on;
                     cx.notify();
                 });
             }));
         }
-        content = content.child(section("after-capture-also", vec![Self::section_title(tr(m::AfterCaptureWindow_AlsoHeading), p).into_any_element(), also.into_any_element()], 2.0, window, cx));
+        content = content.child(section(
+            "after-capture-also",
+            vec![Self::section_title(tr(m::AfterCaptureWindow_AlsoHeading), p).into_any_element(), Self::two_column_tasks(also_items).into_any_element()],
+            2.0,
+            window,
+            cx,
+        ));
         // `AfterUploadPanel`: for the Copy URL goal.
         if uploads {
-            let mut panel = div().flex().flex_col();
+            let mut upload_items = Vec::new();
             for (index, (task, checked)) in self.upload_options.iter().copied().enumerate() {
                 let entity = cx.entity().downgrade();
-                panel = panel.child(Self::task_option(("after-capture-upload-task", index), after_upload_task_description(task), checked, true, p, move |on, _, cx| {
+                upload_items.push(Self::task_option(("after-capture-upload-task", index), after_upload_task_description(task), checked, true, p, move |on, _, cx| {
                     let _ = entity.update(cx, |this, cx| {
                         this.upload_options[index].1 = on;
                         cx.notify();
                     });
                 }));
             }
-            content = content.child(section("after-capture-after-upload", vec![Self::section_title(tr(m::AfterCaptureWindow_AfterUpload), p).into_any_element(), panel.into_any_element()], 2.0, window, cx));
+            content = content.child(section(
+                "after-capture-after-upload",
+                vec![Self::section_title(tr(m::AfterCaptureWindow_AfterUpload), p).into_any_element(), Self::two_column_tasks(upload_items).into_any_element()],
+                2.0,
+                window,
+                cx,
+            ));
         }
-        // `ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"`.
+        // `ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"`: stays as a
+        // fallback when the window is resized smaller or a translation wraps more lines.
         let scroller = sharex_ui::focus::scroll_viewer(div(), &self.scroll).id("after-capture-options").size_full().overflow_y_scroll().track_scroll(&self.scroll).child(content).vertical_scroll_bar(&self.scroll, cx);
         panel_card(p)
             .flex_1()
             .min_h_0()
-            .p(px(4.0))
+            .p(px(OPTIONS_CARD_PADDING))
             .child(div().size_full().relative().child(scroller))
     }
 
@@ -838,11 +879,11 @@ impl AfterCaptureWindow {
         div()
             .flex_none()
             .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .child(div().line_height(px(line())).child(tr(m::AfterCaptureWindow_FileName)))
+            .items_center()
+            .gap(px(8.0))
+            .child(div().flex_none().line_height(px(line())).child(tr(m::AfterCaptureWindow_FileName)))
             // `MinHeight="32" Padding="8,5"`.
-            .child(sharex_ui::form::text_box_frame_for(&focus, true, p).font_weight(FontWeight::NORMAL).child(input))
+            .child(div().flex_1().min_w_0().child(sharex_ui::form::text_box_frame_for(&focus, true, p).h(px(FILE_NAME_HEIGHT)).font_weight(FontWeight::NORMAL).child(input)))
     }
 
     fn buttons(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -856,8 +897,7 @@ impl AfterCaptureWindow {
             .on_click(move |_, window, cx| {
                 let _ = entity.update(cx, |this, cx| this.on_copy(window, cx));
             });
-        // `Button.compact`: MinWidth 96, Padding 14,5; ShareX's button style keeps it 40 high over `MinHeight="32"`.
-        let compact = |b: gpui::Stateful<gpui::Div>| b.min_w(px(96.0)).px(px(14.0)).py(px(5.0));
+        let compact = |b: gpui::Stateful<gpui::Div>| b.min_w(px(96.0)).min_h(px(ACTION_BUTTON_HEIGHT)).px(px(14.0)).py(px(4.0));
         div()
             .flex_none()
             .flex()
@@ -937,14 +977,51 @@ fn section(key: &'static str, children: Vec<gpui::AnyElement>, spacing: f32, win
     }))
 }
 
-/// The body's top and bottom margins to author under a header `header` high (`Margin="18,14,18,18"`): `ArrangeCore` rounds the
-/// body's origin, the header's height plus 14 (halves to even), and its height is what is left after both margins,
-/// each rounded on its own. At 125% the header is 87 device pixels, so the body starts at 104 (87 + 17.5) and, with 18
-/// and 22 off its height, ends 23 device pixels above the window's bottom (#1436).
+/// Splits options evenly across two vertical columns, keeping left-side priority items together first.
+fn split_two_columns<T>(items: Vec<T>) -> (Vec<T>, Vec<T>) {
+    let mid = items.len().div_ceil(2);
+    let mut left = items;
+    let right = left.split_off(mid);
+    (left, right)
+}
+
+/// Estimates the tallest options-card content height (`Goal::CopyUrl` with Destinations, Also, and After upload).
+#[cfg(test)]
+fn estimated_worst_case_content_height(also_count: usize, upload_count: usize, line_height: f32) -> f32 {
+    let goal_section = line_height + 2.0 + GOAL_OPTION_MIN_HEIGHT;
+    let required_section = line_height + 2.0 + TASK_OPTION_MIN_HEIGHT;
+    let destination_section = line_height + 4.0 + COMBO_HEIGHT;
+    let also_rows = also_count.div_ceil(2);
+    let also_section = line_height
+        + 2.0
+        + also_rows as f32 * TASK_OPTION_MIN_HEIGHT
+        + also_rows.saturating_sub(1) as f32 * TASK_ROW_GAP;
+    let upload_rows = upload_count.div_ceil(2);
+    let upload_section = line_height
+        + 2.0
+        + upload_rows as f32 * TASK_OPTION_MIN_HEIGHT
+        + upload_rows.saturating_sub(1) as f32 * TASK_ROW_GAP;
+    goal_section + required_section + destination_section + also_section + upload_section + 4.0 * SECTION_GAP
+}
+
+/// Estimates the visible content height inside the options scroll viewer at `window_height` and `scale`.
+#[cfg(test)]
+fn estimated_options_viewport_height(window_height: f32, header_height: f32, scale: f32) -> f32 {
+    let (body_top, body_bottom) = body_margins(header_height, scale);
+    let body_height = window_height - header_height - body_top - body_bottom;
+    let below_card = LEFT_COLUMN_GAP + FILE_NAME_HEIGHT + LEFT_COLUMN_GAP + ACTION_BUTTON_HEIGHT;
+    let border = 2.0 * sharex_ui::layout_round::round(1.0, scale);
+    let content_margin = 2.0 * sharex_ui::layout_round::round(OPTIONS_CONTENT_MARGIN_Y, scale);
+    body_height - below_card - border - 2.0 * OPTIONS_CARD_PADDING - content_margin
+}
+
+/// The body's top and bottom margins under a header `header` high (`18,10,18,12`): `ArrangeCore` rounds the
+/// body's origin (`header + top`, halves to even), and its height is what is left after both margins, each rounded
+/// on its own (#1436).
 fn body_margins(header: f32, scale: f32) -> (f32, f32) {
     use sharex_ui::layout_round::{margin_at, round};
-    let top = margin_at(header, 14.0, scale);
-    (top, round(14.0, scale) + round(18.0, scale) - top)
+    let top = margin_at(header, BODY_MARGIN_TOP, scale);
+    (top, round(BODY_MARGIN_TOP, scale) + round(BODY_MARGIN_BOTTOM, scale) - top)
 }
 
 impl Render for AfterCaptureWindow {
@@ -1001,12 +1078,8 @@ impl Render for AfterCaptureWindow {
                 div()
                     .flex_1()
                     .min_h_0()
-                    // `Margin="18,14,18,18"` (#1436): the sides to the nearest device pixel (halves to even), 18 at 125%.
-                    // `ArrangeCore` rounds the origin, the header's height plus the top margin (87 + 17.5 to 104 at
-                    // 125%), but takes both margins off the height rounded on their own (18 + 22), so the content ends
-                    // a device pixel early at 827.
                     .pt(px(body_top))
-                    .px(px(sharex_ui::layout_round::round(18.0, scale)))
+                    .px(px(sharex_ui::layout_round::round(HEADER_PAD_X, scale)))
                     .pb(px(body_bottom))
                     .flex()
                     .gap(px(14.0))
@@ -1017,7 +1090,7 @@ impl Render for AfterCaptureWindow {
                             .min_h_0()
                             .flex()
                             .flex_col()
-                            .gap(px(10.0))
+                            .gap(px(LEFT_COLUMN_GAP))
                             .child(self.options_card(&p, window, cx))
                             .child(self.file_name_box(&p, cx))
                             .child(self.buttons(&p, cx)),
@@ -1042,7 +1115,7 @@ impl Render for AfterCaptureWindow {
 mod tests {
     use super::*;
 
-    const ALL_GOALS: [Goal; 5] = [Goal::CopyImage, Goal::CopyFile, Goal::CopyFilePath, Goal::CopyFolderPath, Goal::CopyUrl];
+    const ALL_GOALS: [Goal; 3] = [Goal::CopyImage, Goal::CopyFilePath, Goal::CopyUrl];
 
     fn flags(list: &[AfterCaptureTasks]) -> AfterCaptureTasks {
         list.iter().fold(AfterCaptureTasks::None, |a, b| a | *b)
@@ -1051,17 +1124,17 @@ mod tests {
     #[test]
     fn the_body_starts_where_avalonia_rounds_its_origin() {
         let device = |(top, bottom): (f32, f32), scale: f32| ((top * scale).round(), (bottom * scale).round());
-        // Under the 87 device pixel header at 125%: 87 + 17.5 is 104 (halves to even), and 18 + 22 come off the height.
-        assert_eq!(device(body_margins(87.0 / 1.25, 1.25), 1.25), (17.0, 23.0));
-        assert_eq!(device(body_margins(70.0, 1.0), 1.0), (14.0, 18.0));
-        assert_eq!(device(body_margins(108.0 / 1.5, 1.5), 1.5), (21.0, 27.0));
+        // Under an 81 device pixel header at 125%: 81 + 12.5 -> 94 (halves to even, delta 13), and round(10) + round(12) = 12 + 15 = 27 -> 14 bottom.
+        assert_eq!(device(body_margins(81.0 / 1.25, 1.25), 1.25), (13.0, 14.0));
+        assert_eq!(device(body_margins(66.0, 1.0), 1.0), (10.0, 12.0));
+        assert_eq!(device(body_margins(108.0 / 1.5, 1.5), 1.5), (15.0, 18.0));
     }
 
     #[test]
     fn goals_depend_on_the_image_and_upload() {
         assert_eq!(available_goals(true, true), ALL_GOALS.to_vec());
-        assert_eq!(available_goals(true, false), vec![Goal::CopyImage, Goal::CopyFile, Goal::CopyFilePath, Goal::CopyFolderPath]);
-        assert_eq!(available_goals(false, true), vec![Goal::CopyFile, Goal::CopyFilePath, Goal::CopyFolderPath, Goal::CopyUrl]);
+        assert_eq!(available_goals(true, false), vec![Goal::CopyImage, Goal::CopyFilePath]);
+        assert_eq!(available_goals(false, true), vec![Goal::CopyFilePath, Goal::CopyUrl]);
     }
 
     #[test]
@@ -1069,8 +1142,7 @@ mod tests {
         use AfterCaptureTasks as T;
         // ShareX's default: copy image, save, upload: the URL is copied last.
         assert_eq!(infer_goal(flags(&[T::CopyImageToClipboard, T::SaveImageToFile, T::UploadImageToHost]), &ALL_GOALS), Goal::CopyUrl);
-        assert_eq!(infer_goal(flags(&[T::CopyImageToClipboard, T::CopyFolderPathToClipboard]), &ALL_GOALS), Goal::CopyFolderPath);
-        assert_eq!(infer_goal(flags(&[T::CopyFilePathToClipboard, T::CopyFileToClipboard]), &ALL_GOALS), Goal::CopyFile);
+        assert_eq!(infer_goal(flags(&[T::CopyImageToClipboard, T::CopyFilePathToClipboard]), &ALL_GOALS), Goal::CopyFilePath);
         assert_eq!(infer_goal(flags(&[T::CopyImageToClipboard]), &ALL_GOALS), Goal::CopyImage);
         assert_eq!(infer_goal(flags(&[T::SaveImageToFile]), &ALL_GOALS), Goal::None);
         // Upload turned off: the upload goal isn't offered, so nothing is selected.
@@ -1081,8 +1153,8 @@ mod tests {
     fn required_tasks_per_goal() {
         use AfterCaptureTasks as T;
         assert_eq!(required_tasks(Goal::CopyImage, false), vec![Step::Capture(T::CopyImageToClipboard)]);
-        assert_eq!(required_tasks(Goal::CopyFile, false), vec![Step::Capture(T::SaveImageToFile), Step::Capture(T::CopyFileToClipboard)]);
-        assert_eq!(required_tasks(Goal::CopyFolderPath, true), vec![Step::Capture(T::CopyFolderPathToClipboard)]);
+        assert_eq!(required_tasks(Goal::CopyFilePath, false), vec![Step::Capture(T::SaveImageToFile), Step::Capture(T::CopyFilePathToClipboard)]);
+        assert_eq!(required_tasks(Goal::CopyFilePath, true), vec![Step::Capture(T::CopyFilePathToClipboard)]);
         assert_eq!(required_tasks(Goal::CopyUrl, false), vec![Step::Capture(T::UploadImageToHost), Step::Upload(AfterUploadTasks::CopyURLToClipboard)]);
         assert!(required_tasks(Goal::None, false).is_empty());
         assert_eq!(Step::Capture(T::SaveImageToFile).description(), "Save image to file");
@@ -1096,16 +1168,16 @@ mod tests {
                 assert!(!is_extra_available(t, goal, false));
             }
         }
-        // Save and delete are required, or pointless, when the clipboard gets the file.
+        // Save and delete are required, or pointless, when the clipboard gets the file path.
         assert!(is_extra_available(T::SaveImageToFile, Goal::CopyImage, false));
         assert!(!is_extra_available(T::SaveImageToFile, Goal::CopyFilePath, false));
         assert!(is_extra_available(T::DeleteFile, Goal::CopyUrl, false));
-        assert!(!is_extra_available(T::DeleteFile, Goal::CopyFile, false));
+        assert!(!is_extra_available(T::DeleteFile, Goal::CopyFilePath, false));
         assert!(is_extra_available(T::ShowBeforeUploadWindow, Goal::CopyUrl, false));
         assert!(!is_extra_available(T::ShowBeforeUploadWindow, Goal::CopyImage, false));
         // A recording: the image tasks aren't offered.
-        assert!(!is_extra_available(T::AnnotateImage, Goal::CopyFile, true));
-        assert!(is_extra_available(T::AnnotateImage, Goal::CopyFile, false));
+        assert!(!is_extra_available(T::AnnotateImage, Goal::CopyFilePath, true));
+        assert!(is_extra_available(T::AnnotateImage, Goal::CopyFilePath, false));
         assert!(is_extra_available(T::ShowInExplorer, Goal::None, true));
     }
 
@@ -1239,19 +1311,52 @@ mod tests {
         use AfterCaptureTasks as T;
         let goals = available_goals(false, true);
         assert!(!goals.contains(&Goal::CopyImage));
-        assert!(goals.contains(&Goal::CopyFile));
+        assert!(goals.contains(&Goal::CopyFilePath));
         assert!(goals.contains(&Goal::CopyUrl));
 
-        // Saved recordings skip SaveImageToFile when CopyFile is chosen, and drop image-only extras.
+        // Saved recordings skip SaveImageToFile when CopyFilePath is chosen, and drop image-only extras.
         let mut task = TaskSettings::default();
         let choices = Choices {
-            goal: Goal::CopyFile,
+            goal: Goal::CopyFilePath,
             capture_checked: flags(&[T::AnnotateImage, T::ShowInExplorer]),
             upload_checked: AfterUploadTasks::None,
             destination: None,
             file_already_saved: true,
         };
         apply_continue(&mut task, &choices);
-        assert_eq!(task.after_capture_job, flags(&[T::CopyFileToClipboard, T::ShowInExplorer]));
+        assert_eq!(task.after_capture_job, flags(&[T::CopyFilePathToClipboard, T::ShowInExplorer]));
+    }
+
+    #[test]
+    fn after_capture_goals_omit_copy_file_and_folder_path_and_fit_on_one_screen() {
+        use AfterCaptureTasks as T;
+        assert_eq!(infer_goal(T::CopyFileToClipboard, &ALL_GOALS), Goal::None);
+        assert_eq!(infer_goal(T::CopyFolderPathToClipboard, &ALL_GOALS), Goal::None);
+        let option_tasks: Vec<_> = capture_options(AfterCaptureTasks::None).into_iter().map(|(t, _)| t).collect();
+        assert!(!option_tasks.contains(&T::CopyFileToClipboard));
+        assert!(!option_tasks.contains(&T::CopyFolderPathToClipboard));
+        assert!(!is_extra_available(T::CopyFileToClipboard, Goal::CopyImage, false));
+        assert!(!is_extra_available(T::CopyFolderPathToClipboard, Goal::CopyImage, false));
+
+        let (left16, right16) = split_two_columns((0..16).collect());
+        assert_eq!((left16.len(), right16.len()), (8, 8));
+        let (left15, right15) = split_two_columns((0..15).collect());
+        assert_eq!((left15.len(), right15.len()), (8, 7));
+        let (left13, right13) = split_two_columns((0..13).collect());
+        assert_eq!((left13.len(), right13.len()), (7, 6));
+        let (left5, right5) = split_two_columns((0..5).collect());
+        assert_eq!((left5.len(), right5.len()), (3, 2));
+
+        let also_count = capture_options(AfterCaptureTasks::None).len();
+        let upload_count = upload_options(AfterUploadTasks::None).len();
+        for scale in [1.0_f32, 1.25, 1.5] {
+            let line_height = (13.0 * (4.0 / 3.0) * scale).ceil() / scale;
+            let title_height = (19.0 * (4.0 / 3.0) * scale).ceil() / scale;
+            let header_height = 2.0 * sharex_ui::layout_round::round(HEADER_PAD_Y, scale)
+                + (title_height + 2.0 + line_height).max(40.0);
+            let content = estimated_worst_case_content_height(also_count, upload_count, line_height);
+            let viewport = estimated_options_viewport_height(WINDOW_SIZE.1, header_height, scale);
+            assert!(content < viewport, "scale {scale}: content {content} should fit in viewport {viewport}");
+        }
     }
 }
