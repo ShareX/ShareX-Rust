@@ -122,6 +122,32 @@ pub fn set_topmost(window: &mut Window, topmost: bool) {
     }
 }
 
+/// Takes the maximize button off a window that can still be resized (`CanResize="True"`, `CanMaximize="False"`):
+/// GPUI gives every resizable window one. A double click on its title bar then doesn't maximize it either. Call it in
+/// the `open_window` builder, before the window is first drawn: the frame takes the style as it is painted, so no
+/// `SetWindowPos` (which GPUI can't take inside an update, #1039) is needed. Returns whether it was handled (Windows
+/// only; elsewhere the window manager decides, and a maximum size ([`crate::set_max_size`]) still holds the window to
+/// it on X11).
+pub fn disable_maximize(window: &Window) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, GWL_STYLE, WS_MAXIMIZEBOX};
+        let Some(h) = hwnd(window) else { return false };
+        unsafe {
+            let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+            if style & WS_MAXIMIZEBOX != 0 {
+                SetWindowLongPtrW(h, GWL_STYLE, (style & !WS_MAXIMIZEBOX) as isize);
+            }
+        }
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        false
+    }
+}
+
 /// A window that another window can belong to (`ShowDialog(owner)`): its `HWND` on Windows, its X window on X11
 /// ([`placed_owner`]), its window number on macOS.
 #[derive(Clone, Copy)]
