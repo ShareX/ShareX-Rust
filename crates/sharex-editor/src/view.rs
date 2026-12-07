@@ -2239,7 +2239,13 @@ impl EditorView {
 /// The task buttons (`ShowTaskButtons`): Cancel (red, 55x40, radius 0,4,4,0, icon on its right part) under a round
 /// 56px green Continue button that overlaps its left end and sticks out 8px above and below. Continue reads "Continue"
 /// for an after capture task (`UseContinueWorkflow`) and "Run after capture tasks" otherwise; Cancel closes the editor
-/// as its close button does (`RequestClose`, which asks first when there are unsaved changes).
+/// The pack of the task buttons' icons whatever pack the user picked: the Modern play and X are drawn in white on the
+/// green and red buttons. The Legacy pack's full-colour play (blue) and X (red) are hard to see on them, so unlike
+/// C#'s `IconPresenter` they have no Legacy variant (D181).
+const TASK_BUTTON_ICON_PACK: sharex_icons::IconPack = sharex_icons::IconPack::Modern;
+
+/// as its close button does (`RequestClose`, which asks first when there are unsaved changes). Both icons come from
+/// [`TASK_BUTTON_ICON_PACK`].
 fn task_buttons(continue_workflow: bool, cx: &mut Context<EditorView>) -> impl IntoElement {
     let continue_tip = if continue_workflow { s::MainViewModel_ContinueEnter } else { s::MainViewModel_RunAfterCaptureTasksEnter };
     let (cancel_bg, cancel_border) = (Rgba8::rgb(0xDC2626), Rgba8::rgb(0xEF4444));
@@ -2271,7 +2277,7 @@ fn task_buttons(continue_workflow: bool, cx: &mut Context<EditorView>) -> impl I
                 .rounded_br(px(4.0))
                 .hover(move |s| s.bg(hsla(cancel_border)))
                 .tooltip(|window, cx| sharex_ui::tooltip::Tooltip::view(SharedString::from(tr(s::EditorView_CancelEsc)), window, cx))
-                .child(icon(sharex_icons::app::CLOSE, 20.0, fg))
+                .child(icon(sharex_icons::app::CLOSE, 20.0, fg).pack(TASK_BUTTON_ICON_PACK))
                 .on_click(cx.listener(|v, _, window, cx| v.request_close(window, cx))),
         )
         .child(
@@ -2290,7 +2296,7 @@ fn task_buttons(continue_workflow: bool, cx: &mut Context<EditorView>) -> impl I
                 .border_color(hsla(continue_border))
                 .hover(move |s| s.bg(hsla(continue_border)))
                 .tooltip(move |window, cx| sharex_ui::tooltip::Tooltip::view(SharedString::from(tr(continue_tip)), window, cx))
-                .child(div().ml(px(4.0)).child(icon(sharex_icons::app::PLAY, 20.0, fg)))
+                .child(div().ml(px(4.0)).child(icon(sharex_icons::app::PLAY, 20.0, fg).pack(TASK_BUTTON_ICON_PACK)))
                 .on_click(cx.listener(|v, _, window, cx| v.continue_task(window, cx))),
         )
 }
@@ -2451,6 +2457,19 @@ mod tests {
     use gpui::VisualTestContext;
     use sharex_annotate::Point as P;
     use std::time::Duration;
+
+    #[test]
+    fn task_buttons_draw_white_modern_icons_in_every_pack() {
+        use sharex_icons::{app, svg_source, IconPack};
+        for key in [app::PLAY, app::CLOSE] {
+            let modern = svg_source(key, IconPack::Modern, false).unwrap();
+            for dark in [false, true] {
+                assert_eq!(svg_source(key, TASK_BUTTON_ICON_PACK, dark), Some(modern), "{key}");
+            }
+            assert!(std::str::from_utf8(modern).unwrap().contains("currentColor"), "{key} follows the white foreground");
+            assert_ne!(svg_source(key, IconPack::Legacy, true), Some(modern), "{key} has a Legacy icon to leave out");
+        }
+    }
 
     fn draw_frame(cx: &mut VisualTestContext) {
         cx.update(|window, cx| window.draw(cx).clear(cx));
