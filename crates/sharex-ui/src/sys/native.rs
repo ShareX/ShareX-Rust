@@ -165,8 +165,9 @@ pub fn set_modeless_owner(window: &mut Window, owner: Owner) {
 /// Before ShareX hides `window` without closing it (to the tray, or out of a screenshot): on macOS, where hiding is a
 /// minimise, takes its [`set_modeless_owner`] dialogs off it so they stay on screen, as a window shown with C#'s
 /// `Show(owner)` does when Windows hides its owner, and puts them back on it when it comes out of the Dock
-/// (`super::macos_window::release_modeless_dialogs`). Elsewhere it does nothing: Windows hides the owner, which leaves
-/// them shown.
+/// (`super::macos_window::release_modeless_dialogs`). On Windows it does nothing, as hiding the owner leaves them
+/// shown; on Linux, where hiding is a minimise too, it does nothing yet, so a window manager that iconifies a transient
+/// dialog with its owner takes them along.
 pub fn release_modeless_dialogs(window: &Window) {
     #[cfg(target_os = "macos")]
     super::macos_window::release_modeless_dialogs(window);
