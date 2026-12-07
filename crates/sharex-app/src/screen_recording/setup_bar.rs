@@ -6,6 +6,7 @@ use sharex_ui::tooltip::TooltipExt as _;
 use super::region_border::{BorderAccent, RegionOutlineWindow};
 use crate::actions_toolbar::{self, Rect};
 use crate::mouse_highlighter_settings::MouseHighlighterSettings;
+use gpui::component::input::{InputEvent, InputState};
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context,
     Corners, Edges, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
@@ -25,7 +26,9 @@ use sharex_ui::controls::button_frame;
 use sharex_ui::cursor::size_all;
 use sharex_ui::flyout::{FlyoutEntry, Toggle};
 use sharex_ui::form;
+use sharex_ui::numeric::{Decimal, NumberBox};
 use sharex_ui::scroll_bar::ScrollBarExt;
+use sharex_ui::text_undo::SetText as _;
 use sharex_ui::slider::Slider;
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use std::cell::RefCell;
@@ -595,6 +598,121 @@ enum OptionsTab {
     Bar,
 }
 
+/// A number box of the Options panel (`Number(...)`: a plain `NumericUpDown`, 150 wide, showing `Value.ToString()`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OptionNumber {
+    GifFps,
+    Fps,
+    Bitrate,
+    Duration,
+}
+
+impl OptionNumber {
+    /// (minimum, maximum, increment), as `BuildOptionsPanel` gives them; GIF FPS goes to 60 in dev mode.
+    fn range(self, dev_mode: bool) -> (f64, f64, f64) {
+        match self {
+            OptionNumber::GifFps => (1.0, if dev_mode { 60.0 } else { 30.0 }, 1.0),
+            OptionNumber::Fps => (1.0, 120.0, 1.0),
+            OptionNumber::Bitrate => (100.0, 200_000.0, 100.0),
+            OptionNumber::Duration => (0.1, 86_400.0, 0.1),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            OptionNumber::GifFps => tr(m::TaskSettingsWindow_GIFFPS),
+            OptionNumber::Fps => tr(m::TaskSettingsWindow_ScreenRecordingFPS),
+            OptionNumber::Bitrate => tr(m::TaskSettingsWindow_NativeRecorderBitrate),
+            OptionNumber::Duration => tr(m::TaskSettingsWindow_DurationSeconds),
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            OptionNumber::GifFps => "sr-bar-gif-fps",
+            OptionNumber::Fps => "sr-bar-rec-fps",
+            OptionNumber::Bitrate => "sr-bar-rec-bitrate",
+            OptionNumber::Duration => "sr-bar-dur-secs",
+        }
+    }
+
+    fn get(self, c: &TaskSettingsCapture) -> f64 {
+        match self {
+            OptionNumber::GifFps => f64::from(c.gif_fps),
+            OptionNumber::Fps => f64::from(c.screen_record_fps),
+            OptionNumber::Bitrate => f64::from(c.screen_record_video_bitrate),
+            OptionNumber::Duration => f64::from(c.screen_record_duration),
+        }
+    }
+
+    /// `Capture.GIFFPS = (int)value` and the like: the `int` settings drop the fraction, the duration is a `float`.
+    fn set(self, c: &mut TaskSettingsCapture, v: f64) {
+        match self {
+            OptionNumber::GifFps => c.gif_fps = v.trunc() as i32,
+            OptionNumber::Fps => c.screen_record_fps = v.trunc() as i32,
+            OptionNumber::Bitrate => c.screen_record_video_bitrate = v.trunc() as i32,
+            OptionNumber::Duration => c.screen_record_duration = v as f32,
+        }
+    }
+
+    /// The number rows above Use fixed duration: GIF FPS for a GIF, otherwise the FPS and, for the native recorder,
+    /// the bitrate. Duration follows the check box.
+    fn rows(gif: bool, native: bool) -> &'static [OptionNumber] {
+        match (gif, native) {
+            (true, _) => &[OptionNumber::GifFps],
+            (false, true) => &[OptionNumber::Fps, OptionNumber::Bitrate],
+            (false, false) => &[OptionNumber::Fps],
+        }
+    }
+
+    /// The box over `c`'s value: `NumericUpDown { Value = Math.Clamp(value, min, max) }`, the duration taken as
+    /// `(decimal)float`, so 3 shows as `3`.
+    fn number_box(self, c: &TaskSettingsCapture, dev_mode: bool) -> NumberBox {
+        let (min, max, _) = self.range(dev_mode);
+        let b = NumberBox::new(self.get(c).clamp(min, max), min, max);
+        if self == OptionNumber::Duration { b.single() } else { b }
+    }
+}
+
+/// `TabItem`'s Fluent header with `FontSize = 14`: 48 high (`TabItemMinHeight`), 12 px either side of its text
+/// (`TabItemHeaderMargin`), and under the selected one's text a 2 px accent line 2 px above its bottom.
+const TAB_HEIGHT: f32 = 48.0;
+const TAB_PAD_X: f32 = 12.0;
+const TAB_TEXT_SIZE: f32 = 14.0;
+/// The tab strip with the 2 px below its items, then `Margin="0,8"` round each tab's content and the
+/// `TabControl`'s `Padding` (`TabItemMargin`, 12 left and right).
+const TAB_STRIP_HEIGHT: f32 = 50.0;
+const TAB_CONTENT_MARGIN_Y: f32 = 8.0;
+const TAB_CONTENT_PAD_X: f32 = 12.0;
+/// `Row` and `Check` in the Options panel: a 150 wide, 40 high `NumericUpDown` 12 px right of its label, a 32 high
+/// `CheckBox`, 10 px between them.
+const OPTION_NUMBER_WIDTH: f32 = 150.0;
+const OPTION_NUMBER_HEIGHT: f32 = 40.0;
+const OPTION_CHECK_HEIGHT: f32 = 32.0;
+const OPTION_ROW_GAP: f32 = 10.0;
+const OPTION_LABEL_GAP: f32 = 12.0;
+/// What the panel adds round a tab's rows below the toolbar: the 6 px spacing, its 1 px border and 12 px padding, the
+/// 28 px title row and 8 px under it, the tab strip, and the content's margins.
+const OPTIONS_PANEL_CHROME: f32 = ERROR_SPACING + 2.0 + 24.0 + CLOSE_SIZE + 8.0 + TAB_STRIP_HEIGHT + 2.0 * TAB_CONTENT_MARGIN_Y;
+/// The bar's height with nothing open: the 40 px toolbar row in the card's 2 px padding and 1 px border.
+const BAR_BASE_HEIGHT: f32 = 46.0;
+/// The panel's width round its rows: the card's and the panel's border and padding, and the tab content's padding.
+const OPTIONS_PANEL_FRAME_X: f32 = CARD_FRAME + 2.0 * (1.0 + 12.0) + 2.0 * TAB_CONTENT_PAD_X;
+
+/// The height of the bar with its Options panel open (`SizeToContent`): the rows of `tab` (`gif` and `native` decide
+/// which number rows Recording has) under the toolbar, and the error line when there is one.
+fn options_bar_height(tab: OptionsTab, gif: bool, native: bool, has_error: bool) -> f32 {
+    let rows = match tab {
+        OptionsTab::Recording => {
+            let numbers = OptionNumber::rows(gif, native).len() as f32 + 1.0;
+            numbers * OPTION_NUMBER_HEIGHT + OPTION_CHECK_HEIGHT + numbers * OPTION_ROW_GAP
+        }
+        OptionsTab::Bar => 3.0 * OPTION_CHECK_HEIGHT + 2.0 * OPTION_ROW_GAP,
+    };
+    let error = if has_error { ERROR_SPACING + ERROR_LINE } else { 0.0 };
+    BAR_BASE_HEIGHT + error + OPTIONS_PANEL_CHROME + rows
+}
+
 /// Result delivered when the pre-recording setup bar finishes (`ShowSetupAsync`).
 #[derive(Clone, Debug)]
 pub struct SetupBarResult {
@@ -616,6 +734,10 @@ pub struct ScreenRecorderBarWindow {
     open_combo: Option<&'static str>,
     camera_tab: CameraTab,
     options_tab: OptionsTab,
+    /// The Options panel's number boxes, their text inputs and `NumericUpDown` values, made each time the panel opens
+    /// (`ShowPanel` builds its content again).
+    option_numbers: Vec<(OptionNumber, Entity<InputState>, NumberBox)>,
+    option_subscriptions: Vec<Subscription>,
     highlighter_view: Option<Entity<MouseHighlighterSettings>>,
     error_message: Option<String>,
     outline: Option<WindowHandle<RegionOutlineWindow>>,
@@ -752,6 +874,8 @@ pub fn open(
                         open_combo: None,
                         camera_tab: CameraTab::Overlay,
                         options_tab: OptionsTab::Recording,
+                        option_numbers: Vec::new(),
+                        option_subscriptions: Vec::new(),
                         highlighter_view: None,
                         error_message: err_layer,
                         outline: None,
@@ -821,6 +945,8 @@ pub fn open(
                 open_combo: None,
                 camera_tab: CameraTab::Overlay,
                 options_tab: OptionsTab::Recording,
+                option_numbers: Vec::new(),
+                option_subscriptions: Vec::new(),
                 highlighter_view: None,
                 error_message: initial_error,
                 outline: None,
@@ -928,15 +1054,16 @@ struct TextMeter<'a> {
     measure: Option<Measure<'a>>,
 }
 
-/// The width of a text at a size.
-type Measure<'a> = Box<dyn Fn(&str, f32) -> f32 + 'a>;
+/// The width of a text at a size, in Regular or (`semibold`) SemiBold.
+type Measure<'a> = Box<dyn Fn(&str, f32, bool) -> f32 + 'a>;
 
 impl<'a> TextMeter<'a> {
     /// Measures in the theme's font (the weight the bar's text has) with the app's text system, which needs no window.
     fn new(cx: &'a App) -> Self {
         let font = sharex_ui::fonts::font(Theme::get(cx).font_family);
+        let bold = gpui::Font { weight: FontWeight::SEMIBOLD, ..font.clone() };
         let shaper = sharex_ui::fonts::Shaper::new(cx);
-        Self { measure: Some(Box::new(move |text, size| shaper.width(text, &font, size))) }
+        Self { measure: Some(Box::new(move |text, size, semibold| shaper.width(text, if semibold { &bold } else { &font }, size))) }
     }
 
     /// No font: every text is estimated (the tests have no window to measure in).
@@ -947,14 +1074,51 @@ impl<'a> TextMeter<'a> {
 
     /// The width of `text` at `size`, rounded up. A measure that gives nothing for text (no font) is the estimate.
     fn width(&self, text: &str, size: f32) -> f32 {
+        self.measured(text, size, false)
+    }
+
+    /// [`TextMeter::width`] in SemiBold. The estimate is wide enough for either weight.
+    fn semibold_width(&self, text: &str, size: f32) -> f32 {
+        self.measured(text, size, true)
+    }
+
+    fn measured(&self, text: &str, size: f32, semibold: bool) -> f32 {
         if text.is_empty() {
             return 0.0;
         }
-        match self.measure.as_ref().map(|measure| measure(text, size)) {
+        match self.measure.as_ref().map(|measure| measure(text, size, semibold)) {
             Some(width) if width.is_finite() && width > 0.0 => width.ceil(),
             _ => estimated_text_width(text, size).ceil(),
         }
     }
+}
+
+/// The width the Options panel needs with `tab` shown (`SizeToContent`; the `TabControl` measures the selected tab's
+/// content, its label column's text unwrapped): the tab headers side by side, or wider, the number rows (a SemiBold
+/// label, 12 px, the 150 px box) and the SemiBold check boxes (20 px box, 8 px, label), in the panel's frame. The bar is
+/// as wide as this when it is wider than the toolbar.
+fn options_panel_width(tab: OptionsTab, gif: bool, native: bool, meter: &TextMeter) -> f32 {
+    let headers: f32 = [tr(m::TaskSettingsWindow_Recording), tr(m::ScreenRecorderBar_Bar)]
+        .iter()
+        .map(|t| 2.0 * TAB_PAD_X + meter.width(t, TAB_TEXT_SIZE))
+        .sum();
+    let check = |t: &str| 28.0 + meter.semibold_width(t, LABEL_SIZE);
+    let content = match tab {
+        OptionsTab::Recording => OptionNumber::rows(gif, native)
+            .iter()
+            .chain(std::iter::once(&OptionNumber::Duration))
+            .map(|n| meter.semibold_width(n.label(), LABEL_SIZE) + OPTION_LABEL_GAP + OPTION_NUMBER_WIDTH)
+            .fold(check(tr(m::TaskSettingsWindow_UseFixedDuration)), f32::max),
+        OptionsTab::Bar => [
+            tr(m::ScreenRecorderBar_ShowBeforeRecording),
+            tr(m::TaskSettingsWindow_ShowRecordingTimer),
+            tr(m::TaskSettingsWindow_ShowRecordingButtonLabels),
+        ]
+        .iter()
+        .map(|t| check(t))
+        .fold(0.0, f32::max),
+    };
+    (headers.max(content) + OPTIONS_PANEL_FRAME_X).ceil()
 }
 
 /// A button of the bar with its margins: its icon, and with labels its text. `state` is the On or Off text of a
@@ -1004,13 +1168,15 @@ fn estimated_bar_width(native: bool, gif: bool, show_labels: bool, highlighter_a
     (bar_control_widths(native, gif, show_labels, highlighter_available, meter).iter().sum::<f32>() + CARD_FRAME).ceil()
 }
 
+/// The bar's height with `active_panel` open, estimated for the device and Mouse highlighter panels. The Options
+/// panel's is worked out from its rows ([`options_bar_height`]); this gives its Recording tab for the FFmpeg recorder.
 fn estimated_bar_height(active_panel: Option<ActivePanel>, has_error: bool) -> f32 {
     let base = match active_panel {
-        None => 46.0,
+        None => BAR_BASE_HEIGHT,
         Some(ActivePanel::SystemAudio | ActivePanel::Microphone) => 210.0,
         Some(ActivePanel::Camera) => 460.0,
         Some(ActivePanel::Highlighter) => 480.0,
-        Some(ActivePanel::Options) => 310.0,
+        Some(ActivePanel::Options) => return options_bar_height(OptionsTab::Recording, false, false, has_error),
     };
     if has_error { base + ERROR_SPACING + ERROR_LINE } else { base }
 }
@@ -1085,6 +1251,11 @@ impl ScreenRecorderBarWindow {
         }
         self.active_panel = Some(panel);
         self.open_combo = None;
+        if panel == ActivePanel::Options {
+            self.make_option_numbers(window, cx);
+        } else {
+            self.drop_option_numbers();
+        }
         if panel == ActivePanel::Highlighter && self.highlighter_view.is_none() {
             let draft_get = self.draft.clone();
             let draft_set = self.draft.clone();
@@ -1112,27 +1283,164 @@ impl ScreenRecorderBarWindow {
         }
         self.active_panel = None;
         self.open_combo = None;
+        self.drop_option_numbers();
         self.resize_for_panel(window, cx);
         cx.notify();
+    }
+
+    /// The Options panel's number boxes over the draft's values (`Number(...)` in `BuildOptionsPanel`). Typing a number
+    /// in range stores it as it is typed (`ValueChanged`); other text stores nothing and stops the spinner until the box
+    /// is left or Enter is pressed.
+    fn make_option_numbers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_option_numbers();
+        let dev_mode = crate::state::AppState::get(cx).config.dev_mode;
+        let capture = self.draft.borrow().capture.clone();
+        let numbers = OptionNumber::rows(self.gif, self.native).iter().copied().chain([OptionNumber::Duration]);
+        for n in numbers {
+            let number = n.number_box(&capture, dev_mode);
+            let state = cx.new(|cx| InputState::new(window, cx).default_value(number.text()));
+            sharex_ui::text_undo::number_box(&state, cx);
+            let subscription = cx.subscribe_in(&state, window, move |this: &mut Self, state, e: &InputEvent, _, cx| match e {
+                InputEvent::Change => {
+                    let text = state.read(cx).value().to_string();
+                    let typed = this.option_number(n).and_then(|b| b.typed(&text));
+                    if let Some(v) = typed {
+                        n.set(&mut this.draft.borrow_mut().capture, v);
+                        let stored = n.get(&this.draft.borrow().capture);
+                        if let Some(b) = this.option_number(n) {
+                            b.stored_here(stored);
+                        }
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    if let Some(b) = this.option_number(n) {
+                        b.entered();
+                    }
+                    cx.notify();
+                }
+                InputEvent::Blur => cx.notify(),
+                _ => {}
+            });
+            self.option_numbers.push((n, state, number));
+            self.option_subscriptions.push(subscription);
+        }
+    }
+
+    fn drop_option_numbers(&mut self) {
+        self.option_numbers.clear();
+        self.option_subscriptions.clear();
+    }
+
+    fn option_number(&mut self, n: OptionNumber) -> Option<&mut NumberBox> {
+        self.option_numbers.iter_mut().find(|(k, _, _)| *k == n).map(|(_, _, b)| b)
+    }
+
+    /// A spinner button (or a screen reader's Increment or Decrement) of `n`'s box: it steps by its increment, in
+    /// decimal as `NumericUpDown` does, unless it is at that end of its range or its typed text was refused.
+    fn step_option_number(&mut self, n: OptionNumber, up: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let dev_mode = crate::state::AppState::get(cx).config.dev_mode;
+        let (_, _, step) = n.range(dev_mode);
+        let Some((_, state, number)) = self.option_numbers.iter_mut().find(|(k, _, _)| *k == n) else { return };
+        let Some((v, text)) = number.spin(up, Decimal::from_f64(step)) else { return };
+        let state = state.clone();
+        n.set(&mut self.draft.borrow_mut().capture, v);
+        let stored = n.get(&self.draft.borrow().capture);
+        if let Some(b) = self.option_number(n) {
+            b.stored_here(stored);
+        }
+        state.set_text(text, window, cx);
+        cx.notify();
+    }
+
+    /// `Row(label, Number(...))`: the SemiBold label, wrapping in the space the 150 px box leaves, 12 px from it.
+    fn option_number_row(&self, n: OptionNumber, enabled: bool, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(px(OPTION_LABEL_GAP))
+            .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(sharex_ui::line_text::wrapping(n.label())));
+        let Some((_, state, number)) = self.option_numbers.iter().find(|(k, _, _)| *k == n) else {
+            return row;
+        };
+        let state = state.clone();
+        sharex_ui::focus::skip_input(&state, !enabled, cx);
+        let dev_mode = crate::state::AppState::get(cx).config.dev_mode;
+        let (min, max, step) = n.range(dev_mode);
+        let view = cx.entity().downgrade();
+        let on_step: Rc<dyn Fn(bool, &mut Window, &mut App)> = Rc::new(move |up, window, cx| {
+            if enabled {
+                let _ = view.update(cx, |this, cx| this.step_option_number(n, up, window, cx));
+            }
+        });
+        // A press on a button takes the focus into the box, as Avalonia's `NumericUpDown` does.
+        let press = |up: bool| {
+            let (on_step, state) = (on_step.clone(), state.clone());
+            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                state.update(cx, |s, cx| s.focus(window, cx));
+                on_step(up, window, cx);
+            }
+        };
+        let spin = sharex_ui::a11y::RangeA11y::new(n.label(), number.value().unwrap_or_else(|| n.get(&self.draft.borrow().capture)), min, max, step);
+        let spin_dirs = (number.can_spin(true), number.can_spin(false));
+        let input = sharex_ui::text_menu::input(
+            sharex_ui::a11y::text_input(form::frame_input(&state), n.label()).text_center().readonly(!enabled),
+            &state,
+        );
+        // A plain `NumericUpDown` takes ShareX's `MinHeight` 40, not a settings window's `NumberBoxHeight`.
+        let mut density = Theme::get(cx).density.clone();
+        density.settings_number_box_height = OPTION_NUMBER_HEIGHT;
+        row.child(
+            spin.apply(div().id(SharedString::from(format!("{}-number", n.key()))), gpui::Role::SpinButton, on_step.clone())
+                .flex_none()
+                .child(form::number_box_spin(n.key(), enabled, spin_dirs, OPTION_NUMBER_WIDTH, input, press(true), press(false), p, &density)),
+        )
+    }
+
+    /// A box shows a value changed elsewhere unless it is being typed in, and its own value once it is left.
+    fn sync_option_numbers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = window.is_window_active();
+        let capture = self.draft.borrow().capture.clone();
+        for (n, state, number) in &mut self.option_numbers {
+            let editing = active && gpui::Focusable::focus_handle(state.read(cx), cx).is_focused(window);
+            if let Some(text) = number.render(n.get(&capture), editing)
+                && state.read(cx).value() != text.as_str()
+            {
+                state.set_text(text, window, cx);
+            }
+        }
     }
 
     /// The width the bar's content wants, before it is held to the screen: its controls (or the open panel's width,
     /// when that is wider).
     fn wanted_width(&self, cx: &App) -> f32 {
         let show_labels = self.draft.borrow().capture.screen_record_show_button_labels;
+        let meter = TextMeter::new(cx);
         estimated_bar_width(
             self.native,
             self.gif,
             show_labels,
             sharex_tools::mouse_highlighter::AVAILABLE,
-            &TextMeter::new(cx),
+            &meter,
         )
         .max(match self.active_panel {
             Some(ActivePanel::Highlighter) => 460.0,
             Some(ActivePanel::Camera) => 420.0,
+            // The Options panel takes the bar's width unless its rows need more, as C#'s does.
+            Some(ActivePanel::Options) => options_panel_width(self.options_tab, self.gif, self.native, &meter),
             Some(_) => 380.0,
             None => 0.0,
         })
+    }
+
+    /// The bar's height (`SizeToContent`): the Options panel's is worked out from its rows, the other panels' are
+    /// estimated.
+    fn wanted_height(&self) -> f32 {
+        let has_error = self.error_message.is_some();
+        match self.active_panel {
+            Some(ActivePanel::Options) => options_bar_height(self.options_tab, self.gif, self.native, has_error),
+            panel => estimated_bar_height(panel, has_error),
+        }
     }
 
     /// The work area and the scale of the screen the bar's top left corner is on (`Screens.ScreenFromPoint(Position)`),
@@ -1161,7 +1469,7 @@ impl ScreenRecorderBarWindow {
 
     fn resize_for_panel(&self, window: &mut Window, cx: &mut App) {
         let wanted_width = self.wanted_width(cx);
-        let height = estimated_bar_height(self.active_panel, self.error_message.is_some());
+        let height = self.wanted_height();
         match crate::platform::window_rect(window) {
             Some((x, y, _, _)) => {
                 let screens = actions_toolbar::screens();
@@ -1745,185 +2053,153 @@ impl ScreenRecorderBarWindow {
         div().flex().flex_col().gap(px(8.0)).child(tabs).child(body)
     }
 
+    /// `BuildOptionsPanel`: a `TabControl` with Recording (the number rows, Use fixed duration and Duration) and Bar
+    /// (three check boxes), each tab's rows 10 px apart in `Margin="0,8"`.
     fn render_options_panel(&self, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
         let capture = self.draft.borrow().capture.clone();
         let tabs = div()
+            .h(px(TAB_STRIP_HEIGHT))
             .flex()
-            .gap(px(6.0))
-            .child(self.tab_button(
+            .items_start()
+            .child(self.fluent_tab(
                 "sr-bar-opt-tab-rec",
                 tr(m::TaskSettingsWindow_Recording),
                 self.options_tab == OptionsTab::Recording,
                 p,
-                cx.listener(|this, _, _, cx| {
-                    this.options_tab = OptionsTab::Recording;
-                    cx.notify();
-                }),
+                cx.listener(|this, _, window, cx| this.select_options_tab(OptionsTab::Recording, window, cx)),
             ))
-            .child(self.tab_button(
+            .child(self.fluent_tab(
                 "sr-bar-opt-tab-bar",
                 tr(m::ScreenRecorderBar_Bar),
                 self.options_tab == OptionsTab::Bar,
                 p,
-                cx.listener(|this, _, _, cx| {
-                    this.options_tab = OptionsTab::Bar;
-                    cx.notify();
-                }),
+                cx.listener(|this, _, window, cx| this.select_options_tab(OptionsTab::Bar, window, cx)),
             ));
+
+        // `Check(...)`: a plain `CheckBox` under ShareX's style, SemiBold, 32 high with no margin.
+        let check = |id: &'static str, label: &'static str, value: bool, set: fn(&mut TaskSettingsCapture, bool), resize: bool, cx: &mut Context<Self>| {
+            let entity = cx.entity().downgrade();
+            form::check_box(id, label, value, true, p, move |checked, window, cx| {
+                let _ = entity.update(cx, |this, cx| {
+                    set(&mut this.draft.borrow_mut().capture, checked);
+                    if resize {
+                        this.resize_for_panel(window, cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .font_weight(FontWeight::SEMIBOLD)
+            .my(px(0.0))
+        };
 
         let body = match self.options_tab {
             OptionsTab::Recording => {
-                let mut col = div().flex().flex_col().gap(px(8.0));
-                if self.gif {
-                    col = col.child(self.stepper_row(
-                        "sr-bar-gif-fps",
-                        tr(m::TaskSettingsWindow_GIFFPS),
-                        format!("{}", capture.gif_fps),
-                        true,
-                        p,
-                        cx.listener(|this, _, _, cx| {
-                            let c = &mut this.draft.borrow_mut().capture;
-                            c.gif_fps = (c.gif_fps - 1).clamp(1, 30);
-                            cx.notify();
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            let c = &mut this.draft.borrow_mut().capture;
-                            c.gif_fps = (c.gif_fps + 1).clamp(1, 30);
-                            cx.notify();
-                        }),
-                    ));
-                } else {
-                    col = col.child(self.stepper_row(
-                        "sr-bar-rec-fps",
-                        tr(m::TaskSettingsWindow_ScreenRecordingFPS),
-                        format!("{}", capture.screen_record_fps),
-                        true,
-                        p,
-                        cx.listener(|this, _, _, cx| {
-                            let c = &mut this.draft.borrow_mut().capture;
-                            c.screen_record_fps = (c.screen_record_fps - 1).clamp(1, 120);
-                            cx.notify();
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            let c = &mut this.draft.borrow_mut().capture;
-                            c.screen_record_fps = (c.screen_record_fps + 1).clamp(1, 120);
-                            cx.notify();
-                        }),
-                    ));
-                    if self.native {
-                        col = col.child(self.stepper_row(
-                            "sr-bar-rec-bitrate",
-                            tr(m::TaskSettingsWindow_NativeRecorderBitrate),
-                            format!("{}", capture.screen_record_video_bitrate),
-                            true,
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                let c = &mut this.draft.borrow_mut().capture;
-                                c.screen_record_video_bitrate =
-                                    (c.screen_record_video_bitrate - 500).clamp(100, 200_000);
-                                cx.notify();
-                            }),
-                            cx.listener(|this, _, _, cx| {
-                                let c = &mut this.draft.borrow_mut().capture;
-                                c.screen_record_video_bitrate =
-                                    (c.screen_record_video_bitrate + 500).clamp(100, 200_000);
-                                cx.notify();
-                            }),
-                        ));
-                    }
+                let mut col = div().flex().flex_col().gap(px(OPTION_ROW_GAP));
+                for &n in OptionNumber::rows(self.gif, self.native) {
+                    col = col.child(self.option_number_row(n, true, p, cx));
                 }
-                let entity = cx.entity().downgrade();
-                col = col
-                    .child(form::check_box(
-                        "sr-bar-fixed-dur",
-                        tr(m::TaskSettingsWindow_UseFixedDuration),
-                        capture.screen_record_fixed_duration,
-                        true,
-                        p,
-                        move |checked, _, cx| {
-                            let _ = entity.update(cx, |this, cx| {
-                                this.draft.borrow_mut().capture.screen_record_fixed_duration =
-                                    checked;
-                                cx.notify();
-                            });
-                        },
-                    ))
-                    .child(self.stepper_row(
-                        "sr-bar-dur-secs",
-                        tr(m::TaskSettingsWindow_DurationSeconds),
-                        sharex_core::locale::decimal(f64::from(capture.screen_record_duration), 1),
-                        capture.screen_record_fixed_duration,
-                        p,
-                        cx.listener(|this, _, _, cx| {
-                            let c = &mut this.draft.borrow_mut().capture;
-                            c.screen_record_duration =
-                                ((c.screen_record_duration - 1.0) * 10.0).round() / 10.0;
-                            c.screen_record_duration = c.screen_record_duration.clamp(0.1, 86400.0);
-                            cx.notify();
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            let c = &mut this.draft.borrow_mut().capture;
-                            c.screen_record_duration =
-                                ((c.screen_record_duration + 1.0) * 10.0).round() / 10.0;
-                            c.screen_record_duration = c.screen_record_duration.clamp(0.1, 86400.0);
-                            cx.notify();
-                        }),
-                    ));
-                col
+                col.child(check(
+                    "sr-bar-fixed-dur",
+                    tr(m::TaskSettingsWindow_UseFixedDuration),
+                    capture.screen_record_fixed_duration,
+                    |c, v| c.screen_record_fixed_duration = v,
+                    false,
+                    cx,
+                ))
+                .child(self.option_number_row(OptionNumber::Duration, capture.screen_record_fixed_duration, p, cx))
             }
-            OptionsTab::Bar => {
-                let e1 = cx.entity().downgrade();
-                let e2 = cx.entity().downgrade();
-                let e3 = cx.entity().downgrade();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(form::check_box(
-                        "sr-bar-show-before",
-                        tr(m::ScreenRecorderBar_ShowBeforeRecording),
-                        capture.screen_record_show_bar,
-                        true,
-                        p,
-                        move |checked, _, cx| {
-                            let _ = e1.update(cx, |this, cx| {
-                                this.draft.borrow_mut().capture.screen_record_show_bar = checked;
-                                cx.notify();
-                            });
-                        },
-                    ))
-                    .child(form::check_box(
-                        "sr-bar-show-timer",
-                        tr(m::TaskSettingsWindow_ShowRecordingTimer),
-                        capture.screen_record_show_timer,
-                        true,
-                        p,
-                        move |checked, _, cx| {
-                            let _ = e2.update(cx, |this, cx| {
-                                this.draft.borrow_mut().capture.screen_record_show_timer = checked;
-                                cx.notify();
-                            });
-                        },
-                    ))
-                    .child(form::check_box(
-                        "sr-bar-show-labels",
-                        tr(m::TaskSettingsWindow_ShowRecordingButtonLabels),
-                        capture.screen_record_show_button_labels,
-                        true,
-                        p,
-                        move |checked, window, cx| {
-                            let _ = e3.update(cx, |this, cx| {
-                                this.draft.borrow_mut().capture.screen_record_show_button_labels =
-                                    checked;
-                                this.resize_for_panel(window, cx);
-                                cx.notify();
-                            });
-                        },
-                    ))
-            }
+            OptionsTab::Bar => div()
+                .flex()
+                .flex_col()
+                .gap(px(OPTION_ROW_GAP))
+                .child(check(
+                    "sr-bar-show-before",
+                    tr(m::ScreenRecorderBar_ShowBeforeRecording),
+                    capture.screen_record_show_bar,
+                    |c, v| c.screen_record_show_bar = v,
+                    false,
+                    cx,
+                ))
+                .child(check(
+                    "sr-bar-show-timer",
+                    tr(m::TaskSettingsWindow_ShowRecordingTimer),
+                    capture.screen_record_show_timer,
+                    |c, v| c.screen_record_show_timer = v,
+                    false,
+                    cx,
+                ))
+                // `BuildBar()`: the toolbar is laid out again with or without its labels.
+                .child(check(
+                    "sr-bar-show-labels",
+                    tr(m::TaskSettingsWindow_ShowRecordingButtonLabels),
+                    capture.screen_record_show_button_labels,
+                    |c, v| c.screen_record_show_button_labels = v,
+                    true,
+                    cx,
+                )),
         };
 
-        div().flex().flex_col().gap(px(8.0)).child(tabs).child(body)
+        div()
+            .flex()
+            .flex_col()
+            .child(tabs)
+            .child(div().px(px(TAB_CONTENT_PAD_X)).py(px(TAB_CONTENT_MARGIN_Y)).child(body))
+    }
+
+    /// Another tab of the Options panel: the bar takes that tab's size (`SizeToContent`), keeping its top left corner.
+    fn select_options_tab(&mut self, tab: OptionsTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.options_tab == tab {
+            return;
+        }
+        self.options_tab = tab;
+        self.resize_for_panel(window, cx);
+        cx.notify();
+    }
+
+    /// A Fluent `TabItem` header (`FontSize = 14`): 48 high, its text 12 px in from each side, in
+    /// `TabItemHeaderForegroundSelected` (the base colour) when selected, otherwise `...Unselected` (the base colour at
+    /// 0x99) and `...UnselectedPointerOver` (at 0xCC) under the pointer, over a transparent background. The selected one
+    /// has the accent line (`TabItemHeaderSelectedPipeFill`, 2 px) under its text, 2 px above its bottom.
+    fn fluent_tab(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        selected: bool,
+        p: &Palette,
+        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> gpui::Stateful<gpui::Div> {
+        let base = p.text_strong;
+        let text = if selected { base } else { Rgba8 { a: 0x99, ..base } };
+        let hover = Rgba8 { a: 0xCC, ..base };
+        // The header is string content, drawn in Inter by the `ContentPresenter` and centred in the whole item as
+        // Avalonia rounds it (its line up to whole pixels, the offset to the nearest: 17 px at 16 px down at 100%,
+        // where GPUI's centring puts it a pixel higher); the line lies over the item's bottom.
+        let scale = sharex_ui::border::scale();
+        let line = sharex_ui::layout_round::round_up(TAB_TEXT_SIZE * sharex_ui::fonts::INTER_LINE_HEIGHT, scale);
+        let top = sharex_ui::layout_round::center(TAB_HEIGHT, line, scale);
+        sharex_ui::content_text(sharex_ui::a11y::button(div().id(id), label))
+            .relative()
+            .h(px(TAB_HEIGHT))
+            .px(px(TAB_PAD_X))
+            .pt(px(top))
+            .cursor_pointer()
+            .text_size(px(TAB_TEXT_SIZE))
+            .text_color(hsla(text))
+            .when(!selected, |d| d.hover(move |s| s.text_color(hsla(hover))))
+            .child(div().h(px(line)).line_height(px(line)).whitespace_nowrap().child(label))
+            .when(selected, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(TAB_PAD_X))
+                        .right(px(TAB_PAD_X))
+                        .bottom(px(2.0))
+                        .h(px(2.0))
+                        .rounded(px(1.0))
+                        .bg(hsla(p.accent)),
+                )
+            })
+            .on_click(on_click)
     }
 
     fn tab_button(
@@ -2054,6 +2330,7 @@ impl ScreenRecorderBarWindow {
 impl Render for ScreenRecorderBarWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
+        self.sync_option_numbers(window, cx);
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let capture = self.draft.borrow().capture.clone();
@@ -2585,6 +2862,62 @@ mod tests {
         // C#'s bar with the error line was 70 px high on Windows at 100% (46 + 6 spacing + an 18 px line).
         assert_eq!(estimated_bar_height(None, true), 70.0);
         assert!(estimated_bar_height(Some(ActivePanel::Options), true) > estimated_bar_height(Some(ActivePanel::Options), false));
+    }
+
+    /// C#'s bar with the Options panel open (Windows, 100%): 344 x 312 for a GIF on the Recording tab and 296 on the
+    /// Bar tab. The native recorder adds the bitrate row (40 + 10); the error line adds 6 + 18 as it does without it.
+    #[test]
+    fn the_options_panel_is_as_high_as_its_rows() {
+        assert_eq!(options_bar_height(OptionsTab::Recording, true, false, false), 312.0);
+        assert_eq!(options_bar_height(OptionsTab::Recording, true, true, false), 312.0);
+        assert_eq!(options_bar_height(OptionsTab::Bar, true, false, false), 296.0);
+        assert_eq!(options_bar_height(OptionsTab::Recording, false, false, false), 312.0);
+        assert_eq!(options_bar_height(OptionsTab::Recording, false, true, false), 362.0);
+        assert_eq!(options_bar_height(OptionsTab::Recording, false, true, true), 386.0);
+    }
+
+    /// The panel keeps the toolbar's width when its rows fit in it (344 for the GIF bar, as C#'s), and is wider only
+    /// when a label needs it.
+    #[test]
+    fn the_options_panel_needs_no_more_than_its_rows() {
+        english();
+        let meter = estimate();
+        // The estimate (8 px a character) is wider than Inter, so these are upper bounds of what the font gives.
+        let recording = options_panel_width(OptionsTab::Recording, true, false, &meter);
+        let bar = options_panel_width(OptionsTab::Bar, true, false, &meter);
+        assert!(recording > OPTIONS_PANEL_FRAME_X + OPTION_LABEL_GAP + OPTION_NUMBER_WIDTH);
+        assert!(bar > OPTIONS_PANEL_FRAME_X + 28.0);
+        // The row of the longest label ("Duration (seconds):", 19 characters) decides the Recording tab.
+        let duration = (estimated_text_width(tr(m::TaskSettingsWindow_DurationSeconds), LABEL_SIZE).ceil()
+            + OPTION_LABEL_GAP
+            + OPTION_NUMBER_WIDTH
+            + OPTIONS_PANEL_FRAME_X)
+            .ceil();
+        assert_eq!(recording, duration);
+    }
+
+    /// `NumericUpDown` shows `Value.ToString()`: the duration (a `float`) of 3 is `3`, not `3.0`, and steps by 0.1;
+    /// the FPS boxes take whole numbers and stop at their ends.
+    #[test]
+    fn the_option_numbers_show_and_step_as_csharps_do() {
+        let capture = TaskSettingsCapture::default();
+        let mut duration = OptionNumber::Duration.number_box(&capture, false);
+        assert_eq!(duration.text(), "3");
+        assert_eq!(duration.spin(true, Decimal::from_f64(0.1)).map(|(_, t)| t), Some("3.1".to_string()));
+        let mut fps = OptionNumber::GifFps.number_box(&capture, false);
+        assert_eq!(fps.text(), "15");
+        let mut c = capture.clone();
+        OptionNumber::GifFps.set(&mut c, 30.0);
+        let mut top = OptionNumber::GifFps.number_box(&c, false);
+        assert!(!top.can_spin(true));
+        assert!(OptionNumber::GifFps.number_box(&c, true).can_spin(true));
+        assert_eq!(fps.typed("20.7"), Some(20.7));
+        OptionNumber::GifFps.set(&mut c, 20.7);
+        assert_eq!(c.gif_fps, 20);
+        assert_eq!(top.spin(false, Decimal::from_f64(1.0)).map(|(v, _)| v), Some(29.0));
+        assert_eq!(OptionNumber::rows(true, true), &[OptionNumber::GifFps]);
+        assert_eq!(OptionNumber::rows(false, true), &[OptionNumber::Fps, OptionNumber::Bitrate]);
+        assert_eq!(OptionNumber::rows(false, false), &[OptionNumber::Fps]);
     }
 
     #[test]
