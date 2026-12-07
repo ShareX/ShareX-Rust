@@ -8,8 +8,10 @@ mod windows_thumbnail;
 mod windows_drag;
 #[cfg(windows)]
 mod windows_drop;
-#[cfg(any(windows, target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(windows, target_os = "linux", target_os = "freebsd", target_os = "macos"))]
 mod drop_queue;
+#[cfg(target_os = "macos")]
+mod macos_drop;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod linux_drop;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -247,8 +249,8 @@ pub(crate) fn start_file_drag(
 }
 
 /// Puts ShareX's drop target, which reads text as well as files, on `window` ([`crate::drop_target::register`]).
-/// Windows, and X11 and Wayland for text through GPUI's Linux platform (`linux_drop`); elsewhere GPUI's file drops
-/// stay and this returns `false`.
+/// Windows; X11 and Wayland for text through GPUI's Linux platform (`linux_drop`); macOS for text through a subclass
+/// of GPUI's window (`macos_drop`). Elsewhere GPUI's file drops stay and this returns `false`.
 pub(crate) fn register_drop_target(
     window: &gpui::Window,
     cx: &mut gpui::App,
@@ -262,7 +264,11 @@ pub(crate) fn register_drop_target(
     {
         linux_drop::register_drop_target(window, cx, on_event)
     }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_drop::register_drop_target(window, cx, on_event)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd", target_os = "macos")))]
     {
         let _ = (window, cx, on_event);
         false
