@@ -735,6 +735,13 @@ fn youtube_visibility_names() -> Vec<SharedString> {
     YouTubeVideoPrivacy::ALL.iter().map(|v| SharedString::from(sharex_l10n::enum_description("YouTubeVideoPrivacy", v.name(), v.name()))).collect()
 }
 
+/// `InputBoxWindow`'s `Width` and `Height`.
+const INPUT_BOX_SIZE: (f32, f32) = (520.0, 120.0);
+/// `InputBoxWindow`'s `MinWidth`.
+const INPUT_BOX_MIN_WIDTH: f32 = 384.0;
+/// `InputBoxWindow`'s `MaxWidth`.
+const INPUT_BOX_MAX_WIDTH: f32 = 1000.0;
+
 /// Formats the window title for `InputBoxWindow` (`ShareX - {0}`), using `"Input"` when empty.
 fn input_box_display_title(title: &str) -> &str {
     if title.trim().is_empty() { tr(h::InputBoxWindow_Default_title) } else { title }
@@ -1184,7 +1191,9 @@ fn open_prompt(req: PromptRequest, cx: &mut App) {
     let opened = Arc::new(AtomicBool::new(false));
     let (title, width, height, min_w, min_h, resizable, reply_handle) = match &req {
         PromptRequest::InputBox { title, reply, .. } => {
-            (input_box_window_title(title), 520.0, 180.0, 384.0, 120.0, false, PromptReply::Value(Arc::new(Mutex::new(Some(reply.clone())))))
+            // `InputBoxWindow.axaml`: 520 x 120, the width 384 to 1000 and the height fixed (`MinHeight` = `MaxHeight`).
+            let (w, h) = INPUT_BOX_SIZE;
+            (input_box_window_title(title), w, h, INPUT_BOX_MIN_WIDTH, h, true, PromptReply::Value(Arc::new(Mutex::new(Some(reply.clone())))))
         }
         PromptRequest::Select { values, reply } => {
             // `SizeToContent="WidthAndHeight"`, `CanResize="False"`, `CenterScreen`.
@@ -1222,9 +1231,21 @@ fn open_prompt(req: PromptRequest, cx: &mut App) {
     let opened_for_view = opened.clone();
     // `ParserSelectWindow` is `Topmost="True"`.
     let topmost = matches!(req, PromptRequest::Select { .. });
+    let input_box = matches!(req, PromptRequest::InputBox { .. });
     let result = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         if topmost {
+            crate::platform::set_topmost(window, true);
+        }
+        if input_box {
+            // `InputBoxWindow`: `MaxWidth="1000"`, `MaxHeight="120"`, `CanMaximize="False"`, and, shown with no owner,
+            // `ShowInTaskbar="False"` (a window without an owner needs a hidden one on Windows) and `Topmost="True"`.
+            sharex_ui::set_max_size(window, INPUT_BOX_MAX_WIDTH, INPUT_BOX_SIZE.1);
+            sharex_ui::native::disable_maximize(window);
+            if let Some(hidden) = sharex_ui::native::hidden_owner() {
+                sharex_ui::native::set_owner(window, hidden);
+            }
+            sharex_ui::native::hide_from_taskbar(sharex_ui::native::native_handle(window));
             crate::platform::set_topmost(window, true);
         }
         cx.new(|cx| PromptDialog::new(req, reply_for_view, opened_for_view, window, cx))
@@ -1434,8 +1455,9 @@ impl PromptDialog {
     fn body(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let hover = hsla(p.control_background_hover);
         match &self.body {
-            PromptBody::InputBox { input: state, state: prompt } => card(p)
-                .p(px(12.0))
+            // `InputBoxWindow.axaml`: the text box straight on the window's background, `MinHeight="36"`.
+            PromptBody::InputBox { input: state, state: prompt } => div()
+                .flex_none()
                 .child(
                     content_text(div())
                         .h(px(36.0))
@@ -1450,7 +1472,7 @@ impl PromptDialog {
                         .font_weight(FontWeight::NORMAL)
                         .child(sharex_ui::text_menu::frame(true))
                         .child(sharex_ui::form::focused_text_box(&gpui::Focusable::focus_handle(state, cx), true, p))
-                        // Named after the title above it (D034).
+                        // Named after the title, now only in the title bar (D034).
                         .child(div().flex_1().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(input(state), prompt.display_title().to_string()), state))),
                 )
                 .into_any_element(),
@@ -1779,11 +1801,18 @@ impl PromptDialog {
         let mut row = div().flex_none().px(px(18.0)).pb(px(18.0)).flex().items_center().gap(px(7.0));
         match &self.body {
             PromptBody::InputBox { state, .. } => {
+                // `InputBoxWindow.axaml`: right-aligned OK (primary, `IsDefault`) then Cancel (`IsCancel`), `Button.compact`
+                // (MinWidth 96), Spacing 7; 40 high like ShareX's other buttons (measured on the C# window: its MinHeight 32
+                // doesn't lower them).
                 let (ok, cancel) = state.buttons.unwrap_or((tr(h::MyMessageBox_MyMessageBox_OK), tr(h::MyMessageBox_MyMessageBox_Cancel)));
-                row = row
-                    .child(div().flex_1())
-                    .child(content_text(dialog_button("cancel", cancel, 96.0, false, true, p)).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))))
-                    .child(content_text(dialog_button("ok", ok, 96.0, true, true, p)).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))));
+                row = div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(7.0))
+                    .child(content_text(dialog_button("ok", ok, 96.0, true, true, p)).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))))
+                    .child(content_text(dialog_button("cancel", cancel, 96.0, false, true, p)).on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))));
             }
             // Not drawn: `ParserSelectWindow` has no button row.
             PromptBody::Select(_) => {}
@@ -1838,14 +1867,16 @@ impl Render for PromptDialog {
         sharex_ui::border::set_scale(window);
         let theme = Theme::get(cx);
         let (p, font_family, line_height) = (theme.palette.clone(), theme.font_family, theme.line_height);
-        // `EmailWindow` and `YouTubeVideoOptionsWindow` have no banner header: a card and the button row, 16 in.
+        // `EmailWindow`, `YouTubeVideoOptionsWindow` and `InputBoxWindow` have no banner header: their content (a card,
+        // or the input box's text box) and the button row, 16 in and 12 apart.
         let is_email = matches!(self.body, PromptBody::Email { .. } | PromptBody::YouTube { .. });
-        let fits_content = matches!(self.body, PromptBody::InputBox { .. });
+        let is_input_box = matches!(self.body, PromptBody::InputBox { .. });
         let content = if matches!(self.body, PromptBody::Select(_)) {
             // `ParserSelectWindow` is only its buttons: no header and no Cancel or OK.
             div().relative().size_full().child(self.body(&p, window, cx))
-        } else if is_email {
-            // `EmailWindow.axaml` has no top banner header: just Margin="16", RowSpacing="12", card + button row.
+        } else if is_email || is_input_box {
+            // `Margin="16"`, `RowSpacing="12"`: the content then the button row. The input box's rows are both `Auto`, so
+            // they sit at the top of its 120 high window.
             div()
                 .relative()
                 .size_full()
@@ -1860,11 +1891,10 @@ impl Render for PromptDialog {
                 .relative()
                 .flex()
                 .flex_col()
-                .when(!fits_content, |d| d.size_full())
+                .size_full()
                 .child(self.header(&p, cx))
                 .child(self.body(&p, window, cx))
                 .child(self.footer(&p, cx))
-                .when(fits_content, |d| d.child(sharex_ui::dialog::size_to_content()))
         };
         div()
             .id("custom-prompt-dialog")
@@ -1952,6 +1982,22 @@ mod tests {
         assert_eq!(input_box_window_title("Token"), "ShareX - Token");
         assert_eq!(InputPromptState::fallback("abc"), Some("abc".to_string()));
         assert_eq!(InputPromptState::fallback(""), Some(String::new()));
+    }
+
+    #[test]
+    fn input_box_window_size_follows_the_csharp_xaml() {
+        let xaml = include_str!("../../../legacy/ShareX.HelpersLib/Presentation/InputBox/InputBoxWindow.axaml");
+        // The window's own attributes come first in the file, before the text box's `MinHeight`.
+        let attr = |name: &str| -> f32 {
+            let key = format!(" {name}=\"");
+            let start = xaml.find(&key).unwrap_or_else(|| panic!("{name} not in InputBoxWindow.axaml")) + key.len();
+            xaml[start..].split('"').next().unwrap().parse().unwrap()
+        };
+        assert_eq!((attr("Width"), attr("Height")), INPUT_BOX_SIZE);
+        assert_eq!(attr("MinWidth"), INPUT_BOX_MIN_WIDTH);
+        assert_eq!(attr("MaxWidth"), INPUT_BOX_MAX_WIDTH);
+        // The height is fixed: the window opens with it as its minimum and gets it as its maximum.
+        assert_eq!((attr("MinHeight"), attr("MaxHeight")), (INPUT_BOX_SIZE.1, INPUT_BOX_SIZE.1));
     }
 
     #[test]

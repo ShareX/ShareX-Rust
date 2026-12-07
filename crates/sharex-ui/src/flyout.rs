@@ -2027,7 +2027,7 @@ const SUBMENU_CHEVRON_PATH: [(f32, f32); 6] = [(1.0, 0.0), (10.0, 10.0), (1.0, 2
 
 /// The chevron of a menu item with a submenu: Fluent's path filled in `color`, 8x16, as a path rather than an icon
 /// image so its strokes come out as Avalonia's (#1123: the icon's ink was 6x11 where the reference's is 8x16).
-fn submenu_chevron(color: Rgba8) -> impl IntoElement {
+pub(crate) fn submenu_chevron(color: Rgba8) -> impl IntoElement {
     gpui::canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {

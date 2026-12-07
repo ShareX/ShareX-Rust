@@ -523,6 +523,25 @@ pub(crate) fn fixed_motif_hints(framed: bool, minimizable: bool) -> [u32; 5] {
     [1 | 2, functions, decorations, 0, 0]
 }
 
+/// Gives the window a maximum size (device pixels) in its size hints (`PMaxSize`), as Avalonia's `UpdateSizeHints` does
+/// for `MaxWidth` and `MaxHeight`; what else the hints say (GPUI's minimum size, a place asked for) is kept. Returns
+/// whether the window is an X window.
+pub fn set_max_size(window: &Window, size: (i32, i32)) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    let mut hints = WmSizeHints::get_normal_hints(&x.conn, id).ok().and_then(|c| c.reply().ok()).flatten().unwrap_or_default();
+    hints.max_size = Some(max_size_hint(hints.min_size, size));
+    if hints.set_normal_hints(&x.conn, id).is_err() || x.conn.flush().is_err() {
+        log::warn!("setting the maximum size of X window {id:#x} failed");
+    }
+    true
+}
+
+/// The maximum size hint for `max`, never below the minimum size the hints already give.
+pub(crate) fn max_size_hint(min: Option<(i32, i32)>, max: (i32, i32)) -> (i32, i32) {
+    let (min_w, min_h) = min.unwrap_or((0, 0));
+    (max.0.max(min_w), max.1.max(min_h))
+}
+
 /// Whether the window was opened as one that can't be resized ([`fixed_size_open`]).
 fn is_fixed(x: &X, id: u32) -> bool {
     x.fixed.lock().is_ok_and(|f| f.contains_key(&id))
@@ -1191,6 +1210,14 @@ mod tests {
         // A PointerRoot focus from before is given back as it was.
         assert!(gives_keyboard_back(overlay, overlay, root, 1));
         assert!(!gives_keyboard_back(1, overlay, root, 1));
+    }
+
+    #[test]
+    fn a_maximum_size_never_goes_below_the_minimum() {
+        assert_eq!(max_size_hint(Some((384, 120)), (1000, 120)), (1000, 120));
+        assert_eq!(max_size_hint(Some((480, 150)), (1250, 150)), (1250, 150));
+        assert_eq!(max_size_hint(Some((500, 200)), (400, 120)), (500, 200));
+        assert_eq!(max_size_hint(None, (1000, 120)), (1000, 120));
     }
 
     #[test]
