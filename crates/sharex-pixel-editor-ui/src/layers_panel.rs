@@ -87,6 +87,12 @@ fn percent(opacity: i32) -> String {
     format!("{}%", opacity * 100 / 255)
 }
 
+/// The slider's value: the active layer's opacity. `Refresh` leaves the Avalonia slider alone with no active layer, so
+/// it keeps its default, 0 (thumb at the far left), and its text is empty.
+fn slider_opacity(active: Option<(BlendMode, i32)>) -> i32 {
+    active.map_or(0, |(_, opacity)| opacity)
+}
+
 impl PixelEditorWindow {
     /// `CommitOpacity`: one history state per opacity drag.
     /// Ends an opacity drag and records its change before the sprite changes or goes: later moves change nothing.
@@ -245,7 +251,7 @@ impl PixelEditorWindow {
         let blend = controls::combo_box_fluent("px-layers-blend", blend_name, 96.0)
             .when(active.is_none(), |d| d.opacity(0.4))
             .when_some(active, |d, (current, _)| d.on_click(cx.listener(move |v, e: &gpui::ClickEvent, window, cx| v.open_blend_list(e.position(), current, window, cx))));
-        let opacity = active.map_or(255, |(_, o)| o);
+        let opacity = slider_opacity(active);
         let focus = self.layers_panel.slider_focus.get_or_insert_with(|| cx.focus_handle()).clone();
         if self.layers_panel.slider_blur.is_none() {
             self.layers_panel.slider_blur = Some(cx.on_blur(&focus, window, |v, _, _| v.record_opacity()));
@@ -424,12 +430,10 @@ impl PixelEditorWindow {
                     .children(drop_line),
             )
             .vertical_scroll_bar(&list_scroll, cx);
-        let host = self.command_host();
-        let button = |this: &Self, key: &'static str, id: &'static str, cx: &mut Context<Self>| {
+        let button = |key: &'static str, id: &'static str, cx: &mut Context<Self>| {
             let text = commands::get(id).map(|c| c.text().replace("...", "")).unwrap_or_default();
             controls::icon_button(gpui::SharedString::from(format!("px-layers-{id}")), text.clone(), key, 16.0, (28.0, 26.0), false)
                 .tip_styled(text, chrome::tooltip_style())
-                .when(!commands::can_execute(id, &this.editor, host), |d| d.opacity(0.4))
                 .on_click(cx.listener(move |v, _, window, cx| v.execute(id, window, cx)))
         };
         let bar = div()
@@ -441,13 +445,13 @@ impl PixelEditorWindow {
             .justify_end()
             .pr(px(4.0))
             .gap(px(1.0))
-            .child(button(self, icons::NEW_LAYER, "layer.new", cx))
-            .child(button(self, icons::NEW_GROUP, "layer.newGroup", cx))
-            .child(button(self, icons::DUPLICATE, "layer.duplicate", cx))
-            .child(button(self, icons::MERGE_DOWN, "layer.mergeDown", cx))
-            .child(button(self, icons::ARROW_UP, "layer.moveUp", cx))
-            .child(button(self, icons::ARROW_DOWN, "layer.moveDown", cx))
-            .child(button(self, icons::TRASH, "layer.delete", cx));
+            .child(button(icons::NEW_LAYER, "layer.new", cx))
+            .child(button(icons::NEW_GROUP, "layer.newGroup", cx))
+            .child(button(icons::DUPLICATE, "layer.duplicate", cx))
+            .child(button(icons::MERGE_DOWN, "layer.mergeDown", cx))
+            .child(button(icons::ARROW_UP, "layer.moveUp", cx))
+            .child(button(icons::ARROW_DOWN, "layer.moveDown", cx))
+            .child(button(icons::TRASH, "layer.delete", cx));
         // While a row is dragged, or the opacity was changed, the window hears the pointer to end it.
         let tracking = (self.layers_panel.drag.is_some() || self.layers_panel.opacity_changed).then(|| {
             let view = cx.entity().downgrade();
@@ -501,5 +505,12 @@ mod tests {
         assert_eq!(drop_slot(-40.0, 3), 0);
         assert_eq!(percent(128), "50%");
         assert_eq!(percent(254), "99%");
+    }
+
+    #[test]
+    fn the_slider_sits_at_zero_with_no_active_layer() {
+        assert_eq!(slider_opacity(None), 0);
+        assert_eq!(slider_opacity(Some((BlendMode::Normal, 255))), 255);
+        assert_eq!(slider_opacity(Some((BlendMode::Multiply, 64))), 64);
     }
 }
