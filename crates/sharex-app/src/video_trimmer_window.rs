@@ -78,13 +78,13 @@ pub(crate) fn clamp_end(value: f64, start: f64, duration: f64) -> f64 {
 }
 
 /// `VideoTrimmer_PlaybackError` with the player's reason, shared with the Video player. The reference text names
-/// Windows and its media components, which is right on Windows only: Linux plays through FFmpeg, and elsewhere there is
-/// no player yet (D129). The reason is a clause (`video playback is not available on this system yet`) after the text's
+/// Windows and its media components, which is right on Windows only: Linux and macOS play through FFmpeg, and elsewhere
+/// there is no player yet (D129). The reason is a clause (`video playback is not available on this system yet`) after the text's
 /// full stop, so it starts a sentence of its own.
 pub(crate) fn playback_error(message: &str) -> String {
     let text = match std::env::consts::OS {
         "windows" => tr(t::VideoTrimmer_PlaybackError),
-        "linux" => tr(t::VideoTrimmer_PlaybackErrorFFmpeg),
+        "linux" | "macos" => tr(t::VideoTrimmer_PlaybackErrorFFmpeg),
         _ => tr(t::VideoTrimmer_PlaybackErrorOther),
     };
     text.replace("{0}", &sharex_core::text::sentence(message))
@@ -932,6 +932,6 @@ mod tests {
         let text = playback_error("the reason");
         assert!(text.ends_with(". The reason"), "{text}");
         assert_eq!(text.contains("Windows"), std::env::consts::OS == "windows", "{text}");
-        assert_eq!(text.contains("FFmpeg"), std::env::consts::OS == "linux", "{text}");
+        assert_eq!(text.contains("FFmpeg"), matches!(std::env::consts::OS, "linux" | "macos"), "{text}");
     }
 }

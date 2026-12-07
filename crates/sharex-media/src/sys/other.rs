@@ -1,4 +1,4 @@
-//! No playback backend yet on macOS (AVFoundation is planned, or the Linux FFmpeg backend with a Core Audio output).
+//! No playback backend on systems other than Windows, Linux and macOS.
 
 use crate::{Frame, Status};
 use anyhow::{bail, Result};

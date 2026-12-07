@@ -1,16 +1,17 @@
-//! Linux: the FFmpeg executable ShareX already needs (screen recording, the trimmer's export) decodes, and PulseAudio's
-//! simple API ([`super::pulse`]) plays the sound. C# ShareX has no player on Linux (`WindowsMediaPlayer.LoadAsync`
-//! throws `PlatformNotSupportedException`); this goes further so the Video player and the Video trimmer work there.
+//! Linux and macOS: the FFmpeg executable ShareX already needs (screen recording, the trimmer's export) decodes, and the
+//! system's sound output plays the sound ([`super::audio`]: PulseAudio's simple API on Linux, an Audio Queue on macOS).
+//! C# ShareX has no player off Windows (`WindowsMediaPlayer.LoadAsync` throws `PlatformNotSupportedException`); this
+//! goes further so the Video player and the Video trimmer work there.
 //!
 //! - Opening runs `ffmpeg -i` once and reads its report ([`crate::ffmpeg_info`]).
 //! - Paused, a seek or a frame step decodes one frame with an `ffmpeg` of its own.
-//! - Playing is a session: one `ffmpeg` writes BGRA frames to a pipe, another writes float samples for PulseAudio.
-//!   The sound's clock (samples played minus the server's latency) paces the pictures; without sound, the wall clock.
+//! - Playing is a session: one `ffmpeg` writes BGRA frames to a pipe, another writes float samples for the sound output.
+//!   The sound's clock (samples played minus the output's latency) paces the pictures; without sound, the wall clock.
 //!   Pausing ends the session, playing starts a new one where the last stopped.
 //!
 //! As on Windows, every call returns at once: an engine thread takes the commands and runs the processes.
 
-use super::pulse::Output;
+use super::audio::Output;
 use crate::ffmpeg_info::{self, Probe};
 use crate::{Frame, MediaInfo, Status};
 use anyhow::{Context, Result, anyhow, bail};
@@ -26,10 +27,10 @@ use std::time::{Duration, Instant};
 
 pub const SUPPORTED: bool = true;
 
-/// The sound PulseAudio gets: 48 kHz stereo floats, whatever the file has.
+/// The sound the output gets: 48 kHz stereo floats, whatever the file has.
 const RATE: u32 = 48_000;
 const CHANNELS: u8 = 2;
-/// Sound held ahead by the server, in seconds: short, so pausing and seeking are heard at once.
+/// Sound held ahead by the output, in seconds: short, so pausing and seeking are heard at once.
 const AUDIO_BUFFER: f64 = 0.1;
 /// Frames of sound read and written at a time (about 21 ms).
 const AUDIO_CHUNK: usize = 1024;
@@ -619,7 +620,7 @@ impl Session {
     }
 }
 
-/// The sound thread: FFmpeg's samples, at the volume asked for, into PulseAudio, from when `pictured` is set; the clock
+/// The sound thread: FFmpeg's samples, at the volume asked for, into the sound output, from when `pictured` is set; the clock
 /// follows what is heard.
 #[allow(clippy::too_many_arguments)]
 fn play_sound(source: &Source, at: f64, mut out: Output, stop: &AtomicBool, pictured: &AtomicBool, clock: &Clock, gain: &Gain, slot: &Slot) {
