@@ -2,15 +2,15 @@
 //!
 //! A [`Player`] opens a file, plays and pauses it, seeks, steps a frame, sets the volume and mutes, and hands the newest
 //! decoded frame to whoever draws it ([`Player::take_frame`]). Media Foundation's media engine decodes and plays the
-//! sound on Windows, as ShareX does. On Linux, where ShareX has no player, the FFmpeg executable ShareX already needs
-//! decodes and PulseAudio (or PipeWire's PulseAudio server) plays the sound. macOS does not have a backend yet.
+//! sound on Windows, as ShareX does. On Linux and macOS, where ShareX has no player, the FFmpeg executable ShareX already
+//! needs decodes, and PulseAudio (or PipeWire's PulseAudio server) or an Audio Queue plays the sound.
 //!
 //! Every call returns at once; the engine works on a thread of its own, so nothing here blocks the UI.
 
 use anyhow::Result;
 use std::path::Path;
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 mod ffmpeg_info;
 mod sys;
 
@@ -47,7 +47,7 @@ pub enum Status {
 /// `count` frames spread evenly over the video, the `i`th at `duration * i / count` seconds, each scaled down to fit
 /// `max` (`NativeVideoThumbnails`: the Video trimmer's filmstrip). Decodes on the calling thread with a reader of its
 /// own, so call it off the UI thread; it stops early when `cancel` is set. Fewer frames come back when the video ends
-/// before a time. `ffmpeg` is the FFmpeg executable, which decodes where the system cannot (Linux).
+/// before a time. `ffmpeg` is the FFmpeg executable, which decodes where the system cannot (Linux and macOS).
 pub fn thumbnails(path: &Path, ffmpeg: &Path, duration: f64, count: usize, max: (u32, u32), cancel: &std::sync::atomic::AtomicBool) -> Result<Vec<Frame>> {
     sys::thumbnails(path, ffmpeg, duration, count, max, cancel)
 }
@@ -59,7 +59,7 @@ pub struct Player {
 
 impl Player {
     /// Opens `path` and starts loading it, paused at the start. `ffmpeg` is the FFmpeg executable, which decodes
-    /// where the system cannot (Linux); Windows does not use it.
+    /// where the system cannot (Linux and macOS); Windows does not use it.
     pub fn open(path: &Path, ffmpeg: &Path) -> Result<Player> {
         Ok(Player { inner: sys::Player::open(path, ffmpeg)? })
     }

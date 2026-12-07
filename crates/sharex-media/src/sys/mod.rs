@@ -5,14 +5,23 @@ mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
-#[cfg(target_os = "linux")]
-mod linux;
+// Linux and macOS play through the FFmpeg executable; only the sound output differs.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod ffmpeg;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use ffmpeg::*;
+
 #[cfg(target_os = "linux")]
 mod pulse;
 #[cfg(target_os = "linux")]
-pub use linux::*;
+use pulse as audio;
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+mod coreaudio;
+#[cfg(target_os = "macos")]
+use coreaudio as audio;
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod other;
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub use other::*;
