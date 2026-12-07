@@ -207,10 +207,12 @@ fn ignore_side_offset(width: usize) -> usize {
 /// a little is stitched as in C#. A changed row may also change only a few pixels, as a caret's do: in TextEdit at 2x
 /// each of its rows changes 5 pixels, while a scrolled line of text changes many (17 in the middle of TextEdit's rows
 /// for a document of nearly identical lines; measured, #1625), so a page beside a fixed side pane (a sidebar, a
-/// minimap) that did scroll is stitched. A fixed header and footer holding text on a quarter of the view's rows over a
-/// page that scrolled by a few sparse rows would still pass; nothing has been seen to do that. The eighth leaves room
-/// for a caret's old and new lines: in TextEdit at 2x, 52 of 798 rows changed (measured, #1625). In a region shorter
-/// than about 16 caret heights only a frame the same as the last one stitched qualifies, which adds nothing anyway.
+/// minimap) that did scroll is stitched. A caret that changes more than 12 pixels in a row (a highlighted current line,
+/// a block caret, TextEdit's caret at 3x) is taken for a scroll, and those frames are stitched as in C#. A fixed header
+/// and footer holding text on a quarter of the view's rows over a page that scrolled by a few sparse rows would still
+/// pass; nothing has been seen to do that. The eighth leaves room for a caret's old and new lines: in TextEdit at 2x,
+/// 52 of 798 rows changed (measured, #1625). In a region shorter than about 16 caret heights a frame where the caret
+/// left one line for another never qualifies.
 fn only_the_caret_moved(stitched: &RgbaImage, current: &RgbaImage) -> bool {
     if stitched.dimensions() != current.dimensions() || current.width() == 0 {
         return false;
