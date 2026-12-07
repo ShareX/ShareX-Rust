@@ -21,13 +21,19 @@ thread_local! {
     static OBSERVERS: RefCell<Vec<(isize, Vec<Retained<AnyObject>>)>> = const { RefCell::new(Vec::new()) };
     /// The windows waiting for the button to be let go before they give the keyboard back, and the monitors (global and
     /// local, those AppKit gave) that wait for it.
-    static WAITING: RefCell<Waiting> = const { RefCell::new(Waiting { windows: Vec::new(), monitors: None }) };
+    static WAITING: RefCell<Waiting> =
+        const { RefCell::new(Waiting { windows: Vec::new(), monitors: None, timer: None }) };
 }
 
 struct Waiting {
     windows: Vec<isize>,
     monitors: Option<Vec<Retained<AnyObject>>>,
+    /// Checks for a release neither monitor sees, while anything waits.
+    timer: Option<Retained<AnyObject>>,
 }
+
+/// How often the timer checks whether the buttons are up, in seconds.
+const RELEASE_CHECK_INTERVAL: f64 = 0.1;
 
 /// `NSEventMaskLeftMouseUp`, `NSEventMaskRightMouseUp` and `NSEventMaskOtherMouseUp`.
 const BUTTON_UP_MASK: u64 = (1 << 2) | (1 << 4) | (1 << 26);
@@ -83,7 +89,9 @@ pub fn keep_keyboard_off(window: &gpui::Window) {
 /// it waits until the button is let go: ordered out, the window would lose the press, and a drag by the bar's timer
 /// stopped after its first moves (#1632). The release is watched in ShareX and in other apps (a drag in another app
 /// can be under way when the window becomes key), and the window is ordered out and in on the main queue after it, once
-/// the window has had the button-up event.
+/// the window has had the button-up event. A release neither monitor sees (AppKit's own tracking of a menu, a control or
+/// a window drag takes the events before a local monitor; a global monitor added just after a release elsewhere misses
+/// it) is caught by a timer that checks the buttons every tenth of a second while anything waits.
 fn give_back_keyboard(window: &NSWindow) {
     // SAFETY: a class method with no arguments returning an integer.
     let pressed: usize = unsafe { msg_send![objc2::class!(NSEvent), pressedMouseButtons] };
@@ -100,7 +108,7 @@ fn give_back_keyboard(window: &NSWindow) {
         if !w.windows.contains(&number) {
             w.windows.push(number);
         }
-        w.monitors.is_some()
+        w.timer.is_some()
     });
     if watching {
         return;
@@ -117,15 +125,42 @@ fn give_back_keyboard(window: &NSWindow) {
     let local: Option<Retained<AnyObject>> =
         unsafe { msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: BUTTON_UP_MASK, handler: &*local] };
     let monitors: Vec<Retained<AnyObject>> = global.into_iter().chain(local).collect();
-    WAITING.with_borrow_mut(|w| w.monitors = Some(monitors));
+    let check = RcBlock::new(|_: NonNull<AnyObject>| {
+        // SAFETY: a class method with no arguments returning an integer.
+        let pressed: usize = unsafe { msg_send![objc2::class!(NSEvent), pressedMouseButtons] };
+        if pressed == 0 {
+            hand_back_later(stop_waiting());
+        }
+    });
+    // SAFETY: the timer copies the block and runs it on the main run loop, in the common modes so that it also runs
+    // while AppKit tracks a menu or a drag; the run loop retains it until `stop_waiting` invalidates it.
+    let timer: Retained<AnyObject> = unsafe {
+        let timer: Retained<AnyObject> = msg_send![objc2::class!(NSTimer), timerWithTimeInterval: RELEASE_CHECK_INTERVAL, repeats: true, block: &*check];
+        let run_loop: Retained<AnyObject> = msg_send![objc2::class!(NSRunLoop), mainRunLoop];
+        // `NSRunLoopCommonModes`, by its value (run loops compare mode names as strings), without another feature.
+        let common = NSString::from_str("kCFRunLoopCommonModes");
+        let () = msg_send![&*run_loop, addTimer: &*timer, forMode: &*common];
+        timer
+    };
+    WAITING.with_borrow_mut(|w| {
+        // None when AppKit gave neither monitor; the timer still catches the release.
+        w.monitors = (!monitors.is_empty()).then_some(monitors);
+        w.timer = Some(timer);
+    });
 }
 
 /// Removes the monitors waiting for the release, and returns the windows that were waiting.
 fn stop_waiting() -> Vec<isize> {
-    let (windows, monitors) = WAITING.with_borrow_mut(|w| (std::mem::take(&mut w.windows), w.monitors.take()));
+    let (windows, monitors, timer) =
+        WAITING.with_borrow_mut(|w| (std::mem::take(&mut w.windows), w.monitors.take(), w.timer.take()));
     for monitor in monitors.into_iter().flatten() {
         // SAFETY: a monitor `addGlobalMonitor…` or `addLocalMonitor…` returned, removed once as it was taken.
         let () = unsafe { msg_send![objc2::class!(NSEvent), removeMonitor: &*monitor] };
+    }
+    if let Some(timer) = timer {
+        // SAFETY: the timer added above, invalidated once as it was taken; invalidating it from its own block is
+        // allowed.
+        let () = unsafe { msg_send![&*timer, invalidate] };
     }
     windows
 }

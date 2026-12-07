@@ -663,6 +663,11 @@ mod tests {
             }
         }
         assert!(only_the_caret_moved(&a, &b));
+        // Its rows still count towards the eighth: one more is 51 changed rows of 400.
+        for x in 286..300 {
+            b.put_pixel(x, 10, Rgba([90, 90, 90, 255]));
+        }
+        assert!(!only_the_caret_moved(&a, &b));
     }
 
     /// A mostly blank page, a paragraph in its middle and one more line at its end, scrolled by a small last step that
