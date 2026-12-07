@@ -1905,8 +1905,8 @@ impl ToolbarHost for EditorView {
             .iter()
             .map(|p| {
                 let (view, path) = (view.clone(), PathBuf::from(p));
-                // `MaxWidth=300`, `TextTrimming.LeadingCharacterEllipsis` (`SyncRecentImageMenuItems`).
-                MenuEntry::item(None, p.clone(), None, move |w, cx| view.update(cx, |v, cx| v.open_recent(path.clone(), w, cx))).trim_start(300.0)
+                // A `TextBlock` header with `MaxWidth=300` and `TextTrimming.LeadingCharacterEllipsis` (`SyncRecentImageMenuItems`).
+                MenuEntry::item(None, p.clone(), None, move |w, cx| view.update(cx, |v, cx| v.open_recent(path.clone(), w, cx))).text_block_header(300.0)
             })
             .collect();
         if !recent.is_empty() {

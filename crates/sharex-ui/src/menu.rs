@@ -24,7 +24,7 @@ type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 /// An entry of a menu.
 #[derive(Clone)]
 pub enum MenuEntry {
-    /// `trim`: the widest the label is drawn, cut from its start ([`MenuEntry::trim_start`]).
+    /// `trim`: the widest the label is drawn, cut from its start, as a `TextBlock` header ([`MenuEntry::text_block_header`]).
     Item { icon: Option<&'static str>, label: SharedString, gesture: Option<SharedString>, enabled: bool, trim: Option<f32>, action: Handler },
     /// An item that opens a nested menu on the right while it is hovered (`MenuItem` with items).
     Submenu { icon: Option<&'static str>, label: SharedString, entries: Vec<MenuEntry> },
@@ -43,10 +43,11 @@ impl MenuEntry {
         }
     }
 
-    /// Draws the item's label at most `max_width` wide, cut from its start where it is wider (a header `TextBlock` with
-    /// that `MaxWidth` and `TextTrimming.LeadingCharacterEllipsis`, as Open recent's paths are): "…" and as much of its
-    /// end as fits ([`crate::fonts::leading_ellipsis`]). Screen readers still get the whole label.
-    pub fn trim_start(self, max_width: f32) -> Self {
+    /// Draws the item's label as a header `TextBlock` with `MaxWidth` `max_width` and
+    /// `TextTrimming.LeadingCharacterEllipsis`, as Open recent builds its paths: at 13px (ShareX's `TextBlock` style,
+    /// which doesn't reach the 14px `AccessText` of a string header), and cut from its start where it is wider, to "…"
+    /// and as much of its end as fits ([`crate::fonts::leading_ellipsis`]). Screen readers still get the whole label.
+    pub fn text_block_header(self, max_width: f32) -> Self {
         match self {
             MenuEntry::Item { icon, label, gesture, enabled, action, .. } => MenuEntry::Item { icon, label, gesture, enabled, trim: Some(max_width), action },
             s => s,
@@ -80,6 +81,10 @@ const GESTURE_MARGIN: f32 = 24.0;
 /// The submenu chevron column: `MenuFlyoutItemChevronMargin` (12,0,0,0) and the 8px wide `PART_ChevronPath`.
 const CHEVRON_MARGIN: f32 = 12.0;
 const CHEVRON_WIDTH: f32 = 8.0;
+
+/// `ShareX.FontSize.Default`, which ShareX's `TextBlock` style gives a header built as a `TextBlock`
+/// ([`MenuEntry::text_block_header`]).
+const TEXT_BLOCK_SIZE: f32 = 13.0;
 
 /// A menu panel. The caller places it (where the element is laid out, the panel's top-left goes: an absolute or
 /// `anchored` position, not snapped, as the panel snaps itself to the screen); the menu closes itself through
@@ -284,7 +289,9 @@ impl RenderOnce for Menu {
                     .into_any_element(),
                 MenuEntry::Item { icon: icon_key, label, gesture, enabled, trim, action } => {
                     let shown = match trim {
-                        Some(max) => SharedString::from(crate::fonts::leading_ellipsis(&label, max, |t| crate::fonts::line_width(window.text_system(), t, &header_font, 14.0))),
+                        Some(max) => SharedString::from(crate::fonts::leading_ellipsis(&label, max, |t| {
+                            crate::fonts::line_width(window.text_system(), t, &header_font, TEXT_BLOCK_SIZE)
+                        })),
                         None => label.clone(),
                     };
                     let hover_bg = accent_gradient(&p);
@@ -313,7 +320,7 @@ impl RenderOnce for Menu {
                             })
                         })
                         .child(icon_column(icon_key, p.text, hover_icon, false))
-                        .child(div().flex_1().when(!enabled, |d| d.text_color(hsla(disabled_fg))).child(shown))
+                        .child(div().flex_1().when(!enabled, |d| d.text_color(hsla(disabled_fg))).when(trim.is_some(), |d| d.text_size(px(TEXT_BLOCK_SIZE))).child(shown))
                         // The gesture on the right of its column (`HorizontalAlignment="Right"`).
                         .when_some(columns.gesture, |d, width| {
                             d.child(
@@ -498,7 +505,7 @@ mod tests {
     fn a_trimmed_item_keeps_the_end_of_its_label(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| cx.set_global(Theme::new(sharex_theme::ThemeKind::Dark)));
         let path = format!("C:\\{}\\image.png", "folder\\".repeat(20));
-        let entries = vec![MenuEntry::item(None, path.clone(), None::<&str>, |_, _| {}).trim_start(300.0)];
+        let entries = vec![MenuEntry::item(None, path.clone(), None::<&str>, |_, _| {}).text_block_header(300.0)];
         let window = cx.open_window(gpui::size(px(800.0), px(300.0)), move |_, _| Host { entries, at: gpui::point(px(10.0), px(10.0)), closed: Rc::default() });
         let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
         cx.update(|window, cx| window.draw(cx).clear(cx));
