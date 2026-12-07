@@ -157,11 +157,14 @@ pub mod sound;
 #[path = "sound_other.rs"]
 pub mod sound;
 
-/// Printing (`PrintHelper`): Windows only, as in the reference.
+/// Printing (`PrintHelper`): Windows, as in the reference, and macOS (D177).
 #[cfg(windows)]
 #[path = "print_windows.rs"]
 pub mod print;
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+#[path = "print_macos.rs"]
+pub mod print;
+#[cfg(not(any(windows, target_os = "macos")))]
 #[path = "print_other.rs"]
 pub mod print;
 
