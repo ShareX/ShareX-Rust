@@ -552,11 +552,17 @@ pub fn title_bar_height() -> f32 {
 /// thread's next turn, outside the current update (AppKit reports it to GPUI at once); a resize asked for after this
 /// runs after it. False, doing nothing, elsewhere and when the window has no native window yet.
 pub fn set_frame_origin_in_points(window: &Window, cx: &App, x: i32, y: i32) -> bool {
+    move_frame_in_points(window, cx, gpui::point(gpui::px(x as f32), gpui::px(y as f32)))
+}
+
+/// [`set_frame_origin_in_points`] to a corner between whole points, as a window ShareX places over a region in
+/// device pixels has at a scale of 2 (the screen recording window, #1632).
+pub fn move_frame_in_points(window: &Window, cx: &App, origin: gpui::Point<gpui::Pixels>) -> bool {
     #[cfg(target_os = "macos")]
-    return super::macos_window::set_frame_origin(window, cx, x, y);
+    return super::macos_window::set_frame_origin(window, cx, f64::from(f32::from(origin.x)), f64::from(f32::from(origin.y)));
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (window, cx, x, y);
+        let _ = (window, cx, origin);
         false
     }
 }
