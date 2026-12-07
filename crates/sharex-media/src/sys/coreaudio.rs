@@ -326,18 +326,22 @@ mod tests {
             return;
         };
         let silence = vec![0f32; 48_000 / 10 * 2];
-        // A queue that starts on a device that never plays waits out `STALL` here.
+        // The first write fills the queue to its target without waiting, so it fails only when the queue can't start.
+        if !out.write(&silence) {
+            eprintln!("skipped: the output device does not start");
+            return;
+        }
+        // The second waits for the queue to play some of it, and so waits out `STALL` on a device that starts but
+        // never plays.
         if !out.write(&silence) {
             eprintln!("skipped: the output device does not play");
             return;
         }
-        for _ in 0..2 {
-            assert!(out.write(&silence));
-        }
+        assert!(out.write(&silence));
         let held = out.queued();
         assert!(held > 0.0 && held <= 0.1 + BUFFER_FRAMES as f64 / 48_000.0, "{held}");
-        // No upper bound: an AirPlay device as the default output adds about two seconds.
-        assert!(out.device_latency.is_finite() && out.device_latency >= 0.0, "{}", out.device_latency);
+        // A loose bound: an AirPlay device as the default output adds about two seconds.
+        assert!((0.0..10.0).contains(&out.device_latency), "{}", out.device_latency);
         // The queue plays on meanwhile, so the latency lies between what it held before and after.
         let latency = out.latency();
         let after = out.queued();
