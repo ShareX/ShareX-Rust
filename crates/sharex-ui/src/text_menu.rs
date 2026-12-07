@@ -1124,15 +1124,18 @@ impl Element for TextBoxMenu {
             Some(f) if f.window == window_id && f.region.contains(&bounds.center()) => open.take(),
             _ => None,
         });
+        // The part of the input that shows: a text area that runs past a clip (`text_area::clipped_wrapping`, a
+        // `wrap_room`) takes no presses there, so they are the frame's, as presses in the C# padding are (#1636).
+        let shown = bounds.intersect(&window.content_mask().bounds);
         let frame = frame.map(|f| {
-            let (target, input) = (self.target.clone(), bounds);
+            let (target, input) = (self.target.clone(), shown);
             let beside = Rc::new(move |e: &MouseDownEvent, cx: &App| {
                 matches!(e.button, MouseButton::Left | MouseButton::Right)
                     && input.contains(&e.position)
                     && !target.text_area_in(Some(input), cx).unwrap_or(input).contains(&e.position)
                     && (target.snapshot)(cx).is_some_and(|now| !now.disabled)
             });
-            *f.link.borrow_mut() = Some(Link { input: bounds, beside, press: frame_press(slot.downgrade(), self.target.clone(), bounds) });
+            *f.link.borrow_mut() = Some(Link { input: shown, beside, press: frame_press(slot.downgrade(), self.target.clone(), shown) });
             f.region
         });
         let anchor = self.anchor.as_ref().and_then(|anchor| anchor());
