@@ -890,10 +890,10 @@ pub fn set_cursor_position(x: i32, y: i32) -> bool {
     }
 }
 
-/// The visible mouse cursor as an image and the desktop pixel its top left goes to (Windows, and X11 through XFixes,
-/// #1594). `screenshot` supplies the pixels under it, which the inverting parts of monochrome cursors (the text
-/// cursor) are drawn over on Windows. `None` on macOS and in a Wayland session, where `wlr-screencopy` draws the cursor
-/// into the pixels instead ([`capture_all_with_cursor`]).
+/// The visible mouse cursor as an image and the desktop pixel its top left goes to (Windows, X11 through XFixes,
+/// #1594, and macOS through `NSCursor`). `screenshot` supplies the pixels under it, which the inverting parts of
+/// monochrome cursors (the text cursor) are drawn over on Windows. `None` in a Wayland session, where `wlr-screencopy`
+/// draws the cursor into the pixels instead ([`capture_all_with_cursor`]).
 pub fn cursor_image(screenshot: Option<&Screenshot>) -> Option<(RgbaImage, (i32, i32))> {
     #[cfg(target_os = "windows")]
     {
@@ -912,7 +912,12 @@ pub fn cursor_image(screenshot: Option<&Screenshot>) -> Option<(RgbaImage, (i32,
         let _ = screenshot;
         sys::linux::x11::cursor::cursor_image()
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = screenshot;
+        sys::macos::cursor::cursor_image()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         let _ = screenshot;
         None

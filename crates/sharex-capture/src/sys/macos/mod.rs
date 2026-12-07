@@ -5,5 +5,6 @@
 //! `wallpaper.rs` here, the desktop wallpaper for the editor's background, is declared in `sys/mod.rs` instead, so its
 //! parsers are built and tested on every system.
 
+pub(crate) mod cursor;
 pub(crate) mod input;
 pub(crate) mod pointer;
