@@ -997,6 +997,16 @@ impl ScreenRecordWindow {
                 px(self.geometry.window_width_logical),
                 px(self.geometry.window_height_logical),
             );
+            // Where the window can be moved in points but has no desktop rectangle (macOS), it follows the region
+            // dragged by the timer (#1632).
+            let placed = sharex_ui::native::OWNER_RECT_IN_POINTS
+                .then(|| actions_toolbar::placement(self.geometry.window_origin_px, target, cx))
+                .flatten();
+            if let Some((bounds, _)) = placed
+                && window.bounds().origin != bounds.origin
+            {
+                sharex_ui::native::move_frame_in_points(window, cx, bounds.origin);
+            }
             if window.viewport_size() != target {
                 window.resize(target);
             }

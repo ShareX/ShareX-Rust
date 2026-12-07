@@ -332,14 +332,14 @@ fn observe_once(window: &NSWindow, name: &str, f: impl Fn(MainThreadMarker) + 's
 /// the window moved at once, and GPUI can't take that inside the update that is calling this (it would log "handling
 /// move for window" and miss the move), as its own macOS `Window::resize` is spawned for the same reason. A resize asked
 /// for after this one runs after it too, and keeps the corner.
-pub(super) fn set_frame_origin(window: &gpui::Window, cx: &gpui::App, x: i32, y: i32) -> bool {
+pub(super) fn set_frame_origin(window: &gpui::Window, cx: &gpui::App, x: f64, y: f64) -> bool {
     let Some(mtm) = MainThreadMarker::new() else { return false };
     let Some(ns_window) = ns_window(window, mtm) else { return false };
     let now = window.bounds();
     let frame = ns_window.frame();
     let top_left = NSPoint::new(
-        frame.origin.x + (f64::from(x) - f64::from(f32::from(now.origin.x))),
-        frame.origin.y + frame.size.height - (f64::from(y) - f64::from(f32::from(now.origin.y))),
+        frame.origin.x + (x - f64::from(f32::from(now.origin.x))),
+        frame.origin.y + frame.size.height - (y - f64::from(f32::from(now.origin.y))),
     );
     cx.foreground_executor()
         .spawn(async move {
