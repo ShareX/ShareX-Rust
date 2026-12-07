@@ -33,6 +33,12 @@ pub(crate) mod macos_wallpaper;
 #[path = "macos/windows.rs"]
 pub(crate) mod macos_windows;
 
+/// The cursor's conversion from XFixes pixels (X11, #1594); on Linux it is `linux::x11::cursor`, built here for the
+/// tests on every other system.
+#[cfg(all(test, not(target_os = "linux")))]
+#[path = "linux/x11/cursor.rs"]
+pub(crate) mod linux_x11_cursor;
+
 /// The monitor pixels without the pointer (macOS, #1510); the module's pure parts are also built for the tests on
 /// every system.
 #[cfg(any(target_os = "macos", test))]
@@ -139,7 +145,7 @@ pub(crate) fn prewarm_desktop_wallpaper() {}
 
 /// [`linux::direct_capture`]; the other systems always capture through xcap.
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn direct_capture(_monitors: &[crate::MonitorInfo]) -> Option<crate::DirectCapture> {
+pub(crate) fn direct_capture(_monitors: &[crate::MonitorInfo], _include_cursor: bool) -> Option<crate::DirectCapture> {
     None
 }
 
@@ -148,7 +154,7 @@ pub(crate) use linux::direct_capture;
 
 /// [`linux::direct_capture_required`]; the other systems always have xcap's list to capture with.
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn direct_capture_required(_monitors: &[crate::MonitorInfo]) -> anyhow::Result<crate::DirectCapture> {
+pub(crate) fn direct_capture_required(_monitors: &[crate::MonitorInfo], _include_cursor: bool) -> anyhow::Result<crate::DirectCapture> {
     anyhow::bail!("this system captures through xcap only")
 }
 

@@ -65,9 +65,10 @@ pub(crate) fn window_rects(rects: &mut [&mut PixelRect]) {
 
 /// The monitors' pixels without xcap (wlr-screencopy), with the pointer read from Hyprland meanwhile. `None` when
 /// this session cannot (not Wayland, no screencopy, the outputs do not fit xcap's monitors, or
-/// `SHAREX_CAPTURE_DIRECT=0`), for the caller to capture through xcap.
-pub(crate) fn direct_capture(monitors: &[MonitorInfo]) -> Option<DirectCapture> {
-    match try_direct_capture(monitors, GRAB_DEADLINE) {
+/// `SHAREX_CAPTURE_DIRECT=0`), for the caller to capture through xcap. With `include_cursor` the compositor draws the
+/// cursor into the frames (#1594).
+pub(crate) fn direct_capture(monitors: &[MonitorInfo], include_cursor: bool) -> Option<DirectCapture> {
+    match try_direct_capture(monitors, include_cursor, GRAB_DEADLINE) {
         Ok(direct) => Some(direct),
         Err(e) => {
             log::debug!("direct Wayland capture unavailable, using xcap: {e:#}");
@@ -78,12 +79,12 @@ pub(crate) fn direct_capture(monitors: &[MonitorInfo]) -> Option<DirectCapture> 
 
 /// [`direct_capture`] for a session where xcap can't list the monitors (no X server, #1423), so there is no xcap to fall
 /// back to: the same grab, with a longer deadline, and the reason it can't be done as the error.
-pub(crate) fn direct_capture_required(monitors: &[MonitorInfo]) -> anyhow::Result<DirectCapture> {
-    try_direct_capture(monitors, NO_XCAP_GRAB_DEADLINE)
+pub(crate) fn direct_capture_required(monitors: &[MonitorInfo], include_cursor: bool) -> anyhow::Result<DirectCapture> {
+    try_direct_capture(monitors, include_cursor, NO_XCAP_GRAB_DEADLINE)
         .map_err(|e| e.context("xcap can't list the monitors without an X server, and the compositor can't be captured directly either"))
 }
 
-fn try_direct_capture(monitors: &[MonitorInfo], deadline: Duration) -> anyhow::Result<DirectCapture> {
+fn try_direct_capture(monitors: &[MonitorInfo], include_cursor: bool, deadline: Duration) -> anyhow::Result<DirectCapture> {
     if std::env::var_os("WAYLAND_DISPLAY").is_none() {
         anyhow::bail!("this is not a Wayland session (no WAYLAND_DISPLAY)");
     }
@@ -92,7 +93,7 @@ fn try_direct_capture(monitors: &[MonitorInfo], deadline: Duration) -> anyhow::R
     }
     let pointer = std::thread::Builder::new().name("hyprland-cursorpos".into()).spawn(wayland::hyprland_ipc::cursor_position).ok();
     let owned = monitors.to_vec();
-    let frames = match with_deadline(&GRAB_RUNNING, deadline, move || wayland::wlr_screencopy::capture(&owned)) {
+    let frames = match with_deadline(&GRAB_RUNNING, deadline, move || wayland::wlr_screencopy::capture(&owned, include_cursor)) {
         Deadline::Done(Ok(frames)) => frames,
         Deadline::Done(Err(e)) => return Err(e),
         Deadline::TimedOut => {

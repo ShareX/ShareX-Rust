@@ -356,9 +356,11 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
 }
 
 /// `TaskHelpers.GetScreenshot(taskSettings)`: the whole desktop, with the HDR colour correction when the task's
-/// capture settings ask for it (`HDRScreenshotColorCorrection`).
+/// capture settings ask for it (`HDRScreenshotColorCorrection`). With `Show cursor` a Wayland compositor with
+/// `wlr-screencopy` draws the cursor into the pixels (#1594); on Windows and X11 [`draw_cursor`] and Region Capture's
+/// cursor annotation draw it from `cursor_image`.
 pub(crate) fn capture_screen(task: &TaskSettings) -> anyhow::Result<Screenshot> {
-    let mut screenshot = sharex_capture::capture_all()?;
+    let mut screenshot = sharex_capture::capture_all_with_cursor(task.capture().show_cursor)?;
     if task.capture().hdr_screenshot_color_correction {
         screenshot.correct_hdr();
     }
@@ -826,6 +828,7 @@ fn transparent_region_in(task: TaskSettings, restore_main_window: bool, cx: &mut
         crate::notification::close_active(cx);
     }
     let hdr = task.capture().hdr_screenshot_color_correction;
+    let show_cursor = task.capture().show_cursor;
     let rc = task.capture().region_capture_options;
     let monitors = sharex_capture::monitors().unwrap_or_default();
     let all = monitors.iter().map(|m| m.bounds).reduce(|a, b| a.union(&b));
@@ -854,7 +857,7 @@ fn transparent_region_in(task: TaskSettings, restore_main_window: bool, cx: &mut
                 cx.background_executor().timer(NOTIFICATION_GONE).await;
             }
             let _ = cx.update(|cx| {
-                let screenshot = sharex_capture::capture_all().map(|mut s| {
+                let screenshot = sharex_capture::capture_all_with_cursor(show_cursor).map(|mut s| {
                     if hdr {
                         s.correct_hdr();
                     }
@@ -870,7 +873,7 @@ fn transparent_region_in(task: TaskSettings, restore_main_window: bool, cx: &mut
                     Ok(s) => s,
                     Err(e) => return log::error!("capture failed: {e:#}"),
                 };
-                if task.capture().show_cursor {
+                if show_cursor {
                     draw_cursor(&mut screenshot);
                 }
                 let Some(image) = screenshot.crop(rect) else { return };

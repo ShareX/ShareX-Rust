@@ -419,8 +419,16 @@ fn xcap_windows() -> Vec<WindowInfo> {
     windows
 }
 
-/// Captures every monitor and composes the virtual screen.
+/// Captures every monitor and composes the virtual screen, without the cursor.
 pub fn capture_all() -> Result<Screenshot> {
+    capture_all_with_cursor(false)
+}
+
+/// [`capture_all`], with the compositor drawing the cursor into the pixels when `include_cursor` is set. Only a
+/// Wayland compositor with `wlr-screencopy` does (`overlay_cursor`, #1594); everywhere else the cursor is not in
+/// the pixels, and [`cursor_image`] has it for the caller to draw (Windows, X11) or there is none (macOS, other
+/// compositors).
+pub fn capture_all_with_cursor(include_cursor: bool) -> Result<Screenshot> {
     profile::mark("capture: start");
     // Hyprland lists its own windows (xcap sees none of the native Wayland ones); elsewhere they are listed first.
     let compositor_windows = sys::spawn_window_list();
@@ -428,7 +436,7 @@ pub fn capture_all() -> Result<Screenshot> {
     let Listed { xcap: list, mut infos } = list_monitors()?;
     profile::mark("capture: windows and monitors listed");
     let (shots, pointer) = match list {
-        Some(list) => match sys::direct_capture(&infos) {
+        Some(list) => match sys::direct_capture(&infos, include_cursor) {
             Some(direct) => {
                 profile::mark("capture: monitors grabbed (direct)");
                 (direct.images, direct.pointer)
@@ -441,7 +449,7 @@ pub fn capture_all() -> Result<Screenshot> {
         },
         // No xcap list (no X server, #1423): the compositor is the only source, or the capture fails saying why.
         None => {
-            let direct = sys::direct_capture_required(&infos)?;
+            let direct = sys::direct_capture_required(&infos, include_cursor)?;
             profile::mark("capture: monitors grabbed (direct, no xcap)");
             (direct.images, direct.pointer)
         }
@@ -542,6 +550,11 @@ fn paste_rows(band: &mut [u8], top: i64, width: i64, part: &RgbaImage, x: i64, y
 /// Windows captures only the monitors the rectangle crosses, each with xcap's region capture (GDI `BitBlt`, like
 /// ShareX). Elsewhere xcap's region coordinates are logical, so the rectangle is cropped out of a full capture.
 pub fn capture_rect(rect: PixelRect) -> Result<RgbaImage> {
+    capture_rect_with_cursor(rect, false)
+}
+
+/// [`capture_rect`], with the cursor in the pixels where the compositor draws it (see [`capture_all_with_cursor`]).
+pub fn capture_rect_with_cursor(rect: PixelRect, include_cursor: bool) -> Result<RgbaImage> {
     anyhow::ensure!(rect.width > 0 && rect.height > 0, "empty capture rectangle");
     if cfg!(target_os = "windows") {
         let list = xcap_monitors()?;
@@ -556,7 +569,7 @@ pub fn capture_rect(rect: PixelRect) -> Result<RgbaImage> {
         }
         Ok(image)
     } else {
-        let screenshot = capture_all()?;
+        let screenshot = capture_all_with_cursor(include_cursor)?;
         screenshot.crop(rect).context("the rectangle is outside every monitor")
     }
 }
@@ -877,8 +890,10 @@ pub fn set_cursor_position(x: i32, y: i32) -> bool {
     }
 }
 
-/// The visible mouse cursor as an image and the desktop pixel its top left goes to (Windows). `screenshot` supplies
-/// the pixels under it, which the inverting parts of monochrome cursors (the text cursor) are drawn over.
+/// The visible mouse cursor as an image and the desktop pixel its top left goes to (Windows, and X11 through XFixes,
+/// #1594). `screenshot` supplies the pixels under it, which the inverting parts of monochrome cursors (the text
+/// cursor) are drawn over on Windows. `None` on macOS and in a Wayland session, where `wlr-screencopy` draws the cursor
+/// into the pixels instead ([`capture_all_with_cursor`]).
 pub fn cursor_image(screenshot: Option<&Screenshot>) -> Option<(RgbaImage, (i32, i32))> {
     #[cfg(target_os = "windows")]
     {
@@ -892,7 +907,12 @@ pub fn cursor_image(screenshot: Option<&Screenshot>) -> Option<(RgbaImage, (i32,
         };
         sys::windows::cursor_image(&background)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
+    {
+        let _ = screenshot;
+        sys::linux::x11::cursor::cursor_image()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = screenshot;
         None

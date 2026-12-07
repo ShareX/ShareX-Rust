@@ -39,9 +39,15 @@ pub(crate) struct Frames {
 /// back by the scale can miss by a pixel or two (2560 at 1.5 is 1706 logical, 2559 back).
 const SIZE_TOLERANCE: u32 = 2;
 
-/// Grabs every monitor of `monitors` (from xcap) directly. Errors mean "use xcap instead".
-pub(crate) fn capture(monitors: &[MonitorInfo]) -> Result<Frames> {
+/// Grabs every monitor of `monitors` (from xcap) directly, with the cursor drawn in by the compositor when
+/// `include_cursor` is set (`overlay_cursor`, #1594). Errors mean "use xcap instead".
+pub(crate) fn capture(monitors: &[MonitorInfo], include_cursor: bool) -> Result<Frames> {
     let conn = Connection::connect_to_env().context("no Wayland display")?;
+    capture_from_connection(conn, monitors, include_cursor)
+}
+
+/// [`capture`] on a connection the caller made, so a test can use a compositor's socket without the environment.
+pub(crate) fn capture_from_connection(conn: Connection, monitors: &[MonitorInfo], include_cursor: bool) -> Result<Frames> {
     check_globals(&conn)?;
     let wayshot = WayshotConnection::from_connection(conn).context("listing Wayland outputs")?;
     let outputs = wayshot.get_all_outputs();
@@ -51,7 +57,7 @@ pub(crate) fn capture(monitors: &[MonitorInfo]) -> Result<Frames> {
     let mut frames = Frames { images: Vec::with_capacity(monitors.len()), logical: Vec::with_capacity(monitors.len()) };
     for (monitor, &index) in monitors.iter().zip(&order) {
         let output = &outputs[index];
-        let image = capture_output(&wayshot, output)?;
+        let image = capture_output(&wayshot, output, include_cursor)?;
         let r = &output.logical_region.inner;
         // An output below the desktop grid's scale has fewer pixels than its bounds; it is the same output when the
         // logical rectangles agree, and the composition resizes it.
@@ -71,9 +77,9 @@ pub(crate) fn capture(monitors: &[MonitorInfo]) -> Result<Frames> {
 }
 
 /// One output's frame, upright, as opaque RGBA.
-fn capture_output(wayshot: &WayshotConnection, output: &OutputInfo) -> Result<RgbaImage> {
+fn capture_output(wayshot: &WayshotConnection, output: &OutputInfo, include_cursor: bool) -> Result<RgbaImage> {
     let Some(rotation) = rotation(output.transform) else { bail!("{}: unsupported transform {:?}", output.name, output.transform) };
-    let copies = wayshot.capture_frame_copies(&[(output.clone(), None)], false).with_context(|| format!("capturing {}", output.name))?;
+    let copies = wayshot.capture_frame_copies(&[(output.clone(), None)], include_cursor).with_context(|| format!("capturing {}", output.name))?;
     let (copy, _guard, _) = copies.into_iter().next().context("no frame")?;
     let format = copy.frame_format;
     let bytes_per_pixel = match copy.frame_color_type {
@@ -250,6 +256,223 @@ mod tests {
         assert_eq!(match_outputs(&["DP-1", "DP-2"], &["DP-1", "HDMI-A-1"]), None);
         assert_eq!(match_outputs(&["DP-1", "DP-1"], &["DP-1", "DP-2"]), None);
         assert_eq!(match_outputs(&[], &["DP-1"]), None);
+    }
+
+    /// A sway on the headless backend in a private runtime directory, killed and removed when the guard drops, also
+    /// after a failed assertion.
+    struct Sway {
+        child: std::process::Child,
+        dir: std::path::PathBuf,
+        ipc: std::path::PathBuf,
+        socket: std::path::PathBuf,
+        /// The connection that owns the virtual pointer, which goes away with it.
+        pointer: Option<std::os::unix::net::UnixStream>,
+    }
+
+    impl Sway {
+        /// `None` when there is no `sway` to run, or it did not come up (the test is skipped).
+        fn start() -> Option<Self> {
+            use std::process::{Command, Stdio};
+            let dir = std::env::temp_dir().join(format!("sharex-sway-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).ok()?;
+            let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+            let config = dir.join("config");
+            std::fs::write(&config, "output HEADLESS-1 resolution 400x300 position 0 0\nseat seat0 xcursor_theme Adwaita 24\n").ok()?;
+            let child = Command::new("sway")
+                .arg("-c")
+                .arg(&config)
+                .env("XDG_RUNTIME_DIR", &dir)
+                .env("WLR_BACKENDS", "headless")
+                .env("WLR_LIBINPUT_NO_DEVICES", "1")
+                .env("WLR_RENDERER", "pixman")
+                .env("XCURSOR_THEME", "Adwaita")
+                .env("XCURSOR_SIZE", "24")
+                .env_remove("WAYLAND_DISPLAY")
+                .env_remove("SWAYSOCK")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            let child = match child {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("skipped: no sway ({e})");
+                    let _ = std::fs::remove_dir_all(&dir);
+                    return None;
+                }
+            };
+            let mut sway = Self { child, dir, ipc: Default::default(), socket: Default::default(), pointer: None };
+            for _ in 0..100 {
+                let names: Vec<_> = std::fs::read_dir(&sway.dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+                let ipc = names.iter().find(|n| n.starts_with("sway-ipc.") && n.ends_with(".sock"));
+                let socket = names.iter().find(|n| n.starts_with("wayland-") && !n.ends_with(".lock"));
+                if let (Some(ipc), Some(socket)) = (ipc, socket) {
+                    sway.ipc = sway.dir.join(ipc);
+                    sway.socket = sway.dir.join(socket);
+                    return Some(sway);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            eprintln!("skipped: sway did not come up");
+            None
+        }
+
+        /// Gives the seat a pointer, which a headless sway has none of, so it has a cursor to draw: a
+        /// `zwlr_virtual_pointer_v1` made over the plain wire protocol (no protocol crate is needed for these few
+        /// requests). Returns whether the compositor accepted it.
+        fn add_virtual_pointer(&mut self) -> bool {
+            match virtual_pointer(&self.socket) {
+                Some(stream) => {
+                    self.pointer = Some(stream);
+                    true
+                }
+                None => false,
+            }
+        }
+
+        fn connection(&self) -> Connection {
+            Connection::from_socket(std::os::unix::net::UnixStream::connect(&self.socket).expect("the sway socket")).expect("a Wayland connection")
+        }
+
+        fn swaymsg(&self, args: &[&str]) -> bool {
+            std::process::Command::new("swaymsg").arg("-s").arg(&self.ipc).args(args).env("XDG_RUNTIME_DIR", &self.dir).output().is_ok_and(|o| o.status.success())
+        }
+    }
+
+    impl Drop for Sway {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// A Wayland request on the wire: the object, the opcode and the body (already padded to 4 bytes).
+    fn wire(object: u32, opcode: u16, body: &[u8]) -> Vec<u8> {
+        let mut message = Vec::with_capacity(8 + body.len());
+        message.extend_from_slice(&object.to_ne_bytes());
+        message.extend_from_slice(&(((8 + body.len()) as u32) << 16 | u32::from(opcode)).to_ne_bytes());
+        message.extend_from_slice(body);
+        message
+    }
+
+    fn words(values: &[u32]) -> Vec<u8> {
+        values.iter().flat_map(|v| v.to_ne_bytes()).collect()
+    }
+
+    /// A string argument: its length with the NUL, then the bytes, padded to 4.
+    fn wire_string(text: &str) -> Vec<u8> {
+        let mut out = words(&[text.len() as u32 + 1]);
+        out.extend_from_slice(text.as_bytes());
+        out.resize(4 + (text.len() + 1).div_ceil(4) * 4, 0);
+        out
+    }
+
+    /// Binds `zwlr_virtual_pointer_manager_v1` and makes a virtual pointer, left on the returned connection. `None`
+    /// when the compositor has no such global or the connection fails.
+    fn virtual_pointer(socket: &std::path::Path) -> Option<std::os::unix::net::UnixStream> {
+        use std::io::{Read, Write};
+        let mut stream = std::os::unix::net::UnixStream::connect(socket).ok()?;
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).ok()?;
+        // wl_display (1): get_registry -> 2, sync -> 3.
+        stream.write_all(&wire(1, 1, &words(&[2]))).ok()?;
+        stream.write_all(&wire(1, 0, &words(&[3]))).ok()?;
+        let mut manager = None;
+        'events: loop {
+            let mut header = [0u8; 8];
+            stream.read_exact(&mut header).ok()?;
+            let object = u32::from_ne_bytes(header[..4].try_into().ok()?);
+            let word = u32::from_ne_bytes(header[4..].try_into().ok()?);
+            let (size, opcode) = ((word >> 16) as usize, (word & 0xffff) as u16);
+            let mut body = vec![0u8; size.checked_sub(8)?];
+            stream.read_exact(&mut body).ok()?;
+            match (object, opcode) {
+                // wl_registry.global(name, interface, version)
+                (2, 0) => {
+                    let name = u32::from_ne_bytes(body.get(..4)?.try_into().ok()?);
+                    let len = u32::from_ne_bytes(body.get(4..8)?.try_into().ok()?) as usize;
+                    let interface = std::str::from_utf8(body.get(8..8 + len.checked_sub(1)?)?).ok()?;
+                    let version = u32::from_ne_bytes(body.get(8 + len.div_ceil(4) * 4..)?.get(..4)?.try_into().ok()?);
+                    if interface == "zwlr_virtual_pointer_manager_v1" {
+                        manager = Some((name, version));
+                    }
+                }
+                // wl_callback.done
+                (3, 0) => break 'events,
+                _ => {}
+            }
+        }
+        let (name, version) = manager?;
+        // wl_registry.bind(name, interface, version, id 4); manager.create_virtual_pointer(seat null, id 5).
+        let mut bind = words(&[name]);
+        bind.extend(wire_string("zwlr_virtual_pointer_manager_v1"));
+        bind.extend(words(&[version.min(1), 4]));
+        stream.write_all(&wire(2, 0, &bind)).ok()?;
+        stream.write_all(&wire(4, 0, &words(&[0, 5]))).ok()?;
+        // zwlr_virtual_pointer_v1.motion_absolute(time, x, y, x_extent, y_extent), then frame.
+        stream.write_all(&wire(5, 1, &words(&[0, 20, 20, 400, 300]))).ok()?;
+        stream.write_all(&wire(5, 4, &[])).ok()?;
+        // A round trip, so the compositor has made the pointer before the caller goes on.
+        stream.write_all(&wire(1, 0, &words(&[6]))).ok()?;
+        loop {
+            let mut header = [0u8; 8];
+            stream.read_exact(&mut header).ok()?;
+            let object = u32::from_ne_bytes(header[..4].try_into().ok()?);
+            let word = u32::from_ne_bytes(header[4..].try_into().ok()?);
+            let mut body = vec![0u8; ((word >> 16) as usize).checked_sub(8)?];
+            stream.read_exact(&mut body).ok()?;
+            // wl_display.error (object 1, opcode 0) means the compositor refused something.
+            if object == 1 && word & 0xffff == 0 {
+                return None;
+            }
+            if object == 6 {
+                return Some(stream);
+            }
+        }
+    }
+
+    /// #1594: `overlay_cursor` makes the compositor draw its cursor into the frame, around where the seat's cursor
+    /// is, and only there.
+    #[test]
+    fn sway_draws_the_cursor_into_the_frame_on_request() {
+        if !std::path::Path::new("/usr/share/icons/Adwaita/cursors").exists() {
+            eprintln!("skipped: no Adwaita cursor theme for sway to draw");
+            return;
+        }
+        let Some(mut sway) = Sway::start() else { return };
+        if !sway.add_virtual_pointer() {
+            eprintln!("skipped: sway has no virtual pointer to give its seat a cursor");
+            return;
+        }
+        // Sway draws the seat's cursor once it has moved after the pointer came, so it is moved twice.
+        if !sway.swaymsg(&["seat", "seat0", "cursor", "set", "190", "140"]) || !sway.swaymsg(&["seat", "seat0", "cursor", "set", "200", "150"]) {
+            eprintln!("skipped: sway would not move the seat's cursor");
+            return;
+        }
+        let monitor = MonitorInfo {
+            name: "HEADLESS-1".into(),
+            primary: true,
+            bounds: crate::PixelRect { x: 0, y: 0, width: 400, height: 300 },
+            scale_factor: 1.0,
+            logical: (0.0, 0.0, 400.0, 300.0),
+            id: 0,
+        };
+        let grab = |include_cursor| capture_from_connection(sway.connection(), std::slice::from_ref(&monitor), include_cursor).expect("a screencopy frame").images.remove(0);
+        let without = grab(false);
+        // The compositor draws its cursor from the next frame on, so the grab is repeated for a moment.
+        let mut with = grab(true);
+        for _ in 0..40 {
+            if with != without {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            with = grab(true);
+        }
+        assert_eq!(without.dimensions(), with.dimensions());
+        let changed: Vec<(u32, u32)> = with.enumerate_pixels().filter(|(x, y, p)| without.get_pixel(*x, *y) != *p).map(|(x, y, _)| (x, y)).collect();
+        assert!(!changed.is_empty(), "the cursor is not in the frame");
+        // The cursor image is at most 128 pixels square, with its hotspot near its top left corner.
+        assert!(changed.iter().all(|&(x, y)| (200 - 8..200 + 128).contains(&x) && (150 - 8..150 + 128).contains(&y)), "changed pixels away from the cursor: {changed:?}");
     }
 
     #[test]
