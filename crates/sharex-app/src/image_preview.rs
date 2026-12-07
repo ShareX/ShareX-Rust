@@ -136,7 +136,7 @@ impl RenderOnce for ImagePreview {
                 div().absolute().left_0().right_0().bottom(px(8.0)).flex().justify_center().child(
                     div()
                         .px(px(12.0))
-                        .py(px(6.0))
+                        .py(px(8.0))
                         .rounded(px(6.0))
                         .bg(hsla(Rgba8::argb(0xCC202020)))
                         .text_size(px(12.0))
