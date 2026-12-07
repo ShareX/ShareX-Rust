@@ -552,17 +552,25 @@ pub fn title_bar_height() -> f32 {
 /// thread's next turn, outside the current update (AppKit reports it to GPUI at once); a resize asked for after this
 /// runs after it. False, doing nothing, elsewhere and when the window has no native window yet.
 pub fn set_frame_origin_in_points(window: &Window, cx: &App, x: i32, y: i32) -> bool {
-    move_frame_in_points(window, cx, gpui::point(gpui::px(x as f32), gpui::px(y as f32)))
+    move_frame_in_points(window, cx, gpui::point(gpui::px(x as f32), gpui::px(y as f32)), None)
 }
 
 /// [`set_frame_origin_in_points`] to a corner between whole points, as a window ShareX places over a region in
-/// device pixels has at a scale of 2 (the screen recording window, #1632).
-pub fn move_frame_in_points(window: &Window, cx: &App, origin: gpui::Point<gpui::Pixels>) -> bool {
+/// device pixels has at a scale of 2 (the screen recording window, #1632). With `display`, `origin` is in that
+/// display's points (what `actions_toolbar::placement` gives, as GPUI opens a window on a display), so a window moved
+/// onto another display lands there; without it, in the points of the display GPUI says the window is on.
+pub fn move_frame_in_points(window: &Window, cx: &App, origin: gpui::Point<gpui::Pixels>, display: Option<gpui::DisplayId>) -> bool {
     #[cfg(target_os = "macos")]
-    return super::macos_window::set_frame_origin(window, cx, f64::from(f32::from(origin.x)), f64::from(f32::from(origin.y)));
+    {
+        let (x, y) = (f64::from(f32::from(origin.x)), f64::from(f32::from(origin.y)));
+        match display {
+            Some(display) => super::macos_window::set_frame_origin_on_display(window, cx, x, y, u64::from(display)),
+            None => super::macos_window::set_frame_origin(window, cx, x, y),
+        }
+    }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (window, cx, origin);
+        let _ = (window, cx, origin, display);
         false
     }
 }
