@@ -37,6 +37,16 @@ pub use macos_passive::keep_keyboard_off;
 #[cfg(not(target_os = "macos"))]
 pub fn keep_keyboard_off(_window: &gpui::Window) {}
 
+#[cfg(target_os = "macos")]
+mod macos_pointer;
+#[cfg(target_os = "macos")]
+pub use macos_pointer::pass_pointer_except;
+
+/// Lets the pointer go through the screen recording window except over its recorder bar (#1629): on macOS
+/// (`macos_pointer`). Windows and Linux shape the window elsewhere, so this does nothing there.
+#[cfg(not(target_os = "macos"))]
+pub fn pass_pointer_except(_window: &gpui::Window, _keep: &[gpui::Bounds<gpui::Pixels>]) {}
+
 /// Asks for what hotkeys on media keys need, where the system asks for it (macOS's Accessibility permission). Returns
 /// whether they have it; elsewhere nothing is needed.
 #[cfg(not(target_os = "macos"))]

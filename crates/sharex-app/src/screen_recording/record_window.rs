@@ -717,6 +717,9 @@ impl ScreenRecordWindow {
                 cx,
             );
             apply_exclude_from_capture(window, exclude);
+            // macOS: the keys go to the app being recorded, not to this window (#1629). The window has no keys of
+            // its own; elsewhere it activates as the C# window does.
+            crate::sys::keep_keyboard_off(window);
 
             let view = cx.new(|cx| {
                 let focus = cx.focus_handle();
@@ -1149,6 +1152,15 @@ impl Render for ScreenRecordWindow {
                     f32::from(tb_bounds.size.width),
                 )
             } else {
+                // macOS: the pointer goes through the window except over the recorder bar (#1629).
+                let tb_bounds = Bounds::new(
+                    point(
+                        px(self.geometry.toolbar_left_px as f32 / scale),
+                        px(self.geometry.toolbar_top_px as f32 / scale),
+                    ),
+                    size(px(self.state.displayed_toolbar_width()), px(TOOLBAR_HEIGHT)),
+                );
+                crate::sys::pass_pointer_except(window, &[tb_bounds]);
                 (
                     self.geometry.frame_left_px as f32 / scale,
                     self.geometry.frame_top_px as f32 / scale,
