@@ -366,7 +366,7 @@ impl AutoCaptureWindow {
                 sharex_capture::correct_hdr(&mut image, (rect.x, rect.y));
             }
             if show_cursor && let Some((cursor, (x, y))) = sharex_capture::cursor_image(None) {
-                image::imageops::overlay(&mut image, &cursor, (x - rect.x) as i64, (y - rect.y) as i64);
+                sharex_capture::draw_cursor(&mut image, &cursor, (x - rect.x) as i64, (y - rect.y) as i64);
             }
             anyhow::Ok(image)
         });

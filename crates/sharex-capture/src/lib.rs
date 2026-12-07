@@ -581,6 +581,40 @@ pub fn capture_rect_with_cursor(rect: PixelRect, include_cursor: bool) -> Result
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_cursor_keeps_an_opaque_capture_opaque() {
+        let mut image = RgbaImage::from_pixel(4, 4, image::Rgba([255, 255, 255, 255]));
+        let mut cursor = RgbaImage::new(3, 1);
+        cursor.put_pixel(0, 0, image::Rgba([0, 0, 0, 255]));
+        cursor.put_pixel(1, 0, image::Rgba([0, 0, 0, 128]));
+        cursor.put_pixel(2, 0, image::Rgba([0, 0, 0, 1]));
+        draw_cursor(&mut image, &cursor, 1, 2);
+        assert_eq!(image.get_pixel(1, 2).0, [0, 0, 0, 255]);
+        assert_eq!(image.get_pixel(2, 2).0, [127, 127, 127, 255]);
+        assert_eq!(image.get_pixel(3, 2).0, [254, 254, 254, 255]);
+        assert!(image.pixels().all(|p| p[3] == 255));
+        // Partly or wholly outside the image: only the pixels inside are drawn, no panic.
+        draw_cursor(&mut image, &cursor, -2, 3);
+        assert_eq!(image.get_pixel(0, 3).0, [254, 254, 254, 255]);
+        assert_eq!(image.get_pixel(1, 3).0, [255, 255, 255, 255]);
+        draw_cursor(&mut image, &cursor, -3, 0);
+        draw_cursor(&mut image, &cursor, 3, 4);
+        assert_eq!(image.get_pixel(0, 0).0, [255, 255, 255, 255]);
+    }
+
+    #[test]
+    fn a_cursor_over_transparent_pixels_is_drawn_as_it_is() {
+        let mut image = RgbaImage::new(2, 1);
+        image.put_pixel(1, 0, image::Rgba([255, 0, 0, 128]));
+        let cursor = RgbaImage::from_pixel(2, 1, image::Rgba([0, 0, 255, 128]));
+        draw_cursor(&mut image, &cursor, 0, 0);
+        assert_eq!(image.get_pixel(0, 0).0, [0, 0, 255, 128]);
+        // Source over a half covered red: alpha 128 + 128 * 127 / 255 = 192, blue weighted 128 against red's 64.
+        let p = image.get_pixel(1, 0).0;
+        assert_eq!(p[3], 192);
+        assert_eq!((p[0], p[2]), (85, 170));
+    }
+
     /// #1423: xcap's Linux monitor list goes through XCB, so with no X server it fails on a Wayland session that
     /// works. Where xcap lists, nothing changes; where it can't and a compositor can be reached, the outputs are the
     /// list; with neither, xcap's own error is the answer.
@@ -893,6 +927,36 @@ pub fn set_cursor_position(x: i32, y: i32) -> bool {
     }
 }
 
+/// Draws `cursor` (straight alpha) over `image` with its top left at (`x`, `y`) in `image`'s pixels, source over
+/// destination in whole numbers, as `DrawIcon`/`DrawIconEx` do in ShareX's `CursorData.DrawCursor`: an opaque capture
+/// stays opaque at the cursor's soft edges (`image::imageops::overlay` blends in floats and can leave 254 there).
+pub fn draw_cursor(image: &mut RgbaImage, cursor: &RgbaImage, x: i64, y: i64) {
+    let (w, h) = (image.width() as i64, image.height() as i64);
+    for (cx, cy, src) in cursor.enumerate_pixels() {
+        let (ix, iy) = (x + cx as i64, y + cy as i64);
+        if ix < 0 || iy < 0 || ix >= w || iy >= h {
+            continue;
+        }
+        let sa = src[3] as u32;
+        if sa == 0 {
+            continue;
+        }
+        let dst = image.get_pixel_mut(ix as u32, iy as u32);
+        let da = dst[3] as u32;
+        // Destination alpha left after the source covers it, times 255.
+        let rest = da * (255 - sa);
+        let out_a = sa * 255 + rest; // times 255
+        if out_a == 0 {
+            continue;
+        }
+        for i in 0..3 {
+            let v = (src[i] as u32 * sa * 255 + dst[i] as u32 * rest + out_a / 2) / out_a;
+            dst[i] = v.min(255) as u8;
+        }
+        dst[3] = ((out_a + 127) / 255).min(255) as u8;
+    }
+}
+
 /// The visible mouse cursor as an image and the desktop pixel its top left goes to (Windows, X11 through XFixes,
 /// #1594, and macOS through `NSCursor`). `screenshot` supplies the pixels under it, which the inverting parts of
 /// monochrome cursors (the text cursor) are drawn over on Windows. `None` in a Wayland session, where `wlr-screencopy`
@@ -1054,7 +1118,7 @@ fn capture_window_transparent_core(handle: u64, window_image: Option<(&RgbaImage
         if options.cursor
             && let Some((cursor, (x, y))) = cursor_image(None)
         {
-            image::imageops::overlay(&mut image, &cursor, (x - origin.0) as i64, (y - origin.1) as i64);
+            draw_cursor(&mut image, &cursor, (x - origin.0) as i64, (y - origin.1) as i64);
         }
         if transparent {
             image = transparent::auto_crop(image);

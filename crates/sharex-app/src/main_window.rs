@@ -585,6 +585,32 @@ fn recentred(rect: Rect, areas: &[(Rect, bool)], pointer: Option<(i32, i32)>) ->
     Some(sharex_ui::window_place::center_rect(*area, (rect.2, rect.3)))
 }
 
+/// How long [`hide_for_capture_after_frame`] waits for the main window's frame before it hides the window anyway.
+const FLYOUT_FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// [`hide_for_capture`] once the main window has presented a frame without the flyout the capture was picked from
+/// (its Capture menu). GPUI Fast shows a flyout as a popup window of its own and hides that window only when the main
+/// window presents a frame without it, so a main window hidden at once left the flyout on the screen, in the capture
+/// and under Region Capture. C# hides the window in the click, menu and all. Whether it was hidden.
+pub async fn hide_for_capture_after_frame(cx: &mut gpui::AsyncApp) -> bool {
+    let Some(handle) = cx.update(|cx| cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle)) else { return false };
+    let presented = Rc::new(std::cell::Cell::new(false));
+    let flag = presented.clone();
+    // Next-frame callbacks run before that frame is drawn: the second one runs once the first frame, drawn without
+    // the flyout, has been presented.
+    let waiting = handle
+        .update(cx, |_, window, _| {
+            window.refresh();
+            window.on_next_frame(move |window, _| window.on_next_frame(move |_, _| flag.set(true)));
+        })
+        .is_ok();
+    let started = std::time::Instant::now();
+    while waiting && !presented.get() && started.elapsed() < FLYOUT_FRAME_WAIT {
+        cx.background_executor().timer(std::time::Duration::from_millis(5)).await;
+    }
+    cx.update(hide_for_capture)
+}
+
 /// Hides the main window while capturing (`CaptureBase` with `autoHideForm`); returns whether it was visible.
 pub fn hide_for_capture(cx: &mut App) -> bool {
     let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) else { return false };
