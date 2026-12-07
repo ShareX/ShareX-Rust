@@ -76,7 +76,7 @@ pub struct Stitcher {
     best_ignore_bottom_offset: usize,
 }
 
-fn row<'a>(image: &'a RgbaImage, y: usize, x: usize, len: usize) -> &'a [u8] {
+fn row(image: &RgbaImage, y: usize, x: usize, len: usize) -> &[u8] {
     let stride = image.width() as usize * 4;
     let start = y * stride + x * 4;
     &image.as_raw()[start..start + len]
@@ -204,15 +204,16 @@ fn ignore_side_offset(width: usize) -> usize {
 /// [`Stitcher::combine`] compares) differs from that row's: a row of background, or one that only crosses something
 /// that runs down the whole view (a scroll bar track, a border, a margin of its own colour, a table's grid lines),
 /// matches its neighbours at any offset and says nothing about whether the page moved, so a sparse page that did scroll
-/// a little is stitched as in C#. A changed row may also change only a few pixels, as a caret's do: in TextEdit at 2x
-/// each of its rows changes 5 pixels, while a scrolled line of text changes many (17 in the middle of TextEdit's rows
-/// for a document of nearly identical lines; measured, #1625), so a page beside a fixed side pane (a sidebar, a
-/// minimap) that did scroll is stitched. A caret that changes more than 12 pixels in a row (a highlighted current line,
-/// a block caret, by estimate TextEdit's caret at 3x) is taken for a scroll, and those frames are stitched as in C#. A
-/// fixed header and footer holding text on a quarter of the view's rows over a page that scrolled by a few sparse rows
-/// would still pass; nothing has been seen to do that. The eighth leaves room for a caret's old and new lines: in
-/// TextEdit at 2x, 52 of 798 rows changed (measured, #1625). In a region shorter than about 16 caret heights a frame
-/// where the caret left one line for another never qualifies.
+/// a little is stitched as in C#. A changed row may also change only a few pixels in its middle, as a caret's do (an
+/// overlay scroll bar's knob still fading at the edge is left out): in TextEdit at 2x each of its rows changes 5
+/// pixels, while a scrolled line of text changes many (17 in the middle of TextEdit's rows for a document of nearly
+/// identical lines; measured, #1625), so a page beside a fixed side pane (a sidebar, a minimap) that did scroll is
+/// stitched. A caret that changes more than 12 pixels in a row (a highlighted current line, a block caret, by estimate
+/// TextEdit's caret at 3x) is taken for a scroll, and those frames are stitched as in C#. A fixed header and footer
+/// holding text on a quarter of the view's rows over a page that scrolled by a few sparse rows would still pass;
+/// nothing has been seen to do that. The eighth leaves room for a caret's old and new lines: in TextEdit at 2x, 52 of
+/// 798 rows changed (measured, #1625). In a region shorter than about 16 caret heights a frame where the caret left one
+/// line for another never qualifies.
 fn only_the_caret_moved(stitched: &RgbaImage, current: &RgbaImage) -> bool {
     if stitched.dimensions() != current.dimensions() || current.width() == 0 {
         return false;
@@ -232,7 +233,8 @@ fn only_the_caret_moved(stitched: &RgbaImage, current: &RgbaImage) -> bool {
     for (a, b) in stitched.as_raw().chunks_exact(stride).zip(current.as_raw().chunks_exact(stride)) {
         if a != b {
             changed += 1;
-            let pixels = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(p, q)| p != q).count();
+            let (a_mid, b_mid) = (&a[middle.clone()], &b[middle.clone()]);
+            let pixels = a_mid.as_chunks::<4>().0.iter().zip(b_mid.as_chunks::<4>().0).filter(|(p, q)| p != q).count();
             if changed > max_changed || pixels > CARET_ROW_PIXELS {
                 return false;
             }
@@ -276,10 +278,10 @@ pub fn run(
     while !stop.load(Ordering::Relaxed) {
         let last = target.capture().map(Rc::new);
 
-        if let (Some(last), Some(previous)) = (&last, &previous) {
-            if images_equal(last, previous) {
-                break;
-            }
+        if let (Some(last), Some(previous)) = (&last, &previous)
+            && images_equal(last, previous)
+        {
+            break;
         }
 
         target.scroll(options.scroll_method, options.scroll_amount);
@@ -637,6 +639,30 @@ mod tests {
             }
         }
         assert!(!only_the_caret_moved(&before, &after));
+    }
+
+    #[test]
+    fn only_the_caret_moved_takes_a_caret_up_to_twelve_pixels_wide_in_the_middle() {
+        let a = page(300, 400);
+        let caret = |wide: u32| {
+            let mut b = a.clone();
+            for y in 100..140 {
+                for x in 150..150 + wide {
+                    b.put_pixel(x, y, Rgba([1, 2, 3, 255]));
+                }
+            }
+            b
+        };
+        assert!(only_the_caret_moved(&a, &caret(12)));
+        assert!(!only_the_caret_moved(&a, &caret(13)));
+        // An overlay scroll bar knob 14 pixels wide, still fading at the right edge, beside the caret.
+        let mut b = caret(5);
+        for y in 0..10 {
+            for x in 286..300 {
+                b.put_pixel(x, y, Rgba([90, 90, 90, 255]));
+            }
+        }
+        assert!(only_the_caret_moved(&a, &b));
     }
 
     /// A mostly blank page, a paragraph in its middle and one more line at its end, scrolled by a small last step that
