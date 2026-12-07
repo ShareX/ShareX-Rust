@@ -1394,7 +1394,7 @@ impl CustomUploaderSettings {
                             // `MinHeight` with them.
                             .child({
                                 let text_area = sharex_ui::text_menu::textarea(Textarea::new(&data_state).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_RequestData)).with_size(gpui::component::Size::XSmall).text_size(px(14.0)).line_height(px(14.0 * crate::response_window::CASCADIA_MONO_LINE_HEIGHT)), &data_state).variables(self.syntax_menu(SyntaxTarget::BodyData, cx));
-                                text_area_box(&data_state, VerticalContent::Center, gpui::component::Size::XSmall, true, &p, text_area, cx).min_h(px(300.0)).px(px(3.0)).py(px(4.0)).text_font("Cascadia Mono")
+                                text_area_box(&data_state, VerticalContent::Center, gpui::component::Size::XSmall, false, true, &p, text_area, cx).min_h(px(300.0)).px(px(3.0)).py(px(4.0)).text_font("Cascadia Mono")
                             }),
                     );
                 } else {
@@ -1604,7 +1604,7 @@ impl CustomUploaderSettings {
                             .child(group(
                                 tr(m::CustomUploaderSettingsWindow_Result),
                                 text_area(result, 90.0, cx)
-                                    .child(sharex_ui::text_menu::textarea(mono(Textarea::new(result).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_Result)).readonly(true)), result).variables(self.syntax_menu(SyntaxTarget::SyntaxTestResult, cx)))
+                                    .child(sharex_ui::text_area::clipped_wrapping(gpui::component::Size::XSmall, result, sharex_ui::text_menu::textarea(mono(Textarea::new(result).appearance(false).aria_label(tr(m::CustomUploaderSettingsWindow_Result)).readonly(true)), result).variables(self.syntax_menu(SyntaxTarget::SyntaxTestResult, cx)), cx))
                                     .into_any_element(),
                             )),
                     )

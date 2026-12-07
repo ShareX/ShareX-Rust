@@ -1244,7 +1244,7 @@ impl SettingsView {
                 );
                 // The box's padding (`ControlPadding`) less the editor padding GPUI Kit keeps at the text's left and right.
                 let px_frame = (d.settings_control_padding.left - f32::from(size.input_px())).max(0.0);
-                let control = crate::text_area::text_area_box(&state, crate::text_area::VerticalContent::Center, size, enabled, &p, text_area, cx)
+                let control = crate::text_area::text_area_box(&state, crate::text_area::VerticalContent::Center, size, true, enabled, &p, text_area, cx)
                     .min_w(px(300.0))
                     .flex_1()
                     .min_h(px(*min_height))

@@ -106,18 +106,25 @@ pub fn centred(state: TextareaState, cx: &mut Context<TextareaState>) -> Textare
 ///   The text area is clipped at the text's edges (inside that editor padding), and so are the hitboxes the
 ///   [`crate::text_menu`] wrapper adds; a right press anywhere in the box still opens its menu through the frame, but a
 ///   code menu's open on a left release counts only presses on the lines.
+///
+/// `wraps` says whether the text area wraps its lines (`soft_wrap`): then they wrap at the room's edge inside the
+/// editor padding, as C#'s lines wrap at its scroll viewer's edge ([`wrap_room`], #1636), while its text reads left to
+/// right ([`overhang`]).
+#[allow(clippy::too_many_arguments)]
 pub fn text_area_box(
     state: &Entity<TextareaState>,
     alignment: VerticalContent,
     size: gpui::component::Size,
+    wraps: bool,
     enabled: bool,
     p: &Palette,
     text_area: impl IntoElement,
     cx: &App,
 ) -> Div {
     let frame = text_box_for(&state.focus_handle(cx), enabled, p);
+    let overhang = if wraps { overhang(state, cx) } else { 0.0 };
     match alignment {
-        VerticalContent::Top => frame.items_start().child(clipped(size, text_area)),
+        VerticalContent::Top => frame.items_start().child(clip_frame(size, overhang, text_area)),
         VerticalContent::Center => {
             let inset = size.input_px();
             // Above and below the text: the room a press places the caret from, at the nearest point of the text.
@@ -142,7 +149,8 @@ pub fn text_area_box(
                         .child(room())
                         // Clipped at the text's own edges, inside the editor padding, as the C# scroll viewer clips a
                         // line that runs off sideways at the box's padding; a press on that padding is the frame's.
-                        .child(div().flex_none().mx(inset).overflow_hidden().child(div().mx(-inset).child(text_area)))
+                        // A text area that wraps runs GPUI Kit's wrap margin past the clip too ([`wrap_room`]).
+                        .child(div().flex_none().mx(inset).overflow_hidden().child(div().ml(-inset).mr(-inset - px(overhang)).child(text_area)))
                         .child(room())
                         .when_some(bars, |d, bars| d.child(SidewaysBar { state: state.clone(), bars, inset, reserved: reserved > 0.0 }))
                         .child(vertical_notch_mark())
@@ -175,11 +183,19 @@ thread_local! {
     /// The editor padding (left and right, above and below) of the text area being prepainted inside a [`clipped`]
     /// frame, so [`crate::scroll_bar::text_area`] draws its bars inside the clip.
     static CLIP: Cell<Option<(Pixels, Pixels)>> = const { Cell::new(None) };
+    /// How far the text area being prepainted inside a [`wrap_room`] runs past it at the right (0 outside one), so
+    /// [`crate::scroll_bar::text_area`] draws its vertical bar at the room's edge.
+    static OVERHANG: Cell<f32> = const { Cell::new(0.0) };
 }
 
 /// The editor padding of the [`clipped`] frame being prepainted, if any.
 pub(crate) fn current_clip() -> Option<(Pixels, Pixels)> {
     CLIP.with(Cell::get)
+}
+
+/// How far the text area being prepainted runs past its [`wrap_room`] at the right, 0 outside one.
+pub(crate) fn current_overhang() -> f32 {
+    OVERHANG.with(Cell::get)
 }
 
 /// A multi-line text area of GPUI Kit `size` (its `with_size`), clipped at its text's edges: inside the editor
@@ -193,10 +209,59 @@ pub(crate) fn current_clip() -> Option<(Pixels, Pixels)> {
 /// leaves the caret, [`crate::text_menu::frame`]), as over the C# padding. Every text area that doesn't wrap must be
 /// drawn through this or [`text_area_box`] (`tests/no_wrap_text_clipped.rs`).
 pub fn clipped(size: gpui::component::Size, text_area: impl IntoElement) -> TextClip {
+    clip_frame(size, 0.0, text_area)
+}
+
+/// [`clipped`] for a text area that wraps its lines (`soft_wrap`): they wrap at the clip's right edge, as C#'s lines
+/// wrap at its `PART_ScrollViewer`'s ([`wrap_room`], #1636), and its vertical bar lies along that edge. `state` is the
+/// text area's ([`overhang`]).
+pub fn clipped_wrapping(size: gpui::component::Size, state: &Entity<TextareaState>, text_area: impl IntoElement, cx: &App) -> TextClip {
+    clip_frame(size, overhang(state, cx), text_area)
+}
+
+/// [`clipped`], with the text area running `overhang` past the clip at the right ([`clipped_wrapping`]).
+fn clip_frame(size: gpui::component::Size, overhang: f32, text_area: impl IntoElement) -> TextClip {
     let (x, y) = (size.input_px(), size.input_py());
-    let text = div().absolute().top(-y).bottom(-y).left(-x).right(-x).flex().child(text_area);
+    let text = div().absolute().top(-y).bottom(-y).left(-x).right(-x - px(overhang)).flex().child(text_area);
     let clip = div().absolute().top(y).bottom(y).left(x).right(x).overflow_hidden().child(text);
-    TextClip { inset: (x, y), child: div().size_full().relative().child(clip).child(vertical_notch_mark()).into_any_element() }
+    TextClip { inset: Some((x, y)), overhang, child: div().size_full().relative().child(clip).child(vertical_notch_mark()).into_any_element() }
+}
+
+/// A multi-line text area that wraps (`soft_wrap`, GPUI Kit's default) at the width of the room it is given, as C#'s
+/// `TextBox` wraps at the width of its `PART_ScrollViewer`, inside the box's padding.
+///
+/// GPUI Kit wraps a text area's lines at its text's width less its `RIGHT_MARGIN` (10px, `gpui-base`
+/// `input/base/element.rs`: `wrap_width = text_width - RIGHT_MARGIN`), the room it keeps past a line for the caret
+/// when the text scrolls sideways, which a text that wraps never does. Its lines broke up to 10px earlier than the C#
+/// lines, so a word that fits at the end of a C# line went on to the next one, and every line after it wrapped
+/// differently (#1636). Here the text area runs that margin past the room at the right, so its lines end at the
+/// room's edge, and its vertical bar ([`crate::scroll_bar::text_area`]) still lies at the room's edge, where it was.
+///
+/// Put it where the text area went, with the text area's editor padding (`input_px`) counted in the room as before,
+/// and `state` the text area's: it fills its parent (`size_full`), as a `h_full` text area does, and a text area
+/// without a height (one that grows with its lines) keeps its own. The text area keeps its full width (GPUI Kit's
+/// default). It is clipped at the room, so the margin past it neither shows nor takes presses: they go to the box
+/// around it ([`crate::text_menu`]). A text area that doesn't wrap goes through [`clipped`] instead, and one in a
+/// clip of its own through [`clipped_wrapping`].
+pub fn wrap_room(state: &Entity<TextareaState>, text_area: impl IntoElement, cx: &App) -> TextClip {
+    let overhang = overhang(state, cx);
+    // Block layout: a child without a width fills its parent less its margins, so a negative one widens it.
+    let text = div().h_full().mr(px(-overhang)).child(text_area);
+    TextClip { inset: None, overhang, child: div().size_full().overflow_x_hidden().child(text).into_any_element() }
+}
+
+/// How far a wrapping text area runs past its room ([`wrap_room`]): GPUI Kit's [`WRAP_MARGIN`], or nothing while its
+/// text has a paragraph that reads right to left. GPUI Kit lines such a paragraph up with the right edge of the
+/// text area, which would then be past the room, so the box keeps GPUI Kit's margin (its lines wrap up to 10px early)
+/// rather than draw them into its padding or cut them off.
+fn overhang(state: &Entity<TextareaState>, cx: &App) -> f32 {
+    if has_rtl(&state.read(cx).value()) { 0.0 } else { WRAP_MARGIN }
+}
+
+/// Whether `text` has a character of a script written right to left (Hebrew, Arabic, Syriac, Thaana, N'Ko and the
+/// others in those blocks), which makes a paragraph read right to left.
+fn has_rtl(text: &str) -> bool {
+    text.chars().any(|c| matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}' | '\u{10800}'..='\u{10FFF}' | '\u{1E800}'..='\u{1EFFF}'))
 }
 
 /// Whether GPUI moved a vertical wheel notch onto x although Avalonia keeps it vertical: a line step with Shift and
@@ -224,10 +289,11 @@ fn vertical_notch_mark() -> impl IntoElement {
     .inset_0()
 }
 
-/// See [`clipped`]: lays its child out and paints it as it is, and tells the text area's bar renderer the clip while
-/// the child is prepainted (GPUI Kit draws its bar as a child of the text area).
+/// See [`clipped`] and [`wrap_room`]: lays its child out and paints it as it is, and tells the text area's bar renderer
+/// the clip and the overhang while the child is prepainted (GPUI Kit draws its bar as a child of the text area).
 pub struct TextClip {
-    inset: (Pixels, Pixels),
+    inset: Option<(Pixels, Pixels)>,
+    overhang: f32,
     child: AnyElement,
 }
 
@@ -248,9 +314,11 @@ impl Element for TextClip {
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
-        let outer = CLIP.with(|c| c.replace(Some(self.inset)));
+        let outer = CLIP.with(|c| c.replace(self.inset));
+        let outer_overhang = OVERHANG.with(|c| c.replace(self.overhang));
         self.child.prepaint(window, cx);
         CLIP.with(|c| c.set(outer));
+        OVERHANG.with(|c| c.set(outer_overhang));
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
@@ -319,6 +387,9 @@ impl Sideways {
 /// GPUI Kit's `RIGHT_MARGIN`, which its text area adds to the width it hands its bar on top of the 10px it already
 /// keeps past a line that runs off (`EditorScrollbarLayout::new`).
 const BAR_MARGIN: f32 = 10.0;
+
+/// GPUI Kit's `RIGHT_MARGIN` again, which it takes off the text's width to wrap the lines ([`wrap_room`]).
+pub const WRAP_MARGIN: f32 = BAR_MARGIN;
 
 /// The text area's sideways range from the `content` width and `viewport` width it hands its bar: their difference less
 /// [`BAR_MARGIN`], the scroll limit the text area itself clamps to.
@@ -516,6 +587,13 @@ mod tests {
         assert_eq!((v, corner), (None, None));
         assert_eq!(h, Some(Bounds::new(point(px(297.0), px(576.0)), size(px(782.0), px(16.0)))));
         assert_eq!(crate::scroll_bar::layout(viewport, size(px(782.0), px(290.0)), false, true)[1], None);
+    }
+
+    #[test]
+    fn right_to_left_text_keeps_the_kits_margin() {
+        assert!(!has_rtl("Two column layout, 12.5 \u{2014} caf\u{e9}"));
+        assert!(has_rtl("Line\n\u{5E9}\u{5DC}\u{5D5}\u{5DD}"));
+        assert!(has_rtl("\u{645}\u{631}\u{62D}\u{628}\u{627}"));
     }
 
     #[test]

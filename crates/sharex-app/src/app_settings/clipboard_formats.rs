@@ -447,7 +447,7 @@ impl ClipboardFormatsPage {
                                     // `Height="150"`, `AcceptsReturn`, wrapping, text at the top.
                                     // The multi-line editor pads its text by its size (8,2 at `Size(16)`, with the 14px text of the
                                     // other inputs), which with 2px here gives the box's padding 8,4.
-                                    .child(text_box_frame_for(&format_focus, true, &p).h(px(150.0)).items_start().px_0().py(px(2.0)).child(format_box))
+                                    .child(text_box_frame_for(&format_focus, true, &p).h(px(150.0)).items_start().px_0().py(px(2.0)).child(sharex_ui::text_area::wrap_room(&editor.format, format_box, cx)))
                                     .child(hint(tr(m::ApplicationSettingsWindow_RightClickToInsertAVariable), &p).font_weight(FontWeight::NORMAL)),
                             )
                             .child(hint(supported_variables_text(), &p).font_weight(FontWeight::NORMAL))
