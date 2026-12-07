@@ -1,6 +1,6 @@
 //! The image preview of the Before upload, After capture, After upload and Clipboard upload windows: the image on the
 //! image viewer's checkerboard, shown at its own size and shrunk to fit only when it is larger than the card, with the
-//! image's size in a badge. A left press opens the image viewer; a right press over the image asks the window for its
+//! image's size in a badge at the bottom centre while the pointer is over it. A left press opens the image viewer; a right press over the image asks the window for its
 //! menu.
 //!
 //! It fills the card it is put in (`absolute`, `inset_0`), so the window keeps its own card, size and empty state.
@@ -20,6 +20,8 @@ use std::sync::Arc;
 const MARGIN: f32 = 10.0;
 /// The inner radius of a 6px rounded card with a 1px border.
 const RADIUS: f32 = 5.0;
+/// The hover group the size badge follows.
+const GROUP: &str = "image-preview";
 
 /// An image to preview: the source for the image viewer and Copy, and its texture.
 #[derive(Clone)]
@@ -65,7 +67,7 @@ pub fn image_preview(id: impl Into<ElementId>, image: &PreviewImage, p: &Palette
 }
 
 impl ImagePreview {
-    /// Whether the image's size shows in the bottom right corner (`ImageSizeBadge`), on by default.
+    /// Whether the image's size shows at the bottom centre on hover (`ImageSizeBadge`), on by default.
     pub fn size_badge(mut self, show: bool) -> Self {
         self.size_badge = show;
         self
@@ -129,18 +131,20 @@ impl RenderOnce for ImagePreview {
             });
         if self.size_badge {
             let (w, h) = dimensions;
-            layer = layer.child(
-                div()
-                    .absolute()
-                    .right(px(8.0))
-                    .bottom(px(8.0))
-                    .px(px(7.0))
-                    .py(px(3.0))
-                    .rounded(px(4.0))
-                    .bg(hsla(Rgba8::argb(0xCC202020)))
-                    .text_size(px(12.0))
-                    .text_color(hsla(Rgba8::rgb(0xFFFFFF)))
-                    .child(format!("{w} × {h}")),
+            // Bottom centre, shown only while the pointer is over the preview.
+            layer = layer.group(GROUP).child(
+                div().absolute().left_0().right_0().bottom(px(8.0)).flex().justify_center().child(
+                    div()
+                        .px(px(7.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .bg(hsla(Rgba8::argb(0xCC202020)))
+                        .text_size(px(12.0))
+                        .text_color(hsla(Rgba8::rgb(0xFFFFFF)))
+                        .opacity(0.0)
+                        .group_hover(GROUP, |s| s.opacity(1.0))
+                        .child(format!("{w} × {h}")),
+                ),
             );
         }
         layer
