@@ -90,7 +90,8 @@ struct Modeless {
     number: isize,
     /// The owner it was taken off while that owner was hidden ([`release_modeless_dialogs`]), until it is back on it.
     released_from: Option<isize>,
-    /// Its one wait for a window to come out of the Dock before it goes back on its owner ([`wait_to_reattach`]).
+    /// Its one wait for a window to come out of the Dock, or to be ordered in again, before it goes back on its owner
+    /// ([`wait_to_reattach`]).
     waiter: Option<Observer>,
 }
 
