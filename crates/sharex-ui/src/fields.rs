@@ -30,6 +30,25 @@ pub fn paint_checkered(bounds: Bounds<gpui::Pixels>, origin: gpui::Point<gpui::P
     }
 }
 
+/// [`paint_checkered`] from `bounds`' top-left corner, inside a rounded `Border` whose inner corners have `radius`: the
+/// squares at the corners are rounded with them, so nothing shows past the border's arcs.
+pub fn paint_checkered_rounded(bounds: Bounds<gpui::Pixels>, radius: gpui::Pixels, base: Rgba8, alt: Rgba8, window: &mut Window) {
+    let none = gpui::transparent_black();
+    window.paint_quad(gpui::quad(bounds, gpui::Corners::all(radius), hsla(base), gpui::Edges::default(), none, gpui::BorderStyle::Solid));
+    for cell in checkered_cells(bounds, bounds.origin) {
+        let corners = cell_corners(cell, bounds, radius);
+        window.paint_quad(gpui::quad(cell, corners, hsla(alt), gpui::Edges::default(), none, gpui::BorderStyle::Solid));
+    }
+}
+
+/// The corner radii of a checkered square: `radius` on each corner it shares with `bounds`, none elsewhere.
+fn cell_corners(cell: Bounds<gpui::Pixels>, bounds: Bounds<gpui::Pixels>, radius: gpui::Pixels) -> gpui::Corners<gpui::Pixels> {
+    let (left, top) = (cell.left() == bounds.left(), cell.top() == bounds.top());
+    let (right, bottom) = (cell.right() == bounds.right(), cell.bottom() == bounds.bottom());
+    let r = |on: bool| if on { radius } else { px(0.0) };
+    gpui::Corners { top_left: r(top && left), top_right: r(top && right), bottom_right: r(bottom && right), bottom_left: r(bottom && left) }
+}
+
 /// The `alt` squares of [`paint_checkered`] inside `bounds`: 15px, the first at `origin`, every other one along a row
 /// and a column, cut to `bounds`.
 fn checkered_cells(bounds: Bounds<gpui::Pixels>, origin: gpui::Point<gpui::Pixels>) -> Vec<Bounds<gpui::Pixels>> {
@@ -376,8 +395,22 @@ pub fn input(state: &gpui::Entity<gpui::component::input::InputState>) -> gpui::
 
 #[cfg(test)]
 mod tests {
-    use super::{checkered_cells, edit_combo_width, icon_spacing_and_trailing};
+    use super::{cell_corners, checkered_cells, edit_combo_width, icon_spacing_and_trailing};
     use gpui::{point, px, size, Bounds};
+
+    #[test]
+    fn only_the_squares_at_the_corners_are_rounded() {
+        // 45 by 30: squares at (0,0), (30,0) and (15,15); (0,0) holds the top-left corner, (30,0) the top-right one.
+        let bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(45.0), px(30.0)));
+        let radii: Vec<[f32; 4]> = checkered_cells(bounds, bounds.origin)
+            .into_iter()
+            .map(|c| {
+                let k = cell_corners(c, bounds, px(5.0));
+                [k.top_left, k.top_right, k.bottom_right, k.bottom_left].map(f32::from)
+            })
+            .collect();
+        assert_eq!(radii, vec![[5.0, 0.0, 0.0, 0.0], [0.0, 5.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]]);
+    }
 
     #[test]
     fn checkered_tiles_start_at_the_border_edge_and_are_cut_to_the_bounds() {
