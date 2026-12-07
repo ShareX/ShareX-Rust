@@ -212,24 +212,38 @@ impl RemoteStorageBrowserWindow {
             let result = work.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.model.busy = false;
-                match result {
+                let failure = match result {
                     Ok(Ok(value)) => {
                         if let Some(status) = success {
                             this.model.status_text = status;
                         }
                         done(this, value, window, cx);
+                        None
                     }
-                    Ok(Err(RemoteStorageError::Cancelled)) => {}
-                    Ok(Err(e)) => {
-                        log::warn!("Remote storage operation failed: {e}");
-                        this.model.status_text = tr(t::RemoteStorageBrowser_OperationFailed).to_string();
-                        this.show_error(e.to_string(), window, cx);
-                    }
-                    Err(e) => {
-                        log::warn!("Remote storage operation failed: {e}");
-                        this.model.status_text = tr(t::RemoteStorageBrowser_OperationFailed).to_string();
-                        this.show_error(e.to_string(), window, cx);
-                    }
+                    Ok(Err(RemoteStorageError::Cancelled)) => None,
+                    Ok(Err(e)) => Some(e.to_string()),
+                    Err(e) => Some(e.to_string()),
+                };
+                if let Some(message) = failure {
+                    log::warn!("Remote storage operation failed: {message}");
+                    this.model.status_text = tr(t::RemoteStorageBrowser_OperationFailed).to_string();
+                    // `RunOperationAsync` shows the error from inside the operation, with `MessageBox.Show`, which
+                    // returns only when the box closes: until then the window stays busy (the veil with the failure,
+                    // every button off).
+                    this.model.busy = true;
+                    let entity = cx.entity().downgrade();
+                    let mb = MessageBox::new(message, tr(t::RemoteStorageBrowser_Title), Buttons::Ok).icon(Icon::Error);
+                    sharex_ui::message_box::show(
+                        mb,
+                        Some(window),
+                        move |_, _, cx| {
+                            let _ = entity.update(cx, |this, cx| {
+                                this.model.busy = false;
+                                cx.notify();
+                            });
+                        },
+                        cx,
+                    );
                 }
                 cx.notify();
             });
@@ -469,9 +483,11 @@ impl RemoteStorageBrowserWindow {
     fn download(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(item) = self.model.selected_item().cloned().filter(|_| self.commands().download) else { return };
         self.menu = None;
-        let types = vec![sharex_ui::save_dialog::FileType::all(tr(t::RemoteStorageBrowser_SaveDownloadedFile))];
+        // `FilePickerSaveOptions { Title = SaveDownloadedFile, FileTypeChoices = [FilePickerFileTypes.All] }`.
+        let types = vec![sharex_ui::save_dialog::FileType::all("All")];
         let directory = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
-        let picked = sharex_ui::save_dialog::prompt_for_new_path(&directory, Some(&item.name), &types, cx);
+        let title = tr(t::RemoteStorageBrowser_SaveDownloadedFile);
+        let picked = sharex_ui::save_dialog::prompt_for_new_path_titled(&directory, Some(&item.name), &types, Some(title), cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(path))) = picked.await else { return };
             let _ = this.update_in(cx, |this, window, cx| {
