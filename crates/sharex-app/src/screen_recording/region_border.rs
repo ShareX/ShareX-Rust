@@ -197,6 +197,22 @@ pub(crate) fn desktop_screen_at(point: (i32, i32)) -> Option<(crate::actions_too
     desktop_screen_from_monitors(&monitors, &work_areas, point)
 }
 
+/// The outline window's frame (desktop pixels: x, y, width, height): at least [`BORDER_PIXELS`] outside `region`, with
+/// its edges on whole logical pixels. At 2x a frame 1px outside starts half a point out, which macOS rounds onto the
+/// region, so the outline's top row was in a scrolling capture.
+pub fn outline_frame(region: PixelRect, scale: f32) -> (i32, i32, i32, i32) {
+    let scale = if scale.is_finite() && scale > 0.0 { f64::from(scale) } else { 1.0 };
+    let edge = |start: i32, length: u32| {
+        let lo = (f64::from(start - BORDER_PIXELS) / scale).floor();
+        let hi = ((f64::from(start) + f64::from(length) + f64::from(BORDER_PIXELS)) / scale).ceil();
+        let px0 = (lo * scale).floor() as i32;
+        (px0, ((hi * scale).ceil() as i32 - px0).max(BORDER_PIXELS * 2 + 1))
+    };
+    let (x, w) = edge(region.x, region.width);
+    let (y, h) = edge(region.y, region.height);
+    (x, y, w, h)
+}
+
 /// Converts a physical desktop `region` (with 1px outer border) into monitor-local logical
 /// coordinates clamped within the monitor's logical bounds.
 pub fn monitor_local_border_rect(
@@ -284,11 +300,8 @@ impl RegionOutlineWindow {
             }
         }
 
-        let frame_x = region.x.saturating_sub(BORDER_PIXELS);
-        let frame_y = region.y.saturating_sub(BORDER_PIXELS);
-        let frame_w = region.width.saturating_add((BORDER_PIXELS * 2) as u32) as i32;
-        let frame_h = region.height.saturating_add((BORDER_PIXELS * 2) as u32) as i32;
-        let scale = desktop_screen_at((frame_x, frame_y)).map_or(1.0, |(_, s)| s);
+        let scale = desktop_screen_at((region.x.saturating_sub(BORDER_PIXELS), region.y.saturating_sub(BORDER_PIXELS))).map_or(1.0, |(_, s)| s);
+        let (frame_x, frame_y, frame_w, frame_h) = outline_frame(region, scale);
         let logical_size = size(px(frame_w as f32 / scale), px(frame_h as f32 / scale));
         let (bounds, display_id) =
             crate::actions_toolbar::placement((frame_x, frame_y), logical_size, cx)
@@ -370,6 +383,24 @@ impl Render for RegionOutlineWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_outline_frame_lies_outside_the_region_on_whole_logical_pixels() {
+        // At 1x it is the region with 1px around it.
+        assert_eq!(outline_frame(PixelRect::new(460, 220, 1261, 781), 1.0), (459, 219, 1263, 783));
+        // At 2x a half point out would be rounded onto the region, so it goes a whole point out.
+        let (x, y, w, h) = outline_frame(PixelRect::new(460, 220, 1261, 781), 2.0);
+        assert_eq!((x, y, w, h), (458, 218, 1264, 784));
+        // The region's right and bottom edges are 1721 and 1001, and the frame ends past them.
+        assert!(x <= 459 && y <= 219 && x + w > 1721 && y + h > 1001);
+        assert_eq!((x % 2, y % 2, w % 2, h % 2), (0, 0, 0, 0));
+        // At 1.5x the edges are whole logical pixels too.
+        let (x, y, w, h) = outline_frame(PixelRect::new(100, 101, 50, 51), 1.5);
+        assert!(x <= 99 && y <= 100 && x + w >= 151 && y + h >= 153, "{x} {y} {w} {h}");
+        for v in [f64::from(x), f64::from(y), f64::from(x + w), f64::from(y + h)] {
+            assert!((v / 1.5 - (v / 1.5).round()).abs() < 0.34, "{v}");
+        }
+    }
 
     #[test]
     fn dash_segments_alternate_and_clip_to_length() {
