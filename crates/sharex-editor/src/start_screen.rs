@@ -33,25 +33,6 @@ pub fn is_web_url(text: &str) -> bool {
     (t.starts_with("http://") || t.starts_with("https://")) && t.len() > "https://".len()
 }
 
-/// `path` shortened from the start so its end (the file name) stays readable (`TextTrimming.LeadingCharacterEllipsis`).
-/// `TextTrimming="LeadingCharacterEllipsis"`: the path as it is when it fits `max_width`, else "…" and as much of its
-/// end as fits. `width` measures a character.
-fn leading_ellipsis(path: &str, max_width: f32, width: impl Fn(char) -> f32) -> String {
-    if path.chars().map(&width).sum::<f32>() <= max_width {
-        return path.to_string();
-    }
-    let mut used = width('…');
-    let mut tail = Vec::new();
-    for c in path.chars().rev() {
-        used += width(c);
-        if used > max_width {
-            break;
-        }
-        tail.push(c);
-    }
-    std::iter::once('…').chain(tail.into_iter().rev()).collect()
-}
-
 impl EditorView {
     /// Shows the start screen (`OnStartScreenRequested`).
     pub(crate) fn open_start_screen(&mut self, cx: &mut Context<Self>) {
@@ -242,10 +223,9 @@ impl EditorView {
         })));
 
         let recent = self.editor.options.recent_image_files.clone();
-        // The 12px UI font's advances, to trim the paths.
-        let font_id = cx.text_system().resolve_font(&gpui::font(sharex_ui::Theme::get(cx).font_family));
-        let text_system = cx.text_system().clone();
-        let char_width = move |c: char| text_system.advance(font_id, px(12.0), c).map(|a| f32::from(a.width)).unwrap_or(0.0);
+        // The paths shaped in the 12px UI font, to trim them.
+        let font = sharex_ui::fonts::font(sharex_ui::Theme::get(cx).font_family);
+        let shaper = sharex_ui::fonts::Shaper::new(cx);
         let mut list = div().flex().flex_col().gap(px(4.0));
         if recent.is_empty() {
             list = list.child(
@@ -255,7 +235,7 @@ impl EditorView {
         for (i, path) in recent.into_iter().enumerate() {
             let tip: gpui::SharedString = path.clone().into();
             // The row is 750 - 350 wide, less the border, its 14px margins and the button's padding and border.
-            let shown = leading_ellipsis(&path, 343.0, &char_width);
+            let shown = sharex_ui::fonts::leading_ellipsis(&path, 343.0, |t| shaper.width(t, &font, 12.0));
             let target = PathBuf::from(&path);
             list = list.child(
                 div()
@@ -362,17 +342,6 @@ mod tests {
         assert!(!is_web_url("ftp://x.y/a.png"));
         assert!(!is_web_url("https://"));
         assert!(!is_web_url("C:\\a.png"));
-    }
-
-    #[test]
-    fn long_paths_keep_their_end() {
-        // Every character 6px wide: 120px hold "…" and 19 characters.
-        let w = |_: char| 6.0;
-        assert_eq!(leading_ellipsis("C:\\a.png", 343.0, w), "C:\\a.png");
-        let long = format!("C:\\{}\\image.png", "x".repeat(60));
-        let short = leading_ellipsis(&long, 120.0, w);
-        assert_eq!(short.chars().count(), 20);
-        assert!(short.starts_with('…') && short.ends_with("image.png"));
     }
 }
 

@@ -233,6 +233,25 @@ pub mod fonts {
         f32::from(system.layout_line(text, gpui::px(size), &[run], None).width)
     }
 
+    /// `text` shortened from its start to fit `max_width`, as Avalonia's `TextTrimming.LeadingCharacterEllipsis` trims
+    /// a `TextBlock` with a `MaxWidth` (a path whose file name has to stay readable): the text as it is when it fits,
+    /// else "…" and as much of its end as fits after it. `width` measures one shaped line ([`Shaper::width`],
+    /// [`line_width`]).
+    pub fn leading_ellipsis(text: &str, max_width: f32, width: impl Fn(&str) -> f32) -> String {
+        if width(text) <= max_width {
+            return text.to_string();
+        }
+        // Where each shorter end starts; the longer the end, the wider, so the first start that fits is the answer.
+        let starts: Vec<usize> = text.char_indices().map(|(i, _)| i).skip(1).collect();
+        let fits = |start: usize| width(&format!("…{}", &text[start..])) <= max_width;
+        let (mut lo, mut hi) = (0, starts.len());
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if fits(starts[mid]) { hi = mid } else { lo = mid + 1 }
+        }
+        format!("…{}", starts.get(lo).map_or("", |&start| &text[start..]))
+    }
+
     /// Inter as `Avalonia.Fonts.Inter` 12.1.6 ships it (the reference's default font, version 3.019), under the SIL
     /// Open Font License (`assets/fonts/Inter-LICENSE.txt`). The reference reaches the Regular, SemiBold and Bold
     /// faces: Avalonia files each face under its typographic family name as well (name ID 16, "Inter" in all of
@@ -274,6 +293,7 @@ pub mod fonts {
         }
         cx.set_global(Loaded);
     }
+
 }
 
 /// `ShareX.FontFamily.Default`: `Segoe UI, Inter`.
@@ -300,4 +320,25 @@ pub fn hsla(c: Rgba8) -> Hsla {
 pub fn accent_gradient(p: &Palette) -> gpui::Background {
     gpui::linear_gradient(135.0, gpui::linear_color_stop(hsla(p.accent_start), 0.0), gpui::linear_color_stop(hsla(p.accent_end), 1.0))
         .color_space(gpui::ColorSpace::Srgb)
+}
+
+#[cfg(test)]
+mod fonts_tests {
+    use super::fonts::leading_ellipsis;
+
+    #[test]
+    fn a_long_path_keeps_its_end_after_an_ellipsis() {
+        // Every character 6px wide: 120px hold "…" and 19 characters.
+        let w = |s: &str| 6.0 * s.chars().count() as f32;
+        assert_eq!(leading_ellipsis("C:\\a.png", 343.0, w), "C:\\a.png");
+        let long = format!("C:\\{}\\image.png", "x".repeat(60));
+        let short = leading_ellipsis(&long, 120.0, w);
+        assert_eq!(short.chars().count(), 20);
+        assert!(short.starts_with('…') && short.ends_with("\\image.png"), "{short}");
+        // Exactly as wide as the room still fits; not even the ellipsis and one character leaves the ellipsis.
+        assert_eq!(leading_ellipsis("abcd", 24.0, w), "abcd");
+        assert_eq!(leading_ellipsis("abcd", 11.0, w), "…");
+        // Characters of several bytes are cut whole.
+        assert_eq!(leading_ellipsis("ééééé", 18.0, w), "…éé");
+    }
 }

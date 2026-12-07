@@ -2,8 +2,9 @@
 //! icon column, 14px headers, the input gesture on the right and the accent gradient on hover.
 //!
 //! Built like the main window's cascading menus ([`crate::flyout`]): each panel takes the pointer and keeps presses
-//! from reaching what is under it (the editor canvas), an open submenu is a layer of its own anchored to its row, and a
-//! press outside the menu lands on a full-window layer under it that closes the menu.
+//! from reaching what is under it (the editor canvas), each panel is a layer of its own drawn past the window where it
+//! doesn't fit in it (a submenu anchored to its row), and a press outside the menu lands on a full-window layer under it
+//! that closes the menu, or, outside the window, reaches the menu itself.
 //!
 //! Screen readers see a `Menu` of `MenuItem`s named after their headers, a submenu's item expanded while it is open
 //! ([`crate::a11y::MenuItemA11y`]).
@@ -23,7 +24,8 @@ type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 /// An entry of a menu.
 #[derive(Clone)]
 pub enum MenuEntry {
-    Item { icon: Option<&'static str>, label: SharedString, gesture: Option<SharedString>, enabled: bool, action: Handler },
+    /// `trim`: the widest the label is drawn, cut from its start ([`MenuEntry::trim_start`]).
+    Item { icon: Option<&'static str>, label: SharedString, gesture: Option<SharedString>, enabled: bool, trim: Option<f32>, action: Handler },
     /// An item that opens a nested menu on the right while it is hovered (`MenuItem` with items).
     Submenu { icon: Option<&'static str>, label: SharedString, entries: Vec<MenuEntry> },
     Separator,
@@ -31,12 +33,22 @@ pub enum MenuEntry {
 
 impl MenuEntry {
     pub fn item(icon: Option<&'static str>, label: impl Into<SharedString>, gesture: Option<&str>, action: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        MenuEntry::Item { icon, label: label.into(), gesture: gesture.map(|g| SharedString::from(g.to_string())), enabled: true, action: Rc::new(action) }
+        MenuEntry::Item { icon, label: label.into(), gesture: gesture.map(|g| SharedString::from(g.to_string())), enabled: true, trim: None, action: Rc::new(action) }
     }
 
     pub fn enabled(self, enabled: bool) -> Self {
         match self {
-            MenuEntry::Item { icon, label, gesture, action, .. } => MenuEntry::Item { icon, label, gesture, enabled, action },
+            MenuEntry::Item { icon, label, gesture, trim, action, .. } => MenuEntry::Item { icon, label, gesture, enabled, trim, action },
+            s => s,
+        }
+    }
+
+    /// Draws the item's label at most `max_width` wide, cut from its start where it is wider (a header `TextBlock` with
+    /// that `MaxWidth` and `TextTrimming.LeadingCharacterEllipsis`, as Open recent's paths are): "…" and as much of its
+    /// end as fits ([`crate::fonts::leading_ellipsis`]). Screen readers still get the whole label.
+    pub fn trim_start(self, max_width: f32) -> Self {
+        match self {
+            MenuEntry::Item { icon, label, gesture, enabled, action, .. } => MenuEntry::Item { icon, label, gesture, enabled, trim: Some(max_width), action },
             s => s,
         }
     }
@@ -69,8 +81,9 @@ const GESTURE_MARGIN: f32 = 24.0;
 const CHEVRON_MARGIN: f32 = 12.0;
 const CHEVRON_WIDTH: f32 = 8.0;
 
-/// A menu panel. The caller places it (anchored or positioned); the menu closes itself through `on_dismiss`, which
-/// runs after an item was chosen and on a press outside the menu.
+/// A menu panel. The caller places it (where the element is laid out, the panel's top-left goes: an absolute or
+/// `anchored` position, not snapped, as the panel snaps itself to the screen); the menu closes itself through
+/// `on_dismiss`, which runs after an item was chosen and on a press outside the menu.
 #[derive(IntoElement)]
 pub struct Menu {
     id: ElementId,
@@ -225,6 +238,7 @@ impl RenderOnce for Menu {
         };
 
         let mut panel = crate::a11y::menu(div().id(self.id.clone()))
+            .debug_selector(|| format!("menu-panel-{}", self.depth))
             .occlude()
             // Presses on the menu stay on the menu.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -245,7 +259,8 @@ impl RenderOnce for Menu {
         // `MenuIconPresenterMargin` (12px). A panel without any icon (Open recent's files) has no column, so its
         // labels are as far from the row's left edge as they are from its right. The gesture and chevron columns are
         // as wide in every row ([`Columns`]).
-        let gesture_font = gpui::Font { weight: gesture_weight, ..crate::fonts::font(theme.font_family) };
+        let header_font = crate::fonts::font(theme.font_family);
+        let gesture_font = gpui::Font { weight: gesture_weight, ..header_font.clone() };
         let columns = Columns::of(&self.entries, window.scale_factor(), |g| crate::fonts::line_width(window.text_system(), g, &gesture_font, 13.0));
         let with_icons = columns.icons;
         let chevron_column = |chevron: Option<Rgba8>| {
@@ -267,7 +282,11 @@ impl RenderOnce for Menu {
                     .h(px(crate::layout_round::round_up(1.0, window.scale_factor())))
                     .bg(hsla(p.separator))
                     .into_any_element(),
-                MenuEntry::Item { icon: icon_key, label, gesture, enabled, action } => {
+                MenuEntry::Item { icon: icon_key, label, gesture, enabled, trim, action } => {
+                    let shown = match trim {
+                        Some(max) => SharedString::from(crate::fonts::leading_ellipsis(&label, max, |t| crate::fonts::line_width(window.text_system(), t, &header_font, 14.0))),
+                        None => label.clone(),
+                    };
                     let hover_bg = accent_gradient(&p);
                     let fg_hover = hsla(p.accent_foreground);
                     let dismiss = self.on_dismiss.clone();
@@ -294,7 +313,7 @@ impl RenderOnce for Menu {
                             })
                         })
                         .child(icon_column(icon_key, p.text, hover_icon, false))
-                        .child(div().flex_1().when(!enabled, |d| d.text_color(hsla(disabled_fg))).child(label))
+                        .child(div().flex_1().when(!enabled, |d| d.text_color(hsla(disabled_fg))).child(shown))
                         // The gesture on the right of its column (`HorizontalAlignment="Right"`).
                         .when_some(columns.gesture, |d, width| {
                             d.child(
@@ -339,8 +358,9 @@ impl RenderOnce for Menu {
                         .child(chevron_column(Some(if is_open { p.accent_foreground } else { text })));
                     let mut wrapper = div().relative().child(row);
                     if is_open {
-                        // The submenu is a layer of its own: its top-left at the row's top-right, reaching back over the
-                        // row, and up by its own inset so its first row lines up with this one.
+                        // The submenu is a layer of its own (it places itself, [`Menu`]'s render): its top-left at the
+                        // row's top-right, reaching back over the row, and up by its own inset so its first row lines
+                        // up with this one.
                         let nested_top = panel_inset(self.style, self.depth + 1, self.uniform_padding, &d).top;
                         let nested = Menu {
                             id: ElementId::Name(SharedString::from(format!("{:?}-sub-{i}", self.id))),
@@ -350,11 +370,7 @@ impl RenderOnce for Menu {
                             depth: self.depth + 1,
                             uniform_padding: self.uniform_padding,
                         };
-                        wrapper = wrapper.child(
-                            div().absolute().top(px(-(item_my + nested_top + 1.0))).right(px(submenu_right)).child(
-                                gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(nested)).with_priority(PANEL_PRIORITY + 1 + self.depth),
-                            ),
-                        );
+                        wrapper = wrapper.child(div().absolute().top(px(-(item_my + nested_top + 1.0))).right(px(submenu_right)).child(nested));
                     }
                     wrapper.into_any_element()
                 }
@@ -362,9 +378,31 @@ impl RenderOnce for Menu {
             panel = panel.child(child);
         }
 
-        // The menu itself; the top level also brings the outside-press layer under it: a `ContextMenu` lets the press
-        // that closes it through, a `MenuFlyout` doesn't.
-        let mut root = div().child(gpui::deferred(panel).with_priority(PANEL_PRIORITY + self.depth));
+        // A press the window can't see (another app, the desktop, the title bar) reaches only the listeners of layers
+        // drawn past the window, so the menu closes itself on it ([`crate::dismiss::close_on_press_outside_window`]).
+        if self.depth == 0 {
+            if let Some(dismiss) = self.on_dismiss.clone() {
+                panel = panel.child(
+                    gpui::canvas(
+                        |_, _, _| {},
+                        move |_, _, window, _| {
+                            let dismiss = dismiss.clone();
+                            crate::dismiss::close_on_press_outside_window(window, move |w, cx| dismiss(w, cx));
+                        },
+                    )
+                    .absolute()
+                    .size_0(),
+                );
+            }
+        }
+
+        // The menu itself, at this element's place: a popup of its own in Avalonia, so it opens past the window's edge
+        // where GPUI Fast can draw it there ([`crate::dismiss::beyond`]: on Windows and X11 it goes by the screen; on
+        // Wayland the compositor places it; macOS keeps it in the window), and is pushed in only at the edge of that
+        // room. The top level also brings the outside-press layer under it: a `ContextMenu` lets the press that closes
+        // it through, a `MenuFlyout` doesn't.
+        let placed = gpui::anchored().snap_to_window_with_margin(px(4.0)).child(panel);
+        let mut root = div().child(crate::dismiss::beyond(gpui::deferred(placed)).with_priority(PANEL_PRIORITY + self.depth));
         if self.depth == 0 {
             if let Some(dismiss) = self.on_dismiss.clone() {
                 let kind = match self.style {
@@ -388,7 +426,89 @@ impl RenderOnce for Menu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Context, Pixels, Render};
     use sharex_theme::{Density, Thickness};
+    use std::cell::Cell;
+
+    /// A window showing a menu with its top-left at `at` until it closes, as the Image Editor's toolbar places its
+    /// File menu.
+    struct Host {
+        entries: Vec<MenuEntry>,
+        at: gpui::Point<Pixels>,
+        closed: Rc<Cell<bool>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let closed = self.closed.clone();
+            div().size_full().when(!self.closed.get(), |d| {
+                d.child(div().absolute().left(self.at.x).top(self.at.y).child(Menu::new("edge-menu", self.entries.clone(), MenuStyle::Flyout).on_dismiss(
+                    move |window, _| {
+                        closed.set(true);
+                        window.refresh();
+                    },
+                )))
+            })
+        }
+    }
+
+    /// A menu opened near the bottom right of a small window opens past it onto the screen, where GPUI Fast can, at its
+    /// place instead of pushed back into the window, as C#'s popup does (#1656); an item past the window's edge takes a
+    /// click, and a press the window doesn't see closes the menu.
+    #[gpui::test]
+    fn a_menu_near_the_edge_of_a_small_window_opens_past_it(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::new(sharex_theme::ThemeKind::Dark)));
+        let closed = Rc::new(Cell::new(false));
+        let ran: Rc<Cell<Option<usize>>> = Rc::default();
+        let entries: Vec<MenuEntry> = (0..6)
+            .map(|i| {
+                let ran = ran.clone();
+                MenuEntry::item(None, format!("Item {i}"), None::<&str>, move |_, _| ran.set(Some(i)))
+            })
+            .collect();
+        let host_closed = closed.clone();
+        let window = cx.open_window(gpui::size(px(200.0), px(120.0)), move |_, _| Host { entries, at: gpui::point(px(150.0), px(90.0)), closed: host_closed });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        // The screen around the window, which starts 500px in from its left and top.
+        cx.update(|window, _| window.simulate_popup_room(Some(gpui::Bounds::new(gpui::point(px(-500.0), px(-500.0)), gpui::size(px(1920.0), px(1080.0))))));
+        let redraw = |cx: &mut gpui::VisualTestContext| {
+            window.update(cx, |_, _, cx| cx.notify()).unwrap();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        };
+        redraw(&mut cx);
+        let bounds = cx.debug_bounds("menu-panel-0").expect("the menu is drawn");
+        assert_eq!(bounds.origin, gpui::point(px(150.0), px(90.0)), "at its place, not pushed into the window");
+        assert!(bounds.bottom() > px(120.0) && bounds.right() > px(200.0), "past the window: {bounds:?}");
+        // A click on an item below the window's bottom edge runs it, and closes the menu as any chosen item does.
+        cx.simulate_click(gpui::point(px(170.0), bounds.bottom() - px(20.0)), gpui::Modifiers::none());
+        assert!(ran.get().is_some_and(|i| i >= 3), "an item past the window ran: {:?}", ran.get());
+        assert!(closed.get());
+        // Open again: GPUI Fast's press nowhere in the window (another app, the desktop) reaches the menu's listener.
+        closed.set(false);
+        ran.set(None);
+        redraw(&mut cx);
+        cx.simulate_mouse_down(gpui::point(px(-1_000_000.0), px(-1_000_000.0)), gpui::MouseButton::Left, gpui::Modifiers::none());
+        assert!(closed.get(), "a press outside the window closes the menu");
+        assert_eq!(ran.get(), None);
+    }
+
+    /// A trimmed item draws "…" and the end of its label in at most its width, and screen readers get the whole label.
+    #[gpui::test]
+    fn a_trimmed_item_keeps_the_end_of_its_label(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::new(sharex_theme::ThemeKind::Dark)));
+        let path = format!("C:\\{}\\image.png", "folder\\".repeat(20));
+        let entries = vec![MenuEntry::item(None, path.clone(), None::<&str>, |_, _| {}).trim_start(300.0)];
+        let window = cx.open_window(gpui::size(px(800.0), px(300.0)), move |_, _| Host { entries, at: gpui::point(px(10.0), px(10.0)), closed: Rc::default() });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let bounds = cx.debug_bounds("menu-panel-0").expect("the menu is drawn");
+        // At most the 300px label with its row's 12px padding and 6px margins on each side, and the 1px border (a
+        // flyout's top level has no padding of its own, and a panel without icons or gestures no other column); the
+        // whole path would be well over 1000px.
+        let most = 300.0 + 2.0 * (12.0 + 6.0) + 2.0;
+        assert!(bounds.size.width <= px(most) && bounds.size.width >= px(most - 20.0), "{bounds:?}");
+    }
 
     #[test]
     fn a_panel_without_icons_has_no_icon_column() {
