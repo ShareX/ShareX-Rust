@@ -2267,14 +2267,14 @@ impl FfmpegOptionsWindow {
                     .text_size(px(13.0))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(hsla(p.text))
-                    .child(sharex_ui::text_menu::textarea(
+                    .child(sharex_ui::text_area::wrap_room(sharex_ui::text_menu::textarea(
                         Textarea::new(&self.command_input)
                             .appearance(false)
                             .aria_label(tr(sc::FFmpegOptionsWindow_FFmpeg_command))
                             .readonly(!use_custom)
                             .h_full(),
                         &self.command_input,
-                    )),
+                    ))),
             );
 
         div()

@@ -1664,7 +1664,7 @@ impl PromptDialog {
                                     .px(px(1.0))
                                     .py(px(7.0))
                                     .font_weight(FontWeight::NORMAL)
-                                    .child(sharex_ui::text_menu::textarea(Textarea::new(message).appearance(false).aria_label(tr(u::EmailWindow_Message)).with_size(gpui::component::Size::Size(px(16.0))).h_full(), message)),
+                                    .child(sharex_ui::text_area::wrap_room(sharex_ui::text_menu::textarea(Textarea::new(message).appearance(false).aria_label(tr(u::EmailWindow_Message)).with_size(gpui::component::Size::Size(px(16.0))).h_full(), message))),
                             ),
                     )
                     .into_any_element()
@@ -1708,10 +1708,10 @@ impl PromptDialog {
                     .px(px(1.0))
                     .py(px(7.0))
                     .font_weight(FontWeight::NORMAL)
-                    .child(sharex_ui::text_menu::textarea(
+                    .child(sharex_ui::text_area::wrap_room(sharex_ui::text_menu::textarea(
                         Textarea::new(description).appearance(false).aria_label(tr(u::YouTubeVideoOptionsWindow_Description)).with_size(gpui::component::Size::Size(px(16.0))).h_full(),
                         description,
-                    ));
+                    )));
                 let visibility_combo = self.visibility_combo(*visibility, *visibility_open, p, window, cx);
                 div()
                     .flex_1()

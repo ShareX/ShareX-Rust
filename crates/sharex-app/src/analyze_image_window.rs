@@ -670,7 +670,7 @@ impl Render for AnalyzeImageWindow {
             .pl(px(0.0))
             .pt(px(0.0))
             .pb(px(4.0))
-            .child(div().size_full().relative().top(px(-3.0)).left(px(-2.0)).child(sharex_ui::text_menu::textarea(Textarea::new(&self.prompt).appearance(false).aria_label(tr(t::AnalyzeImageWindow_Prompt)).h_full(), &self.prompt)));
+            .child(div().size_full().relative().top(px(-3.0)).left(px(-2.0)).child(sharex_ui::text_area::wrap_room(sharex_ui::text_menu::textarea(Textarea::new(&self.prompt).appearance(false).aria_label(tr(t::AnalyzeImageWindow_Prompt)).h_full(), &self.prompt))));
         let prompt_panel = tool_panel(&p)
             .flex_none()
             .flex()
@@ -703,7 +703,7 @@ impl Render for AnalyzeImageWindow {
                     .relative()
                     .top(px(-1.0))
                     .left(px(-2.0))
-                    .child(sharex_ui::text_menu::textarea(Textarea::new(&self.result).appearance(false).readonly(true).text_size(px(15.0)).line_height(px(18.0)).aria_label(tr(t::AnalyzeImageWindow_Result)).h_full(), &self.result)),
+                    .child(sharex_ui::text_area::wrap_room(sharex_ui::text_menu::textarea(Textarea::new(&self.result).appearance(false).readonly(true).text_size(px(15.0)).line_height(px(18.0)).aria_label(tr(t::AnalyzeImageWindow_Result)).h_full(), &self.result))),
             );
         let error = (!self.error.is_empty()).then(|| {
             div().absolute().inset_0().flex().items_center().justify_center().child(

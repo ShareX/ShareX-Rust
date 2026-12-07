@@ -378,7 +378,7 @@ impl Render for QrCodeWindow {
             .child(div().size_full().relative().top(px(-3.0)).child(sharex_ui::text_links::ctrl_click(
                 "qr-content-links",
                 &self.text,
-                sharex_ui::text_menu::textarea(Textarea::new(&self.text).appearance(false).aria_label(tr(t::QRCodeWindow_Content)).h_full(), &self.text),
+                sharex_ui::text_area::wrap_room(sharex_ui::text_menu::textarea(Textarea::new(&self.text).appearance(false).aria_label(tr(t::QRCodeWindow_Content)).h_full(), &self.text)),
                 // `LinkClicked`: `URLHelpers.OpenURL`.
                 |url, _, _| sharex_core::shell::open_url(url),
                 window,

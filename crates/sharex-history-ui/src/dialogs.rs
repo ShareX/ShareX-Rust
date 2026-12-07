@@ -302,7 +302,7 @@ impl HistoryView {
                     .flex_col()
                     .gap(px(12.0))
                     .child(heading(tr(s::HistoryWindows_History_statistics)))
-                    .child(text_area_box(state, VerticalContent::Top, gpui::component::Size::Size(px(16.0)), true, &p, sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).readonly(true).with_size(gpui::component::Size::Size(px(16.0))).h_full(), state), cx).flex_1().min_h_0().px(px(DIALOG_TEXT_FRAME_PX)).py(px(DIALOG_TEXT_FRAME_PY)))
+                    .child(text_area_box(state, VerticalContent::Top, gpui::component::Size::Size(px(16.0)), false, true, &p, sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).readonly(true).with_size(gpui::component::Size::Size(px(16.0))).h_full(), state), cx).flex_1().min_h_0().px(px(DIALOG_TEXT_FRAME_PX)).py(px(DIALOG_TEXT_FRAME_PY)))
                     .child(buttons().child(text_button("stats-close", tr(s::HistoryWindows_Close), true, &p).on_click(cx.listener(|this, _, w, cx| this.close_modal(w, cx)))))
                     .into_any_element(),
             ),
@@ -414,7 +414,7 @@ impl HistoryView {
                         .gap(px(10.0))
                         .child(div().w(px(120.0)).flex_none().pt(px(8.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(tr(s::HistoryWindows_Tags)))
                         .child(
-                            text_area_box(tags, VerticalContent::Top, gpui::component::Size::Size(px(16.0)), true, &p, sharex_ui::text_menu::textarea(Textarea::new(tags).appearance(false).aria_label(tr(s::HistoryWindows_Tags)).with_size(gpui::component::Size::Size(px(16.0))).h_full(), tags), cx)
+                            text_area_box(tags, VerticalContent::Top, gpui::component::Size::Size(px(16.0)), false, true, &p, sharex_ui::text_menu::textarea(Textarea::new(tags).appearance(false).aria_label(tr(s::HistoryWindows_Tags)).with_size(gpui::component::Size::Size(px(16.0))).h_full(), tags), cx)
                                 .relative()
                                 .flex_1()
                                 .h(px(110.0))

@@ -272,7 +272,7 @@ impl SettingsForm {
                             div()
                                 .flex_1()
                                 .h_full()
-                                .child(sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).aria_label(field.label.clone()), state)),
+                                .child(sharex_ui::text_area::wrap_room(sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).aria_label(field.label.clone()), state))),
                         ),
                 ),
             };
