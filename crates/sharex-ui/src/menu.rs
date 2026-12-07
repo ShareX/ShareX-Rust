@@ -57,6 +57,18 @@ const PANEL_PRIORITY: usize = 11;
 /// How far a submenu reaches back over its row (as in the main window's menus), so the pointer never crosses a gap.
 const SUBMENU_OVERLAP: f32 = 4.0;
 
+/// Fluent's `MenuFlyoutScrollerMargin` (0,4,0,4): a `ContextMenu`, a `MenuFlyoutPresenter` and a submenu's popup keep
+/// their rows 4px further in than their padding above and below.
+const SCROLLER_MARGIN: f32 = 4.0;
+
+/// `MenuInputGestureTextMargin` (24,0,0,0): the space before the input gesture column, which Fluent's `MenuItem` keeps
+/// even when the item has no gesture (#1637).
+const GESTURE_MARGIN: f32 = 24.0;
+
+/// The submenu chevron column: `MenuFlyoutItemChevronMargin` (12,0,0,0) and the 8px wide `PART_ChevronPath`.
+const CHEVRON_MARGIN: f32 = 12.0;
+const CHEVRON_WIDTH: f32 = 8.0;
+
 /// A menu panel. The caller places it (anchored or positioned); the menu closes itself through `on_dismiss`, which
 /// runs after an item was chosen and on a press outside the menu.
 #[derive(IntoElement)]
@@ -95,17 +107,54 @@ impl Menu {
     }
 }
 
-/// The panel's padding: a top-level flyout 0,2, a flyout's submenu `MenuFlyoutPresenterThemePadding`, a context menu
-/// `ShareX.Density.Menu.Padding`. A uniform menu leaves the same gap between its frame and its rows' highlights on every
-/// side, at every level: a context menu's side padding, or a flyout's 6px item margin (its top-level side gap).
-fn panel_padding(style: MenuStyle, depth: usize, uniform: bool, d: &sharex_theme::Density) -> sharex_theme::Thickness {
+/// The space between the panel's border and its rows: the presenter's padding (a top-level flyout none, as ShareX's
+/// `MenuFlyout` sets, a flyout's submenu `MenuFlyoutPresenterThemePadding`, a context menu
+/// `ShareX.Density.Menu.Padding`) with the 4px scroller margin above and below. A uniform menu leaves the same gap
+/// between its frame and its rows' highlights on every side, at every level, in place of both: a context menu's side
+/// padding, or a flyout's 6px item margin (its top-level side gap).
+fn panel_inset(style: MenuStyle, depth: usize, uniform: bool, d: &sharex_theme::Density) -> sharex_theme::Thickness {
     let (item_mx, item_my) = item_margins(style);
+    let scroller = |t: sharex_theme::Thickness| sharex_theme::Thickness { top: t.top + SCROLLER_MARGIN, bottom: t.bottom + SCROLLER_MARGIN, ..t };
     match (style, uniform) {
         (MenuStyle::Flyout, true) => sharex_theme::Thickness::hv(0.0, item_mx - item_my),
-        (MenuStyle::Flyout, false) if depth == 0 => sharex_theme::Thickness::hv(0.0, 2.0),
-        (MenuStyle::Flyout, false) => d.menu_flyout_padding,
+        (MenuStyle::Flyout, false) if depth == 0 => scroller(sharex_theme::Thickness::all(0.0)),
+        (MenuStyle::Flyout, false) => scroller(d.menu_flyout_padding),
         (MenuStyle::Context, true) => sharex_theme::Thickness::all(d.menu_padding.left),
-        (MenuStyle::Context, false) => d.menu_padding,
+        (MenuStyle::Context, false) => scroller(d.menu_padding),
+    }
+}
+
+/// The columns a panel's rows share, as Fluent's `MenuItem` grid shares them (`SharedSizeGroup`): the icon column when
+/// any row has an icon, the input gesture column after its 24px margin, and the chevron column when any row opens a
+/// submenu. The gesture column is kept even where no row has a gesture (`PART_InputGestureText` keeps its margin when
+/// empty); only a panel with neither icons nor gestures (Open recent's files) drops it, so its labels stay as far from
+/// the row's left edge as from its right.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Columns {
+    icons: bool,
+    /// The gesture column's width after its margin, or `None` when the panel has no gesture column.
+    gesture: Option<f32>,
+    chevron: bool,
+}
+
+impl Columns {
+    /// `gesture_width` measures a gesture's text; the column is rounded up to device pixels at `scale` with its margin,
+    /// as Avalonia's grid rounds an `Auto` column's desired size.
+    fn of(entries: &[MenuEntry], scale: f32, gesture_width: impl Fn(&str) -> f32) -> Self {
+        let icons = has_icons(entries);
+        let gestures: Vec<&SharedString> = entries
+            .iter()
+            .filter_map(|e| match e {
+                MenuEntry::Item { gesture, .. } => gesture.as_ref(),
+                _ => None,
+            })
+            .collect();
+        let gesture = (icons || !gestures.is_empty()).then(|| {
+            let widest = gestures.iter().map(|g| gesture_width(g)).fold(0.0f32, f32::max);
+            crate::layout_round::round_up(GESTURE_MARGIN + widest, scale) - GESTURE_MARGIN
+        });
+        let chevron = entries.iter().any(|e| matches!(e, MenuEntry::Submenu { .. }));
+        Columns { icons, gesture, chevron }
     }
 }
 
@@ -145,7 +194,7 @@ impl RenderOnce for Menu {
             MenuStyle::Flyout => (6.0, 4.0),
             MenuStyle::Context => (0.0, 0.0),
         };
-        let padding = panel_padding(self.style, self.depth, self.uniform_padding, &d);
+        let padding = panel_inset(self.style, self.depth, self.uniform_padding, &d);
         // Where a submenu starts, from its row's right edge: 4px back over a context menu's row; a flyout's
         // submenu starts 2px past the panel's edge (measured), which is the padding past the row.
         let submenu_right = match self.style {
@@ -194,8 +243,14 @@ impl RenderOnce for Menu {
 
         // The icon column: a 13px icon (the `IconPresenter` takes the item's font size) in a 16px column, then
         // `MenuIconPresenterMargin` (12px). A panel without any icon (Open recent's files) has no column, so its
-        // labels are as far from the row's left edge as they are from its right.
-        let with_icons = has_icons(&self.entries);
+        // labels are as far from the row's left edge as they are from its right. The gesture and chevron columns are
+        // as wide in every row ([`Columns`]).
+        let gesture_font = gpui::Font { weight: gesture_weight, ..crate::fonts::font(theme.font_family) };
+        let columns = Columns::of(&self.entries, window.scale_factor(), |g| crate::fonts::line_width(window.text_system(), g, &gesture_font, 13.0));
+        let with_icons = columns.icons;
+        let chevron_column = |chevron: Option<Rgba8>| {
+            div().ml(px(CHEVRON_MARGIN)).w(px(CHEVRON_WIDTH)).flex().items_center().children(chevron.map(crate::flyout::submenu_chevron))
+        };
         let icon_column = |key: Option<&'static str>, color: Rgba8, hover: Option<(SharedString, Rgba8)>, open: bool| {
             div().w(px(16.0)).mr(px(icon_gap)).flex().items_center().justify_center().when(!with_icons, |d| d.hidden()).children(key.map(|k| {
                 div().relative().child(icon(k, 13.0, color)).children(hover.map(|(group, c)| {
@@ -240,15 +295,22 @@ impl RenderOnce for Menu {
                         })
                         .child(icon_column(icon_key, p.text, hover_icon, false))
                         .child(div().flex_1().when(!enabled, |d| d.text_color(hsla(disabled_fg))).child(label))
-                        .children(gesture.map(|g| {
-                            div()
-                                .ml(px(24.0))
-                                .text_size(px(13.0))
-                                .font_weight(gesture_weight)
-                                .text_color(hsla(if enabled { gesture_fg } else { disabled_fg }))
-                                .when(enabled, |d| d.group_hover(group.clone(), move |s| s.text_color(fg_hover)))
-                                .child(g)
-                        }))
+                        // The gesture on the right of its column (`HorizontalAlignment="Right"`).
+                        .when_some(columns.gesture, |d, width| {
+                            d.child(
+                                div()
+                                    .ml(px(GESTURE_MARGIN))
+                                    .min_w(px(width))
+                                    .flex()
+                                    .justify_end()
+                                    .text_size(px(13.0))
+                                    .font_weight(gesture_weight)
+                                    .text_color(hsla(if enabled { gesture_fg } else { disabled_fg }))
+                                    .when(enabled, |d| d.group_hover(group.clone(), move |s| s.text_color(fg_hover)))
+                                    .children(gesture),
+                            )
+                        })
+                        .when(columns.chevron, |d| d.child(chevron_column(None)))
                         .into_any_element()
                 }
                 MenuEntry::Submenu { icon: icon_key, label, entries } => {
@@ -273,7 +335,8 @@ impl RenderOnce for Menu {
                         .on_hover(hover_row(Some(i)))
                         .child(icon_column(icon_key, text, Some((group.clone(), p.accent_foreground)), is_open))
                         .child(div().flex_1().child(label))
-                        .child(div().ml(px(24.0)).child(icon(sharex_icons::app::CHEVRON_RIGHT, 12.0, if is_open { p.accent_foreground } else { text })));
+                        .when_some(columns.gesture, |d, width| d.child(div().ml(px(GESTURE_MARGIN)).min_w(px(width))))
+                        .child(chevron_column(Some(if is_open { p.accent_foreground } else { text })));
                     let mut wrapper = div().relative().child(row);
                     if is_open {
                         // The submenu is a layer of its own: its top-left at the row's top-right, reaching back over the
@@ -336,9 +399,11 @@ mod tests {
     #[test]
     fn a_uniform_menu_pads_its_ends_as_its_sides() {
         let d = Density::default();
-        assert_eq!(panel_padding(MenuStyle::Context, 0, false, &d), Thickness::hv(6.0, 2.0));
-        assert_eq!(panel_padding(MenuStyle::Context, 0, true, &d), Thickness::all(6.0));
-        assert_eq!(panel_padding(MenuStyle::Flyout, 0, false, &d), Thickness::hv(0.0, 2.0));
+        // The Image Editor's canvas menu: padding 6,2 and the 4px scroller margin at each end, 494px tall as C#'s.
+        assert_eq!(panel_inset(MenuStyle::Context, 0, false, &d), Thickness::hv(6.0, 6.0));
+        assert_eq!(panel_inset(MenuStyle::Context, 0, true, &d), Thickness::all(6.0));
+        assert_eq!(panel_inset(MenuStyle::Flyout, 0, false, &d), Thickness::hv(0.0, 4.0));
+        assert_eq!(panel_inset(MenuStyle::Flyout, 1, false, &d), Thickness::hv(6.0, 6.0));
     }
 
     #[test]
@@ -346,8 +411,45 @@ mod tests {
         let d = Density::default();
         let (mx, my) = item_margins(MenuStyle::Flyout);
         for depth in [0, 1, 2] {
-            let p = panel_padding(MenuStyle::Flyout, depth, true, &d);
+            let p = panel_inset(MenuStyle::Flyout, depth, true, &d);
             assert_eq!((p.left + mx, p.right + mx, p.top + my, p.bottom + my), (6.0, 6.0, 6.0, 6.0));
         }
+    }
+
+    fn entry(icon: Option<&'static str>, gesture: Option<&str>) -> MenuEntry {
+        MenuEntry::item(icon, "x", gesture, |_, _| {})
+    }
+
+    /// Each gesture's width is its length in characters, times 7.
+    fn columns(entries: &[MenuEntry], scale: f32) -> Columns {
+        Columns::of(entries, scale, |g| 7.0 * g.chars().count() as f32)
+    }
+
+    #[test]
+    fn a_menu_keeps_the_empty_input_gesture_column() {
+        // The favorite image effects menu: icons and no gestures still keep the 24px margin, as Fluent's MenuItem does.
+        let favorites = [entry(Some("i"), None), entry(Some("i"), None)];
+        assert_eq!(columns(&favorites, 1.0), Columns { icons: true, gesture: Some(0.0), chevron: false });
+        // The column is as wide as the widest gesture in every row (`SharedSizeGroup="MenuItemIGT"`).
+        let mixed = [entry(Some("i"), Some("Ctrl+Z")), entry(Some("i"), None), entry(None, Some("Ctrl+Shift+S"))];
+        assert_eq!(columns(&mixed, 1.0).gesture, Some(84.0));
+        // A panel with neither icons nor gestures (Open recent's files) keeps neither column.
+        assert_eq!(columns(&[entry(None, None), MenuEntry::Separator, entry(None, None)], 1.0), Columns { icons: false, gesture: None, chevron: false });
+        // Gestures without icons keep the column.
+        assert_eq!(columns(&[entry(None, Some("Del"))], 1.0).gesture, Some(21.0));
+    }
+
+    #[test]
+    fn the_gesture_column_rounds_up_to_device_pixels_with_its_margin() {
+        // 24 + 21 = 45 logical is 56.25 device px at 125%: Avalonia's grid takes 57, so the column is 21.6.
+        let c = columns(&[entry(Some("i"), Some("Del"))], 1.25);
+        assert!((c.gesture.unwrap() - (57.0 / 1.25 - 24.0)).abs() < 1e-4, "{c:?}");
+    }
+
+    #[test]
+    fn a_submenu_gives_every_row_the_chevron_column() {
+        let file = [entry(Some("i"), Some("Ctrl+N")), MenuEntry::Submenu { icon: Some("i"), label: "Open recent".into(), entries: vec![entry(None, None)] }];
+        assert!(columns(&file, 1.0).chevron);
+        assert!(!columns(&[entry(Some("i"), Some("Ctrl+N"))], 1.0).chevron);
     }
 }
