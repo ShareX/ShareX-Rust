@@ -451,6 +451,22 @@ impl PixelEditorWindow {
         cx.notify();
     }
 
+    /// A trackpad pinch (#1522, macOS's magnify gesture): zooms a level around its centre each time its magnification
+    /// adds up to a step's worth, as the wheel zooms a level per notch.
+    fn canvas_pinch(&mut self, e: &gpui::PinchEvent, at: (f64, f64), cx: &mut Context<Self>) {
+        if self.ruler_drag.is_some() {
+            return;
+        }
+        let steps = self.pinch.add(e.delta, e.phase);
+        let Some(view) = self.editor.view_mut() else { return };
+        for _ in 0..steps.unsigned_abs() {
+            view.zoom_step(steps > 0, at);
+        }
+        if steps != 0 {
+            cx.notify();
+        }
+    }
+
     /// `UpdateCursorStatus`: the pixel under the pointer, its colour when it isn't clear, and the selection's size.
     fn cursor_status(&self, x: i32, y: i32) -> String {
         let mut text = match self.editor.sample_color(x, y, true) {
@@ -563,6 +579,13 @@ pub(crate) fn element(
             window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
                 if phase == DispatchPhase::Bubble {
                     o.update(cx, |v, cx| v.canvas_release(e, at(e.position), cx));
+                }
+            });
+            let (o, h) = (owner.clone(), hitbox.clone());
+            window.on_mouse_event(move |e: &gpui::PinchEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble && h.should_handle_scroll(window) {
+                    o.update(cx, |v, cx| v.canvas_pinch(e, at(e.position), cx));
+                    cx.stop_propagation();
                 }
             });
             let (o, h) = (owner, hitbox);

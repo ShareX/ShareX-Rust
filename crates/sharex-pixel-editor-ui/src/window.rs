@@ -87,6 +87,8 @@ pub struct PixelEditorWindow {
     shown_view: Option<u64>,
     /// A guide being dragged out of a ruler (`Ruler._dragging`) or by the Move tool (`CanvasView._guideDrag`).
     pub(crate) ruler_drag: Option<crate::rulers::GuideDrag>,
+    /// A trackpad pinch's magnification not yet turned into zoom steps (`canvas_pinch`).
+    pub(crate) pinch: sharex_ui::wheel::PinchSteps,
     /// The painting tool Alt switched away from, to go back to when it is let go (`_springReturn`).
     pub(crate) spring_return: Option<sharex_pixel_editor::tools::ToolId>,
     /// The options bar's number boxes and open lists.
@@ -267,6 +269,7 @@ pub(crate) fn open(services: PixelEditorServices, cx: &mut App) -> anyhow::Resul
             timeline_drawn_height: None,
             shown_view: None,
             ruler_drag: None,
+            pinch: Default::default(),
             spring_return: None,
             options_bar: Default::default(),
             toolbar: Default::default(),
