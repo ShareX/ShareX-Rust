@@ -204,10 +204,10 @@ fn ignore_side_offset(width: usize) -> usize {
 /// compares) differs from the row above it: a row of background, or one that only crosses something that runs down the
 /// whole view (a scroll bar track, a border, a margin of its own colour, a table's grid lines), matches its neighbours
 /// at any offset and says nothing about whether the page moved, so a sparse page that did scroll a little is stitched
-/// as in C#. A fixed header and footer that hold a quarter of the view's rows between them would still pass on such a
-/// page; nothing has been seen to do that. The eighth leaves room for a caret's old and new lines: in TextEdit at 2x,
-/// 52 of 798 rows changed (measured, #1625). A region shorter than about 16 caret heights never qualifies, and is
-/// stitched as in C#.
+/// as in C#. A fixed header and footer, or a fixed side pane wider than the left-out edges (a sidebar, a minimap),
+/// holding text on a quarter of the view's rows would still pass on such a page; nothing has been seen to do that. The
+/// eighth leaves room for a caret's old and new lines: in TextEdit at 2x, 52 of 798 rows changed (measured, #1625). A
+/// region shorter than about 16 caret heights never qualifies, and is stitched as in C#.
 fn only_the_caret_moved(stitched: &RgbaImage, current: &RgbaImage) -> bool {
     if stitched.dimensions() != current.dimensions() || current.width() == 0 {
         return false;
