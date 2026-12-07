@@ -863,17 +863,6 @@ pub fn set_shown_region(window: &Window, panels: &[(Rect, f32)], cx: &App) -> bo
     }
 }
 
-/// Shows all of a window cut with [`set_shown_region`] again, taking the pointer everywhere: for a window kept for the
-/// next menu (Windows). X11's menu windows are made for each menu, so this does nothing elsewhere.
-pub fn clear_shown_region(window: &Window, cx: &App) {
-    #[cfg(windows)]
-    if let Some(h) = hwnd(window) {
-        set_region_later(h as isize, None, cx);
-    }
-    #[cfg(not(windows))]
-    let _ = (window, cx);
-}
-
 /// Sets a window's region to `rects` (device pixels from its top left), or takes it away (`None`), right after the
 /// current update.
 #[cfg(windows)]

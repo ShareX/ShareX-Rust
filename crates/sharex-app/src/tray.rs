@@ -193,8 +193,6 @@ pub fn init(cx: &mut App) {
                 return;
             }
         }
-        // The tray menu window is created now, hidden, so right clicks only have to show it.
-        cx.defer(crate::tray_menu::prepare);
         listen(cx);
     }
     #[cfg(all(unix, not(target_os = "macos")))]
