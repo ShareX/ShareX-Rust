@@ -593,10 +593,13 @@ mod tests {
         assert_eq!(image.get_pixel(2, 2).0, [127, 127, 127, 255]);
         assert_eq!(image.get_pixel(3, 2).0, [254, 254, 254, 255]);
         assert!(image.pixels().all(|p| p[3] == 255));
-        // Outside the image: nothing, no panic.
+        // Partly or wholly outside the image: only the pixels inside are drawn, no panic.
         draw_cursor(&mut image, &cursor, -2, 3);
+        assert_eq!(image.get_pixel(0, 3).0, [254, 254, 254, 255]);
+        assert_eq!(image.get_pixel(1, 3).0, [255, 255, 255, 255]);
+        draw_cursor(&mut image, &cursor, -3, 0);
         draw_cursor(&mut image, &cursor, 3, 4);
-        assert_eq!(image.get_pixel(0, 3).0, [255, 255, 255, 255]);
+        assert_eq!(image.get_pixel(0, 0).0, [255, 255, 255, 255]);
     }
 
     #[test]
