@@ -96,16 +96,6 @@ pub fn close_without_animation(window: &Window) -> bool {
     }
 }
 
-/// Activates a window that has just opened as Avalonia's `Show` does. On Windows the window opens activated where the
-/// system lets ShareX take the foreground and behind the active app otherwise, so this does nothing: GPUI's
-/// `activate_window` presses Alt to take the foreground from any app (#1659). Elsewhere GPUI's activation is kept.
-pub fn activate_shown_window(window: &mut Window) {
-    #[cfg(windows)]
-    let _ = window;
-    #[cfg(not(windows))]
-    window.activate_window();
-}
-
 /// Keeps a window above the others (`Topmost`). Like Avalonia, this does not activate it.
 pub fn set_topmost(window: &mut Window, topmost: bool) {
     #[cfg(windows)]
