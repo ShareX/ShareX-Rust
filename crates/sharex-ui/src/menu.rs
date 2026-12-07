@@ -265,7 +265,7 @@ impl RenderOnce for Menu {
         // labels are as far from the row's left edge as they are from its right. The gesture and chevron columns are
         // as wide in every row ([`Columns`]).
         let header_font = crate::fonts::font(theme.font_family);
-        let gesture_font = gpui::Font { weight: gesture_weight, ..header_font.clone() };
+        let gesture_font = gpui::Font { weight: gesture_weight, ..crate::fonts::font(theme.font_family) };
         let columns = Columns::of(&self.entries, window.scale_factor(), |g| crate::fonts::line_width(window.text_system(), g, &gesture_font, 13.0));
         let with_icons = columns.icons;
         let chevron_column = |chevron: Option<Rgba8>| {
@@ -387,20 +387,20 @@ impl RenderOnce for Menu {
 
         // A press the window can't see (another app, the desktop, the title bar) reaches only the listeners of layers
         // drawn past the window, so the menu closes itself on it ([`crate::dismiss::close_on_press_outside_window`]).
-        if self.depth == 0 {
-            if let Some(dismiss) = self.on_dismiss.clone() {
-                panel = panel.child(
-                    gpui::canvas(
-                        |_, _, _| {},
-                        move |_, _, window, _| {
-                            let dismiss = dismiss.clone();
-                            crate::dismiss::close_on_press_outside_window(window, move |w, cx| dismiss(w, cx));
-                        },
-                    )
-                    .absolute()
-                    .size_0(),
-                );
-            }
+        if self.depth == 0
+            && let Some(dismiss) = self.on_dismiss.clone()
+        {
+            panel = panel.child(
+                gpui::canvas(
+                    |_, _, _| {},
+                    move |_, _, window, _| {
+                        let dismiss = dismiss.clone();
+                        crate::dismiss::close_on_press_outside_window(window, move |w, cx| dismiss(w, cx));
+                    },
+                )
+                .absolute()
+                .size_0(),
+            );
         }
 
         // The menu itself, at this element's place: a popup of its own in Avalonia, so it opens past the window's edge
@@ -446,7 +446,8 @@ mod tests {
     }
 
     impl Render for Host {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::border::set_scale(window);
             let closed = self.closed.clone();
             div().size_full().when(!self.closed.get(), |d| {
                 d.child(div().absolute().left(self.at.x).top(self.at.y).child(Menu::new("edge-menu", self.entries.clone(), MenuStyle::Flyout).on_dismiss(
