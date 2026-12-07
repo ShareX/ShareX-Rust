@@ -15,6 +15,13 @@
 //!
 //! GPUI Fast's DirectWrite text system lays right-to-left runs out in visual order itself, so its text system passes
 //! through unchanged (Zed's GPUI left them in logical order, which `sys::bidi_layout::reorder` put right, #1284).
+//!
+//! The title bars take ShareX's theme, not the system's (#1649). Avalonia's `WindowImpl.SetFrameThemeVariant` sets
+//! `DWMWA_USE_IMMERSIVE_DARK_MODE` from each window's theme when it opens and whenever the theme changes. GPUI sets
+//! it from the system's light or dark mode when a window opens and when that mode changes, and does nothing with
+//! `set_window_appearance` on Windows. So [`CursorPlatform`] keeps the appearance ShareX asks for there (its theme, or
+//! `None` while the theme follows the system's) and sets it on every window it opens, on the open windows when it
+//! changes, and again after GPUI's own handling of a system change.
 
 use crate::cursor::{CursorImage, CustomCursor};
 use futures_channel::oneshot;
@@ -35,6 +42,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject, GetDC,
     ReleaseDC,
@@ -45,8 +53,8 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWi
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, GetCursor, HCURSOR, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP,
     HTTOPLEFT, HTTOPRIGHT, ICONINFO, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
-    IDC_SIZENWSE, IDC_SIZEWE, LoadCursorW, GetClientRect, GetWindowRect, MINMAXINFO, SetCursor, WM_GETMINMAXINFO, WM_ENTERSIZEMOVE, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCLBUTTONDOWN,
-    WM_SETCURSOR,
+    IDC_SIZENWSE, IDC_SIZEWE, LoadCursorW, GetClientRect, GetWindowRect, MINMAXINFO, PostMessageW, RegisterWindowMessageW, SetCursor,
+    WM_GETMINMAXINFO, WM_ENTERSIZEMOVE, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_SETCURSOR, WM_SETTINGCHANGE,
 };
 
 pub fn application() -> gpui::Application {
@@ -92,8 +100,13 @@ struct State {
     cursors: HashMap<(CustomCursor, u32), Option<usize>>,
     /// Minimum sizes set on open windows (logical pixels), by window; GPUI keeps the one the window opened with.
     min_sizes: HashMap<usize, (f32, f32)>,
+    /// Maximum sizes set on open windows (logical pixels), by window; GPUI has none.
+    max_sizes: HashMap<usize, (f32, f32)>,
     /// The windows our subclass is on.
     subclassed: std::collections::HashSet<usize>,
+    /// The appearance ShareX gave the windows' frames (`set_window_appearance`); `None` while they follow the system's,
+    /// which GPUI keeps them in.
+    frame: Option<WindowAppearance>,
 }
 
 thread_local! {
@@ -224,6 +237,31 @@ fn apply(hwnd: HWND) -> bool {
     }
 }
 
+/// Whether a frame with `appearance` is dark (Avalonia's `PlatformThemeVariant.Dark`).
+fn is_dark(appearance: WindowAppearance) -> bool {
+    matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark)
+}
+
+/// Gives `hwnd`'s frame, the title bar most of all, the dark or the light look (`DWMWA_USE_IMMERSIVE_DARK_MODE`, a
+/// `BOOL`), as `WindowImpl.SetFrameThemeVariant` does. Returns whether DWM took it.
+fn set_dark_frame(hwnd: HWND, dark: bool) -> bool {
+    let value = i32::from(dark);
+    unsafe {
+        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, (&raw const value).cast(), size_of::<i32>() as u32) >= 0
+    }
+}
+
+/// The message that gives an open window's frame its look (wParam 1 for dark), posted so that it runs outside GPUI's
+/// update: the theme changes inside one, where GPUI's window procedure can't be entered (#1039). 0 if it could not be
+/// registered.
+fn frame_message() -> u32 {
+    static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MESSAGE.get_or_init(|| {
+        let name: Vec<u16> = "ShareX.FrameAppearance".encode_utf16().chain([0]).collect();
+        unsafe { RegisterWindowMessageW(name.as_ptr()) }
+    })
+}
+
 unsafe extern "system" fn subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
     match msg {
         WM_SETCURSOR => {
@@ -259,27 +297,50 @@ unsafe extern "system" fn subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             return r;
         }
         WM_GETMINMAXINFO => {
-            // GPUI fills in the minimum size it opened the window with; a size set since replaces it.
+            // GPUI fills in the minimum size it opened the window with; a size set since replaces it, and a maximum
+            // size set is added.
             let r = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
-            if let Some((w, h)) = STATE.with_borrow(|s| s.min_sizes.get(&(hwnd as usize)).copied()) {
-                if lparam != 0 {
-                    let (mut window, mut client) = (unsafe { std::mem::zeroed::<RECT>() }, unsafe { std::mem::zeroed::<RECT>() });
-                    let (fw, fh) = if unsafe { GetWindowRect(hwnd, &mut window) != 0 && GetClientRect(hwnd, &mut client) != 0 } {
-                        super::frame_size((window.right - window.left, window.bottom - window.top), (client.right - client.left, client.bottom - client.top))
-                    } else {
-                        (0, 0)
-                    };
-                    let (w, h) = super::min_track_size(w, h, unsafe { GetDpiForWindow(hwnd) }, (fw, fh));
-                    let info = unsafe { &mut *(lparam as *mut MINMAXINFO) };
+            let (min, max) = STATE.with_borrow(|s| (s.min_sizes.get(&(hwnd as usize)).copied(), s.max_sizes.get(&(hwnd as usize)).copied()));
+            if (min.is_some() || max.is_some()) && lparam != 0 {
+                let (mut window, mut client) = (unsafe { std::mem::zeroed::<RECT>() }, unsafe { std::mem::zeroed::<RECT>() });
+                let frame = if unsafe { GetWindowRect(hwnd, &mut window) != 0 && GetClientRect(hwnd, &mut client) != 0 } {
+                    super::frame_size((window.right - window.left, window.bottom - window.top), (client.right - client.left, client.bottom - client.top))
+                } else {
+                    (0, 0)
+                };
+                let dpi = unsafe { GetDpiForWindow(hwnd) };
+                let info = unsafe { &mut *(lparam as *mut MINMAXINFO) };
+                if let Some((w, h)) = min {
+                    let (w, h) = super::min_track_size(w, h, dpi, frame);
                     info.ptMinTrackSize.x = w;
                     info.ptMinTrackSize.y = h;
+                }
+                if let Some((w, h)) = max {
+                    let (w, h) = super::min_track_size(w, h, dpi, frame);
+                    // Never below the minimum: Windows takes the larger of the two for each side anyway.
+                    info.ptMaxTrackSize.x = w.max(info.ptMinTrackSize.x);
+                    info.ptMaxTrackSize.y = h.max(info.ptMinTrackSize.y);
                 }
             }
             return r;
         }
+        WM_SETTINGCHANGE => {
+            // GPUI gives the frame the system's look again when the system's light or dark mode changes
+            // ("ImmersiveColorSet"); a frame ShareX's theme set keeps the theme's, as Avalonia's does.
+            let r = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+            if let Some(appearance) = STATE.with_borrow(|s| s.frame) {
+                set_dark_frame(hwnd, is_dark(appearance));
+            }
+            return r;
+        }
+        _ if msg != 0 && msg == frame_message() => {
+            set_dark_frame(hwnd, wparam != 0);
+            return 0;
+        }
         WM_NCDESTROY => {
             STATE.with_borrow_mut(|s| {
                 s.min_sizes.remove(&(hwnd as usize));
+                s.max_sizes.remove(&(hwnd as usize));
                 s.subclassed.remove(&(hwnd as usize));
             });
             unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) };
@@ -311,16 +372,42 @@ pub fn set_min_size(window: &gpui::Window, width: f32, height: f32) -> bool {
     })
 }
 
-fn subclass(window: &dyn PlatformWindow) {
-    let Ok(handle) = window.window_handle() else { return };
-    if let RawWindowHandle::Win32(h) = handle.as_raw() {
-        let hwnd = h.hwnd.get() as HWND;
-        if unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0) } == 0 {
-            log::warn!("could not subclass a window for the ShareX cursors");
+/// The maximum size of an open window, as [`set_min_size`] sets its minimum.
+pub fn set_max_size(window: &gpui::Window, width: f32, height: f32) -> bool {
+    use raw_window_handle::HasWindowHandle;
+    let Ok(handle) = HasWindowHandle::window_handle(window) else { return false };
+    let RawWindowHandle::Win32(h) = handle.as_raw() else { return false };
+    let hwnd = h.hwnd.get() as usize;
+    STATE.with_borrow_mut(|s| {
+        if s.subclassed.contains(&hwnd) {
+            s.max_sizes.insert(hwnd, (width, height));
+            true
         } else {
-            STATE.with_borrow_mut(|s| s.subclassed.insert(hwnd as usize));
+            false
         }
+    })
+}
+
+fn hwnd_of(window: &dyn PlatformWindow) -> Option<HWND> {
+    let handle = window.window_handle().ok()?;
+    match handle.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get() as HWND),
+        _ => None,
     }
+}
+
+fn subclass(window: &dyn PlatformWindow) {
+    let Some(hwnd) = hwnd_of(window) else { return };
+    if unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0) } == 0 {
+        log::warn!("could not subclass a window for the ShareX cursors");
+    } else {
+        STATE.with_borrow_mut(|s| s.subclassed.insert(hwnd as usize));
+    }
+}
+
+/// The frame's look for the appearance ShareX asked for, or for the system's while it follows that.
+fn frame_is_dark(frame: Option<WindowAppearance>, system: impl FnOnce() -> WindowAppearance) -> bool {
+    is_dark(frame.unwrap_or_else(system))
 }
 
 /// GPUI's platform, unchanged but for the cursors. Every method passes through, the ones with default bodies too, so
@@ -333,7 +420,29 @@ impl Platform for CursorPlatform {
     fn open_window(&self, handle: AnyWindowHandle, options: WindowParams) -> anyhow::Result<Box<dyn PlatformWindow>> {
         let window = self.inner.open_window(handle, options)?;
         subclass(window.as_ref());
+        // GPUI has just given the frame the system's look, from the same place (`WindowsWindow::new`).
+        if let Some(appearance) = STATE.with_borrow(|s| s.frame)
+            && let Some(hwnd) = hwnd_of(window.as_ref())
+        {
+            set_dark_frame(hwnd, is_dark(appearance));
+        }
         Ok(window)
+    }
+
+    /// ShareX's theme for the windows' frames (`theme::resolve_and_set_frame`), or `None` to follow the system's.
+    fn set_window_appearance(&self, appearance: Option<WindowAppearance>) {
+        self.inner.set_window_appearance(appearance);
+        let dark = frame_is_dark(appearance, || self.inner.window_appearance());
+        let windows: Vec<usize> = STATE.with_borrow_mut(|s| {
+            s.frame = appearance;
+            s.subclassed.iter().copied().collect()
+        });
+        let message = frame_message();
+        if message != 0 {
+            for hwnd in windows {
+                unsafe { PostMessageW(hwnd as HWND, message, usize::from(dark), 0) };
+            }
+        }
     }
 
     fn set_cursor_style(&self, style: CursorStyle) {
@@ -409,9 +518,6 @@ impl Platform for CursorPlatform {
     }
     fn window_appearance(&self) -> WindowAppearance {
         self.inner.window_appearance()
-    }
-    fn set_window_appearance(&self, appearance: Option<WindowAppearance>) {
-        self.inner.set_window_appearance(appearance)
     }
     fn button_layout(&self) -> Option<WindowButtonLayout> {
         self.inner.button_layout()
@@ -628,6 +734,44 @@ mod tests {
                 DestroyCursor(cursor);
             }
         }
+    }
+
+    #[test]
+    fn the_frame_follows_the_theme_then_the_system() {
+        let system = |a: WindowAppearance| move || a;
+        // A theme ShareX chose wins over the system's mode, either way round (#1649).
+        assert!(frame_is_dark(Some(WindowAppearance::Dark), system(WindowAppearance::Light)));
+        assert!(!frame_is_dark(Some(WindowAppearance::Light), system(WindowAppearance::Dark)));
+        // Following the system's theme, the frame takes the system's mode.
+        assert!(frame_is_dark(None, system(WindowAppearance::VibrantDark)));
+        assert!(!frame_is_dark(None, system(WindowAppearance::Light)));
+    }
+
+    /// The attribute set on a window reads back from DWM (a hidden window of the system's `Static` class, never shown).
+    #[test]
+    fn a_frame_takes_the_dark_and_the_light_look() {
+        use windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_OVERLAPPEDWINDOW};
+        let class: Vec<u16> = "Static".encode_utf16().chain([0]).collect();
+        let hwnd = unsafe {
+            CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_OVERLAPPEDWINDOW, 0, 0, 200, 100, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null())
+        };
+        assert!(!hwnd.is_null());
+        let read = || {
+            let mut value = -1i32;
+            let hr = unsafe {
+                DwmGetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, (&raw mut value).cast(), size_of::<i32>() as u32)
+            };
+            (hr >= 0).then_some(value)
+        };
+        for dark in [true, false, true] {
+            assert!(set_dark_frame(hwnd, dark), "DWM refused the attribute");
+            // Windows before 11 can't read the attribute back; setting it is all there is to check there.
+            if let Some(value) = read() {
+                assert_eq!(value, i32::from(dark));
+            }
+        }
+        unsafe { DestroyWindow(hwnd) };
     }
 
     #[test]
