@@ -796,7 +796,10 @@ pub fn open(
 
     let open_popup = move |cx: &mut App| cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
-        crate::platform::make_menu_popup(window, true, None, cx);
+        // At `PositionNearRegion`'s exact place: left to the window's visible frame, the bar came up 1 px left of and
+        // 4 px above C#'s (Windows, 100%), as the recording window and the outline are placed.
+        let device = |logical: f32| (logical * scale.max(0.5)).ceil() as i32;
+        crate::platform::make_menu_popup(window, true, Some((pos.0, pos.1, device(bar_width), device(bar_height))), cx);
         let view = cx.new(|cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
@@ -840,13 +843,6 @@ pub fn open(
             });
             true
         });
-        // Opened from GPUI bounds alone, the bar came up 1 px left of and 4 px above where `PositionNearRegion` puts
-        // C#'s (Windows, 100%); where the desktop rectangle can be set, the bar takes exactly that place, as the
-        // recording window does.
-        if crate::platform::window_rect(window).is_some() {
-            let px_size = |logical: f32| (logical * scale).ceil() as i32;
-            crate::platform::set_window_rect(window, (pos.0, pos.1, px_size(bar_width), px_size(bar_height)), cx);
-        }
         view
     });
 
