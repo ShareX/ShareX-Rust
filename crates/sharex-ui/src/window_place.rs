@@ -12,20 +12,21 @@ pub(crate) struct DisplayMetrics {
     /// What a titled, resizable window's frame adds to its client area: width, height (`GetWindowRect` against
     /// `GetClientRect`, invisible resize borders included).
     pub frame: (i32, i32),
-    /// The frame's bottom border, also invisible resize border included: all the frame there is below a window that
-    /// draws its own title bar ([`centered_with_own_title_bar`]).
-    pub bottom_border: i32,
+    /// What the frame adds to the height of a window that draws its own title bar ([`centered_with_own_title_bar`]):
+    /// the 1 px top border Avalonia keeps above its client area and the bottom border, invisible resize border included
+    /// (9 at 100%).
+    pub own_title_bar_frame: i32,
     /// The largest window Windows makes (`SM_CXMAXTRACK`, `SM_CYMAXTRACK`): a window asked to be larger is cut to it,
     /// and Avalonia centres the frame it ends up with (1100 device pixels high on a 1080px screen at 100%).
     pub max_track: (i32, i32),
 }
 
 impl DisplayMetrics {
-    /// The metrics for a window that draws its own title bar (`appears_transparent`): GPUI's Windows backend keeps the
-    /// frame's top edge as the client area's (`handle_calc_client_size`), so the frame adds the side borders and the
-    /// bottom one (16x8 at 100%).
+    /// The metrics for a window that draws its own title bar (`appears_transparent`): its frame keeps only a 1 px border
+    /// at the top, as Avalonia's does (`sys::windows`), so the frame adds the side borders, that one and the bottom one
+    /// (16x9 at 100%).
     fn own_title_bar(self) -> Self {
-        DisplayMetrics { frame: (self.frame.0, self.bottom_border), ..self }
+        DisplayMetrics { frame: (self.frame.0, self.own_title_bar_frame), ..self }
     }
 }
 
@@ -758,7 +759,7 @@ mod tests {
     }
 
     /// CUBE-WIN-01: a 1920x1080 display at 100% with a 48px taskbar; a resizable window's frame is 16x39.
-    const HD: DisplayMetrics = DisplayMetrics { area: (0, 0, 1920, 1032), scale: 1.0, frame: (16, 39), bottom_border: 8, max_track: (1940, 1100) };
+    const HD: DisplayMetrics = DisplayMetrics { area: (0, 0, 1920, 1032), scale: 1.0, frame: (16, 39), own_title_bar_frame: 9, max_track: (1940, 1100) };
 
     /// Where GPUI's Windows backend then puts the window's outer rectangle (`calculate_window_rect`).
     fn window_rect_origin(metrics: DisplayMetrics, origin: (f32, f32)) -> (i32, i32) {
@@ -781,7 +782,7 @@ mod tests {
     #[test]
     fn a_centred_window_uses_the_work_area_and_scale_of_its_display() {
         // A second display to the right at 150%, work area 2560x1392 from 1920,0, frame 22x53 (illustrative).
-        let m = DisplayMetrics { area: (1920, 0, 2560, 1392), scale: 1.5, frame: (22, 53), bottom_border: 11, max_track: (i32::MAX, i32::MAX) };
+        let m = DisplayMetrics { area: (1920, 0, 2560, 1392), scale: 1.5, frame: (22, 53), own_title_bar_frame: 12, max_track: (i32::MAX, i32::MAX) };
         // 950x720 is 1425x1080 device pixels, a 1447x1133 frame: 1920 + 556 = 2476 (556.5 dropped), 0 + 129 (129.5).
         assert_eq!(window_rect_origin(m, centred_origin(m, (950.0, 720.0))), (2476, 129));
     }
@@ -801,13 +802,15 @@ mod tests {
     #[test]
     fn a_window_with_its_own_title_bar_centres_its_outer_rectangle() {
         // Tesseract: 2560x1440 at 100% with a 48px taskbar. Measured on the reference: the main window at 822,340,
-        // 916x712; here its client area is 900x704 and the frame adds 16x8.
-        let qhd = DisplayMetrics { area: (0, 0, 2560, 1392), scale: 1.0, frame: (16, 39), bottom_border: 8, max_track: (1940, 1100) }.own_title_bar();
-        assert_eq!(qhd.frame, (16, 8));
-        assert_eq!(window_rect_origin(qhd, centred_origin(qhd, (900.0, 704.0))), (822, 340));
-        // The Photo editor (1500x920): a 1516x928 rectangle, (1392 - 928) / 2 = 232. The reference's is 1px taller
-        // (Avalonia keeps a 1px top border above the client area), at 231: the client areas are at the same place.
-        assert_eq!(window_rect_origin(qhd, centred_origin(qhd, (1500.0, 920.0))), (522, 232));
+        // 916x712; its client area is 900x703 and the frame adds 16x9, the 1 px top border included.
+        let qhd = DisplayMetrics { area: (0, 0, 2560, 1392), scale: 1.0, frame: (16, 39), own_title_bar_frame: 9, max_track: (1940, 1100) }.own_title_bar();
+        assert_eq!(qhd.frame, (16, 9));
+        assert_eq!(window_rect_origin(qhd, centred_origin(qhd, (900.0, 703.0))), (822, 340));
+        // The Photo editor (1500x920): a 1516x929 rectangle, (1392 - 929) / 2 = 231 (231.5), as the reference's.
+        assert_eq!(window_rect_origin(qhd, centred_origin(qhd, (1500.0, 920.0))), (522, 231));
+        // CUBE-WIN-01 (#1659): the main window, client 900x703, at 502,160, 916x712, as the reference's.
+        let hd = HD.own_title_bar();
+        assert_eq!(window_rect_origin(hd, centred_origin(hd, (900.0, 703.0))), (502, 160));
     }
 
     #[test]

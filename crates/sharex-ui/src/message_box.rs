@@ -347,7 +347,7 @@ pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(D
         // `WindowStartupLocation.CenterScreen` and `Topmost` (on top on Windows and macOS, not on Linux, D048), so nothing hides it (startup waits on it).
         if owner_info.is_none() {
             native::set_topmost(window, true);
-            window.activate_window();
+            native::activate_shown_window(window);
         }
         let on_closed = for_window.borrow_mut().take();
         let view = cx.new(|cx| MessageBoxView::new(mb, owner_info.map(|(h, _, r)| (h, r)), on_closed, cx));

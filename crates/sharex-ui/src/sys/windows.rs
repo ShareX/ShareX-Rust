@@ -47,9 +47,14 @@ use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject, GetDC,
     ReleaseDC,
 };
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CBT_CREATEWNDW, CallNextHookEx, GWL_STYLE, GetWindowLongPtrW, HCBT_CREATEWND, IsIconic, IsZoomed, NCCALCSIZE_PARAMS,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_CBT, WM_NCCALCSIZE, WS_BORDER, WS_CAPTION, WS_CHILD, WS_POPUP,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateIconIndirect, GetCursor, HCURSOR, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP,
     HTTOPLEFT, HTTOPRIGHT, ICONINFO, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
@@ -104,6 +109,10 @@ struct State {
     max_sizes: HashMap<usize, (f32, f32)>,
     /// The windows our subclass is on.
     subclassed: std::collections::HashSet<usize>,
+    /// The windows with their own title bar, which keep the top border ([`own_title_bar_top_border`]).
+    top_border: std::collections::HashSet<usize>,
+    /// A window with its own title bar is being opened: the next top-level window created is it ([`cbt_proc`]).
+    awaiting_own_title_bar: bool,
     /// The appearance ShareX gave the windows' frames (`set_window_appearance`); `None` while they follow the system's,
     /// which GPUI keeps them in.
     frame: Option<WindowAppearance>,
@@ -337,11 +346,25 @@ unsafe extern "system" fn subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             set_dark_frame(hwnd, wparam != 0);
             return 0;
         }
+        WM_NCCALCSIZE if wparam != 0 && lparam != 0 && STATE.with_borrow(|s| s.top_border.contains(&(hwnd as usize))) => {
+            let params = lparam as *mut NCCALCSIZE_PARAMS;
+            let top = unsafe { (*params).rgrc[0].top };
+            let r = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+            // Where GPUI kept the frame's top edge as the client area's: not while it is maximized (GPUI keeps the
+            // frame's thickness out then, as Avalonia does), minimized or full screen (no caption).
+            let windowed = unsafe { IsZoomed(hwnd) == 0 && IsIconic(hwnd) == 0 }
+                && unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32 & WS_CAPTION == WS_CAPTION;
+            if windowed && unsafe { (*params).rgrc[0].top } == top {
+                unsafe { (*params).rgrc[0].top += own_title_bar_top_border(GetDpiForWindow(hwnd)) };
+            }
+            return r;
+        }
         WM_NCDESTROY => {
             STATE.with_borrow_mut(|s| {
                 s.min_sizes.remove(&(hwnd as usize));
                 s.max_sizes.remove(&(hwnd as usize));
                 s.subclassed.remove(&(hwnd as usize));
+                s.top_border.remove(&(hwnd as usize));
             });
             unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) };
             STATE.with_borrow_mut(|s| {
@@ -405,6 +428,36 @@ fn subclass(window: &dyn PlatformWindow) {
     }
 }
 
+/// The top border of a window with its own title bar at `dpi`, in device pixels: what Avalonia keeps above the client
+/// area of a window that extends it into the title bar (`ExtendClientAreaToDecorationsHint`, `WindowDecorations`
+/// `BorderOnly`): `WindowImpl`'s `WM_NCCALCSIZE` takes the top of the frame `AdjustWindowRectExForDpi` gives a
+/// `WS_BORDER` window, 1 px, where DWM draws the frame's top edge. GPUI's Windows backend keeps none
+/// (`handle_calc_client_size`), so DWM drew that edge over the first row of the client area and the window was 1 px
+/// shorter, its content 1 px higher (#1659).
+pub(crate) fn own_title_bar_top_border(dpi: u32) -> i32 {
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if unsafe { AdjustWindowRectExForDpi(&mut rect, WS_BORDER, 0, 0, dpi) } == 0 { 1 } else { -rect.top }
+}
+
+/// Subclasses the window a hook in [`CursorPlatform::open_window`] sees created, and gives it the top border of a
+/// window with its own title bar ([`own_title_bar_top_border`]).
+unsafe extern "system" fn cbt_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 && code as u32 == HCBT_CREATEWND {
+        let hwnd = wparam as HWND;
+        // GPUI's window is the only top-level window it creates there; a child or a pop-up isn't it.
+        let create = unsafe { (*(lparam as *const CBT_CREATEWNDW)).lpcs };
+        let top_level = !create.is_null() && unsafe { (*create).style } as u32 & (WS_CHILD | WS_POPUP) == 0;
+        let first = top_level && STATE.with_borrow_mut(|s| std::mem::take(&mut s.awaiting_own_title_bar));
+        if first && unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0) } != 0 {
+            STATE.with_borrow_mut(|s| {
+                s.subclassed.insert(hwnd as usize);
+                s.top_border.insert(hwnd as usize);
+            });
+        }
+    }
+    unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+}
+
 /// The frame's look for the appearance ShareX asked for, or for the system's while it follows that.
 fn frame_is_dark(frame: Option<WindowAppearance>, system: impl FnOnce() -> WindowAppearance) -> bool {
     is_dark(frame.unwrap_or_else(system))
@@ -418,7 +471,17 @@ struct CursorPlatform {
 
 impl Platform for CursorPlatform {
     fn open_window(&self, handle: AnyWindowHandle, options: WindowParams) -> anyhow::Result<Box<dyn PlatformWindow>> {
-        let window = self.inner.open_window(handle, options)?;
+        let own_title_bar = options.titlebar.as_ref().is_some_and(|t| t.appears_transparent) && matches!(options.kind, gpui::WindowKind::Normal);
+        // A window with its own title bar is subclassed as it is created, so its frame has the top border from its
+        // first `WM_NCCALCSIZE` on, before GPUI measures the frame and places the window by it.
+        let hook = own_title_bar.then(|| unsafe { SetWindowsHookExW(WH_CBT, Some(cbt_proc), std::ptr::null_mut(), GetCurrentThreadId()) });
+        STATE.with_borrow_mut(|s| s.awaiting_own_title_bar = hook.is_some_and(|h| !h.is_null()));
+        let opened = self.inner.open_window(handle, options);
+        STATE.with_borrow_mut(|s| s.awaiting_own_title_bar = false);
+        if let Some(hook) = hook.filter(|h| !h.is_null()) {
+            unsafe { UnhookWindowsHookEx(hook) };
+        }
+        let window = opened?;
         subclass(window.as_ref());
         // GPUI has just given the frame the system's look, from the same place (`WindowsWindow::new`).
         if let Some(appearance) = STATE.with_borrow(|s| s.frame)

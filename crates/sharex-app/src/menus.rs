@@ -139,9 +139,19 @@ fn window_menu(_: &App, hide: bool) -> Vec<FlyoutEntry> {
             let handle = w.handle;
             let entry = FlyoutEntry::item(title, "", move |cx| {
                 let task = AppState::get(cx).default_task_settings();
-                // `AllowAutoHideForm`: the main window is not hidden when it is the window captured.
+                // `AllowAutoHideForm`: the main window is not hidden when it is the window captured. Picked from its
+                // own Capture menu, it is captured once it has drawn itself without the flyout (C# closes the menu in
+                // the click).
                 let own = crate::main_window::native_handle(cx).is_some_and(|h| h as u64 == handle);
-                jobs::capture(CaptureKind::Window(handle), task, hide && !own, cx);
+                if hide && own {
+                    cx.spawn(async move |cx| {
+                        crate::main_window::frame_without_flyout(cx).await;
+                        let _ = cx.update(|cx| jobs::capture(CaptureKind::Window(handle), task, false, cx));
+                    })
+                    .detach();
+                } else {
+                    jobs::capture(CaptureKind::Window(handle), task, hide, cx);
+                }
             });
             match sharex_tools::inspect_window::icon(handle as isize) {
                 Some(icon) => entry.image_icon(crate::main_window::thumbnails::to_render_image(icon)),

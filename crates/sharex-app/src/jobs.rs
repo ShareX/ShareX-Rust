@@ -341,12 +341,16 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
             cx.background_executor().timer(NOTIFICATION_GONE).await;
         }
         let _ = cx.update(|cx| {
+            let overlay = opens_overlay(kind, cx);
             run_capture(kind, task, cx);
             if auto_hide_notification {
                 crate::notification::release(cx);
             }
             if hide {
-                crate::main_window::restore_after_capture(cx);
+                // A capture without an overlay brought the window back already, unless it failed. Under Region
+                // Capture's overlay, open by now, the window only comes back: activating it would take the keyboard
+                // from the overlay.
+                crate::main_window::restore_after_capture(!overlay, cx);
             }
         });
         // The screen has been read by now (a region capture works on the screenshot it took as it opened).
@@ -436,6 +440,11 @@ fn window_image(rect: PixelRect, task: &TaskSettings, screenshot: &Screenshot) -
     screenshot.crop(rect)
 }
 
+/// Whether a capture of `kind` opens Region Capture's overlay: a region, or the last region when there is none yet.
+fn opens_overlay(kind: CaptureKind, cx: &App) -> bool {
+    kind == CaptureKind::Region || (kind == CaptureKind::LastRegion && AppState::get(cx).last_region.is_none())
+}
+
 fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
     // `CaptureBase.Capture`: "Only apply effects to region capture" leaves the effects out of every other capture.
     if task.image().image_effect_only_region_capture && !matches!(kind, CaptureKind::Region | CaptureKind::LastRegion) {
@@ -452,13 +461,16 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, cx: &mut App) {
     let cursor = sharex_capture::cursor_position();
     // `Screenshot.CaptureCursor`: the cursor is drawn into every capture but Region Capture, which shows it as an
     // annotation instead.
-    let interactive = kind == CaptureKind::Region || (kind == CaptureKind::LastRegion && AppState::get(cx).last_region.is_none());
+    let interactive = opens_overlay(kind, cx);
     if task.capture().show_cursor && !interactive {
         draw_cursor(&mut screenshot);
     }
     if !interactive {
         // No overlay follows: the measured part ends here.
         sharex_capture::profile::finish("capture done (no overlay)");
+        // `CaptureBase`'s `finally`: a main window hidden for the capture comes back to the front before the after
+        // capture tasks run. Region Capture's overlay keeps the keyboard instead (`capture`).
+        crate::main_window::restore_after_capture(true, cx);
     }
     let finish = |image: Option<image::RgbaImage>, meta: TaskMetadata, task: TaskSettings, cx: &mut App| {
         if let Some(image) = image {
@@ -894,7 +906,7 @@ fn transparent_region_in(task: TaskSettings, restore_main_window: bool, cx: &mut
     let result = sharex_region::select_transparent_region(screen, rc.active_monitor_mode, cx, move |rect, cx| {
         let Some(rect) = rect else {
             if restore_main_window {
-                crate::main_window::restore_after_capture(cx);
+                crate::main_window::restore_after_capture(true, cx);
             }
             return;
         };
@@ -919,7 +931,7 @@ fn transparent_region_in(task: TaskSettings, restore_main_window: bool, cx: &mut
                     crate::notification::release(cx);
                 }
                 if restore_main_window {
-                    crate::main_window::restore_after_capture(cx);
+                    crate::main_window::restore_after_capture(true, cx);
                 }
                 let mut screenshot = match screenshot {
                     Ok(s) => s,
@@ -942,7 +954,7 @@ fn transparent_region_in(task: TaskSettings, restore_main_window: bool, cx: &mut
     if let Err(e) = result {
         log::error!("transparent region capture failed: {e:#}");
         if restore_main_window {
-            crate::main_window::restore_after_capture(cx);
+            crate::main_window::restore_after_capture(true, cx);
         }
     }
 }
