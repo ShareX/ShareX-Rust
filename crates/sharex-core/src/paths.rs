@@ -402,6 +402,12 @@ pub fn application_folder() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// The executable's folder as far as portable mode and `PersonalPath.cfg` are concerned: on macOS the folder that
+/// holds `ShareX.app`, not the bundle's `Contents/MacOS` (see `sys::portable_base_folder`).
+fn portable_base_folder() -> PathBuf {
+    crate::sys::portable_base_folder(&application_folder())
+}
+
 /// `FileHelpers.GetAbsolutePath`: expands variables and resolves relative paths against the executable's folder.
 pub fn absolute_path(path: &str) -> PathBuf {
     absolute_path_from(&application_folder(), path)
@@ -477,7 +483,7 @@ pub fn machine_specific_uploaders_config_name(machine: &str) -> Option<String> {
 /// `PersonalPathManager.ConfigFilePath`: `PersonalPath.cfg` next to the executable if that file exists,
 /// otherwise in the default personal folder (`Documents/ShareX`).
 pub fn personal_path_config_file() -> PathBuf {
-    personal_path_config_file_in(&application_folder(), &default_personal_folder())
+    personal_path_config_file_in(&portable_base_folder(), &default_personal_folder())
 }
 
 fn personal_path_config_file_in(
@@ -531,7 +537,7 @@ pub fn sanitize_personal_path(text: &str) -> String {
 /// its variables expanded and, when relative, is resolved against the executable's folder.
 pub fn personal_folder_preview(text: &str, portable: bool) -> PathBuf {
     personal_folder_preview_in(
-        &application_folder(),
+        &portable_base_folder(),
         &default_personal_folder(),
         text,
         portable,
@@ -818,7 +824,7 @@ impl AppPaths {
         detect_in(
             args,
             &DetectEnv {
-                application_folder: application_folder(),
+                application_folder: portable_base_folder(),
                 default_personal_folder: default_personal_folder(),
                 local_app_data: dirs::data_local_dir(),
                 policy: &|| crate::sys::system_option_string(PERSONAL_PATH_SYSTEM_OPTION),
