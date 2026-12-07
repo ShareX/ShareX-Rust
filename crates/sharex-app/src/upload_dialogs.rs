@@ -1541,8 +1541,7 @@ impl PromptDialog {
     /// `TextBox.OnKeyDown` with `AcceptsReturn`: Return inserts `NewLine` over the selection whatever the modifiers.
     fn insert_new_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(b) = self.multi_line_box().cloned() {
-            b.update(cx, |s, cx| s.replace("
-", window, cx));
+            b.update(cx, |s, cx| s.replace("\n", window, cx));
         }
     }
 
