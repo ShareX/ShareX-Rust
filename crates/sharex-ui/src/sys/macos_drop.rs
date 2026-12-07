@@ -49,6 +49,9 @@ struct Target {
     data: RefCell<Option<DropData>>,
     /// The window took the last drop, so GPUI isn't told the drag concluded.
     dropped: Cell<bool>,
+    /// The drag over the window carries text or an image but nothing ShareX takes (an image alone, empty text), so it
+    /// is refused to the end rather than passed to GPUI, which would show it as accepted and report it dropped.
+    refused: Cell<bool>,
 }
 
 thread_local! {
@@ -133,6 +136,7 @@ fn drop_data(types: &[String], text: Option<String>, image: Option<Vec<u8>>) -> 
 extern "C-unwind" fn dragging_entered(this: &AnyObject, _: Sel, info: *mut AnyObject) -> NSUInteger {
     if let Some(target) = target(this) {
         let had = target.data.take().is_some();
+        target.refused.set(false);
         // SAFETY: AppKit passes the drag's `NSDraggingInfo`.
         match unsafe { read_drag(info) } {
             Some(data) => {
@@ -144,6 +148,7 @@ extern "C-unwind" fn dragging_entered(this: &AnyObject, _: Sel, info: *mut AnyOb
                 if had {
                     target.queue.push(DropEvent::Leave);
                 }
+                target.refused.set(true);
                 return DRAG_NONE;
             }
             None if had => target.queue.push(DropEvent::Leave),
@@ -160,6 +165,7 @@ extern "C-unwind" fn dragging_entered(this: &AnyObject, _: Sel, info: *mut AnyOb
 extern "C-unwind" fn dragging_updated(this: &AnyObject, _: Sel, info: *mut AnyObject) -> NSUInteger {
     match target(this) {
         Some(t) if t.data.borrow().is_some() => DRAG_COPY,
+        Some(t) if t.refused.get() => DRAG_NONE,
         _ if !gpui_answers(this, sel!(draggingUpdated:)) => DRAG_NONE,
         // SAFETY: as in `dragging_entered`.
         _ => unsafe { msg_send![super(this, original_class(this)), draggingUpdated: info] },
@@ -171,6 +177,9 @@ extern "C-unwind" fn dragging_exited(this: &AnyObject, _: Sel, info: *mut AnyObj
         && t.data.take().is_some()
     {
         t.queue.push(DropEvent::Leave);
+        return;
+    }
+    if target(this).is_some_and(|t| t.refused.take()) {
         return;
     }
     if gpui_answers(this, sel!(draggingExited:)) {
@@ -187,7 +196,8 @@ extern "C-unwind" fn perform_drag_operation(this: &AnyObject, _: Sel, info: *mut
         t.dropped.set(true);
         return Bool::YES;
     }
-    if !gpui_answers(this, sel!(performDragOperation:)) {
+    if target(this).is_some_and(|t| t.refused.get()) || !gpui_answers(this, sel!(performDragOperation:)) {
+        // AppKit sends no conclusion or exit after a NO, so `refused` stays set until the next drag's entry clears it.
         return Bool::NO;
     }
     // SAFETY: as in `dragging_entered`.
@@ -195,20 +205,24 @@ extern "C-unwind" fn perform_drag_operation(this: &AnyObject, _: Sel, info: *mut
 }
 
 extern "C-unwind" fn conclude_drag_operation(this: &AnyObject, _: Sel, info: *mut AnyObject) {
-    // GPUI's conclusion ends a file drag; a drop the window took is over already.
-    if target(this).is_some_and(|t| t.dropped.take()) || !gpui_answers(this, sel!(concludeDragOperation:)) {
+    // GPUI's conclusion ends a file drag; a drop the window took or refused is over already.
+    if target(this).is_some_and(|t| t.dropped.take() | t.refused.take()) || !gpui_answers(this, sel!(concludeDragOperation:)) {
         return;
     }
     // SAFETY: as in `dragging_entered`.
     unsafe { msg_send![super(this, original_class(this)), concludeDragOperation: info] }
 }
 
+/// Whether `class` is one of the subclasses or descends from one, as a class Key-Value Observing put in place of one
+/// does. A window of such a class has its subclass already; another on top would make [`original_class`] find the
+/// outer one, whose superclass is a subclass again, and a call passed on to GPUI would call itself.
+fn has_subclass(class: &'static AnyClass) -> bool {
+    std::iter::successors(Some(class), |c| c.superclass()).any(|c| c.name().to_bytes().starts_with(PREFIX.as_bytes()))
+}
+
 /// The subclass of `class` that answers the drags, made once per class.
 fn subclass(class: &'static AnyClass) -> Option<&'static AnyClass> {
     let name = class.name().to_string_lossy().into_owned();
-    if name.starts_with(PREFIX) {
-        return Some(class);
-    }
     if let Some(s) = SUBCLASSES.with_borrow(|s| s.get(&name).copied()) {
         return Some(s);
     }
@@ -237,11 +251,13 @@ pub fn register_drop_target(window: &Window, cx: &mut App, on_event: Box<dyn Fn(
     let Some(mtm) = MainThreadMarker::new() else { return false };
     let Some(ns_window) = super::macos_dialogs::ns_window(window, mtm) else { return false };
     let object: &AnyObject = &ns_window;
-    let Some(class) = subclass(object.class()) else { return false };
     let key = object as *const AnyObject as usize;
-    // SAFETY: the subclass adds methods only, no instance variables, so the window's memory fits it; this runs on the
-    // main thread, where AppKit uses the window.
-    unsafe { object_setClass(object as *const AnyObject as *mut AnyObject, class) };
+    if !has_subclass(object.class()) {
+        let Some(class) = subclass(object.class()) else { return false };
+        // SAFETY: the subclass adds methods only, no instance variables, so the window's memory fits it; this runs on
+        // the main thread, where AppKit uses the window.
+        unsafe { object_setClass(object as *const AnyObject as *mut AnyObject, class) };
+    }
     let mut types: Vec<&str> = vec![FILE_NAMES, TEXT];
     types.extend(IMAGES);
     types.extend(PROMISES);
@@ -265,7 +281,7 @@ pub fn register_drop_target(window: &Window, cx: &mut App, on_event: Box<dyn Fn(
         .detach();
     }
     let queue = Rc::new(Queue::default());
-    let target = Rc::new(Target { window: window.window_handle().window_id(), queue: queue.clone(), data: RefCell::new(None), dropped: Cell::new(false) });
+    let target = Rc::new(Target { window: window.window_handle().window_id(), queue: queue.clone(), data: RefCell::new(None), dropped: Cell::new(false), refused: Cell::new(false) });
     if let Some(old) = TARGETS.with_borrow_mut(|t| t.insert(key, target)) {
         old.queue.close();
     }
@@ -313,6 +329,19 @@ mod tests {
     #[test]
     fn an_image_alone_is_not_taken() {
         assert_eq!(drop_data(&types(&["public.png"]), None, Some(png())).kind(), None);
+    }
+
+    /// Registering a window again, after Key-Value Observing has put its own subclass on top of ShareX's, doesn't add
+    /// another, and one made for a class is found as already in place.
+    #[test]
+    fn a_window_gets_one_subclass() {
+        let base = AnyClass::get(c"NSObject").unwrap();
+        let ours = subclass(base).unwrap();
+        assert!(ours.name().to_bytes().starts_with(PREFIX.as_bytes()));
+        assert!(has_subclass(ours));
+        let kvo = ClassBuilder::new(c"NSKVONotifying_ShareXDropTest", ours).unwrap().register();
+        assert!(has_subclass(kvo));
+        assert!(!has_subclass(base));
     }
 
     #[test]

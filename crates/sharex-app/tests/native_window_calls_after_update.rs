@@ -16,7 +16,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("sharex-app/src/sys/windows.rs", "set_foreground", "called from tasks, outside updates"),
     ("sharex-app/src/platform.rs", "hide_window_now", "SetWindowPos hide of a window that is going: no size or move"),
     ("sharex-ui/src/sys/native.rs", "set_topmost", "z-order only (no move, size or activation)"),
-    ("sharex-ui/src/sys/native.rs", "set_owner", "z-order only (no move, size or activation)"),
+    ("sharex-ui/src/sys/native.rs", "attach", "z-order only (no move, size or activation)"),
     ("sharex-ui/src/sys/native.rs", "set_window_rect", "runs in a task after the update"),
     ("sharex-ui/src/sys/native.rs", "hide_from_taskbar", "only if the taskbar can't remove the button (ITaskbarList)"),
 ];

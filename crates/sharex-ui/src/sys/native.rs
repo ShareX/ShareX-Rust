@@ -151,8 +151,30 @@ pub fn owner(window: &Window) -> Option<Owner> {
 /// layer above all other windows, so the window joins that layer too. On X11, for an owner from [`placed_owner`], that
 /// is `WM_TRANSIENT_FOR`, left out when the owner isn't on screen (`super::x11::set_owner`). On macOS the window becomes
 /// the owner's child window, which AppKit keeps above it, at the owner's level when that is higher; the owner can't be
-/// closed or minimised until it closes (`super::macos_window::attach_to_owner`).
+/// closed or minimised until it closes (`super::macos_window::attach_to_owner`), as for C#'s `ShowDialog(owner)`.
 pub fn set_owner(window: &mut Window, owner: Owner) {
+    attach(window, owner, true);
+}
+
+/// [`set_owner`] for a window C# shows with `Show(owner)`, not `ShowDialog` (the icon pack prompt): on macOS its owner
+/// can still be closed and minimised while it is open. The same as [`set_owner`] elsewhere.
+pub fn set_modeless_owner(window: &mut Window, owner: Owner) {
+    attach(window, owner, false);
+}
+
+/// Before ShareX hides `window` without closing it (to the tray, or out of a screenshot): on macOS, where hiding is a
+/// minimise, takes its [`set_modeless_owner`] dialogs off it so they stay on screen, as a window shown with C#'s
+/// `Show(owner)` does when Windows hides its owner, and puts them back on it when it comes out of the Dock
+/// (`super::macos_window::release_modeless_dialogs`). Elsewhere it does nothing: Windows hides the owner, which leaves
+/// them shown.
+pub fn release_modeless_dialogs(window: &Window) {
+    #[cfg(target_os = "macos")]
+    super::macos_window::release_modeless_dialogs(window);
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}
+
+fn attach(window: &mut Window, owner: Owner, modal: bool) {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -171,11 +193,13 @@ pub fn set_owner(window: &mut Window, owner: Owner) {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     super::x11::set_owner(window, owner.0);
     #[cfg(target_os = "macos")]
-    if !super::macos_window::attach_to_owner(window, owner.0) {
+    if !super::macos_window::attach_to_owner(window, owner.0, modal) {
         log::warn!("dialog owner: the window or its owner has no AppKit window");
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd", target_os = "macos")))]
     let _ = (window, owner);
+    #[cfg(not(target_os = "macos"))]
+    let _ = modal;
 }
 
 /// A hidden window that owns the windows that have no owner of their own but stay off the taskbar, as Avalonia's
