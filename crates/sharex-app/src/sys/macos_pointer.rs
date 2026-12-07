@@ -15,8 +15,8 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::RefCell;
 use std::ptr::NonNull;
 
-/// `NSEventMaskMouseMoved`, the three dragged masks.
-const MOVED_MASK: u64 = (1 << 5) | (1 << 6) | (1 << 7) | (1 << 27);
+/// `NSEventMaskMouseMoved`, the three dragged masks, and the three button up masks (a drag that left the bar ends).
+const MOVED_MASK: u64 = (1 << 5) | (1 << 6) | (1 << 7) | (1 << 27) | (1 << 2) | (1 << 4) | (1 << 26);
 
 struct Kept {
     number: isize,
@@ -28,8 +28,8 @@ struct Kept {
 #[derive(Default)]
 struct State {
     windows: Vec<Kept>,
-    /// The global and local monitors, while any window is kept.
-    monitors: Option<(Retained<AnyObject>, Retained<AnyObject>)>,
+    /// The global and local monitors (those AppKit gave), while any window is kept.
+    monitors: Option<Vec<Retained<AnyObject>>>,
 }
 
 thread_local! {
@@ -66,6 +66,13 @@ fn update(window: &NSWindow, keep: &[Bounds<Pixels>]) {
     // Screen points have their origin at the bottom left; the window's content has its own at the top left.
     let local = point(px((mouse.x - frame.origin.x) as f32), px((frame.origin.y + frame.size.height - mouse.y) as f32));
     let ignore = !keep.iter().any(|b| b.contains(&local));
+    // Not while a button is held: a drag that started on the bar (the timer moves the region) leaves it, and the
+    // window keeps the pointer until the button is let go.
+    // SAFETY: a class method with no arguments returning an integer.
+    let pressed: usize = unsafe { msg_send![objc2::class!(NSEvent), pressedMouseButtons] };
+    if ignore && pressed != 0 {
+        return;
+    }
     if window.ignoresMouseEvents() != ignore {
         window.setIgnoresMouseEvents(ignore);
     }
@@ -98,8 +105,8 @@ fn ensure_monitors() {
         unsafe { msg_send![objc2::class!(NSEvent), addGlobalMonitorForEventsMatchingMask: MOVED_MASK, handler: &*global] };
     let local: Option<Retained<AnyObject>> =
         unsafe { msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: MOVED_MASK, handler: &*local] };
-    let (Some(global), Some(local)) = (global, local) else { return };
-    STATE.with_borrow_mut(|s| s.monitors = Some((global, local)));
+    let monitors: Vec<Retained<AnyObject>> = global.into_iter().chain(local).collect();
+    STATE.with_borrow_mut(|s| s.monitors = Some(monitors));
 }
 
 fn observe_close(window: &NSWindow, number: isize) -> Retained<AnyObject> {
@@ -112,10 +119,9 @@ fn observe_close(window: &NSWindow, number: isize) -> Retained<AnyObject> {
                 let monitors = if s.windows.is_empty() { s.monitors.take() } else { None };
                 (token, monitors)
             });
-            if let Some((global, local)) = monitors {
-                // SAFETY: monitors `addGlobalMonitor…`/`addLocalMonitor…` returned, removed once as they were taken.
-                let () = unsafe { msg_send![objc2::class!(NSEvent), removeMonitor: &*global] };
-                let () = unsafe { msg_send![objc2::class!(NSEvent), removeMonitor: &*local] };
+            for monitor in monitors.into_iter().flatten() {
+                // SAFETY: a monitor `addGlobalMonitor…` or `addLocalMonitor…` returned, removed once as it was taken.
+                let () = unsafe { msg_send![objc2::class!(NSEvent), removeMonitor: &*monitor] };
             }
             // This block's own observer last, as removing it may release the block.
             if let Some(token) = token {
