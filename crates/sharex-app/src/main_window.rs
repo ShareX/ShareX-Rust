@@ -585,7 +585,6 @@ fn recentred(rect: Rect, areas: &[(Rect, bool)], pointer: Option<(i32, i32)>) ->
     Some(sharex_ui::window_place::center_rect(*area, (rect.2, rect.3)))
 }
 
-/// Hides the main window while capturing (`CaptureBase` with `autoHideForm`); returns whether it was visible.
 /// How long [`hide_for_capture_after_frame`] waits for the main window's frame before it hides the window anyway.
 const FLYOUT_FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -612,6 +611,7 @@ pub async fn hide_for_capture_after_frame(cx: &mut gpui::AsyncApp) -> bool {
     cx.update(hide_for_capture)
 }
 
+/// Hides the main window while capturing (`CaptureBase` with `autoHideForm`); returns whether it was visible.
 pub fn hide_for_capture(cx: &mut App) -> bool {
     let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) else { return false };
     let hidden = handle.update(cx, |_, window, cx| crate::platform::set_window_visible(window, false, cx)).unwrap_or(false);
