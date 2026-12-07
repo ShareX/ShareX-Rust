@@ -430,12 +430,10 @@ impl PixelEditorWindow {
                     .children(drop_line),
             )
             .vertical_scroll_bar(&list_scroll, cx);
-        let host = self.command_host();
-        let button = |this: &Self, key: &'static str, id: &'static str, cx: &mut Context<Self>| {
+        let button = |key: &'static str, id: &'static str, cx: &mut Context<Self>| {
             let text = commands::get(id).map(|c| c.text().replace("...", "")).unwrap_or_default();
             controls::icon_button(gpui::SharedString::from(format!("px-layers-{id}")), text.clone(), key, 16.0, (28.0, 26.0), false)
                 .tip_styled(text, chrome::tooltip_style())
-                .when(!commands::can_execute(id, &this.editor, host), |d| d.opacity(0.4))
                 .on_click(cx.listener(move |v, _, window, cx| v.execute(id, window, cx)))
         };
         let bar = div()
@@ -447,13 +445,13 @@ impl PixelEditorWindow {
             .justify_end()
             .pr(px(4.0))
             .gap(px(1.0))
-            .child(button(self, icons::NEW_LAYER, "layer.new", cx))
-            .child(button(self, icons::NEW_GROUP, "layer.newGroup", cx))
-            .child(button(self, icons::DUPLICATE, "layer.duplicate", cx))
-            .child(button(self, icons::MERGE_DOWN, "layer.mergeDown", cx))
-            .child(button(self, icons::ARROW_UP, "layer.moveUp", cx))
-            .child(button(self, icons::ARROW_DOWN, "layer.moveDown", cx))
-            .child(button(self, icons::TRASH, "layer.delete", cx));
+            .child(button(icons::NEW_LAYER, "layer.new", cx))
+            .child(button(icons::NEW_GROUP, "layer.newGroup", cx))
+            .child(button(icons::DUPLICATE, "layer.duplicate", cx))
+            .child(button(icons::MERGE_DOWN, "layer.mergeDown", cx))
+            .child(button(icons::ARROW_UP, "layer.moveUp", cx))
+            .child(button(icons::ARROW_DOWN, "layer.moveDown", cx))
+            .child(button(icons::TRASH, "layer.delete", cx));
         // While a row is dragged, or the opacity was changed, the window hears the pointer to end it.
         let tracking = (self.layers_panel.drag.is_some() || self.layers_panel.opacity_changed).then(|| {
             let view = cx.entity().downgrade();
