@@ -150,7 +150,8 @@ pub fn owner(window: &Window) -> Option<Owner> {
 /// Makes `window` belong to `owner`, so Windows keeps it above its owner. An owner that is always on top is in the
 /// layer above all other windows, so the window joins that layer too. On X11, for an owner from [`placed_owner`], that
 /// is `WM_TRANSIENT_FOR`, left out when the owner isn't on screen (`super::x11::set_owner`). On macOS the window becomes
-/// the owner's child window, which AppKit keeps above it (`super::macos_window::attach_to_owner`).
+/// the owner's child window, which AppKit keeps above it, at the owner's level when that is higher; the owner can't be
+/// closed or minimised until it closes (`super::macos_window::attach_to_owner`).
 pub fn set_owner(window: &mut Window, owner: Owner) {
     #[cfg(windows)]
     {

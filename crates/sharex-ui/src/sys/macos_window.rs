@@ -32,8 +32,16 @@ pub(super) fn window_number(window: &gpui::Window) -> Option<isize> {
 /// Makes `window` a child window of the window numbered `owner` (`addChildWindow:ordered:`), the macOS form of an owned
 /// window: AppKit keeps it above its owner, whatever brings the owner forward. Without it, a dialog opened by a press
 /// in its owner (a tool's message on the canvas) went behind the owner when the press ended, as AppKit brings the
-/// clicked window forward then, though the dialog had the keyboard. A child moves with its owner, and closing it takes
-/// it off its owner. False when either has no AppKit window.
+/// clicked window forward then, though the dialog had the keyboard. A child moves with its owner.
+///
+/// Every window ShareX owns this way is a modal dialog (`ShowDialog(owner)`), which on Windows disables its owner, so
+/// the owner can't be closed or minimised under it; here the owner's own close and minimise buttons are turned off
+/// while it has a dialog ([`OwnerButtons`]), as AppKit would otherwise take the dialog off screen with its owner and keep
+/// it there, still open, while the owner is in the tray. A dialog over an owner at a higher level (a pin, a toolbar kept
+/// on top) takes the owner's level, as Windows makes the dialog of a topmost owner topmost. When the dialog closes it is
+/// taken off its owner (`removeChildWindow:`), since GPUI keeps a closed window (`setReleasedWhenClosed: NO`) and AppKit
+/// doesn't say a closed child leaves its parent, and the owner's buttons come back once its last dialog has gone. False
+/// when either has no AppKit window.
 pub(super) fn attach_to_owner(window: &gpui::Window, owner: isize) -> bool {
     let Some(mtm) = MainThreadMarker::new() else { return false };
     let Some(child) = ns_window(window, mtm) else { return false };
@@ -41,10 +49,117 @@ pub(super) fn attach_to_owner(window: &gpui::Window, owner: isize) -> bool {
     if parent == child {
         return false;
     }
+    if let Some(level) = raised_level(child.level(), parent.level()) {
+        child.setLevel(level);
+    }
     // SAFETY: both are live windows of this app, on the main thread; `child` is not `parent` nor one of its ancestors
     // (it was just created for this dialog).
     unsafe { parent.addChildWindow_ordered(&child, NSWindowOrderingMode::Above) };
+    OwnerButtons::hold(&parent);
+    detach_on_close(&child, owner);
     true
+}
+
+/// The level a dialog takes over its owner: the owner's, when the owner is above the dialog's own level.
+fn raised_level(child: NSWindowLevel, parent: NSWindowLevel) -> Option<NSWindowLevel> {
+    (parent > child).then_some(parent)
+}
+
+/// `NSWindowCloseButton` and `NSWindowMiniaturizeButton`.
+const OWNER_BUTTONS: [usize; 2] = [0, 1];
+
+/// The owners whose close and minimise buttons are off while they have dialogs: by window number, how many dialogs
+/// each has, and whether each button was on before.
+#[derive(Default)]
+struct OwnerButtons(Vec<(isize, usize, [bool; 2])>);
+
+thread_local! {
+    static OWNER_BUTTONS_HELD: std::cell::RefCell<OwnerButtons> = std::cell::RefCell::new(OwnerButtons::default());
+}
+
+impl OwnerButtons {
+    /// Counts one more dialog on `number`; true when it is the first, so the buttons go off.
+    fn add(&mut self, number: isize, enabled: impl FnOnce() -> [bool; 2]) -> bool {
+        if let Some(entry) = self.0.iter_mut().find(|e| e.0 == number) {
+            entry.1 += 1;
+            return false;
+        }
+        self.0.push((number, 1, enabled()));
+        true
+    }
+
+    /// Counts one dialog less on `number`; the buttons' earlier states once it was the last.
+    fn remove(&mut self, number: isize) -> Option<[bool; 2]> {
+        let pos = self.0.iter().position(|e| e.0 == number)?;
+        self.0[pos].1 -= 1;
+        (self.0[pos].1 == 0).then(|| self.0.swap_remove(pos).2)
+    }
+
+    fn hold(parent: &NSWindow) {
+        let number = parent.windowNumber();
+        let first = OWNER_BUTTONS_HELD.with_borrow_mut(|held| held.add(number, || OWNER_BUTTONS.map(|b| button_enabled(parent, b))));
+        if first {
+            for b in OWNER_BUTTONS {
+                set_button_enabled(parent, b, false);
+            }
+        }
+    }
+
+    fn release(number: isize, mtm: MainThreadMarker) {
+        let Some(before) = OWNER_BUTTONS_HELD.with_borrow_mut(|held| held.remove(number)) else { return };
+        // The owner may have closed for good since.
+        let Some(parent) = NSApplication::sharedApplication(mtm).windowWithWindowNumber(number) else { return };
+        for (b, on) in OWNER_BUTTONS.into_iter().zip(before) {
+            set_button_enabled(&parent, b, on);
+        }
+    }
+}
+
+fn button_enabled(window: &NSWindow, kind: usize) -> bool {
+    // SAFETY: `standardWindowButton:` takes an `NSWindowButton` (an `NSUInteger`) and returns the button or nil.
+    let button: *mut AnyObject = unsafe { msg_send![window, standardWindowButton: kind] };
+    match unsafe { button.as_ref() } {
+        Some(b) => unsafe { msg_send![b, isEnabled] },
+        None => false,
+    }
+}
+
+fn set_button_enabled(window: &NSWindow, kind: usize, on: bool) {
+    // SAFETY: as in `button_enabled`; `setEnabled:` takes a `BOOL`.
+    let button: *mut AnyObject = unsafe { msg_send![window, standardWindowButton: kind] };
+    if let Some(b) = unsafe { button.as_ref() } {
+        let () = unsafe { msg_send![b, setEnabled: on] };
+    }
+}
+
+/// Takes `child` off its owner, numbered `owner`, as it closes (`NSWindowWillCloseNotification`), and gives the owner
+/// its buttons back after its last dialog. The observer goes with it.
+fn detach_on_close(child: &NSWindow, owner: isize) {
+    let center: Retained<AnyObject> = unsafe { msg_send![objc2::class!(NSNotificationCenter), defaultCenter] };
+    let token: std::rc::Rc<std::cell::Cell<Option<Retained<AnyObject>>>> = Default::default();
+    let handler = block2::RcBlock::new({
+        let token = token.clone();
+        let center = center.clone();
+        let child = objc2::Message::retain(child);
+        move |_note: std::ptr::NonNull<AnyObject>| {
+            let Some(mtm) = MainThreadMarker::new() else { return };
+            if let Some(parent) = child.parentWindow() {
+                parent.removeChildWindow(&child);
+            }
+            OwnerButtons::release(owner, mtm);
+            if let Some(t) = token.take() {
+                // SAFETY: the token `addObserverForName:` returned, removed once.
+                let () = unsafe { msg_send![&*center, removeObserver: &*t] };
+            }
+        }
+    });
+    let name = objc2_foundation::NSString::from_str("NSWindowWillCloseNotification");
+    // SAFETY: a live window on the main thread; a nil queue runs the block on the posting (main) thread, and the centre
+    // copies the block.
+    let observer: Retained<AnyObject> = unsafe {
+        msg_send![&*center, addObserverForName: &*name, object: child, queue: std::ptr::null::<AnyObject>(), usingBlock: &*handler]
+    };
+    token.set(Some(observer));
 }
 
 /// Moves the window's frame so its top left corner is at `(x, y)` in the coordinates of `gpui::Window::bounds` (top
@@ -236,8 +351,27 @@ fn apply_cover(ns_window: &NSWindow, frame: NSRect) {
 
 #[cfg(test)]
 mod tests {
-    use super::{about_center, covering_level, covering_style, topmost_level};
-    use objc2_app_kit::NSWindowStyleMask;
+    use super::{about_center, covering_level, covering_style, raised_level, topmost_level, OwnerButtons};
+    use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel, NSWindowStyleMask};
+
+    #[test]
+    fn a_dialog_takes_a_higher_owner_level_only() {
+        assert_eq!(raised_level(NSNormalWindowLevel, NSFloatingWindowLevel), Some(NSFloatingWindowLevel));
+        assert_eq!(raised_level(NSNormalWindowLevel, NSNormalWindowLevel), None);
+        assert_eq!(raised_level(NSFloatingWindowLevel, NSNormalWindowLevel), None);
+    }
+
+    #[test]
+    fn an_owner_gets_its_buttons_back_after_its_last_dialog() {
+        let mut held = OwnerButtons::default();
+        assert!(held.add(7, || [true, false]));
+        assert!(!held.add(7, || unreachable!()));
+        assert!(held.add(9, || [true, true]));
+        assert_eq!(held.remove(7), None);
+        assert_eq!(held.remove(7), Some([true, false]));
+        assert_eq!(held.remove(7), None);
+        assert_eq!(held.remove(9), Some([true, true]));
+    }
 
     /// A dialog opened 140 points high, centred at y 400, keeps that centre at 270 points (65 points lower
     /// before), on whole device pixels.
