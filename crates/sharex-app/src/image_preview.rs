@@ -135,9 +135,9 @@ impl RenderOnce for ImagePreview {
             layer = layer.group(GROUP).child(
                 div().absolute().left_0().right_0().bottom(px(8.0)).flex().justify_center().child(
                     div()
-                        .px(px(7.0))
-                        .py(px(3.0))
-                        .rounded(px(4.0))
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
                         .bg(hsla(Rgba8::argb(0xCC202020)))
                         .text_size(px(12.0))
                         .text_color(hsla(Rgba8::rgb(0xFFFFFF)))
