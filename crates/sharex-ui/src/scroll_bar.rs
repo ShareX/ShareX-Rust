@@ -1014,8 +1014,9 @@ fn menu_layer(position: Point<Pixels>, menu: Entity<FlyoutMenu>, state: WeakEnti
             window.viewport_size(),
             move |_, cx| close_menu(&state, view, cx),
         ))
-        // `PlacementMode.Pointer`: the top left at the pointer, flipped to the other side where it doesn't fit.
-        .child(gpui::deferred(gpui::anchored().position(position).child(menu)).with_priority(MENU_PRIORITY))
+        // `PlacementMode.Pointer`: the top left at the pointer, flipped to the other side where it doesn't fit, past
+        // the window where it can be.
+        .child(crate::dismiss::beyond(gpui::deferred(gpui::anchored().position(position).child(menu))).with_priority(MENU_PRIORITY))
         .into_any_element()
 }
 

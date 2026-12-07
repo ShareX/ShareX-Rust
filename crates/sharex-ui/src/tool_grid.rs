@@ -72,6 +72,9 @@ pub struct ToolGrid {
     /// Where the grid was in the window in the last frame, inside its border, and its frame's corner radius then.
     bounds: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     radius_drawn: f32,
+    /// The area the grid could take when it was last drawn past its window (`Window::beyond_window_area`), in window
+    /// coordinates: the screen it is on, whose height it goes by instead of the window's. `None` in the window.
+    room: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl ToolGrid {
@@ -88,6 +91,7 @@ impl ToolGrid {
             submenu: false,
             bounds: Default::default(),
             radius_drawn: 0.0,
+            room: Default::default(),
         }
     }
 
@@ -316,11 +320,27 @@ impl Render for ToolGrid {
             .map(|g| crate::flyout::thickness_padding(g, d.tool_grid_padding))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child({
-                let store = self.bounds.clone();
-                gpui::canvas(move |bounds, _, _| store.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0()
+                let (store, room) = (self.bounds.clone(), self.room.clone());
+                let view = cx.entity().downgrade();
+                gpui::canvas(
+                    move |bounds, window, cx| {
+                        store.set(Some(bounds));
+                        // Drawn past the window, the grid goes by the screen; a change draws it again.
+                        let area = crate::dismiss::beyond_window_area(window);
+                        if room.replace(area) != area {
+                            cx.defer(move |cx| {
+                                let _ = view.update(cx, |_, cx| cx.notify());
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0()
             })
-            // Taller than the window, it scrolls (keeping 4px from the window's edges).
-            .max_h(window.viewport_size().height - px(8.0))
+            // Taller than the room it has, the window or, drawn past it, the screen, it scrolls (keeping 4px from the
+            // edges).
+            .max_h(self.room.get().map_or(window.viewport_size().height, |room| room.size.height) - px(8.0))
             .flex()
             .flex_col()
             .child(
@@ -370,6 +390,57 @@ pub fn as_menu(source: &ToolGridSource, cx: &App) -> Vec<crate::flyout::FlyoutEn
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::AppContext as _;
+
+    /// A window that shows `grid` at its top left, drawn past the window the way the main window's Tools flyout is.
+    struct Host {
+        grid: gpui::Entity<ToolGrid>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            crate::border::set_scale(window);
+            div().size_full().child(
+                crate::dismiss::beyond(gpui::deferred(gpui::anchored().position(gpui::point(px(10.0), px(10.0))).child(self.grid.clone())))
+                    .with_priority(3),
+            )
+        }
+    }
+
+    /// The Tools grid taller than its window, drawn past it, takes the screen's height instead of scrolling in the
+    /// window's.
+    #[gpui::test]
+    fn a_grid_taller_than_its_window_is_shown_whole_on_the_screen(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme::new(sharex_theme::ThemeKind::Dark)));
+        let tool = |i: usize| ToolEntry {
+            id: "tool",
+            label: format!("Tool {i}").into(),
+            icon: "",
+            badge: None,
+            visible: true,
+            enabled: true,
+            action: Rc::new(|_: &mut App| {}),
+        };
+        let categories = Rc::new(move |_: &App| (0..4).map(|c| ToolCategory::new(format!("Category {c}"), (0..9).map(tool).collect())).collect());
+        let source = ToolGridSource { categories, set_visible: Rc::new(|_, _, _| {}) };
+        let window = cx.open_window(gpui::size(px(400.0), px(150.0)), move |_, cx| Host {
+            grid: cx.new(|_| ToolGrid::new(source, 8.0, Rc::new(|_: &mut Window, _: &mut App| {}))),
+        });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, _| window.simulate_popup_room(Some(Bounds::new(gpui::point(px(-500.0), px(-500.0)), gpui::size(px(1920.0), px(1080.0))))));
+        let grid = window.update(&mut cx, |host, _, _| host.grid.clone()).unwrap();
+        // GPUI Fast keeps what didn't change: drawn again, twice, as the grid goes by the screen from the frame after
+        // it learns it.
+        for _ in 0..2 {
+            window.update(&mut cx, |_, _, cx| cx.notify()).unwrap();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        let bounds = cx.update(|_, cx| grid.read(cx).bounds.get()).expect("drawn");
+        assert!(bounds.size.height > px(150.0), "taller than the window, not cut to it: {bounds:?}");
+        let scroll = cx.update(|_, cx| grid.read(cx).scroll.clone());
+        assert_eq!(scroll.max_offset().y, px(0.0), "nothing to scroll");
+    }
 
     #[test]
     fn the_grid_in_a_menu_item_has_the_submenu_frame() {
