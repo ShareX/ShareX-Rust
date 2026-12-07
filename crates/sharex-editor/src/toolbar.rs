@@ -478,12 +478,15 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
             }
         }
     }
-    let _ = window;
 
-    // `Border#MainToolbarBorder`: Background.Toolbar, 1px border, corner radius 0,0,4,4, padding 4.
+    // `Border#MainToolbarBorder`: Background.Toolbar, 1px border, corner radius 0,0,4,4, padding 4; at most as wide as
+    // the window, its row scrolling sideways past that ([`scrolling_row`]).
     let radius = px(m.radius());
+    let max_width = window.viewport_size().width;
+    let row = scrolling_row("main-toolbar-row", row, window, cx);
     div()
         .id("main-toolbar")
+        .max_w(max_width)
         .occlude()
         .bg(hsla(p.background_toolbar))
         .border_1()
@@ -493,6 +496,22 @@ pub fn main_toolbar<H: ToolbarHost>(host: &H, leading: Option<AnyElement>, show_
         .when(m.all_corners, |d| d.rounded_tl(radius).rounded_tr(radius))
         .p(px(m.padding()))
         .child(row)
+}
+
+/// A toolbar's `row` in its sideways `ScrollViewer` (`HorizontalScrollBarVisibility="Auto"`, the vertical bar
+/// disabled), as both C# toolbars hold theirs: in a toolbar narrower than its row (a window narrower than the toolbar),
+/// the row starts at its left end and scrolls, with Fluent's horizontal bar over its bottom edge, where it was centred
+/// and cut off at both ends (#1663). The toolbar's popups are deferred, so the viewer doesn't clip them.
+fn scrolling_row(id: &'static str, row: gpui::Div, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+    let scroll = sharex_ui::focus::keyed_scroll(id, window, cx);
+    div()
+        .id(id)
+        .flex()
+        .overflow_x_scroll()
+        .track_scroll(&scroll)
+        .restrict_scroll_to_axis()
+        .child(row.flex_none())
+        .child(sharex_ui::scroll_bar::horizontal(&scroll))
 }
 
 fn tooltip(text: String) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
@@ -506,7 +525,8 @@ thread_local! {
 }
 
 /// The tool options row, or `None` when the tool has no options.
-pub fn options_toolbar<H: ToolbarHost>(host: &H, viewport: gpui::Size<gpui::Pixels>, cx: &mut Context<H>) -> Option<impl IntoElement + use<H>> {
+pub fn options_toolbar<H: ToolbarHost>(host: &H, window: &mut Window, cx: &mut Context<H>) -> Option<impl IntoElement + use<H>> {
+    let viewport = window.viewport_size();
     let theme = Theme::get(cx).clone();
     let p = theme.palette.clone();
     let editor = host.editor();
@@ -981,10 +1001,12 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, viewport: gpui::Size<gpui::Pixe
     }
 
     // `Border#ToolOptionsBorder`: attached under the main toolbar (margin -1 top), border 1,0,1,1, radius 0,0,4,4,
-    // padding 4,0,4,4.
+    // padding 4,0,4,4; at most as wide as the window, its row scrolling sideways past that ([`scrolling_row`]).
+    let row = scrolling_row("tool-options-row", row, window, cx);
     Some(
         div()
             .id("tool-options")
+            .max_w(viewport.width)
             .occlude()
             .mt(px(-1.0))
             .bg(hsla(p.background_toolbar))

@@ -2020,7 +2020,7 @@ impl Render for EditorView {
         let show_toolbars = self.anim.toolbars.visible();
         let toolbars_shown = self.anim.toolbars.value(crate::transition::TOOLBARS);
         let toolbar_slide = crate::transition::TOOLBAR_SLIDE * (1.0 - toolbars_shown);
-        let options = toolbar::options_toolbar(self, window.viewport_size(), cx);
+        let options = toolbar::options_toolbar(self, window, cx);
         let handle = crate::top_toolbar::drag_handle(&p, |this: &mut Self, e, _, cx| {
             if this.top_toolbar.mouse_down(e) {
                 this.save_top_toolbar_offset();
@@ -2552,6 +2552,20 @@ mod tests {
             assert!(!v.layer_dirty, "an idle frame marks the layer");
         });
         last - before.2
+    }
+
+    /// In a window narrower than the toolbars (640px, the editor's minimum), both stay inside it, their rows scrolling
+    /// from their left ends, as C#'s `ScrollViewer`s do, where they were centred and cut off at both ends (#1663).
+    #[gpui::test]
+    fn the_toolbars_stay_inside_a_narrow_window(cx: &mut gpui::TestAppContext) {
+        // The Text tool, whose options row is wider than 640px too.
+        let (view, cx) = editor(true, cx);
+        cx.simulate_resize(size(px(640.0), px(600.0)));
+        draw_frame(cx);
+        draw_frame(cx);
+        let bounds = view.update(cx, |v, _| v.top_toolbar.bounds.get()).expect("the toolbars were measured");
+        // Centring may leave half a pixel.
+        assert!(bounds.left() >= px(0.0) && bounds.right() <= px(641.0), "{bounds:?}");
     }
 
     #[gpui::test]
