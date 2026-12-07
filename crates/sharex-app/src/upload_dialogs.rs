@@ -605,8 +605,6 @@ fn error_text(p: &Palette) -> Rgba8 {
     if p.is_dark() { Rgba8::rgb(0xFF99A4) } else { Rgba8::rgb(0xC50500) }
 }
 
-/// The card around the dialog content (`Border.input-card` and its siblings): margin 18,14, `Background.Panel`,
-/// 1px border, radius 6.
 /// What Enter does when it reaches the prompt window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EnterAction {
@@ -648,9 +646,8 @@ fn star_auto_rows(auto: f32, spacing: f32, available: f32, scale: f32) -> (f32, 
         // Over: the track rounded up the most gives a device pixel back (the `Auto` one never goes under its content).
         sizes[0] -= 1.0;
     } else if total < final_size - 1e-6 {
-        // Under: the track rounded down the most takes one, the star row first when it rounded down.
-        let i = if error < 0.0 { 0 } else { 1 };
-        sizes[i] += 1.0;
+        // Under, which only the star row rounding down leaves: it takes the device pixel back.
+        sizes[0] += 1.0;
     }
     let origin = (sizes[0] + spacing).round_ties_even();
     ((sizes[0] / s) as f32, ((origin - sizes[0]) / s) as f32)
@@ -669,6 +666,8 @@ fn field_label(text: &'static str, p: &Palette) -> gpui::Div {
     div().flex_none().h(px(sharex_ui::form::text_block_line_scaled(13.0))).text_color(hsla(p.text_secondary)).child(text)
 }
 
+/// The card around the dialog content (`Border.input-card` and its siblings): margin 18,14, `Background.Panel`,
+/// 1px border, radius 6.
 fn card(p: &Palette) -> gpui::Div {
     div().relative().mx(px(18.0)).my(px(14.0)).bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0))
 }
@@ -1539,11 +1538,11 @@ impl PromptDialog {
         self.multi_line_box().is_some_and(|b| gpui::Focusable::focus_handle(b, cx).is_focused(window))
     }
 
-    /// `TextBox.OnKeyDown` with `AcceptsReturn`: Return inserts `NewLine` whatever the modifiers.
+    /// `TextBox.OnKeyDown` with `AcceptsReturn`: Return inserts `NewLine` over the selection whatever the modifiers.
     fn insert_new_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(b) = self.multi_line_box().cloned() {
-            b.update(cx, |s, cx| s.insert("
-".to_string(), window, cx));
+            b.update(cx, |s, cx| s.replace("
+", window, cx));
         }
     }
 
