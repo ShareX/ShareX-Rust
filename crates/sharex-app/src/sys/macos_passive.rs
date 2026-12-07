@@ -19,8 +19,8 @@ use std::ptr::NonNull;
 thread_local! {
     /// The observers of each passive window, by window number, removed when it closes.
     static OBSERVERS: RefCell<Vec<(isize, Vec<Retained<AnyObject>>)>> = const { RefCell::new(Vec::new()) };
-    /// The windows waiting for the button to be let go before they give the keyboard back, and the monitors (global and
-    /// local, those AppKit gave) that wait for it.
+    /// The windows waiting for the button to be let go before they give the keyboard back, the monitors (global and
+    /// local, those AppKit gave) that wait for it, and the timer that checks for a release they miss.
     static WAITING: RefCell<Waiting> =
         const { RefCell::new(Waiting { windows: Vec::new(), monitors: None, timer: None }) };
 }
@@ -34,6 +34,12 @@ struct Waiting {
 
 /// How often the timer checks whether the buttons are up, in seconds.
 const RELEASE_CHECK_INTERVAL: f64 = 0.1;
+
+unsafe extern "C" {
+    /// Foundation's `NSRunLoopCommonModes`. Run loops recognise the common modes by this constant's pointer, not by its
+    /// text: a string with the same text names a mode of its own that nothing runs.
+    static NSRunLoopCommonModes: &'static NSString;
+}
 
 /// `NSEventMaskLeftMouseUp`, `NSEventMaskRightMouseUp` and `NSEventMaskOtherMouseUp`.
 const BUTTON_UP_MASK: u64 = (1 << 2) | (1 << 4) | (1 << 26);
@@ -125,10 +131,15 @@ fn give_back_keyboard(window: &NSWindow) {
     let local: Option<Retained<AnyObject>> =
         unsafe { msg_send![objc2::class!(NSEvent), addLocalMonitorForEventsMatchingMask: BUTTON_UP_MASK, handler: &*local] };
     let monitors: Vec<Retained<AnyObject>> = global.into_iter().chain(local).collect();
-    let check = RcBlock::new(|_: NonNull<AnyObject>| {
+    // The buttons' state is the hardware's, which can be up before the button-up event reaches the window: the timer
+    // hands back only when they are up on two checks in a row, by when the window has had the event.
+    let up_before = std::cell::Cell::new(false);
+    let check = RcBlock::new(move |_: NonNull<AnyObject>| {
         // SAFETY: a class method with no arguments returning an integer.
         let pressed: usize = unsafe { msg_send![objc2::class!(NSEvent), pressedMouseButtons] };
-        if pressed == 0 {
+        if pressed != 0 {
+            up_before.set(false);
+        } else if up_before.replace(true) {
             hand_back_later(stop_waiting());
         }
     });
@@ -137,9 +148,7 @@ fn give_back_keyboard(window: &NSWindow) {
     let timer: Retained<AnyObject> = unsafe {
         let timer: Retained<AnyObject> = msg_send![objc2::class!(NSTimer), timerWithTimeInterval: RELEASE_CHECK_INTERVAL, repeats: true, block: &*check];
         let run_loop: Retained<AnyObject> = msg_send![objc2::class!(NSRunLoop), mainRunLoop];
-        // `NSRunLoopCommonModes`, by its value (run loops compare mode names as strings), without another feature.
-        let common = NSString::from_str("kCFRunLoopCommonModes");
-        let () = msg_send![&*run_loop, addTimer: &*timer, forMode: &*common];
+        let () = msg_send![&*run_loop, addTimer: &*timer, forMode: NSRunLoopCommonModes];
         timer
     };
     WAITING.with_borrow_mut(|w| {
