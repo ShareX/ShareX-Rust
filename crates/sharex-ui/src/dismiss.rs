@@ -141,6 +141,7 @@ fn cover(kind: Kind, on_close: impl Fn(&mut Window, &mut App) + 'static) -> gpui
                     // area, where no layer is; it goes on to the system (a move). A press on a popup drawn past the
                     // window ([`beyond`]) comes at such a point too, so this waits for the bubble phase, where the
                     // popup under it has already stopped it (each menu stops the left presses on itself).
+                    keep_open_layer(window, &frame);
                     let frame = frame.clone();
                     window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
                         if phase == DispatchPhase::Bubble
@@ -166,6 +167,105 @@ fn cover(kind: Kind, on_close: impl Fn(&mut Window, &mut App) + 'static) -> gpui
 /// ([`close_on_press_outside_window`]).
 pub fn beyond(layer: gpui::Deferred) -> gpui::Deferred {
     layer.beyond_window()
+}
+
+/// A popup: `content` drawn deferred (give it its priority with `with_priority`) and shown past the window where it
+/// doesn't fit in it ([`beyond`]). `content` places itself as in the window: an `anchored` element snaps to the screen
+/// instead of the window, and a placement of its own reads [`beyond_window_area`] while it prepaints.
+///
+/// A press the window cannot see closes what the window's [`layer`]s close, the popup with them: each in-window popup
+/// is drawn over one, which already closes it when the window is deactivated. A popup without such a layer closes
+/// with [`popup_closed_by`], or with an `on_mouse_down_out` inside `content` (GPUI Fast hands that press to it).
+pub fn popup(content: impl IntoElement) -> gpui::Deferred {
+    beyond(gpui::deferred(OutsideWindow { child: content.into_any_element(), close: None }))
+}
+
+/// [`popup`] that runs `close` on a press the window cannot see, for a popup no [`layer`] closes, or one that has to
+/// close itself in its own way.
+pub fn popup_closed_by(content: impl IntoElement, close: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Deferred {
+    beyond(gpui::deferred(OutsideWindow { child: content.into_any_element(), close: Some(Rc::new(close)) }))
+}
+
+type Close = Rc<dyn Fn(&mut Window, &mut App)>;
+
+thread_local! {
+    /// What each window's [`layer`]s close, as they were last painted: a layer's own `on_close` lives as long as the
+    /// listeners it registered, which a frame drawn again without it drops, so a dead one is a closed popup.
+    static OPEN_LAYERS: RefCell<Vec<(gpui::AnyWindowHandle, std::rc::Weak<dyn Fn(&mut Window, &mut App)>)>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// Notes the layer that closes with `close` as open in `window` ([`close_open_layers`]).
+fn keep_open_layer(window: &Window, close: &Close) {
+    let handle = window.window_handle();
+    let weak = Rc::downgrade(close);
+    OPEN_LAYERS.with_borrow_mut(|layers| {
+        layers.retain(|(_, l)| l.strong_count() > 0);
+        if !layers.iter().any(|(w, l)| *w == handle && l.ptr_eq(&weak)) {
+            layers.push((handle, weak));
+        }
+    });
+}
+
+/// Closes what the [`layer`]s open in `window` close: what a press on its title bar would close.
+fn close_open_layers(window: &mut Window, cx: &mut App) {
+    let handle = window.window_handle();
+    let open: Vec<Close> = OPEN_LAYERS.with_borrow(|layers| layers.iter().filter(|(w, _)| *w == handle).filter_map(|(_, l)| l.upgrade()).collect());
+    for close in open {
+        close(window, cx);
+    }
+}
+
+/// [`popup`]'s content: laid out, placed and drawn as `child` is, with the listener for a press the window cannot see
+/// registered inside the layer, where GPUI Fast hands that press.
+struct OutsideWindow {
+    child: gpui::AnyElement,
+    close: Option<Close>,
+}
+
+impl gpui::Element for OutsideWindow {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, _: gpui::Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, _: gpui::Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        self.child.paint(window, cx);
+        let close = self.close.clone();
+        close_on_press_outside_window(window, move |window, cx| match &close {
+            Some(close) => close(window, cx),
+            None => close_open_layers(window, cx),
+        });
+    }
+}
+
+/// An empty element that runs `close` on a press the window cannot see; draw it inside a popup drawn past the window
+/// ([`beyond`]) that closes in its own way.
+pub fn closes_outside_window(close: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+    let close: Close = Rc::new(close);
+    gpui::canvas(
+        |_, _, _| {},
+        move |_, _, window, _| {
+            let close = close.clone();
+            close_on_press_outside_window(window, move |window, cx| close(window, cx));
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 /// While a layer drawn past its window ([`beyond`]) prepaints: the area it may take, the visible part of its screen, in

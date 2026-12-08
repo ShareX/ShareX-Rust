@@ -1073,7 +1073,7 @@ fn menu_layer((position, anchor): (Point<Pixels>, gpui::Anchor), open: &OpenMenu
             close(&slot, view, cx)
         }))
         // Flipped or pushed in where it doesn't fit, as a popup is, past the window where it can be.
-        .child(crate::dismiss::beyond(gpui::deferred(gpui::anchored().position(position).anchor(anchor).snap_to_window_with_margin(px(4.0)).child(open.menu.clone()))).with_priority(MENU_PRIORITY))
+        .child(crate::dismiss::popup(gpui::anchored().position(position).anchor(anchor).snap_to_window_with_margin(px(4.0)).child(open.menu.clone())).with_priority(MENU_PRIORITY))
         .into_any_element()
 }
 
