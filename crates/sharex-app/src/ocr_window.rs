@@ -1059,7 +1059,7 @@ impl OcrWindow {
             .child(toolbar)
             // The region's tooltip opens below the pointer where it entered the region (`ToolTip` with `Placement="Pointer"`).
             .when_some(tooltip, |d, ((x, y), text)| {
-                d.child(gpui::deferred(div().absolute().left(px(x)).top(px(y + 20.0)).child(tooltip_bubble(text, p))).with_priority(2))
+                d.child(sharex_ui::dismiss::popup(div().absolute().left(px(x)).top(px(y + 20.0)).child(tooltip_bubble(text, p))).with_priority(2))
             })
             .into_any_element()
     }

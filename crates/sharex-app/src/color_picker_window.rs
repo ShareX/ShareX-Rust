@@ -869,7 +869,7 @@ impl Render for ColorPickerWindow {
         );
         if let Some(menu) = &self.copy_menu {
             // `Placement="BottomEdgeAlignedRight"`.
-            copy = copy.child(div().absolute().top(px(l.right_rows[4] + 2.0)).right_0().child(gpui::deferred(gpui::anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
+            copy = copy.child(div().absolute().top(px(l.right_rows[4] + 2.0)).right_0().child(sharex_ui::dismiss::popup(gpui::anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
         }
 
         let (r, g) = (&l.right_rows, &l.right_gaps);

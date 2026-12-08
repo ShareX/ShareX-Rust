@@ -684,7 +684,7 @@ impl StartScreen {
             let room = if beside.is_some() { ACCENT_POPUP_HEIGHT } else { (if down { below } else { above } - 8.0).max(120.0) };
             let accent_scroll = sharex_ui::focus::keyed_scroll("start-accent-popup", window, cx);
             picker = picker.child(
-                gpui::deferred(
+                sharex_ui::dismiss::popup(
                     anchor.child(
                         div()
                             .id("start-accent-popup")
@@ -916,7 +916,7 @@ impl StartScreen {
             let list = self.language_list(names, selected, nav.read(cx).list(), max_height, p, select, window, cx);
             let anchor = div().absolute().left_0().w(px(200.0));
             let anchor = if below { anchor.top(px(38.0)) } else { anchor.bottom(px(38.0)) };
-            el = el.child(gpui::deferred(anchor.child(list)).with_priority(3));
+            el = el.child(sharex_ui::dismiss::popup(anchor.child(list)).with_priority(3));
         }
         el.into_any_element()
     }

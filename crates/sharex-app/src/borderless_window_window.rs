@@ -289,7 +289,7 @@ impl BorderlessWindow {
         let (trigger, list_keys) = combo::attach("borderless-window-list", trigger, keys, p, window, cx);
         let mut el = div().relative().flex_1().min_w_0().flex().child(trigger);
         if self.list_open {
-            el = el.child(div().absolute().top(px(42.0)).left_0().w(px(360.0)).child(gpui::deferred(self.window_list(p, list_keys, cx)).with_priority(3)));
+            el = el.child(div().absolute().top(px(42.0)).left_0().w(px(360.0)).child(sharex_ui::dismiss::popup(self.window_list(p, list_keys, cx)).with_priority(3)));
         }
         el
     }

@@ -934,7 +934,7 @@ impl ImageResizerWindow {
             );
             if let Some((picker, _)) = &self.picker {
                 color = color.child(
-                    gpui::deferred(
+                    sharex_ui::dismiss::popup(
                         div().absolute().top(px(36.0)).left_0().child(
                             div().id("resize-background-popup").occlude().bg(hsla(p.control_background)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
                         ),

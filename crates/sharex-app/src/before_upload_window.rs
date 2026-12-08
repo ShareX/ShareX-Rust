@@ -581,7 +581,7 @@ impl Render for BeforeUploadWindow {
                         cx.notify();
                     });
                 }))
-                .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
+                .child(sharex_ui::dismiss::popup(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
             })
     }
 }

@@ -234,7 +234,7 @@ impl ImageEffectsWindow {
         );
         if let Some(menu) = &self.add_menu {
             // `PlacementMode.BottomEdgeAlignedLeft`.
-            add = add.child(div().absolute().top(px(40.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
+            add = add.child(div().absolute().top(px(40.0)).left_0().child(sharex_ui::dismiss::popup(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
         }
         // Six `*` columns, each with a 36px button at its left (a `Button` is left aligned, not stretched).
         let effect_button = |id: &'static str, key: &'static str, tip: &'static str, f: fn(&mut EffectsModel)| {

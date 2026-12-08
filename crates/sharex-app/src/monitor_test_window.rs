@@ -483,12 +483,19 @@ impl MonitorTestWindow {
         if let Some((open, picker, _)) = &self.picker
             && *open == target
         {
+            // The light dismiss below is this window's own, so a press the window cannot see closes the picker here.
+            let view = cx.entity().downgrade();
             el = el.child(
-                // `Placement="Bottom"`, kept inside the window as a flyout is (as in the Image converter).
+                // `Placement="Bottom"`, kept on screen as a flyout is (as in the Image converter).
                 div().absolute().top(px(44.0)).left_0().child(
-                    gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(
-                        div().id(SharedString::from(format!("{}-popup", target.id()))).occlude().bg(hsla(p.control_background)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
-                    ))
+                    sharex_ui::dismiss::popup_closed_by(
+                        gpui::anchored().snap_to_window_with_margin(px(4.0)).child(
+                            div().id(SharedString::from(format!("{}-popup", target.id()))).occlude().bg(hsla(p.control_background)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
+                        ),
+                        move |_, cx| {
+                            let _ = view.update(cx, |this, cx| this.close_popups(cx));
+                        },
+                    )
                     .with_priority(3),
                 ),
             );
