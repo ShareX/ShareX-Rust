@@ -418,8 +418,10 @@ fn strip_ffmpeg_log_prefix<'a>(line: &'a str, prefixes: &[&str]) -> Option<&'a s
 pub fn list_ffmpeg_devices(ffmpeg_path: &Path, platform: CapturePlatform) -> Result<FfmpegDevices> {
     match platform {
         CapturePlatform::Windows => {
+            let args = ["-list_devices", "true", "-f", "dshow", "-i", "dummy"];
+            log::info!("{}", cli_log_line(ffmpeg_path, &args));
             let output = Command::new(ffmpeg_path)
-                .args(["-list_devices", "true", "-f", "dshow", "-i", "dummy"])
+                .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -443,8 +445,10 @@ pub fn list_ffmpeg_devices(ffmpeg_path: &Path, platform: CapturePlatform) -> Res
             })
         }
         CapturePlatform::MacOs => {
+            let args = ["-f", "avfoundation", "-list_devices", "true", "-i", ""];
+            log::info!("{}", cli_log_line(ffmpeg_path, &args));
             let output = Command::new(ffmpeg_path)
-                .args(["-f", "avfoundation", "-list_devices", "true", "-i", ""])
+                .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -2001,14 +2005,15 @@ fn signal_stdin_stop(shared_stdin: &Arc<Mutex<Option<ChildStdin>>>, rawvideo_mod
 /// The log line for running `ffmpeg_path` with `args`, as C# logs it: `CLI: "<path>" <arguments>`, an argument with
 /// a space or a quote in it (or an empty one) in double quotes with its quotes escaped, as the C# argument string has
 /// them.
-fn cli_log_line(ffmpeg_path: &Path, args: &[String]) -> String {
+fn cli_log_line<S: AsRef<str>>(ffmpeg_path: &Path, args: &[S]) -> String {
     let quoted: Vec<String> = args
         .iter()
         .map(|a| {
+            let a = a.as_ref();
             if a.is_empty() || a.contains([' ', '\t', '"']) {
                 format!("\"{}\"", a.replace('"', "\\\""))
             } else {
-                a.clone()
+                a.to_string()
             }
         })
         .collect();

@@ -666,11 +666,20 @@ impl OptionNumber {
     }
 
     /// The box over `c`'s value: `NumericUpDown { Value = Math.Clamp(value, min, max) }`, the duration taken as
-    /// `(decimal)float`, so 3 shows as `3`.
+    /// `(decimal)float`, so 3 shows as `3`. A value outside the range shows the end it is clamped to (exactly 0.1 for
+    /// the duration, `0.1m`), and the box knows the setting still holds the raw value, so it doesn't take that back as a
+    /// change made elsewhere.
     fn number_box(self, c: &TaskSettingsCapture, dev_mode: bool) -> NumberBox {
         let (min, max, _) = self.range(dev_mode);
-        let b = NumberBox::new(self.get(c).clamp(min, max), min, max);
-        if self == OptionNumber::Duration { b.single() } else { b }
+        let raw = self.get(c);
+        let mut b = if (min..=max).contains(&raw) {
+            let b = NumberBox::new(raw, min, max);
+            if self == OptionNumber::Duration { b.single() } else { b }
+        } else {
+            NumberBox::new(raw.clamp(min, max), min, max)
+        };
+        b.stored_here(raw);
+        b
     }
 }
 
@@ -1253,8 +1262,9 @@ impl ScreenRecorderBarWindow {
         self.open_combo = None;
         if panel == ActivePanel::Options {
             self.make_option_numbers(window, cx);
-        } else {
+        } else if !self.option_numbers.is_empty() {
             self.drop_option_numbers();
+            window.focus(&self.focus, cx);
         }
         if panel == ActivePanel::Highlighter && self.highlighter_view.is_none() {
             let draft_get = self.draft.clone();
@@ -1284,6 +1294,8 @@ impl ScreenRecorderBarWindow {
         self.active_panel = None;
         self.open_combo = None;
         self.drop_option_numbers();
+        // A number box may have had the focus: the bar takes it back, so Escape still reaches it.
+        window.focus(&self.focus, cx);
         self.resize_for_panel(window, cx);
         cx.notify();
     }
@@ -2915,6 +2927,17 @@ mod tests {
         OptionNumber::GifFps.set(&mut c, 20.7);
         assert_eq!(c.gif_fps, 20);
         assert_eq!(top.spin(false, Decimal::from_f64(1.0)).map(|(v, _)| v), Some(29.0));
+        // A setting outside the box's range (Task settings take a duration of 0, dev mode a GIF FPS of 60) shows the
+        // end it is clamped to, exactly, and stays there when the bar draws with the setting unchanged.
+        let mut outside = capture.clone();
+        outside.screen_record_duration = 0.0;
+        OptionNumber::GifFps.set(&mut outside, 60.0);
+        let mut low = OptionNumber::Duration.number_box(&outside, false);
+        assert_eq!(low.text(), "0.1");
+        assert_eq!(low.render(0.0, false), None);
+        let mut high = OptionNumber::GifFps.number_box(&outside, false);
+        assert_eq!(high.text(), "30");
+        assert_eq!(high.render(60.0, false), None);
         assert_eq!(OptionNumber::rows(true, true), &[OptionNumber::GifFps]);
         assert_eq!(OptionNumber::rows(false, true), &[OptionNumber::Fps, OptionNumber::Bitrate]);
         assert_eq!(OptionNumber::rows(false, false), &[OptionNumber::Fps]);

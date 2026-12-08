@@ -2279,7 +2279,7 @@ fn text_block(size: f32, lh: f32) -> gpui::Div {
 /// would centre it in the 22 px and draw it a pixel lower).
 fn section_title(text: &'static str, p: &Palette, lh: f32) -> gpui::Div {
     div()
-        .h(px(sharex_ui::size_to_content::text_block_line(16.0, lh)))
+        .min_h(px(sharex_ui::size_to_content::text_block_line(16.0, lh)))
         .text_size(px(16.0))
         .line_height(px(16.0 * lh))
         .font_weight(FontWeight::SEMIBOLD)
