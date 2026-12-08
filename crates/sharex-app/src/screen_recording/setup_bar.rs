@@ -2001,32 +2001,35 @@ impl ScreenRecorderBarWindow {
                                 .child(sharex_ui::size_to_content::text_block(LABEL_SIZE, lh).flex_none().child(format!("{pct:.0}%"))),
                         )
                         .child(
-                            Slider::new(
-                                if is_system { "sr-bar-sys-vol" } else { "sr-bar-mic-vol" },
-                                pct,
-                                0.0,
-                                400.0,
-                            )
-                            .step(5.0)
-                            .small_change(5.0)
-                            .large_change(25.0)
-                            .fill()
-                            .height(VOLUME_SLIDER_HEIGHT)
-                            .track(sharex_ui::slider::fluent_track(p))
-                            .track_height(2.0)
-                            .name(tr(m::ScreenRecorderBar_Volume))
-                            .on_change(move |val, _, cx| {
-                                let _ = entity.update(cx, |this, cx| {
-                                    let mut d = this.draft.borrow_mut();
-                                    let g = (val / 100.0).clamp(0.0, 4.0);
-                                    if is_system {
-                                        d.capture.screen_record_system_audio_gain = g;
-                                    } else {
-                                        d.capture.screen_record_microphone_gain = g;
-                                    }
-                                    cx.notify();
-                                });
-                            }),
+                            // A `*` slider stretches along a row (`fill`), not down this column.
+                            div().flex().child(
+                                Slider::new(
+                                    if is_system { "sr-bar-sys-vol" } else { "sr-bar-mic-vol" },
+                                    pct,
+                                    0.0,
+                                    400.0,
+                                )
+                                .step(5.0)
+                                .small_change(5.0)
+                                .large_change(25.0)
+                                .fill()
+                                .height(VOLUME_SLIDER_HEIGHT)
+                                .track(sharex_ui::slider::fluent_track(p))
+                                .track_height(2.0)
+                                .name(tr(m::ScreenRecorderBar_Volume))
+                                .on_change(move |val, _, cx| {
+                                    let _ = entity.update(cx, |this, cx| {
+                                        let mut d = this.draft.borrow_mut();
+                                        let g = (val / 100.0).clamp(0.0, 4.0);
+                                        if is_system {
+                                            d.capture.screen_record_system_audio_gain = g;
+                                        } else {
+                                            d.capture.screen_record_microphone_gain = g;
+                                        }
+                                        cx.notify();
+                                    });
+                                }),
+                            ),
                         ),
                 );
             }
@@ -2070,8 +2073,14 @@ impl ScreenRecorderBarWindow {
             CameraTab::Overlay => {
                 let preview_capture = capture.clone();
                 let preview_region = self.region;
-                let accent = p.accent_start;
+                let fill = accent_gradient(p);
                 let border = p.accent_border;
+                // `CameraLayoutPreview`: the recording's outline over a faint grey, the camera filled with
+                // `ShareX.Brush.Accent` (the accent gradient), both outlined by a 1 px `Accent.Border` pen. Avalonia
+                // centres a pen on the shape's edge, so on whole pixels it covers the pixel on each side at half
+                // strength (measured: #166792 outside and #1B6C97 inside on the dark panel); GPUI draws a border
+                // inside its bounds on whole pixels, so the outline is a 2 px border at half strength a pixel out.
+                let half = Rgba8 { a: 0x80, ..border };
                 let preview = canvas(
                     |_, _, _| (),
                     move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
@@ -2084,42 +2093,44 @@ impl ScreenRecorderBarWindow {
                         };
                         let ox = f32::from(bounds.origin.x);
                         let oy = f32::from(bounds.origin.y);
+                        let outline = |window: &mut Window, b: Bounds<Pixels>, radius: f32| {
+                            window.paint_quad(gpui::quad(
+                                b.dilate(px(1.0)),
+                                Corners::all(px(if radius > 0.0 { radius + 1.0 } else { 0.0 })),
+                                gpui::transparent_black(),
+                                Edges::all(px(2.0)),
+                                hsla(half),
+                                gpui::BorderStyle::Solid,
+                            ));
+                        };
                         let screen_b = Bounds::new(
                             point(px(ox + layout.screen.0), px(oy + layout.screen.1)),
                             size(px(layout.screen.2), px(layout.screen.3)),
                         );
-                        window.paint_quad(gpui::quad(
-                            screen_b,
-                            Corners::default(),
-                            hsla(Rgba8::argb(0x1E80_8080)),
-                            Edges::all(px(1.0)),
-                            hsla(border),
-                            gpui::BorderStyle::Solid,
-                        ));
+                        window.paint_quad(gpui::fill(screen_b, hsla(Rgba8::argb(0x1E80_8080))));
+                        outline(window, screen_b, 0.0);
                         let cam_b = Bounds::new(
                             point(px(ox + layout.camera.0), px(oy + layout.camera.1)),
                             size(px(layout.camera.2), px(layout.camera.3)),
                         );
-                        let radius = if layout.is_circle {
-                            Corners::all(px(layout.camera.2.min(layout.camera.3) / 2.0))
-                        } else {
-                            Corners::all(px(2.0))
-                        };
+                        let radius = if layout.is_circle { layout.camera.2.min(layout.camera.3) / 2.0 } else { 2.0 };
                         window.paint_quad(gpui::quad(
                             cam_b,
-                            radius,
-                            hsla(accent),
-                            Edges::all(px(1.0)),
-                            hsla(border),
+                            Corners::all(px(radius)),
+                            fill,
+                            Edges::default(),
+                            gpui::transparent_black(),
                             gpui::BorderStyle::Solid,
                         ));
+                        outline(window, cam_b, radius);
                     },
                 )
                 .w_full()
                 .h(px(CAMERA_PREVIEW_HEIGHT));
 
-                // `Hint`: a wrapping 12 px `TextBlock` at 75% opacity.
+                // `Hint`: a wrapping 12 px `TextBlock` at 75% opacity, SemiBold as ShareX's `TextBlock`s are.
                 let hint = sharex_ui::size_to_content::text_block(HINT_SIZE, Theme::get(cx).line_height)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .opacity(0.75)
                     .child(sharex_ui::line_text::wrapping(tr(m::ScreenRecorderBar_LayoutPreview)));
                 div()
