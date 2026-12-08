@@ -418,8 +418,10 @@ fn strip_ffmpeg_log_prefix<'a>(line: &'a str, prefixes: &[&str]) -> Option<&'a s
 pub fn list_ffmpeg_devices(ffmpeg_path: &Path, platform: CapturePlatform) -> Result<FfmpegDevices> {
     match platform {
         CapturePlatform::Windows => {
+            let args = ["-list_devices", "true", "-f", "dshow", "-i", "dummy"];
+            log::info!("{}", cli_log_line(ffmpeg_path, &args));
             let output = Command::new(ffmpeg_path)
-                .args(["-list_devices", "true", "-f", "dshow", "-i", "dummy"])
+                .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -443,8 +445,10 @@ pub fn list_ffmpeg_devices(ffmpeg_path: &Path, platform: CapturePlatform) -> Res
             })
         }
         CapturePlatform::MacOs => {
+            let args = ["-f", "avfoundation", "-list_devices", "true", "-i", ""];
+            log::info!("{}", cli_log_line(ffmpeg_path, &args));
             let output = Command::new(ffmpeg_path)
-                .args(["-f", "avfoundation", "-list_devices", "true", "-i", ""])
+                .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -1797,6 +1801,8 @@ impl RunningFfmpeg {
         callbacks: RecorderCallbacks,
         shared_stdin: Arc<Mutex<Option<ChildStdin>>>,
     ) -> Result<Self> {
+        // `ExternalCLIManager.Open`: `DebugHelper.WriteLine($"CLI: \"{psi.FileName}\" {psi.Arguments}")`.
+        log::info!("{}", cli_log_line(ffmpeg_path, args));
         let mut child = Command::new(ffmpeg_path)
             .args(args)
             .stdin(Stdio::piped())
@@ -1994,6 +2000,24 @@ fn signal_stdin_stop(shared_stdin: &Arc<Mutex<Option<ChildStdin>>>, rawvideo_mod
         }
         drop(stdin);
     }
+}
+
+/// The log line for running `ffmpeg_path` with `args`, as C# logs it: `CLI: "<path>" <arguments>`, an argument with
+/// a space or a quote in it (or an empty one) in double quotes with its quotes escaped, as the C# argument string has
+/// them.
+fn cli_log_line<S: AsRef<str>>(ffmpeg_path: &Path, args: &[S]) -> String {
+    let quoted: Vec<String> = args
+        .iter()
+        .map(|a| {
+            let a = a.as_ref();
+            if a.is_empty() || a.contains([' ', '\t', '"']) {
+                format!("\"{}\"", a.replace('"', "\\\""))
+            } else {
+                a.to_string()
+            }
+        })
+        .collect();
+    format!("CLI: \"{}\" {}", ffmpeg_path.display(), quoted.join(" "))
 }
 
 fn run_ffmpeg_to_completion(
@@ -2633,6 +2657,18 @@ mod tests {
     use std::sync::atomic::AtomicU64;
 
     static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn the_command_line_is_logged_as_csharp_logs_it() {
+        let args: Vec<String> = ["-f", "gdigrab", "-i", "desktop", "-filter", "a b", "", "say \"hi\"", "C:\\out dir\\x.mp4"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            cli_log_line(Path::new("ffmpeg.exe"), &args),
+            r#"CLI: "ffmpeg.exe" -f gdigrab -i desktop -filter "a b" "" "say \"hi\"" "C:\out dir\x.mp4""#
+        );
+    }
 
     fn temp_dir(label: &str) -> PathBuf {
         let id = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);

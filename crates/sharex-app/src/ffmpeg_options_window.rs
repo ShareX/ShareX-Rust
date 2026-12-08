@@ -8,6 +8,7 @@ use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui::component::Sizable as _;
 use gpui::{
     div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, ClickEvent,
     Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement,
@@ -24,7 +25,7 @@ use sharex_icons::app as i;
 use sharex_l10n::{screen_capture as sc, tr};
 use sharex_record::ffmpeg::{
     build_ffmpeg_command_preview, build_ffmpeg_custom_template, build_source_lists,
-    effective_video_source, list_ffmpeg_devices, probe_ffmpeg_version, resolve_ffmpeg_path, CapturePlatform,
+    effective_video_source, list_ffmpeg_devices, resolve_ffmpeg_path, CapturePlatform,
     FfmpegCaptureDevice, FfmpegCommandOptions, FfmpegDevices,
 };
 use sharex_record::PixelRect;
@@ -40,6 +41,9 @@ const RECORDER_DEVICES_URL: &str = "https://github.com/ShareX/RecorderDevices/re
 
 /// Goldenrod accent border used for preset and animated-image warning banners (`BorderBrush="Goldenrod"`).
 const GOLDENROD: Rgba8 = Rgba8::rgb(0xDAA520);
+
+/// The info cards' `IconPresenter`s set no `FontSize`, so they take the window's 14.
+const INFO_ICON: f32 = 14.0;
 
 /// AAC bitrate choices in kbps (`Enumerable.Range(2, 9).Select(x => x * 32)`).
 pub const AAC_BITRATES: [i32; 9] = [64, 96, 128, 160, 192, 224, 256, 288, 320];
@@ -245,9 +249,7 @@ pub struct FfmpegOptionsModel {
     pub video_sources: Vec<FfmpegCaptureDevice>,
     pub audio_sources: Vec<FfmpegCaptureDevice>,
     pub device_status: String,
-    pub test_status: Option<String>,
     pub refreshing_devices: bool,
-    pub testing_ffmpeg: bool,
 }
 
 impl FfmpegOptionsModel {
@@ -277,9 +279,7 @@ impl FfmpegOptionsModel {
             video_sources,
             audio_sources,
             device_status: tr(sc::FFmpegOptionsWindow_Looking_for_devices).to_string(),
-            test_status: None,
             refreshing_devices: false,
-            testing_ffmpeg: false,
         };
         model.ensure_selected_sources_present();
         model
@@ -1016,29 +1016,6 @@ impl FfmpegOptionsWindow {
         .detach();
     }
 
-    fn test_ffmpeg(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model.testing_ffmpeg {
-            return;
-        }
-        self.model.testing_ffmpeg = true;
-        self.model.test_status = Some("Testing FFmpeg...".into());
-        cx.notify();
-
-        let ffmpeg_path = self.resolved_ffmpeg_path(cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let result = sharex_ui::large_stack::spawn_fallible("ffmpeg-version", move || probe_ffmpeg_version(&ffmpeg_path).map_err(|e| format!("{e:#}"))).await;
-            let _ = this.update_in(cx, |view, _, cx| {
-                view.model.testing_ffmpeg = false;
-                view.model.test_status = Some(match result {
-                    Ok(version) => version,
-                    Err(err) => err,
-                });
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn browse_ffmpeg(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ffmpeg_path = self.resolved_ffmpeg_path(cx);
         let start = crate::picker_types::ffmpeg_start_folder(&ffmpeg_path, crate::picker_types::program_files_folder().as_deref());
@@ -1168,37 +1145,32 @@ impl FfmpegOptionsWindow {
         let state = self.numeric_input(field).clone();
         // A button stops at its end of the range (`SetValidSpinDirection`).
         let ((min, max), value) = (field.range(), field.get(&self.model.options));
-        let spin = |suffix: &'static str, up: bool, dir: i32| {
-            let on = if up { value < max } else { value > min };
-            form::spin_button(SharedString::from(format!("ffmpeg-{field:?}-{suffix}")), up, on, p, cx.listener(move |this, _, window, cx| this.step_numeric(field, dir, window, cx)))
-        };
-        form::text_box_frame(true, p)
-            .w(px(160.0))
-            .h(px(36.0))
-            .pl(px(8.0))
-            .pr_0()
-            .flex()
-            .items_center()
-            .child(
-                div().flex_1().min_w_0().mr(px(4.0)).child(
-                    sharex_ui::text_menu::input(
-                        sharex_ui::a11y::text_input(
-                            Input::new(&state).appearance(false).px_0(),
-                            field.label(),
-                        ),
-                        &state,
-                    ),
-                ),
-            )
-            .child(
-                sharex_ui::text_menu::keeps_press(div().h_full().flex())
-                    .child(spin("up", true, 1))
-                    .child(spin("down", false, -1)),
-            )
-            .into_any_element()
+        let spin_dirs = (value < max, value > min);
+        // `NumericUpDown.number`: 150 wide, ShareX's `MinHeight` 40, the value centred between the border and the
+        // spinner, as every plain `NumericUpDown` draws it.
+        let mut density = Theme::get(cx).density.clone();
+        density.settings_number_box_height = 40.0;
+        let input = sharex_ui::text_menu::input(
+            sharex_ui::a11y::text_input(form::frame_input(&state), field.label()).text_center(),
+            &state,
+        );
+        let key = format!("ffmpeg-{field:?}");
+        form::number_box_spin(
+            &key,
+            true,
+            spin_dirs,
+            150.0,
+            input,
+            cx.listener(move |this, _, window, cx| this.step_numeric(field, 1, window, cx)),
+            cx.listener(move |this, _, window, cx| this.step_numeric(field, -1, window, cx)),
+            p,
+            &density,
+        )
+        .into_any_element()
     }
 
     fn render_header(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let lh = Theme::get(cx).line_height;
         let right_controls: AnyElement = if self.model.reset_confirm_open {
             div()
                 .flex()
@@ -1240,7 +1212,7 @@ impl FfmpegOptionsWindow {
             )
             .gap(px(8.0))
             .child(icon(i::RESET, 15.0, p.text))
-            .child(tr(sc::FFmpegOptionsWindow_Reset_options))
+            .child(sharex_ui::fields::button_text_block(tr(sc::FFmpegOptionsWindow_Reset_options), cx))
             .button_tip(tip)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.model.reset_confirm_open = true;
@@ -1276,19 +1248,19 @@ impl FfmpegOptionsWindow {
                     .flex()
                     .flex_col()
                     .gap(px(3.0))
+                    // `TextBlock.page-title` (24 px SemiBold) and `.page-description` (13 px in the global style's
+                    // SemiBold, secondary colour).
                     .child(
-                        div()
-                            .text_size(px(22.0))
+                        text_block(24.0, lh)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(p.text))
                             .child(tr(sc::FFmpegOptionsWindow_Screen_recording)),
                     )
                     .child(
-                        div()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::NORMAL)
+                        text_block(13.0, lh)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(hsla(p.text_secondary))
-                            .child(tr(sc::FFmpegOptionsWindow_Description)),
+                            .child(sharex_ui::line_text::wrapping(tr(sc::FFmpegOptionsWindow_Description))),
                     ),
             )
             .child(right_controls)
@@ -1297,6 +1269,8 @@ impl FfmpegOptionsWindow {
 
     fn render_tabs(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let hover = hsla(p.control_background_hover);
+        // The items' `TextBlock` lines, rounded up as Avalonia rounds them: 18 px at 13 px, so each item is 30 high.
+        let line = sharex_ui::size_to_content::text_block_line(13.0, Theme::get(cx).line_height);
         let mut strip = div()
             .bg(hsla(p.background_toolbar))
             .rounded(px(6.0))
@@ -1315,6 +1289,9 @@ impl FfmpegOptionsWindow {
             )
             .px(px(11.0))
             .py(px(6.0))
+            .line_height(px(line))
+            // A `TextBlock` beside the icon: the global style's SemiBold.
+            .font_weight(FontWeight::SEMIBOLD)
             .rounded(px(4.0))
             .cursor_pointer()
             .flex()
@@ -1337,20 +1314,21 @@ impl FfmpegOptionsWindow {
     }
 
     fn render_sources_tab(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let lh = Theme::get(cx).line_height;
         let override_cli = self.model.options.override_cli_path;
         let browse_tip = ffmpeg_text(self.model.platform, sc::FFmpegOptionsWindow_Browse_for_ffmpeg, sc::FFmpegOptionsWindow_Browse_for_ffmpeg_Unix);
         let path_label = ffmpeg_text(self.model.platform, sc::FFmpegOptionsWindow_Path_to_ffmpeg, sc::FFmpegOptionsWindow_Path_to_ffmpeg_Unix);
         let cli_focus = self.cli_path_input.read(cx).focus_handle(cx);
         sharex_ui::focus::skip_input(&self.cli_path_input, !override_cli, cx);
 
-        let path_card = section_card(p)
-            .child(section_title(tr(sc::FFmpegOptionsWindow_FFmpeg_executable), p))
-            .child(form::check_box(
+        let path_card = section_card(p, 14.0)
+            .child(section_title(tr(sc::FFmpegOptionsWindow_FFmpeg_executable), p, lh))
+            .child(text_block_check(
                 "ffmpeg-custom-path",
                 tr(sc::FFmpegOptionsWindow_Use_custom_path),
                 override_cli,
-                true,
                 p,
+                (Theme::get(cx).font_family, lh),
                 fields::by_value(cx, |this: &mut Self, checked: bool, window, cx| {
                     this.model.options.override_cli_path = checked;
                     this.emit_save(cx);
@@ -1410,36 +1388,7 @@ impl FfmpegOptionsWindow {
                             }))
                         }),
                     )
-                    .child(
-                        sharex_ui::a11y::name(
-                            dialog::button_for(
-                                "ffmpeg-test-btn",
-                                ButtonContent::TextBlock,
-                                !self.model.testing_ffmpeg,
-                                p,
-                            ),
-                            "Test",
-                        )
-                        .gap(px(6.0))
-                        .child(icon(i::PLAY, 14.0, p.text))
-                        .child("Test")
-                        .when(!self.model.testing_ffmpeg, |d| {
-                            d.on_click(cx.listener(|this, _, window, cx| {
-                                this.test_ffmpeg(window, cx);
-                            }))
-                        }),
-                    ),
-            )
-            .when_some(self.model.test_status.clone(), |card, status| {
-                card.child(
-                    info_card(p, None)
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(icon(i::TERMINAL, 14.0, p.accent_start))
-                        .child(hint_text(status, p)),
-                )
-            });
+            );
 
         let video_items: Vec<SharedString> = self
             .model
@@ -1493,14 +1442,14 @@ impl FfmpegOptionsWindow {
             },
         );
 
-        let sources_card = section_card(p)
+        let sources_card = section_card(p, 14.0)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(12.0))
-                    .child(section_title(tr(sc::FFmpegOptionsWindow_Capture_sources), p))
+                    .child(section_title(tr(sc::FFmpegOptionsWindow_Capture_sources), p, lh))
                     .child(
                         sharex_ui::a11y::name(
                             dialog::button_for(
@@ -1513,7 +1462,7 @@ impl FfmpegOptionsWindow {
                         )
                         .gap(px(8.0))
                         .child(icon(i::REFRESH, 15.0, p.text))
-                        .child(tr(sc::FFmpegOptionsWindow_Refresh_devices))
+                        .child(sharex_ui::fields::button_text_block(tr(sc::FFmpegOptionsWindow_Refresh_devices), cx))
                         .when(!self.model.refreshing_devices, |d| {
                             d.on_click(cx.listener(|this, _, window, cx| {
                                 this.refresh_devices(window, cx);
@@ -1531,7 +1480,7 @@ impl FfmpegOptionsWindow {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(field_label(tr(sc::FFmpegOptionsWindow_Video_source), p))
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Video_source), p, lh))
                             .child(video_combo),
                     )
                     .child(
@@ -1540,7 +1489,7 @@ impl FfmpegOptionsWindow {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(field_label(tr(sc::FFmpegOptionsWindow_Audio_source), p))
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Audio_source), p, lh))
                             .child(audio_combo),
                     ),
             )
@@ -1549,8 +1498,8 @@ impl FfmpegOptionsWindow {
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .child(icon(i::INFO, 16.0, p.accent_start))
-                    .child(div().flex_1().min_w_0().child(hint_text(self.model.device_status.clone(), p)))
+                    .child(icon(i::INFO, INFO_ICON, p.accent_start))
+                    .child(div().flex_1().min_w_0().child(hint_text(self.model.device_status.clone(), p, lh)))
                     .when(offers_recorder_devices(self.model.platform), |card| {
                         card.child(
                             sharex_ui::a11y::name(
@@ -1573,16 +1522,17 @@ impl FfmpegOptionsWindow {
     }
 
     fn render_video_tab(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let lh = Theme::get(cx).line_height;
         let codec_items: Vec<SharedString> = FFmpegVideoCodec::ALL
             .iter()
             .map(|c| SharedString::from(video_codec_label(*c)))
             .collect();
         let (summary, hint) = video_codec_description(self.model.options.video_codec);
 
-        let left_card = section_card(p)
+        let left_card = section_card(p, 12.0)
             .w(px(300.0))
             .flex_none()
-            .child(section_title(tr(sc::FFmpegOptionsWindow_Video_encoder), p))
+            .child(section_title(tr(sc::FFmpegOptionsWindow_Video_encoder), p, lh))
             .child(self.render_combo(
                 OpenCombo::VideoCodec,
                 "ffmpeg-video-codec",
@@ -1613,15 +1563,15 @@ impl FfmpegOptionsWindow {
                             .text_color(hsla(p.text))
                             .child(sharex_ui::line_text::wrapping(summary)),
                     )
-                    .child(hint_text(hint, p)),
+                    .child(hint_text(hint, p, lh)),
             );
 
-        let mut right_card = section_card(p)
-            .flex_1()
-            .min_w_0()
-            .child(section_title(tr(sc::FFmpegOptionsWindow_Encoder_settings), p));
+        // The codec's `...SettingsPanel` under the title, with its own `Spacing`: 8 for VPx and Xvid, 12 for the others.
+        let panel_kind = self.model.video_settings_panel();
+        let panel_gap = if matches!(panel_kind, VideoSettingsPanel::Vpx | VideoSettingsPanel::Xvid) { 8.0 } else { 12.0 };
+        let mut right_card = div().flex().flex_col().gap(px(panel_gap));
 
-        match self.model.video_settings_panel() {
+        match panel_kind {
             VideoSettingsPanel::X264 => {
                 let presets: Vec<SharedString> = FFmpegPreset::ALL
                     .iter()
@@ -1632,7 +1582,7 @@ impl FfmpegOptionsWindow {
                         div()
                             .flex()
                             .flex_col()
-                            .child(field_label(tr(sc::FFmpegOptionsWindow_Preset), p))
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Preset), p, lh))
                             .child(self.render_combo(
                                 OpenCombo::X264Preset,
                                 "ffmpeg-x264-preset",
@@ -1659,16 +1609,16 @@ impl FfmpegOptionsWindow {
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
-                                .child(icon(i::WARNING, 16.0, GOLDENROD))
-                                .child(hint_text(tr(sc::FFmpegOptionsWindow_Slow_presets_warning), p)),
+                                .child(icon(i::WARNING, INFO_ICON, GOLDENROD))
+                                .child(hint_text(tr(sc::FFmpegOptionsWindow_Slow_presets_warning), p, lh)),
                         )
                     })
-                    .child(form::check_box(
+                    .child(text_block_check(
                         "ffmpeg-x264-use-bitrate",
                         tr(sc::FFmpegOptionsWindow_Use_target_bitrate),
                         self.model.options.x264_use_bitrate,
-                        true,
                         p,
+                        (Theme::get(cx).font_family, lh),
                         fields::by_value(cx, |this: &mut Self, checked: bool, window, cx| {
                             this.model.options.x264_use_bitrate = checked;
                             this.sync_command_preview(window, cx);
@@ -1680,7 +1630,7 @@ impl FfmpegOptionsWindow {
                         div()
                             .flex()
                             .flex_col()
-                            .child(field_label(tr(sc::FFmpegOptionsWindow_Target_bitrate), p))
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Target_bitrate), p, lh))
                             .child(self.render_numeric(NumericField::X264Bitrate, p, cx)),
                     );
                 } else {
@@ -1688,38 +1638,30 @@ impl FfmpegOptionsWindow {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(6.0))
                             .child(field_label(
                                 tr(sc::FFmpegOptionsWindow_Constant_rate_factor),
                                 p,
+                                lh,
                             ))
                             .child(self.render_numeric(NumericField::X264Crf, p, cx))
-                            .child(hint_text(tr(sc::FFmpegOptionsWindow_CRF_hint), p)),
+                            .child(hint_text(tr(sc::FFmpegOptionsWindow_CRF_hint), p, lh).mt(px(6.0))),
                     );
                 }
             }
             VideoSettingsPanel::Vpx => {
-                right_card = right_card.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .child(field_label(tr(sc::FFmpegOptionsWindow_Target_bitrate), p))
-                        .child(self.render_numeric(NumericField::VpxBitrate, p, cx)),
-                );
+                right_card = right_card
+                    .child(field_label(tr(sc::FFmpegOptionsWindow_Target_bitrate), p, lh))
+                    .child(self.render_numeric(NumericField::VpxBitrate, p, cx));
             }
             VideoSettingsPanel::Xvid => {
-                right_card = right_card.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(field_label(
-                            tr(sc::FFmpegOptionsWindow_Variable_bitrate_quality),
-                            p,
-                        ))
-                        .child(self.render_numeric(NumericField::XvidQScale, p, cx))
-                        .child(hint_text(tr(sc::FFmpegOptionsWindow_Variable_bitrate_hint), p)),
-                );
+                right_card = right_card
+                    .child(field_label(
+                        tr(sc::FFmpegOptionsWindow_Variable_bitrate_quality),
+                        p,
+                        lh,
+                    ))
+                    .child(self.render_numeric(NumericField::XvidQScale, p, cx))
+                    .child(hint_text(tr(sc::FFmpegOptionsWindow_Variable_bitrate_hint), p, lh));
             }
             VideoSettingsPanel::Nvenc => {
                 let presets: Vec<SharedString> = FFmpegNVENCPreset::ALL
@@ -1735,7 +1677,7 @@ impl FfmpegOptionsWindow {
                         div()
                             .flex()
                             .flex_col()
-                            .child(field_label(tr(sc::FFmpegOptionsWindow_Preset), p))
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Preset), p, lh))
                             .child(self.render_combo(
                                 OpenCombo::NvencPreset,
                                 "ffmpeg-nvenc-preset",
@@ -1760,7 +1702,7 @@ impl FfmpegOptionsWindow {
                         div()
                             .flex()
                             .flex_col()
-                            .child(field_label(tr(sc::FFmpegOptionsWindow_Tune), p))
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Tune), p, lh))
                             .child(self.render_combo(
                                 OpenCombo::NvencTune,
                                 "ffmpeg-nvenc-tune",
@@ -1785,7 +1727,7 @@ impl FfmpegOptionsWindow {
                         div()
                             .flex()
                             .flex_col()
-                            .child(field_label(tr(sc::FFmpegOptionsWindow_Target_bitrate), p))
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Target_bitrate), p, lh))
                             .child(self.render_numeric(NumericField::NvencBitrate, p, cx)),
                     );
             }
@@ -1803,7 +1745,7 @@ impl FfmpegOptionsWindow {
                         div()
                             .flex()
                             .flex_col()
-                            .child(field_label(tr(sc::FFmpegOptionsWindow_Palette_mode), p))
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Palette_mode), p, lh))
                             .child(self.render_combo(
                                 OpenCombo::GifStatsMode,
                                 "ffmpeg-gif-stats-mode",
@@ -1828,7 +1770,7 @@ impl FfmpegOptionsWindow {
                         div()
                             .flex()
                             .flex_col()
-                            .child(field_label(tr(sc::FFmpegOptionsWindow_Dithering_mode), p))
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Dithering_mode), p, lh))
                             .child(self.render_combo(
                                 OpenCombo::GifDither,
                                 "ffmpeg-gif-dither",
@@ -1854,10 +1796,9 @@ impl FfmpegOptionsWindow {
                             div()
                                 .flex()
                                 .flex_col()
-                                .gap(px(6.0))
-                                .child(field_label(tr(sc::FFmpegOptionsWindow_Bayer_scale), p))
+                                .child(field_label(tr(sc::FFmpegOptionsWindow_Bayer_scale), p, lh))
                                 .child(self.render_numeric(NumericField::GifBayerScale, p, cx))
-                                .child(hint_text(tr(sc::FFmpegOptionsWindow_Bayer_scale_hint), p)),
+                                .child(hint_text(tr(sc::FFmpegOptionsWindow_Bayer_scale_hint), p, lh).mt(px(6.0))),
                         )
                     });
             }
@@ -1875,7 +1816,7 @@ impl FfmpegOptionsWindow {
                         div()
                             .flex()
                             .flex_col()
-                            .child(field_label(tr(sc::FFmpegOptionsWindow_Usage), p))
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Usage), p, lh))
                             .child(self.render_combo(
                                 OpenCombo::AmfUsage,
                                 "ffmpeg-amf-usage",
@@ -1900,7 +1841,7 @@ impl FfmpegOptionsWindow {
                         div()
                             .flex()
                             .flex_col()
-                            .child(field_label(tr(sc::FFmpegOptionsWindow_Quality), p))
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Quality), p, lh))
                             .child(self.render_combo(
                                 OpenCombo::AmfQuality,
                                 "ffmpeg-amf-quality",
@@ -1925,7 +1866,7 @@ impl FfmpegOptionsWindow {
                         div()
                             .flex()
                             .flex_col()
-                            .child(field_label(tr(sc::FFmpegOptionsWindow_Target_bitrate), p))
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Target_bitrate), p, lh))
                             .child(self.render_numeric(NumericField::AmfBitrate, p, cx)),
                     );
             }
@@ -1939,7 +1880,7 @@ impl FfmpegOptionsWindow {
                         div()
                             .flex()
                             .flex_col()
-                            .child(field_label(tr(sc::FFmpegOptionsWindow_Preset), p))
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Preset), p, lh))
                             .child(self.render_combo(
                                 OpenCombo::QsvPreset,
                                 "ffmpeg-qsv-preset",
@@ -1964,7 +1905,7 @@ impl FfmpegOptionsWindow {
                         div()
                             .flex()
                             .flex_col()
-                            .child(field_label(tr(sc::FFmpegOptionsWindow_Target_bitrate), p))
+                            .child(field_label(tr(sc::FFmpegOptionsWindow_Target_bitrate), p, lh))
                             .child(self.render_numeric(NumericField::QsvBitrate, p, cx)),
                     );
             }
@@ -1974,18 +1915,27 @@ impl FfmpegOptionsWindow {
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(icon(i::CIRCLE_CHECK, 16.0, p.accent_start))
+                        .child(icon(i::CIRCLE_CHECK, INFO_ICON, p.accent_start))
                         .child(hint_text(
                             tr(sc::FFmpegOptionsWindow_No_additional_settings),
                             p,
+                            lh,
                         )),
                 );
             }
         }
 
+        let right_card = section_card(p, 14.0)
+            .flex_1()
+            .min_w_0()
+            .child(section_title(tr(sc::FFmpegOptionsWindow_Encoder_settings), p, lh))
+            .child(right_card);
+
+        // `Grid ColumnDefinitions="300,*"`, stretched to the height the scroll viewer gives it: both cards reach the
+        // bottom of the window.
         div()
+            .flex_1()
             .flex()
-            .items_start()
             .gap(px(12.0))
             .child(left_card)
             .child(right_card)
@@ -1993,16 +1943,17 @@ impl FfmpegOptionsWindow {
     }
 
     fn render_audio_tab(&self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let lh = Theme::get(cx).line_height;
         let enabled = self.model.audio_enabled();
         let codec_items: Vec<SharedString> = FFmpegAudioCodec::ALL
             .iter()
             .map(|c| SharedString::from(audio_codec_label(*c)))
             .collect();
 
-        let left_card = section_card(p)
+        let left_card = section_card(p, 12.0)
             .w(px(300.0))
             .flex_none()
-            .child(section_title(tr(sc::FFmpegOptionsWindow_Audio_encoder), p))
+            .child(section_title(tr(sc::FFmpegOptionsWindow_Audio_encoder), p, lh))
             .child(self.render_combo(
                 OpenCombo::AudioCodec,
                 "ffmpeg-audio-codec",
@@ -2028,18 +1979,19 @@ impl FfmpegOptionsWindow {
                         .flex()
                         .items_center()
                         .gap(px(8.0))
-                        .child(icon(i::WARNING, 16.0, GOLDENROD))
+                        .child(icon(i::WARNING, INFO_ICON, GOLDENROD))
                         .child(hint_text(
                             tr(sc::FFmpegOptionsWindow_Animated_formats_no_audio),
                             p,
+                            lh,
                         )),
                 )
             });
 
-        let mut right_card = section_card(p)
+        let mut right_card = section_card(p, 14.0)
             .flex_1()
             .min_w_0()
-            .child(section_title(tr(sc::FFmpegOptionsWindow_Encoder_settings), p));
+            .child(section_title(tr(sc::FFmpegOptionsWindow_Encoder_settings), p, lh));
 
         match self.model.audio_settings_panel() {
             AudioSettingsPanel::Aac => {
@@ -2055,7 +2007,7 @@ impl FfmpegOptionsWindow {
                     div()
                         .flex()
                         .flex_col()
-                        .child(field_label(tr(sc::FFmpegOptionsWindow_Bitrate), p))
+                        .child(field_label(tr(sc::FFmpegOptionsWindow_Bitrate), p, lh))
                         .child(self.render_combo(
                             OpenCombo::AacBitrate,
                             "ffmpeg-aac-bitrate",
@@ -2090,7 +2042,7 @@ impl FfmpegOptionsWindow {
                     div()
                         .flex()
                         .flex_col()
-                        .child(field_label(tr(sc::FFmpegOptionsWindow_Bitrate), p))
+                        .child(field_label(tr(sc::FFmpegOptionsWindow_Bitrate), p, lh))
                         .child(self.render_combo(
                             OpenCombo::OpusBitrate,
                             "ffmpeg-opus-bitrate",
@@ -2125,7 +2077,7 @@ impl FfmpegOptionsWindow {
                     div()
                         .flex()
                         .flex_col()
-                        .child(field_label(tr(sc::FFmpegOptionsWindow_Quality), p))
+                        .child(field_label(tr(sc::FFmpegOptionsWindow_Quality), p, lh))
                         .child(self.render_combo(
                             OpenCombo::VorbisQuality,
                             "ffmpeg-vorbis-quality",
@@ -2160,8 +2112,7 @@ impl FfmpegOptionsWindow {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(6.0))
-                        .child(field_label(tr(sc::FFmpegOptionsWindow_Quality), p))
+                        .child(field_label(tr(sc::FFmpegOptionsWindow_Quality), p, lh))
                         .child(self.render_combo(
                             OpenCombo::Mp3Quality,
                             "ffmpeg-mp3-quality",
@@ -2181,17 +2132,18 @@ impl FfmpegOptionsWindow {
                                 }
                             },
                         ))
-                        .child(hint_text(
-                            tr(sc::FFmpegOptionsWindow_Lower_values_higher_quality),
-                            p,
-                        )),
+                        .child(
+                            hint_text(tr(sc::FFmpegOptionsWindow_Lower_values_higher_quality), p, lh).mt(px(6.0)),
+                        ),
                 );
             }
         }
 
+        // `Grid ColumnDefinitions="300,*"`, stretched to the height the scroll viewer gives it: both cards reach the
+        // bottom of the window.
         div()
+            .flex_1()
             .flex()
-            .items_start()
             .gap(px(12.0))
             .child(left_card)
             .child(right_card)
@@ -2199,13 +2151,15 @@ impl FfmpegOptionsWindow {
     }
 
     fn render_advanced_tab(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let lh = Theme::get(cx).line_height;
         let user_args_focus = self.user_args_input.read(cx).focus_handle(cx);
         let use_custom = self.model.options.use_custom_commands;
 
-        let args_card = section_card(p)
+        let args_card = section_card(p, 10.0)
             .child(section_title(
                 tr(sc::FFmpegOptionsWindow_Additional_arguments),
                 p,
+                lh,
             ))
             .child(
                 fields::text_box_for(&user_args_focus, true, p)
@@ -2223,20 +2177,20 @@ impl FfmpegOptionsWindow {
                     .children(fields::watermark(&self.user_args_input, tr(sc::FFmpegOptionsWindow_Arguments_example), 8.0, cx)),
             );
 
-        let command_card = section_card(p)
+        let command_card = section_card(p, 10.0)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(12.0))
-                    .child(section_title(tr(sc::FFmpegOptionsWindow_FFmpeg_command), p))
-                    .child(form::check_box(
+                    .child(section_title(tr(sc::FFmpegOptionsWindow_FFmpeg_command), p, lh))
+                    .child(text_block_check(
                         "ffmpeg-use-custom-commands",
                         tr(sc::FFmpegOptionsWindow_Use_custom_commands),
                         use_custom,
-                        true,
                         p,
+                        (Theme::get(cx).font_family, lh),
                         fields::by_value(cx, |this: &mut Self, checked: bool, window, cx| {
                             this.model.set_use_custom_commands(checked);
                             this.sync_command_preview(window, cx);
@@ -2248,28 +2202,34 @@ impl FfmpegOptionsWindow {
                 info_card(p, None).child(hint_text(
                     tr(sc::FFmpegOptionsWindow_Custom_command_placeholders),
                     p,
+                    lh,
                 )),
             )
+            // `CommandPreviewTextBox`: a ShareX `TextBox` (`Padding="8,6"`) 260 high, Consolas 13, only read-only
+            // while custom commands are off, so it keeps the box's own background. The text area's 4 px of editor
+            // padding (`Size::XSmall`) is part of the 8.
             .child(
                 div()
                     .w_full()
                     .h(px(260.0))
-                    .p(px(8.0))
+                    .pl(px(8.0) - gpui::component::Size::XSmall.input_px())
+                    .pr(px(8.0) - gpui::component::Size::XSmall.input_px())
+                    .py(px(6.0))
                     .rounded(px(4.0))
                     .scaled_border(1.0)
                     .border_color(hsla(p.border))
-                    .bg(hsla(if use_custom {
-                        p.control_background
-                    } else {
-                        p.background_toolbar
-                    }))
-                    .text_font("monospace")
+                    .bg(hsla(p.control_background))
+                    .text_font("Consolas")
                     .text_size(px(13.0))
                     .font_weight(FontWeight::NORMAL)
                     .text_color(hsla(p.text))
                     .child(sharex_ui::text_area::wrap_room(&self.command_input, sharex_ui::text_menu::textarea(
                         Textarea::new(&self.command_input)
                             .appearance(false)
+                            .with_size(gpui::component::Size::XSmall)
+                            .text_size(px(13.0))
+                            // Consolas's line spacing, 16.4 px at 14 px (the Clipboard viewer's measure): 15.2 at 13.
+                            .line_height(px(13.0 * 16.4 / 14.0))
                             .aria_label(tr(sc::FFmpegOptionsWindow_FFmpeg_command))
                             .readonly(!use_custom)
                             .h_full(),
@@ -2287,7 +2247,8 @@ impl FfmpegOptionsWindow {
     }
 }
 
-fn section_card(p: &Palette) -> gpui::Div {
+/// `Border.section-card` round a `StackPanel` whose `Spacing` is `spacing`.
+fn section_card(p: &Palette, spacing: f32) -> gpui::Div {
     div()
         .bg(hsla(p.background_panel))
         .scaled_border(1.0)
@@ -2296,7 +2257,7 @@ fn section_card(p: &Palette) -> gpui::Div {
         .p(px(16.0))
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(px(spacing))
 }
 
 fn info_card(p: &Palette, border_override: Option<Rgba8>) -> gpui::Div {
@@ -2308,26 +2269,56 @@ fn info_card(p: &Palette, border_override: Option<Rgba8>) -> gpui::Div {
         .p(px(12.0))
 }
 
-fn section_title(text: &'static str, p: &Palette) -> gpui::Div {
+/// A `TextBlock` of `size` px whose lines are as high as Avalonia makes them: the font's line spacing (`lh`,
+/// `Theme::line_height`) rounded up to whole pixels, so a window of them doesn't come out shorter line by line.
+fn text_block(size: f32, lh: f32) -> gpui::Div {
+    sharex_ui::size_to_content::text_block(size, lh)
+}
+
+/// `TextBlock.section-title`: 16 px SemiBold, one line, at the top of its rounded line as Avalonia draws it (GPUI
+/// would centre it in the 22 px and draw it a pixel lower).
+fn section_title(text: &'static str, p: &Palette, lh: f32) -> gpui::Div {
     div()
+        .min_h(px(sharex_ui::size_to_content::text_block_line(16.0, lh)))
         .text_size(px(16.0))
+        .line_height(px(16.0 * lh))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(p.text))
         .child(text)
 }
 
-fn field_label(text: &'static str, p: &Palette) -> gpui::Div {
-    div()
+/// `TextBlock.field-label`: 5 px above its control, in the secondary text colour and the global `TextBlock` style's
+/// SemiBold.
+fn field_label(text: &'static str, p: &Palette, lh: f32) -> gpui::Div {
+    text_block(13.0, lh)
         .mb(px(5.0))
-        .text_size(px(13.0))
-        .font_weight(FontWeight::NORMAL)
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(hsla(p.text_secondary))
         .child(text)
 }
 
-fn hint_text(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
-    div()
-        .text_size(px(12.0))
+/// A `CheckBox` whose content is `<TextBlock FontWeight="Normal"/>`: the label is a `TextBlock` in the theme's font
+/// and the global `TextBlock` style's secondary colour, not the Inter of a check box's string content.
+fn text_block_check(
+    id: &'static str,
+    label: &'static str,
+    checked: bool,
+    p: &Palette,
+    (font, lh): (&'static str, f32),
+    on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let text = text_block(13.0, lh)
+        .text_font(font)
+        .font_weight(FontWeight::NORMAL)
+        .text_color(hsla(p.text_secondary))
+        .child(label);
+    // A plain `CheckBox`: 32 high with no margin.
+    sharex_ui::a11y::name(form::check_box_with(id, text, checked, true, p, on_toggle), label).my(px(0.0))
+}
+
+/// `TextBlock.hint`: 12 px, Normal, wrapping.
+fn hint_text(text: impl Into<SharedString>, p: &Palette, lh: f32) -> gpui::Div {
+    text_block(12.0, lh)
         .font_weight(FontWeight::NORMAL)
         .text_color(hsla(p.text_secondary))
         .child(sharex_ui::line_text::wrapping(text))
@@ -2367,7 +2358,7 @@ impl Render for FfmpegOptionsWindow {
                     .p(px(16.0))
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
+                    .gap(px(8.0))
                     .child(self.render_tabs(&p, cx))
                     .child(
                         div()
@@ -2380,8 +2371,7 @@ impl Render for FfmpegOptionsWindow {
                                     .size_full()
                                     .overflow_y_scroll()
                                     .track_scroll(&self.scroll)
-                                    .pr(px(2.0))
-                                    .child(body),
+                                    .child(div().min_h_full().p(px(2.0)).flex().flex_col().child(body)),
                             )
                             .child(sharex_ui::scroll_bar::vertical(&self.scroll)),
                     ),
