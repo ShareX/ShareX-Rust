@@ -208,6 +208,13 @@ impl BackgroundRemoverWindow {
             focus: sharex_ui::focus::initial_focus(window, cx),
         };
         this.refresh_models(cx);
+        // The session is dropped on its own thread: dropped here it held the closing window for about 350 ms. A run in
+        // progress finishes first.
+        cx.on_release(|this: &mut Self, _| {
+            let service = this.service.clone();
+            let _ = std::thread::Builder::new().name("bg-remover-unload".into()).spawn(move || service.unload());
+        })
+        .detach();
         this
     }
 
