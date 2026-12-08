@@ -50,6 +50,7 @@ pub(crate) fn display_metrics(display: DisplayId, visible: Bounds<Pixels>) -> Op
         // with monitors at different DPIs, where Windows may cut at the window's own DPI.
         let max_track = unsafe { (GetSystemMetrics(SM_CXMAXTRACK), GetSystemMetrics(SM_CYMAXTRACK)) };
         let max_track = if max_track.0 > 0 && max_track.1 > 0 { max_track } else { (i32::MAX, i32::MAX) };
-        Some(DisplayMetrics { area, scale, frame: (frame.right - frame.left, frame.bottom - frame.top), bottom_border: frame.bottom, max_track })
+        let own_title_bar_frame = frame.bottom + super::windows::own_title_bar_top_border(dpi);
+        Some(DisplayMetrics { area, scale, frame: (frame.right - frame.left, frame.bottom - frame.top), own_title_bar_frame, max_track })
     })
 }

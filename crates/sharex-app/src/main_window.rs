@@ -593,6 +593,16 @@ const FLYOUT_FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(
 /// window presents a frame without it, so a main window hidden at once left the flyout on the screen, in the capture
 /// and under Region Capture. C# hides the window in the click, menu and all. Whether it was hidden.
 pub async fn hide_for_capture_after_frame(cx: &mut gpui::AsyncApp) -> bool {
+    if !frame_without_flyout(cx).await {
+        return false;
+    }
+    cx.update(hide_for_capture)
+}
+
+/// Waits until the main window has presented a frame without the flyout a capture was picked from, or for
+/// [`FLYOUT_FRAME_WAIT`] at most: also for a capture of the main window itself, which is not hidden
+/// (`AllowAutoHideForm`) and would otherwise be captured with the flyout over it. `false` without a main window.
+pub async fn frame_without_flyout(cx: &mut gpui::AsyncApp) -> bool {
     let Some(handle) = cx.update(|cx| cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle)) else { return false };
     let presented = Rc::new(std::cell::Cell::new(false));
     let flag = presented.clone();
@@ -608,7 +618,7 @@ pub async fn hide_for_capture_after_frame(cx: &mut gpui::AsyncApp) -> bool {
     while waiting && !presented.get() && started.elapsed() < FLYOUT_FRAME_WAIT {
         cx.background_executor().timer(std::time::Duration::from_millis(5)).await;
     }
-    cx.update(hide_for_capture)
+    true
 }
 
 /// Hides the main window while capturing (`CaptureBase` with `autoHideForm`); returns whether it was visible.
@@ -621,7 +631,10 @@ pub fn hide_for_capture(cx: &mut App) -> bool {
     hidden
 }
 
-pub fn restore_after_capture(cx: &mut App) {
+/// Shows the main window [`hide_for_capture`] hid, once. With `activate` it is also brought to the front, as
+/// `CaptureBase` does once the capture is done (`MainWindowIntegration.Activate`); without it, it is only shown again,
+/// for Region Capture, whose overlay opens right after and takes the keyboard.
+pub fn restore_after_capture(activate: bool, cx: &mut App) {
     let Some(g) = cx.try_global::<MainWindowGlobal>() else { return };
     if !g.hidden_for_capture {
         return;
@@ -630,7 +643,14 @@ pub fn restore_after_capture(cx: &mut App) {
     cx.global_mut::<MainWindowGlobal>().hidden_for_capture = false;
     if let Some(handle) = handle {
         let _ = handle.update(cx, |_, window, cx| {
-            crate::platform::set_window_visible(window, true, cx);
+            if activate {
+                // Both happen right after this update, in this order, before any window the capture's after capture
+                // tasks open (the Quick task menu, the After capture window), which then comes in front of it.
+                crate::platform::show_window(window, cx);
+                window.activate_window();
+            } else {
+                crate::platform::set_window_visible(window, true, cx);
+            }
         });
     }
 }
