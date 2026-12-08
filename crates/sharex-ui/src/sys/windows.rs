@@ -22,6 +22,11 @@
 //! `set_window_appearance` on Windows. So [`CursorPlatform`] keeps the appearance ShareX asks for there (its theme, or
 //! `None` while the theme follows the system's) and sets it on every window it opens, on the open windows when it
 //! changes, and again after GPUI's own handling of a system change.
+//!
+//! Each window shows ShareX's icon ([`crate::window_icon`]) in its frame, on the taskbar and in Alt+Tab, as Avalonia's
+//! `Window.Icon` does: [`CursorPlatform`] gives every window it opens its small and big icon (`WM_SETICON`) at the
+//! window's DPI, and again when the icon changes or the window moves to another DPI. GPUI's window class only has the
+//! executable's icon, which can't follow `UseWhiteShareXIcon`.
 
 use crate::cursor::{CursorImage, CustomCursor};
 use futures_channel::oneshot;
@@ -48,7 +53,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     ReleaseDC,
 };
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -60,6 +65,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     HTTOPLEFT, HTTOPRIGHT, ICONINFO, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_NO, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
     IDC_SIZENWSE, IDC_SIZEWE, LoadCursorW, GetClientRect, GetWindowRect, MINMAXINFO, PostMessageW, RegisterWindowMessageW, SetCursor,
     WM_GETMINMAXINFO, WM_ENTERSIZEMOVE, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_SETCURSOR, WM_SETTINGCHANGE,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    HICON, ICON_BIG, ICON_SMALL, SM_CXICON, SM_CXSMICON, SendMessageW, WM_DPICHANGED, WM_SETICON,
 };
 
 pub fn application() -> gpui::Application {
@@ -116,6 +124,11 @@ struct State {
     /// The appearance ShareX gave the windows' frames (`set_window_appearance`); `None` while they follow the system's,
     /// which GPUI keeps them in.
     frame: Option<WindowAppearance>,
+    /// The windows that show ShareX's icon ([`set_icons`]).
+    iconed: std::collections::HashSet<usize>,
+    /// ShareX's icon by [`crate::window_icon::generation`] and size. An icon made for an earlier generation is kept:
+    /// a window shows it until it takes the new one, and there are only two per DPI each time the icon changes.
+    icons: HashMap<(u64, u32), Option<usize>>,
 }
 
 thread_local! {
@@ -155,7 +168,12 @@ fn sharex_cursor(kind: CustomCursor, hwnd: usize) -> Option<HCURSOR> {
 
 /// A 32 bit alpha cursor (`new Cursor(bitmap, hotSpot)`).
 fn create_cursor(c: &CursorImage) -> Option<HCURSOR> {
-    let (w, h) = c.image.dimensions();
+    create_icon(&c.image, Some(c.hotspot))
+}
+
+/// A 32 bit alpha icon, or a cursor with its hot spot at `hotspot`.
+fn create_icon(image: &image::RgbaImage, hotspot: Option<(u32, u32)>) -> Option<HICON> {
+    let (w, h) = image.dimensions();
     unsafe {
         let mut bmi: BITMAPINFO = std::mem::zeroed();
         bmi.bmiHeader = BITMAPINFOHEADER {
@@ -175,19 +193,20 @@ fn create_cursor(c: &CursorImage) -> Option<HCURSOR> {
             return None;
         }
         let dst = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
-        for (d, p) in dst.chunks_exact_mut(4).zip(c.image.pixels()) {
+        for (d, p) in dst.chunks_exact_mut(4).zip(image.pixels()) {
             d.copy_from_slice(&[p[2], p[1], p[0], p[3]]);
         }
-        // The alpha channel shapes the cursor; the AND mask is all zero.
+        // The alpha channel shapes it; the AND mask is all zero.
         let mask_bits = vec![0u8; (w.div_ceil(16) * 2 * h) as usize];
         let mask = CreateBitmap(w as i32, h as i32, 1, 1, mask_bits.as_ptr().cast());
-        let info = ICONINFO { fIcon: 0, xHotspot: c.hotspot.0, yHotspot: c.hotspot.1, hbmMask: mask, hbmColor: color };
-        let cursor = if mask.is_null() { std::ptr::null_mut() } else { CreateIconIndirect(&info) };
+        let (x, y) = hotspot.unwrap_or_default();
+        let info = ICONINFO { fIcon: i32::from(hotspot.is_none()), xHotspot: x, yHotspot: y, hbmMask: mask, hbmColor: color };
+        let icon = if mask.is_null() { std::ptr::null_mut() } else { CreateIconIndirect(&info) };
         DeleteObject(color);
         if !mask.is_null() {
             DeleteObject(mask);
         }
-        (!cursor.is_null()).then_some(cursor)
+        (!icon.is_null()).then_some(icon)
     }
 }
 
@@ -271,6 +290,53 @@ fn frame_message() -> u32 {
     })
 }
 
+/// The message that gives an open window ShareX's icon again ([`set_icons`]), posted so that it runs outside GPUI's
+/// update, as [`frame_message`] is. 0 if it could not be registered.
+fn icon_message() -> u32 {
+    static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MESSAGE.get_or_init(|| {
+        let name: Vec<u16> = "ShareX.WindowIcon".encode_utf16().chain([0]).collect();
+        unsafe { RegisterWindowMessageW(name.as_ptr()) }
+    })
+}
+
+/// ShareX's icon at `size` pixels, made once per size and change of the icon; `None` while the app gave none.
+fn window_icon(size: u32) -> Option<HICON> {
+    let key = (crate::window_icon::generation(), size);
+    if let Some(icon) = STATE.with_borrow(|s| s.icons.get(&key).copied()) {
+        return icon.map(|i| i as HICON);
+    }
+    let icon = crate::window_icon::image(size).and_then(|image| create_icon(&image, None));
+    STATE.with_borrow_mut(|s| s.icons.insert(key, icon.map(|i| i as usize)));
+    icon
+}
+
+/// Gives `hwnd` ShareX's icon at its DPI (`Window.Icon`): the small one for its frame's title bar, the big one for
+/// the taskbar and Alt+Tab. Nothing while the app gave none, so the window keeps the executable's icon.
+fn set_icons(hwnd: HWND) {
+    let dpi = match unsafe { GetDpiForWindow(hwnd) } {
+        0 => 96,
+        d => d,
+    };
+    for (which, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+        let size = unsafe { GetSystemMetricsForDpi(metric, dpi) }.max(16) as u32;
+        if let Some(icon) = window_icon(size) {
+            unsafe { SendMessageW(hwnd, WM_SETICON, which as WPARAM, icon as LPARAM) };
+        }
+    }
+}
+
+/// Gives every open window that shows ShareX's icon the icon again, now that it changed.
+pub(crate) fn refresh_icons() {
+    let message = icon_message();
+    if message == 0 {
+        return;
+    }
+    for hwnd in STATE.with_borrow(|s| s.iconed.iter().copied().collect::<Vec<_>>()) {
+        unsafe { PostMessageW(hwnd as HWND, message, 0, 0) };
+    }
+}
+
 unsafe extern "system" fn subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
     match msg {
         WM_SETCURSOR => {
@@ -346,6 +412,18 @@ unsafe extern "system" fn subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             set_dark_frame(hwnd, wparam != 0);
             return 0;
         }
+        _ if msg != 0 && msg == icon_message() => {
+            set_icons(hwnd);
+            return 0;
+        }
+        WM_DPICHANGED => {
+            // The icons for the new DPI, once GPUI has moved the window there.
+            let r = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+            if STATE.with_borrow(|s| s.iconed.contains(&(hwnd as usize))) && icon_message() != 0 {
+                unsafe { PostMessageW(hwnd, icon_message(), 0, 0) };
+            }
+            return r;
+        }
         WM_NCCALCSIZE if wparam != 0 && lparam != 0 && STATE.with_borrow(|s| s.top_border.contains(&(hwnd as usize))) => {
             let params = lparam as *mut NCCALCSIZE_PARAMS;
             let top = unsafe { (*params).rgrc[0].top };
@@ -365,6 +443,7 @@ unsafe extern "system" fn subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                 s.max_sizes.remove(&(hwnd as usize));
                 s.subclassed.remove(&(hwnd as usize));
                 s.top_border.remove(&(hwnd as usize));
+                s.iconed.remove(&(hwnd as usize));
             });
             unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) };
             STATE.with_borrow_mut(|s| {
@@ -475,6 +554,8 @@ struct CursorPlatform {
 impl Platform for CursorPlatform {
     fn open_window(&self, handle: AnyWindowHandle, options: WindowParams) -> anyhow::Result<Box<dyn PlatformWindow>> {
         let own_title_bar = options.titlebar.as_ref().is_some_and(|t| t.appears_transparent) && matches!(options.kind, gpui::WindowKind::Normal);
+        // A pop-up (a menu, a tooltip) has no frame and no taskbar button to show an icon in.
+        let iconed = !matches!(options.kind, gpui::WindowKind::PopUp);
         // A window with its own title bar is subclassed as it is created, so its frame has the top border from its
         // first `WM_NCCALCSIZE` on, before GPUI measures the frame and places the window by it.
         let hook = own_title_bar.then(|| unsafe { SetWindowsHookExW(WH_CBT, Some(cbt_proc), std::ptr::null_mut(), GetCurrentThreadId()) });
@@ -491,6 +572,15 @@ impl Platform for CursorPlatform {
             && let Some(hwnd) = hwnd_of(window.as_ref())
         {
             set_dark_frame(hwnd, is_dark(appearance));
+        }
+        // GPUI has registered no callbacks on the new window yet, so its window procedure can be entered here.
+        if iconed && let Some(hwnd) = hwnd_of(window.as_ref()) {
+            set_icons(hwnd);
+            STATE.with_borrow_mut(|s| {
+                if s.subclassed.contains(&(hwnd as usize)) {
+                    s.iconed.insert(hwnd as usize);
+                }
+            });
         }
         Ok(window)
     }

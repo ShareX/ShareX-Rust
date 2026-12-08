@@ -42,6 +42,7 @@ x11rb::atom_manager! {
         _NET_WM_WINDOW_TYPE,
         _NET_WM_WINDOW_TYPE_NORMAL,
         _MOTIF_WM_HINTS,
+        _NET_WM_ICON,
         WM_STATE,
     }
 }
@@ -65,6 +66,8 @@ struct X {
     fixed: Mutex<HashMap<u32, bool>>,
     /// The frameless windows [`set_window_rect`] has had the window manager take in again ([`retake`]).
     retaken: Mutex<HashSet<u32>>,
+    /// The windows that show ShareX's icon ([`set_icon_before_map`]).
+    iconed: Mutex<HashSet<u32>>,
 }
 
 /// The connection, made on first use; `None` when the X server can't be reached.
@@ -89,6 +92,7 @@ fn x() -> Option<&'static X> {
                 above: Mutex::new(HashMap::new()),
                 fixed: Mutex::new(HashMap::new()),
                 retaken: Mutex::new(HashSet::new()),
+                iconed: Mutex::new(HashSet::new()),
             })
         };
         connect().map_err(|e| log::warn!("X11 window operations are off: {e:#}")).ok()
@@ -636,6 +640,57 @@ pub(crate) fn before_map() {
     }
 }
 
+/// The sizes of ShareX's icon in a window's `_NET_WM_ICON`: the window manager picks the one that fits its title bar,
+/// taskbar or switcher, as from Avalonia's `WindowIcon`.
+const ICON_SIZES: [u32; 5] = [16, 32, 48, 64, 128];
+
+/// `_NET_WM_ICON` for these images: each one's width and height, then its pixels as ARGB, row by row (EWMH).
+pub(crate) fn net_wm_icon(images: &[image::RgbaImage]) -> Vec<u32> {
+    let mut data = Vec::with_capacity(images.iter().map(|i| 2 + (i.width() * i.height()) as usize).sum());
+    for image in images {
+        data.extend([image.width(), image.height()]);
+        data.extend(image.pixels().map(|p| u32::from_be_bytes([p[3], p[0], p[1], p[2]])));
+    }
+    data
+}
+
+/// Sets ShareX's icon ([`crate::window_icon`]) as the window's `_NET_WM_ICON`; whether the server took it. Nothing
+/// while the app gave none.
+fn set_icon(x: &X, id: u32) -> bool {
+    let images: Vec<_> = ICON_SIZES.iter().filter_map(|&size| crate::window_icon::image(size)).collect();
+    if images.is_empty() {
+        return true;
+    }
+    let data = net_wm_icon(&images);
+    x.conn.change_property32(PropMode::REPLACE, id, x.atoms._NET_WM_ICON, AtomEnum::CARDINAL, &data).is_ok_and(|c| c.check().is_ok())
+}
+
+/// Gives the window GPUI has just made ShareX's icon before GPUI maps it (Avalonia's `Window.Icon`).
+pub(crate) fn set_icon_before_map(window: &dyn gpui::PlatformWindow) {
+    let Some(id) = window_id(window) else { return };
+    let Some(x) = x() else { return };
+    if set_icon(x, id) {
+        if let Ok(mut iconed) = x.iconed.lock() {
+            iconed.insert(id);
+        }
+    } else {
+        log::warn!("setting the icon of X window {id:#x} failed");
+    }
+}
+
+/// Gives every open window ShareX's icon again, now that it changed. A window that is gone is forgotten.
+pub(crate) fn refresh_icons() {
+    let Some(x) = x() else { return };
+    let ids: Vec<u32> = x.iconed.lock().map(|i| i.iter().copied().collect()).unwrap_or_default();
+    let gone: Vec<u32> = ids.into_iter().filter(|&id| !set_icon(x, id)).collect();
+    if let Ok(mut iconed) = x.iconed.lock() {
+        for id in gone {
+            iconed.remove(&id);
+        }
+    }
+    let _ = x.conn.flush();
+}
+
 /// Forgets a window ShareX wrapped (one that can't be resized, or that draws its own frame) once it is gone, as X may
 /// give its id to another window.
 pub(crate) fn window_closed(id: u32) {
@@ -643,7 +698,7 @@ pub(crate) fn window_closed(id: u32) {
     if let Ok(mut fixed) = x.fixed.lock() {
         fixed.remove(&id);
     }
-    for set in [&x.frameless, &x.retaken, &x.frames_asked] {
+    for set in [&x.frameless, &x.retaken, &x.frames_asked, &x.iconed] {
         if let Ok(mut set) = set.lock() {
             set.remove(&id);
         }
@@ -1196,6 +1251,13 @@ pub fn is_x11(window: &Window) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn net_wm_icon_lists_each_size_then_its_argb_pixels() {
+        let small = image::RgbaImage::from_pixel(1, 1, image::Rgba([0x11, 0x22, 0x33, 0x44]));
+        let big = image::RgbaImage::from_pixel(2, 1, image::Rgba([0xff, 0, 0, 0x80]));
+        assert_eq!(net_wm_icon(&[small, big]), [1, 1, 0x4411_2233, 2, 1, 0x80ff_0000, 0x80ff_0000]);
+    }
 
     #[test]
     fn the_keyboard_goes_back_only_while_the_overlay_or_nobody_has_it() {

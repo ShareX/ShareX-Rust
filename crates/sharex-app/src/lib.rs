@@ -12,6 +12,7 @@ pub mod after_capture_window;
 pub mod after_upload_window;
 pub mod actions_toolbar;
 pub mod actions_toolbar_editor;
+mod app_icon;
 pub mod app_settings;
 pub mod custom_uploader_settings;
 pub mod debug_log_window;
@@ -737,6 +738,8 @@ pub fn run_detected(options: StartOptions, startup: sharex_core::paths::Personal
     let silent = options.silent || state.config.silent_run;
     let start_screen = start_screen::should_show(&state.config, state.paths.sandbox);
     cx.set_global(state);
+    // Before any window opens, so every window, the start screen and the startup error boxes too, shows it.
+    bind_white_icon(cx);
     state::watch_save_failures(cx);
     apply_theme(cx);
     theme::watch_system(cx);
@@ -784,6 +787,7 @@ pub fn show_forwarded_startup_errors(startup: sharex_core::paths::PersonalPathSt
     let paths = &startup.paths;
     let config: sharex_core::settings::ApplicationConfig = sharex_core::settings::load(&paths.application_config_file(), Some(&paths.backup_folder()));
     theme::init_for_message_box(&config.theme_options, cx);
+    app_icon::init(config.use_white_share_x_icon);
     sharex_l10n::set_language(&language_code(config.language));
     cx.set_quit_mode(gpui::QuitMode::Explicit);
     // Closing a box with its caption's close button or Alt+F4 goes through GPUI, as in the app (#1039, #1067).
@@ -799,7 +803,6 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
     bind_rotate_by_exif_orientation(cx);
     bind_clipboard_copy_image(cx);
     bind_upload_buffer_size(cx);
-    bind_white_icon(cx);
     bind_dev_mode_title(cx);
     // `RecentManager.InitItems`, before the main window lists its tasks.
     recent_tasks::init(cx);
@@ -1055,13 +1058,13 @@ fn bind_upload_buffer_size(cx: &mut App) {
     cx.observe_global::<AppState>(move |cx| apply(cx)).detach();
 }
 
-/// `ShareXResources.UseWhiteIcon = settings.UseWhiteShareXIcon` (`MainForm.ApplyIconSetting`): the title bars, the
-/// tray and the notifications show the white icon, from now on and whenever the setting changes
-/// (`ApplicationSettingsRuntime.UpdateTrayIcon`).
+/// `ShareXResources.UseWhiteIcon = settings.UseWhiteShareXIcon` (`MainForm.ApplyIconSetting`): every window's frame and
+/// title bar, the taskbar, the tray and the notifications show the white icon, from now on and whenever the setting
+/// changes (`ApplicationSettingsRuntime.UpdateTrayIcon`). [`app_icon`] is the one place they take it from.
 fn bind_white_icon(cx: &mut App) {
-    main_window::set_use_white_icon(AppState::get(cx).config.use_white_share_x_icon);
+    app_icon::init(AppState::get(cx).config.use_white_share_x_icon);
     cx.observe_global::<AppState>(|cx| {
-        if main_window::set_use_white_icon(AppState::get(cx).config.use_white_share_x_icon) {
+        if app_icon::set_use_white_icon(AppState::get(cx).config.use_white_share_x_icon) {
             tray::refresh_icon(cx);
             cx.refresh_windows();
         }

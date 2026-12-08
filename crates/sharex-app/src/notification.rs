@@ -647,7 +647,7 @@ static SYSTEM_RESPONSES: std::sync::OnceLock<async_channel::Sender<(SharedString
 /// (`UseWhiteShareXIcon`) next to the user's caches.
 fn notification_icon() -> Option<std::path::PathBuf> {
     static ICONS: [std::sync::OnceLock<Option<std::path::PathBuf>>; 2] = [std::sync::OnceLock::new(), std::sync::OnceLock::new()];
-    let white = crate::main_window::use_white_icon();
+    let white = crate::app_icon::use_white_icon();
     ICONS[white as usize].get_or_init(|| {
         let dir = std::env::var_os("XDG_CACHE_HOME")
             .map(std::path::PathBuf::from)
@@ -656,7 +656,7 @@ fn notification_icon() -> Option<std::path::PathBuf> {
             .join("sharex");
         std::fs::create_dir_all(&dir).ok()?;
         let path = dir.join(if white { "notification-icon-white.png" } else { "notification-icon.png" });
-        crate::main_window::app_icon_rgba(128)?.save_with_format(&path, image::ImageFormat::Png).ok()?;
+        crate::app_icon::image(128)?.save_with_format(&path, image::ImageFormat::Png).ok()?;
         Some(path)
     })
     .clone()

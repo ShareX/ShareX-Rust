@@ -54,6 +54,7 @@ pub mod text_undo;
 pub mod tooltip;
 pub mod vector;
 pub mod wheel;
+pub mod window_icon;
 pub mod window_place;
 mod sys;
 

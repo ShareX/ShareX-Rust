@@ -29,7 +29,7 @@ impl Global for Tray {}
 
 /// The tray icon image: the ShareX icon's 32px frame.
 fn icon_rgba() -> Option<(Vec<u8>, u32, u32)> {
-    let image = crate::main_window::app_icon_rgba(32)?;
+    let image = crate::app_icon::image(32)?;
     let (w, h) = image.dimensions();
     Some((image.into_raw(), w, h))
 }
