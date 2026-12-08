@@ -1377,12 +1377,9 @@ impl ScreenRecorderBarWindow {
         }
         self.active_panel = Some(panel);
         self.open_combo = None;
-        // The panel's content is built again (`ShowPanel`): a number box of the panel left may have had the focus, and
-        // the bar takes it back, so Escape still reaches it.
-        if !self.option_numbers.is_empty() {
-            self.drop_option_numbers();
-            window.focus(&self.focus, cx);
-        }
+        // The panel's content is built again (`ShowPanel`): a control of the panel left (a number box, a combo box, the
+        // volume slider) may have had the focus, and the bar takes it back, so Escape still reaches it.
+        window.focus(&self.focus, cx);
         self.make_option_numbers(window, cx);
         if panel == ActivePanel::Highlighter && self.highlighter_view.is_none() {
             let draft_get = self.draft.clone();
@@ -1675,7 +1672,10 @@ impl ScreenRecorderBarWindow {
         }
         self.error_message = validate_sources(&self.sources, &d.capture).map(str::to_string);
         drop(d);
-        if had_error != self.error_message.is_some() {
+        // The error line comes or goes, or an open source panel's device combo box shows another device, which can
+        // make it wider or narrower (`SizeToContent`).
+        let source_panel = self.active_panel.and_then(|panel| self.source_kind(panel)).is_some();
+        if had_error != self.error_message.is_some() || source_panel {
             self.resize_for_panel(window, cx);
         }
         cx.notify();
@@ -2740,9 +2740,10 @@ impl Render for ScreenRecorderBarWindow {
                 },
                 ActivePanel::Options => self.render_options_panel(&p, cx).into_any_element(),
             };
-            // `PanelScroll.MaxHeight`, from the screen's work area; the Mouse highlighter panel's height is still an
-            // estimate, so its content keeps the 380 px it scrolls in.
-            let max_content = if panel == ActivePanel::Highlighter { 380.0 } else { Self::max_panel_content(window) };
+            // A source panel's content scrolls past `PanelScroll.MaxHeight`, from the screen's work area, as its height
+            // does. The Mouse highlighter panel's height is still an estimate and the Options panel's isn't held to the
+            // screen, so they keep the 380 px they scroll in.
+            let max_content = if self.source_kind(panel).is_some() { Self::max_panel_content(window) } else { 380.0 };
             let panel_close = div()
                 .id("sr-bar-close-panel")
                 .size(px(CLOSE_SIZE))
