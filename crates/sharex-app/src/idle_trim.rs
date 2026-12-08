@@ -6,10 +6,16 @@
 //! The trim runs [`IDLE_DELAY`] after ShareX last went idle: after it started without a window, a window closed, the
 //! main window hid in the tray, or the last task finished. A window shown, a task running or a recording when the time comes skips it; the
 //! next close schedules it again.
+//!
+//! A debug build never trims ([`ENABLED`]): its numbers aren't the ones a user sees, and a trimmed debug build pays
+//! for every page it touches again while someone is testing or debugging it.
 
 use std::time::Duration;
 
 use gpui::{App, Global, Subscription};
+
+/// Trims only in a release build of a system that takes the pages back ([`crate::sys::TRIMS_WORKING_SET`]).
+const ENABLED: bool = crate::sys::TRIMS_WORKING_SET && !cfg!(debug_assertions);
 
 /// Long enough that a window closed and opened again, or a capture right after a close, doesn't pay for the pages
 /// coming back.
@@ -26,7 +32,7 @@ impl Global for IdleTrim {}
 
 /// Schedules a trim now and after every window that closes. Called once ShareX has started.
 pub fn init(cx: &mut App) {
-    if !crate::sys::TRIMS_WORKING_SET {
+    if !ENABLED {
         return;
     }
     let subscription = cx.on_window_closed(|cx, _| schedule(cx));
@@ -36,7 +42,7 @@ pub fn init(cx: &mut App) {
 
 /// Trims the working set [`IDLE_DELAY`] from now, if ShareX is still idle then and nothing scheduled another trim since.
 pub fn schedule(cx: &mut App) {
-    if !crate::sys::TRIMS_WORKING_SET {
+    if !ENABLED {
         return;
     }
     let state = cx.default_global::<IdleTrim>();
