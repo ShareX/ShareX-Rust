@@ -307,9 +307,8 @@ pub fn normal_placement(window: &gpui::Window) -> Option<((i32, i32), Size<Pixel
 
 /// The frame positions (desktop pixels) a window had at the GPUI bounds it was last seen normal at, on X11. GPUI's
 /// X11 backend gives a maximized or full screen window the bounds it restores to (`WindowBounds::Maximized(restore)`,
-/// #803; ShareX's copy of GPUI's Linux platform did, GPUI Fast's reports the maximized geometry), and those name where
-/// its frame was then; a restore rectangle seen with none of
-/// them takes the frame's offset from GPUI's origin the newest one had (`SaveNormalWindowPlacement` keeps the frame's
+/// ShareX's copy of GPUI Fast's Linux platform, #803), and those name where its frame was then; a restore rectangle seen
+/// with none of them takes the frame's offset from GPUI's origin the newest one had (`SaveNormalWindowPlacement` keeps the frame's
 /// position, #1243).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct NormalFrames {

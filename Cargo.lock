@@ -3330,9 +3330,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-fast-linux"
-version = "0.1.22"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bdf78290e51db6ea03940888af6cca2e1c0075a32637a369d9a43cfd2c486100"
+version = "0.1.22+sharex.1"
+source = "git+https://github.com/ShareX/gpui-fast?rev=3531ffa4f5b83c706cca3959cc6bec9d0c1c1a6a#3531ffa4f5b83c706cca3959cc6bec9d0c1c1a6a"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_unix 0.22.1",
@@ -9162,6 +9161,7 @@ dependencies = [
  "ashpd 0.13.13",
  "block2 0.6.2",
  "futures-channel",
+ "gpui-fast-linux",
  "gpui-kit",
  "image",
  "log",
