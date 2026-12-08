@@ -3121,19 +3121,19 @@ mod tests {
 
     #[test]
     fn the_measured_width_is_used_and_rounded_up_and_the_estimate_stands_in_without_a_font() {
-        let measured = TextMeter { measure: Some(Box::new(|text, size| text.chars().count() as f32 * size / 2.0 + 0.2)) };
+        let measured = TextMeter { measure: Some(Box::new(|text, size, _| text.chars().count() as f32 * size / 2.0 + 0.2)) };
         assert_eq!(measured.width("Record", 13.0), 6.0 * 6.5 + 1.0);
         assert_eq!(measured.width("", 13.0), 0.0);
         // A measure with no answer (no font) is the estimate, rounded up.
-        let none = TextMeter { measure: Some(Box::new(|_, _| 0.0)) };
+        let none = TextMeter { measure: Some(Box::new(|_, _, _| 0.0)) };
         assert_eq!(none.width("Record", 13.0), estimated_text_width("Record", 13.0).ceil());
         assert_eq!(estimate().width("Record", 13.0), 48.0);
         // The estimated bar is wider than a bar of measured widths that are all narrower.
         english();
-        let narrow = TextMeter { measure: Some(Box::new(|_, _| 10.0)) };
+        let narrow = TextMeter { measure: Some(Box::new(|_, _, _| 10.0)) };
         assert!(estimated_bar_width(true, false, true, true, &narrow) < estimated_bar_width(true, false, true, true, &estimate()));
         // Without labels no text is measured: a measure that fails the test if it is called.
-        let never = TextMeter { measure: Some(Box::new(|text, _| panic!("measured {text}"))) };
+        let never = TextMeter { measure: Some(Box::new(|text, _, _| panic!("measured {text}"))) };
         assert_eq!(estimated_bar_width(true, false, false, false, &never), 492.0);
     }
 
