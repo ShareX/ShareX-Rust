@@ -632,7 +632,7 @@ impl Render for HotkeySettingsWindow {
                 if *open == index {
                     // `PlacementMode.BottomEdgeAlignedLeft`: flush under the button, at its left edge (#1436; 36px
                     // left a 2px gap under the 34px button).
-                    task_cell = task_cell.child(div().absolute().top(gpui::relative(1.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
+                    task_cell = task_cell.child(div().absolute().top(gpui::relative(1.0)).left_0().child(sharex_ui::dismiss::popup(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(3)));
                 }
             }
             let mut a11y = row_a11y(sharex_core::text::hotkey_type_description(job), &hotkey_text, index, selected);

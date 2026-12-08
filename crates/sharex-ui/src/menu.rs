@@ -390,17 +390,7 @@ impl RenderOnce for Menu {
         if self.depth == 0
             && let Some(dismiss) = self.on_dismiss.clone()
         {
-            panel = panel.child(
-                gpui::canvas(
-                    |_, _, _| {},
-                    move |_, _, window, _| {
-                        let dismiss = dismiss.clone();
-                        crate::dismiss::close_on_press_outside_window(window, move |w, cx| dismiss(w, cx));
-                    },
-                )
-                .absolute()
-                .size_0(),
-            );
+            panel = panel.child(crate::dismiss::closes_outside_window(move |w, cx| dismiss(w, cx)));
         }
 
         // The menu itself, at this element's place: a popup of its own in Avalonia, so it opens past the window's edge

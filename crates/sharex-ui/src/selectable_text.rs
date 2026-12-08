@@ -790,7 +790,7 @@ fn build(id: SharedString, text: SharedString, on_click: Option<ClickAction>, ex
                 window.viewport_size(),
                 move |_, cx| close_menu(&state, cx),
             ))
-            .child(crate::dismiss::beyond(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu))).with_priority(3))
+            .child(crate::dismiss::popup(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
         })
 }
 

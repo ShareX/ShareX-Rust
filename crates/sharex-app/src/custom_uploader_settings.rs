@@ -1524,7 +1524,7 @@ impl CustomUploaderSettings {
             .when_some(open_menu, |d, menu| {
                 d.child(
                     div().absolute().top(px(32.0)).right_0().child(
-                        gpui::deferred(gpui::anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3),
+                        sharex_ui::dismiss::popup(gpui::anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3),
                     ),
                 )
             })

@@ -839,14 +839,14 @@ fn swatch(color: Rgba8, w: f32, h: f32, bordered: bool) -> gpui::Div {
         .bg(hsla(color))
 }
 
-/// A flyout under its button, kept inside the window.
+/// A flyout under its button, kept on screen.
 fn popup(key: &str, content: AnyElement, p: &Palette) -> AnyElement {
     div()
         .absolute()
         .top(px(36.0))
         .left_0()
         .child(
-            gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(
+            sharex_ui::dismiss::popup(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(
                 div()
                     .id(SharedString::from(format!("{key}-popup")))
                     .occlude()

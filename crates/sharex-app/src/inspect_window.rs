@@ -499,7 +499,7 @@ impl InspectWindow {
                     .right_0()
                     .flex()
                     .justify_center()
-                    .child(gpui::deferred(self.window_list(p, list_keys, cx)).with_priority(3)),
+                    .child(sharex_ui::dismiss::popup(self.window_list(p, list_keys, cx)).with_priority(3)),
             );
         }
         panel(p)

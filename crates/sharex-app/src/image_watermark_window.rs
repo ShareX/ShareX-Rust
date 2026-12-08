@@ -687,10 +687,10 @@ impl ImageWatermarkWindow {
         if let Some((open, picker, _)) = &self.picker
             && *open == which
         {
-            // Kept inside the window, as Avalonia's flyout moves to stay on screen.
+            // Kept on screen, as Avalonia's flyout moves to stay on screen.
             color = color.child(
                 div().absolute().top(px(36.0)).left_0().child(
-                    gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(
+                    sharex_ui::dismiss::popup(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(
                         div()
                             .id(SharedString::from(format!("{}-popup", which.key())))
                             .occlude()

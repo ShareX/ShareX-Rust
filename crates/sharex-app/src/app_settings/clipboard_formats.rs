@@ -488,7 +488,7 @@ impl ClipboardFormatsPage {
                 d.child(sharex_ui::dismiss::window_layer("clipboard-format-menu-dismiss", sharex_ui::dismiss::Kind::ContextMenu, 4, viewport, move |_, cx| {
                     let _ = close_menu.update(cx, |this, cx| this.close_menu(cx));
                 }))
-                .child(gpui::deferred(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(5))
+                .child(sharex_ui::dismiss::popup(gpui::anchored().position(position).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(5))
             });
         gpui::deferred(gpui::anchored().position(point(px(0.0), px(0.0))).child(scrim)).with_priority(3).into_any_element()
     }

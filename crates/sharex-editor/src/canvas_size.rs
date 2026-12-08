@@ -308,7 +308,7 @@ impl EditorView {
         );
         let color_button = match picker_open {
             Some(picker) => color_button.child(
-                gpui::deferred(
+                sharex_ui::dismiss::popup(
                     div()
                         .absolute()
                         .bottom(px(40.0))

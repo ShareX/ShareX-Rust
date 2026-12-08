@@ -8,7 +8,7 @@ use sharex_ui::tooltip::TooltipExt as _;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     AnyElement, AppContext, Context, Entity, Focusable, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, anchored,
-    deferred, div, prelude::FluentBuilder, px,
+    div, prelude::FluentBuilder, px,
 };
 use sharex_icons::pixel_editor as icons;
 use sharex_l10n::{pixel_editor as s, tr};
@@ -233,7 +233,7 @@ impl PixelEditorWindow {
                     .on_click(cx.listener(|v, _, _, cx| v.open_preset_menu(cx))),
             )
             .when_some(self.options_bar.preset_menu.clone(), |d, menu| {
-                d.child(div().absolute().top(px(30.0)).left_0().child(deferred(anchored().snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
+                d.child(div().absolute().top(px(30.0)).left_0().child(sharex_ui::dismiss::popup(anchored().snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
             });
         let built: Vec<AnyElement> = items.into_iter().enumerate().map(|(i, item)| self.option_element(i, item, accent, window, cx)).collect();
         let left_scroll = sharex_ui::focus::keyed_scroll("px-options-left", window, cx);
@@ -270,7 +270,7 @@ impl PixelEditorWindow {
             .child(left)
             .child(div().flex_none().ml(px(12.0)).flex().items_center().gap(px(6.0)).children(toggles))
             .when_some(self.options_bar.brush_menu.clone(), |d, (at, menu)| {
-                d.child(div().absolute().top_0().left_0().child(deferred(anchored().position(at).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
+                d.child(div().absolute().top_0().left_0().child(sharex_ui::dismiss::popup(anchored().position(at).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
             })
     }
 
@@ -524,7 +524,7 @@ impl PixelEditorWindow {
             });
             // Under the box, from its outer left edge (`Placement.Bottom`): an absolute child sits inside the box's 1px
             // border, so -1 and 21 (an `anchored` in a flex row would start where the row puts it).
-            div().absolute().top(px(21.0)).left(px(-1.0)).child(deferred(
+            div().absolute().top(px(21.0)).left(px(-1.0)).child(sharex_ui::dismiss::popup(
                 anchored().snap_to_window_with_margin(px(4.0)).child(
                     div()
                         .id(("px-combo-list", i))

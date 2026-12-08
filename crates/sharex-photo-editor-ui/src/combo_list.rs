@@ -158,7 +158,7 @@ pub(crate) fn combo<V: 'static>(spec: Combo, width: Rc<Cell<f32>>, set_open: Set
             .children(rows);
         let list = sharex_ui::scroll_bar::ScrollBarExt::vertical_scroll_bar(div().relative().w_full().flex().child(rows), &scroll, cx);
         div().absolute().top(px(21.0)).left(px(-1.0)).child(
-            gpui::deferred(
+            sharex_ui::dismiss::popup(
                 gpui::anchored().snap_to_window_with_margin(px(4.0)).child(
                     div()
                         .id(ElementId::Name(format!("{key}-popup").into()))

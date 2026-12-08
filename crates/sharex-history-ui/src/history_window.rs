@@ -1880,7 +1880,7 @@ impl Render for HistoryView {
                         let _ = e.update(cx, |v, cx| v.close_overlays(cx));
                     }
                 }))
-                .child(gpui::deferred(gpui::anchored().position(pos).child(menu)).with_priority(3))
+                .child(sharex_ui::dismiss::popup(gpui::anchored().position(pos).child(menu)).with_priority(3))
             })
             .children(modal)
             // A message box over the window, where the system does not disable it: the window takes no clicks.

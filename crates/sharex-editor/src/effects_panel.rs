@@ -797,7 +797,7 @@ impl EditorView {
                     let mut combo = div().relative().child(sharex_ui::combo::keyboard(trigger, &nav, keys, p, window, cx));
                     if open {
                         let list = sharex_ui::form::combo_list(("effect-choice-list", i), labels, selected, 250.0, nav.read(cx).list(), p, move |c, w, cx| select(c, w, cx));
-                        combo = combo.child(div().absolute().top(px(42.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)));
+                        combo = combo.child(div().absolute().top(px(42.0)).left_0().child(sharex_ui::dismiss::popup(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)));
                     }
                     div().flex().flex_col().gap(px(4.0)).mb(px(10.0)).child(div().h(px(LABEL_HEIGHT)).child(label)).child(combo).into_any_element()
                 }
@@ -819,7 +819,7 @@ impl EditorView {
                             let _ = close.update(cx, |this, cx| this.close_effect_picker(cx));
                         }));
                         swatch = swatch.child(
-                            gpui::deferred(
+                            sharex_ui::dismiss::popup(
                                 div().absolute().top(px(44.0)).left_0().child(
                                     div()
                                         .id("effect-color-popup")

@@ -338,8 +338,10 @@ impl OptionsWindow {
         if let Some((open, picker, _)) = &self.picker
             && *open == target
         {
+            // No dismiss layer closes it, so a press the window cannot see closes it here.
+            let view = cx.entity().downgrade();
             el = el.child(
-                gpui::deferred(
+                sharex_ui::dismiss::popup_closed_by(
                     div().absolute().top(px(44.0)).right_0().child(
                         div()
                             .id(SharedString::from(format!("{id}-popup")))
@@ -351,6 +353,12 @@ impl OptionsWindow {
                             .p(px(8.0))
                             .child(picker.clone()),
                     ),
+                    move |_, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.picker = None;
+                            cx.notify();
+                        });
+                    },
                 )
                 .with_priority(3),
             );

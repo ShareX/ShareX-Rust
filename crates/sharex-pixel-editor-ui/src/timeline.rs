@@ -377,7 +377,7 @@ impl PixelEditorWindow {
             .child(top)
             .child(grid)
             .when_some(menu, |d, (at, menu)| {
-                d.child(div().absolute().top_0().left_0().child(gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
+                d.child(div().absolute().top_0().left_0().child(sharex_ui::dismiss::popup(gpui::anchored().position(at).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
             })
             .into_any_element()
     }

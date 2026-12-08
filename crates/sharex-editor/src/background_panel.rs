@@ -610,12 +610,12 @@ impl EditorView {
         let mut mode_combo = div().relative().mb(px(12.0)).child(sharex_ui::combo::keyboard(trigger, &nav, keys, p, window, cx));
         if self.background.mode_open {
             let list = sharex_ui::form::combo_list("bg-mode-list", labels, mode, 250.0, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
-            mode_combo = mode_combo.child(div().absolute().top(px(34.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)));
+            mode_combo = mode_combo.child(div().absolute().top(px(34.0)).left_0().child(sharex_ui::dismiss::popup(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(list)).with_priority(3)));
         }
 
         let picker_for = |t: ColorTarget| self.background.picker.as_ref().filter(|(pt, ..)| *pt == t).map(|(_, e, _)| e.clone());
         let popup = |picker: Entity<ColorPicker>| {
-            gpui::deferred(
+            sharex_ui::dismiss::popup(
                 div().absolute().top(px(44.0)).left_0().child(
                     div().id("bg-color-popup").occlude().bg(hsla(p.background_panel)).border_1().border_color(hsla(p.border)).rounded(px(8.0)).p(px(4.0)).child(picker),
                 ),

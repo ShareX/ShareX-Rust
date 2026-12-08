@@ -182,7 +182,7 @@ impl EditorView {
         }
         if let Some((picker, _)) = &n.picker {
             color_button = color_button.child(
-                gpui::deferred(
+                sharex_ui::dismiss::popup(
                     div().absolute().top(px(44.0)).left_0().child(
                         div().id("new-image-color-popup").occlude().bg(hsla(p.control_background)).border_1().border_color(hsla(p.border)).rounded(px(4.0)).p(px(8.0)).child(picker.clone()),
                     ),

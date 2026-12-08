@@ -187,7 +187,7 @@ impl PixelEditorWindow {
                 .child(menu_keys::header_label(tr(key), underlines, text, window, cx))
                 .when_some(open.as_ref().filter(|(o, _)| *o == i).map(|(_, menu)| menu.clone()), |d, menu| {
                     // The menu's top left on the header's bottom left.
-                    d.child(div().absolute().top(px(m::MENU_HEADER_HEIGHT)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
+                    d.child(div().absolute().top(px(m::MENU_HEADER_HEIGHT)).left_0().child(sharex_ui::dismiss::popup(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
                 })
         });
         // The menu bar holds the keyboard while a header has it (`Menu > MenuItem` focused), so the keys come through

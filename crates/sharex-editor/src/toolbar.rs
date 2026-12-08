@@ -5,7 +5,7 @@ use crate::font_picker::{FontFamilyPicker, FontPickerEvent, FontSizeEvent, FontS
 use crate::toolbar_items::{ItemKind, ToolbarLayout};
 use crate::tools::{self, ToolbarItem};
 use gpui::{
-    deferred, div, AnimationExt as _, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    div, AnimationExt as _, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use sharex_annotate::{
@@ -1082,7 +1082,7 @@ fn close_layer<H: ToolbarHost>(id: &'static str, viewport: Viewport, cx: &mut Co
 }
 
 fn popup_surface(content: impl IntoElement, p: &sharex_theme::Palette) -> impl IntoElement {
-    deferred(
+    sharex_ui::dismiss::popup(
         div()
             .absolute()
             .top(px(44.0))
@@ -1573,7 +1573,7 @@ fn shadow_options<H: ToolbarHost>(host: &H, viewport: Viewport, p: &sharex_theme
     // `Placement="Bottom"`: centred under the button, 4px below it.
     let top = metrics().button() + 4.0;
     popup_anchor().child(close_layer("shadow-dismiss", viewport, cx)).child(
-        deferred(
+        sharex_ui::dismiss::popup(
             div().absolute().top(px(top)).left_0().right_0().flex().justify_center().child(panel).with_animation(
                 "shadow-options-open",
                 gpui::Animation::new(std::time::Duration::from_millis(180)).with_easing(gpui::ease_out_quint()),

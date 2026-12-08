@@ -395,7 +395,7 @@ fn editor_overlay(t: Target, state: &Entity<NotificationButtonsState>, window: &
                         size,
                         move |_, cx| update_editor(&close_state, cx, |e| e.add_menu = None),
                     ))
-                    .child(gpui::deferred(gpui::anchored().position(at).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(6))
+                    .child(sharex_ui::dismiss::popup(gpui::anchored().position(at).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(6))
                 }),
         ),
     )

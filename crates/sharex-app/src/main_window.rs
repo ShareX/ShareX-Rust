@@ -812,29 +812,9 @@ impl MainWindow {
                 if *open_index == index {
                     // `PlacementMode.RightEdgeAlignedTop`: the menu's top-left at the button's top-right, past the
                     // window where it doesn't fit in it, as Avalonia's popup is a window of its own.
-                    let mut placed = gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.view());
-                    if let NavFlyout::Grid(_) = menu {
-                        // A menu closes itself on a press the window doesn't see; the Tools grid is closed from here.
-                        let entity = cx.entity().downgrade();
-                        placed = placed.child(
-                            gpui::canvas(
-                                |_, _, _| {},
-                                move |_, _, window, _| {
-                                    let entity = entity.clone();
-                                    sharex_ui::dismiss::close_on_press_outside_window(window, move |_, cx| {
-                                        let _ = entity.update(cx, |v, cx| {
-                                            v.flyout = None;
-                                            cx.notify();
-                                        });
-                                    });
-                                },
-                            )
-                            .absolute()
-                            .size_0(),
-                        );
-                    }
-                    wrapper = wrapper
-                        .child(div().absolute().top_0().right_0().child(sharex_ui::dismiss::beyond(gpui::deferred(placed)).with_priority(3)));
+                    // A menu closes itself on a press the window doesn't see; the Tools grid closes with its dismiss layer.
+                    let placed = gpui::anchored().snap_to_window_with_margin(px(4.0)).child(menu.view());
+                    wrapper = wrapper.child(div().absolute().top_0().right_0().child(sharex_ui::dismiss::popup(placed).with_priority(3)));
                 }
             }
             panel = panel.child(wrapper);
@@ -1303,7 +1283,7 @@ impl Render for MainWindow {
                         cx.notify();
                     })
                 }))
-                .child(sharex_ui::dismiss::beyond(gpui::deferred(place.apply(gpui::anchored()).snap_to_window_with_margin(px(4.0)).child(menu))).with_priority(3))
+                .child(sharex_ui::dismiss::popup(place.apply(gpui::anchored()).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(3))
             })
             .children(self.message.clone().map(|text| {
                 div().absolute().bottom(px(20.0)).left_0().right_0().flex().justify_center().child(

@@ -1172,7 +1172,7 @@ impl Render for StatsView {
             .child(page)
             .vertical_scroll_bar(&scroll, cx)
             .when_some(tooltip, |d, (pos, view)| {
-                d.child(gpui::deferred(gpui::anchored().position(pos + point(px(0.0), px(sharex_ui::tooltip::POINTER_OFFSET))).child(view)).with_priority(4))
+                d.child(sharex_ui::dismiss::popup(gpui::anchored().position(pos + point(px(0.0), px(sharex_ui::tooltip::POINTER_OFFSET))).child(view)).with_priority(4))
             })
     }
 }

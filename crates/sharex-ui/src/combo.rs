@@ -589,8 +589,9 @@ impl gpui::Element for OverBars {
     fn paint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), _: &mut Window, _: &mut App) {}
 }
 
-/// Where an open drop-down goes, in window coordinates, for a box at `anchor` and a list of `size` in a window of
-/// `viewport`: Fluent's `ComboBox` popup is `Placement="Bottom"` with Avalonia's default constraint adjustment
+/// Where an open drop-down goes, in window coordinates, for a box at `anchor` and a list of `size` in `area`: the
+/// screen's work area when the list is drawn past its window ([`crate::dismiss::popup`]), else the window. Fluent's
+/// `ComboBox` popup is `Placement="Bottom"` with Avalonia's default constraint adjustment
 /// (`ManagedPopupPositioner.Calculate`, Avalonia 12.2.0):
 /// - centred under the box (anchor and gravity `Bottom`), its top on the box's bottom edge;
 /// - slid sideways into the bounds where it sticks out;
@@ -598,31 +599,32 @@ impl gpui::Element for OverBars {
 ///   box, as far as it has to;
 /// - never past the bounds' top (a list taller than the bounds is made as tall as them, [`drop_down`]).
 ///
-/// The reference's bounds are the screen's work area, since its popup is a window of its own; a GPUI list is drawn in
-/// its window, so the window's are used (D071 in `DIFFERENCES.md`).
+/// The reference's bounds are the screen's work area, since its popup is a window of its own; where GPUI Fast can't
+/// draw the list past its window (macOS, Wayland's own placement aside), the window's are used (D071 in
+/// `DIFFERENCES.md`).
 ///
 /// The popup window goes to the whole device pixel at or before that point (`ManagedPopupPositionerPopupImplHelper.
 /// MoveAndResize` makes a `PixelPoint` with `(int)`), so a list centred at a half pixel lands on the pixel to its left
 /// or above it, at `scale` device pixels a pixel: GPUI would round it the other way (#975 row 11: a 403px list under
 /// a 250px box at x 479 is at 402 in C#).
-pub fn place_drop_down(anchor: Bounds<Pixels>, size: gpui::Size<Pixels>, viewport: gpui::Size<Pixels>, scale: f32) -> gpui::Point<Pixels> {
+pub fn place_drop_down(anchor: Bounds<Pixels>, size: gpui::Size<Pixels>, area: Bounds<Pixels>, scale: f32) -> gpui::Point<Pixels> {
     let (w, h) = (size.width, size.height);
     let mut x = anchor.origin.x + (anchor.size.width - w) / 2.0;
-    x = x.max(px(0.0));
-    if x + w > viewport.width {
-        x = (viewport.width - w).max(px(0.0));
+    x = x.max(area.left());
+    if x + w > area.right() {
+        x = (area.right() - w).max(area.left());
     }
     let mut y = anchor.bottom();
-    if y + h > viewport.height {
+    if y + h > area.bottom() {
         let above = anchor.top() - h;
-        if above >= px(0.0) {
+        if above >= area.top() {
             y = above;
         }
     }
-    if y + h > viewport.height {
-        y = viewport.height - h;
+    if y + h > area.bottom() {
+        y = area.bottom() - h;
     }
-    gpui::point(popup_pixel(x, scale), popup_pixel(y.max(px(0.0)), scale))
+    gpui::point(popup_pixel(x, scale), popup_pixel(y.max(area.top()), scale))
 }
 
 /// `v` on the whole device pixel at or before it, as Avalonia places a popup window (see [`place_drop_down`]). A
@@ -633,10 +635,10 @@ fn popup_pixel(v: Pixels, scale: f32) -> Pixels {
 }
 
 /// Adds a combo box's open `list` to `wrapper`, the element that holds the closed box as its first child: the list is
-/// placed as the reference places it ([`place_drop_down`]) from the box's bounds, and drawn over the window at
-/// `priority`. It is at least as wide as `wrapper` (Fluent binds the popup's `MinWidth` to the combo's width: keep the
-/// wrapper as wide as the box) and at most as tall and as wide as the window (`ManagedPopupPositioner`'s `ResizeY` and
-/// `ResizeX`). A caller that wraps the scrolling list in an element of its own makes that wrapper a flex column that can
+/// placed as the reference places it ([`place_drop_down`]) from the box's bounds, and drawn at `priority` past the
+/// window where it doesn't fit in it ([`crate::dismiss::popup`]). It is at least as wide as `wrapper` (Fluent binds the
+/// popup's `MinWidth` to the combo's width: keep the wrapper as wide as the box) and at most as tall and as wide as the
+/// screen's work area, or the window where it is drawn in it (`ManagedPopupPositioner`'s `ResizeY` and `ResizeX`). A caller that wraps the scrolling list in an element of its own makes that wrapper a flex column that can
 /// shrink ([`shrinkable`]), so the list inside it is shortened too (#758).
 /// Makes an element that wraps a drop-down's scrolling list able to shrink to the window ([`with_drop_down`]): a flex
 /// column with no minimum height, so the list inside it (a scrolling element, whose minimum height is 0) takes what is
@@ -650,7 +652,7 @@ pub fn with_drop_down(wrapper: gpui::Div, list: impl IntoElement, priority: usiz
     let seen = anchor.clone();
     wrapper
         .on_children_prepainted(move |children, _, _| seen.set(children.first().copied()))
-        .child(gpui::deferred(DropDown { list: Some(list.into_any_element()), child: None, anchor }).with_priority(priority))
+        .child(crate::dismiss::popup(DropDown { list: Some(list.into_any_element()), child: None, anchor }).with_priority(priority))
 }
 
 struct DropDown {
@@ -660,22 +662,29 @@ struct DropDown {
     anchor: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
 }
 
+/// The area a drop-down went by when it was last drawn, kept from frame to frame: the screen's work area once it is
+/// drawn past its window (`Window::beyond_window_area`, known only as it prepaints), else `None` for the window.
+#[derive(Clone, Copy, Default)]
+struct DropDownRoom(Option<Bounds<Pixels>>);
+
 impl gpui::Element for DropDown {
     type RequestLayoutState = gpui::LayoutId;
     type PrepaintState = ();
 
     fn id(&self) -> Option<ElementId> {
-        None
+        Some("drop-down".into())
     }
 
     fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
         None
     }
 
-    fn request_layout(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, gpui::LayoutId) {
+    fn request_layout(&mut self, id: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, gpui::LayoutId) {
         let list = self.list.take().unwrap_or_else(|| div().into_any_element());
-        // A flex column, so the list (a scrolling element, whose automatic minimum height is 0) shrinks to the window.
-        let viewport = window.viewport_size();
+        // A flex column, so the list (a scrolling element, whose automatic minimum height is 0) shrinks to the area it
+        // went by in the last frame: the screen past the window, else the window.
+        let room = id.and_then(|id| window.with_element_state::<DropDownRoom, _>(id, |state, _| { let state = state.unwrap_or_default(); (state.0, state) }));
+        let viewport = room.map_or(window.viewport_size(), |room| room.size);
         let mut child = div()
             .absolute()
             .top_0()
@@ -693,11 +702,20 @@ impl gpui::Element for DropDown {
         (window.request_layout(style, [child_id], cx), child_id)
     }
 
-    fn prepaint(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, child_id: &mut gpui::LayoutId, window: &mut Window, cx: &mut App) {
+    fn prepaint(&mut self, id: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, child_id: &mut gpui::LayoutId, window: &mut Window, cx: &mut App) {
         let Some(child) = self.child.as_mut() else { return };
+        // Drawn past the window, the list goes by the screen; a change lays it out again, as tall as that allows.
+        let room = crate::dismiss::beyond_window_area(window);
+        if let Some(id) = id {
+            let was = window.with_element_state::<DropDownRoom, _>(id, |state, _| (state.unwrap_or_default().0, DropDownRoom(room)));
+            if was != room {
+                window.defer(cx, |window, _| window.refresh());
+            }
+        }
         let laid_out = window.layout_bounds(*child_id);
         let anchor = self.anchor.get().unwrap_or(bounds);
-        let target = place_drop_down(anchor, laid_out.size, window.viewport_size(), window.scale_factor());
+        let area = room.unwrap_or_else(|| Bounds::new(gpui::Point::default(), window.viewport_size()));
+        let target = place_drop_down(anchor, laid_out.size, area, window.scale_factor());
         let offset = window.pixel_snap_point(target - laid_out.origin);
         window.with_element_offset(offset, |window| child.prepaint(window, cx));
     }
@@ -790,7 +808,7 @@ mod tests {
     }
 
     fn at_scale(anchor: Bounds<Pixels>, w: f32, h: f32, scale: f32) -> (f32, f32) {
-        let p = place_drop_down(anchor, gpui::size(px(w), px(h)), gpui::size(px(966.0), px(759.0)), scale);
+        let p = place_drop_down(anchor, gpui::size(px(w), px(h)), b(0.0, 0.0, 966.0, 759.0), scale);
         (f32::from(p.x), f32::from(p.y))
     }
 
@@ -978,5 +996,52 @@ mod tests {
         // A selection past the items highlights nothing.
         assert_eq!(s.sync(true, Some(9), 6), None);
         assert_eq!(s.highlight, None);
+    }
+
+    /// A window with a 100px box near its bottom and, while open, its 300px drop-down over a dismiss layer that closes
+    /// it, as the app's combo boxes draw them.
+    struct DropDownHost {
+        open: Rc<std::cell::Cell<bool>>,
+    }
+
+    impl gpui::Render for DropDownHost {
+        fn render(&mut self, window: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            crate::border::set_scale(window);
+            let open = self.open.clone();
+            let mut root = div().size_full();
+            let mut combo = div().absolute().left(px(50.0)).top(px(90.0)).w(px(100.0)).child(div().h(px(20.0)));
+            if open.get() {
+                let list = div().debug_selector(|| "drop-down-list".into()).h(px(300.0)).bg(gpui::white());
+                combo = with_drop_down(combo, list, 3);
+                root = root.child(crate::dismiss::layer(crate::dismiss::Kind::Popup, 2, move |window, _| {
+                    open.set(false);
+                    window.refresh();
+                }));
+            }
+            root.child(combo)
+        }
+    }
+
+    /// A drop-down taller than the room under its box in a small window opens under the box past the window's bottom
+    /// edge, where the screen has room, as C#'s popup does (D071); a press the window can't see closes it through its
+    /// dismiss layer.
+    #[gpui::test]
+    fn a_drop_down_opens_past_a_small_window_and_closes_on_a_press_elsewhere(cx: &mut gpui::TestAppContext) {
+        let open = Rc::new(std::cell::Cell::new(true));
+        let host_open = open.clone();
+        let window = cx.open_window(gpui::size(px(200.0), px(120.0)), move |_, _| DropDownHost { open: host_open });
+        let mut cx = gpui::VisualTestContext::from_window(window.into(), cx);
+        // The screen around the window, which starts 500px in from its left and top.
+        cx.update(|window, _| window.simulate_popup_room(Some(Bounds::new(gpui::point(px(-500.0), px(-500.0)), gpui::size(px(1920.0), px(1080.0))))));
+        for _ in 0..2 {
+            window.update(&mut cx, |_, _, cx| cx.notify()).unwrap();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        let list = cx.debug_bounds("drop-down-list").expect("the list is drawn");
+        assert_eq!(list.origin, gpui::point(px(50.0), px(110.0)), "under the box: {list:?}");
+        assert_eq!(list.size.height, px(300.0), "as tall as it is, past the window: {list:?}");
+        cx.simulate_mouse_down(gpui::point(px(-1_000_000.0), px(-1_000_000.0)), gpui::MouseButton::Left, gpui::Modifiers::none());
+        assert!(!open.get(), "a press outside the window closes the drop-down");
     }
 }

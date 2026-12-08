@@ -1388,7 +1388,7 @@ impl SettingsView {
                 let mut wrapper = div().relative().flex().when(label.is_none(), |w| w.w_full()).child(button);
                 if let Some((open, flyout)) = &self.open_menu {
                     if *open == key {
-                        wrapper = wrapper.child(div().absolute().top(px(42.0)).left_0().child(gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(flyout.clone())).with_priority(2)));
+                        wrapper = wrapper.child(div().absolute().top(px(42.0)).left_0().child(crate::dismiss::popup(gpui::anchored().snap_to_window_with_margin(px(4.0)).child(flyout.clone())).with_priority(2)));
                     }
                 }
                 labeled(label, wrapper.into_any_element(), false)
@@ -1440,7 +1440,7 @@ impl SettingsView {
                     // page's dismiss layer.
                     wrapper = wrapper.child(
                         div().absolute().top_0().left_0().child(
-                            gpui::deferred(
+                            crate::dismiss::popup(
                                 gpui::anchored()
                                     .attach(anchor, gpui::Anchor::BottomLeft)
                                     .offset(gpui::point(px(0.0), px(4.0)))
