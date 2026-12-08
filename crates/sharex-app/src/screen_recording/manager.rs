@@ -748,10 +748,12 @@ fn start_recording(
                     crate::jobs::save_region_options(&task_for_cb, opts, cx);
                     match result {
                         sharex_region::RegionResult::Captured { rect, window, .. } => {
+                            // `TaskMetadata.UpdateInfo(selection.WindowInfo)`: the window's title and its process's
+                            // name, which Region Capture's window list leaves out (as for an image region capture).
                             let meta = match window {
                                 Some(w) => TaskMetadata {
                                     window_title: Some(w.title),
-                                    process_name: Some(w.app_name),
+                                    process_name: Some(region_window_process(w.app_name, w.pid)),
                                     ..Default::default()
                                 },
                                 None => TaskMetadata::default(),
@@ -822,6 +824,17 @@ fn start_recording(
             );
         }
     }
+}
+
+/// The process name of the window a region was selected on: Region Capture's window list leaves it empty on
+/// Windows, so it is looked up from the window's process (`WindowInfo.ProcessName`), as `jobs` does for images.
+/// Without it the file name keeps `%pn` (`NameFormatPatternActiveWindow` is chosen for the window's title).
+fn region_window_process(app_name: String, pid: u32) -> String {
+    region_window_process_with(app_name, pid, sharex_capture::process_name)
+}
+
+fn region_window_process_with(app_name: String, pid: u32, lookup: impl Fn(u32) -> String) -> String {
+    if app_name.is_empty() { lookup(pid) } else { app_name }
 }
 
 fn continue_after_selection(
@@ -1358,6 +1371,18 @@ mod tests {
     use sharex_record::FakeRecorder;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn a_region_on_a_window_names_the_recording_after_its_process() {
+        // Region Capture's window list on Windows leaves the process name empty.
+        let process = region_window_process_with(String::new(), 42, |pid| if pid == 42 { "powershell".into() } else { String::new() });
+        assert_eq!(process, "powershell");
+        assert_eq!(region_window_process_with("notepad".into(), 42, |_| unreachable!()), "notepad");
+        let meta = TaskMetadata { window_title: Some("cf-rec-testwin".into()), process_name: Some(process), ..Default::default() };
+        let mut config = sharex_core::settings::ApplicationConfig::default();
+        let name = task_helpers::get_file_name(&mut config, &TaskSettings::default(), Some("mp4"), &meta);
+        assert!(name.starts_with("powershell_") && name.ends_with(".mp4"), "{name}");
+    }
 
     fn temp_dir(label: &str) -> PathBuf {
         let id = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
