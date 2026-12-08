@@ -402,6 +402,8 @@ fn closing(window: &mut Window, cx: &mut App) -> bool {
     store_bounds(normal_bounds(window), cx);
     if crate::tray::is_active(cx) {
         crate::platform::set_window_visible(window, false, cx);
+        // Hidden, not closed, so the trim after a close is scheduled here.
+        crate::idle_trim::schedule(cx);
         let state = AppState::get_mut(cx);
         if state.config.first_time_minimize_to_tray {
             state.config.first_time_minimize_to_tray = false;

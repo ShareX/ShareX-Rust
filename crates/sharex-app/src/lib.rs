@@ -47,6 +47,7 @@ pub mod hotkey_snippets;
 pub mod hotkeys;
 pub mod icon_converter_window;
 pub mod icon_pack_prompt;
+mod idle_trim;
 pub mod image_combiner_window;
 pub mod auto_capture_window;
 pub mod background_remover_window;
@@ -830,6 +831,8 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
     if AppState::get(cx).config.actions_toolbar_run_at_startup {
         actions_toolbar::show(cx);
     }
+    // Windows: the memory ShareX doesn't use is given back once it waits in the tray.
+    idle_trim::init(cx);
     // From here on a second launch's arguments run in this instance (`SingleInstanceCommandRouter.MarkReady`).
     start_forwarded_args_loop(FORWARDED_ARGS.1.clone(), cx);
 }

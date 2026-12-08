@@ -32,6 +32,17 @@ pub use no_accent::*;
 /// Asks the system to start ShareX again after an update or a restart closed it: Windows only, as in the reference.
 pub fn register_restart_after_update_or_reboot() {}
 
+/// The working set is trimmed on Windows only: macOS has no call for it, and on Linux `malloc_trim` would be a different
+/// change (giving freed heap back), not measured yet.
+pub const TRIMS_WORKING_SET: bool = false;
+
+pub fn trim_working_set() {}
+
+/// Not asked outside Windows ([`TRIMS_WORKING_SET`]).
+pub fn has_visible_window() -> bool {
+    true
+}
+
 /// The taskbar button's progress: nothing outside Windows, as in the reference.
 pub fn set_taskbar_progress(_native_handle: isize, _progress: super::TaskbarProgress) {}
 
