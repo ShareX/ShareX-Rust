@@ -258,6 +258,15 @@ pub fn init(cx: &mut App) {
 
     match selected {
         SelectedBackend::GlobalHotkey => {
+            // The handler wakes the task only when a hotkey arrives. Polling the crate's channel every 30 ms instead
+            // woke the main thread and two thread-pool threads about 170 times a second while ShareX sat idle in the
+            // tray: 87% of its idle CPU (measured on Windows, 9.6 against 1.25 Mcycles/s). It's set before any hotkey
+            // is registered: the crate keeps the first handler it sees, and an event sent before this (X11 sends from
+            // its own thread) would fix it to none, leaving the events in a channel nothing reads.
+            let (tx, rx) = async_channel::unbounded::<GlobalHotKeyEvent>();
+            GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+                let _ = tx.try_send(event);
+            }));
             let manager = match GlobalHotKeyManager::new() {
                 Ok(m) => m,
                 Err(e) => {
@@ -277,14 +286,6 @@ pub fn init(cx: &mut App) {
                 compositor: profile.compositor.clone(),
             });
             register_all(cx);
-
-            // The handler wakes the task only when a hotkey arrives. Polling the crate's channel every 30 ms instead
-            // woke the main thread and two thread-pool threads about 170 times a second while ShareX sat idle in the
-            // tray: 87% of its idle CPU (measured on Windows, 9.6 against 1.25 Mcycles/s).
-            let (tx, rx) = async_channel::unbounded::<GlobalHotKeyEvent>();
-            GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-                let _ = tx.try_send(event);
-            }));
             cx.spawn(async move |cx| {
                 while let Ok(event) = rx.recv().await {
                     if event.state != HotKeyState::Pressed {
