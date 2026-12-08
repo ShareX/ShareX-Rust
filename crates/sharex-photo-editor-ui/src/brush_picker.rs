@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{
-    canvas, deferred, div, prelude::FluentBuilder, px, AnyElement, Context, Corners, ElementId, InteractiveElement, IntoElement, ParentElement, RenderImage,
+    canvas, div, prelude::FluentBuilder, px, AnyElement, Context, Corners, ElementId, InteractiveElement, IntoElement, ParentElement, RenderImage,
     StatefulInteractiveElement, Styled, Window,
 };
 use sharex_icons::photo_editor as icons;
@@ -304,7 +304,7 @@ impl PhotoEditorWindow {
             );
         let focus = self.options.brush.focus.get_or_insert_with(|| cx.focus_handle()).clone();
         div().absolute().top_full().left_0().child(
-            deferred(
+            sharex_ui::dismiss::popup(
                 gpui::anchored().snap_to_window_with_margin(px(4.0)).child(
                     // A popup with tab stops: their focus adorners are painted over it.
                     sharex_ui::focus::layer(4, div())

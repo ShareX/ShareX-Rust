@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
-    canvas, deferred, div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, CursorStyle, ElementId, Entity, Focusable, InteractiveElement, IntoElement,
+    canvas, div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, CursorStyle, ElementId, Entity, Focusable, InteractiveElement, IntoElement,
     MouseButton, MouseMoveEvent, MouseUpEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
 use sharex_icons::photo_editor as icons;
@@ -205,7 +205,7 @@ impl PhotoEditorWindow {
                     .absolute()
                     .inset_0()
                     .child(sharex_ui::flyout::dismiss_layer(sharex_ui::dismiss::Kind::ContextMenu, close))
-                    .child(deferred(gpui::anchored().position(*at).snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(4))
+                    .child(sharex_ui::dismiss::popup(gpui::anchored().position(*at).snap_to_window_with_margin(px(4.0)).child(menu.clone())).with_priority(4))
                     .into_any_element(),
             );
         }
@@ -399,7 +399,7 @@ impl PhotoEditorWindow {
                         .absolute()
                         .top_full()
                         .left_1_2()
-                        .child(deferred(gpui::anchored().anchor(gpui::Anchor::TopCenter).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)),
+                        .child(sharex_ui::dismiss::popup(gpui::anchored().anchor(gpui::Anchor::TopCenter).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)),
                 )
             })
             .into_any_element()
@@ -839,7 +839,7 @@ impl PhotoEditorWindow {
                 cx,
             );
             div().absolute().top_full().right_0().child(
-                deferred(
+                sharex_ui::dismiss::popup(
                     gpui::anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(px(4.0)).child(
                         div()
                             .id(ElementId::Name(format!("{key}-flyout").into()))

@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
-    StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Window, anchored, canvas, div, prelude::FluentBuilder, px,
 };
 use sharex_icons::pixel_editor as icons;
 use sharex_l10n::{Key, pixel_editor as s, tr};
@@ -487,7 +487,7 @@ impl PixelEditorWindow {
             .child(list)
             .child(bar)
             .children(tracking)
-            .when_some(self.layers_panel.menu.clone(), |d, (at, menu)| d.child(div().absolute().top_0().left_0().child(deferred(anchored().position(at).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4))))
+            .when_some(self.layers_panel.menu.clone(), |d, (at, menu)| d.child(div().absolute().top_0().left_0().child(sharex_ui::dismiss::popup(anchored().position(at).snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4))))
             .into_any_element()
     }
 }

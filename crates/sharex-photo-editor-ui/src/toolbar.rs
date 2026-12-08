@@ -6,7 +6,7 @@ use sharex_ui::border::ScaledBorder;
 use std::time::Duration;
 
 use gpui::{
-    anchored, canvas, deferred, div, fill, point, prelude::FluentBuilder, px, size, AnyElement, AppContext, Bounds, Context, Entity,
+    anchored, canvas, div, fill, point, prelude::FluentBuilder, px, size, AnyElement, AppContext, Bounds, Context, Entity,
     InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_icons::photo_editor as icons;
@@ -317,7 +317,7 @@ impl PhotoEditorWindow {
             .child(button)
             .when_some(open, |d, menu| {
                 // `PlacementMode.RightEdgeAlignedTop` on the button, which is centred in its cell.
-                d.child(div().absolute().top(px((CELL.1 - BUTTON.1) / 2.0)).left(px((CELL.0 + BUTTON.0) / 2.0)).child(deferred(anchored().snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
+                d.child(div().absolute().top(px((CELL.1 - BUTTON.1) / 2.0)).left(px((CELL.0 + BUTTON.0) / 2.0)).child(sharex_ui::dismiss::popup(anchored().snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
             })
             .into_any_element()
     }

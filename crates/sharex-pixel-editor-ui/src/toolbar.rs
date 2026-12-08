@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, StatefulInteractiveElement,
-    Styled, Window, anchored, canvas, deferred, div, fill, point, prelude::FluentBuilder, px, size, Bounds,
+    Styled, Window, anchored, canvas, div, fill, point, prelude::FluentBuilder, px, size, Bounds,
 };
 use sharex_icons::pixel_editor as icons;
 use sharex_l10n::{pixel_editor as s, tr};
@@ -225,7 +225,7 @@ impl PixelEditorWindow {
             .child(button)
             .when_some(open, |d, menu| {
                 // `PlacementMode.RightEdgeAlignedTop`.
-                d.child(div().absolute().top_0().left(px(CELL.0)).child(deferred(anchored().snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
+                d.child(div().absolute().top_0().left(px(CELL.0)).child(sharex_ui::dismiss::popup(anchored().snap_to_window_with_margin(px(4.0)).child(menu)).with_priority(4)))
             })
             .into_any_element()
     }

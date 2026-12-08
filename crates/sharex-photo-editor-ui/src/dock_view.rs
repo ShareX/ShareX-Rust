@@ -592,7 +592,7 @@ pub fn dock_menu_layer<V: DockHost>(v: &mut V, cx: &mut Context<V>) -> Option<An
                     cx.notify();
                 });
             }))
-            .child(gpui::deferred(anchored.child(menu)).with_priority(4))
+            .child(sharex_ui::dismiss::popup(anchored.child(menu)).with_priority(4))
             .into_any_element(),
     )
 }
