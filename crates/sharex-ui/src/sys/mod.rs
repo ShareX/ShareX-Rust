@@ -8,10 +8,14 @@ mod windows_thumbnail;
 mod windows_drag;
 #[cfg(windows)]
 mod windows_drop;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_os = "freebsd", target_os = "macos"))]
 mod drop_queue;
 #[cfg(target_os = "macos")]
 mod macos_drop;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod linux_drop;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod linux_drag;
 #[cfg(windows)]
 mod windows_keypad;
 #[cfg(windows)]
@@ -158,9 +162,9 @@ pub(crate) fn display_metrics(display: gpui::DisplayId, visible: gpui::Bounds<gp
     }
 }
 
-/// Whether ShareX can drag files out of a window here ([`crate::file_drag`]): Windows only. Not macOS yet, and not X11
-/// or Wayland, whose GPUI Fast platform has no drag an app can start (#422).
-pub(crate) const FILE_DRAG: bool = cfg!(windows);
+/// Whether ShareX can drag files out of a window here ([`crate::file_drag`]): Windows, X11 and Wayland; not macOS yet
+/// (#422).
+pub(crate) const FILE_DRAG: bool = cfg!(any(windows, target_os = "linux", target_os = "freebsd"));
 
 /// Whether a window with its own title bar draws its own frame too ([`crate::own_frame`]): on X11 and Wayland, as
 /// Avalonia draws the frame of a window with `ExtendClientAreaToDecorationsHint` and `WindowDecorations="BorderOnly"` on
@@ -220,7 +224,7 @@ pub(crate) fn pointer_left_window(window: &gpui::Window) -> bool {
 }
 
 /// Starts dragging `files` out of `window` with `effects`, and calls `on_end` when it is over. Windows has ShareX's own
-/// drag; GPUI Fast's Linux platform has no drag an app can start, so on X11, Wayland and macOS this does nothing and
+/// drag, X11 and Wayland ShareX's copy of GPUI Fast's Linux platform's (`linux_drag`); on macOS this does nothing and
 /// returns false.
 pub(crate) fn start_file_drag(
     window: &gpui::Window,
@@ -233,7 +237,11 @@ pub(crate) fn start_file_drag(
     {
         windows_drag::start_file_drag(window, cx, files, effects, on_end)
     }
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        linux_drag::start_file_drag(window, cx, files, effects, on_end)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
     {
         let _ = (window, cx, effects, on_end);
         log::debug!("dragging {} file(s) out of a window is not supported on this system", files.len());
@@ -242,8 +250,8 @@ pub(crate) fn start_file_drag(
 }
 
 /// Puts ShareX's drop target, which reads text as well as files, on `window` ([`crate::drop_target::register`]).
-/// Windows; macOS for text through a subclass of GPUI's window (`macos_drop`). Elsewhere, X11 and Wayland too, GPUI's
-/// file drops stay and this returns `false`: GPUI Fast's Linux platform reports dropped files only.
+/// Windows; X11 and Wayland for text through ShareX's copy of GPUI Fast's Linux platform (`linux_drop`); macOS for text
+/// through a subclass of GPUI's window (`macos_drop`). Elsewhere GPUI's file drops stay and this returns `false`.
 pub(crate) fn register_drop_target(
     window: &gpui::Window,
     cx: &mut gpui::App,
@@ -253,11 +261,15 @@ pub(crate) fn register_drop_target(
     {
         windows_drop::register_drop_target(window, cx, on_event)
     }
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        linux_drop::register_drop_target(window, cx, on_event)
+    }
     #[cfg(target_os = "macos")]
     {
         macos_drop::register_drop_target(window, cx, on_event)
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd", target_os = "macos")))]
     {
         let _ = (window, cx, on_event);
         false
@@ -270,7 +282,11 @@ pub(crate) fn file_drag_source() -> Option<gpui::WindowId> {
     {
         windows_drag::file_drag_source()
     }
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        linux_drag::file_drag_source()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
     {
         None
     }

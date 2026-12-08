@@ -79,6 +79,19 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 
+# GPUI Fast's Linux crate (`gpui-fast-linux` 0.1.22) with seven ShareX changes (docs/rust/DEPENDENCIES.md): it stays on the
+# first Wayland seat (with a second one, ShareX ignored the keyboard and mouse, #951), it hands drags with no files to
+# ShareX, for dropped text (#436) and the image dragged with it (#1255), it reads dropped file lists whole, also when the
+# drop comes before the list (#254), it lets ShareX drag files out of a window (#422), it gives X11 windows a restore
+# rectangle (#803), and it opens override-redirect X11 windows where they are asked (#1438). The fork is
+# `ShareX/gpui-fast`, branch `sharex`; `sharex/gpui-fast-linux/Cargo.toml` there is the package, versioned `0.1.22+sharex.N`.
+# Move it to each new `gpui-fast-linux` version (rebase the branch on the tag, one commit per patch). Drop a patch
+# when GPUI Fast has it; drop this whole entry once GPUI Fast fixes Zed's issue 66735, reports drops other than files and
+# reads file lists whole, has an outbound file drag on X11 that ShareX can start, reports X11 restore bounds and
+# places override-redirect windows exactly.
+[patch.crates-io]
+gpui-fast-linux = { git = "https://github.com/ShareX/gpui-fast", rev = "94661e187153f61f0b638469481dc840ed7851b8" }
+
 [profile.dev]
 # Keep workspace crates at opt-level 0 for fast incremental UI rebuilds; hot imaging/rendering workspace crates and
 # third-party dependencies are optimized below so GPUI stays responsive.

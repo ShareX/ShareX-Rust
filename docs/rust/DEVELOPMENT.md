@@ -75,8 +75,17 @@ without being passed through.
 turn of the main thread and returns a task, which cancels the window when dropped: act on the window with
 `sharex_ui::when_open`, or `sharex_ui::open_detached` when only a failure matters, never `let _ =`. A single window kept
 in a global stores its handle from the build closure (`window.window_handle().downcast()`), so a second request that
-comes before the task has finished finds it. ShareX's copy of GPUI's Linux crate (`ShareX/gpui-pre-linux`) does not
-apply to GPUI Fast, whose Linux crate is `gpui-fast-linux`, so its patches went with it: see `STATUS.md`.
+comes before the task has finished finds it.
+
+`gpui-fast-linux` is the exception to the table above: ShareX builds it, patched, from the public
+[ShareX/gpui-fast](https://github.com/ShareX/gpui-fast) (see [DEPENDENCIES.md](DEPENDENCIES.md)). Cargo fetches it
+itself, with no clone or sign-in, and its source is under `~/.cargo/git/checkouts/`. The branch `sharex` is GPUI Fast at
+the tag that `gpui-fast-linux` was published from, plus one commit per patch in `crates/gpui_linux`, a row for each in its
+`PATCHES.md`, and `sharex/gpui-fast-linux/Cargo.toml`, the package ShareX builds (version `0.1.22+sharex.N`). To change it,
+commit on `sharex`, update `PATCHES.md`, raise N, run `cargo test --manifest-path sharex/gpui-fast-linux/Cargo.toml --lib`,
+then move `rev` in the root `Cargo.toml`, `GPUI_LINUX_VERSION` in `startup_log.rs` and the lock entry in a PR of its own.
+Never push `main` or a tag of that repository: a `v*` tag starts upstream's publish workflow. To move to a new GPUI Fast
+version, rebase `sharex` onto its tag, one patch at a time.
 
 A build and its tests don't show what the app looks like, so compare screenshots of the old and the new version after
 an upgrade. With 0.12.0 everything built and passed while the text in every text box was near black on the dark theme:
