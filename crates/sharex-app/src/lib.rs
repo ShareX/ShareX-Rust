@@ -119,6 +119,8 @@ pub mod video_trimmer_window;
 pub mod watch_folders;
 pub(crate) mod window_drag;
 pub mod tray;
+#[cfg(test)]
+mod single_instance_windows;
 pub(crate) mod tray_menu;
 
 use gpui::App;

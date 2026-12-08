@@ -146,19 +146,33 @@ pub fn show(services: PhotoEditorServices, files: Vec<PathBuf>, image: Option<(i
         open_documents(handle, cx);
         return gpui::Task::ready(Ok(handle.into()));
     }
+    // The shared window is kept once it is open, a turn after this: a request in between joins the open that is
+    // pending, and brings the window forward and opens its documents in it once it is open (#1623).
+    let pending = sharex_ui::single_window::begin_awaiting("photo editor", cx, open_documents, |open_documents, handle: &WindowHandle<PhotoEditorWindow>, cx| {
+        let _ = handle.update(cx, |v, window, cx| v.bring_to_front(window, cx));
+        open_documents(*handle, cx);
+    });
+    let (pending, open_documents) = match pending {
+        Ok(pending) => pending,
+        Err(joined) => return cx.spawn(async move |_| joined.await.map(Into::into)),
+    };
     let opening = window::open(services, None, cx);
     cx.spawn(async move |cx| {
         let opened = opening.await;
-        cx.update(|cx| match opened {
-            Ok(handle) => {
-                cx.default_global::<SharedWindow>().0 = Some(handle);
-                open_documents(handle, cx);
-                Ok(handle.into())
-            }
-            Err(e) => {
-                log::error!("the Photo editor window could not be opened: {e:#}");
-                Err(e)
-            }
+        cx.update(|cx| {
+            let result = match &opened {
+                Ok(handle) => {
+                    cx.default_global::<SharedWindow>().0 = Some(*handle);
+                    open_documents(*handle, cx);
+                    Ok((*handle).into())
+                }
+                Err(e) => {
+                    log::error!("the Photo editor window could not be opened: {e:#}");
+                    Err(anyhow::anyhow!("{e:#}"))
+                }
+            };
+            pending.finish(&opened, cx);
+            result
         })
     })
 }

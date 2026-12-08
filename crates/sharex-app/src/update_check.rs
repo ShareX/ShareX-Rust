@@ -453,6 +453,13 @@ fn open_window(release: Release, opener: Opener, cx: &mut App) {
         return;
     }
     cx.global_mut::<OpenUpdateWindow>().0 = None;
+    let Some(opening) = sharex_ui::single_window::begin_with("update window", cx, move |window: &gpui::WindowHandle<UpdateWindow>, cx| {
+        if activate {
+            sharex_ui::single_window::OpenedWindow::activate(window, cx);
+        }
+    }) else {
+        return;
+    };
     // `Width="400"`, `SizeToContent="Height"`, `CanResize="False"`, `CenterScreen`: it opens at a guess and fits
     // its height to the content on the first frame.
     let bounds = sharex_ui::window_place::centered(None, size(px(WIDTH), px(300.0)), cx);
@@ -491,7 +498,7 @@ fn open_window(release: Release, opener: Opener, cx: &mut App) {
             }
         })
     });
-    sharex_ui::open_detached(opened, "update window", cx);
+    opening.detached(opened, "update window", cx);
 }
 
 /// The open update window.

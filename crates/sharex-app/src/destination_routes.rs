@@ -193,6 +193,17 @@ pub fn open_tab(tab: usize, cx: &mut App) {
     {
         return;
     }
+    // A request while the window is opening asks for its tab too, once it is open.
+    let Some(opening) = sharex_ui::single_window::begin_with("destination routes", cx, move |handle: &WindowHandle<DestinationSettingsWindow>, cx| {
+        let _ = handle.update(cx, |view, window, cx| {
+            view.tab = tab.min(TABS.len() - 1);
+            view.open_combo = None;
+            cx.notify();
+            window.activate_window();
+        });
+    }) else {
+        return;
+    };
     let bounds = sharex_ui::window_place::centered(None, gpui::size(px(1020.0), px(700.0)), cx);
     let title = SharedString::from(tr(m::MainMenuBuilder_DestinationSettings));
     let options = gpui::WindowOptions {
@@ -209,11 +220,7 @@ pub fn open_tab(tab: usize, cx: &mut App) {
         window.on_window_should_close(cx, closing);
         cx.new(|cx| DestinationSettingsWindow::new(tab.min(TABS.len() - 1), window, cx))
     });
-    sharex_ui::when_open(result, cx, |result, _| {
-        if let Err(e) = result {
-            log::error!("opening destination settings window failed: {e:#}");
-        }
-    });
+    opening.detached(result, "destination settings window", cx);
 }
 
 /// Closing the window, by its caption's close button or Escape.

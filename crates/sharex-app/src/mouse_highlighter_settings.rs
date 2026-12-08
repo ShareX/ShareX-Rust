@@ -632,6 +632,7 @@ pub fn show(cx: &mut App) {
     {
         return;
     }
+    let Some(opening) = sharex_ui::single_window::begin("mouse highlighter", cx) else { return };
     // Width 620, Height 690, MinWidth 520, MinHeight 460, CenterScreen.
     let bounds = sharex_ui::window_place::centered(None, size(px(620.0), px(690.0)), cx);
     let title = SharedString::from(format!("ShareX - {}", tr(t::MouseHighlighter_Title)));
@@ -655,11 +656,7 @@ pub fn show(cx: &mut App) {
         });
         cx.new(|_| MouseHighlighterWindow { settings, scroll: gpui::ScrollHandle::new() })
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the mouse highlighter window failed: {e:#}");
-        }
-    });
+    opening.detached(opened, "mouse highlighter window", cx);
 }
 
 #[cfg(test)]

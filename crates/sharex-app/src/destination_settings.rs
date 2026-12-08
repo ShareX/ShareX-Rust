@@ -1049,6 +1049,7 @@ pub fn open(cx: &mut App) {
     {
         return;
     }
+    let Some(opening) = sharex_ui::single_window::begin("destination settings", cx) else { return };
     let bounds = sharex_ui::window_place::centered(None, gpui::size(px(1100.0), px(760.0)), cx);
     let title = SharedString::from(tr(s::DestinationSettingsWindow_ShareX_Destination_settings));
     let options = gpui::WindowOptions {
@@ -1083,11 +1084,7 @@ pub fn open(cx: &mut App) {
         });
         cx.new(|_| DestinationSettingsRoot { view, ui })
     });
-    sharex_ui::when_open(result, cx, |result, _| {
-        if let Err(e) = result {
-            log::error!("opening destination settings window failed: {e:#}");
-        }
-    });
+    opening.detached(result, "destination settings window", cx);
 }
 
 #[cfg(test)]

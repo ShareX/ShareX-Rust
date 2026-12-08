@@ -74,6 +74,11 @@ pub fn show(providers: Vec<Provider>, cx: &mut App) {
     if let Some(handle) = cx.global_mut::<OpenRemoteStorageBrowser>().0.take() {
         let _ = handle.update(cx, |_, window, _| window.remove_window());
     }
+    // A request while the window is opening replaces it once it is open, as a request to an open one does.
+    let replacement = providers.clone();
+    let Some(opening) = sharex_ui::single_window::begin_with("remote storage browser", cx, move |_: &WindowHandle<RemoteStorageBrowserWindow>, cx| show(replacement, cx)) else {
+        return;
+    };
     let proxy = crate::upload::job_proxy(&AppState::get(cx).config);
     // 1000 x 650, at least 760 x 480, CenterScreen.
     let bounds = sharex_ui::window_place::centered(None, size(px(1000.0), px(650.0)), cx);
@@ -92,7 +97,7 @@ pub fn show(providers: Vec<Provider>, cx: &mut App) {
         cx.global_mut::<OpenRemoteStorageBrowser>().0 = window.window_handle().downcast::<RemoteStorageBrowserWindow>();
         cx.new(|cx| RemoteStorageBrowserWindow::new(providers, proxy, window, cx))
     });
-    sharex_ui::when_open(opened, cx, |opened, cx| match opened {
+    opening.when_open(opened, cx, |opened, cx| match opened {
         Ok(handle) => {
             let _ = handle.update(cx, |this, window, cx| this.browse(this.provider().root_path(), window, cx));
         }
