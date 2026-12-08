@@ -204,26 +204,27 @@ pub fn frame_region(inner: Bounds<Pixels>, border: Pixels, drop_down: Pixels) ->
     Bounds::new(inner.origin - point(border, border), size(width, inner.size.height + border * 2.0))
 }
 
-/// `PlacementMode.RightEdgeAlignedTop` against `target`, for a menu of size `menu` in a window `viewport` big that it
-/// keeps `margin` from: right of the target and level with its top. Where it doesn't fit, it goes to the other side
+/// `PlacementMode.RightEdgeAlignedTop` against `target`, for a menu of size `menu` in `area` that it keeps `margin`
+/// from (the screen's work area where the menu is drawn past its window, else the window): right of the target and
+/// level with its top. Where it doesn't fit, it goes to the other side
 /// (left of the target, or level with its bottom) if that side fits, and is otherwise pushed in from the edge, the top
 /// and left edges winning (Avalonia's popup positioner: flip, then slide). Measured on the C# name pattern menus: the
 /// menu's left edge on the box's right edge and their tops level, and left of the box, with its right edge on the box's
-/// left edge, near the right edge of the screen. A GPUI menu is drawn in its window, so the window is its screen.
-pub fn right_edge_aligned_top(target: Bounds<Pixels>, menu: Size<Pixels>, viewport: Size<Pixels>, margin: Pixels) -> Point<Pixels> {
-    let axis = |start: Pixels, flipped: Pixels, length: Pixels, room: Pixels| {
-        let fits = |at: Pixels| at >= margin && at + length <= room - margin;
+/// left edge, near the right edge of the screen.
+pub fn right_edge_aligned_top(target: Bounds<Pixels>, menu: Size<Pixels>, area: Bounds<Pixels>, margin: Pixels) -> Point<Pixels> {
+    let axis = |start: Pixels, flipped: Pixels, length: Pixels, from: Pixels, to: Pixels| {
+        let fits = |at: Pixels| at >= from + margin && at + length <= to - margin;
         if fits(start) {
             start
         } else if fits(flipped) {
             flipped
         } else {
-            start.min(room - margin - length).max(margin)
+            start.min(to - margin - length).max(from + margin)
         }
     };
     point(
-        axis(target.right(), target.left() - menu.width, menu.width, viewport.width),
-        axis(target.top(), target.bottom() - menu.height, menu.height, viewport.height),
+        axis(target.right(), target.left() - menu.width, menu.width, area.left(), area.right()),
+        axis(target.top(), target.bottom() - menu.height, menu.height, area.top(), area.bottom()),
     )
 }
 
@@ -1037,18 +1038,64 @@ fn run(command: Command, focus: FocusHandle, restore: Option<Option<FocusHandle>
 
 /// Where an open flyout is in this frame, for a menu of size `menu`: a point, and the menu's corner or edge placed on
 /// it (its top left, or the middle of its top edge below a box). A code menu follows its box.
-fn menu_position(place: Place, slot: &Slot, text_area: Option<Bounds<Pixels>>, menu: Size<Pixels>, viewport: Size<Pixels>) -> (Point<Pixels>, gpui::Anchor) {
+/// Where the menu goes, for a box at `frame` (its frame, else its bounds) whose text is at `text_area`, in `area`
+/// ([`right_edge_aligned_top`]).
+fn menu_position(place: Place, frame: Option<Bounds<Pixels>>, text_area: Option<Bounds<Pixels>>, menu: Size<Pixels>, area: Bounds<Pixels>) -> (Point<Pixels>, gpui::Anchor) {
     let target = match place {
         Place::At(at) => return (at, gpui::Anchor::TopLeft),
         // GPUI centres it on the point with the width it lays it out at, in the same frame.
         Place::Below(target) => return (keyboard_position(target, px(0.0)), gpui::Anchor::TopCenter),
-        Place::RightOfBox => slot.frame.or(slot.bounds),
-        Place::RightOfText => text_area.or(slot.frame).or(slot.bounds),
+        Place::RightOfBox => frame,
+        Place::RightOfText => text_area.or(frame),
     };
     let Some(target) = target else { return (point(px(0.0), px(0.0)), gpui::Anchor::TopLeft) };
-    // A menu taller than the window scrolls, 4px from its edges.
-    let menu = size(menu.width, menu.height.min(viewport.height - px(8.0)));
-    (right_edge_aligned_top(target, menu, viewport, px(4.0)), gpui::Anchor::TopLeft)
+    // A menu taller than its area scrolls, 4px from its edges.
+    let menu = size(menu.width, menu.height.min(area.size.height - px(8.0)));
+    (right_edge_aligned_top(target, menu, area, px(4.0)), gpui::Anchor::TopLeft)
+}
+
+/// Where a menu goes in the area it may take ([`menu_position`]).
+type PlaceMenu = Box<dyn FnOnce(Bounds<Pixels>) -> (Point<Pixels>, gpui::Anchor)>;
+
+/// The open menu placed by `place` in the area it may take, known only as the layer it is drawn in prepaints: the
+/// screen's work area where it is drawn past its window ([`crate::dismiss::beyond_window_area`]), else the window.
+struct PlacedMenu {
+    place: Option<PlaceMenu>,
+    menu: Entity<FlyoutMenu>,
+    element: Option<AnyElement>,
+}
+
+impl Element for PlacedMenu {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, ()) {
+        (window.request_layout(gpui::Style { position: gpui::Position::Absolute, ..gpui::Style::default() }, [], cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        let area = crate::dismiss::beyond_window_area(window).unwrap_or_else(|| Bounds::new(point(px(0.0), px(0.0)), window.viewport_size()));
+        let Some(place) = self.place.take() else { return };
+        let (position, anchor) = place(area);
+        // Flipped or pushed in where it doesn't fit, as a popup is.
+        let mut element = gpui::anchored().position(position).anchor(anchor).snap_to_window_with_margin(px(4.0)).child(self.menu.clone()).into_any_element();
+        element.prepaint_as_root(point(px(0.0), px(0.0)), size(AvailableSpace::MinContent, AvailableSpace::MinContent), window, cx);
+        self.element = Some(element);
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        if let Some(element) = self.element.as_mut() {
+            element.paint(window, cx);
+        }
+    }
 }
 
 /// The open flyout, over a window-wide layer ([`crate::dismiss::window_layer`]) that closes it on a press of any button
@@ -1056,7 +1103,7 @@ fn menu_position(place: Place, slot: &Slot, text_area: Option<Bounds<Pixels>>, m
 /// the press. A variables or code menu is a ShareX `ContextMenu`, which lets it through
 /// (`OverlayDismissEventPassThrough`): a click on another box focuses it, a right-click on one opens its menu, and a
 /// click on a code menu's own box closes the menu and opens it again.
-fn menu_layer((position, anchor): (Point<Pixels>, gpui::Anchor), open: &OpenMenu, slot: gpui::WeakEntity<Slot>, view: gpui::EntityId, context_menu: bool, window: &Window) -> AnyElement {
+fn menu_layer(place: PlaceMenu, open: &OpenMenu, slot: gpui::WeakEntity<Slot>, view: gpui::EntityId, context_menu: bool, window: &Window) -> AnyElement {
     let kind = if context_menu { crate::dismiss::Kind::ContextMenu } else { crate::dismiss::Kind::Popup };
     let menu = open.menu.clone();
     let drops_focus = !context_menu && outside_press_drops_focus(window.window_handle().window_id());
@@ -1072,8 +1119,8 @@ fn menu_layer((position, anchor): (Point<Pixels>, gpui::Anchor), open: &OpenMenu
             }
             close(&slot, view, cx)
         }))
-        // Flipped or pushed in where it doesn't fit, as a popup is, past the window where it can be.
-        .child(crate::dismiss::popup(gpui::anchored().position(position).anchor(anchor).snap_to_window_with_margin(px(4.0)).child(open.menu.clone())).with_priority(MENU_PRIORITY))
+        // Placed in the screen it is on, past the window where it can be.
+        .child(crate::dismiss::popup(PlacedMenu { place: Some(place), menu: open.menu.clone(), element: None }).with_priority(MENU_PRIORITY))
         .into_any_element()
 }
 
@@ -1216,9 +1263,10 @@ impl Element for TextBoxMenu {
         let layer = slot.read(cx).menu.clone().map(|open| {
             let menu_size = open.menu.read(cx).size(cx);
             let text_area = self.target.text_area_in(slot.read(cx).bounds, cx);
-            let position = menu_position(open.place, slot.read(cx), text_area, menu_size, window.viewport_size());
+            let (place, frame) = (open.place, slot.read(cx).frame.or(slot.read(cx).bounds));
+            let position = move |area| menu_position(place, frame, text_area, menu_size, area);
             let context_menu = !matches!(self.kind, Kind::Flyout);
-            let mut layer = menu_layer(position, &open, slot.downgrade(), view, context_menu, window);
+            let mut layer = menu_layer(Box::new(position), &open, slot.downgrade(), view, context_menu, window);
             layer.prepaint_as_root(point(px(0.0), px(0.0)), size(AvailableSpace::MinContent, AvailableSpace::MinContent), window, cx);
             layer
         });
@@ -1530,28 +1578,34 @@ mod tests {
 
     #[test]
     fn a_code_menu_opens_right_of_its_box_level_with_its_top() {
-        let screen = size(px(1920.0), px(1080.0));
+        let screen = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
         assert_eq!(right_edge_aligned_top(name_box(), menu(), screen, px(4.0)), point(px(909.0), px(111.0)));
+        // Past the window, on a screen that starts left of it and above it.
+        let around = Bounds::new(point(px(-300.0), px(-200.0)), size(px(1920.0), px(1080.0)));
+        assert_eq!(right_edge_aligned_top(name_box(), menu(), around, px(4.0)), point(px(909.0), px(111.0)));
+        // Near the screen's right edge, left of the box.
+        let left = Bounds::new(point(px(-900.0), px(-200.0)), size(px(1920.0), px(1080.0)));
+        assert_eq!(right_edge_aligned_top(name_box(), menu(), left, px(4.0)), point(px(311.0), px(111.0)));
     }
 
     #[test]
     fn without_room_on_the_right_it_opens_left_of_the_box() {
         // In the window, as near the right edge of the screen in C#: its right edge on the box's left edge.
-        let window = size(px(950.0), px(720.0));
+        let window = Bounds::new(point(px(0.0), px(0.0)), size(px(950.0), px(720.0)));
         assert_eq!(right_edge_aligned_top(name_box(), menu(), window, px(4.0)), point(px(311.0), px(111.0)));
     }
 
     #[test]
     fn without_room_below_it_is_level_with_the_box_bottom() {
         let low = Bounds::new(point(px(479.0), px(600.0)), size(px(430.0), px(32.0)));
-        let window = size(px(1400.0), px(720.0));
+        let window = Bounds::new(point(px(0.0), px(0.0)), size(px(1400.0), px(720.0)));
         assert_eq!(right_edge_aligned_top(low, menu(), window, px(4.0)), point(px(909.0), px(632.0 - 184.0)));
     }
 
     #[test]
     fn without_room_on_either_side_it_is_pushed_in_from_the_edge() {
         let wide = Bounds::new(point(px(20.0), px(111.0)), size(px(900.0), px(32.0)));
-        let window = size(px(950.0), px(720.0));
+        let window = Bounds::new(point(px(0.0), px(0.0)), size(px(950.0), px(720.0)));
         // Neither right of the box nor left of it fits: the menu slides in to 4px from the right edge.
         assert_eq!(right_edge_aligned_top(wide, menu(), window, px(4.0)).x, px(950.0 - 4.0 - 168.0));
         // A menu wider than the window keeps to the left edge.
@@ -1580,11 +1634,10 @@ mod tests {
         // #1330: at 125% the canvas text box's flyout measures 126 wide before its first draw and lays out at 124; it
         // is centred on the box with the width it has (box 561 to 891 in device pixels, measured).
         let b = Bounds::new(point(px(448.8), px(400.0)), size(px(264.0), px(40.0)));
-        let slot = Slot::default();
-        let viewport = size(px(1200.0), px(800.0));
+        let viewport = Bounds::new(point(px(0.0), px(0.0)), size(px(1200.0), px(800.0)));
         // GPUI centres it on the box's bottom centre with the width it lays it out at, whatever it was measured at.
         for width in [126.0, 124.0] {
-            let (p, anchor) = menu_position(Place::Below(b), &slot, None, size(px(width), px(94.0)), viewport);
+            let (p, anchor) = menu_position(Place::Below(b), None, None, size(px(width), px(94.0)), viewport);
             assert_eq!((p, anchor), (point(b.center().x, b.bottom()), gpui::Anchor::TopCenter));
         }
     }
