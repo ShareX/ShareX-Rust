@@ -514,8 +514,9 @@ fn flyout(state: &Entity<DatePickerState>, picker: &Rc<DatePicker>, widths: [f32
             let (state, picker) = &on_prev;
             apply(state, picker, FlyoutAction::Focus(target_of(state, cx).next(true)), window, cx);
         });
-    // Anchored at the picker's top-left corner, and kept in the window as the popup slides in Avalonia.
-    let flyout = gpui::deferred(gpui::anchored().offset(gpui::point(px(0.0), px(FLYOUT_TOP))).snap_to_window().child(body)).with_priority(2);
+    // Anchored at the picker's top-left corner, and kept on the screen as the popup slides in Avalonia: past the
+    // window's edge where it doesn't fit in it ([`crate::dismiss::popup`]).
+    let flyout = crate::dismiss::popup(gpui::anchored().offset(gpui::point(px(0.0), px(FLYOUT_TOP))).snap_to_window().child(body)).with_priority(2);
     div().absolute().top_0().left_0().child(flyout).into_any_element()
 }
 
