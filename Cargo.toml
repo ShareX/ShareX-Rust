@@ -90,7 +90,7 @@ uuid = { version = "1", features = ["v4", "v5", "serde"] }
 # reads file lists whole, has an outbound file drag on X11 that ShareX can start, reports X11 restore bounds and
 # places override-redirect windows exactly.
 [patch.crates-io]
-gpui-fast-linux = { git = "https://github.com/ShareX/gpui-fast", rev = "566be6ede092f2da297df4d37f506f667b6a7996" }
+gpui-fast-linux = { git = "https://github.com/ShareX/gpui-fast", rev = "94661e187153f61f0b638469481dc840ed7851b8" }
 
 [profile.dev]
 # Keep workspace crates at opt-level 0 for fast incremental UI rebuilds; hot imaging/rendering workspace crates and

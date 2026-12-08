@@ -145,13 +145,34 @@ pub enum BitmapFormat {
     Dib,
 }
 
+/// The largest width or height of a dropped image (matches `sharex_core::clipboard_read::MAX_DIMENSION`).
+const MAX_DROP_DIMENSION: u32 = 16_384;
+/// The most memory a decoded dropped image may take (matches `sharex_core::clipboard_read::MAX_ALLOC`).
+const MAX_DROP_ALLOC: u64 = 512 * 1024 * 1024;
+
 impl DropBitmap {
     /// The bitmap's pixels, or `None` when they cannot be read (`TryGetBitmap` returns null).
     pub fn decode(&self) -> Option<image::RgbaImage> {
         match self.format {
             BitmapFormat::Encoded => {
-                let reader = image::ImageReader::new(Cursor::new(&self.bytes)).with_guessed_format().ok()?;
-                reader.decode().ok().map(|i| i.into_rgba8())
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(MAX_DROP_DIMENSION);
+                limits.max_image_height = Some(MAX_DROP_DIMENSION);
+                limits.max_alloc = Some(MAX_DROP_ALLOC);
+                let mut dim_reader = image::ImageReader::new(Cursor::new(&self.bytes)).with_guessed_format().ok()?;
+                dim_reader.limits(limits.clone());
+                let (w, h) = dim_reader.into_dimensions().ok()?;
+                if w == 0 || h == 0 || u64::from(w) * u64::from(h) * 4 > MAX_DROP_ALLOC {
+                    return None;
+                }
+                let mut reader = image::ImageReader::new(Cursor::new(&self.bytes)).with_guessed_format().ok()?;
+                reader.limits(limits);
+                let decoded = reader.decode().ok()?;
+                let (w, h) = (decoded.width(), decoded.height());
+                if w == 0 || h == 0 || u64::from(w) * u64::from(h) * 4 > MAX_DROP_ALLOC {
+                    return None;
+                }
+                Some(decoded.into_rgba8())
             }
             BitmapFormat::Dib => decode_dib(&self.bytes),
         }
@@ -354,6 +375,35 @@ mod tests {
         assert_eq!(image.get_pixel(2, 1).0, [10, 20, 30, 128]);
         assert_eq!(bitmap(BitmapFormat::Encoded, b"not an image".to_vec()).decode(), None);
         assert_eq!(bitmap(BitmapFormat::Encoded, Vec::new()).decode(), None);
+    }
+
+    #[test]
+    fn an_encoded_bitmap_over_the_dimension_or_rgba_limit_is_rejected() {
+        // Wider than 16,384 px: rejected from the PNG header.
+        let wide = png(MAX_DROP_DIMENSION + 1, 1, [1, 2, 3, 255]);
+        assert_eq!(bitmap(BitmapFormat::Encoded, wide).decode(), None);
+
+        // 16,384 x 16,384 grayscale PNG header (within max_image_width/height, but RGBA would be 1 GiB > 512 MiB).
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&MAX_DROP_DIMENSION.to_be_bytes());
+        ihdr.extend_from_slice(&MAX_DROP_DIMENSION.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 0, 0, 0, 0]); // 8-bit grayscale
+        let crc = |chunk_type: &[u8; 4], data: &[u8]| -> u32 {
+            let mut c = 0xffff_ffffu32;
+            for &b in chunk_type.iter().chain(data.iter()) {
+                c ^= u32::from(b);
+                for _ in 0..8 {
+                    c = if c & 1 != 0 { (c >> 1) ^ 0xedb8_8320 } else { c >> 1 };
+                }
+            }
+            !c
+        };
+        let mut bomb = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        bomb.extend_from_slice(&(ihdr.len() as u32).to_be_bytes());
+        bomb.extend_from_slice(b"IHDR");
+        bomb.extend_from_slice(&ihdr);
+        bomb.extend_from_slice(&crc(b"IHDR", &ihdr).to_be_bytes());
+        assert_eq!(bitmap(BitmapFormat::Encoded, bomb).decode(), None);
     }
 
     #[test]
