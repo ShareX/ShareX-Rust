@@ -278,16 +278,19 @@ pub fn init(cx: &mut App) {
             });
             register_all(cx);
 
+            // The handler wakes the task only when a hotkey arrives. Polling the crate's channel every 30 ms instead
+            // woke the main thread and two thread-pool threads about 170 times a second while ShareX sat idle in the
+            // tray: 87% of its idle CPU (measured on Windows, 9.6 against 1.25 Mcycles/s).
+            let (tx, rx) = async_channel::unbounded::<GlobalHotKeyEvent>();
+            GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+                let _ = tx.try_send(event);
+            }));
             cx.spawn(async move |cx| {
-                let receiver = GlobalHotKeyEvent::receiver();
-                loop {
-                    cx.background_executor().timer(Duration::from_millis(30)).await;
-                    while let Ok(event) = receiver.try_recv() {
-                        if event.state != HotKeyState::Pressed {
-                            continue;
-                        }
-                        cx.update(|cx| on_global_hotkey(event.id, cx));
+                while let Ok(event) = rx.recv().await {
+                    if event.state != HotKeyState::Pressed {
+                        continue;
                     }
+                    cx.update(|cx| on_global_hotkey(event.id, cx));
                 }
             })
             .detach();
