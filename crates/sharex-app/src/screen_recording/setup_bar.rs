@@ -598,6 +598,9 @@ enum OptionsTab {
     Bar,
 }
 
+/// Steps a number box up (`true`) or down.
+type StepNumber = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
 /// A number box of the Options panel (`Number(...)`: a plain `NumericUpDown`, 150 wide, showing `Value.ToString()`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OptionNumber {
@@ -1380,7 +1383,7 @@ impl ScreenRecorderBarWindow {
         let dev_mode = crate::state::AppState::get(cx).config.dev_mode;
         let (min, max, step) = n.range(dev_mode);
         let view = cx.entity().downgrade();
-        let on_step: Rc<dyn Fn(bool, &mut Window, &mut App)> = Rc::new(move |up, window, cx| {
+        let on_step: StepNumber = Rc::new(move |up, window, cx| {
             if enabled {
                 let _ = view.update(cx, |this, cx| this.step_option_number(n, up, window, cx));
             }
@@ -2164,6 +2167,8 @@ impl ScreenRecorderBarWindow {
             return;
         }
         self.options_tab = tab;
+        // A number box of the tab left may have had the focus: the bar takes it back, so Escape still reaches it.
+        window.focus(&self.focus, cx);
         self.resize_for_panel(window, cx);
         cx.notify();
     }
