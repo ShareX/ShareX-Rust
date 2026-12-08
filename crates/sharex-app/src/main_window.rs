@@ -1126,10 +1126,8 @@ impl Render for MainWindow {
         if window.focused(cx).is_none() {
             window.focus(&self.window_focus, cx);
         }
-        // The frame the window draws on Linux (`own_frame`) in the window's theme, its grips idle while a message box
-        // blocks the window.
+        // The frame the window draws on Linux (`own_frame`), its grips idle while a message box blocks the window.
         let resizable = !crate::message_box::blocks(window.window_handle(), cx);
-        let is_dark = p.is_dark();
         let main = div()
             .id("main-window")
             .track_focus(&self.window_focus)
@@ -1301,7 +1299,7 @@ impl Render for MainWindow {
             }))
             // A message box over the window, where the system does not disable it: the window takes no clicks.
             .children(crate::message_box::owner_blocker(window.window_handle(), cx));
-        sharex_ui::own_frame::frame_for_theme(window, resizable, is_dark, main)
+        sharex_ui::own_frame::frame(window, resizable, main)
     }
 }
 

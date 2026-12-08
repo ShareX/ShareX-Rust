@@ -13,6 +13,9 @@
 //! - resize grips over the whole ring (`ResizeGripLayer`: frame plus shadow, 9 px), its corners square;
 //! - none of it while the window is maximized or full screen (`ComputeDecorationParts`).
 //!
+//! ShareX draws the shadow and the grips but not the border (D247, #1683): a light square outline belongs to no Linux
+//! desktop's windows, so the ring is the shadow alone, 8 px, and an 800 x 500 window is 816 x 516.
+//!
 //! GPUI draws no frame for client decorations, and on X11 falls back to the window manager's frame where no compositor
 //! runs or the window manager doesn't read `_GTK_FRAME_EXTENTS` (openbox, i3): [`decorations`] asks GPUI for client
 //! decorations, ShareX's X11 platform takes the window manager's frame away whatever GPUI chose (`sys::linux_platform`),
@@ -27,18 +30,17 @@
 
 use crate::sys;
 use gpui::{
-    AnyElement, BoxShadow, CursorStyle, Decorations, DispatchPhase, Hsla, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
+    AnyElement, BoxShadow, CursorStyle, Decorations, DispatchPhase, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
     MouseUpEvent, ParentElement, Pixels, ResizeEdge, Size, Styled, Window, WindowBackgroundAppearance, WindowControlArea, WindowDecorations,
     WindowOptions, div, point, px,
 };
 use std::cell::Cell;
 
-/// The shadow's width around the border (`DefaultShadowThickness`).
+/// The shadow's width around the client area (`DefaultShadowThickness`).
 pub const SHADOW: f32 = 8.0;
-/// The border's width (`DefaultFrameThickness`).
-pub const BORDER: f32 = 1.0;
-/// The ring around the client area: the border and the shadow, which the resize grips cover (`GripThickness`).
-pub const RING: f32 = SHADOW + BORDER;
+/// The ring around the client area, which the resize grips cover: the shadow alone, without Avalonia's 1 px border
+/// (`DefaultFrameThickness`, D247).
+pub const RING: f32 = SHADOW;
 
 /// Whether windows with their own title bar draw their own frame on this system.
 pub fn enabled() -> bool {
@@ -109,12 +111,6 @@ pub fn content_size(window: &Window) -> Size<Pixels> {
     grow(window.viewport_size(), -ring(window))
 }
 
-/// The border's colour, `SystemControlForegroundBaseMediumBrush`: white at 60% (`#99FFFFFF`) in the dark theme, black at
-/// 60% (`#99000000`) in the light one.
-fn border_color(dark: bool) -> Hsla {
-    if dark { gpui::white().opacity(0.6) } else { gpui::black().opacity(0.6) }
-}
-
 /// `WindowDrawnDecorationsWindowBorderBoxShadow`: `0 2 10 2 #80000000`. Skia blurs a blur of 10 with a sigma of
 /// 10 / 2 x 0.57735 + 0.5 (`ConvertRadiusToSigma` of half the blur), where GPUI takes its blur radius as the sigma: the
 /// shadow then fades over the 8 px as Avalonia's does (measured under openbox with picom, 5 Dec 2026), not past them.
@@ -149,19 +145,12 @@ fn cursor(edge: ResizeEdge) -> CursorStyle {
     }
 }
 
-/// The window's content in its frame: the ring around it while the frame is drawn ([`ring`]), with the shadow, the
-/// border and, while `resizable` (not while a dialog the window owns blocks it, as Avalonia takes no input in a
-/// disabled window, its frame's included), the resize grips. Where windows draw their own frame it also hears the
-/// pointer anywhere in the window for the moves and resizes [`drag_area`] and the grips start. Elsewhere the content
-/// as it is. No element that keeps state is added, so the content keeps its own as the frame comes and goes. The border
-/// is the dark theme's, as the editors always are ([`frame_for_theme`] for a window that follows the app's theme).
+/// The window's content in its frame: the ring around it while the frame is drawn ([`ring`]), with the shadow and,
+/// while `resizable` (not while a dialog the window owns blocks it, as Avalonia takes no input in a disabled window,
+/// its frame's included), the resize grips. Where windows draw their own frame it also hears the pointer anywhere in
+/// the window for the moves and resizes [`drag_area`] and the grips start. Elsewhere the content as it is. No element
+/// that keeps state is added, so the content keeps its own as the frame comes and goes.
 pub fn frame(window: &Window, resizable: bool, content: impl IntoElement) -> AnyElement {
-    frame_for_theme(window, resizable, true, content)
-}
-
-/// [`frame`] for a window in the dark theme or the light one (`RequestedThemeVariant`, the main window): the border is
-/// that theme's `SystemControlForegroundBaseMediumBrush`.
-pub fn frame_for_theme(window: &Window, resizable: bool, dark: bool, content: impl IntoElement) -> AnyElement {
     if !enabled() {
         return content.into_any_element();
     }
@@ -188,14 +177,7 @@ pub fn frame_for_theme(window: &Window, resizable: bool, dark: bool, content: im
         .p(px(SHADOW))
         // The content is cut at the client area, as Avalonia's is: what reaches past its edge (a scroll bar laid out
         // under the bottom) would otherwise show in the ring, which is part of the window. Deferred pop-ups aren't cut.
-        .child(
-            div()
-                .size_full()
-                .border(px(BORDER))
-                .border_color(border_color(dark))
-                .shadow(vec![shadow()])
-                .child(div().size_full().overflow_hidden().child(content)),
-        )
+        .child(div().size_full().shadow(vec![shadow()]).child(div().size_full().overflow_hidden().child(content)))
         .children(grips)
         .child(gesture_listener())
         .into_any_element()
@@ -336,24 +318,25 @@ mod tests {
     }
 
     #[test]
-    fn the_border_is_the_themes_base_medium_brush() {
-        assert_eq!(border_color(true), gpui::white().opacity(0.6));
-        assert_eq!(border_color(false), gpui::black().opacity(0.6));
+    fn the_ring_is_the_shadow_without_a_border() {
+        // Avalonia's ring is its 8 px shadow plus a 1 px border (9 px); ours leaves the border out (D247).
+        assert_eq!(RING, SHADOW);
+        assert_eq!(RING, 8.0);
     }
 
     #[test]
     fn the_grips_cover_the_ring_as_avalonia_arranges_them() {
-        // An 800 x 500 client area in Avalonia's 818 x 518 X window.
-        let g = grips(818.0, 518.0, RING);
+        // An 800 x 500 client area in an 816 x 516 window.
+        let g = grips(816.0, 516.0, RING);
         let at = |edge: ResizeEdge| g.iter().find(|(e, _)| *e == edge).unwrap().1;
-        assert_eq!(at(ResizeEdge::Top), (9.0, 0.0, 800.0, 9.0));
-        assert_eq!(at(ResizeEdge::Bottom), (9.0, 509.0, 800.0, 9.0));
-        assert_eq!(at(ResizeEdge::Left), (0.0, 9.0, 9.0, 500.0));
-        assert_eq!(at(ResizeEdge::Right), (809.0, 9.0, 9.0, 500.0));
-        assert_eq!(at(ResizeEdge::TopLeft), (0.0, 0.0, 9.0, 9.0));
-        assert_eq!(at(ResizeEdge::BottomRight), (809.0, 509.0, 9.0, 9.0));
+        assert_eq!(at(ResizeEdge::Top), (8.0, 0.0, 800.0, 8.0));
+        assert_eq!(at(ResizeEdge::Bottom), (8.0, 508.0, 800.0, 8.0));
+        assert_eq!(at(ResizeEdge::Left), (0.0, 8.0, 8.0, 500.0));
+        assert_eq!(at(ResizeEdge::Right), (808.0, 8.0, 8.0, 500.0));
+        assert_eq!(at(ResizeEdge::TopLeft), (0.0, 0.0, 8.0, 8.0));
+        assert_eq!(at(ResizeEdge::BottomRight), (808.0, 508.0, 8.0, 8.0));
         // A window smaller than its ring has no edges left between the corners.
-        assert_eq!(grips(10.0, 10.0, RING)[0].1, (9.0, 0.0, 0.0, 9.0));
+        assert_eq!(grips(10.0, 10.0, RING)[0].1, (8.0, 0.0, 0.0, 8.0));
     }
 
     #[test]
@@ -361,7 +344,7 @@ mod tests {
         let client = gpui::size(px(800.0), px(500.0));
         let outer = outer_size(client);
         if enabled() {
-            assert_eq!(outer, gpui::size(px(818.0), px(518.0)));
+            assert_eq!(outer, gpui::size(px(816.0), px(516.0)));
         } else {
             assert_eq!(outer, client);
         }
@@ -371,7 +354,7 @@ mod tests {
 
     #[test]
     fn options_ask_for_the_frame_and_grow_the_minimum_size() {
-        let bounds = WindowBounds::Maximized(gpui::Bounds::new(point(px(400.0), px(250.0)), gpui::size(px(818.0), px(518.0))));
+        let bounds = WindowBounds::Maximized(gpui::Bounds::new(point(px(400.0), px(250.0)), gpui::size(px(816.0), px(516.0))));
         let mut options = WindowOptions { window_bounds: Some(bounds), window_min_size: Some(gpui::size(px(640.0), px(400.0))), ..Default::default() };
         apply(&mut options);
         // The bounds were placed already, by the size they were grown to.
