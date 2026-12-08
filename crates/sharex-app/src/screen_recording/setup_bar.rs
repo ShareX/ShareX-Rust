@@ -1073,7 +1073,7 @@ impl<'a> TextMeter<'a> {
     /// Measures in the theme's font (the weight the bar's text has) with the app's text system, which needs no window.
     fn new(cx: &'a App) -> Self {
         let font = sharex_ui::fonts::font(Theme::get(cx).font_family);
-        let bold = gpui::Font { weight: FontWeight::SEMIBOLD, ..font.clone() };
+        let bold = gpui::Font { weight: FontWeight::SEMIBOLD, ..sharex_ui::fonts::font(Theme::get(cx).font_family) };
         let shaper = sharex_ui::fonts::Shaper::new(cx);
         Self { measure: Some(Box::new(move |text, size, semibold| shaper.width(text, if semibold { &bold } else { &font }, size))) }
     }
