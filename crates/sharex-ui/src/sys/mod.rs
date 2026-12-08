@@ -392,6 +392,17 @@ pub fn application() -> gpui::Application {
     }
 }
 
+/// Shows [`crate::window_icon`]'s icon on every open window again, now that it changed. Windows opened later take it
+/// as they open (`windows`, `linux_platform`).
+pub(crate) fn refresh_window_icons() {
+    #[cfg(windows)]
+    windows::refresh_icons();
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if x11::x11_session() {
+        x11::refresh_icons();
+    }
+}
+
 /// Notes where the window about to open with `bounds` goes (`WindowStartupLocation`), for X11, where the window manager
 /// places a window GPUI opens: it is put there before it is mapped (`linux_platform`). Elsewhere `bounds` already says
 /// where it goes (Windows, macOS) or the compositor decides (Wayland), and this does nothing.

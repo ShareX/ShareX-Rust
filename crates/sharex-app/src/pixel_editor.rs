@@ -20,7 +20,7 @@ fn services(task: &TaskSettings, cx: &mut App) -> PixelEditorServices {
         settings_file_path,
         default_folder: Some(default_folder),
         upload_image: Some(Rc::new(move |image, cx| crate::upload_jobs::process_image_upload(image, upload_task.clone(), cx))),
-        title_icon: Some(Rc::new(crate::main_window::app_icon)),
+        title_icon: Some(Rc::new(crate::app_icon::render_image)),
         screen: crate::photo_editor::target_screen(cx),
     }
 }

@@ -8,7 +8,8 @@
 //! it is still unmapped (`super::x11::place_before_map`). Wayland passes straight through: the compositor places
 //! windows there.
 //!
-//! On X11 it also keeps the window manager hints of a window that can't be resized and of one that draws its own frame
+//! On X11 it also gives every window ShareX's icon before it is mapped (`super::x11::set_icon_before_map`), and keeps
+//! the window manager hints of a window that can't be resized and of one that draws its own frame
 //! as Avalonia keeps them ([`X11Window`]).
 //!
 //! It also wraps GPUI's text system ([`LeftToRightTextSystem`]): cosmic-text takes a paragraph's direction from its
@@ -45,7 +46,12 @@ impl Platform for PlacingPlatform {
     fn open_window(&self, handle: AnyWindowHandle, options: WindowParams) -> anyhow::Result<Box<dyn PlatformWindow>> {
         let bounds = options.bounds;
         let (resizable, minimizable) = (options.is_resizable, options.is_minimizable);
+        // A pop-up (a menu, a tooltip) has no frame and no taskbar entry to show an icon in.
+        let iconed = !matches!(options.kind, gpui::WindowKind::PopUp);
         let window = self.inner.open_window(handle, options)?;
+        if iconed {
+            super::x11::set_icon_before_map(window.as_ref());
+        }
         // A fixed size first, so placing the window keeps it in the size hints.
         let fixed = if resizable { None } else { super::x11::fixed_size_open(window.as_ref(), minimizable) };
         // A window that can be resized may ask for client decorations next (GPUI asks after this returns, before the

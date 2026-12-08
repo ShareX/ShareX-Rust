@@ -32,7 +32,7 @@ fn services(task: &TaskSettings, cx: &mut App) -> PhotoEditorServices {
         run_image_task: Some(Rc::new(move |image, _path, cx| crate::tasks::run_capture_task(image, TaskMetadata::default(), run_task.clone(), cx))),
         capture_region: Some(Rc::new(move |done, cx| crate::jobs::capture_region_image(&region_task, done, cx))),
         capture_fullscreen: Some(Rc::new(move |done, cx| crate::jobs::capture_fullscreen_image(&fullscreen_task, done, cx))),
-        title_icon: Some(Rc::new(crate::main_window::app_icon)),
+        title_icon: Some(Rc::new(crate::app_icon::render_image)),
         screen: target_screen(cx),
     }
 }
