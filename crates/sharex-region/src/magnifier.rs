@@ -10,9 +10,17 @@
 use crate::RegionOptions;
 use gpui::{px, size, Pixels, RenderImage, Size};
 use image::RgbaImage;
+use sharex_annotate::EditorTool;
 use sharex_theme::Rgba8;
 use std::sync::Arc;
 use tiny_skia::{Color, FillRule, Mask, Paint, PathBuilder, Pixmap, Rect, Transform};
+
+/// Whether the magnifier and pointer info follow the pointer: with the region tool, and, as in ShareX 21, with the
+/// annotation tools placed on exact pixels (Blur, Pixelate, Smart eraser). The other annotation tools hide them
+/// (ShareX/ShareX#9329). The Show magnifier and Show position and size info settings still apply on top.
+pub fn shown_for_tool(region_tool: bool, tool: EditorTool) -> bool {
+    region_tool || matches!(tool, EditorTool::Blur | EditorTool::Pixelate | EditorTool::SmartEraser)
+}
 
 #[derive(Default)]
 pub struct Magnifier {
@@ -382,5 +390,16 @@ mod tests {
         assert_eq!(at(70, 75), [0, 0, 0]);
         // An ordinary cell shows the source pixel (BGRA).
         assert_eq!(at(35, 35), [30, 20, 10]);
+    }
+
+    #[test]
+    fn shown_for_region_tool_and_exact_pixel_tools() {
+        assert!(shown_for_tool(true, EditorTool::Rectangle));
+        for tool in [EditorTool::Blur, EditorTool::Pixelate, EditorTool::SmartEraser] {
+            assert!(shown_for_tool(false, tool));
+        }
+        for tool in [EditorTool::Rectangle, EditorTool::Arrow, EditorTool::Text, EditorTool::Select, EditorTool::Highlight, EditorTool::Magnify] {
+            assert!(!shown_for_tool(false, tool));
+        }
     }
 }
