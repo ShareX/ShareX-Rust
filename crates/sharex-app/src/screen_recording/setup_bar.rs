@@ -383,6 +383,14 @@ impl SourceState {
         list
     }
 
+    /// The device combo box's selection: the choice with `selected_id` ([`Self::choices`] always has one).
+    pub fn selected_name(&self, selected_id: &str) -> String {
+        self.choices(selected_id)
+            .into_iter()
+            .find(|c| c.id == selected_id)
+            .map_or_else(|| self.kind.unavailable_label().to_string(), |c| c.name)
+    }
+
     pub fn tooltip_detail(&self, selected_id: &str) -> String {
         if selected_id.is_empty() {
             self.resolved_default
@@ -601,23 +609,31 @@ enum OptionsTab {
 /// Steps a number box up (`true`) or down.
 type StepNumber = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
-/// A number box of the Options panel (`Number(...)`: a plain `NumericUpDown`, 150 wide, showing `Value.ToString()`).
+/// A number box of the Options or Camera panel (`Number(...)`: a plain `NumericUpDown`, 150 wide, showing
+/// `Value.ToString()`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum OptionNumber {
     GifFps,
     Fps,
     Bitrate,
     Duration,
+    CameraWidth,
+    CameraMargin,
+    CameraFps,
 }
 
 impl OptionNumber {
-    /// (minimum, maximum, increment), as `BuildOptionsPanel` gives them; GIF FPS goes to 60 in dev mode.
+    /// (minimum, maximum, increment), as `BuildOptionsPanel` and `BuildCameraPanel` give them; GIF FPS goes to 60 in
+    /// dev mode.
     fn range(self, dev_mode: bool) -> (f64, f64, f64) {
         match self {
             OptionNumber::GifFps => (1.0, if dev_mode { 60.0 } else { 30.0 }, 1.0),
             OptionNumber::Fps => (1.0, 120.0, 1.0),
             OptionNumber::Bitrate => (100.0, 200_000.0, 100.0),
             OptionNumber::Duration => (0.1, 86_400.0, 0.1),
+            OptionNumber::CameraWidth => (5.0, 50.0, 1.0),
+            OptionNumber::CameraMargin => (0.0, 1000.0, 1.0),
+            OptionNumber::CameraFps => (1.0, 60.0, 1.0),
         }
     }
 
@@ -627,6 +643,9 @@ impl OptionNumber {
             OptionNumber::Fps => tr(m::TaskSettingsWindow_ScreenRecordingFPS),
             OptionNumber::Bitrate => tr(m::TaskSettingsWindow_NativeRecorderBitrate),
             OptionNumber::Duration => tr(m::TaskSettingsWindow_DurationSeconds),
+            OptionNumber::CameraWidth => tr(m::TaskSettingsWindow_NativeRecorderCamera_Width),
+            OptionNumber::CameraMargin => tr(m::TaskSettingsWindow_NativeRecorderCamera_Margin),
+            OptionNumber::CameraFps => tr(m::TaskSettingsWindow_NativeRecorderCamera_FPS),
         }
     }
 
@@ -636,6 +655,9 @@ impl OptionNumber {
             OptionNumber::Fps => "sr-bar-rec-fps",
             OptionNumber::Bitrate => "sr-bar-rec-bitrate",
             OptionNumber::Duration => "sr-bar-dur-secs",
+            OptionNumber::CameraWidth => "sr-bar-cam-width",
+            OptionNumber::CameraMargin => "sr-bar-cam-margin",
+            OptionNumber::CameraFps => "sr-bar-cam-fps",
         }
     }
 
@@ -645,6 +667,9 @@ impl OptionNumber {
             OptionNumber::Fps => f64::from(c.screen_record_fps),
             OptionNumber::Bitrate => f64::from(c.screen_record_video_bitrate),
             OptionNumber::Duration => f64::from(c.screen_record_duration),
+            OptionNumber::CameraWidth => f64::from(c.screen_record_camera_width_percent),
+            OptionNumber::CameraMargin => f64::from(c.screen_record_camera_margin),
+            OptionNumber::CameraFps => f64::from(c.screen_record_camera_fps),
         }
     }
 
@@ -655,6 +680,19 @@ impl OptionNumber {
             OptionNumber::Fps => c.screen_record_fps = v.trunc() as i32,
             OptionNumber::Bitrate => c.screen_record_video_bitrate = v.trunc() as i32,
             OptionNumber::Duration => c.screen_record_duration = v as f32,
+            OptionNumber::CameraWidth => c.screen_record_camera_width_percent = v.trunc() as i32,
+            OptionNumber::CameraMargin => c.screen_record_camera_margin = v.trunc() as i32,
+            OptionNumber::CameraFps => c.screen_record_camera_fps = v.trunc() as i32,
+        }
+    }
+
+    /// The boxes made when `panel` opens: the Options panel's for the recorder (both tabs' boxes live while it is
+    /// open), and the Camera panel's Width and Margin (Overlay) and FPS (Capture).
+    fn for_panel(panel: ActivePanel, gif: bool, native: bool) -> Vec<OptionNumber> {
+        match panel {
+            ActivePanel::Options => OptionNumber::rows(gif, native).iter().copied().chain([OptionNumber::Duration]).collect(),
+            ActivePanel::Camera => vec![OptionNumber::CameraWidth, OptionNumber::CameraMargin, OptionNumber::CameraFps],
+            _ => Vec::new(),
         }
     }
 
@@ -703,9 +741,29 @@ const OPTION_NUMBER_HEIGHT: f32 = 40.0;
 const OPTION_CHECK_HEIGHT: f32 = 32.0;
 const OPTION_ROW_GAP: f32 = 10.0;
 const OPTION_LABEL_GAP: f32 = 12.0;
-/// What the panel adds round a tab's rows below the toolbar: the 6 px spacing, its 1 px border and 12 px padding, the
-/// 28 px title row and 8 px under it, the tab strip, and the content's margins.
-const OPTIONS_PANEL_CHROME: f32 = ERROR_SPACING + 2.0 + 24.0 + CLOSE_SIZE + 8.0 + TAB_STRIP_HEIGHT + 2.0 * TAB_CONTENT_MARGIN_Y;
+/// What a panel adds round its content below the toolbar: the 6 px spacing, its 1 px border and 12 px padding, the
+/// 28 px title row and 8 px under it.
+const PANEL_CHROME: f32 = ERROR_SPACING + 2.0 + 24.0 + CLOSE_SIZE + 8.0;
+/// The Options panel round a tab's rows: [`PANEL_CHROME`], the tab strip, and the content's margins.
+const OPTIONS_PANEL_CHROME: f32 = PANEL_CHROME + TAB_STRIP_HEIGHT + 2.0 * TAB_CONTENT_MARGIN_Y;
+/// `BuildSourcePanel`: the device `ComboBox` (ShareX's `MinHeight` 40, at least 260 wide, stretched) and, 6 px right of
+/// it, the refresh `ActionButton` (36 high, `Padding="10,6"`, `Margin="3,2"`, a 16 px icon), then 10 px to the rest.
+const DEVICE_COMBO_HEIGHT: f32 = 40.0;
+const DEVICE_COMBO_MIN_WIDTH: f32 = 260.0;
+const DEVICE_ROW_GAP: f32 = 6.0;
+const REFRESH_WIDTH: f32 = 2.0 * CONTROL_PAD_X + CONTROL_ICON + CONTROL_BORDER;
+const SOURCE_PANEL_GAP: f32 = 10.0;
+/// `BuildCameraPanel`: each tab's `StackPanel` has `Spacing="10"` and `Margin="0,10"`; the layout preview is 140 high,
+/// under a 12 px `Hint`. The `Choice` combo boxes are at least 150 wide and 40 high (ShareX's `MinHeight`).
+const CAMERA_CONTENT_MARGIN_Y: f32 = 10.0;
+const CAMERA_PREVIEW_HEIGHT: f32 = 140.0;
+const HINT_SIZE: f32 = 12.0;
+const CHOICE_MIN_WIDTH: f32 = 150.0;
+const CHOICE_HEIGHT: f32 = 40.0;
+/// `VolumeControl`: a `Row` (its label's `Margin="0,3"`) 4 px over a Fluent `Slider`, 50 high with a 2 px track.
+const VOLUME_LABEL_MARGIN_Y: f32 = 3.0;
+const VOLUME_GAP: f32 = 4.0;
+const VOLUME_SLIDER_HEIGHT: f32 = 50.0;
 /// The bar's height with nothing open: the 40 px toolbar row in the card's 2 px padding and 1 px border.
 const BAR_BASE_HEIGHT: f32 = 46.0;
 /// The panel's width round its rows: the card's and the panel's border and padding, and the tab content's padding.
@@ -723,6 +781,58 @@ fn options_bar_height(tab: OptionsTab, gif: bool, native: bool, has_error: bool)
     };
     let error = if has_error { ERROR_SPACING + ERROR_LINE } else { 0.0 };
     BAR_BASE_HEIGHT + error + OPTIONS_PANEL_CHROME + rows
+}
+
+/// The rounded line heights of the panels' `TextBlock`s: a 13 px label's and a 12 px `Hint`'s
+/// ([`sharex_ui::size_to_content::text_block_line`]; 18 and 16 in Segoe UI at 100%).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PanelLines {
+    label: f32,
+    hint: f32,
+}
+
+impl PanelLines {
+    fn new(cx: &App) -> Self {
+        let lh = Theme::get(cx).line_height;
+        Self {
+            label: sharex_ui::size_to_content::text_block_line(LABEL_SIZE, lh),
+            hint: sharex_ui::size_to_content::text_block_line(HINT_SIZE, lh),
+        }
+    }
+}
+
+/// The height of a source panel's content (`BuildSourcePanel`, the `ScrollViewer`'s content): the device row, then
+/// the volume row and slider for an audio device, or the camera's selected tab.
+fn source_panel_content_height(kind: SourceKind, camera_tab: CameraTab, lines: PanelLines) -> f32 {
+    let rest = match kind {
+        SourceKind::SystemAudio | SourceKind::Microphone => {
+            lines.label + 2.0 * VOLUME_LABEL_MARGIN_Y + VOLUME_GAP + VOLUME_SLIDER_HEIGHT
+        }
+        SourceKind::Camera => {
+            let rows = match camera_tab {
+                // The hint, the preview, Shape, Placement, Width and Margin.
+                CameraTab::Overlay => lines.hint + CAMERA_PREVIEW_HEIGHT + 2.0 * CHOICE_HEIGHT + 2.0 * OPTION_NUMBER_HEIGHT + 5.0 * OPTION_ROW_GAP,
+                // Resolution and FPS.
+                CameraTab::Capture => CHOICE_HEIGHT + OPTION_NUMBER_HEIGHT + OPTION_ROW_GAP,
+            };
+            TAB_STRIP_HEIGHT + 2.0 * CAMERA_CONTENT_MARGIN_Y + rows
+        }
+    };
+    DEVICE_COMBO_HEIGHT + SOURCE_PANEL_GAP + rest
+}
+
+/// The height of the bar with a source panel open (`SizeToContent`): the toolbar, the error line when there is one,
+/// the panel's frame and title, and its content up to `max_content` (the `ScrollViewer`'s `MaxHeight`).
+fn source_bar_height(kind: SourceKind, camera_tab: CameraTab, lines: PanelLines, max_content: f32, has_error: bool) -> f32 {
+    let error = if has_error { ERROR_SPACING + ERROR_LINE } else { 0.0 };
+    BAR_BASE_HEIGHT + error + PANEL_CHROME + source_panel_content_height(kind, camera_tab, lines).min(max_content)
+}
+
+/// `PanelScroll.MaxHeight = Math.Max(100, work.Height / scaling - Toolbar.Bounds.Height - 110)`: the panel's content
+/// scrolls once it is taller than the screen's work area (`work_height`, in logical pixels) leaves it. The toolbar
+/// row is 40 high (36 px buttons with 2 px margins).
+fn panel_max_content(work_height: f32) -> f32 {
+    (work_height - (BUTTON_HEIGHT + 2.0 * CONTROL_MARGIN_Y) - 110.0).max(100.0)
 }
 
 /// Result delivered when the pre-recording setup bar finishes (`ShowSetupAsync`).
@@ -1180,13 +1290,17 @@ fn estimated_bar_width(native: bool, gif: bool, show_labels: bool, highlighter_a
     (bar_control_widths(native, gif, show_labels, highlighter_available, meter).iter().sum::<f32>() + CARD_FRAME).ceil()
 }
 
-/// The bar's height with `active_panel` open, estimated for the device and Mouse highlighter panels. The Options
-/// panel's is worked out from its rows ([`options_bar_height`]); this gives its Recording tab for the FFmpeg recorder.
+/// The bar's height with `active_panel` open, estimated for the Mouse highlighter panel. The Options panel's is worked
+/// out from its rows ([`options_bar_height`]; this gives its Recording tab for the FFmpeg recorder), and a source
+/// panel's from its content ([`source_bar_height`]; this gives it with Segoe UI's lines at 100% and no screen to fit,
+/// where [`ScreenRecorderBarWindow::wanted_height`] measures both).
 fn estimated_bar_height(active_panel: Option<ActivePanel>, has_error: bool) -> f32 {
+    let source = |kind| source_bar_height(kind, CameraTab::Overlay, PanelLines { label: 18.0, hint: 16.0 }, f32::MAX, has_error);
     let base = match active_panel {
         None => BAR_BASE_HEIGHT,
-        Some(ActivePanel::SystemAudio | ActivePanel::Microphone) => 210.0,
-        Some(ActivePanel::Camera) => 460.0,
+        Some(ActivePanel::SystemAudio) => return source(SourceKind::SystemAudio),
+        Some(ActivePanel::Microphone) => return source(SourceKind::Microphone),
+        Some(ActivePanel::Camera) => return source(SourceKind::Camera),
         Some(ActivePanel::Highlighter) => 480.0,
         Some(ActivePanel::Options) => return options_bar_height(OptionsTab::Recording, false, false, has_error),
     };
@@ -1263,12 +1377,10 @@ impl ScreenRecorderBarWindow {
         }
         self.active_panel = Some(panel);
         self.open_combo = None;
-        if panel == ActivePanel::Options {
-            self.make_option_numbers(window, cx);
-        } else if !self.option_numbers.is_empty() {
-            self.drop_option_numbers();
-            window.focus(&self.focus, cx);
-        }
+        // The panel's content is built again (`ShowPanel`): a control of the panel left (a number box, a combo box, the
+        // volume slider) may have had the focus, and the bar takes it back, so Escape still reaches it.
+        window.focus(&self.focus, cx);
+        self.make_option_numbers(window, cx);
         if panel == ActivePanel::Highlighter && self.highlighter_view.is_none() {
             let draft_get = self.draft.clone();
             let draft_set = self.draft.clone();
@@ -1303,15 +1415,15 @@ impl ScreenRecorderBarWindow {
         cx.notify();
     }
 
-    /// The Options panel's number boxes over the draft's values (`Number(...)` in `BuildOptionsPanel`). Typing a number
-    /// in range stores it as it is typed (`ValueChanged`); other text stores nothing and stops the spinner until the box
-    /// is left or Enter is pressed.
+    /// The open panel's number boxes over the draft's values (`Number(...)` in `BuildOptionsPanel` and
+    /// `BuildCameraPanel`). Typing a number in range stores it as it is typed (`ValueChanged`); other text stores nothing
+    /// and stops the spinner until the box is left or Enter is pressed.
     fn make_option_numbers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_option_numbers();
+        let Some(panel) = self.active_panel else { return };
         let dev_mode = crate::state::AppState::get(cx).config.dev_mode;
         let capture = self.draft.borrow().capture.clone();
-        let numbers = OptionNumber::rows(self.gif, self.native).iter().copied().chain([OptionNumber::Duration]);
-        for n in numbers {
+        for n in OptionNumber::for_panel(panel, self.gif, self.native) {
             let number = n.number_box(&capture, dev_mode);
             let state = cx.new(|cx| InputState::new(window, cx).default_value(number.text()));
             sharex_ui::text_undo::number_box(&state, cx);
@@ -1368,13 +1480,19 @@ impl ScreenRecorderBarWindow {
         cx.notify();
     }
 
-    /// `Row(label, Number(...))`: the SemiBold label, wrapping in the space the 150 px box leaves, 12 px from it.
-    fn option_number_row(&self, n: OptionNumber, enabled: bool, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
-        let row = div()
+    /// `Row(label, control)`, before its control: a `*,Auto` grid with the SemiBold label, wrapping in the space the
+    /// control leaves, 12 px from it, both centred on the row.
+    fn row(label: &'static str) -> gpui::Div {
+        div()
             .flex()
             .items_center()
             .gap(px(OPTION_LABEL_GAP))
-            .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(sharex_ui::line_text::wrapping(n.label())));
+            .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).child(sharex_ui::line_text::wrapping(label)))
+    }
+
+    /// `Row(label, Number(...))`: [`Self::row`] with its 150 px box.
+    fn option_number_row(&self, n: OptionNumber, enabled: bool, p: &Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let row = Self::row(n.label());
         let Some((_, state, number)) = self.option_numbers.iter().find(|(k, _, _)| *k == n) else {
             return row;
         };
@@ -1440,22 +1558,51 @@ impl ScreenRecorderBarWindow {
         )
         .max(match self.active_panel {
             Some(ActivePanel::Highlighter) => 460.0,
-            Some(ActivePanel::Camera) => 420.0,
-            // The Options panel takes the bar's width unless its rows need more, as C#'s does.
+            // The Options and source panels take the bar's width unless their content needs more, as C#'s do.
             Some(ActivePanel::Options) => options_panel_width(self.options_tab, self.gif, self.native, &meter),
-            Some(_) => 380.0,
+            Some(panel) => self.source_kind(panel).map_or(0.0, |kind| self.source_panel_width(kind, &meter)),
             None => 0.0,
         })
     }
 
-    /// The bar's height (`SizeToContent`): the Options panel's is worked out from its rows, the other panels' are
-    /// estimated.
-    fn wanted_height(&self) -> f32 {
-        let has_error = self.error_message.is_some();
-        match self.active_panel {
-            Some(ActivePanel::Options) => options_bar_height(self.options_tab, self.gif, self.native, has_error),
-            panel => estimated_bar_height(panel, has_error),
+    /// The source a panel shows, if it is a source panel.
+    fn source_kind(&self, panel: ActivePanel) -> Option<SourceKind> {
+        match panel {
+            ActivePanel::SystemAudio => Some(SourceKind::SystemAudio),
+            ActivePanel::Microphone => Some(SourceKind::Microphone),
+            ActivePanel::Camera => Some(SourceKind::Camera),
+            ActivePanel::Highlighter | ActivePanel::Options => None,
         }
+    }
+
+    /// The width a source panel needs (`SizeToContent`): the device row, its combo box as wide as its selection
+    /// (its padding, text and 32 px drop-down column) and at least 260, beside the refresh button with its margins.
+    /// The camera's rows wrap their labels, so they need no more than the device row.
+    fn source_panel_width(&self, kind: SourceKind, meter: &TextMeter) -> f32 {
+        let combo = self.sources.iter().find(|s| s.kind == kind).map_or(0.0, |s| {
+            let text = s.selected_name(s.selected_id(&self.draft.borrow().capture));
+            2.0 * 8.0 + meter.semibold_width(&text, LABEL_SIZE) + 32.0
+        });
+        let row = combo.max(DEVICE_COMBO_MIN_WIDTH) + DEVICE_ROW_GAP + REFRESH_WIDTH + 2.0 * CONTROL_MARGIN;
+        (row + CARD_FRAME + 2.0 * (1.0 + 12.0)).ceil()
+    }
+
+    /// The bar's height (`SizeToContent`): the Options and source panels' are worked out from their content, held to
+    /// the screen as C# holds its `ScrollViewer`; the Mouse highlighter panel's is estimated.
+    fn wanted_height(&self, window: &Window, cx: &App) -> f32 {
+        let has_error = self.error_message.is_some();
+        match (self.active_panel, self.active_panel.and_then(|panel| self.source_kind(panel))) {
+            (Some(ActivePanel::Options), _) => options_bar_height(self.options_tab, self.gif, self.native, has_error),
+            (_, Some(kind)) => source_bar_height(kind, self.camera_tab, PanelLines::new(cx), Self::max_panel_content(window), has_error),
+            (panel, None) => estimated_bar_height(panel, has_error),
+        }
+    }
+
+    /// The `ScrollViewer`'s `MaxHeight` on the screen the bar is on ([`panel_max_content`]); with no screen to fit, the
+    /// 1080 px screen's.
+    fn max_panel_content(window: &Window) -> f32 {
+        let work_height = Self::screen(window).map_or(1032.0, |(work, scale)| work.height as f32 / scale.max(0.5));
+        panel_max_content(work_height)
     }
 
     /// The work area and the scale of the screen the bar's top left corner is on (`Screens.ScreenFromPoint(Position)`),
@@ -1484,7 +1631,7 @@ impl ScreenRecorderBarWindow {
 
     fn resize_for_panel(&self, window: &mut Window, cx: &mut App) {
         let wanted_width = self.wanted_width(cx);
-        let height = self.wanted_height();
+        let height = self.wanted_height(window, cx);
         match crate::platform::window_rect(window) {
             Some((x, y, _, _)) => {
                 let screens = actions_toolbar::screens();
@@ -1525,7 +1672,10 @@ impl ScreenRecorderBarWindow {
         }
         self.error_message = validate_sources(&self.sources, &d.capture).map(str::to_string);
         drop(d);
-        if had_error != self.error_message.is_some() {
+        // The error line comes or goes, or an open source panel's device combo box shows another device, which can
+        // make it wider or narrower (`SizeToContent`).
+        let source_panel = self.active_panel.and_then(|panel| self.source_kind(panel)).is_some();
+        if had_error != self.error_message.is_some() || source_panel {
             self.resize_for_panel(window, cx);
         }
         cx.notify();
@@ -1668,10 +1818,106 @@ impl ScreenRecorderBarWindow {
             .child(icon(i::CHEVRON_DOWN, CONTROL_ICON, p.text))
     }
 
+    /// A `ComboBox` of a panel (ShareX's style: 40 high, at least `min_width` wide) showing `items[selected]`, with
+    /// Fluent's drop-down list under it and the keyboard of [`sharex_ui::combo`]. `refresh` refreshes the sources
+    /// before the list opens (`DropDownOpened += Refresh` on the device combo box). `select` stores item `i`.
+    #[allow(clippy::too_many_arguments)]
+    fn panel_combo(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        items: Vec<SharedString>,
+        selected: usize,
+        min_width: f32,
+        refresh: bool,
+        select: impl Fn(&mut Self, usize, &mut Window, &mut Context<Self>) + 'static,
+        p: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        use sharex_ui::combo::{self, ComboKeys};
+        let open = self.open_combo == Some(id);
+        let text = items.get(selected).cloned().unwrap_or_default();
+        let select = Rc::new(sharex_ui::fields::by_value(cx, move |this: &mut Self, index: usize, window, cx| {
+            this.open_combo = None;
+            select(this, index, window, cx);
+            cx.notify();
+        }));
+        let set_open = Rc::new(sharex_ui::fields::by_value(cx, move |this: &mut Self, open: bool, window, cx| {
+            if open {
+                if refresh {
+                    this.refresh_sources(window, cx);
+                }
+                this.open_combo = Some(id);
+            } else if this.open_combo == Some(id) {
+                this.open_combo = None;
+            }
+            cx.notify();
+        }));
+        let nav = combo::state(id, window, cx);
+        let keys = ComboKeys::new(
+            open,
+            items.clone(),
+            Some(selected),
+            {
+                let set_open = set_open.clone();
+                move |open, w, cx| set_open(open, w, cx)
+            },
+            {
+                let select = select.clone();
+                move |i, w, cx| select(i, w, cx)
+            },
+        );
+        let trigger = sharex_ui::a11y::name(
+            form::combo_box(id, text, min_width, true, open, p).h(px(CHOICE_HEIGHT)).cursor_pointer(),
+            name,
+        )
+        .w_full()
+        .on_click(move |e, window, cx| {
+            if !sharex_ui::dismiss::just_closed(id, e) {
+                set_open(!open, window, cx);
+            }
+        });
+        let mut el = div().relative().flex().child(combo::keyboard(trigger, &nav, keys, p, window, cx).flex_1());
+        if open {
+            let list = form::combo_list(SharedString::from(format!("{id}-list")), items, selected, min_width, nav.read(cx).list(), p, move |i, w, cx| select(i, w, cx));
+            el = combo::with_drop_down(el, list, 3);
+        }
+        el
+    }
+
+    /// `Row(label, Choice(...))`: [`Self::row`] with a `ComboBox` at least 150 wide over `choices`, `selected` the
+    /// one shown; picking one stores it with `set`.
+    #[allow(clippy::too_many_arguments)]
+    fn choice_row<T: Copy + PartialEq + 'static>(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        choices: &[(T, &'static str)],
+        selected: T,
+        set: fn(&mut TaskSettingsCapture, T),
+        p: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let values: Vec<T> = choices.iter().map(|(v, _)| *v).collect();
+        let items = choices.iter().map(|(_, l)| SharedString::from(*l)).collect();
+        let index = values.iter().position(|v| *v == selected).unwrap_or(0);
+        let combo = self.panel_combo(id, label, items, index, CHOICE_MIN_WIDTH, false, move |this, i, _, _| {
+            if let Some(&v) = values.get(i) {
+                set(&mut this.draft.borrow_mut().capture, v);
+            }
+        }, p, window, cx);
+        Self::row(label).child(combo.flex_none())
+    }
+
+    /// `BuildSourcePanel`: the device combo box and the refresh button, then the volume of an audio device or the
+    /// camera's tabs, 10 px apart.
     fn render_source_panel(
         &self,
         source_index: usize,
         p: &Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let Some(source) = self.sources.get(source_index) else {
@@ -1681,97 +1927,45 @@ impl ScreenRecorderBarWindow {
         let capture = self.draft.borrow().capture.clone();
         let selected_id = source.selected_id(&capture).to_string();
         let choices = source.choices(&selected_id);
-        let selected_name = choices
-            .iter()
-            .find(|c| c.id == selected_id)
-            .map(|c| c.name.clone())
-            .unwrap_or_else(|| kind.unavailable_label().to_string());
+        let selected = choices.iter().position(|c| c.id == selected_id).unwrap_or(0);
         let combo_id = match kind {
             SourceKind::SystemAudio => "sr-bar-sys-audio-combo",
             SourceKind::Microphone => "sr-bar-mic-combo",
             SourceKind::Camera => "sr-bar-cam-combo",
         };
-        let combo_open = self.open_combo == Some(combo_id);
-
-        let mut device_combo = div().relative().flex_1().min_w(px(220.0)).child(
-            form::combo_box(combo_id, selected_name, 220.0, true, combo_open, p)
-                .w_full()
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.refresh_sources(window, cx);
-                    this.open_combo = if this.open_combo == Some(combo_id) {
-                        None
-                    } else {
-                        Some(combo_id)
-                    };
-                    cx.notify();
-                })),
-        );
-
-        if combo_open {
-            let mut list = div()
-                .flex()
-                .flex_col()
-                .mt(px(4.0))
-                .p(px(4.0))
-                .rounded(px(6.0))
-                .bg(hsla(p.background_menu))
-                .scaled_border(1.0)
-                .border_color(hsla(p.border));
-            for (idx, choice) in choices.iter().enumerate() {
-                let id_val = choice.id.clone();
-                let is_sel = id_val == selected_id;
-                let hover = hsla(p.control_background_hover);
-                list = list.child(
-                    div()
-                        .id((combo_id, idx))
-                        .px(px(8.0))
-                        .py(px(6.0))
-                        .rounded(px(4.0))
-                        .cursor_pointer()
-                        .when(is_sel, |d| {
-                            d.bg(accent_gradient(p)).text_color(hsla(p.accent_foreground))
-                        })
-                        .when(!is_sel, |d| {
-                            d.hover(move |s| s.bg(hover)).text_color(hsla(p.text))
-                        })
-                        .child(choice.name.clone())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            {
-                                let mut d = this.draft.borrow_mut();
-                                if let Some(src) = this.sources.get(source_index) {
-                                    src.set_selected_id(&mut d.capture, id_val.clone());
-                                }
-                            }
-                            this.open_combo = None;
-                            this.refresh_sources(window, cx);
-                        })),
-                );
+        let names = choices.iter().map(|c| SharedString::from(c.name.clone())).collect();
+        let ids: Vec<String> = choices.into_iter().map(|c| c.id).collect();
+        let devices = self.panel_combo(combo_id, kind.label(), names, selected, DEVICE_COMBO_MIN_WIDTH, true, move |this, i, window, cx| {
+            if let Some(id) = ids.get(i) {
+                if let Some(src) = this.sources.get(source_index) {
+                    src.set_selected_id(&mut this.draft.borrow_mut().capture, id.clone());
+                }
+                this.refresh_sources(window, cx);
             }
-            device_combo = device_combo.child(list);
-        }
+        }, p, window, cx);
 
+        // `ActionButton(..., iconOnly: true)`: a `recorder-setup` button, 36 high with `Padding="10,6"` round its 16 px
+        // icon, and `Margin="3,2"`.
         let refresh_btn = button_frame("sr-bar-refresh-devices", p, false, false)
-            .size(px(32.0))
+            .w(px(REFRESH_WIDTH))
+            .h(px(BUTTON_HEIGHT))
+            .mx(px(CONTROL_MARGIN))
+            .flex_none()
             .flex()
             .items_center()
             .justify_center()
             .button_tip(tr(m::ScreenRecorderBar_RefreshDevices))
-            .child(icon(i::REFRESH, 15.0, p.text))
+            .child(icon(i::REFRESH, CONTROL_ICON, p.text))
             .on_click(cx.listener(|this, _, window, cx| this.refresh_sources(window, cx)));
 
-        let mut panel = div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(px(6.0))
-                    .child(device_combo)
-                    .child(refresh_btn),
-            );
+        let mut panel = div().flex().flex_col().gap(px(SOURCE_PANEL_GAP)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(DEVICE_ROW_GAP))
+                .child(devices.flex_1().min_w(px(DEVICE_COMBO_MIN_WIDTH)))
+                .child(refresh_btn),
+        );
 
         match kind {
             SourceKind::SystemAudio | SourceKind::Microphone => {
@@ -1783,90 +1977,110 @@ impl ScreenRecorderBarWindow {
                 };
                 let pct = (gain * 100.0).clamp(0.0, 400.0).round();
                 let entity = cx.entity().downgrade();
+                let lh = Theme::get(cx).line_height;
+                // `VolumeControl`: `Row(Volume, percentage)`, the label centred in its 3 px margins, the percentage at
+                // the top right; 4 px under it, a Fluent `Slider` (50 high, its 2 px track) snapping to 5.
                 panel = panel.child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(4.0))
+                        .gap(px(VOLUME_GAP))
                         .child(
                             div()
                                 .flex()
-                                .justify_between()
-                                .items_center()
-                                .child(tr(m::ScreenRecorderBar_Volume))
-                                .child(format!("{pct:.0}%")),
+                                .items_start()
+                                .gap(px(OPTION_LABEL_GAP))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(
+                                    sharex_ui::size_to_content::text_block(LABEL_SIZE, lh)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .my(px(VOLUME_LABEL_MARGIN_Y))
+                                        .child(sharex_ui::line_text::wrapping(tr(m::ScreenRecorderBar_Volume))),
+                                )
+                                .child(sharex_ui::size_to_content::text_block(LABEL_SIZE, lh).flex_none().child(format!("{pct:.0}%"))),
                         )
                         .child(
-                            Slider::new(
-                                if is_system { "sr-bar-sys-vol" } else { "sr-bar-mic-vol" },
-                                pct,
-                                0.0,
-                                400.0,
-                            )
-                            .step(5.0)
-                            .small_change(5.0)
-                            .large_change(25.0)
-                            .fill()
-                            .name(tr(m::ScreenRecorderBar_Volume))
-                            .on_change(move |val, _, cx| {
-                                let _ = entity.update(cx, |this, cx| {
-                                    let mut d = this.draft.borrow_mut();
-                                    let g = (val / 100.0).clamp(0.0, 4.0);
-                                    if is_system {
-                                        d.capture.screen_record_system_audio_gain = g;
-                                    } else {
-                                        d.capture.screen_record_microphone_gain = g;
-                                    }
-                                    cx.notify();
-                                });
-                            }),
+                            // A `*` slider stretches along a row (`fill`), not down this column.
+                            div().flex().child(
+                                Slider::new(
+                                    if is_system { "sr-bar-sys-vol" } else { "sr-bar-mic-vol" },
+                                    pct,
+                                    0.0,
+                                    400.0,
+                                )
+                                .step(5.0)
+                                .small_change(5.0)
+                                .large_change(25.0)
+                                .fill()
+                                .height(VOLUME_SLIDER_HEIGHT)
+                                .track(sharex_ui::slider::fluent_track(p))
+                                .track_height(2.0)
+                                .name(tr(m::ScreenRecorderBar_Volume))
+                                .on_change(move |val, _, cx| {
+                                    let _ = entity.update(cx, |this, cx| {
+                                        let mut d = this.draft.borrow_mut();
+                                        let g = (val / 100.0).clamp(0.0, 4.0);
+                                        if is_system {
+                                            d.capture.screen_record_system_audio_gain = g;
+                                        } else {
+                                            d.capture.screen_record_microphone_gain = g;
+                                        }
+                                        cx.notify();
+                                    });
+                                }),
+                            ),
                         ),
                 );
             }
             SourceKind::Camera => {
-                panel = panel.child(self.render_camera_panel(&capture, p, cx));
+                panel = panel.child(self.render_camera_panel(&capture, p, window, cx));
             }
         }
 
         panel.into_any_element()
     }
 
+    /// `BuildCameraPanel`: a `TabControl` with Overlay (a hint, the 140 px layout preview, Shape, Placement, Width and
+    /// Margin) and Capture (Resolution and FPS), each tab's rows 10 px apart in `Margin="0,10"`.
     fn render_camera_panel(
         &self,
         capture: &TaskSettingsCapture,
         p: &Palette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let tabs = div()
+            .h(px(TAB_STRIP_HEIGHT))
             .flex()
-            .gap(px(6.0))
-            .child(self.tab_button(
+            .items_start()
+            .child(self.fluent_tab(
                 "sr-bar-cam-tab-overlay",
                 tr(m::ScreenRecorderBar_Overlay),
                 self.camera_tab == CameraTab::Overlay,
                 p,
-                cx.listener(|this, _, _, cx| {
-                    this.camera_tab = CameraTab::Overlay;
-                    cx.notify();
-                }),
+                cx.listener(|this, _, window, cx| this.select_camera_tab(CameraTab::Overlay, window, cx)),
             ))
-            .child(self.tab_button(
+            .child(self.fluent_tab(
                 "sr-bar-cam-tab-capture",
                 tr(m::ScreenRecorderBar_Capture),
                 self.camera_tab == CameraTab::Capture,
                 p,
-                cx.listener(|this, _, _, cx| {
-                    this.camera_tab = CameraTab::Capture;
-                    cx.notify();
-                }),
+                cx.listener(|this, _, window, cx| this.select_camera_tab(CameraTab::Capture, window, cx)),
             ));
 
         let body = match self.camera_tab {
             CameraTab::Overlay => {
                 let preview_capture = capture.clone();
                 let preview_region = self.region;
-                let accent = p.accent_start;
+                let fill = accent_gradient(p);
                 let border = p.accent_border;
+                // `CameraLayoutPreview`: the recording's outline over a faint grey, the camera filled with
+                // `ShareX.Brush.Accent` (the accent gradient), both outlined by a 1 px `Accent.Border` pen. Avalonia
+                // centres a pen on the shape's edge, so on whole pixels it covers the pixel on each side at half
+                // strength (measured: #166792 outside and #1B6C97 inside on the dark panel); GPUI draws a border
+                // inside its bounds on whole pixels, so the outline is a 2 px border at half strength a pixel out.
+                let half = Rgba8 { a: 0x80, ..border };
                 let preview = canvas(
                     |_, _, _| (),
                     move |bounds: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
@@ -1879,193 +2093,122 @@ impl ScreenRecorderBarWindow {
                         };
                         let ox = f32::from(bounds.origin.x);
                         let oy = f32::from(bounds.origin.y);
+                        let outline = |window: &mut Window, b: Bounds<Pixels>, radius: f32| {
+                            window.paint_quad(gpui::quad(
+                                b.dilate(px(1.0)),
+                                Corners::all(px(if radius > 0.0 { radius + 1.0 } else { 0.0 })),
+                                gpui::transparent_black(),
+                                Edges::all(px(2.0)),
+                                hsla(half),
+                                gpui::BorderStyle::Solid,
+                            ));
+                        };
                         let screen_b = Bounds::new(
                             point(px(ox + layout.screen.0), px(oy + layout.screen.1)),
                             size(px(layout.screen.2), px(layout.screen.3)),
                         );
-                        window.paint_quad(gpui::quad(
-                            screen_b,
-                            Corners::default(),
-                            hsla(Rgba8::argb(0x1E80_8080)),
-                            Edges::all(px(1.0)),
-                            hsla(border),
-                            gpui::BorderStyle::Solid,
-                        ));
+                        window.paint_quad(gpui::fill(screen_b, hsla(Rgba8::argb(0x1E80_8080))));
+                        outline(window, screen_b, 0.0);
                         let cam_b = Bounds::new(
                             point(px(ox + layout.camera.0), px(oy + layout.camera.1)),
                             size(px(layout.camera.2), px(layout.camera.3)),
                         );
-                        let radius = if layout.is_circle {
-                            Corners::all(px(layout.camera.2.min(layout.camera.3) / 2.0))
-                        } else {
-                            Corners::all(px(2.0))
-                        };
+                        let radius = if layout.is_circle { layout.camera.2.min(layout.camera.3) / 2.0 } else { 2.0 };
                         window.paint_quad(gpui::quad(
                             cam_b,
-                            radius,
-                            hsla(accent),
-                            Edges::all(px(1.0)),
-                            hsla(border),
+                            Corners::all(px(radius)),
+                            fill,
+                            Edges::default(),
+                            gpui::transparent_black(),
                             gpui::BorderStyle::Solid,
                         ));
+                        outline(window, cam_b, radius);
                     },
                 )
                 .w_full()
-                .h(px(120.0));
+                .h(px(CAMERA_PREVIEW_HEIGHT));
 
-                let shape_row = self.setting_row(
-                    tr(m::TaskSettingsWindow_NativeRecorderCamera_Shape),
-                    div()
-                        .flex()
-                        .gap(px(4.0))
-                        .child(self.choice_chip(
-                            "sr-bar-cam-rect",
-                            tr(m::TaskSettingsWindow_NativeRecorderCamera_Rectangle),
-                            capture.screen_record_camera_shape == CameraOverlayShape::Rectangle,
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                this.draft.borrow_mut().capture.screen_record_camera_shape =
-                                    CameraOverlayShape::Rectangle;
-                                cx.notify();
-                            }),
-                        ))
-                        .child(self.choice_chip(
-                            "sr-bar-cam-circle",
-                            tr(m::TaskSettingsWindow_NativeRecorderCamera_Circle),
-                            capture.screen_record_camera_shape == CameraOverlayShape::Circle,
-                            p,
-                            cx.listener(|this, _, _, cx| {
-                                this.draft.borrow_mut().capture.screen_record_camera_shape =
-                                    CameraOverlayShape::Circle;
-                                cx.notify();
-                            }),
-                        )),
-                );
-
-                let placements = [
-                    (CameraOverlayPosition::TopLeft, tr(m::ApplicationSettingsWindow_TopLeft)),
-                    (CameraOverlayPosition::TopRight, tr(m::ApplicationSettingsWindow_TopRight)),
-                    (CameraOverlayPosition::BottomLeft, tr(m::ApplicationSettingsWindow_BottomLeft)),
-                    (
-                        CameraOverlayPosition::BottomRight,
-                        tr(m::ApplicationSettingsWindow_BottomRight),
-                    ),
-                ];
-                let mut placement_row_controls = div().flex().flex_wrap().gap(px(4.0));
-                for (idx, (pos, label)) in placements.into_iter().enumerate() {
-                    placement_row_controls = placement_row_controls.child(self.choice_chip(
-                        ("sr-bar-cam-pos", idx),
-                        label,
-                        capture.screen_record_camera_position == pos,
-                        p,
-                        cx.listener(move |this, _, _, cx| {
-                            this.draft.borrow_mut().capture.screen_record_camera_position = pos;
-                            cx.notify();
-                        }),
-                    ));
-                }
-
-                let width_pct = capture.screen_record_camera_width_percent;
-                let margin = capture.screen_record_camera_margin;
-
+                // `Hint`: a wrapping 12 px `TextBlock` at 75% opacity, SemiBold as ShareX's `TextBlock`s are.
+                let hint = sharex_ui::size_to_content::text_block(HINT_SIZE, Theme::get(cx).line_height)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .opacity(0.75)
+                    .child(sharex_ui::line_text::wrapping(tr(m::ScreenRecorderBar_LayoutPreview)));
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
-                    .child(form::hint(tr(m::ScreenRecorderBar_LayoutPreview), p))
+                    .gap(px(OPTION_ROW_GAP))
+                    .child(hint)
                     .child(preview)
-                    .child(shape_row)
-                    .child(self.setting_row(tr(m::TaskSettingsWindow_Placement), placement_row_controls))
-                    .child(self.stepper_row(
-                        "sr-bar-cam-width",
-                        tr(m::TaskSettingsWindow_NativeRecorderCamera_Width),
-                        format!("{width_pct}%"),
-                        true,
+                    .child(self.choice_row(
+                        "sr-bar-cam-shape",
+                        tr(m::TaskSettingsWindow_NativeRecorderCamera_Shape),
+                        &[
+                            (CameraOverlayShape::Rectangle, tr(m::TaskSettingsWindow_NativeRecorderCamera_Rectangle)),
+                            (CameraOverlayShape::Circle, tr(m::TaskSettingsWindow_NativeRecorderCamera_Circle)),
+                        ],
+                        capture.screen_record_camera_shape,
+                        |c, v| c.screen_record_camera_shape = v,
                         p,
-                        cx.listener(|this, _, _, cx| {
-                            let c = &mut this.draft.borrow_mut().capture;
-                            c.screen_record_camera_width_percent =
-                                (c.screen_record_camera_width_percent - 1).clamp(5, 50);
-                            cx.notify();
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            let c = &mut this.draft.borrow_mut().capture;
-                            c.screen_record_camera_width_percent =
-                                (c.screen_record_camera_width_percent + 1).clamp(5, 50);
-                            cx.notify();
-                        }),
+                        window,
+                        cx,
                     ))
-                    .child(self.stepper_row(
-                        "sr-bar-cam-margin",
-                        tr(m::TaskSettingsWindow_NativeRecorderCamera_Margin),
-                        format!("{margin}"),
-                        true,
+                    .child(self.choice_row(
+                        "sr-bar-cam-placement",
+                        tr(m::TaskSettingsWindow_Placement),
+                        &[
+                            (CameraOverlayPosition::TopLeft, tr(m::ApplicationSettingsWindow_TopLeft)),
+                            (CameraOverlayPosition::TopRight, tr(m::ApplicationSettingsWindow_TopRight)),
+                            (CameraOverlayPosition::BottomLeft, tr(m::ApplicationSettingsWindow_BottomLeft)),
+                            (CameraOverlayPosition::BottomRight, tr(m::ApplicationSettingsWindow_BottomRight)),
+                        ],
+                        capture.screen_record_camera_position,
+                        |c, v| c.screen_record_camera_position = v,
                         p,
-                        cx.listener(|this, _, _, cx| {
-                            let c = &mut this.draft.borrow_mut().capture;
-                            c.screen_record_camera_margin =
-                                (c.screen_record_camera_margin - 4).clamp(0, 1000);
-                            cx.notify();
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            let c = &mut this.draft.borrow_mut().capture;
-                            c.screen_record_camera_margin =
-                                (c.screen_record_camera_margin + 4).clamp(0, 1000);
-                            cx.notify();
-                        }),
+                        window,
+                        cx,
                     ))
+                    .child(self.option_number_row(OptionNumber::CameraWidth, true, p, cx))
+                    .child(self.option_number_row(OptionNumber::CameraMargin, true, p, cx))
             }
-            CameraTab::Capture => {
-                let resolutions = [
-                    (CameraCaptureResolution::Size640x480, "640 × 480"),
-                    (CameraCaptureResolution::Size1280x720, "1280 × 720"),
-                    (CameraCaptureResolution::Size1920x1080, "1920 × 1080"),
-                ];
-                let mut res_controls = div().flex().gap(px(4.0));
-                for (idx, (res, label)) in resolutions.into_iter().enumerate() {
-                    res_controls = res_controls.child(self.choice_chip(
-                        ("sr-bar-cam-res", idx),
-                        label,
-                        capture.screen_record_camera_resolution == res,
-                        p,
-                        cx.listener(move |this, _, _, cx| {
-                            this.draft.borrow_mut().capture.screen_record_camera_resolution = res;
-                            cx.notify();
-                        }),
-                    ));
-                }
-                let fps = capture.screen_record_camera_fps;
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(self.setting_row(
-                        tr(m::TaskSettingsWindow_NativeRecorderCamera_Resolution),
-                        res_controls,
-                    ))
-                    .child(self.stepper_row(
-                        "sr-bar-cam-fps",
-                        tr(m::TaskSettingsWindow_NativeRecorderCamera_FPS),
-                        format!("{fps}"),
-                        true,
-                        p,
-                        cx.listener(|this, _, _, cx| {
-                            let c = &mut this.draft.borrow_mut().capture;
-                            c.screen_record_camera_fps =
-                                (c.screen_record_camera_fps - 1).clamp(1, 60);
-                            cx.notify();
-                        }),
-                        cx.listener(|this, _, _, cx| {
-                            let c = &mut this.draft.borrow_mut().capture;
-                            c.screen_record_camera_fps =
-                                (c.screen_record_camera_fps + 1).clamp(1, 60);
-                            cx.notify();
-                        }),
-                    ))
-            }
+            CameraTab::Capture => div()
+                .flex()
+                .flex_col()
+                .gap(px(OPTION_ROW_GAP))
+                .child(self.choice_row(
+                    "sr-bar-cam-resolution",
+                    tr(m::TaskSettingsWindow_NativeRecorderCamera_Resolution),
+                    &[
+                        (CameraCaptureResolution::Size640x480, "640 × 480"),
+                        (CameraCaptureResolution::Size1280x720, "1280 × 720"),
+                        (CameraCaptureResolution::Size1920x1080, "1920 × 1080"),
+                    ],
+                    capture.screen_record_camera_resolution,
+                    |c, v| c.screen_record_camera_resolution = v,
+                    p,
+                    window,
+                    cx,
+                ))
+                .child(self.option_number_row(OptionNumber::CameraFps, true, p, cx)),
         };
 
-        div().flex().flex_col().gap(px(8.0)).child(tabs).child(body)
+        div()
+            .flex()
+            .flex_col()
+            .child(tabs)
+            .child(div().px(px(TAB_CONTENT_PAD_X)).py(px(CAMERA_CONTENT_MARGIN_Y)).child(body))
+    }
+
+    /// Another tab of the Camera panel: the bar takes that tab's size (`SizeToContent`), keeping its top left corner.
+    fn select_camera_tab(&mut self, tab: CameraTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.camera_tab == tab {
+            return;
+        }
+        self.camera_tab = tab;
+        self.open_combo = None;
+        // A number box of the tab left may have had the focus: the bar takes it back, so Escape still reaches it.
+        window.focus(&self.focus, cx);
+        self.resize_for_panel(window, cx);
+        cx.notify();
     }
 
     /// `BuildOptionsPanel`: a `TabControl` with Recording (the number rows, Use fixed duration and Duration) and Bar
@@ -2217,130 +2360,6 @@ impl ScreenRecorderBarWindow {
                 )
             })
             .on_click(on_click)
-    }
-
-    fn tab_button(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        active: bool,
-        p: &Palette,
-        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> gpui::Stateful<gpui::Div> {
-        let hover = hsla(p.control_background_hover);
-        div()
-            .id(id)
-            .px(px(10.0))
-            .py(px(5.0))
-            .rounded(px(4.0))
-            .cursor_pointer()
-            .when(active, |d| {
-                d.bg(accent_gradient(p)).text_color(hsla(p.accent_foreground))
-            })
-            .when(!active, |d| {
-                d.bg(hsla(p.control_background))
-                    .text_color(hsla(p.text))
-                    .hover(move |s| s.bg(hover))
-            })
-            .child(label)
-            .on_click(on_click)
-    }
-
-    fn choice_chip(
-        &self,
-        id: impl Into<gpui::ElementId>,
-        label: &'static str,
-        selected: bool,
-        p: &Palette,
-        on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> gpui::Stateful<gpui::Div> {
-        let hover = hsla(p.control_background_hover);
-        div()
-            .id(id)
-            .px(px(8.0))
-            .py(px(4.0))
-            .rounded(px(4.0))
-            .scaled_border(1.0)
-            .cursor_pointer()
-            .text_size(px(12.0))
-            .when(selected, |d| {
-                d.bg(accent_gradient(p))
-                    .border_color(hsla(p.accent_border))
-                    .text_color(hsla(p.accent_foreground))
-            })
-            .when(!selected, |d| {
-                d.bg(hsla(p.control_background))
-                    .border_color(hsla(p.border))
-                    .text_color(hsla(p.text))
-                    .hover(move |s| s.bg(hover))
-            })
-            .child(label)
-            .on_click(on_click)
-    }
-
-    fn setting_row(&self, label: &'static str, control: impl IntoElement) -> gpui::Div {
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .child(div().flex_1().child(label))
-            .child(control)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn stepper_row(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        value: String,
-        enabled: bool,
-        p: &Palette,
-        on_dec: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-        on_inc: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> gpui::Div {
-        let controls = div()
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .child(
-                button_frame((id, 0usize), p, false, !enabled)
-                    .size(px(28.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child("-")
-                    .when(enabled, |d| d.on_click(on_dec)),
-            )
-            .child(
-                div()
-                    .min_w(px(64.0))
-                    .h(px(28.0))
-                    .px(px(8.0))
-                    .rounded(px(4.0))
-                    .scaled_border(1.0)
-                    .border_color(hsla(p.border))
-                    .bg(hsla(if enabled {
-                        p.control_background
-                    } else {
-                        p.control_background_disabled
-                    }))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(hsla(if enabled { p.text } else { p.text_disabled }))
-                    .child(value),
-            )
-            .child(
-                button_frame((id, 1usize), p, false, !enabled)
-                    .size(px(28.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child("+")
-                    .when(enabled, |d| d.on_click(on_inc)),
-            );
-        self.setting_row(label, controls)
     }
 }
 
@@ -2710,15 +2729,10 @@ impl Render for ScreenRecorderBarWindow {
                 ActivePanel::Options => tr(m::ScreenRecorderBar_Options),
             };
             let panel_body: gpui::AnyElement = match panel {
-                ActivePanel::SystemAudio => self.render_source_panel(0, &p, cx),
-                ActivePanel::Microphone => self.render_source_panel(1, &p, cx),
-                ActivePanel::Camera => {
-                    let cam_idx = self
-                        .sources
-                        .iter()
-                        .position(|s| s.kind == SourceKind::Camera)
-                        .unwrap_or(0);
-                    self.render_source_panel(cam_idx, &p, cx)
+                ActivePanel::SystemAudio | ActivePanel::Microphone | ActivePanel::Camera => {
+                    let kind = self.source_kind(panel);
+                    let index = self.sources.iter().position(|s| Some(s.kind) == kind).unwrap_or(usize::MAX);
+                    self.render_source_panel(index, &p, window, cx)
                 }
                 ActivePanel::Highlighter => match &self.highlighter_view {
                     Some(view) => view.clone().into_any_element(),
@@ -2726,6 +2740,10 @@ impl Render for ScreenRecorderBarWindow {
                 },
                 ActivePanel::Options => self.render_options_panel(&p, cx).into_any_element(),
             };
+            // A source panel's content scrolls past `PanelScroll.MaxHeight`, from the screen's work area, as its height
+            // does. The Mouse highlighter panel's height is still an estimate and the Options panel's isn't held to the
+            // screen, so they keep the 380 px they scroll in.
+            let max_content = if self.source_kind(panel).is_some() { Self::max_panel_content(window) } else { 380.0 };
             let panel_close = div()
                 .id("sr-bar-close-panel")
                 .size(px(CLOSE_SIZE))
@@ -2741,7 +2759,7 @@ impl Render for ScreenRecorderBarWindow {
 
             let scroll_body = div()
                 .id("sr-bar-panel-scroll")
-                .max_h(px(380.0))
+                .max_h(px(max_content))
                 .overflow_y_scroll()
                 .track_scroll(&self.panel_scroll)
                 .child(panel_body)
@@ -2946,6 +2964,48 @@ mod tests {
         assert_eq!(OptionNumber::rows(true, true), &[OptionNumber::GifFps]);
         assert_eq!(OptionNumber::rows(false, true), &[OptionNumber::Fps, OptionNumber::Bitrate]);
         assert_eq!(OptionNumber::rows(false, false), &[OptionNumber::Fps]);
+    }
+
+    /// C#'s bar with a source panel open (Windows, 100%, Segoe UI's 18 and 16 px lines), 566 wide: System audio and
+    /// Microphone 242 high, Camera 600 on Overlay and 324 on Capture. The error line adds 6 + 18.
+    #[test]
+    fn the_source_panels_are_as_high_as_their_content() {
+        let lines = PanelLines { label: 18.0, hint: 16.0 };
+        let height = |kind, tab| source_bar_height(kind, tab, lines, f32::MAX, false);
+        assert_eq!(height(SourceKind::SystemAudio, CameraTab::Overlay), 242.0);
+        assert_eq!(height(SourceKind::Microphone, CameraTab::Capture), 242.0);
+        assert_eq!(height(SourceKind::Camera, CameraTab::Overlay), 600.0);
+        assert_eq!(height(SourceKind::Camera, CameraTab::Capture), 324.0);
+        assert_eq!(source_bar_height(SourceKind::Camera, CameraTab::Overlay, lines, f32::MAX, true), 624.0);
+        assert_eq!(estimated_bar_height(Some(ActivePanel::Camera), false), 600.0);
+        // The content scrolls in what the screen leaves it: 882 on a 1080 px screen with a 48 px taskbar, never less
+        // than 100.
+        assert_eq!(panel_max_content(1032.0), 882.0);
+        assert_eq!(panel_max_content(200.0), 100.0);
+        assert_eq!(source_bar_height(SourceKind::Camera, CameraTab::Overlay, lines, 100.0, false), 46.0 + PANEL_CHROME + 100.0);
+    }
+
+    /// The Camera panel's boxes: Width 5 to 50, Margin 0 to 1000 and FPS 1 to 60, each stepping by 1
+    /// (`BuildCameraPanel`); they are made with the Camera panel, as the Options panel's are with it.
+    #[test]
+    fn the_camera_numbers_take_csharps_ranges() {
+        let capture = TaskSettingsCapture::default();
+        let mut margin = OptionNumber::CameraMargin.number_box(&capture, false);
+        assert_eq!(margin.text(), "20");
+        assert_eq!(margin.spin(true, Decimal::from_f64(1.0)), Some((21.0, "21".to_string())));
+        let mut c = capture.clone();
+        OptionNumber::CameraWidth.set(&mut c, 50.0);
+        OptionNumber::CameraFps.set(&mut c, 1.0);
+        assert_eq!((c.screen_record_camera_width_percent, c.screen_record_camera_fps), (50, 1));
+        assert!(!OptionNumber::CameraWidth.number_box(&c, false).can_spin(true));
+        assert!(!OptionNumber::CameraFps.number_box(&c, false).can_spin(false));
+        assert_eq!(OptionNumber::CameraMargin.range(false), (0.0, 1000.0, 1.0));
+        assert_eq!(
+            OptionNumber::for_panel(ActivePanel::Camera, false, true),
+            vec![OptionNumber::CameraWidth, OptionNumber::CameraMargin, OptionNumber::CameraFps]
+        );
+        assert_eq!(OptionNumber::for_panel(ActivePanel::Options, true, true), vec![OptionNumber::GifFps, OptionNumber::Duration]);
+        assert!(OptionNumber::for_panel(ActivePanel::Microphone, false, true).is_empty());
     }
 
     #[test]

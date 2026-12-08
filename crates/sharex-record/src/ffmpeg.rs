@@ -1482,7 +1482,7 @@ pub fn build_ffmpeg_command_preview(options: &FfmpegCommandOptions) -> String {
         return options.ffmpeg.custom_commands.clone();
     }
     build_ffmpeg_args(options, false)
-        .map(|args| format_cli_args(&args))
+        .map(|args| format_ffmpeg_args(&args))
         .unwrap_or_default()
 }
 
@@ -1491,8 +1491,24 @@ pub fn build_ffmpeg_custom_template(options: &FfmpegCommandOptions) -> String {
     let mut temp = options.clone();
     temp.ffmpeg.use_custom_commands = false;
     build_ffmpeg_args(&temp, true)
-        .map(|args| format_cli_args(&args))
+        .map(|args| format_ffmpeg_args(&args))
         .unwrap_or_default()
+}
+
+/// [`format_cli_args`] for the arguments [`build_ffmpeg_args`] makes, as `GetFFmpegArgs` writes them: the output after
+/// `-y` always in double quotes (`-y "output.mp4"`, `-y "$output$"` in the template), whatever it holds.
+fn format_ffmpeg_args(args: &[String]) -> String {
+    match args {
+        [rest @ .., y, output] if y == "-y" => {
+            let mut line = format_cli_args(rest);
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(&format!("-y \"{}\"", output.replace('"', "\\\"")));
+            line
+        }
+        _ => format_cli_args(args),
+    }
 }
 
 /// Parses an `HH:MM:SS.xx` FFmpeg timestamp into a [`Duration`].
@@ -3099,6 +3115,36 @@ mod tests {
                 "/tmp/out.mp4"
             ]
         );
+    }
+
+    /// `GetFFmpegArgs` quotes the output whatever it holds: `-y "output.mp4"` in the preview and `-y "$output$"` in
+    /// the template, which still runs with the bare path once the quotes are split off.
+    #[test]
+    fn the_preview_and_the_template_quote_the_output_as_csharp_does() {
+        let mut cmd = base_cmd(CapturePlatform::LinuxX11);
+        let preview = build_ffmpeg_command_preview(&cmd);
+        assert!(preview.ends_with(" -y \"/tmp/out.mp4\""), "{preview}");
+        assert_eq!(split_cli_args(&preview), build_ffmpeg_args(&cmd, false).unwrap());
+
+        let template = build_ffmpeg_custom_template(&cmd);
+        assert!(template.ends_with(" -y \"$output$\""), "{template}");
+        cmd.ffmpeg.use_custom_commands = true;
+        cmd.ffmpeg.custom_commands = template;
+        assert_eq!(build_ffmpeg_args(&cmd, false).unwrap().last().map(String::as_str), Some("/tmp/out.mp4"));
+
+        assert_eq!(format_ffmpeg_args(&["-y".into(), "a \"b\".mp4".into()]), r#"-y "a \"b\".mp4""#);
+        assert_eq!(format_ffmpeg_args(&["-i".into(), "in.mp4".into()]), "-i in.mp4");
+    }
+
+    /// The preview is the command itself, to copy or to start custom commands from: its switches keep plain hyphens
+    /// (no non-breaking hyphen to steer where the box wraps, D243).
+    #[test]
+    fn the_preview_keeps_plain_hyphens() {
+        let mut win = base_cmd(CapturePlatform::Windows);
+        win.ffmpeg.video_source = FFmpegOptions::DEVICE_GDI_GRAB.into();
+        let preview = build_ffmpeg_command_preview(&win);
+        assert!(preview.contains(" -draw_mouse "), "{preview}");
+        assert!(!preview.contains(['\u{2011}', '\u{2060}', '\u{00AD}']), "{preview}");
     }
 
     #[test]
