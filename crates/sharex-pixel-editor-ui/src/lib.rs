@@ -112,8 +112,16 @@ pub fn show(services: PixelEditorServices, files: Vec<PathBuf>, cx: &mut App) {
         open_files(handle, cx);
         return;
     }
+    // The shared window is kept once it is open, a turn after this: a request in between joins the open that is
+    // pending, and brings the window forward and opens its files in it once it is open (#1623).
+    let Some((pending, open_files)) = sharex_ui::single_window::begin_joining("pixel editor", cx, open_files, |open_files, handle: &WindowHandle<PixelEditorWindow>, cx| {
+        let _ = handle.update(cx, |v, window, cx| v.bring_to_front(window, cx));
+        open_files(*handle, cx);
+    }) else {
+        return;
+    };
     let opening = window::open(services, cx);
-    sharex_ui::when_open(opening, cx, move |opened, cx| match opened {
+    pending.when_open(opening, cx, move |opened, cx| match opened {
         Ok(handle) => {
             let shared = cx.default_global::<SharedWindow>();
             shared.0 = Some(handle);

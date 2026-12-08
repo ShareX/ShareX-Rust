@@ -36,6 +36,7 @@ pub fn show(cx: &mut App) {
     {
         return;
     }
+    let Some(opening) = sharex_ui::single_window::begin("display diagnostics", cx) else { return };
     // 900x740, MinWidth 640, MinHeight 540, CenterScreen.
     let bounds = sharex_ui::window_place::centered(None, gpui::size(px(900.0), px(740.0)), cx);
     let title = SharedString::from(tr(m::DisplayDiagnosticsWindow_Title));
@@ -53,11 +54,7 @@ pub fn show(cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| DisplayDiagnosticsWindow::new(window, cx))
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the display diagnostics window failed: {e:#}");
-        }
-    });
+    opening.detached(opened, "display diagnostics window", cx);
 }
 
 pub struct DisplayDiagnosticsWindow {

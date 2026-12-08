@@ -311,6 +311,7 @@ pub fn open(cx: &mut App) {
             return;
         }
     }
+    let Some(opening) = sharex_ui::single_window::begin("custom uploader settings", cx) else { return };
     let bounds = sharex_ui::window_place::centered(None, gpui::size(px(1120.0), px(760.0)), cx);
     let title = SharedString::from(tr(m::CustomUploaderSettingsWindow_Title));
     let options = gpui::WindowOptions {
@@ -353,11 +354,7 @@ pub fn open(cx: &mut App) {
             view
         })
     });
-    sharex_ui::when_open(result, cx, |result, _| {
-        if let Err(e) = result {
-            log::error!("{e:#}");
-        }
-    });
+    opening.detached(result, "custom uploader settings window", cx);
 }
 
 /// The uploader the window opens on: the image uploader's, within the list; none when the list is empty.

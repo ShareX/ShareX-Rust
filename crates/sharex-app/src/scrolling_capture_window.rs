@@ -62,6 +62,12 @@ pub fn start_stop(task: TaskSettings, cx: &mut App) {
     {
         return;
     }
+    // A request while the window is opening starts or stops a capture in it once it is open, as one made after does.
+    let Some(opening) = sharex_ui::single_window::begin_with("scrolling capture", cx, |handle: &WindowHandle<ScrollingCaptureWindow>, cx| {
+        let _ = handle.update(cx, |view, window, cx| view.start_stop(window, cx));
+    }) else {
+        return;
+    };
     // Width 900, Height 650, MinWidth 620, MinHeight 440, CenterScreen.
     let bounds = sharex_ui::window_place::centered(None, size(px(900.0), px(650.0)), cx);
     let title = SharedString::from(tr(s::ScrollingCaptureWindow_Title));
@@ -81,7 +87,7 @@ pub fn start_stop(task: TaskSettings, cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| ScrollingCaptureWindow::new(task, window, cx))
     });
-    sharex_ui::when_open(opened, cx, |opened, cx| match opened {
+    opening.when_open(opened, cx, |opened, cx| match opened {
         Ok(handle) => {
             cx.default_global::<ScrollingCaptureGlobal>().window = Some(handle);
             // `Opened`: the first capture starts.

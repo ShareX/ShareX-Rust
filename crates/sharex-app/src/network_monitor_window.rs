@@ -37,6 +37,7 @@ pub fn show(cx: &mut App) {
     {
         return;
     }
+    let Some(opening) = sharex_ui::single_window::begin("network monitor", cx) else { return };
     // `Logs/NetworkMonitor.log`, or no log when ShareX writes no logs (the sandbox).
     let paths = &AppState::get(cx).paths;
     let log_file = paths.log_file().map(|_| paths.logs_folder().join("NetworkMonitor.log"));
@@ -57,11 +58,7 @@ pub fn show(cx: &mut App) {
         cx.global_mut::<OpenNetworkMonitorWindow>().0 = window.window_handle().downcast::<NetworkMonitorWindow>();
         cx.new(|cx| NetworkMonitorWindow::new(log_file, window, cx))
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the network monitor window failed: {e:#}");
-        }
-    });
+    opening.detached(opened, "network monitor window", cx);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

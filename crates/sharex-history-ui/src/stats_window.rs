@@ -388,6 +388,7 @@ pub fn open_stats_window(db_path: PathBuf, share: Option<ShareImage>, cx: &mut A
             return;
         }
     }
+    let Some(opening) = sharex_ui::single_window::begin("statistics", cx) else { return };
     let bounds = sharex_ui::window_place::centered(None, gpui::size(px(1060.0), px(900.0)), cx);
     let title = SharedString::from(tr(s::StatsWindow_Title));
     let options = gpui::WindowOptions {
@@ -397,7 +398,7 @@ pub fn open_stats_window(db_path: PathBuf, share: Option<ShareImage>, cx: &mut A
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
-    let opening = cx.open_window(options, move |window, cx| {
+    let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&title);
         // Kept as the window opens, so a second request after it finds it open.
         cx.global_mut::<OpenStats>().0 = window.window_handle().downcast::<StatsView>();
@@ -407,7 +408,7 @@ pub fn open_stats_window(db_path: PathBuf, share: Option<ShareImage>, cx: &mut A
             view
         })
     });
-    sharex_ui::open_detached(opening, "statistics window", cx);
+    opening.detached(opened, "statistics window", cx);
 }
 
 impl StatsView {

@@ -120,6 +120,7 @@ pub fn open(cx: &mut App) {
     {
         return;
     }
+    let Some(opening) = sharex_ui::single_window::begin("quick task menu editor", cx) else { return };
     let title = SharedString::from(tr(m::QuickTaskMenuEditorWindow_Title));
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(sharex_ui::window_place::centered(None, size(px(760.0), px(640.0)), cx))),
@@ -150,11 +151,7 @@ pub fn open(cx: &mut App) {
         window.focus(&focus, cx);
         view
     });
-    sharex_ui::when_open(result, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Quick task menu editor failed: {e:#}");
-        }
-    });
+    opening.detached(result, "Quick task menu editor", cx);
 }
 
 /// The window is gone: the next call opens a new one, and the settings are saved (`Closed`).

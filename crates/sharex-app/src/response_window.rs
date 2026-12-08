@@ -84,6 +84,16 @@ pub fn show(result: UploadResult, cx: &mut App) {
             return;
         }
     }
+    // A request while the window is opening updates it with its result once it is open.
+    let latest = result.clone();
+    let Some(opening) = sharex_ui::single_window::begin_with("response window", cx, move |handle: &WindowHandle<ResponseWindow>, cx| {
+        let _ = handle.update(cx, |view, window, cx| {
+            view.update_result(latest, window, cx);
+            window.activate_window();
+        });
+    }) else {
+        return;
+    };
 
     let bounds = sharex_ui::window_place::centered(None, gpui::size(px(820.0), px(600.0)), cx);
     let title = SharedString::from(tr(u::ResponseWindow_ShareX_Response));
@@ -111,11 +121,7 @@ pub fn show(result: UploadResult, cx: &mut App) {
         cx.new(|cx| ResponseWindow::new(result, window, cx))
     });
 
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the response window failed: {e:#}");
-        }
-    });
+    opening.detached(opened, "response window", cx);
 }
 
 /// Builds the formatted text shown in the Result tab (`ResponseWindow.BuildResultText`).
