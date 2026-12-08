@@ -50,7 +50,7 @@ pub(crate) struct ImageSettingsForm {
 pub(crate) enum Modal {
     Stats(Entity<TextareaState>),
     Import { folder: Entity<InputState>, images_only: bool, skip_duplicates: bool, status: String, busy: bool },
-    Settings { remember_search: bool, remember_window: bool },
+    Settings { remember_search: bool, remember_window: bool, preview_below: bool },
     ImageSettings(Box<ImageSettingsForm>),
     Edit { id: i64, date: String, fields: Vec<Entity<InputState>>, tags: Entity<TextareaState> },
     Prompt { title: String, message: String, confirm: &'static str, input: Option<Entity<InputState>>, action: PromptAction },
@@ -112,7 +112,7 @@ impl HistoryView {
             return;
         }
         let (remember_search, remember_window) = (self.settings.remember_search_text, self.settings.remember_window_state);
-        self.show_modal(Modal::Settings { remember_search, remember_window }, cx);
+        self.show_modal(Modal::Settings { remember_search, remember_window, preview_below: self.preview_below }, cx);
     }
 
     fn prompt(&mut self, title: &str, message: &str, confirm: &'static str, input: Option<String>, action: PromptAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -351,7 +351,7 @@ impl HistoryView {
                         .into_any_element(),
                 )
             }
-            Some(Modal::Settings { remember_search, remember_window }) => (
+            Some(Modal::Settings { remember_search, remember_window, preview_below }) => (
                 440.0,
                 div()
                     .flex()
@@ -370,8 +370,16 @@ impl HistoryView {
                         }
                         cx.notify();
                     })))
+                    // Rust only (D246): the preview below the list, for a window taller than it is wide.
+                    .child(toggle_switch("preview-below", tr(s::HistoryWindows_Show_preview_below_list), *preview_below, &p, by_value(cx, |this, v: bool, _, cx| {
+                        if let Some(Modal::Settings { preview_below, .. }) = &mut this.modal {
+                            *preview_below = v;
+                        }
+                        cx.notify();
+                    })))
                     .child(buttons().child(text_button("settings-done", tr(s::HistoryWindows_Done), true, &p).on_click(cx.listener(|this, _, w, cx| {
-                        if let Some(Modal::Settings { remember_search, remember_window }) = this.modal {
+                        if let Some(Modal::Settings { remember_search, remember_window, preview_below }) = this.modal {
+                            this.preview_below = preview_below;
                             this.settings.remember_search_text = remember_search;
                             this.settings.remember_window_state = remember_window;
                             this.settings.search_text = if remember_search { this.search_text(cx) } else { String::new() };

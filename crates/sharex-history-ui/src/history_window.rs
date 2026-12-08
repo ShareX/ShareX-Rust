@@ -38,6 +38,12 @@ const ROW_HEIGHT: f32 = 34.0;
 const MARGIN: f32 = 10.0;
 const MIN_LIST_WIDTH: f32 = 300.0;
 const MIN_PREVIEW_WIDTH: f32 = 200.0;
+/// The list's and the preview's least heights when the preview is below the list (D246).
+const MIN_LIST_HEIGHT: f32 = 150.0;
+const DEFAULT_LIST_HEIGHT: f32 = 360.0;
+/// The toolbar row's height with the gap under it, for the list's greatest height when the preview is below it.
+const TOOLBAR_ROW: f32 = 60.0;
+const MIN_PREVIEW_HEIGHT: f32 = 150.0;
 
 pub(crate) struct Advanced {
     pub filename: Entity<InputState>,
@@ -62,6 +68,8 @@ pub(crate) enum Popup {
 enum Drag {
     Column { column: HistoryColumn, start_x: f32, start_width: f32 },
     Splitter { start_x: f32, start_width: f32 },
+    /// The splitter between the list and the preview below it (D246).
+    SplitterBelow { start_y: f32, start_height: f32 },
 }
 
 #[derive(Default)]
@@ -121,6 +129,9 @@ pub struct HistoryView {
 
     columns: ColumnLayout,
     list_width: f32,
+    /// Whether the preview is below the list instead of beside it, and the list's height then (D246).
+    pub(crate) preview_below: bool,
+    list_height: f32,
     pub(crate) scroll: UniformListScrollHandle,
 
     pub(crate) search: Entity<InputState>,
@@ -362,12 +373,14 @@ impl HistoryView {
                 }
             }));
         }
-        let (columns, list_width) = match &kind {
+        let (columns, list_width, preview_below, list_height) = match &kind {
             WindowSettings::History(h) => (
                 ColumnLayout::load(h.columns.as_deref()),
                 if h.remember_window_state { h.history_list_width.max(500.0) as f32 } else { 720.0 },
+                h.preview_below_list,
+                if h.remember_window_state && h.history_list_height > 0.0 { (h.history_list_height as f32).max(MIN_LIST_HEIGHT) } else { DEFAULT_LIST_HEIGHT },
             ),
-            WindowSettings::Images(_) => (ColumnLayout::default(), 720.0),
+            WindowSettings::Images(_) => (ColumnLayout::default(), 720.0, false, DEFAULT_LIST_HEIGHT),
         };
         let grid = matches!(kind, WindowSettings::Images(_)).then(crate::image_grid::Grid::default);
         let mut view = Self {
@@ -393,6 +406,8 @@ impl HistoryView {
             anchor: None,
             columns,
             list_width,
+            preview_below,
+            list_height,
             scroll: UniformListScrollHandle::new(),
             search,
             search_term: search_text,
@@ -451,7 +466,9 @@ impl HistoryView {
         if let WindowSettings::History(h) = &mut self.kind {
             if self.settings.remember_window_state {
                 h.history_list_width = self.list_width.round() as f64;
+                h.history_list_height = self.list_height.round() as f64;
             }
+            h.preview_below_list = self.preview_below;
             h.columns = Some(self.columns.to_settings());
         }
         let out = self.kind.clone().with_common(&self.settings);
@@ -1048,10 +1065,11 @@ impl HistoryView {
             self.end_drag(cx);
             return;
         }
-        let x = f32::from(e.position.x);
+        let (x, y) = (f32::from(e.position.x), f32::from(e.position.y));
         match *drag {
             Drag::Column { column, start_x, start_width } => self.columns.resize(column, start_width + x - start_x),
             Drag::Splitter { start_x, start_width } => self.list_width = (start_width + x - start_x).max(MIN_LIST_WIDTH),
+            Drag::SplitterBelow { start_y, start_height } => self.list_height = (start_height + y - start_y).max(MIN_LIST_HEIGHT),
         }
         cx.notify();
     }
@@ -1412,10 +1430,11 @@ impl HistoryView {
         }
     }
 
-    fn list_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The list, `list_width` wide; `height` is its height when the preview is below it, else it fills the height.
+    fn list_panel(&mut self, list_width: f32, height: Option<f32>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         // The columns panel is inside the list's 1px border and the rows' 10px margins.
-        let width = (self.list_width - 2.0 - 20.0).max(MIN_COLUMN_WIDTH);
+        let width = (list_width - 2.0 - 20.0).max(MIN_COLUMN_WIDTH);
         let count = self.filtered.len();
         let list = uniform_list("history-list", count, cx.processor(move |this, range, window, cx| this.rows(range, width, window, cx)))
             .track_scroll(&self.scroll)
@@ -1423,9 +1442,13 @@ impl HistoryView {
         let list = sharex_ui::scroll_bar::reserve(list, &self.scroll, cx);
         let empty_text = if self.items.is_empty() { tr(s::HistoryWindows_No_history_items) } else { tr(s::HistoryWindow_NoItemsMatchCurrentFilters) };
         div()
-            .w(px(self.list_width))
+            .w(px(list_width))
             .flex_none()
-            .h_full()
+            .map(|d| match height {
+                // It gives way before the preview's least height when the window is lower than the toolbar's estimate allows.
+                Some(h) => d.h(px(h)).flex_shrink(1.0).min_h(px(MIN_LIST_HEIGHT)),
+                None => d.h_full(),
+            })
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -1771,8 +1794,7 @@ impl HistoryView {
         }
         div()
             .flex_1()
-            .min_w(px(MIN_PREVIEW_WIDTH))
-            .h_full()
+            .map(|d| if self.preview_below { d.min_h(px(MIN_PREVIEW_HEIGHT)).w_full() } else { d.min_w(px(MIN_PREVIEW_WIDTH)).h_full() })
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -1801,12 +1823,23 @@ impl Render for HistoryView {
         }
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
-        // Keep the preview at least `MIN_PREVIEW_WIDTH` wide.
-        let max_list = f32::from(window.viewport_size().width) - MARGIN * 3.0 - MIN_PREVIEW_WIDTH;
-        if self.list_width > max_list {
-            self.list_width = max_list.max(MIN_LIST_WIDTH);
-        }
-        let list_width = self.list_width;
+        let viewport = window.viewport_size();
+        let list_width = if self.preview_below {
+            // The list takes the content's whole width; keep the preview at least `MIN_PREVIEW_HEIGHT` high. The
+            // toolbar's height is only known after layout, so this leaves room for it as measured at 100% (60).
+            let max_list = f32::from(viewport.height) - TOOLBAR_ROW - MARGIN * 2.0 - MIN_PREVIEW_HEIGHT;
+            if self.list_height > max_list {
+                self.list_height = max_list.max(MIN_LIST_HEIGHT);
+            }
+            f32::from(viewport.width) - MARGIN * 2.0
+        } else {
+            // Keep the preview at least `MIN_PREVIEW_WIDTH` wide.
+            let max_list = f32::from(viewport.width) - MARGIN * 3.0 - MIN_PREVIEW_WIDTH;
+            if self.list_width > max_list {
+                self.list_width = max_list.max(MIN_LIST_WIDTH);
+            }
+            self.list_width
+        };
         let menu = self.menu.as_ref().map(|(pos, m)| (*pos, m.clone()));
         let modal = self.modal.is_some().then(|| self.render_modal(window, cx));
         let body = if self.grid.is_some() { self.image_layout(window, cx).into_any_element() } else { self.list_layout(list_width, window, cx).into_any_element() };
@@ -1889,8 +1922,11 @@ impl Render for HistoryView {
 }
 
 impl HistoryView {
-    /// The History window's content: the toolbar, then the list and the preview side by side.
+    /// The History window's content: the toolbar, then the list and the preview side by side, or the preview below the
+    /// list (D246).
     fn list_layout(&mut self, list_width: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let below = self.preview_below;
+        let list_height = self.list_height;
         div()
             .size_full()
             .px(px(MARGIN))
@@ -1904,19 +1940,22 @@ impl HistoryView {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(self.list_panel(cx))
+                    .when(below, |d| d.flex_col())
+                    .child(self.list_panel(list_width, below.then_some(list_height), cx))
                     .child(
                         // `GridSplitter`.
                         div()
                             .id("splitter")
-                            .w(px(MARGIN))
-                            .h_full()
                             .flex_none()
-                            .cursor_col_resize()
+                            .map(|d| if below { d.h(px(MARGIN)).w_full().cursor_row_resize() } else { d.w(px(MARGIN)).h_full().cursor_col_resize() })
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                                    this.drag = Some(Drag::Splitter { start_x: f32::from(e.position.x), start_width: list_width });
+                                    this.drag = Some(if below {
+                                        Drag::SplitterBelow { start_y: f32::from(e.position.y), start_height: list_height }
+                                    } else {
+                                        Drag::Splitter { start_x: f32::from(e.position.x), start_width: list_width }
+                                    });
                                     cx.notify();
                                 }),
                             ),
