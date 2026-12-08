@@ -296,6 +296,9 @@ pub struct OcrWindow {
     x11_sampled: bool,
     on_closed: Option<OnClosed>,
     focus: FocusHandle,
+    /// Keeps the OCR models loaded while the window is open, for reading the image again when an option changes; they
+    /// are freed when it closes.
+    _engine: sharex_ocr::EngineHold,
     _subs: Vec<Subscription>,
 }
 
@@ -378,6 +381,7 @@ impl OcrWindow {
             x11_sampled: false,
             on_closed,
             focus: sharex_ui::focus::initial_focus(window, cx),
+            _engine: sharex_ocr::EngineHold::new(),
             _subs: subs,
         }
     }

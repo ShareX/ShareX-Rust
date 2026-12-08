@@ -93,16 +93,83 @@ impl OcrEngine {
     }
 }
 
-/// Loading the models takes a moment, so one engine is kept for the life of the process. A failed load is tried again
-/// next time.
+/// The engine [`recognize`] uses, loaded on first use and kept while something holds it ([`EngineHold`]). The models
+/// and ONNX Runtime's buffers take hundreds of MB, so it is freed as soon as nothing does; the C# app keeps it for the
+/// life of the process. A failed load is tried again next time.
 static SHARED: Mutex<Option<OcrEngine>> = Mutex::new(None);
 
+/// How many [`EngineHold`]s there are. Its own lock, apart from the engine's, so dropping a hold never waits for a
+/// recognition to finish.
+static HOLDS: Mutex<usize> = Mutex::new(0);
+
+/// Keeps the shared engine loaded while it lives, so recognizing the same image again (the OCR window does when its
+/// options change) does not load the models each time. The engine is freed when the last hold is dropped and no
+/// recognition is running. [`recognize`] holds it while it runs.
+#[must_use = "the engine is freed when the hold is dropped"]
+pub struct EngineHold(());
+
+impl EngineHold {
+    pub fn new() -> Self {
+        *HOLDS.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        Self(())
+    }
+}
+
+impl Default for EngineHold {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for EngineHold {
+    fn drop(&mut self) {
+        {
+            let mut holds = HOLDS.lock().unwrap_or_else(|e| e.into_inner());
+            *holds -= 1;
+            if *holds > 0 {
+                return;
+            }
+        }
+        // A recognition running now has a hold of its own and frees the engine when it ends, so a busy engine is left
+        // to it instead of waiting here (this can run on the UI thread).
+        let engine = match SHARED.try_lock() {
+            Ok(mut shared) => take_unless_held(&mut shared),
+            Err(std::sync::TryLockError::Poisoned(e)) => take_unless_held(&mut e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        };
+        if let Some(engine) = engine {
+            // Freeing hundreds of MB takes a moment; not on the caller's thread.
+            let _ = std::thread::Builder::new().name("ocr-free".into()).spawn(move || drop(engine));
+        }
+    }
+}
+
+/// The engine, taken out to be freed, unless a hold was made since the count reached zero.
+fn take_unless_held(shared: &mut Option<OcrEngine>) -> Option<OcrEngine> {
+    if *HOLDS.lock().unwrap_or_else(|e| e.into_inner()) > 0 {
+        return None;
+    }
+    shared.take()
+}
+
+/// Whether the shared engine is loaded now.
+pub fn is_loaded() -> bool {
+    SHARED.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
 /// Recognizes the text of an image with the shared engine and the models next to the application. Blocks while the
-/// models load and the image is read, so call it off the UI thread.
+/// models load and the image is read, so call it off the UI thread. The engine is freed afterwards unless an
+/// [`EngineHold`] keeps it.
 pub fn recognize(image: &RgbaImage) -> anyhow::Result<OcrResult> {
+    recognize_with(&OcrEngine::default_models_folder(), image)
+}
+
+fn recognize_with(models_folder: &Path, image: &RgbaImage) -> anyhow::Result<OcrResult> {
+    // Made before the engine's lock is taken and dropped after it is released (locals drop in reverse order).
+    let _hold = EngineHold::new();
     let mut shared = SHARED.lock().unwrap_or_else(|e| e.into_inner());
     if shared.is_none() {
-        *shared = Some(OcrEngine::new(&OcrEngine::default_models_folder())?);
+        *shared = Some(OcrEngine::new(models_folder)?);
     }
     shared.as_mut().expect("loaded above").recognize(image, DEFAULT_MIN_SCORE)
 }
@@ -155,6 +222,30 @@ mod tests {
         std::fs::write(root.join("PP-OCRv6_medium_rec").join("inference.onnx"), b"").unwrap();
         assert_eq!(find_model_folder(&root, &RECOGNITION_MODEL_NAMES, BUILT_IN_RECOGNITION_MODEL_NAME), root.join("PP-OCRv6_small_rec"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The only test that uses the shared engine, so no other one loads or frees it meanwhile.
+    #[test]
+    fn the_shared_engine_is_freed_when_nothing_holds_it() {
+        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../legacy/ShareX.OCR/Models");
+        let image = RgbaImage::from_pixel(32, 32, image::Rgba([255, 255, 255, 255]));
+        // On its own, a recognition frees the engine when it ends.
+        recognize_with(&models, &image).unwrap();
+        assert!(!is_loaded());
+        // A hold keeps it for the next one, and the last hold frees it.
+        let window = EngineHold::new();
+        let other = EngineHold::new();
+        recognize_with(&models, &image).unwrap();
+        assert!(is_loaded());
+        drop(window);
+        recognize_with(&models, &image).unwrap();
+        assert!(is_loaded());
+        drop(other);
+        assert!(!is_loaded());
+        // A failed load leaves nothing loaded and no hold behind.
+        assert!(recognize_with(&std::env::temp_dir().join("sharex-ocr-no-models"), &image).is_err());
+        assert!(!is_loaded());
+        assert_eq!(*HOLDS.lock().unwrap(), 0);
     }
 
     #[test]
