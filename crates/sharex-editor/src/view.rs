@@ -1700,7 +1700,7 @@ impl EditorView {
                     cx.notify();
                 });
             }));
-            zoom = zoom.child(gpui::deferred(
+            zoom = zoom.child(sharex_ui::dismiss::popup(
                 div()
                     .absolute()
                     .bottom(px(44.0))
