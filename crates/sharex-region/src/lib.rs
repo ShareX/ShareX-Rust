@@ -1637,11 +1637,12 @@ impl Render for RegionCapture {
         .inset_0();
 
         // HUD: magnifier with the pointer label below it, near the pointer; the selection size label below (or
-        // above) the selection. Hidden while an annotation tool is active.
+        // above) the selection. While an annotation tool is active only Blur, Pixelate and Smart eraser keep the
+        // magnifier and pointer label, and the selection size label is hidden.
         let s = self.window_image_scale(window);
         let monitor_size = window.viewport_size();
         let mut hud = div().absolute().inset_0();
-        let hud_tool = self.region_tool || self.color_pick.is_some();
+        let hud_tool = magnifier::shown_for_tool(self.region_tool, self.editor.tool) || self.color_pick.is_some();
         if let (Some(c), true) = (frame_cursor(self, window), hud_tool && (self.magnifier_shown() || self.options.show_info || self.color_pick.is_some())) {
             let magnifier = self.magnifier_view(window, &p);
             let (mw, mh) = magnifier.1;
