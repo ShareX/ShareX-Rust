@@ -1,5 +1,5 @@
 //! Taking text and images dropped on a window on X11 and Wayland. GPUI's Linux platform answers XDND and the Wayland
-//! data device itself and reports files only; ShareX's copy of it (`gpui-pre-linux`, #436) hands a drag with no local
+//! data device itself and reports files only; ShareX's copy of it (`gpui-fast-linux`, #436) hands a drag with no local
 //! files to a handler instead when it is over a window with a target and offers one of the text types asked for here.
 //! Files still come as GPUI's own file drops (`on_drop::<ExternalPaths>`), so a window keeps those as well. A drag
 //! with text that is not empty is taken; its text, and its image when it offers one, are read once, when the drag comes

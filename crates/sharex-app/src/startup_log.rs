@@ -12,7 +12,7 @@ pub const RUST_VERSION: &str = env!("SHAREX_RUSTC_VERSION");
 pub const GPUI_VERSION: &str = "0.1.22";
 
 /// ShareX's patched copy of GPUI Fast's Linux platform (`[patch.crates-io]`), named in the log on Linux.
-pub const GPUI_LINUX_VERSION: &str = "0.1.22+sharex.1";
+pub const GPUI_LINUX_VERSION: &str = "0.1.22+sharex.2";
 
 /// What the lines say about this run.
 struct Startup {
@@ -293,7 +293,7 @@ mod tests {
         assert!(lock.contains(&format!("name = \"gpui-fast-linux\"\nversion = \"{GPUI_LINUX_VERSION}\"\n")), "update GPUI_LINUX_VERSION");
         assert!(!linux_pkgs.is_empty(), "gpui-fast-linux missing from Cargo.lock");
         for pkg in linux_pkgs {
-            // Our copy carries build metadata (`0.1.22+sharex.1`); the version before it is GPUI Fast's.
+            // Our copy carries build metadata (`0.1.22+sharex.2`); the version before it is GPUI Fast's.
             assert!(
                 pkg.contains(&format!("version = \"{GPUI_VERSION}\"\n")) || pkg.contains(&format!("version = \"{GPUI_VERSION}+sharex.")),
                 "gpui-fast-linux version mismatch in Cargo.lock:\n{pkg}"

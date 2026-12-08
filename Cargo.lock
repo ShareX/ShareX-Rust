@@ -3330,8 +3330,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-fast-linux"
-version = "0.1.22+sharex.1"
-source = "git+https://github.com/ShareX/gpui-fast?rev=3531ffa4f5b83c706cca3959cc6bec9d0c1c1a6a#3531ffa4f5b83c706cca3959cc6bec9d0c1c1a6a"
+version = "0.1.22+sharex.2"
+source = "git+https://github.com/ShareX/gpui-fast?rev=566be6ede092f2da297df4d37f506f667b6a7996#566be6ede092f2da297df4d37f506f667b6a7996"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_unix 0.22.1",
