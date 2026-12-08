@@ -71,6 +71,7 @@ pub fn open(owner: Option<crate::platform::Owner>, owner_rect: Option<crate::act
     {
         return;
     }
+    let Some(opening) = sharex_ui::single_window::begin("actions toolbar editor", cx) else { return };
     let on_closed: Rc<dyn Fn(&mut App)> = Rc::new(on_closed);
     let size = gpui::size(px(620.0), px(570.0));
     // Centred on the toolbar, on its monitor; the exact place, which needs the size of the window frame, follows once
@@ -116,7 +117,7 @@ pub fn open(owner: Option<crate::platform::Owner>, owner_rect: Option<crate::act
         window.focus(&focus, cx);
         view
     });
-    sharex_ui::when_open(result, cx, move |result, cx| match result {
+    opening.when_open(result, cx, move |result, cx| match result {
         Ok(handle) => {
             // The whole window, frame included, centred as Avalonia does it (after this event, like every move).
             if let (Some(owner), Some((work, _))) = (owner_rect, work) {

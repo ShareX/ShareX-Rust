@@ -107,6 +107,7 @@ pub fn open(cx: &mut App) {
             return;
         }
     }
+    let Some(opening) = sharex_ui::single_window::begin("hotkey settings", cx) else { return };
     // `FitMinWidthToToolbar`: a language whose toolbar is wider than the window (German, Russian, French) raises the
     // minimum width to it, so the window opens that wide and never cuts the toolbar off or wraps it.
     let min_width = toolbar_min_width(cx).max(MIN_WIDTH);
@@ -137,11 +138,7 @@ pub fn open(cx: &mut App) {
             HotkeySettingsWindow { selected: None, capturing: None, capture_ended: None, seen_while_capturing: None, close_key_held: false, task_menu: None, confirm_reset: false, show_snippet: false, snippet_copied: false, focus: sharex_ui::focus::initial_focus(window, cx), language: sharex_l10n::language(), min_width }
         })
     });
-    sharex_ui::when_open(result, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("{e:#}");
-        }
-    });
+    opening.detached(result, "hotkey settings window", cx);
 }
 
 /// Closing the window, by its caption's close button or Escape: the hotkeys are registered again and saved.

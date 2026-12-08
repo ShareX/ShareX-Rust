@@ -32,6 +32,7 @@ pub fn show(cx: &mut App) {
     {
         return;
     }
+    let Some(opening) = sharex_ui::single_window::begin("debug log", cx) else { return };
     // 850x600, MinWidth 600, MinHeight 420, CenterScreen.
     let bounds = sharex_ui::window_place::centered(None, gpui::size(px(850.0), px(600.0)), cx);
     let title = SharedString::from(tr(m::DebugLogWindow_Title));
@@ -49,11 +50,7 @@ pub fn show(cx: &mut App) {
         cx.global_mut::<OpenDebugLogWindow>().0 = window.window_handle().downcast();
         cx.new(|cx| DebugLogWindow::new(window, cx))
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the debug log window failed: {e:#}");
-        }
-    });
+    opening.detached(opened, "debug log window", cx);
 }
 
 pub struct DebugLogWindow {

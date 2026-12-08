@@ -192,6 +192,13 @@ fn open(kind: Kind, task: TaskSettings, show_dont_show_again: bool, done: Option
             }
         }
     }
+    // The content viewer exists once: a request while it is opening brings it forward once it is open.
+    let opening = if kind == Kind::Clipboard {
+        let Some(opening) = sharex_ui::single_window::begin("clipboard upload dialog", cx) else { return };
+        Some(opening)
+    } else {
+        None
+    };
     // Width, initial height and whether the window can be resized (`SizeToContent="Height"` for the URL windows).
     let (width, height, resizable) = match kind {
         Kind::ShortenUrl => (620.0, 231.0, false),
@@ -217,7 +224,10 @@ fn open(kind: Kind, task: TaskSettings, show_dont_show_again: bool, done: Option
         }
         cx.new(|cx| UploadDialog { _done: done, ..UploadDialog::new(kind, task, show_dont_show_again, window, cx) })
     });
-    sharex_ui::open_detached(result, "upload dialog", cx);
+    match opening {
+        Some(opening) => opening.detached(result, "upload dialog", cx),
+        None => sharex_ui::open_detached(result, "upload dialog", cx),
+    }
 }
 
 impl UploadDialog {

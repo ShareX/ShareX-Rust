@@ -60,6 +60,12 @@ fn with_window(cx: &mut App, f: impl FnOnce(&mut AutoCaptureWindow, &mut Window,
 }
 
 fn open(cx: &mut App, f: impl FnOnce(&mut AutoCaptureWindow, &mut Window, &mut Context<AutoCaptureWindow>) + 'static) {
+    // A request while the window is opening runs once it is open.
+    let Some((opening, f)) = sharex_ui::single_window::begin_joining("auto capture", cx, f, |f, handle: &WindowHandle<AutoCaptureWindow>, cx| {
+        let _ = handle.update(cx, |view, window, cx| f(view, window, cx));
+    }) else {
+        return;
+    };
     // Width 460, Height 430, CanResize False, CenterScreen.
     let bounds = sharex_ui::window_place::centered(None, size(px(460.0), px(430.0)), cx);
     let title = SharedString::from(tr(m::AutoCaptureWindow_Title));
@@ -76,7 +82,7 @@ fn open(cx: &mut App, f: impl FnOnce(&mut AutoCaptureWindow, &mut Window, &mut C
         cx.default_global::<AutoCaptureGlobal>().window = window.window_handle().downcast::<AutoCaptureWindow>();
         cx.new(|cx| AutoCaptureWindow::new(window, cx))
     });
-    sharex_ui::when_open(opened, cx, move |opened, cx| match opened {
+    opening.when_open(opened, cx, move |opened, cx| match opened {
         Ok(handle) => {
             let _ = handle.update(cx, |view, window, cx| f(view, window, cx));
         }

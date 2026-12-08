@@ -494,6 +494,7 @@ fn title_width(window: &mut Window, cx: &App) -> f32 {
 }
 
 fn open(cx: &mut App) {
+    let Some(opening) = sharex_ui::single_window::begin("actions toolbar", cx) else { return };
     let config = &AppState::get(cx).config;
     let list = config.actions_toolbar_list.clone();
     let saved = config.actions_toolbar_position;
@@ -567,7 +568,7 @@ fn open(cx: &mut App) {
             }
         })
     });
-    sharex_ui::when_open(opened, cx, move |opened, cx| match opened {
+    opening.when_open(opened, cx, move |opened, cx| match opened {
         Ok(h) => {
             // `OnOpened`: placed at exactly these desktop pixels (after this event, like every move), so moves are
             // clamped and saved from now on.

@@ -314,6 +314,15 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
             return Ok(());
         }
     }
+    // A request while the window is opening shows it as `show` does, once it is open: from the tray it unhides,
+    // brings it forward and puts it back on a screen, which waiting for the window to exist makes possible.
+    let Some(opening) = sharex_ui::single_window::begin_with("main window", cx, |_: &WindowHandle<MainWindow>, cx| {
+        if let Err(e) = show(cx) {
+            log::error!("{e:#}");
+        }
+    }) else {
+        return Ok(());
+    };
     // A silent start has no window to observe the system's colors with until now.
     crate::theme::system_colors_changed(cx);
     // At the scale of the display it opens on, where that is known before it opens; at 100% otherwise.
@@ -337,7 +346,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
         ..Default::default()
     };
     sharex_ui::own_frame::apply(&mut options);
-    let opening = cx.open_window(options, move |window, cx| {
+    let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&crate::progress_ui::shown_title(cx));
         // Kept as the window opens, so a second request after it finds it open.
         cx.global_mut::<MainWindowGlobal>().handle = window.window_handle().downcast::<MainWindow>();
@@ -385,7 +394,7 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
         view
     });
     // GPUI opens the window asynchronously; a window that could not open is logged here, not returned.
-    sharex_ui::when_open(opening, cx, |opened, cx| match opened {
+    opening.when_open(opened, cx, |opened, cx| match opened {
         Ok(handle) => {
             drop::register(handle, cx);
             crate::icon_pack_prompt::main_window_opened(cx);

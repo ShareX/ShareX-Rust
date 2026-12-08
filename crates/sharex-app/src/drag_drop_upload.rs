@@ -114,6 +114,17 @@ pub fn show(task: Option<TaskSettings>, cx: &mut App) {
             return;
         }
     }
+    // A request while the window is opening gives it its task once it is open.
+    let latest = task.clone();
+    let Some(opening) = sharex_ui::single_window::begin_with("drag and drop upload", cx, move |handle: &WindowHandle<DragDropUploadWindow>, cx| {
+        let _ = handle.update(cx, |view, window, cx| {
+            view.task = latest;
+            window.activate_window();
+            cx.notify();
+        });
+    }) else {
+        return;
+    };
 
     let cfg = DropWindowConfig::from_app_config(&AppState::get(cx).config);
     // `PositionWindow`: within the primary screen's working area, so the taskbar never covers it. GPUI's visible bounds
@@ -167,11 +178,7 @@ pub fn show(task: Option<TaskSettings>, cx: &mut App) {
         })
     });
 
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the drag and drop upload window failed: {e:#}");
-        }
-    });
+    opening.detached(opened, "drag and drop upload window", cx);
 }
 
 impl Render for DragDropUploadWindow {

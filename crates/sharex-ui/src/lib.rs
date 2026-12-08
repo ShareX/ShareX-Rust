@@ -31,6 +31,7 @@ pub mod own_frame;
 pub mod progress;
 pub mod settings;
 mod settings_nav;
+pub mod single_window;
 pub mod size_to_content;
 pub mod slider;
 pub mod tool_grid;
@@ -137,7 +138,8 @@ pub fn pointer_left_window(window: &gpui::Window) -> bool {
 
 /// Runs `then` once the window `opening` opens, with its handle, or with the error when it could not open. GPUI Fast
 /// opens a window asynchronously: `App::open_window` gives a task that opens it on the next turn of the main thread,
-/// outside the caller's update, and dropping that task cancels the window, so it must be awaited or detached.
+/// outside the caller's update, and dropping that task cancels the window, so it must be awaited or detached. A window
+/// that exists once at a time asks [`single_window::begin`] first, so two requests in one turn open one window.
 pub fn when_open<T: 'static>(
     opening: gpui::Task<anyhow::Result<T>>,
     cx: &mut App,

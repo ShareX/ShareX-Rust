@@ -92,7 +92,7 @@ pub fn apply_after_capture(image: RgbaImage, task: &sharex_core::settings::TaskS
         let on_closed: OnClosed = Box::new(move |presets: Vec<ImageEffectPreset>, selected: usize, cx: &mut App| {
             apply_preset_index(image, &presets, selected as i32, random, cx, done);
         });
-        open_with(Mode::Editor, Some(shown), String::new(), (presets, settings.selected_image_effect_preset), target, None, Some(on_closed), cx, |_, _| {});
+        open_with(Mode::Editor, Some(shown), String::new(), (presets, settings.selected_image_effect_preset), target, None, Some(on_closed), None, cx, |_, _| {});
         return;
     }
     apply_preset_index(image, &presets, settings.selected_image_effect_preset, random, cx, done);
@@ -201,11 +201,11 @@ fn open_file(path: &Path, task: Option<TaskSettings>, cx: &mut App) {
     match task {
         Some(task) if target_of(&task) == Target::Unsaved => {
             let image = task.image();
-            open_with(Mode::Tool, Some(img), file_path, (image.image_effect_presets, image.selected_image_effect_preset), Target::Unsaved, Some(task), None, cx, |_, _| {});
+            open_with(Mode::Tool, Some(img), file_path, (image.image_effect_presets, image.selected_image_effect_preset), Target::Unsaved, Some(task), None, None, cx, |_, _| {});
         }
         task => {
             let presets = stored_presets(Target::Default, cx);
-            open_with(Mode::Tool, Some(img), file_path, presets, Target::Default, task, None, cx, |_, _| {});
+            open_with(Mode::Tool, Some(img), file_path, presets, Target::Default, task, None, None, cx, |_, _| {});
         }
     }
 }
@@ -238,9 +238,21 @@ fn open_presets(hotkey: Option<usize>, import: Option<String>, cx: &mut App) {
             return;
         }
     }
+    // A request while the window is opening brings it forward, and imports its preset, once it is open.
+    let joined_import = import.clone();
+    let Some(opening) = sharex_ui::single_window::begin_with("image effects presets", cx, move |handle: &gpui::WindowHandle<ImageEffectsWindow>, cx| {
+        let _ = handle.update(cx, |view, window, cx| {
+            if let Some(json) = &joined_import {
+                view.import_preset(json, window, cx);
+            }
+            window.activate_window();
+        });
+    }) else {
+        return;
+    };
     let target = hotkey.map_or(Target::Default, Target::Hotkey);
     let presets = stored_presets(target, cx);
-    open_with(Mode::Presets, None, String::new(), presets, target, None, None, cx, move |handle, cx| {
+    open_with(Mode::Presets, None, String::new(), presets, target, None, None, Some(opening), cx, move |handle, cx| {
         if let Some(json) = import {
             let _ = handle.update(cx, |view, window, cx| view.import_preset(&json, window, cx));
         }
@@ -295,6 +307,8 @@ fn open_with(
     target: Target,
     task: Option<TaskSettings>,
     on_closed: Option<OnClosed>,
+    // The presets window exists once: its pending open ([`sharex_ui::single_window`]).
+    single: Option<sharex_ui::single_window::Opening<gpui::WindowHandle<ImageEffectsWindow>>>,
     cx: &mut App,
     on_open: impl FnOnce(gpui::WindowHandle<ImageEffectsWindow>, &mut App) + 'static,
 ) {
@@ -322,7 +336,7 @@ fn open_with(
         let on_closed = handed.borrow_mut().take();
         cx.new(|cx| ImageEffectsWindow::new(mode, source, file_path, presets, target, task, on_closed, window, cx))
     });
-    sharex_ui::when_open(opened, cx, move |opened, cx| match opened {
+    let finish = move |opened: anyhow::Result<gpui::WindowHandle<ImageEffectsWindow>>, cx: &mut App| match opened {
         Ok(handle) => on_open(handle, cx),
         Err(e) => {
             log::error!("opening the Image effects window failed: {e:#}");
@@ -330,7 +344,11 @@ fn open_with(
                 on_closed(fallback.0, fallback.1, cx);
             }
         }
-    });
+    };
+    match single {
+        Some(opening) => opening.when_open(opened, cx, finish),
+        None => sharex_ui::when_open(opened, cx, finish),
+    }
 }
 
 /// The preview: the image the selected preset made.

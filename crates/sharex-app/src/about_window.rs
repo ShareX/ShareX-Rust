@@ -89,6 +89,7 @@ pub fn show(cx: &mut App) {
         return;
     }
     cx.global_mut::<OpenAboutWindow>().0 = None;
+    let Some(opening) = sharex_ui::single_window::begin("about", cx) else { return };
 
     let bounds = sharex_ui::window_place::centered(None, size(px(920.0), px(540.0)), cx);
     let title = SharedString::from(tr(m::AboutWindow_Title));
@@ -122,11 +123,7 @@ pub fn show(cx: &mut App) {
         });
         entity
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the About window failed: {e:#}");
-        }
-    });
+    opening.detached(opened, "About window", cx);
 }
 
 /// `LogoImage`: 160x160.
