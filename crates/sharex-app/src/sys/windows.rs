@@ -98,6 +98,53 @@ pub fn register_restart_after_update_or_reboot() {
     }
 }
 
+/// Windows takes back the pages of a trimmed working set ([`trim_working_set`]).
+pub const TRIMS_WORKING_SET: bool = true;
+
+/// `NativeMethods.TrimMemoryUse` without its garbage collection: `SetProcessWorkingSetSize(-1, -1)` takes the pages
+/// ShareX isn't using out of its working set, so Task Manager shows what it uses while it waits in the tray. The pages
+/// stay in memory on the standby list and come back without a disk read when they are touched again, unless Windows
+/// needed the memory for something else meanwhile.
+pub fn trim_working_set() {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    // SAFETY: the pseudo handle of this process; `usize::MAX` for both sizes is the documented `(SIZE_T)-1`.
+    if unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) } == 0 {
+        log::debug!("SetProcessWorkingSetSize failed: {}", std::io::Error::last_os_error());
+    }
+}
+
+/// Whether ShareX shows a window: a visible top-level window of this process that DWM doesn't cloak. The tray icon's
+/// message window and the main window hidden in the tray aren't visible.
+pub fn has_visible_window() -> bool {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible};
+
+    unsafe extern "system" fn visit(hwnd: HWND, found: LPARAM) -> i32 {
+        let mut pid = 0u32;
+        // SAFETY: `hwnd` comes from `EnumWindows`; `found` is the `bool` below, alive for the enumeration.
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid != GetCurrentProcessId() || IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let mut cloaked = 0u32;
+            let read = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as u32, (&raw mut cloaked).cast(), size_of::<u32>() as u32) == 0;
+            if read && cloaked != 0 {
+                return 1;
+            }
+            *(found as *mut bool) = true;
+        }
+        0
+    }
+
+    let mut found = false;
+    // SAFETY: `visit` only writes `found`, which outlives the call.
+    unsafe { EnumWindows(Some(visit), (&raw mut found) as LPARAM) };
+    found
+}
+
 /// Sets the progress on the taskbar button of the window with this native handle (`TaskbarManager`).
 pub fn set_taskbar_progress(native_handle: isize, progress: TaskbarProgress) {
     if native_handle == 0 {

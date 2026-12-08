@@ -702,6 +702,11 @@ fn stop_task(mut item: TaskItem, reason: &str, cx: &mut App) {
     task_completed(cx);
 }
 
+/// Whether any task is queued or running (`TaskManager.IsBusy`).
+pub fn any_busy(cx: &App) -> bool {
+    AppState::get(cx).tasks.iter().any(|t| is_busy(t.status))
+}
+
 /// Whether a task with `status` still counts as busy (`WorkerTask.IsBusy`): queued, preparing, working or stopping.
 fn is_busy(status: TaskStatus) -> bool {
     matches!(status, TaskStatus::InQueue | TaskStatus::Preparing | TaskStatus::Working | TaskStatus::Stopping)
@@ -730,6 +735,10 @@ pub fn task_completed(cx: &mut App) {
     let state = AppState::get(cx);
     if state.config.save_settings_after_task_completed && !state.tasks.iter().any(|t| is_busy(t.status)) {
         AppState::get_mut(cx).save();
+    }
+    // A task done from the tray (a hotkey capture uploaded) leaves ShareX idle without a window closing.
+    if !any_busy(cx) {
+        crate::idle_trim::schedule(cx);
     }
 }
 
