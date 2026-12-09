@@ -1,5 +1,5 @@
 //! `DialogBuilder`'s form kit (`UI/Dialogs/DialogBuilder.cs`: `Form`, `AddRow`, `AddFull`, `Number`, `SliderNumber`,
-//! `Combo`), shared by both editors' dialogs as the C# Pixel editor's `Form` wraps it: a view of labelled rows, made in
+//! `Combo`), for the editor's dialogs: a view of labelled rows, made in
 //! the dialog's window (the body [`crate::dialogs::show`] asks for), whose values the caller reads from the cells it
 //! passed in once the dialog closes.
 //!

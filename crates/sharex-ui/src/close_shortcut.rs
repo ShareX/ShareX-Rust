@@ -3,7 +3,7 @@
 //! The C# app on Windows has no such shortcut (Alt+F4 is the system's), so elsewhere nothing is bound.
 //!
 //! The shortcut is a key binding, which GPUI dispatches before key listeners. A window whose own shortcuts have Cmd+W
-//! (the Photo and Pixel editors' Close, Ctrl+W read with Cmd as Ctrl, D161) is left to them ([`leave_to_window`]); a
+//! (the Photo editor's Close, Ctrl+W read with Cmd as Ctrl, D161) is left to them ([`leave_to_window`]); a
 //! view that takes Cmd+W as an ordinary key for a while (the hotkey settings while they capture a hotkey) handles
 //! [`CloseWindow`] itself with `capture_action` and stops it there.
 

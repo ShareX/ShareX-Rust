@@ -103,11 +103,6 @@ OTHER = (
         "legacy/Licenses/Avalonia_license.txt",
     ),
     (
-        ".NET runtime",
-        "The Pixel editor's list sort is ported from .NET, https://github.com/dotnet/runtime",
-        "packaging/licenses/dotnet.txt",
-    ),
-    (
         ".NET Windows Forms cursors",
         "The image editor's split, no-move and pan cursors are the files of Windows Forms, "
         "https://github.com/dotnet/winforms",

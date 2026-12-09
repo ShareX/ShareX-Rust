@@ -34,9 +34,9 @@ fn file(pack: &str, name: &str) -> Option<&'static [u8]> {
         .map(|i| ICON_FILES[i].1)
 }
 
-/// Keys that stay Modern in both packs: the title bar caption buttons, and the photo and pixel editor icons.
+/// Keys that stay Modern in both packs: the title bar caption buttons, and the photo editor icons.
 pub fn is_modern_only(key: &str) -> bool {
-    key.starts_with("app/caption-") || key.starts_with("photo-editor/") || key.starts_with("pixel-editor/")
+    key.starts_with("app/caption-") || key.starts_with("photo-editor/")
 }
 
 /// The SVG source of `key` in `pack`. `dark_background` selects a Legacy icon's `-white` variant when it has one.
@@ -172,17 +172,6 @@ mod tests {
             app::CLOUD_UPLOAD,
             app::ZOOM_IN,
         ] {
-            assert!(exists(key), "missing icon {key}");
-        }
-    }
-
-    #[test]
-    fn every_pixel_editor_key_exists() {
-        // `pixel_editor` is generated from `PixelEditorIcons.cs`; every key it names must have its SVG.
-        let source = include_str!("keys.rs");
-        let keys: Vec<&str> = source.split('"').filter(|s| s.starts_with("pixel-editor/")).collect();
-        assert_eq!(keys.len(), 84);
-        for key in keys {
             assert!(exists(key), "missing icon {key}");
         }
     }

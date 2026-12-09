@@ -113,8 +113,9 @@ pub fn execute_job_with_file(job: HotkeyType, task: Option<TaskSettings>, file_p
         },
         // `OpenPhotoEditor(filePath, safeTaskSettings)`.
         HotkeyType::PhotoEditor => crate::photo_editor::open(file_path.clone().into_iter().collect(), None, Some(task.clone()), cx),
-        // `OpenPixelEditor(filePath, safeTaskSettings)`.
-        HotkeyType::PixelEditor => crate::pixel_editor::open(file_path.clone().into_iter().collect(), Some(task.clone()), cx),
+        // The Pixel editor is not part of the Rust app (DIFFERENCES.md): a hotkey or workflow kept from older settings
+        // does nothing.
+        HotkeyType::PixelEditor => {}
         HotkeyType::ClassicRuler => classic_ruler(&task, cx),
         HotkeyType::OpenHistory => crate::history::open_history(cx),
         HotkeyType::Ruler => crate::ruler::open(cx),

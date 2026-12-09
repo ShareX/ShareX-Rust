@@ -54,7 +54,6 @@ fn windows() -> Vec<Opener> {
         ("photo editor", |cx| {
             crate::photo_editor::open_in_front(cx, |cx| sharex_photo_editor_ui::show(Default::default(), Vec::new(), None, cx));
         }),
-        ("pixel editor", |cx| sharex_pixel_editor_ui::show(Default::default(), Vec::new(), cx)),
     ];
     #[cfg(feature = "routes-ui")]
     windows.push(("destination routes", crate::destination_routes::open));

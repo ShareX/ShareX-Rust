@@ -70,7 +70,7 @@ pub fn saved_placement(settings: &EditorSettings, screens: &[(f32, f32, f32, f32
     placement(settings.remember_window_state, &settings.window_state, (WINDOW_WIDTH, WINDOW_HEIGHT), screens, target)
 }
 
-/// [`saved_placement`] for any window that keeps a `WindowState` and a `RememberWindowState` (the Pixel editor's too),
+/// [`saved_placement`] for any window that keeps a `WindowState` and a `RememberWindowState`,
 /// with its default size.
 pub fn placement(remember: bool, saved: &WindowState, default_size: (f32, f32), screens: &[(f32, f32, f32, f32)], target: Option<usize>) -> Placement {
     let mut p = Placement { width: default_size.0, height: default_size.1, origin: None, maximized: false, screen: target };

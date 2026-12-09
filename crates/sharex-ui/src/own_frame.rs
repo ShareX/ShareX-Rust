@@ -1,5 +1,5 @@
 //! The frame of a window that draws its own title bar (`ExtendClientAreaToDecorationsHint` with
-//! `WindowDecorations="BorderOnly"` in C#: the main window and the Photo and Pixel editors), on X11 and Wayland
+//! `WindowDecorations="BorderOnly"` in C#: the main window and the Photo editor), on X11 and Wayland
 //! (#1461, #1480).
 //!
 //! Avalonia 12.2 draws such a window's frame itself on X11 (`X11Window.NeedsDrawnDecorations`), and asks the window

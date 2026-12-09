@@ -278,7 +278,7 @@ impl Render for RightTip {
     }
 }
 
-/// The body of a tool's tooltip in the Photo and Pixel editors (`ToolbarControl.UpdateTip`): a `StackPanel` at most
+/// The body of a tool's tooltip in the Photo editor (`ToolbarControl.UpdateTip`): a `StackPanel` at most
 /// 300 wide with 2px between the tool's name and shortcut, SemiBold black, and its hint, wrapping, in #404040, in the
 /// editor's `ToolTip` style (`style`, whose `max_width` is the box's).
 pub fn titled_body(title: SharedString, hint: SharedString, style: &TooltipStyle, cx: &App) -> AnyElement {

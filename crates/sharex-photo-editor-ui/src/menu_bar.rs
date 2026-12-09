@@ -296,7 +296,7 @@ pub fn command_for(keystroke: &gpui::Keystroke, editor: &PhotoEditorWindow, cx: 
 
 /// The command a keystroke runs, `find` looking one up with a gesture test: first the gestures that are the keystroke
 /// as pressed, then on macOS those it is with Cmd read as Ctrl (D161). So a gesture set to Cmd+Z itself wins over
-/// Undo's Ctrl+Z, wherever either is in the list. The Pixel editor finds its commands with it too.
+/// Undo's Ctrl+Z, wherever either is in the list.
 pub fn first_match<T>(keystroke: &gpui::Keystroke, cx: &App, find: impl Fn(&dyn Fn(&commands::Gesture) -> bool) -> Option<T>) -> Option<T> {
     exact_then_cmd(keystroke, crate::sys::CMD_IS_CTRL, |g, k| keystroke_is(g, k, cx), find)
 }
@@ -310,8 +310,7 @@ fn exact_then_cmd<T>(
     find(&|g| is(g, keystroke)).or_else(|| command_as_ctrl(keystroke, macos).and_then(|k| find(&|g| is(g, &k))))
 }
 
-/// Whether a keystroke is a gesture, as [`command_for`] matches them (the Pixel editor matches its own commands with
-/// it too). On macOS Cmd also works where the gesture says Ctrl (D161), as in the main window: Cmd is the macOS
+/// Whether a keystroke is a gesture, as [`command_for`] matches them. On macOS Cmd also works where the gesture says Ctrl (D161), as in the main window: Cmd is the macOS
 /// shortcut key, and the C# editors take only Control there.
 pub fn keystroke_matches(g: &commands::Gesture, keystroke: &gpui::Keystroke, cx: &App) -> bool {
     keystroke_is(g, keystroke, cx) || command_as_ctrl(keystroke, crate::sys::CMD_IS_CTRL).is_some_and(|k| keystroke_is(g, &k, cx))
