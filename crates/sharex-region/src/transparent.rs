@@ -298,6 +298,7 @@ pub fn select_transparent_region(screen: PixelRect, lock_cursor: bool, cx: &mut 
             if index == focused {
                 let focus = s.read(cx).focus.clone();
                 window.focus(&focus, cx);
+                sharex_ui::native::bring_overlay_forward(window, cx);
             }
             s.clone()
         });

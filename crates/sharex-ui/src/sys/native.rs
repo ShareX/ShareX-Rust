@@ -801,9 +801,11 @@ pub fn x11_desktop_scale(display: gpui::Bounds<gpui::Pixels>) -> Option<f32> {
 
 /// Gives a full-screen overlay (`WindowKind::PopUp`: the screen color picker, the ruler, the monitor test) the keyboard
 /// on X11, where it is override-redirect: no window manager focuses one and GPUI's `focus` option does nothing there,
-/// so its Escape went to the window that had the focus and the overlay stayed open. `None` elsewhere: Windows and
-/// macOS activate the window as it opens, and a Wayland compositor gives a layer surface the keyboard it asks for.
-pub fn take_overlay_keyboard(window: &mut Window) -> Option<TakenKeyboard> {
+/// so its Escape went to the window that had the focus and the overlay stayed open. On Windows it brings the overlay
+/// to the front ([`bring_overlay_forward`]). `None` everywhere but X11: macOS activates the window as it opens, and a
+/// Wayland compositor gives a layer surface the keyboard it asks for.
+pub fn take_overlay_keyboard(window: &mut Window, cx: &App) -> Option<TakenKeyboard> {
+    bring_overlay_forward(window, cx);
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
         let id = super::x11::owner(window)?;
@@ -811,8 +813,55 @@ pub fn take_overlay_keyboard(window: &mut Window) -> Option<TakenKeyboard> {
     }
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     {
-        let _ = window;
         None
+    }
+}
+
+/// Windows: makes a full-screen overlay that has just opened the foreground window, as C#'s `Activate()` does, so it
+/// gets the keyboard (Escape). GPUI shows a window that asks for the focus with `SetWindowPlacement`, which activates
+/// it only when the process may take the foreground: after a hotkey it may, but after a click on the tray icon the
+/// taskbar kept the foreground, so Escape went to the taskbar and the overlay stayed open. GPUI's `activate_window`
+/// did not fix it: it presses Alt with `SendInput` and calls `SetForegroundWindow` before the key is processed, which
+/// lost the first capture after a start every time (measured on Windows 11). This runs only when the overlay is not in
+/// front already, outside GPUI's updates, as the activation messages come in synchronously. Nothing elsewhere.
+pub fn bring_overlay_forward(window: &Window, cx: &App) {
+    #[cfg(windows)]
+    {
+        let hwnd = native_handle(window);
+        if is_foreground(hwnd) == Some(false) {
+            cx.foreground_executor().spawn(async move { force_foreground(hwnd) }).detach();
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (window, cx);
+}
+
+/// `SetForegroundWindow`, and where the foreground lock refuses it, again with this thread's input attached to the
+/// foreground window's thread, which the lock lets through. Whether the window ended up in front.
+#[cfg(windows)]
+fn force_foreground(native_handle: isize) -> bool {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
+    };
+    let hwnd = native_handle as windows_sys::Win32::Foundation::HWND;
+    unsafe {
+        if native_handle == 0 || IsWindow(hwnd) == 0 {
+            return false;
+        }
+        if SetForegroundWindow(hwnd) != 0 && GetForegroundWindow() == hwnd {
+            return true;
+        }
+        let front = GetForegroundWindow();
+        let front_thread = if front.is_null() { 0 } else { GetWindowThreadProcessId(front, std::ptr::null_mut()) };
+        let me = GetCurrentThreadId();
+        let attached = front_thread != 0 && front_thread != me && AttachThreadInput(me, front_thread, 1) != 0;
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        if attached {
+            AttachThreadInput(me, front_thread, 0);
+        }
+        GetForegroundWindow() == hwnd
     }
 }
 

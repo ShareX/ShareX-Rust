@@ -443,7 +443,7 @@ fn try_open(options: ScreenColorPickerOptions, done: Done, cx: &mut App) -> Resu
                 window.focus(&handle, cx);
             }
             if focus {
-                let keyboard = sharex_ui::native::take_overlay_keyboard(window);
+                let keyboard = sharex_ui::native::take_overlay_keyboard(window, cx);
                 s.update(cx, |st, _| st.keyboard = keyboard);
             }
             s.clone()

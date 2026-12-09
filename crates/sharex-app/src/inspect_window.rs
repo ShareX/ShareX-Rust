@@ -1221,7 +1221,7 @@ fn pick_point(
             if index == focused {
                 let focus = s.read(cx).focus.clone();
                 window.focus(&focus, cx);
-                let keyboard = sharex_ui::native::take_overlay_keyboard(window);
+                let keyboard = sharex_ui::native::take_overlay_keyboard(window, cx);
                 s.update(cx, |st, _| st.keyboard = keyboard);
             }
             s.clone()
