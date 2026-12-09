@@ -2056,7 +2056,12 @@ impl Render for EditorView {
                 crate::text_box::text_box_element(self, |p| pl.to_window(p), pl.zoom)
             })
             .when(show_toolbars, |d| {
-                d.child(
+                // The bottom toolbar comes first, so a top toolbar dragged down over it is drawn, hovered and clicked on
+                // top (`TopToolbarHost`'s `ZIndex="1"`). Their popups are deferred, so this order leaves them alone.
+                d.children(bottom.map(|b| {
+                    div().absolute().bottom(px(-toolbar_slide)).left_0().right(px(-1.0)).flex().justify_center().opacity(toolbars_shown).child(b)
+                }))
+                .child(
                     // One pixel wider than the window: GPUI rounds a centered half-pixel position down where
                     // Avalonia rounds it up.
                     // Moved by the drag handle's offset; the toolbars' bounds are measured without it to keep them in view.
@@ -2078,9 +2083,6 @@ impl Render for EditorView {
                         .child(main)
                         .children(options),
                 )
-                .children(bottom.map(|b| {
-                    div().absolute().bottom(px(-toolbar_slide)).left_0().right(px(-1.0)).flex().justify_center().opacity(toolbars_shown).child(b)
-                }))
             })
             .children(self.effect_browser(&p, window, cx))
             .children(self.notification_element(&p, cx))
@@ -2566,6 +2568,49 @@ mod tests {
         let bounds = view.update(cx, |v, _| v.top_toolbar.bounds.get()).expect("the toolbars were measured");
         // Centring may leave half a pixel.
         assert!(bounds.left() >= px(0.0) && bounds.right() <= px(641.0), "{bounds:?}");
+    }
+
+    /// A top toolbar dragged down over the bottom toolbar takes the clicks where they overlap (`TopToolbarHost`'s
+    /// `ZIndex="1"`, #1700): a click on the Zoom button, now under the top toolbar, leaves its picker closed.
+    #[gpui::test]
+    fn a_top_toolbar_dragged_over_the_bottom_toolbar_takes_its_clicks(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor(false, cx);
+        // The Select tool has no options row, so the top toolbar is the main toolbar alone, and a click on the canvas
+        // draws nothing.
+        view.update(cx, |v, cx| {
+            v.editor.set_tool(EditorTool::Select);
+            cx.notify();
+        });
+        cx.simulate_resize(size(px(1280.0), px(800.0)));
+        draw_frame(cx);
+        draw_frame(cx);
+        // From the left along the bottom toolbar's middle, the first thing that opens a popup is the Zoom button.
+        let y = px(800.0 - 24.0);
+        let zoom = (0..320).map(|i| px(i as f32 * 4.0)).find(|&x| {
+            cx.simulate_click(gpui::point(x, y), gpui::Modifiers::default());
+            draw_frame(cx);
+            view.update(cx, |v, cx| {
+                let open = v.popup.take();
+                cx.notify();
+                open
+            }) == Some(Popup::Zoom)
+        });
+        let zoom = gpui::point(zoom.expect("a click opened the Zoom picker") + px(8.0), y);
+        draw_frame(cx);
+        // Drag the top toolbar down until its top is 10px above that point.
+        let bounds = view.update(cx, |v, _| v.top_toolbar.bounds.get()).expect("the toolbars were measured");
+        assert!(bounds.left() < zoom.x && zoom.x < bounds.right(), "the top toolbar spans the Zoom button: {bounds:?} {zoom:?}");
+        view.update(cx, |v, cx| {
+            v.top_toolbar.offset = gpui::Point::new(0.0, f32::from(zoom.y - bounds.top()) - 10.0);
+            cx.notify();
+        });
+        draw_frame(cx);
+        draw_frame(cx);
+        let drawn = view.update(cx, |v, _| v.top_toolbar.drawn.get());
+        assert!(f32::from(bounds.top()) + drawn.y < f32::from(zoom.y) && f32::from(bounds.bottom()) + drawn.y > f32::from(zoom.y), "the top toolbar covers the Zoom button: {bounds:?} {drawn:?} {zoom:?}");
+        cx.simulate_click(zoom, gpui::Modifiers::default());
+        draw_frame(cx);
+        assert!(view.update(cx, |v, _| v.popup) != Some(Popup::Zoom), "the click went to the bottom toolbar under the top one");
     }
 
     #[gpui::test]
