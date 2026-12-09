@@ -4,7 +4,10 @@
 //!
 //! Protocol: one line of JSON per message. Request `{"args":["-RectangleRegion"]}` (the arguments as typed, with paths
 //! that exist relative to the caller's folder made absolute), reply `{"ok":true}` or `{"error":"..."}`, two seconds for the
-//! whole exchange. The channel is private to the user (socket 0600 in a 0700 directory, a pipe with a DACL for the user's
+//! whole exchange. A request may also carry `"activation_token"`, the xdg-activation token the second launch got from the
+//! compositor (`XDG_ACTIVATION_TOKEN`, Wayland, #1427), so the running instance can bring its window forward with it. The
+//! field is optional in both directions (an old client sends none, an old server ignores it), and the server takes only a
+//! plausible one ([`is_valid_activation_token`]); anything else is dropped, never refused and never logged. The channel is private to the user (socket 0600 in a 0700 directory, a pipe with a DACL for the user's
 //! SID) and named after the user and the personal folder, so a portable install and a normal install run side by side.
 
 pub mod sys;
@@ -23,6 +26,8 @@ pub const TIMEOUT: Duration = Duration::from_secs(2);
 const TRIGGER_WOULDBLOCK_RETRY: Duration = Duration::from_millis(100);
 /// A message larger than this is refused.
 const MAX_MESSAGE: usize = 64 * 1024;
+/// The longest xdg-activation token a request may carry, in bytes. Compositors make tokens of a few dozen characters.
+pub const MAX_ACTIVATION_TOKEN: usize = 512;
 /// Requests handled at the same time; further connections are closed at once.
 const MAX_HANDLERS: usize = 4;
 
@@ -103,19 +108,66 @@ pub fn absolutize_paths(args: &[String], cwd: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The request line for these arguments, with its newline.
-pub fn encode_request(args: &[String]) -> String {
-    let mut line = serde_json::json!({ "args": args }).to_string();
+/// A request to the running instance: the arguments of the later launch and, on Wayland, its activation token.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Request {
+    pub args: Vec<String>,
+    /// An xdg-activation token, already checked ([`is_valid_activation_token`]); `None` when there was none or it was
+    /// dropped. It is a secret of the compositor's: never log it.
+    pub activation_token: Option<String>,
+}
+
+/// `Debug` prints the arguments and only whether there is a token, never its value, so a `{request:?}` in a log or a failed
+/// assertion cannot leak it.
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let token = if self.activation_token.is_some() { "Some(<redacted>)" } else { "None" };
+        f.debug_struct("Request").field("args", &self.args).field("activation_token", &format_args!("{token}")).finish()
+    }
+}
+
+/// Whether `token` can be an xdg-activation token: at least 1 and at most [`MAX_ACTIVATION_TOKEN`] bytes of printable
+/// ASCII (no space, no control character).
+pub fn is_valid_activation_token(token: &str) -> bool {
+    !token.is_empty() && token.len() <= MAX_ACTIVATION_TOKEN && token.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// The token the compositor gave this process for its launch (`XDG_ACTIVATION_TOKEN`), when it is a valid one. An unset,
+/// empty, non-UTF-8, long or odd value gives `None`, and the second launch then sends none (today's behaviour).
+pub fn activation_token_from_env(value: Option<std::ffi::OsString>) -> Option<String> {
+    value.and_then(|v| v.into_string().ok()).filter(|t| is_valid_activation_token(t))
+}
+
+/// The request line for these arguments and activation token, with its newline. A token that is not valid is left out.
+pub fn encode_request(args: &[String], activation_token: Option<&str>) -> String {
+    let mut request = serde_json::json!({ "args": args });
+    if let Some(token) = activation_token.filter(|t| is_valid_activation_token(t)) {
+        request["activation_token"] = serde_json::Value::from(token);
+    }
+    let mut line = request.to_string();
     line.push('\n');
     line
 }
 
-pub fn parse_request(line: &str) -> Result<Vec<String>, String> {
+/// Reads a request line. A missing activation token is fine (an old client), and one that is not a string or not valid is
+/// dropped: the arguments still run, and the window comes forward as it did before the field existed.
+pub fn parse_request(line: &str) -> Result<Request, String> {
     let value: serde_json::Value = serde_json::from_str(line.trim()).map_err(|e| format!("bad request: {e}"))?;
     let list = value.get("args").and_then(|a| a.as_array()).ok_or("bad request: no \"args\" list")?;
-    list.iter()
+    let args = list
+        .iter()
         .map(|a| a.as_str().map(str::to_string).ok_or_else(|| "bad request: an argument is not a string".to_string()))
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    let activation_token = match value.get("activation_token") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(token)) if is_valid_activation_token(token) => Some(token.clone()),
+        Some(_) => {
+            // Never the value: it is the compositor's secret.
+            log::debug!("single instance: dropped an activation token that is not valid");
+            None
+        }
+    };
+    Ok(Request { args, activation_token })
 }
 
 pub fn encode_reply(result: &Result<(), String>) -> String {
@@ -174,7 +226,10 @@ impl std::error::Error for SendError {}
 
 /// Takes the instance lock, or sends `args` to the instance that holds it. Gives a starting first instance (lock taken, not
 /// listening yet, or its socket not closed to others yet) up to [`TIMEOUT`] to come up.
-pub fn acquire(loc: &Location, args: &[String]) -> Result<Outcome, Error> {
+///
+/// `activation_token` is the second launch's xdg-activation token, if it has one: it goes with the arguments, for the
+/// running instance to bring its window forward with.
+pub fn acquire(loc: &Location, args: &[String], activation_token: Option<&str>) -> Result<Outcome, Error> {
     use std::io::ErrorKind::{ConnectionRefused, NotFound, PermissionDenied, WouldBlock};
     let deadline = Instant::now() + TIMEOUT;
     loop {
@@ -184,7 +239,7 @@ pub fn acquire(loc: &Location, args: &[String]) -> Result<Outcome, Error> {
             Err(e) => return Err(Error::Unavailable(e.to_string())),
         }
         match sys::connect(loc) {
-            Ok(stream) => return forward(stream, args).map(|()| Outcome::Forwarded).map_err(Error::Failed),
+            Ok(stream) => return forward(stream, args, activation_token).map(|()| Outcome::Forwarded).map_err(Error::Failed),
             Err(e) if matches!(e.kind(), NotFound | ConnectionRefused | WouldBlock) && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -197,13 +252,13 @@ pub fn acquire(loc: &Location, args: &[String]) -> Result<Outcome, Error> {
 /// Client-only send path for trigger binaries: never acquires the instance lock or starts a listener.
 pub fn send(loc: &Location, args: &[String]) -> Result<(), SendError> {
     use std::io::ErrorKind::{ConnectionRefused, NotFound, PermissionDenied, WouldBlock};
-    if encode_request(args).len() > MAX_MESSAGE {
+    if encode_request(args, None).len() > MAX_MESSAGE {
         return Err(SendError::Failed("the command line is too long to forward".to_string()));
     }
     let deadline = Instant::now() + TRIGGER_WOULDBLOCK_RETRY;
     loop {
         match sys::connect(loc) {
-            Ok(stream) => return forward(stream, args).map_err(SendError::Failed),
+            Ok(stream) => return forward(stream, args, None).map_err(SendError::Failed),
             Err(e) if e.kind() == WouldBlock && Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10));
             }
@@ -273,8 +328,12 @@ fn read_line(stream: &mut sys::Stream, deadline: Instant) -> Result<String, Stri
 }
 
 /// Sends the request and waits for the reply, at most [`TIMEOUT`] in all.
-fn forward(mut stream: sys::Stream, args: &[String]) -> Result<(), String> {
-    let line = encode_request(args);
+fn forward(mut stream: sys::Stream, args: &[String], activation_token: Option<&str>) -> Result<(), String> {
+    let mut line = encode_request(args, activation_token);
+    if line.len() > MAX_MESSAGE && activation_token.is_some() {
+        // The token is only a help for bringing the window forward: a command line that fits without it still goes.
+        line = encode_request(args, None);
+    }
     if line.len() > MAX_MESSAGE {
         return Err("the command line is too long to forward".to_string());
     }
@@ -298,8 +357,8 @@ fn forward(mut stream: sys::Stream, args: &[String]) -> Result<(), String> {
         .unwrap_or_else(|_| Err("the running ShareX did not answer in time".to_string()))
 }
 
-/// What the first instance does with the arguments of a later launch.
-pub type Handler = Arc<dyn Fn(Vec<String>) -> Result<(), String> + Send + Sync>;
+/// What the first instance does with the request of a later launch.
+pub type Handler = Arc<dyn Fn(Request) -> Result<(), String> + Send + Sync>;
 
 /// Answers launches on a background thread for the life of the process. A listener that keeps failing is given up with one
 /// message, and ShareX goes on without forwarding.
@@ -343,7 +402,7 @@ pub fn serve(mut listener: sys::Listener, handler: Handler) {
 
 fn answer(mut stream: sys::Stream, handler: &Handler) {
     let result = match read_line(&mut stream, Instant::now() + TIMEOUT) {
-        Ok(line) => parse_request(&line).and_then(|args| handler(args)),
+        Ok(line) => parse_request(&line).and_then(|request| handler(request)),
         Err(e) => Err(format!("cannot read the request: {e}")),
     };
     if let Err(e) = &result {
@@ -404,8 +463,21 @@ mod tests {
         let received: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
         let sink = received.clone();
         (
-            Arc::new(move |a| {
-                sink.lock().unwrap().push(a);
+            Arc::new(move |request: Request| {
+                sink.lock().unwrap().push(request.args);
+                Ok(())
+            }),
+            received,
+        )
+    }
+
+    /// A handler that keeps whole requests, activation token included.
+    fn recording_requests() -> (Handler, Arc<Mutex<Vec<Request>>>) {
+        let received: Arc<Mutex<Vec<Request>>> = Arc::default();
+        let sink = received.clone();
+        (
+            Arc::new(move |request: Request| {
+                sink.lock().unwrap().push(request);
                 Ok(())
             }),
             received,
@@ -428,11 +500,11 @@ mod tests {
     #[test]
     fn request_round_trips_the_arguments_as_typed() {
         let typed = args(&["-RectangleRegion", "-task", "My \"quoted\" task", "C:\\a b\\c.png", ""]);
-        let line = encode_request(&typed);
+        let line = encode_request(&typed, None);
         assert!(line.ends_with('\n') && line.matches('\n').count() == 1);
         assert_eq!(line, "{\"args\":[\"-RectangleRegion\",\"-task\",\"My \\\"quoted\\\" task\",\"C:\\\\a b\\\\c.png\",\"\"]}\n");
-        assert_eq!(parse_request(&line).unwrap(), typed);
-        assert_eq!(parse_request("{\"args\":[]}").unwrap(), Vec::<String>::new());
+        assert_eq!(parse_request(&line).unwrap(), Request { args: typed, activation_token: None });
+        assert_eq!(parse_request("{\"args\":[]}").unwrap(), Request::default());
     }
 
     #[test]
@@ -517,27 +589,170 @@ mod tests {
     #[test]
     fn second_launch_forwards_to_the_first() {
         let (loc, _guard) = loc("forward");
-        let Ok(Outcome::First(listener)) = acquire(&loc, &args(&["-silent"])) else { panic!("the first launch must become the first instance") };
+        let Ok(Outcome::First(listener)) = acquire(&loc, &args(&["-silent"]), None) else { panic!("the first launch must become the first instance") };
         let (handler, received) = recording();
         serve(listener, handler);
 
         let started = Instant::now();
-        match acquire(&loc, &args(&["-RectangleRegion"])) {
+        match acquire(&loc, &args(&["-RectangleRegion"]), None) {
             Ok(Outcome::Forwarded) => {}
             _ => panic!("the second launch must forward"),
         }
         assert!(started.elapsed() < TIMEOUT);
         // An empty list means "show the main window".
-        assert!(matches!(acquire(&loc, &[]), Ok(Outcome::Forwarded)));
+        assert!(matches!(acquire(&loc, &[], None), Ok(Outcome::Forwarded)));
         assert_eq!(*received.lock().unwrap(), vec![args(&["-RectangleRegion"]), Vec::<String>::new()]);
+    }
+
+    #[test]
+    fn activation_tokens_are_short_printable_ascii() {
+        assert!(is_valid_activation_token("a1B2-c3_d4.e5"));
+        assert!(is_valid_activation_token(&"t".repeat(MAX_ACTIVATION_TOKEN)));
+        assert!(!is_valid_activation_token(&"t".repeat(MAX_ACTIVATION_TOKEN + 1)));
+        for bad in ["", " ", "a b", "a\tb", "a\nb", "a\rb", "a\0b", "caf\u{e9}", "\u{7f}", "token\u{200b}"] {
+            assert!(!is_valid_activation_token(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_environment_token_is_used_only_when_valid() {
+        use std::ffi::OsString;
+        assert_eq!(activation_token_from_env(Some(OsString::from("abc123"))), Some("abc123".to_string()));
+        assert_eq!(activation_token_from_env(None), None);
+        assert_eq!(activation_token_from_env(Some(OsString::new())), None);
+        assert_eq!(activation_token_from_env(Some(OsString::from("a b"))), None);
+        assert_eq!(activation_token_from_env(Some(OsString::from("t".repeat(MAX_ACTIVATION_TOKEN + 1)))), None);
+        #[cfg(unix)]
+        assert_eq!(activation_token_from_env(Some(std::os::unix::ffi::OsStringExt::from_vec(vec![0xff, 0xfe]))), None, "not UTF-8");
+    }
+
+    #[test]
+    fn a_request_carries_the_activation_token_only_when_there_is_a_valid_one() {
+        let typed = args(&["-silent"]);
+        assert_eq!(encode_request(&typed, None), "{\"args\":[\"-silent\"]}\n", "the old format when there is no token");
+        // The order of the keys depends on serde_json's features (another crate may turn on `preserve_order`).
+        let with_token: serde_json::Value = serde_json::from_str(&encode_request(&typed, Some("tok-1"))).unwrap();
+        assert_eq!(with_token, serde_json::json!({ "args": ["-silent"], "activation_token": "tok-1" }));
+        assert!(encode_request(&typed, Some("tok-1")).ends_with("}\n"));
+        // A token that is not valid is never sent.
+        assert_eq!(encode_request(&typed, Some("not valid")), encode_request(&typed, None));
+        assert_eq!(encode_request(&typed, Some("")), encode_request(&typed, None));
+        let sent = parse_request(&encode_request(&typed, Some("tok-1"))).unwrap();
+        assert_eq!(sent, Request { args: typed, activation_token: Some("tok-1".to_string()) });
+    }
+
+    #[test]
+    fn an_old_request_without_the_field_still_parses() {
+        assert_eq!(parse_request("{\"args\":[\"-RectangleRegion\"]}\n").unwrap(), Request { args: args(&["-RectangleRegion"]), activation_token: None });
+        assert_eq!(parse_request("{\"args\":[],\"activation_token\":null}").unwrap(), Request::default());
+    }
+
+    #[test]
+    fn an_activation_token_that_is_not_valid_is_dropped_and_the_arguments_stay() {
+        let long = "t".repeat(MAX_ACTIVATION_TOKEN + 1);
+        let bad = [
+            "\"\"".to_string(),
+            "\"with space\"".to_string(),
+            "\"line\\nbreak\"".to_string(),
+            "\"nul\\u0000byte\"".to_string(),
+            "\"caf\u{e9}\"".to_string(),
+            format!("\"{long}\""),
+            "5".to_string(),
+            "true".to_string(),
+            "[\"tok\"]".to_string(),
+            "{\"a\":1}".to_string(),
+        ];
+        for token in bad {
+            let line = format!("{{\"args\":[\"-silent\"],\"activation_token\":{token}}}");
+            let request = parse_request(&line).unwrap_or_else(|e| panic!("{token}: {e}"));
+            assert_eq!(request, Request { args: args(&["-silent"]), activation_token: None }, "{token}");
+        }
+        // The arguments are still checked as before.
+        assert!(parse_request("{\"args\":[1],\"activation_token\":\"tok\"}").is_err());
+        assert!(parse_request("{\"activation_token\":\"tok\"}").is_err());
+    }
+
+    #[test]
+    fn debug_never_prints_the_activation_token() {
+        let with_token = Request { args: args(&["-silent"]), activation_token: Some("super-secret-token".to_string()) };
+        let text = format!("{with_token:?}");
+        assert!(!text.contains("super-secret-token"), "{text}");
+        assert!(text.contains("Some(<redacted>)") && text.contains("-silent"), "{text}");
+        assert!(!format!("{with_token:#?}").contains("super-secret-token"));
+        let without = format!("{:?}", Request { args: vec![], activation_token: None });
+        assert!(without.contains("None") && !without.contains("redacted"), "{without}");
+    }
+
+    #[test]
+    fn a_command_line_that_fits_only_without_the_token_is_forwarded_without_it() {
+        let (loc, _guard) = loc("bigtoken");
+        let Ok(Outcome::First(listener)) = acquire(&loc, &[], None) else { panic!("first") };
+        let (handler, received) = recording_requests();
+        serve(listener, handler);
+
+        // One argument sized so that the line fits in MAX_MESSAGE alone but not with a 512-byte token.
+        let token = "t".repeat(MAX_ACTIVATION_TOKEN);
+        let mut big = args(&["a"]);
+        let overhead = encode_request(&big, None).len() - 1;
+        big[0] = "a".repeat(MAX_MESSAGE - 10 - overhead);
+        assert_eq!(encode_request(&big, None).len(), MAX_MESSAGE - 10);
+        assert!(encode_request(&big, Some(&token)).len() > MAX_MESSAGE);
+        assert!(matches!(acquire(&loc, &big, Some(&token)), Ok(Outcome::Forwarded)));
+        // Without the token it is the same line as before the field existed.
+        assert!(matches!(acquire(&loc, &big, None), Ok(Outcome::Forwarded)));
+        // A short command line keeps its token.
+        assert!(matches!(acquire(&loc, &args(&["-x"]), Some(&token)), Ok(Outcome::Forwarded)));
+        // Still over the cap without the token: refused as before.
+        let huge = args(&[&"a".repeat(MAX_MESSAGE)]);
+        assert!(matches!(acquire(&loc, &huge, Some(&token)), Err(Error::Failed(m)) if m.contains("too long")));
+
+        let received = received.lock().unwrap();
+        let got: Vec<_> = received.iter().map(|r| (r.args.clone(), r.activation_token.clone())).collect();
+        assert_eq!(got, vec![(big.clone(), None), (big, None), (args(&["-x"]), Some(token))]);
+    }
+
+    #[test]
+    fn the_activation_token_reaches_the_first_instance() {
+        let (loc, _guard) = loc("token");
+        let Ok(Outcome::First(listener)) = acquire(&loc, &[], None) else { panic!("first") };
+        let (handler, received) = recording_requests();
+        serve(listener, handler);
+
+        assert!(matches!(acquire(&loc, &[], Some("tok-valid_1")), Ok(Outcome::Forwarded)));
+        assert!(matches!(acquire(&loc, &args(&["-silent"]), None), Ok(Outcome::Forwarded)));
+        // A client that checks nothing: the server still drops what is not valid and takes the arguments.
+        let exchange = |line: &str| {
+            let mut stream = sys::connect(&loc).unwrap();
+            stream.set_timeout(TIMEOUT).unwrap();
+            stream.write_all(line.as_bytes()).unwrap();
+            let mut reply = String::new();
+            std::io::BufReader::new(&mut stream).read_line(&mut reply).unwrap();
+            parse_reply(&reply)
+        };
+        let long = "t".repeat(MAX_ACTIVATION_TOKEN + 1);
+        assert_eq!(exchange(&format!("{{\"args\":[\"-x\"],\"activation_token\":\"{long}\"}}\n")), Ok(()));
+        assert_eq!(exchange("{\"args\":[\"-y\"],\"activation_token\":\"caf\u{e9}\"}\n"), Ok(()));
+        assert_eq!(exchange("{\"args\":[\"-z\"]}\n"), Ok(()), "the format of a client from before the field");
+        let received = received.lock().unwrap();
+        let got: Vec<_> = received.iter().map(|r| (r.args.clone(), r.activation_token.clone())).collect();
+        assert_eq!(
+            got,
+            vec![
+                (vec![], Some("tok-valid_1".to_string())),
+                (args(&["-silent"]), None),
+                (args(&["-x"]), None),
+                (args(&["-y"]), None),
+                (args(&["-z"]), None),
+            ]
+        );
     }
 
     #[test]
     fn a_rejection_by_the_first_instance_is_reported() {
         let (loc, _guard) = loc("reject");
-        let Ok(Outcome::First(listener)) = acquire(&loc, &[]) else { panic!("first") };
+        let Ok(Outcome::First(listener)) = acquire(&loc, &[], None) else { panic!("first") };
         serve(listener, Arc::new(|_| Err("ShareX is busy".to_string())));
-        match acquire(&loc, &args(&["-PrintScreen"])) {
+        match acquire(&loc, &args(&["-PrintScreen"]), None) {
             Err(Error::Failed(message)) => assert_eq!(message, "ShareX is busy"),
             _ => panic!("the rejection must come back"),
         }
@@ -546,7 +761,7 @@ mod tests {
     #[test]
     fn garbage_from_a_client_gets_an_error_reply_and_oversized_ones_are_refused() {
         let (loc, _guard) = loc("garbage");
-        let Ok(Outcome::First(listener)) = acquire(&loc, &[]) else { panic!("first") };
+        let Ok(Outcome::First(listener)) = acquire(&loc, &[], None) else { panic!("first") };
         let (handler, received) = recording();
         serve(listener, handler);
         let exchange = |bytes: &[u8]| {
@@ -567,7 +782,7 @@ mod tests {
     #[test]
     fn only_a_few_requests_are_handled_at_once() {
         let (loc, _guard) = loc("cap");
-        let Ok(Outcome::First(listener)) = acquire(&loc, &[]) else { panic!("first") };
+        let Ok(Outcome::First(listener)) = acquire(&loc, &[], None) else { panic!("first") };
         let (handler, received) = recording();
         serve(listener, handler);
         // MAX_HANDLERS connections that say nothing hold every slot; the next one is closed at once.
@@ -586,12 +801,12 @@ mod tests {
             .collect();
         std::thread::sleep(Duration::from_millis(200));
         let started = Instant::now();
-        assert!(matches!(acquire(&loc, &args(&["-x"])), Err(Error::Failed(_))));
+        assert!(matches!(acquire(&loc, &args(&["-x"]), None), Err(Error::Failed(_))));
         assert!(started.elapsed() < Duration::from_millis(500), "refused at once, took {:?}", started.elapsed());
         assert!(received.lock().unwrap().is_empty());
         drop(silent);
         std::thread::sleep(Duration::from_millis(300));
-        assert!(matches!(acquire(&loc, &args(&["-x"])), Ok(Outcome::Forwarded)));
+        assert!(matches!(acquire(&loc, &args(&["-x"]), None), Ok(Outcome::Forwarded)));
     }
 
     /// A crash leaves the socket file with nobody listening; the next launch replaces it and becomes the first instance.
@@ -599,17 +814,17 @@ mod tests {
     #[test]
     fn a_dead_listener_is_replaced() {
         let (loc, _guard) = loc("dead");
-        let Ok(Outcome::First(first)) = acquire(&loc, &[]) else { panic!("first") };
+        let Ok(Outcome::First(first)) = acquire(&loc, &[], None) else { panic!("first") };
         let socket = loc.dir.join(format!("{}.sock", loc.key));
         // The process dies: its lock goes, the socket file stays. (Dropping the listener removes the file, so put one back.)
         drop(first);
         drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
         std::fs::set_permissions(&socket, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
         assert!(socket.exists());
-        let Ok(Outcome::First(second)) = acquire(&loc, &args(&["-x"])) else { panic!("the dead listener must be replaced, not forwarded to") };
+        let Ok(Outcome::First(second)) = acquire(&loc, &args(&["-x"]), None) else { panic!("the dead listener must be replaced, not forwarded to") };
         let (handler, received) = recording();
         serve(second, handler);
-        assert!(matches!(acquire(&loc, &args(&["-RectangleRegion"])), Ok(Outcome::Forwarded)));
+        assert!(matches!(acquire(&loc, &args(&["-RectangleRegion"]), None), Ok(Outcome::Forwarded)));
         assert_eq!(*received.lock().unwrap(), vec![args(&["-RectangleRegion"])]);
     }
 
@@ -619,7 +834,7 @@ mod tests {
     fn a_socket_that_is_not_ready_yet_is_retried() {
         use std::os::unix::fs::PermissionsExt;
         let (loc, _guard) = loc("notready");
-        let Ok(Outcome::First(listener)) = acquire(&loc, &[]) else { panic!("first") };
+        let Ok(Outcome::First(listener)) = acquire(&loc, &[], None) else { panic!("first") };
         let (handler, received) = recording();
         serve(listener, handler);
         let socket = loc.dir.join(format!("{}.sock", loc.key));
@@ -632,14 +847,14 @@ mod tests {
             }
         });
         let started = Instant::now();
-        assert!(matches!(acquire(&loc, &args(&["-RectangleRegion"])), Ok(Outcome::Forwarded)));
+        assert!(matches!(acquire(&loc, &args(&["-RectangleRegion"]), None), Ok(Outcome::Forwarded)));
         assert!(started.elapsed() >= Duration::from_millis(250), "it waited for the permissions");
         fixer.join().unwrap();
         assert_eq!(*received.lock().unwrap(), vec![args(&["-RectangleRegion"])]);
 
         // Never fixed: gives up at the deadline with an error.
         std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666)).unwrap();
-        assert!(matches!(acquire(&loc, &args(&["-x"])), Err(Error::Failed(_))));
+        assert!(matches!(acquire(&loc, &args(&["-x"]), None), Err(Error::Failed(_))));
     }
 
     #[test]
@@ -657,7 +872,7 @@ mod tests {
         assert!(matches!(send(&send_loc, &huge), Err(SendError::Failed(_))));
 
         // Server running -> succeeds.
-        let Ok(Outcome::First(listener)) = acquire(&send_loc, &[]) else { panic!("first") };
+        let Ok(Outcome::First(listener)) = acquire(&send_loc, &[], None) else { panic!("first") };
         let (handler, received) = recording();
         serve(listener, handler);
         assert_eq!(send(&send_loc, &args(&["-RectangleRegion"])), Ok(()));
@@ -665,7 +880,7 @@ mod tests {
 
         // Server rejects command -> SendError::Failed with message.
         let (reject_loc, _reject_guard) = loc("trigger_reject");
-        let Ok(Outcome::First(reject_listener)) = acquire(&reject_loc, &[]) else { panic!("first") };
+        let Ok(Outcome::First(reject_listener)) = acquire(&reject_loc, &[], None) else { panic!("first") };
         serve(reject_listener, Arc::new(|_| Err("invalid job".to_string())));
         assert_eq!(send(&reject_loc, &args(&["-BadJob"])), Err(SendError::Failed("invalid job".to_string())));
     }

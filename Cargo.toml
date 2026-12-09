@@ -79,18 +79,23 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 
-# GPUI Fast's Linux crate (`gpui-fast-linux` 0.1.22) with seven ShareX changes (docs/rust/DEPENDENCIES.md): it stays on the
+# GPUI Fast's Linux crate (`gpui-fast-linux` 0.1.22) with eight ShareX changes (docs/rust/DEPENDENCIES.md): it stays on the
 # first Wayland seat (with a second one, ShareX ignored the keyboard and mouse, #951), it hands drags with no files to
 # ShareX, for dropped text (#436) and the image dragged with it (#1255), it reads dropped file lists whole, also when the
 # drop comes before the list (#254), it lets ShareX drag files out of a window (#422), it gives X11 windows a restore
-# rectangle (#803), and it opens override-redirect X11 windows where they are asked (#1438). The fork is
-# `ShareX/gpui-fast`, branch `sharex`; `sharex/gpui-fast-linux/Cargo.toml` there is the package, versioned `0.1.22+sharex.N`.
-# Move it to each new `gpui-fast-linux` version (rebase the branch on the tag, one commit per patch). Drop a patch
+# rectangle (#803), it opens override-redirect X11 windows where they are asked (#1438), and on Wayland it brings a
+# window forward with the activation token of a second launch (#1427). The fork is `ShareX/gpui-fast`, branch `sharex`;
+# `sharex/gpui-fast-linux/Cargo.toml` there is the package, versioned `0.1.22+sharex.N`.
+# GPUI Fast's core crate (`gpui-fast` 0.1.22) with one ShareX change, `sharex/gpui-fast/Cargo.toml` in the same
+# repository, versioned `0.1.22+sharex.N`: a file drop counts as pointer input, so a drop after a key press is not lost
+# (#1441). Every platform builds it, Windows and macOS too, so it stays that one change. Both entries name the same `rev`.
+# Move them to each new `gpui-fast` version (rebase the branch on the tag, one commit per patch). Drop a patch
 # when GPUI Fast has it; drop this whole entry once GPUI Fast fixes Zed's issue 66735, reports drops other than files and
-# reads file lists whole, has an outbound file drag on X11 that ShareX can start, reports X11 restore bounds and
-# places override-redirect windows exactly.
+# reads file lists whole, has an outbound file drag on X11 that ShareX can start, reports X11 restore bounds, places
+# override-redirect windows exactly, activates with another process's token and counts file drops as pointer input.
 [patch.crates-io]
-gpui-fast-linux = { git = "https://github.com/ShareX/gpui-fast", rev = "94661e187153f61f0b638469481dc840ed7851b8" }
+gpui-fast-linux = { git = "https://github.com/ShareX/gpui-fast", rev = "8e1cdb7fe91702f13c6ae2529da47126a6528973" }
+gpui-fast = { git = "https://github.com/ShareX/gpui-fast", rev = "8e1cdb7fe91702f13c6ae2529da47126a6528973" }
 
 [profile.dev]
 # Keep workspace crates at opt-level 0 for fast incremental UI rebuilds; hot imaging/rendering workspace crates and

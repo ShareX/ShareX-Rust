@@ -8,11 +8,17 @@ use std::ffi::OsString;
 /// The Rust compiler that built this copy (`build.rs`).
 pub const RUST_VERSION: &str = env!("SHAREX_RUSTC_VERSION");
 
-/// GPUI itself, GPUI Fast: the `gpui-fast` version in `Cargo.lock`.
+/// GPUI itself, GPUI Fast: the `gpui-fast` version GPUI Fast published, which both ShareX copies below start from (the
+/// test of `Cargo.lock` checks them against it).
+#[cfg(test)]
 pub const GPUI_VERSION: &str = "0.1.22";
 
+/// ShareX's patched copy of GPUI Fast's core crate (`[patch.crates-io]`, #1441), on every platform: what the log names as
+/// `GPUI (gpui-fast)`.
+pub const GPUI_CORE_VERSION: &str = "0.1.22+sharex.1";
+
 /// ShareX's patched copy of GPUI Fast's Linux platform (`[patch.crates-io]`), named in the log on Linux.
-pub const GPUI_LINUX_VERSION: &str = "0.1.22+sharex.3";
+pub const GPUI_LINUX_VERSION: &str = "0.1.22+sharex.4";
 
 /// What the lines say about this run.
 struct Startup {
@@ -40,7 +46,7 @@ fn lines(s: &Startup) -> Vec<String> {
         format!("Operating system: {}", s.operating_system),
         format!("Rust version: {RUST_VERSION}"),
         format!("GPUI Kit: {GPUI_KIT_VERSION}"),
-        format!("GPUI (gpui-fast): {GPUI_VERSION}"),
+        format!("GPUI (gpui-fast): {GPUI_CORE_VERSION}"),
     ]);
     if cfg!(any(target_os = "linux", target_os = "freebsd")) {
         lines.push(format!("GPUI Linux (ShareX copy): {GPUI_LINUX_VERSION}"));
@@ -225,7 +231,7 @@ mod tests {
                 "Operating system: Omarchy (64-bit)".into(),
                 format!("Rust version: {RUST_VERSION}"),
                 format!("GPUI Kit: {GPUI_KIT_VERSION}"),
-                format!("GPUI (gpui-fast): {GPUI_VERSION}"),
+                format!("GPUI (gpui-fast): {GPUI_CORE_VERSION}"),
                 "Running as elevated process: False".into(),
         ];
         if cfg!(any(target_os = "linux", target_os = "freebsd")) {
@@ -284,24 +290,26 @@ mod tests {
     #[test]
     fn the_gpui_version_is_the_one_cargo_lock_pins() {
         let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock")).unwrap().replace('\r', "");
-        assert!(lock.contains(&format!("name = \"gpui-fast\"\nversion = \"{GPUI_VERSION}\"\n")), "update GPUI_VERSION");
-
-        let linux_pkgs: Vec<&str> = lock
-            .split("\n[[package]]\n")
-            .filter(|pkg| pkg.lines().any(|l| l == "name = \"gpui-fast-linux\""))
-            .collect();
-        assert!(lock.contains(&format!("name = \"gpui-fast-linux\"\nversion = \"{GPUI_LINUX_VERSION}\"\n")), "update GPUI_LINUX_VERSION");
-        assert!(!linux_pkgs.is_empty(), "gpui-fast-linux missing from Cargo.lock");
-        for pkg in linux_pkgs {
-            // Our copy carries build metadata (`0.1.22+sharex.3`); the version before it is GPUI Fast's.
+        let packages = |name: &str| -> Vec<String> {
+            lock.split("\n[[package]]\n").filter(|pkg| pkg.lines().any(|l| l == format!("name = \"{name}\""))).map(str::to_string).collect()
+        };
+        // Both crates are ShareX's copies (`[patch.crates-io]`, one copy of each in the lock), each at the one git rev. Their
+        // versions carry build metadata (`0.1.22+sharex.N`); the version before it is GPUI Fast's.
+        let mut revs = Vec::new();
+        for (name, expected, constant) in [("gpui-fast", GPUI_CORE_VERSION, "GPUI_CORE_VERSION"), ("gpui-fast-linux", GPUI_LINUX_VERSION, "GPUI_LINUX_VERSION")] {
+            let pkgs = packages(name);
+            assert_eq!(pkgs.len(), 1, "{name}: one copy expected in Cargo.lock, found {}", pkgs.len());
+            let pkg = &pkgs[0];
+            assert!(lock.contains(&format!("name = \"{name}\"\nversion = \"{expected}\"\n")), "update {constant}");
+            assert!(pkg.contains(&format!("version = \"{GPUI_VERSION}+sharex.")), "{name} version mismatch in Cargo.lock:\n{pkg}");
+            let source = pkg.lines().find(|l| l.starts_with("source = ")).unwrap_or_default();
             assert!(
-                pkg.contains(&format!("version = \"{GPUI_VERSION}\"\n")) || pkg.contains(&format!("version = \"{GPUI_VERSION}+sharex.")),
-                "gpui-fast-linux version mismatch in Cargo.lock:\n{pkg}"
+                source.starts_with("source = \"git+https://github.com/ShareX/gpui-fast?rev="),
+                "{name} lost the pinned ShareX/gpui-fast git rev (#951, #1441); check Cargo.toml [patch.crates-io]:\n{pkg}"
             );
-            assert!(
-                pkg.contains("source = \"git+https://github.com/ShareX/gpui-fast?rev="),
-                "gpui-fast-linux lost the pinned ShareX/gpui-fast git rev (#951); check Cargo.toml [patch.crates-io]:\n{pkg}"
-            );
+            revs.push(source.rsplit('#').next().unwrap_or_default().trim_end_matches('"').to_string());
         }
+        assert_eq!(revs[0], revs[1], "both gpui-fast crates come from the same ShareX/gpui-fast commit");
+        assert_eq!(revs[0].len(), 40, "a full commit id: {}", revs[0]);
     }
 }

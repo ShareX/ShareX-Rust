@@ -38,7 +38,7 @@ is built are our calls to make, not things to wait for permission on.
 | The Rust code | this repo, branch **`rust`** (the integration branch) |
 | The C# Avalonia app, kept as the visual and behavioural reference | `legacy/`. Not built by CI. Do not add features there |
 | The UI framework's source, for debugging | `ShareX/gpui-kit` (private), branch `sharex`, cloned as `../gpui-kit`; GPUI itself (GPUI Fast, `gpui-fast`) is in Cargo's registry. How to read it and build against it: `docs/rust/DEVELOPMENT.md`, "GPUI Kit source" |
-| GPUI Fast's Linux crate, patched | `ShareX/gpui-fast` (public), branch `sharex`, package `gpui-fast-linux` in `sharex/gpui-fast-linux`, pinned by `rev` in the root `Cargo.toml` `[patch.crates-io]`. Cargo fetches it itself: no clone, no sign-in. Why it exists, when to drop it, and how to change it: `docs/rust/DEPENDENCIES.md` and `docs/rust/DEVELOPMENT.md`, "GPUI Kit source" |
+| GPUI Fast's Linux crate and core crate, patched | `ShareX/gpui-fast` (public), branch `sharex`, packages `gpui-fast-linux` in `sharex/gpui-fast-linux` and `gpui-fast` in `sharex/gpui-fast` (the core crate: one change, built on every platform), both pinned by the same `rev` in the root `Cargo.toml` `[patch.crates-io]`. Cargo fetches it itself: no clone, no sign-in. Why it exists, when to drop it, and how to change it: `docs/rust/DEPENDENCIES.md` and `docs/rust/DEVELOPMENT.md`, "GPUI Kit source" |
 | How the Rust code is organised | `docs/rust/` (architecture, platforms, features, dependencies, development, status) |
 
 The first public release is **like for like**: the Rust app matches the C# Avalonia app in features and look. The UI/UX
@@ -79,10 +79,11 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
    `docs/rust/FEATURES.md` and `STATUS.md`. Add or bump a dependency in a PR of its own, merged quickly. On a
    `Cargo.lock` conflict, take `rust`'s file and run `cargo build`; never hand-merge it. Do not reformat code your
    change does not touch. When you bump `gpui-kit` or GPUI Fast, read `docs/rust/DEVELOPMENT.md`, "GPUI Kit source", first, and check that
-   `cargo tree -i gpui-fast-linux --target x86_64-unknown-linux-gnu` (the target matters on Windows and macOS) still shows
-   the `ShareX/gpui-fast` git source: Cargo only warns about an unused patch, which would quietly bring back the Wayland
-   seat bug (#951) and lose text and image drops (#436, #1255) and file drag-out (#422) on Linux, so move the fork to the new
-   version, or drop the patch once GPUI Fast has the fixes.
+   `cargo tree -i gpui-fast-linux --target x86_64-unknown-linux-gnu` (the target matters on Windows and macOS) and
+   `cargo tree -i gpui-fast` still show the `ShareX/gpui-fast` git source, one copy each: Cargo only warns about an unused
+   patch, which would quietly bring back the Wayland seat bug (#951), lose text and image drops (#436, #1255) and file
+   drag-out (#422) on Linux, the second launch's activation on Wayland (#1427) and file drops after a key press (#1441),
+   so move the fork to the new version, or drop the patch once GPUI Fast has the fixes.
 7. **Platform code goes in `src/sys/` only** (R003 §6 rule 4), picked at run time by `sharex-session` on Linux. No new
    `cfg(target_os)` outside `sys/`, the app entry points and build scripts. The capture path crates
    (`sharex-session`, `sharex-capture`, `sharex-region`, `sharex-render`) must not depend on a UI framework, an async

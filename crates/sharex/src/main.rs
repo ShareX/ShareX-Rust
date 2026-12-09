@@ -244,9 +244,10 @@ fn main() {
             }
             Command::App(options) => {
                 if let Some(listener) = listener {
-                    single_instance::serve(listener, std::sync::Arc::new(|args: Vec<String>| {
-                        validate_forwarded(&args)?;
-                        sharex_app::forward_args(args)
+                    single_instance::serve(listener, std::sync::Arc::new(|request: single_instance::Request| {
+                        validate_forwarded(&request.args)?;
+                        // The token was checked when the request was read (`parse_request`).
+                        sharex_app::forward_args(request.args, request.activation_token)
                     }));
                 }
                 match startup {
@@ -313,10 +314,18 @@ fn claim_single_instance(paths: &sharex_core::AppPaths, options: &sharex_app::St
         Ok(cwd) => single_instance::absolutize_paths(&args, &cwd),
         Err(_) => args,
     };
-    match single_instance::acquire(&location, &forwarded) {
+    // Wayland (#1427): a launch from a key binding or a launcher gets a token for the user's last input in
+    // `XDG_ACTIVATION_TOKEN`. The running instance has no input of its own, so the token goes with the arguments and it
+    // brings its main window forward with it. Read, not taken: the first instance leaves it for GPUI, which uses it for
+    // its own first window and removes it.
+    let activation_token = activation_token_to_forward();
+    match single_instance::acquire(&location, &forwarded, activation_token.as_deref()) {
         Ok(single_instance::Outcome::First(listener)) => Some(Some(listener)),
         Ok(single_instance::Outcome::Forwarded) => {
             log::info!("ShareX is already running: the arguments went to it");
+            // The token is spent, as `XDG_ACTIVATION_TOKEN` says: programs this process starts must not get it, nor
+            // must GPUI's window of an error box, which would use it for itself.
+            drop_activation_token_from_env();
             None
         }
         Err(single_instance::Error::Unavailable(e)) => {
@@ -327,6 +336,28 @@ fn claim_single_instance(paths: &sharex_core::AppPaths, options: &sharex_app::St
             eprintln!("sharex: {e}");
             std::process::exit(1);
         }
+    }
+}
+
+/// The name of the variable the compositor or launcher passes an activation token in (xdg-activation-v1).
+const XDG_ACTIVATION_TOKEN: &str = "XDG_ACTIVATION_TOKEN";
+
+/// The launch's activation token for the running instance: set and valid (1 to 512 bytes of printable ASCII), else `None`,
+/// and the launch is forwarded as it was before the token existed. On Linux and BSD only; Windows and macOS have none.
+fn activation_token_to_forward() -> Option<String> {
+    if cfg!(not(all(unix, not(target_os = "macos")))) {
+        return None;
+    }
+    single_instance::activation_token_from_env(std::env::var_os(XDG_ACTIVATION_TOKEN))
+}
+
+/// Removes the token from this process's environment once it has been sent, as GPUI does with a startup token. Called
+/// from `main`'s thread before the UI starts, so GPUI's platform has not read the variable yet.
+fn drop_activation_token_from_env() {
+    if cfg!(all(unix, not(target_os = "macos"))) && std::env::var_os(XDG_ACTIVATION_TOKEN).is_some() {
+        // SAFETY: no thread of this process reads or writes the environment now. `main` has started none and `acquire`'s
+        // forwarding thread, the only other one, has sent its reply and touches no environment.
+        unsafe { std::env::remove_var(XDG_ACTIVATION_TOKEN) };
     }
 }
 
