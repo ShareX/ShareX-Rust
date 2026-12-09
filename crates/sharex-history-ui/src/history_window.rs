@@ -478,6 +478,7 @@ impl HistoryView {
     /// Loads the history (`RefreshHistoryAsync`). A history that can't be read is empty, after an error box
     /// (`HistoryManager.GetHistoryItems`).
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.cancel_marquee(cx);
         self.loaded = false;
         cx.notify();
         let path = self.db_path.clone();
@@ -1862,16 +1863,22 @@ impl Render for HistoryView {
                         window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                             if phase == DispatchPhase::Bubble {
                                 v.update(cx, |this, cx| {
-                                    if this.file_drag.moved(e.position, e.pressed_button == Some(MouseButton::Left), sharex_ui::file_drag::HISTORY_THRESHOLD) {
+                                    let left_down = e.pressed_button == Some(MouseButton::Left);
+                                    if this.file_drag.moved(e.position, left_down, sharex_ui::file_drag::HISTORY_THRESHOLD) {
                                         sharex_ui::file_drag::start(window, cx, this.draggable_files());
                                     }
+                                    // The Image history grid's marquee follows the pointer out of the window too.
+                                    this.marquee_moved(e.position, left_down, cx);
                                 });
                             }
                         });
                         let v = view.clone();
                         window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
                             if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
-                                v.update(cx, |this, _| this.file_drag.cancel());
+                                v.update(cx, |this, cx| {
+                                    this.file_drag.cancel();
+                                    this.marquee_released(e.position, cx);
+                                });
                             }
                         });
                     },

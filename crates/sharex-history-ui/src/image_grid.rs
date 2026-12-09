@@ -8,7 +8,7 @@ use crate::widgets::empty_state;
 use crate::{file_exists, is_image, is_text, is_video};
 use gpui::{
     div, prelude::FluentBuilder, px, uniform_list, AnyElement, Context, FontWeight, InteractiveElement, IntoElement, Modifiers,
-    MouseButton, MouseDownEvent, ParentElement, RenderImage, ScrollStrategy, StatefulInteractiveElement, Styled, StyledImage, Window,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, RenderImage, ScrollStrategy, StatefulInteractiveElement, Styled, StyledImage, Window,
 };
 use sharex_core::settings::history::ImageHistoryThumbnailHeaderPosition as HeaderPosition;
 use sharex_core::settings::ImageHistorySettings;
@@ -55,6 +55,153 @@ pub(crate) struct Grid {
     visible: HashSet<i64>,
     /// Ctrl or Shift was held when the card was pressed, so releasing it does not open the item.
     suppress_open: bool,
+    /// The size of a card and its margin, as the last frame laid them out, for the marquee's hit tests.
+    cards: CardGeometry,
+    /// The marquee being dragged over the grid (`_marquee`).
+    marquee: Option<Marquee>,
+}
+
+/// A rectangle in the grid's viewport, in layout units: Avalonia's `Rect`, for the marquee.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Area {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+impl Area {
+    fn right(&self) -> f32 {
+        self.x + self.w
+    }
+
+    fn bottom(&self) -> f32 {
+        self.y + self.h
+    }
+
+    /// `Rect.Intersects`: the two overlap by more than an edge.
+    fn intersects(&self, other: &Area) -> bool {
+        other.x < self.right() && self.x < other.right() && other.y < self.bottom() && self.y < other.bottom()
+    }
+
+    /// `Rect.Intersect`: the overlap of the two, or none (Avalonia's empty `Rect`) when they share no area.
+    fn intersect(&self, other: &Area) -> Option<Area> {
+        let (left, top) = (self.x.max(other.x), self.y.max(other.y));
+        let (right, bottom) = (self.right().min(other.right()), self.bottom().min(other.bottom()));
+        (right > left && bottom > top).then_some(Area { x: left, y: top, w: right - left, h: bottom - top })
+    }
+}
+
+/// The marquee's threshold: the outline shows once the pointer has moved 5px or more across or down
+/// (`OnMarqueePointerMoved`).
+const MARQUEE_THRESHOLD: f32 = 5.0;
+
+/// A left press on empty space in the grid, until its release (`_marquee`): where it went down, in the viewport, and
+/// the outline once it shows (`MarqueeOutline.IsVisible`). `area` is `None` while it shows with no area, when the drag
+/// is a straight line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Marquee {
+    start: (f32, f32),
+    shown: bool,
+    area: Option<Area>,
+}
+
+impl Marquee {
+    fn new(start: (f32, f32)) -> Self {
+        Marquee { start, shown: false, area: None }
+    }
+
+    /// A move to `current` with the left button down: nothing until it passes the threshold, then the outline follows
+    /// the pointer, clipped to the viewport. Returns whether the outline changed.
+    fn moved(&mut self, current: (f32, f32), viewport: (f32, f32)) -> bool {
+        if !self.shown && !marquee_passed(self.start, current) {
+            return false;
+        }
+        let area = marquee_area(self.start, current, viewport);
+        let changed = !self.shown || area != self.area;
+        self.shown = true;
+        self.area = area;
+        changed
+    }
+}
+
+/// Whether the pointer at `current` has moved 5px or more across or down from `start`.
+fn marquee_passed(start: (f32, f32), current: (f32, f32)) -> bool {
+    (current.0 - start.0).abs() >= MARQUEE_THRESHOLD || (current.1 - start.1).abs() >= MARQUEE_THRESHOLD
+}
+
+/// `GetMarqueeArea`: the box from `start` to `end`, clipped to the `viewport`'s size; none when nothing of it is left.
+fn marquee_area(start: (f32, f32), end: (f32, f32), viewport: (f32, f32)) -> Option<Area> {
+    let area = Area { x: start.0.min(end.0), y: start.1.min(end.1), w: (start.0 - end.0).abs(), h: (start.1 - end.1).abs() };
+    area.intersect(&Area { x: 0.0, y: 0.0, w: viewport.0, h: viewport.1 })
+}
+
+/// A card's size and the margin around it, in layout units. A row is the cards side by side, each with its margin, so
+/// the cards are where the row's geometry puts them whether or not GPUI built the row.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct CardGeometry {
+    width: f32,
+    height: f32,
+    margin: f32,
+}
+
+/// Where the grid's cards are in its viewport: `loaded` cards, `columns` to a row, the first row at `top` (the list's
+/// scroll offset, 0 or less).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct GridGeometry {
+    card: CardGeometry,
+    columns: usize,
+    loaded: usize,
+    top: f32,
+}
+
+impl GridGeometry {
+    fn row_height(&self) -> f32 {
+        self.card.height + 2.0 * self.card.margin
+    }
+
+    /// The card `index`'s border box (`thumbnail-card`), without its margin.
+    fn card(&self, index: usize) -> Area {
+        let columns = self.columns.max(1);
+        let (row, column) = (index / columns, index % columns);
+        let c = self.card;
+        Area {
+            x: column as f32 * (c.width + 2.0 * c.margin) + c.margin,
+            y: self.top + row as f32 * self.row_height() + c.margin,
+            w: c.width,
+            h: c.height,
+        }
+    }
+
+    /// The cards of the rows `area` reaches, by index: only those can touch it.
+    fn candidates(&self, area: Area) -> std::ops::Range<usize> {
+        let row_height = self.row_height();
+        if self.loaded == 0 || !(row_height > 0.0) {
+            return 0..0;
+        }
+        let columns = self.columns.max(1);
+        let rows = self.loaded.div_ceil(columns);
+        let first = ((area.y - self.top) / row_height).floor().max(0.0) as usize;
+        let last = (((area.bottom() - self.top) / row_height).floor().max(0.0) as usize).min(rows - 1);
+        if first > last {
+            return 0..0;
+        }
+        first * columns..((last + 1) * columns).min(self.loaded)
+    }
+
+    /// The card under `point`, if any: a press there selects it rather than starting a marquee.
+    fn card_at(&self, point: (f32, f32)) -> Option<usize> {
+        let spot = Area { x: point.0, y: point.1, w: 0.0, h: 0.0 };
+        self.candidates(spot).find(|&i| {
+            let c = self.card(i);
+            point.0 >= c.x && point.0 < c.right() && point.1 >= c.y && point.1 < c.bottom()
+        })
+    }
+
+    /// The cards `area` touches (`OnMarqueePointerReleased`), in order.
+    fn cards_in(&self, area: Area) -> Vec<usize> {
+        self.candidates(area).filter(|&i| self.card(i).intersects(&area)).collect()
+    }
 }
 
 /// `ApplyFilterAsync` of the Image history window.
@@ -195,6 +342,8 @@ impl HistoryView {
             }
             grid.queue.clear();
             grid.loaded_count = 0;
+            // `ResetLoadedEntries` cancels the marquee.
+            grid.marquee = None;
         }
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.load_next_batch(cx);
@@ -303,6 +452,82 @@ impl HistoryView {
         cx.notify();
     }
 
+    /// The grid's viewport (the list without an always-expanded scroll bar's space) in the window, and where its cards
+    /// are in it, as the last frame laid them out.
+    fn grid_geometry(&self) -> Option<(gpui::Point<Pixels>, (f32, f32), GridGeometry)> {
+        let grid = self.grid.as_ref()?;
+        let state = self.scroll.0.borrow();
+        let bounds = state.base_handle.bounds();
+        let size = state.last_item_size.map_or(bounds.size, |s| s.item);
+        let geometry = GridGeometry { card: grid.cards, columns: grid.columns, loaded: grid.loaded_count, top: f32::from(state.base_handle.offset().y) };
+        Some((bounds.origin, (f32::from(size.width), f32::from(size.height)), geometry))
+    }
+
+    /// A left press on the grid (`OnMarqueePointerPressed`): one with no modifiers on empty space in the viewport, not on
+    /// a card, while no dialog is over the window and there are cards, starts a marquee.
+    fn marquee_press(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        let busy = self.grid.as_ref().is_none_or(|g| g.marquee.is_some() || g.loaded_count == 0);
+        if busy || self.modal.is_some() || e.modifiers.modified() {
+            return;
+        }
+        let Some((origin, viewport, geometry)) = self.grid_geometry() else { return };
+        let point = (f32::from(e.position.x - origin.x), f32::from(e.position.y - origin.y));
+        let inside = point.0 >= 0.0 && point.1 >= 0.0 && point.0 < viewport.0 && point.1 < viewport.1;
+        if !inside || geometry.card_at(point).is_some() {
+            return;
+        }
+        if let Some(grid) = self.grid.as_mut() {
+            grid.marquee = Some(Marquee::new(point));
+        }
+        cx.notify();
+    }
+
+    /// A pointer move anywhere, inside the window or out of it while the button is held (`OnMarqueePointerMoved`). A move
+    /// without the left button down means the window lost the pointer's capture before the release (`OnMarqueePointerCaptureLost`).
+    pub(crate) fn marquee_moved(&mut self, position: gpui::Point<Pixels>, left_down: bool, cx: &mut Context<Self>) {
+        if self.grid.as_ref().is_none_or(|g| g.marquee.is_none()) {
+            return;
+        }
+        if !left_down {
+            self.cancel_marquee(cx);
+            return;
+        }
+        let Some((origin, viewport, _)) = self.grid_geometry() else { return };
+        let point = (f32::from(position.x - origin.x), f32::from(position.y - origin.y));
+        if let Some(marquee) = self.grid.as_mut().and_then(|g| g.marquee.as_mut()) {
+            if marquee.moved(point, viewport) {
+                cx.notify();
+            }
+        }
+    }
+
+    /// The left button's release (`OnMarqueePointerReleased`): once the outline shows, every card it touches is selected
+    /// and every other item deselected, and the selection's anchor is the first selected card.
+    pub(crate) fn marquee_released(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(marquee) = self.grid.as_ref().and_then(|g| g.marquee) else { return };
+        if marquee.shown {
+            if let Some((origin, viewport, geometry)) = self.grid_geometry() {
+                let point = (f32::from(position.x - origin.x), f32::from(position.y - origin.y));
+                let hits = marquee_area(marquee.start, point, viewport).map_or_else(Vec::new, |area| geometry.cards_in(area));
+                self.selection = hits.iter().filter_map(|&i| self.filtered.get(i)).map(|&item| self.items[item].id).collect();
+                self.anchor = hits.first().copied();
+            }
+        }
+        self.cancel_marquee(cx);
+    }
+
+    /// Ends the marquee without changing the selection (`CancelMarquee`).
+    pub(crate) fn cancel_marquee(&mut self, cx: &mut Context<Self>) {
+        if self.grid.as_mut().and_then(|g| g.marquee.take()).is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Whether the marquee's outline shows, so it has the pointer (`Pointer.Capture(ThumbnailRows)`) and no card is under it.
+    fn marquee_shown(&self) -> bool {
+        self.grid.as_ref().and_then(|g| g.marquee).is_some_and(|m| m.shown)
+    }
+
     /// Arrow keys, Home and End in the grid (`OnWindowKeyDown`).
     pub(crate) fn move_card(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) -> bool {
         let Some(grid) = self.grid.as_ref() else { return false };
@@ -372,6 +597,13 @@ impl HistoryView {
         let (gaps, stack_height) = sharex_ui::layout_round::stack(&shown, 3.0, layout_scale);
         let stack_gap = gaps.first().copied().unwrap_or(0.0);
         let scale = 1.0_f32.max(self.scale_factor);
+        let card_border = sharex_ui::border::width_at(1.0, layout_scale);
+        let card_height = stack_height + 2.0 * card_edge + 2.0 * card_border;
+        // The pointer is the marquee's while its outline shows, so no card is under it.
+        let marquee_shown = self.marquee_shown();
+        if let Some(grid) = self.grid.as_mut() {
+            grid.cards = CardGeometry { width: box_w + 2.0 * card_edge + 2.0 * card_border, height: card_height, margin: card_edge };
+        }
         let (columns, loaded) = self.grid.as_ref().map(|g| (g.columns.max(1), g.loaded_count)).unwrap_or((1, 0));
         let rows = loaded.div_ceil(columns);
         // Load the next batch when the last row comes into view (`OnScrollChanged`, `CheckLoadMoreIfViewportNotFilled`).
@@ -462,7 +694,7 @@ impl HistoryView {
                 let accent_border = hsla(p.accent_border);
                 // Keyed by card index, as the card elements are; the window's pointer state ([`HistoryView::pointer`]).
                 let key: gpui::SharedString = index.to_string().into();
-                let pointer_over = self.pointer.as_ref().is_some_and(|pointer| sharex_ui::list_item::is_pointer_over(&key, pointer, window, cx));
+                let pointer_over = !marquee_shown && self.pointer.as_ref().is_some_and(|pointer| sharex_ui::list_item::is_pointer_over(&key, pointer, window, cx));
                 let a11y = crate::history_window::item_a11y(&item, index, selected, self.cursor == Some(index));
                 let card = sharex_ui::a11y::on_focus_request(a11y.apply(div().id(("card", index))), {
                     let view = cx.entity().downgrade();
@@ -484,7 +716,7 @@ impl HistoryView {
                     .cursor_pointer()
                     .flex()
                     .flex_col()
-                    .h(px(stack_height + 2.0 * card_edge + 2.0 * sharex_ui::border::width_at(1.0, layout_scale)))
+                    .h(px(card_height))
                     .when(header == HeaderPosition::Top, |d| d.child(name()))
                     .child(frame.when(header == HeaderPosition::Top, |d| d.mt(px(stack_gap))))
                     .when(header == HeaderPosition::Bottom, |d| d.child(name().mt(px(stack_gap))))
@@ -540,6 +772,11 @@ impl HistoryView {
         self.trim_thumbnails();
         if let Some(grid) = self.grid.as_mut() {
             grid.visible.clear();
+            // GPUI tells nothing when the window loses the pointer's capture; another window taking the foreground
+            // during the drag takes it (`OnMarqueePointerCaptureLost`).
+            if !window.is_window_active() {
+                grid.marquee = None;
+            }
         }
         let settings = self.image_settings();
         let tw = settings.thumbnail_size.width.max(32) as f32;
@@ -561,6 +798,10 @@ impl HistoryView {
         let list = sharex_ui::scroll_bar::reserve(list, &self.scroll, cx);
         let empty_text = if self.items.is_empty() { tr(s::HistoryWindows_No_image_history_items) } else { tr(s::ImageHistoryWindow_NoItemsMatchCurrentFilter) };
         let empty = self.loaded && self.filtered.is_empty();
+        // `MarqueeOutline`: a 1px accent border with no fill or rounding, over the viewport's area it covers.
+        let outline = self.grid.as_ref().and_then(|g| g.marquee).filter(|m| m.shown).and_then(|m| m.area).map(|area| {
+            div().absolute().left(px(area.x)).top(px(area.y)).w(px(area.w)).h(px(area.h)).scaled_border(1.0).border_color(hsla(p.accent_border))
+        });
         div()
             .size_full()
             .flex()
@@ -576,8 +817,10 @@ impl HistoryView {
                     .m(px(round(6.0, scale)))
                     .mt(px(sharex_ui::layout_round::margin_at(toolbar_height, 6.0, scale)))
                     .relative()
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| this.marquee_press(e, cx)))
                     .child(list)
                     .child(sharex_ui::scroll_bar::vertical(&self.scroll))
+                    .children(outline)
                     .children(self.pointer.as_ref().map(sharex_ui::list_item::exit_tracker))
                     .when(!self.loaded, |d| d.child(empty_state(i::LOADING, 44.0, p.accent_icon, tr(s::HistoryWindows_Loading), &p)))
                     .when(empty, |d| d.child(empty_state(i::IMAGES, 44.0, p.text_secondary, empty_text, &p))),
@@ -675,6 +918,82 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_marquee_shows_after_five_pixels_on_either_axis() {
+        assert!(!marquee_passed((10.0, 10.0), (14.9, 14.9)));
+        assert!(marquee_passed((10.0, 10.0), (15.0, 10.0)));
+        assert!(marquee_passed((10.0, 10.0), (10.0, 5.0)));
+        let mut m = Marquee::new((10.0, 10.0));
+        assert!(!m.moved((13.0, 12.0), (500.0, 400.0)));
+        assert!(!m.shown);
+        assert!(m.moved((40.0, 30.0), (500.0, 400.0)));
+        assert_eq!(m.area, Some(Area { x: 10.0, y: 10.0, w: 30.0, h: 20.0 }));
+        // Once shown it follows every move, back inside the threshold too.
+        assert!(m.moved((12.0, 11.0), (500.0, 400.0)));
+        assert_eq!(m.area, Some(Area { x: 10.0, y: 10.0, w: 2.0, h: 1.0 }));
+        assert!(!m.moved((12.0, 11.0), (500.0, 400.0)), "the same move changes nothing");
+    }
+
+    #[test]
+    fn the_marquee_area_is_clipped_to_the_viewport() {
+        let viewport = (300.0, 200.0);
+        // Dragged up and left past the viewport's top left corner.
+        assert_eq!(marquee_area((50.0, 60.0), (-20.0, -30.0), viewport), Some(Area { x: 0.0, y: 0.0, w: 50.0, h: 60.0 }));
+        // Down and right past the bottom right corner, out of the window.
+        assert_eq!(marquee_area((250.0, 150.0), (900.0, 700.0), viewport), Some(Area { x: 250.0, y: 150.0, w: 50.0, h: 50.0 }));
+        // A straight line has no area: Avalonia's `Intersect` gives the empty rectangle.
+        assert_eq!(marquee_area((50.0, 60.0), (50.0, 120.0), viewport), None);
+    }
+
+    #[test]
+    fn rects_intersect_by_more_than_an_edge() {
+        let a = Area { x: 0.0, y: 0.0, w: 10.0, h: 10.0 };
+        assert!(a.intersects(&Area { x: 9.0, y: 9.0, w: 5.0, h: 5.0 }));
+        assert!(!a.intersects(&Area { x: 10.0, y: 0.0, w: 5.0, h: 5.0 }), "touching edges");
+        assert_eq!(a.intersect(&Area { x: 10.0, y: 0.0, w: 5.0, h: 5.0 }), None);
+    }
+
+    /// Cards 268 x 192 with a 4px margin, three to a row: the default 250 x 150 thumbnail at 100%.
+    fn geometry(loaded: usize, top: f32) -> GridGeometry {
+        GridGeometry { card: CardGeometry { width: 268.0, height: 192.0, margin: 4.0 }, columns: 3, loaded, top }
+    }
+
+    #[test]
+    fn cards_follow_the_row_geometry() {
+        let g = geometry(10, 0.0);
+        assert_eq!(g.card(0), Area { x: 4.0, y: 4.0, w: 268.0, h: 192.0 });
+        assert_eq!(g.card(4), Area { x: 280.0, y: 204.0, w: 268.0, h: 192.0 });
+        // Scrolled down by 150: the second row starts 50 below the viewport's top.
+        assert_eq!(geometry(10, -150.0).card(3).y, 54.0);
+    }
+
+    #[test]
+    fn a_press_between_cards_or_past_the_last_is_empty_space() {
+        let g = geometry(4, 0.0);
+        assert_eq!(g.card_at((10.0, 10.0)), Some(0));
+        assert_eq!(g.card_at((274.0, 50.0)), None, "the margins between two cards");
+        assert_eq!(g.card_at((300.0, 250.0)), None, "beside the last card of the last row");
+        assert_eq!(g.card_at((100.0, 199.0)), None, "between two rows");
+        assert_eq!(g.card_at((100.0, 250.0)), Some(3));
+        assert_eq!(g.card_at((100.0, 500.0)), None, "below the last row");
+        assert_eq!(geometry(0, 0.0).card_at((10.0, 10.0)), None);
+    }
+
+    #[test]
+    fn the_marquee_selects_every_card_it_touches() {
+        let g = geometry(10, 0.0);
+        // From the gap between the first two rows across into the second row's first two cards.
+        assert_eq!(g.cards_in(Area { x: 100.0, y: 198.0, w: 200.0, h: 20.0 }), vec![3, 4]);
+        // Touching a card's edge only selects nothing.
+        assert_eq!(g.cards_in(Area { x: 272.0, y: 0.0, w: 8.0, h: 400.0 }), Vec::<usize>::new());
+        // Over the last row's empty end.
+        assert_eq!(g.cards_in(Area { x: 300.0, y: 610.0, w: 400.0, h: 100.0 }), Vec::<usize>::new());
+        // Scrolled: rows above the viewport aren't in reach.
+        let scrolled = geometry(10, -400.0);
+        assert_eq!(scrolled.cards_in(Area { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }), vec![6]);
+        assert_eq!(scrolled.cards_in(Area { x: 0.0, y: 0.0, w: 900.0, h: 300.0 }), vec![6, 7, 8, 9]);
     }
 
     #[test]
