@@ -96,6 +96,25 @@ pub fn close_without_animation(window: &Window) -> bool {
     }
 }
 
+/// Brings a window forward with an xdg-activation token that another process got from the compositor (#1427): a second
+/// launch of ShareX, started from a key binding or a launcher, has the user's last input, and the running copy has none,
+/// so on Wayland a plain `activate_window` is refused (sway). Wayland only, through ShareX's copy of GPUI Fast's Linux
+/// platform (`gpui_linux::window_activation`); X11, Windows and macOS do nothing. Returns whether the request was sent,
+/// and the compositor may still refuse it. The token is not checked here beyond what the hook does (1 to 512 bytes of
+/// printable ASCII) and is never logged. The caller still activates the window the usual way: that is what a refusal or a
+/// system without the hook falls back on.
+pub fn activate_with_token(window: &Window, token: &str) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        super::linux_drop::drop_window(window).is_some_and(|target| gpui_linux::window_activation::activate(target, token))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = (window, token);
+        false
+    }
+}
+
 /// Keeps a window above the others (`Topmost`). Like Avalonia, this does not activate it.
 pub fn set_topmost(window: &mut Window, topmost: bool) {
     #[cfg(windows)]

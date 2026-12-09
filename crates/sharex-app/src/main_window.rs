@@ -551,9 +551,30 @@ pub fn show_message(text: &str, cx: &mut App) {
 /// Brings the main window to the front, showing it again when it is hidden to the tray, and opens it when there is
 /// none (`MainWindowIntegration.Activate`). A second launch of ShareX does this in the running instance.
 pub fn show(cx: &mut App) -> anyhow::Result<()> {
+    show_with_activation_token(None, cx)
+}
+
+// The activation tokens `show_with_activation_token` was asked with, in order, for the tests of the forwarding path.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SHOWN_WITH_TOKEN: std::cell::RefCell<Vec<Option<String>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// [`show`] for a launch that has an xdg-activation token (#1427): a second launch on Wayland got one from the compositor
+/// (`XDG_ACTIVATION_TOKEN`) and sent it over the single instance channel, and the running instance, which has no input of
+/// its own to ask with, passes it to the window before it activates it. Without a token, or where the platform has no such
+/// hook, this is [`show`], and the usual activation stays as the fallback.
+pub fn show_with_activation_token(activation_token: Option<&str>, cx: &mut App) -> anyhow::Result<()> {
+    #[cfg(test)]
+    SHOWN_WITH_TOKEN.with_borrow_mut(|shown| shown.push(activation_token.map(str::to_string)));
     if let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) {
         let shown = handle.update(cx, |_, window, cx| {
             recentre_if_off_screen(window, cx);
+            if let Some(token) = activation_token {
+                // Never the token itself: it is the compositor's.
+                let sent = sharex_ui::native::activate_with_token(window, token);
+                log::debug!("main window: activation with the second launch's token {}", if sent { "sent" } else { "not sent" });
+            }
             crate::platform::show_window(window, cx);
             window.activate_window();
         });

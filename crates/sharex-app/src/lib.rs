@@ -848,33 +848,41 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
 /// run later, from the start screen or a startup error box, inside an update. The empty `cx.update` at the start of this
 /// foreground task still drains anything left before forwarded arguments are processed, for a launch callback that
 /// does not go through `sharex_ui::run`.
-fn start_forwarded_args_loop(receiver: async_channel::Receiver<Vec<String>>, cx: &mut App) {
+fn start_forwarded_args_loop(receiver: async_channel::Receiver<ForwardedLaunch>, cx: &mut App) {
     cx.spawn(async move |cx| {
         cx.update(|_| {});
-        while let Ok(args) = receiver.recv().await {
-            cx.update(|cx| handle_forwarded_args(args, cx));
+        while let Ok((args, activation_token)) = receiver.recv().await {
+            cx.update(|cx| handle_forwarded_args(args, activation_token.as_deref(), cx));
         }
     })
     .detach();
 }
 
-/// Arguments of a second launch waiting for the running instance to start up and pick them up.
-static FORWARDED_ARGS: std::sync::LazyLock<(async_channel::Sender<Vec<String>>, async_channel::Receiver<Vec<String>>)> =
+/// A second launch: its arguments and the xdg-activation token it got from the compositor (#1427), when it had a valid one.
+/// A tuple, not a struct with `Debug`, so the token cannot end up in a log by accident.
+type ForwardedLaunch = (Vec<String>, Option<String>);
+
+/// Second launches waiting for the running instance to start up and pick them up.
+static FORWARDED_ARGS: std::sync::LazyLock<(async_channel::Sender<ForwardedLaunch>, async_channel::Receiver<ForwardedLaunch>)> =
     std::sync::LazyLock::new(|| async_channel::bounded(32));
 
 /// Hands the command line of a second launch to the running instance. Callable from any thread: the arguments are run on
 /// the UI thread once startup is done. Fails when too many are waiting.
-pub fn forward_args(args: Vec<String>) -> Result<(), String> {
-    FORWARDED_ARGS.0.try_send(args).map_err(|_| "ShareX is busy, try again".to_string())
+///
+/// `activation_token` is the token the second launch got from the compositor (Wayland, #1427), already checked by the
+/// channel (`sharex_ipc::is_valid_activation_token`), or `None`. A launch with no arguments, which brings the main window
+/// forward, passes it to the window; it is not used for anything else and never logged.
+pub fn forward_args(args: Vec<String>, activation_token: Option<String>) -> Result<(), String> {
+    FORWARDED_ARGS.0.try_send((args, activation_token)).map_err(|_| "ShareX is busy, try again".to_string())
 }
 
 /// What the running instance does with a second launch (`ApplicationCommandLine.ExecuteReceivedAsync`): no arguments
 /// bring the main window to the front, otherwise the same code path as the start options runs them. Unlike the C# app
 /// it does not raise the main window for a job, so `-RectangleRegion` from a key binding does not pop it up first.
-fn handle_forwarded_args(args: Vec<String>, cx: &mut App) {
+fn handle_forwarded_args(args: Vec<String>, activation_token: Option<&str>, cx: &mut App) {
     log::info!("arguments received: {}", startup_log::command_line(args.iter().map(std::ffi::OsString::from)));
     if args.is_empty() {
-        if let Err(e) = main_window::show(cx) {
+        if let Err(e) = main_window::show_with_activation_token(activation_token, cx) {
             log::error!("opening the main window failed: {e:#}");
         }
         return;
@@ -1517,14 +1525,41 @@ Do you want to abort the active screen recording?");
         }
     }
 
+    /// A second launch with no arguments brings the main window forward, and the activation token it sent comes along to
+    /// `main_window::show_with_activation_token` as it was, or as nothing; a launch with arguments does not use it (#1427).
+    #[test]
+    fn a_forwarded_launch_with_no_arguments_passes_its_activation_token_to_the_main_window() {
+        let dir = temp_dir("forwarded-activation-token");
+        let state = sandbox_state(&dir);
+        let (platform, _) = crate::sys::test_platform::SilentStartupPlatform::new();
+        let (tx, rx) = async_channel::bounded(8);
+        main_window::SHOWN_WITH_TOKEN.with_borrow_mut(Vec::clear);
+        tx.try_send((vec![], Some("xdg-token_1".into()))).unwrap();
+        tx.try_send((vec![], None)).unwrap();
+        tx.try_send((vec!["-silent".into(), "-PhotoEditor".into()], Some("unused".into()))).unwrap();
+        tx.try_send((vec![], Some("xdg-token_2".into()))).unwrap();
+        drop(tx);
+
+        gpui::Application::with_platform(platform).run(move |cx| {
+            cx.set_global(state);
+            apply_language(cx);
+            sharex_ui::Theme::init(cx, sharex_theme::ThemeKind::Dark);
+            start_forwarded_args_loop(rx, cx);
+        });
+
+        let shown = main_window::SHOWN_WITH_TOKEN.with_borrow(Clone::clone);
+        assert_eq!(shown, vec![Some("xdg-token_1".to_string()), None, Some("xdg-token_2".to_string())]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn forwarded_cli_args_open_photo_and_pixel_editors_without_main_window() {
         let dir = temp_dir("silent-forwarded-editors");
         let state = sandbox_state(&dir);
         let (platform, opened_titles) = crate::sys::test_platform::SilentStartupPlatform::new();
         let (tx, rx) = async_channel::bounded(4);
-        tx.try_send(vec!["-silent".into(), "-PhotoEditor".into()]).unwrap();
-        tx.try_send(vec!["-silent".into(), "-PixelEditor".into()]).unwrap();
+        tx.try_send((vec!["-silent".into(), "-PhotoEditor".into()], None)).unwrap();
+        tx.try_send((vec!["-silent".into(), "-PixelEditor".into()], Some("a-token".into()))).unwrap();
         drop(tx);
 
         gpui::Application::with_platform(platform).run(move |cx| {
