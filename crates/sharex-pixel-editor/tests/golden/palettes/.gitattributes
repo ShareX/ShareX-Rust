@@ -1,2 +1,0 @@
-# The palette inputs are read byte for byte (line endings, a byte order mark), so git must not change them.
-* -text

@@ -11,17 +11,16 @@
 use std::path::{Path, PathBuf};
 
 /// The crates scanned, under `crates/`.
-const CRATES: &[&str] = &["sharex-ui", "sharex-app", "sharex-history-ui", "sharex-pixel-editor-ui", "sharex-photo-editor-ui"];
+const CRATES: &[&str] = &["sharex-ui", "sharex-app", "sharex-history-ui", "sharex-photo-editor-ui"];
 
 /// The crates whose views must record their window's scale: [`CRATES`] and the ones that only use `sharex_ui`'s
 /// bordered controls.
-const VIEW_CRATES: &[&str] = &["sharex-ui", "sharex-app", "sharex-history-ui", "sharex-pixel-editor-ui", "sharex-photo-editor-ui", "sharex-editor", "sharex-region"];
+const VIEW_CRATES: &[&str] = &["sharex-ui", "sharex-app", "sharex-history-ui", "sharex-photo-editor-ui", "sharex-editor", "sharex-region"];
 
 /// Fixed border widths left as they are, each with why: the file (relative to `crates/`), the call as written, and the
 /// reason.
 const ALLOWED: &[(&str, &str, &str)] = &[
     ("sharex-photo-editor-ui/src/color_picker.rs", ".border(px(1.5))", "the field marker is an `Ellipse` stroke, which layout rounding doesn't touch"),
-    ("sharex-pixel-editor-ui/src/timeline.rs", ".border(px(1.4))", "the lock glyph's shackle is a `DrawEllipse` pen, which layout rounding doesn't touch"),
 ];
 
 const SIDES: &[&str] = &["", "_t", "_b", "_l", "_r", "_x", "_y"];

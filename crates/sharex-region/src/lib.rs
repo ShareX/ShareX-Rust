@@ -2194,7 +2194,7 @@ fn start_with(
                     }
                     if focus {
                         // X11: an override-redirect overlay gets no keyboard from the window manager (Escape).
-                        let keyboard = sharex_ui::native::take_overlay_keyboard(window);
+                        let keyboard = sharex_ui::native::take_overlay_keyboard(window, cx);
                         state_for_window.update(cx, |s, _| s.keyboard = keyboard);
                     }
                     state_for_window.clone()

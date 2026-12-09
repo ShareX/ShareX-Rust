@@ -17,7 +17,7 @@
 //!   `ContextMenu` too.
 //! - A disabled box gets no pointer or keyboard input, so it has no flyout.
 //!
-//! The flyout is drawn in the theme of the window it opens in. The Photo and Pixel editors (and their dialogs) apply
+//! The flyout is drawn in the theme of the window it opens in. The Photo editor and its dialogs apply
 //! `PhotoEditorTheme` to their windows, whose `MenuFlyoutPresenter MenuItem` and presenter styles restyle it: 24px rows,
 //! 10px of padding, the editor's colours, the accent gradient under the pointer, the gesture 28px after the header in
 //! 11px. Measured on the C# Photo editor, on its canvas text box and its Color panel's hex box: 122 by 94 with the

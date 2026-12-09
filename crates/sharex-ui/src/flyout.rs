@@ -495,7 +495,7 @@ pub(crate) struct Chrome {
     pub(crate) border: Rgba8,
 }
 
-/// A window's own menu look, for windows whose C# theme restyles menus (the Photo and Pixel editors'
+/// A window's own menu look, for windows whose C# theme restyles menus (the Photo editor's
 /// `PhotoEditorTheme.axaml`): every colour and size a menu level draws with. Without one ([`FlyoutMenu::look`]) a menu
 /// is drawn in ShareX's own styles, exactly as before.
 #[derive(Clone, Debug, PartialEq)]
@@ -527,7 +527,7 @@ pub struct MenuLook {
     pub check_column: f32,
     pub check_gap: f32,
     /// Whether the check column shows only while an item is checked, as a `ContextMenu`'s radio items take no room
-    /// until one is (the Pixel editor's brush menu), rather than whenever an item can be.
+    /// until one is, rather than whenever an item can be.
     pub check_column_when_checked: bool,
     /// The icon column (when an item has an icon; 0 draws no icons), the icon centred in it, and the space after it.
     pub icon_column: f32,

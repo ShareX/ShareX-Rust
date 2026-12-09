@@ -1,6 +1,5 @@
 //! Short texts drawn into images for the canvases' rulers and labels: GPUI can't turn text, and a vertical ruler's
-//! numbers run upwards (Avalonia's `PushTransform(Matrix.CreateRotation(-Math.PI / 2))`). The Pixel editor's rulers and
-//! slice labels use them too.
+//! numbers run upwards (Avalonia's `PushTransform(Matrix.CreateRotation(-Math.PI / 2))`).
 
 use sharex_theme::Rgba8;
 use std::collections::HashMap;
