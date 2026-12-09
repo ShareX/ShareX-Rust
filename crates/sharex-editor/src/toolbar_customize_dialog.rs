@@ -2,24 +2,89 @@
 //! spacers and hidden items, the hotkeys of the selected item or the width of the selected spacer, Reset, OK and
 //! Cancel. Items and spacers are dragged onto the toolbar, within it and off it; a palette tile can also be double
 //! clicked onto it. Delete removes the selected slot, Ctrl+Left/Right moves the selected item and Shift+Left/Right
-//! changes the selected spacer's width.
+//! changes the selected spacer's width; so do dragging a spacer's right edge on the toolbar and its width box.
 
 use crate::toolbar_customize::{CustomizeModel, Slot};
 use crate::toolbar_items::{Hotkey, ToolbarLayout, MAX_SPACER_WIDTH};
-use sharex_ui::scroll_bar::ScrollBarExt as _;
+use gpui::component::input::{InputEvent, InputState};
 use gpui::{
-    div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    canvas, div, prelude::FluentBuilder, px, AnyElement, App, AppContext, Context, CursorStyle, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window,
 };
 use sharex_annotate::{Rgba8, ToolbarItemOptions};
 use sharex_l10n::{image_editor as s, tr};
+use sharex_ui::numeric::{Decimal, NumberBox};
+use sharex_ui::scroll_bar::ScrollBarExt as _;
+use sharex_ui::text_undo::SetText as _;
 use sharex_ui::{hsla, icon, Theme};
 use std::rc::Rc;
 
-/// Shift+Left/Right changes a spacer's width by this much.
+/// Shift+Left/Right and the width box's spinner change a spacer's width by this much (`SpacerWidthKeyStep`,
+/// `Increment="4"`).
 const SPACER_STEP: i32 = 4;
 /// A spacer slot without extra width (`BaseSpacerSlotWidth`).
 const BASE_SPACER_WIDTH: f32 = 15.0;
+/// The grip at a spacer's right edge (`Border.spacer-grip`): 6px wide, 6px in from the top and bottom of the slot's
+/// content, with 2px corners.
+const GRIP_WIDTH: f32 = 6.0;
+const GRIP_INSET_Y: f32 = 6.0;
+/// A toolbar slot's height and border.
+const SLOT_HEIGHT: f32 = 40.0;
+const SLOT_BORDER: f32 = 1.0;
+/// The width box (`SpacerWidthBox`): 116 wide; a plain `NumericUpDown` takes ShareX's `MinHeight` 40.
+const WIDTH_BOX_WIDTH: f32 = 116.0;
+const WIDTH_BOX_HEIGHT: f32 = 40.0;
+
+/// A spacer slot's width on the mock toolbar: its content is `BaseSpacerSlotWidth` plus the spacer width
+/// (`SlotWidth`), inside the button's 1px border (`Width="NaN"`, so the button sizes to its content).
+fn spacer_slot_width(width: i32) -> f32 {
+    BASE_SPACER_WIDTH + width as f32 + 2.0 * SLOT_BORDER
+}
+
+/// Where the grip is in a spacer slot `slot_width` wide, from the slot's top left corner, border included: left, top,
+/// right and bottom. It sits against the right of the slot's content, inside the border.
+fn grip_bounds(slot_width: f32) -> (f32, f32, f32, f32) {
+    let right = slot_width - SLOT_BORDER;
+    (right - GRIP_WIDTH, SLOT_BORDER + GRIP_INSET_Y, right, SLOT_HEIGHT - SLOT_BORDER - GRIP_INSET_Y)
+}
+
+/// A spacer's edge being dragged (`TryStartResize` until `EndResize`): the spacer (by the item after it), the width it
+/// had when the drag started, and where the pointer was.
+#[derive(Clone, Debug, PartialEq)]
+struct SpacerResize {
+    id: String,
+    start_width: i32,
+    start_x: f32,
+}
+
+impl SpacerResize {
+    /// The width with the pointer at `x`: the start width moved by as many pixels as the pointer moved, rounded as
+    /// `Math.Round` does and kept within 0 to 96 (`ClampSpacerWidth`). The toolbar row isn't scaled here (it scrolls
+    /// rather than shrinking to fit), so a pixel of movement is a pixel of width.
+    fn width_at(&self, x: f32) -> i32 {
+        let width = (f64::from(self.start_width) + f64::from(x - self.start_x)).round_ties_even();
+        width.clamp(0.0, f64::from(MAX_SPACER_WIDTH)) as i32
+    }
+}
+
+/// The selected spacer's width box (`SpacerWidthBox`): its text, its `NumericUpDown` value, and which spacer it shows.
+struct WidthBox {
+    id: String,
+    state: Entity<InputState>,
+    number: NumberBox,
+    _subscription: Subscription,
+}
+
+/// Typed text for the width box as `NumericUpDown` with `ClipValueToMinMax` and an `int` binding takes it: a number is
+/// clamped to 0 to 96 and rounded to a whole width (`Convert.ToInt32` rounds to even); other text is kept as it is, for
+/// the box to refuse.
+fn clip_typed_width(text: &str) -> String {
+    match Decimal::parse(text) {
+        Some(v) => (v.to_f64().clamp(0.0, f64::from(MAX_SPACER_WIDTH)).round_ties_even() as i32).to_string(),
+        None => text.to_string(),
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 enum Selected {
@@ -62,6 +127,9 @@ pub struct ToolbarCustomizationDialog {
     selected: Selected,
     /// Which hotkey box takes the next key: primary (false) or secondary (true).
     capturing: Option<bool>,
+    /// A spacer's edge being dragged.
+    resizing: Option<SpacerResize>,
+    width_box: Option<WidthBox>,
     focus: FocusHandle,
     on_save: SaveCallback,
     on_cancel: CancelCallback,
@@ -72,11 +140,97 @@ impl ToolbarCustomizationDialog {
     pub fn new(layout: &ToolbarLayout, defaults: &ToolbarLayout, on_save: SaveCallback, on_cancel: CancelCallback, cx: &mut Context<Self>) -> Self {
         let model = CustomizeModel::new(layout, defaults);
         let selected = model.items.iter().find(|i| i.visible).map_or(Selected::None, |i| Selected::Item(i.id.clone()));
-        Self { model, selected, capturing: None, focus: cx.focus_handle(), on_save, on_cancel }
+        Self { model, selected, capturing: None, resizing: None, width_box: None, focus: cx.focus_handle(), on_save, on_cancel }
     }
 
     fn slot_index(&self, id: &str) -> Option<usize> {
         self.model.toolbar_slots().iter().position(|s| *s == Slot::Item(id.to_string()))
+    }
+
+    fn spacer_width(&self, id: &str) -> i32 {
+        self.model.item(id).map_or(0, |i| i.spacer_width)
+    }
+
+    /// A press on a spacer's grip (`TryStartResize`): selects the spacer and starts following the pointer. The press
+    /// goes no further, so the slot neither starts a move nor takes it as a click.
+    fn start_resize(&mut self, id: String, x: f32, window: &mut Window, cx: &mut Context<Self>) {
+        self.resizing = Some(SpacerResize { start_width: self.spacer_width(&id), id: id.clone(), start_x: x });
+        self.selected = Selected::Spacer(id);
+        self.capturing = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn resize_to(&mut self, x: f32, cx: &mut Context<Self>) {
+        if let Some(r) = &self.resizing {
+            let (id, width) = (r.id.clone(), r.width_at(x));
+            if self.spacer_width(&id) != width {
+                self.model.set_spacer_width(&id, width);
+                cx.notify();
+            }
+        }
+    }
+
+    /// The drag ended (`EndResize`): released, the width it was dragged to stays; cancelled (Escape, the window
+    /// deactivated, as `PointerCaptureLost` does), the spacer goes back to the width it started with.
+    fn end_resize(&mut self, commit: bool, cx: &mut Context<Self>) {
+        if let Some(r) = self.resizing.take() {
+            if !commit {
+                self.model.set_spacer_width(&r.id, r.start_width);
+            }
+            cx.notify();
+        }
+    }
+
+    /// The width box for the spacer before `id`, made when that spacer is first shown in it.
+    fn width_box_for(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.width_box.as_ref().is_some_and(|b| b.id == id) {
+            return;
+        }
+        let width = self.spacer_width(id);
+        // `SelectedSpacerItem.SpacerWidth`, an `int` whose setter clamps, read back after each change.
+        let number = NumberBox::new(f64::from(width), 0.0, f64::from(MAX_SPACER_WIDTH)).read_back();
+        let state = cx.new(|cx| InputState::new(window, cx).default_value(number.text()));
+        // Leaving it or Enter writes its text back, which clears its undo steps.
+        sharex_ui::text_undo::number_box(&state, cx);
+        let subscription = cx.subscribe_in(&state, window, |this: &mut Self, state, e: &InputEvent, _, cx| match e {
+            // Typing stores a number as it is typed, clipped to the range; other text stores nothing and stops the
+            // spinner until the box is left or Enter is pressed.
+            InputEvent::Change => {
+                let text = clip_typed_width(state.read(cx).value().as_ref());
+                let Some(b) = this.width_box.as_mut() else { return };
+                if let Some(v) = b.number.typed(&text) {
+                    let id = b.id.clone();
+                    this.model.set_spacer_width(&id, v as i32);
+                    let stored = this.spacer_width(&id);
+                    if let Some(b) = this.width_box.as_mut() {
+                        b.number.stored_here(f64::from(stored));
+                    }
+                }
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => {
+                if let Some(b) = this.width_box.as_mut() {
+                    b.number.entered();
+                }
+                cx.notify();
+            }
+            InputEvent::Blur => cx.notify(),
+            _ => {}
+        });
+        self.width_box = Some(WidthBox { id: id.to_string(), state, number, _subscription: subscription });
+    }
+
+    /// A spinner button (or a screen reader's Increment or Decrement) steps the width box by 4.
+    fn step_width(&mut self, up: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(b) = self.width_box.as_mut() else { return };
+        let Some((v, text)) = b.number.spin(up, Decimal::whole(i64::from(SPACER_STEP))) else { return };
+        let (id, state) = (b.id.clone(), b.state.clone());
+        self.model.set_spacer_width(&id, v as i32);
+        let stored = self.spacer_width(&id);
+        let text = self.width_box.as_mut().map_or(text.clone(), |b| b.number.spun(f64::from(stored), text));
+        state.set_text(text, window, cx);
+        cx.notify();
     }
 
     /// A drop at toolbar position `index` (the end when `None`).
@@ -107,6 +261,14 @@ impl ToolbarCustomizationDialog {
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
+        // While a spacer's edge is dragged, Escape puts its width back and other keys do nothing.
+        if self.resizing.is_some() {
+            if k.key == "escape" {
+                self.end_resize(false, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         if let Some(secondary) = self.capturing {
             if let Selected::Item(id) = self.selected.clone() {
                 if matches!(k.key.as_str(), "backspace" | "delete") {
@@ -120,6 +282,10 @@ impl ToolbarCustomizationDialog {
                 cx.stop_propagation();
                 cx.notify();
             }
+            return;
+        }
+        // Keys typed in the width box edit its text: Delete and the arrows there don't act on the toolbar's slots.
+        if k.key != "escape" && self.width_box.as_ref().is_some_and(|b| b.state.focus_handle(cx).is_focused(window)) {
             return;
         }
         match (k.key.as_str(), k.modifiers.control, k.modifiers.shift) {
@@ -193,15 +359,50 @@ impl ToolbarCustomizationDialog {
                     // A blank spacer has no line on the real toolbar; a dashed one here keeps it easy to find.
                     dashed_mark(26.0, p.text_secondary)
                 };
-                (BASE_SPACER_WIDTH + *width as f32, mark.into_any_element(), tr(s::ToolbarCustomizationDialogView_SpacerToolTip).to_string())
+                (spacer_slot_width(*width), mark.into_any_element(), tr(s::ToolbarCustomizationDialogView_SpacerToolTip).to_string())
             }
+        };
+        // A spacer's grip: the border colour while the pointer is over its slot, the accent while it is over the grip
+        // or the spacer is being resized, and the SizeWestEast cursor.
+        let group = SharedString::from(format!("toolbar-slot-{index}"));
+        let grip = match (slot, self.model.toolbar_slots().get(index + 1)) {
+            (Slot::Spacer { .. }, Some(Slot::Item(id))) => {
+                let resizing = self.resizing.as_ref().is_some_and(|r| r.id == *id);
+                let (left, top, right, bottom) = grip_bounds(width);
+                let (border, accent) = (hsla(p.border), hsla(p.accent_start));
+                let id = id.clone();
+                Some(
+                    div()
+                        .id(("spacer-grip", index))
+                        .absolute()
+                        // Placed inside the slot's border.
+                        .left(px(left - SLOT_BORDER))
+                        .top(px(top - SLOT_BORDER))
+                        .w(px(right - left))
+                        .h(px(bottom - top))
+                        .rounded(px(2.0))
+                        .cursor(CursorStyle::ResizeLeftRight)
+                        .when(resizing, |d| d.bg(accent))
+                        .when(!resizing, |d| d.group_hover(group.clone(), move |s| s.bg(border)).hover(move |s| s.bg(accent)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                                // Handled here, the press doesn't reach the slot, so it doesn't start a move or click it.
+                                cx.stop_propagation();
+                                this.start_resize(id.clone(), f32::from(e.position.x), window, cx);
+                            }),
+                        ),
+                )
+            }
+            _ => None,
         };
         let drag = DragSlot { slot: slot.clone(), from_toolbar: Some(index) };
         let slot_c = slot.clone();
         div()
             .id(("toolbar-slot", index))
+            .group(group)
             .w(px(width))
-            .h(px(40.0))
+            .h(px(SLOT_HEIGHT))
             .flex()
             .items_center()
             .justify_center()
@@ -213,6 +414,7 @@ impl ToolbarCustomizationDialog {
             .cursor_pointer()
             .tooltip(move |w, cx| sharex_ui::tooltip::Tooltip::view(tip.clone().into(), w, cx))
             .child(content)
+            .children(grip)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.capturing = None;
                 this.selected = match &slot_c {
@@ -399,17 +601,7 @@ impl Render for ToolbarCustomizationDialog {
             }),
             Selected::Spacer(id) => self.model.item(&id).cloned().map(|item| {
                 let name = if item.show_spacer_line { s::ToolbarCustomizationDialogView_Spacer } else { s::ToolbarCustomizationDialogView_BlankSpacer };
-                let entity = cx.entity();
-                let step = move |delta: i32, _cx: &mut Context<Self>| {
-                    let (id, entity) = (id.clone(), entity.clone());
-                    move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                        entity.update(cx, |this, cx| {
-                            let w = this.model.item(&id).map_or(0, |i| i.spacer_width);
-                            this.model.set_spacer_width(&id, w + delta);
-                            cx.notify();
-                        })
-                    }
-                };
+                let width_box = self.width_box_element(&id, window, cx);
                 div()
                     .border_t_1()
                     .border_color(hsla(p.border))
@@ -425,20 +617,58 @@ impl Render for ToolbarCustomizationDialog {
                             .flex_col()
                             .gap(px(2.0))
                             .child(caption(tr(s::ToolbarCustomizationDialogView_SpacerWidth).to_string()))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .child(button("spacer-less", "−", 32.0).on_click(step(-SPACER_STEP, cx)))
-                                    .child(div().w(px(40.0)).text_center().child(format!("{} / {MAX_SPACER_WIDTH}", item.spacer_width)))
-                                    .child(button("spacer-more", "+", 32.0).on_click(step(SPACER_STEP, cx))),
-                            ),
+                            .child(width_box),
                     )
                     .into_any_element()
             }),
             Selected::None => None,
         };
+        if !matches!(self.selected, Selected::Spacer(_)) {
+            self.width_box = None;
+        }
+        // A window that is deactivated during a drag ends it as a lost capture does: the width goes back.
+        if self.resizing.is_some() && !window.is_window_active() {
+            self.end_resize(false, cx);
+        }
+        // While a spacer's edge is dragged the pointer is followed over the whole window and the SizeWestEast cursor
+        // stays, as the view that captured the pointer has them.
+        let resize_tracker = self.resizing.is_some().then(|| {
+            let view = cx.entity().downgrade();
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    window.set_window_cursor_style(CursorStyle::ResizeLeftRight);
+                    let moved = view.clone();
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                        if phase != gpui::DispatchPhase::Capture {
+                            return;
+                        }
+                        let _ = moved.update(cx, |this, cx| {
+                            if e.pressed_button == Some(MouseButton::Left) {
+                                this.resize_to(f32::from(e.position.x), cx);
+                            } else {
+                                // The release never came: the drag ends where it was.
+                                this.end_resize(true, cx);
+                            }
+                        });
+                        cx.stop_propagation();
+                    });
+                    let released = view.clone();
+                    window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                        if phase != gpui::DispatchPhase::Capture || e.button != MouseButton::Left {
+                            return;
+                        }
+                        let _ = released.update(cx, |this, cx| {
+                            this.resize_to(f32::from(e.position.x), cx);
+                            this.end_resize(true, cx);
+                        });
+                        cx.stop_propagation();
+                    });
+                },
+            )
+            .absolute()
+            .size_full()
+        });
 
         let validation = self.model.validation();
         let can_save = validation.is_none();
@@ -521,6 +751,57 @@ impl Render for ToolbarCustomizationDialog {
                     )
                     .child(button("toolbar-cancel", tr(s::ToolbarCustomizationDialogView_Cancel), 40.0).on_click(move |_, window, cx| on_cancel(window, cx))),
             )
+            .children(resize_tracker)
+    }
+}
+
+impl ToolbarCustomizationDialog {
+    /// The selected spacer's width box (`SpacerWidthBox`): a `NumericUpDown` from 0 to 96 stepping by 4, its value
+    /// shown as a whole number, named and tipped "Spacer width".
+    fn width_box_element(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.width_box_for(id, window, cx);
+        // A drag changes only the slot until it ends (`EndResize` then calls `SetSpacerWidth`), so the box keeps the
+        // width the drag started with until then.
+        let stored = f64::from(match &self.resizing {
+            Some(r) if r.id == id => r.start_width,
+            _ => self.spacer_width(id),
+        });
+        let Some(b) = self.width_box.as_mut() else { return div().into_any_element() };
+        let state = b.state.clone();
+        // Left (Tab, a click elsewhere, the window deactivated), the box shows its value; a change made elsewhere (a
+        // drag, Shift+arrows) shows at once unless the box is being edited.
+        let editing = window.is_window_active() && state.focus_handle(cx).is_focused(window);
+        if let Some(text) = b.number.render(stored, editing)
+            && state.read(cx).value().as_ref() != text
+        {
+            state.set_text(text, window, cx);
+        }
+        let (value, spin_dirs) = (b.number.value().unwrap_or(stored), (b.number.can_spin(true), b.number.can_spin(false)));
+        let p = Theme::get(cx).palette.clone();
+        let mut density = Theme::get(cx).density.clone();
+        density.settings_number_box_height = WIDTH_BOX_HEIGHT;
+        let name: SharedString = tr(s::ToolbarCustomizationDialogView_SpacerWidth).into();
+        let view = cx.entity().downgrade();
+        let on_step: Rc<dyn Fn(bool, &mut Window, &mut App)> = Rc::new(move |up, window, cx| {
+            let _ = view.update(cx, |this, cx| this.step_width(up, window, cx));
+        });
+        // A press on a spinner button takes the focus into the box, as Avalonia's `NumericUpDown` does.
+        let press = |up: bool| {
+            let (on_step, state) = (on_step.clone(), state.clone());
+            move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                state.update(cx, |s, cx| s.focus(window, cx));
+                on_step(up, window, cx);
+            }
+        };
+        let input = sharex_ui::text_menu::input(sharex_ui::a11y::text_input(sharex_ui::form::frame_input(&state), name.clone()).text_center(), &state);
+        let number_box = sharex_ui::form::number_box_spin("spacer-width", true, spin_dirs, WIDTH_BOX_WIDTH, input, press(true), press(false), &p, &density);
+        let tip = name.clone();
+        sharex_ui::a11y::RangeA11y::new(name, value, 0.0, f64::from(MAX_SPACER_WIDTH), f64::from(SPACER_STEP))
+            .apply(div().id("spacer-width-number"), gpui::Role::SpinButton, on_step)
+            .flex()
+            .tooltip(move |w, cx| sharex_ui::tooltip::Tooltip::view(tip.clone(), w, cx))
+            .child(number_box)
+            .into_any_element()
     }
 }
 
@@ -528,4 +809,72 @@ impl Render for ToolbarCustomizationDialog {
 fn dashed_mark(height: f32, color: Rgba8) -> gpui::Div {
     let count = ((height + 3.0) / 5.0).floor() as usize;
     div().h(px(height)).flex().flex_col().gap(px(3.0)).children((0..count).map(move |_| div().w(px(1.0)).h(px(2.0)).bg(hsla(color))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_spacer_slot_is_its_content_inside_a_1px_border() {
+        // `SlotWidth` is 15 plus the spacer width; the button adds its border on both sides.
+        assert_eq!(spacer_slot_width(0), 17.0);
+        assert_eq!(spacer_slot_width(MAX_SPACER_WIDTH), 113.0);
+    }
+
+    #[test]
+    fn the_grip_is_the_right_6px_of_the_content_6px_in_from_top_and_bottom() {
+        // A spacer 12 wide: a slot of 29, content from 1 to 28, the grip from 22 to 28 and 7 to 33 down a 40px slot.
+        assert_eq!(grip_bounds(spacer_slot_width(12)), (22.0, 7.0, 28.0, 33.0));
+        // The narrowest spacer still has the whole grip inside its content.
+        let (left, _, right, _) = grip_bounds(spacer_slot_width(0));
+        assert_eq!((left, right), (10.0, 16.0));
+    }
+
+    #[test]
+    fn a_drag_moves_the_width_by_the_pointer_rounded_and_clamped() {
+        let r = SpacerResize { id: "Ellipse".into(), start_width: 20, start_x: 100.0 };
+        assert_eq!(r.width_at(100.0), 20);
+        assert_eq!(r.width_at(113.0), 33);
+        assert_eq!(r.width_at(90.0), 10);
+        // `Math.Round` rounds half to even.
+        assert_eq!(r.width_at(100.5), 20);
+        assert_eq!(r.width_at(101.5), 22);
+        // `ClampSpacerWidth`: 0 to 96.
+        assert_eq!(r.width_at(0.0), 0);
+        assert_eq!(r.width_at(500.0), MAX_SPACER_WIDTH);
+    }
+
+    #[test]
+    fn escape_puts_back_the_width_a_drag_started_with_and_a_release_keeps_it() {
+        let layout = ToolbarLayout::editor(&[]);
+        let model = CustomizeModel::new(&layout, &layout);
+        let id = model.items.iter().find(|i| i.visible && i.begin_group).map(|i| i.id.clone()).expect("a grouped item");
+        let start = model.item(&id).map(|i| i.spacer_width).unwrap_or_default();
+        let r = SpacerResize { id: id.clone(), start_width: start, start_x: 50.0 };
+
+        // Dragged 30px right, then cancelled: what `end_resize(false)` does.
+        let mut cancelled = model.clone();
+        cancelled.set_spacer_width(&id, r.width_at(80.0));
+        assert_eq!(cancelled.item(&id).map(|i| i.spacer_width), Some((start + 30).min(MAX_SPACER_WIDTH)));
+        cancelled.set_spacer_width(&r.id, r.start_width);
+        assert_eq!(cancelled.item(&id).map(|i| i.spacer_width), Some(start));
+
+        // Released: the width stays where it was dragged.
+        let mut released = model;
+        released.set_spacer_width(&id, r.width_at(80.0));
+        assert_eq!(released.item(&id).map(|i| i.spacer_width), Some((start + 30).min(MAX_SPACER_WIDTH)));
+    }
+
+    #[test]
+    fn typed_widths_are_clipped_to_the_range_and_rounded_to_whole_numbers() {
+        assert_eq!(clip_typed_width("40"), "40");
+        assert_eq!(clip_typed_width("200"), "96");
+        assert_eq!(clip_typed_width("-5"), "0");
+        assert_eq!(clip_typed_width("5.5"), "6");
+        assert_eq!(clip_typed_width("4.5"), "4");
+        // Text that is no number is left for the box to refuse; empty text leaves it without a value.
+        assert_eq!(clip_typed_width("abc"), "abc");
+        assert_eq!(clip_typed_width(""), "");
+    }
 }
