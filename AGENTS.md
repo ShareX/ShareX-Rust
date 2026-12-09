@@ -29,6 +29,9 @@ is built are our calls to make, not things to wait for permission on.
 - **What it does and how it looks is still tied to the goal and the specs** (`GOAL.md`, R001 to R008): the product, UX
   and quality decisions follow them, not any one person. Where the spec is silent or wrong, open a `spec-gap` issue,
   merge the safe default, and keep going. That is how rule 1 and this section fit together.
+- **Grow together with our frameworks** (Michael, 10 Dec 2026). Upstream limitations in GPUI Fast or GPUI Kit do
+  not stop us: we keep optimising our forks to suit ShareX-Rust instead of only working around them here, and offer
+  what fits back upstream. Rule 14 says how.
 
 ## 1. Where things live
 
