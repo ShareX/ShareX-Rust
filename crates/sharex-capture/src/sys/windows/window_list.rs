@@ -1,6 +1,7 @@
 //! Window detection on Windows, following `WindowsRectangleList` of ShareX: visible, uncloaked top-level windows
 //! in z-order, each preceded by its client area when that differs from the window, and optionally its child
-//! controls clipped to the window.
+//! controls clipped to the window. ShareX's own windows are listed too: ShareX skips only the Region Capture
+//! window, which here is not open yet when the list is made.
 
 use crate::{PixelRect, WindowInfo};
 use windows_sys::core::BOOL;
@@ -15,7 +16,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 struct State {
     out: Vec<WindowInfo>,
     include_controls: bool,
-    own_pid: u32,
 }
 
 fn rect(r: RECT) -> PixelRect {
@@ -90,9 +90,6 @@ unsafe extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return 1;
     }
     let window_pid = pid(hwnd);
-    if window_pid == state.own_pid {
-        return 1;
-    }
     let bounds = window_rect(hwnd);
     if bounds.width == 0 || bounds.height == 0 {
         return 1;
@@ -139,7 +136,7 @@ unsafe extern "system" fn enum_control(hwnd: HWND, lparam: LPARAM) -> BOOL {
 
 /// Window and control rectangles under which the pointer can select, topmost first.
 pub fn window_rectangles(include_controls: bool) -> Vec<WindowInfo> {
-    let mut state = State { out: Vec::new(), include_controls, own_pid: std::process::id() };
+    let mut state = State { out: Vec::new(), include_controls };
     unsafe { EnumWindows(Some(enum_window), &mut state as *mut State as LPARAM) };
     state.out
 }
@@ -307,4 +304,43 @@ pub fn visible_windows() -> Vec<WindowInfo> {
     let mut out: Vec<WindowInfo> = Vec::new();
     unsafe { EnumWindows(Some(enum_visible), &mut out as *mut Vec<WindowInfo> as LPARAM) };
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, ShowWindow, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW,
+    };
+
+    /// A visible window of this process far off every monitor, so nothing on the desktop flashes or loses focus.
+    struct OwnWindow(HWND);
+
+    impl OwnWindow {
+        fn open() -> Self {
+            let class: Vec<u16> = "STATIC".encode_utf16().chain(std::iter::once(0)).collect();
+            let title: Vec<u16> = "sharex-capture own window test".encode_utf16().chain(std::iter::once(0)).collect();
+            let hwnd = unsafe {
+                CreateWindowExW(WS_EX_NOACTIVATE, class.as_ptr(), title.as_ptr(), WS_OVERLAPPEDWINDOW, -20000, -20000, 300, 200, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null())
+            };
+            assert!(!hwnd.is_null(), "CreateWindowExW failed");
+            unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+            OwnWindow(hwnd)
+        }
+    }
+
+    impl Drop for OwnWindow {
+        fn drop(&mut self) {
+            unsafe { DestroyWindow(self.0) };
+        }
+    }
+
+    #[test]
+    fn sharex_own_windows_can_be_selected() {
+        let own = OwnWindow::open();
+        let list = window_rectangles(false);
+        let found = list.iter().find(|w| w.handle == own.0 as u64).expect("ShareX's own window is in the list");
+        assert_eq!(found.pid, std::process::id());
+        assert_eq!(found.title, "sharex-capture own window test");
+    }
 }
