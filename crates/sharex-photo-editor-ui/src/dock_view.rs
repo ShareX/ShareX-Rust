@@ -1,7 +1,6 @@
 //! The dock as a window draws it (`PanelDock.BuildGroup`, `Rebuild`): the groups of tabbed panels with the splitters
-//! between them, the tab menu, and the splitter that sets the dock's width. The Photo editor and the Pixel editor
-//! share it, as their C# docks differ only in the panels, the menu's texts and its last item: each window is a
-//! [`DockHost`] that gives the panels' titles and bodies and the texts.
+//! between them, the tab menu, and the splitter that sets the dock's width. A window is a [`DockHost`] that gives the
+//! panels' titles and bodies and the texts.
 
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::dock;
@@ -52,7 +51,7 @@ pub struct DockTexts {
 pub enum LastItem {
     /// Closes every panel of the group (the Photo editor).
     CloseTabGroup(&'static str),
-    /// Puts the default layout back (`ResetLayout`, the Pixel editor).
+    /// Puts the default layout back (`ResetLayout`).
     Reset(&'static str, fn() -> Vec<PanelGroupLayout>),
 }
 

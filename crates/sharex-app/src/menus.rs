@@ -254,6 +254,8 @@ fn workflow_entries(hotkeys: &[sharex_core::settings::HotkeySettings], only_edit
 
 /// Whether ShareX offers `job` on this platform: the Borderless window and the Mouse highlighter only where they can
 /// run (D164, #1532). ShareX lists them everywhere and they can only fail. A hotkey already set to one still runs it.
+/// The Pixel editor is never offered: the Rust app has none (DIFFERENCES.md), so a hotkey kept from older settings
+/// stays listed and does nothing.
 pub fn job_offered(job: HotkeyType) -> bool {
     offered_with(job, sharex_tools::borderless_window::available(), sharex_tools::mouse_highlighter::AVAILABLE)
 }
@@ -262,6 +264,7 @@ fn offered_with(job: HotkeyType, borderless: bool, highlighter: bool) -> bool {
     match job {
         HotkeyType::BorderlessWindow | HotkeyType::ActiveWindowBorderless => borderless,
         HotkeyType::MouseHighlighter => highlighter,
+        HotkeyType::PixelEditor => false,
         _ => true,
     }
 }
@@ -384,8 +387,6 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     };
     let mut photo_editor = new_badge(t!(MainMenuBuilder_PhotoEditor, i::LAYERS));
     photo_editor.action = Rc::new(job(HotkeyType::PhotoEditor));
-    let mut pixel_editor = new_badge(t!(MainMenuBuilder_PixelEditor, i::PIXEL_EDITOR));
-    pixel_editor.action = Rc::new(job(HotkeyType::PixelEditor));
     let mut image_editor = t!(MainMenuBuilder_ImageEditor, i::IMAGE_EDITOR);
     image_editor.action = Rc::new(job(HotkeyType::ImageEditor));
     let mut ruler = t!(MainMenuBuilder_Ruler, i::MEASURE);
@@ -450,7 +451,6 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 image_splitter,
                 image_thumbnailer,
                 photo_editor,
-                pixel_editor,
                 image_viewer,
                 image_watermark,
             ],
@@ -916,6 +916,14 @@ mod tests {
         assert!(offered_with(HotkeyType::MouseHighlighter, false, true));
         assert!(!offered_with(HotkeyType::MouseHighlighter, true, false));
         assert!(offered_with(HotkeyType::ColorPicker, false, false));
+    }
+
+    /// The Pixel editor is not part of the Rust app: no platform offers its job.
+    #[test]
+    fn the_pixel_editor_is_never_offered() {
+        for (borderless, highlighter) in [(false, false), (true, true)] {
+            assert!(!offered_with(HotkeyType::PixelEditor, borderless, highlighter));
+        }
     }
 
     /// Restart as administrator is a Windows item: ShareX can't restart elevated on macOS or Linux (D159, #1501).

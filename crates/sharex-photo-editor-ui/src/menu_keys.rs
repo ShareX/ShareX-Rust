@@ -1,11 +1,10 @@
-//! The main menu's keyboard, shared by the Photo and Pixel editors: a port of Avalonia 12.2's `AccessKeyHandler` (Alt
+//! The Photo editor's main menu keyboard: a port of Avalonia 12.2's `AccessKeyHandler` (Alt
 //! shows the access keys, a bare Alt tap gives the menu the keyboard, Alt+letter opens a menu) and of what `Menu` and
 //! `DefaultMenuInteractionHandler` do on the header level (the arrows move along the headers, Down or Enter opens one,
 //! Escape closes). Measured on the C# editors (#871).
 //!
 //! The editor's own key handler comes first, as the C# window's tunnel handler does: what it marks handled never
-//! reaches this (the Photo editor's Eyedropper spring takes Alt with a painting tool; the Pixel editor takes every Alt
-//! outside a text box, so a bare Alt never focuses its menu). The caller says so with the `handled` arguments.
+//! reaches this (the Photo editor's Eyedropper spring takes Alt with a painting tool). The caller says so with the `handled` arguments.
 //!
 //! No window here: events go in and the window applies the [`Request`]s that come out, and draws the headers from
 //! [`MenuKeys::look`] and [`MenuKeys::underlines`].
@@ -1016,7 +1015,7 @@ mod tests {
         assert!(m.alt_down(true).is_empty());
         assert!(m.alt_up(true, false).is_empty());
         assert!(!m.is_open() && !m.underlines());
-        // The Pixel editor in a text box: the press shows the underlines, the release is the window's.
+        // A window that takes only the release: the press shows the underlines, the release is the window's.
         let mut m = MenuKeys::new(N);
         m.alt_down(false);
         assert!(m.alt_up(true, false).is_empty());

@@ -1,5 +1,5 @@
 //! Wheel steps as Avalonia counts them (`PointerWheelEventArgs.Delta`), for the canvases that zoom or pan by wheel
-//! notches (the Photo and Pixel editors).
+//! notches (the Photo editor).
 
 /// GPUI's wheel delta as Avalonia's `Delta`, in notches, positive up and left (`WM_MOUSEWHEEL / 120` on y,
 /// `-WM_MOUSEHWHEEL / 120` on x). GPUI multiplies a vertical step by the lines the system scrolls per notch and a
@@ -35,31 +35,6 @@ pub fn pinch_zoom(zoom: f64, delta: f32) -> f64 {
     zoom * (1.0 + f64::from(delta)).max(0.01)
 }
 
-/// A pinch's magnification added up into whole zoom steps, for a canvas that zooms by levels (the Pixel editor): one
-/// step for every [`PinchSteps::STEP`] of magnification, so a pinch the size of a wheel notch's zoom moves one level.
-/// What is left over is dropped when a pinch starts or ends.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct PinchSteps(f32);
-
-impl PinchSteps {
-    /// The magnification one step takes.
-    pub const STEP: f32 = 0.2;
-
-    /// Adds `delta` from a pinch in `phase`, and returns the steps it completed: positive to zoom in, negative out.
-    pub fn add(&mut self, delta: f32, phase: gpui::TouchPhase) -> i32 {
-        if phase == gpui::TouchPhase::Started {
-            self.0 = 0.0;
-        }
-        self.0 += delta;
-        let steps = (self.0 / Self::STEP).trunc();
-        self.0 -= steps * Self::STEP;
-        if phase == gpui::TouchPhase::Ended {
-            self.0 = 0.0;
-        }
-        steps as i32
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,20 +46,6 @@ mod tests {
         assert!((pinch_zoom(2.0, 0.1) - 2.2).abs() < 1e-6);
         assert!((pinch_zoom(2.0, -0.5) - 1.0).abs() < 1e-6);
         assert!(pinch_zoom(1.0, -2.0) > 0.0);
-    }
-
-    /// A pinch on a canvas zoomed by levels steps a level each time its magnification adds up to a step's worth.
-    #[test]
-    fn a_pinch_adds_up_to_whole_zoom_steps() {
-        use gpui::TouchPhase::{Ended, Moved, Started};
-        let mut pinch = PinchSteps::default();
-        assert_eq!(pinch.add(0.1, Started), 0);
-        assert_eq!(pinch.add(0.15, Moved), 1);
-        assert_eq!(pinch.add(0.5, Moved), 2);
-        assert_eq!(pinch.add(-0.6, Moved), -2);
-        // What is left over doesn't carry into the next pinch.
-        assert_eq!(pinch.add(0.15, Ended), 0);
-        assert_eq!(pinch.add(0.1, Started), 0);
     }
 
     #[test]

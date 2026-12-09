@@ -1,6 +1,6 @@
 //! The editor theme's own controls, for its dialogs, panels and options bars (`PhotoEditorTheme.axaml`): the slider,
 //! the text field frame, the flat `Button` and `Button.icon`, the `ComboBox` box, the compact `CheckBox` and
-//! `Border.vsep`. The Pixel editor uses them too (it applies the same theme).
+//! `Border.vsep`.
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;

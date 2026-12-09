@@ -23,7 +23,6 @@ const CATALOGS: &[(&str, &str)] = &[
     ("image_effects", "ShareX.ImageEffectsLib"),
     ("main", "ShareX"),
     ("photo_editor", "ShareX.PhotoEditor"),
-    ("pixel_editor", "ShareX.PixelEditor"),
     ("screen_capture", "ShareX.ScreenCaptureLib"),
     ("tools", "ShareX.Tools"),
     ("uploaders", "ShareX.UploadersLib"),

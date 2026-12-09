@@ -4,7 +4,7 @@
 
 mod table;
 
-/// Matching a keystroke to a gesture, for the window's key dispatch (the Pixel editor uses it too).
+/// Matching a keystroke to a gesture, for the window's key dispatch.
 pub use crate::menu_bar::{ctrl_held, first_match, keystroke_matches};
 
 use sharex_l10n::{photo_editor as s, tr, Key};

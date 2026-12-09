@@ -65,8 +65,8 @@ mod start_screen;
 mod sys;
 mod window;
 
-/// The window chrome the Pixel editor shares, as its C# window uses the Photo editor's theme and title bar look: the
-/// caption buttons and their glyphs, the light tooltip, menu header access keys and what differs between systems.
+/// The Photo editor's window chrome, for other windows that use its theme and title bar look: the caption buttons and
+/// their glyphs, the light tooltip, menu header access keys and what differs between systems.
 pub mod chrome {
     pub use crate::menu_bar::{menu_look, text_box_flyout_look};
     pub use crate::sys::{DRAWS_CAPTION_BUTTONS, SYSTEM_BUTTONS_INSET};
