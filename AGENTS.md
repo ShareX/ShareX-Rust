@@ -129,10 +129,13 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
       release build). If one is running, that is expected: leave it alone.
     - The build must succeed. If it fails, fix it and build again; do not finish on a broken build.
     - Say in your reply that the debug build is up to date, with its path (`target\debug\sharex.exe` on Windows).
-14. **Fix the framework, not only around it** (Michael, 10 Dec 2026; sharex-planning decision 2026-12-10). When the
+14. **Fix the framework, not only around it** (Michael, 10 Dec 2026). When the
     cause of a bug, a missing behaviour or a slow path is in GPUI Fast or GPUI Kit, consider fixing it in the ShareX
     fork, and say in the issue or PR why that is better than a workaround in ShareX-Rust, or why a workaround is better
     this time.
+    - **The flow:** file a ShareX-Rust issue labelled `gpui-fork` (or label the existing issue) with the file and
+      line, the fix and a test. The patch goes in as one commit on the fork's `sharex` branch, then a ShareX-Rust PR
+      moves the pin.
     - **GPUI Fast** (`ShareX/gpui-fast`, branch `sharex`) is built by ShareX now: one commit per patch, a row in its
       `PATCHES.md`, raise N, its own tests, then a ShareX-Rust PR that moves the `rev`, `startup_log.rs` and
       `Cargo.lock` (`docs/rust/DEVELOPMENT.md`, "GPUI Kit source").
