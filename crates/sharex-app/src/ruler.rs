@@ -550,7 +550,7 @@ fn try_open(cx: &mut App) -> anyhow::Result<()> {
                 window.focus(&handle, cx);
             }
             if focus {
-                let keyboard = sharex_ui::native::take_overlay_keyboard(window);
+                let keyboard = sharex_ui::native::take_overlay_keyboard(window, cx);
                 s.update(cx, |st, _| st.keyboard = keyboard);
             }
             s.clone()

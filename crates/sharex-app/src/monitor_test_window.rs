@@ -103,7 +103,7 @@ pub fn show(cx: &mut App) {
             window.activate_window();
             let focus = view.read(cx).focus.clone();
             window.focus(&focus, cx);
-            let keyboard = sharex_ui::native::take_overlay_keyboard(window);
+            let keyboard = sharex_ui::native::take_overlay_keyboard(window, cx);
             view.update(cx, |v, _| v.keyboard = keyboard);
             view
         })
