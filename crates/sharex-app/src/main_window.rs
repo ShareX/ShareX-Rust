@@ -570,12 +570,13 @@ pub fn show_with_activation_token(activation_token: Option<&str>, cx: &mut App) 
     if let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) {
         let shown = handle.update(cx, |_, window, cx| {
             recentre_if_off_screen(window, cx);
+            crate::platform::show_window(window, cx);
             if let Some(token) = activation_token {
-                // Never the token itself: it is the compositor's.
+                // After the window is shown, so a window hidden to the tray does not spend the token unmapped. Never the
+                // token itself in the log: it is the compositor's.
                 let sent = sharex_ui::native::activate_with_token(window, token);
                 log::debug!("main window: activation with the second launch's token {}", if sent { "sent" } else { "not sent" });
             }
-            crate::platform::show_window(window, cx);
             window.activate_window();
         });
         if shown.is_ok() {

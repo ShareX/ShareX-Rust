@@ -109,12 +109,21 @@ pub fn absolutize_paths(args: &[String], cwd: &Path) -> Vec<String> {
 }
 
 /// A request to the running instance: the arguments of the later launch and, on Wayland, its activation token.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Request {
     pub args: Vec<String>,
     /// An xdg-activation token, already checked ([`is_valid_activation_token`]); `None` when there was none or it was
     /// dropped. It is a secret of the compositor's: never log it.
     pub activation_token: Option<String>,
+}
+
+/// `Debug` prints the arguments and only whether there is a token, never its value, so a `{request:?}` in a log or a failed
+/// assertion cannot leak it.
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let token = if self.activation_token.is_some() { "Some(<redacted>)" } else { "None" };
+        f.debug_struct("Request").field("args", &self.args).field("activation_token", &format_args!("{token}")).finish()
+    }
 }
 
 /// Whether `token` can be an xdg-activation token: at least 1 and at most [`MAX_ACTIVATION_TOKEN`] bytes of printable
@@ -320,7 +329,11 @@ fn read_line(stream: &mut sys::Stream, deadline: Instant) -> Result<String, Stri
 
 /// Sends the request and waits for the reply, at most [`TIMEOUT`] in all.
 fn forward(mut stream: sys::Stream, args: &[String], activation_token: Option<&str>) -> Result<(), String> {
-    let line = encode_request(args, activation_token);
+    let mut line = encode_request(args, activation_token);
+    if line.len() > MAX_MESSAGE && activation_token.is_some() {
+        // The token is only a help for bringing the window forward: a command line that fits without it still goes.
+        line = encode_request(args, None);
+    }
     if line.len() > MAX_MESSAGE {
         return Err("the command line is too long to forward".to_string());
     }
@@ -657,6 +670,45 @@ mod tests {
         // The arguments are still checked as before.
         assert!(parse_request("{\"args\":[1],\"activation_token\":\"tok\"}").is_err());
         assert!(parse_request("{\"activation_token\":\"tok\"}").is_err());
+    }
+
+    #[test]
+    fn debug_never_prints_the_activation_token() {
+        let with_token = Request { args: args(&["-silent"]), activation_token: Some("super-secret-token".to_string()) };
+        let text = format!("{with_token:?}");
+        assert!(!text.contains("super-secret-token"), "{text}");
+        assert!(text.contains("Some(<redacted>)") && text.contains("-silent"), "{text}");
+        assert!(!format!("{with_token:#?}").contains("super-secret-token"));
+        let without = format!("{:?}", Request { args: vec![], activation_token: None });
+        assert!(without.contains("None") && !without.contains("redacted"), "{without}");
+    }
+
+    #[test]
+    fn a_command_line_that_fits_only_without_the_token_is_forwarded_without_it() {
+        let (loc, _guard) = loc("bigtoken");
+        let Ok(Outcome::First(listener)) = acquire(&loc, &[], None) else { panic!("first") };
+        let (handler, received) = recording_requests();
+        serve(listener, handler);
+
+        // One argument sized so that the line fits in MAX_MESSAGE alone but not with a 512-byte token.
+        let token = "t".repeat(MAX_ACTIVATION_TOKEN);
+        let mut big = args(&["a"]);
+        let overhead = encode_request(&big, None).len() - 1;
+        big[0] = "a".repeat(MAX_MESSAGE - 10 - overhead);
+        assert_eq!(encode_request(&big, None).len(), MAX_MESSAGE - 10);
+        assert!(encode_request(&big, Some(&token)).len() > MAX_MESSAGE);
+        assert!(matches!(acquire(&loc, &big, Some(&token)), Ok(Outcome::Forwarded)));
+        // Without the token it is the same line as before the field existed.
+        assert!(matches!(acquire(&loc, &big, None), Ok(Outcome::Forwarded)));
+        // A short command line keeps its token.
+        assert!(matches!(acquire(&loc, &args(&["-x"]), Some(&token)), Ok(Outcome::Forwarded)));
+        // Still over the cap without the token: refused as before.
+        let huge = args(&[&"a".repeat(MAX_MESSAGE)]);
+        assert!(matches!(acquire(&loc, &huge, Some(&token)), Err(Error::Failed(m)) if m.contains("too long")));
+
+        let received = received.lock().unwrap();
+        let got: Vec<_> = received.iter().map(|r| (r.args.clone(), r.activation_token.clone())).collect();
+        assert_eq!(got, vec![(big.clone(), None), (big, None), (args(&["-x"]), Some(token))]);
     }
 
     #[test]
