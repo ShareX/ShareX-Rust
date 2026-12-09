@@ -380,13 +380,32 @@ pub(crate) fn max_monitor_scale() -> f32 {
     xcap_monitors().ok().map(|l| l.iter().filter_map(|m| m.scale_factor().ok()).fold(1.0f32, f32::max)).unwrap_or(1.0)
 }
 
+/// How many desktop pixels one unit of an xcap window rectangle is: on macOS xcap gives points, scaled like the
+/// monitors ([`max_monitor_scale`]); elsewhere 1 (Linux maps them afterwards in [`sys::window_rects`]).
 #[cfg(not(target_os = "windows"))]
-fn xcap_windows() -> Vec<WindowInfo> {
-    let max_scale = if cfg!(target_os = "macos") {
+fn xcap_window_scale() -> f32 {
+    if cfg!(target_os = "macos") {
         max_monitor_scale()
     } else {
         1.0
-    };
+    }
+}
+
+/// An xcap window rectangle `(x, y, width, height)` in desktop pixels, `scale` pixels per unit
+/// ([`xcap_window_scale`]).
+#[cfg(not(target_os = "windows"))]
+fn xcap_window_rect((x, y, width, height): (i32, i32, u32, u32), scale: f32) -> PixelRect {
+    PixelRect {
+        x: (x as f32 * scale).round() as i32,
+        y: (y as f32 * scale).round() as i32,
+        width: (width as f32 * scale).round() as u32,
+        height: (height as f32 * scale).round() as u32,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn xcap_windows() -> Vec<WindowInfo> {
+    let max_scale = xcap_window_scale();
     let Ok(list) = xcap::Window::all() else { return Vec::new() };
     let own_pid = std::process::id();
     // macOS lists the menu bar, the Dock, Notification Centre and the pointer's window too: only app windows count.
@@ -403,18 +422,12 @@ fn xcap_windows() -> Vec<WindowInfo> {
             if wd == 0 || ht == 0 {
                 return None;
             }
-            let k = max_scale;
             Some(WindowInfo {
                 title: w.title().unwrap_or_default(),
                 app_name: w.app_name().unwrap_or_default(),
                 pid: w.pid().unwrap_or(0),
                 handle: w.id().map(u64::from).unwrap_or(0),
-                bounds: PixelRect {
-                    x: (x as f32 * k).round() as i32,
-                    y: (y as f32 * k).round() as i32,
-                    width: (wd as f32 * k).round() as u32,
-                    height: (ht as f32 * k).round() as u32,
-                },
+                bounds: xcap_window_rect((x, y, wd, ht), max_scale),
             })
         })
         .collect();
@@ -705,6 +718,18 @@ mod tests {
         assert_eq!(logical, (0.0, 0.0, 1920.0, 1080.0));
     }
 
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn xcap_window_rects_scale_into_desktop_pixels() {
+        // A 1800x1064-point window at (0, 39) on a 2x Mac covers 3600x2128 pixels from (0, 78): read as pixels it was
+        // the screen's top-left quarter, menu bar included.
+        assert_eq!(xcap_window_rect((0, 39, 1800, 1064), 2.0), PixelRect { x: 0, y: 78, width: 3600, height: 2128 });
+        // A window on a monitor left of the main one, at a fractional scale.
+        assert_eq!(xcap_window_rect((-1511, 101, 801, 601), 1.5), PixelRect { x: -2267, y: 152, width: 1202, height: 902 });
+        // Scale 1 (Linux, or a non-Retina Mac) leaves it as it is.
+        assert_eq!(xcap_window_rect((10, 20, 300, 200), 1.0), PixelRect { x: 10, y: 20, width: 300, height: 200 });
+    }
+
     #[test]
     fn linux_adopts_captured_dimensions_to_avoid_fractional_truncation_resize() {
         // 2560 at 1.5x: xcap says 1706, which is 2559 back in pixels.
@@ -806,7 +831,9 @@ pub fn active_window() -> Option<(WindowInfo, PixelRect)> {
             .into_iter()
             .filter(|w| app_windows.as_ref().is_none_or(|ids| w.id().is_ok_and(|id| ids.contains(&id))))
             .find(|w| w.is_focused().unwrap_or(false))?;
-        let mut bounds = PixelRect { x: w.x().ok()?, y: w.y().ok()?, width: w.width().ok()?, height: w.height().ok()? };
+        // In desktop pixels like the window list's: on macOS xcap gives points (a Retina window came out at half size,
+        // from the wrong corner).
+        let mut bounds = xcap_window_rect((w.x().ok()?, w.y().ok()?, w.width().ok()?, w.height().ok()?), xcap_window_scale());
         sys::window_rects(&mut [&mut bounds]);
         Some((WindowInfo { title: w.title().unwrap_or_default(), app_name: w.app_name().unwrap_or_default(), pid: w.pid().unwrap_or(0), bounds, handle: w.id().map(u64::from).unwrap_or(0) }, bounds))
     }
