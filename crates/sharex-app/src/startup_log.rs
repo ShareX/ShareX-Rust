@@ -18,7 +18,7 @@ pub const GPUI_VERSION: &str = "0.1.22";
 pub const GPUI_CORE_VERSION: &str = "0.1.22+sharex.1";
 
 /// ShareX's patched copy of GPUI Fast's Linux platform (`[patch.crates-io]`), named in the log on Linux.
-pub const GPUI_LINUX_VERSION: &str = "0.1.22+sharex.4";
+pub const GPUI_LINUX_VERSION: &str = "0.1.22+sharex.5";
 
 /// What the lines say about this run.
 struct Startup {
