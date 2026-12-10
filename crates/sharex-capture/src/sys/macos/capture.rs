@@ -3,7 +3,11 @@
 //! every capture whether Show cursor was on or not. This draws the windows below the pointer's window instead.
 //! The pointer's window is the Window Server's window at the cursor level (`kCGCursorWindowLevel`); with none listed (or no
 //! list, as over SSH) every window is drawn, as xcap does.
+//!
+//! A window's own pixels (#1789, #1794): the Window Server keeps each window's image, so a window is drawn alone, with
+//! nothing that covers it, its rounded corners transparent and, when asked, its shadow.
 
+use crate::PixelRect;
 use image::RgbaImage;
 
 /// The display `display_id` (xcap's monitor id) as an upright RGBA image at the display's pixel size, without the
@@ -31,6 +35,90 @@ pub(crate) fn display_image(display_id: u32) -> Option<RgbaImage> {
     let data = CGDataProvider::data(provider.as_deref())?.to_vec();
     let bytes_per_row = CGImage::bytes_per_row(cg_image.as_deref());
     to_rgba(&data, width, height, bytes_per_row)
+}
+
+/// The window `window_id` (a `CGWindowID`) with its sheets, popovers and menus ([`window_with_attached`]) and nothing
+/// else, as it shows in `rect` (desktop pixels, `scale` per point), at that size with straight alpha. With `shadow`
+/// the window's shadow is drawn around it, else only the window. `None` when the image can't be made: the window is
+/// gone, or Screen Recording isn't allowed (the Window Server then gives only the desktop's own windows, so no image of
+/// this window).
+///
+/// [`window_with_attached`]: crate::sys::macos_windows::window_with_attached
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+pub(crate) fn window_image(window_id: u32, rect: PixelRect, scale: f32, shadow: bool) -> Option<RgbaImage> {
+    use crate::sys::macos_windows::{list, window_with_attached};
+    use objc2_core_foundation::{CFArray, CGPoint, CGRect, CGSize};
+    use objc2_core_graphics::{CGDataProvider, CGImage, CGImageAlphaInfo, CGWindowImageOption, CGWindowListCreateImageFromArray};
+
+    if rect.width == 0 || rect.height == 0 {
+        return None;
+    }
+    let rows = list()?;
+    // Not on screen: nothing of it to draw (and without Screen Recording no app window is listed).
+    if !rows.iter().any(|r| r.id == window_id) {
+        return None;
+    }
+    let ids = window_with_attached(&rows, window_id);
+    let mut values: Vec<*const std::ffi::c_void> = ids.iter().map(|&id| id as usize as *const std::ffi::c_void).collect();
+    // SAFETY: the window list function takes an array of `CGWindowID`s stored as the values themselves, so no
+    // callbacks; `values` outlives the call that copies them.
+    let array = unsafe { CFArray::new(None, values.as_mut_ptr(), values.len() as isize, std::ptr::null()) }?;
+    let (x, y, w, h) = to_points(rect, scale);
+    let bounds = CGRect { origin: CGPoint { x, y }, size: CGSize { width: w, height: h } };
+    let mut option = CGWindowImageOption::BestResolution;
+    if !shadow {
+        option |= CGWindowImageOption::BoundsIgnoreFraming;
+    }
+    // SAFETY: `array` holds window ids, as the function expects.
+    let cg_image = unsafe { CGWindowListCreateImageFromArray(bounds, &array, option) }?;
+    let (width, height) = (CGImage::width(Some(&cg_image)), CGImage::height(Some(&cg_image)));
+    let provider = CGImage::data_provider(Some(&cg_image));
+    let data = CGDataProvider::data(provider.as_deref())?.to_vec();
+    let mut image = to_rgba(&data, width, height, CGImage::bytes_per_row(Some(&cg_image)))?;
+    let alpha = CGImage::alpha_info(Some(&cg_image));
+    if alpha == CGImageAlphaInfo::PremultipliedFirst || alpha == CGImageAlphaInfo::PremultipliedLast {
+        unpremultiply(&mut image);
+    }
+    if image.dimensions() != (rect.width, rect.height) {
+        // A window on a monitor of a lower scale than the largest comes at that monitor's resolution.
+        image = image::imageops::resize(&image, rect.width, rect.height, image::imageops::FilterType::Triangle);
+    }
+    Some(image)
+}
+
+/// How far a window's shadow reaches past its bounds, in points (measured on macOS 27: the active window's, the
+/// largest, reaches PLACEHOLDER).
+const SHADOW_MARGIN_POINTS: f32 = 64.0;
+
+/// [`SHADOW_MARGIN_POINTS`] in desktop pixels at `scale`, the space a capture with the shadow takes around the window.
+pub(crate) fn shadow_margin(scale: f32) -> i32 {
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    (SHADOW_MARGIN_POINTS * scale).ceil() as i32
+}
+
+/// A rectangle in desktop pixels as global points `(x, y, width, height)`: desktop pixels are points times the largest
+/// monitor scale on macOS.
+fn to_points(rect: PixelRect, scale: f32) -> (f64, f64, f64, f64) {
+    let scale = if scale.is_finite() && scale > 0.0 { f64::from(scale) } else { 1.0 };
+    (f64::from(rect.x) / scale, f64::from(rect.y) / scale, f64::from(rect.width) / scale, f64::from(rect.height) / scale)
+}
+
+/// Premultiplied colours (the Window Server's) to straight ones, rounded to the nearest; transparent pixels become
+/// transparent black.
+fn unpremultiply(image: &mut RgbaImage) {
+    for p in image.pixels_mut() {
+        let a = u32::from(p[3]);
+        match a {
+            255 => {}
+            0 => p.0 = [0; 4],
+            _ => {
+                for c in &mut p.0[..3] {
+                    *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
+                }
+            }
+        }
+    }
 }
 
 /// BGRA rows of `bytes_per_row` bytes (the Window Server may pad them) as RGBA of `width` x `height`.
@@ -61,6 +149,29 @@ mod tests {
         ];
         let image = to_rgba(&data, 2, 2, 12).unwrap();
         assert_eq!(image.as_raw(), &[3, 2, 1, 255, 6, 5, 4, 255, 9, 8, 7, 255, 12, 11, 10, 255]);
+    }
+
+    #[test]
+    fn premultiplied_colours_become_straight() {
+        let mut image = RgbaImage::from_raw(4, 1, vec![10, 20, 30, 255, 64, 32, 0, 128, 5, 5, 5, 0, 255, 255, 255, 1]).unwrap();
+        unpremultiply(&mut image);
+        // Opaque stays; half covered doubles (64 * 255 / 128 = 127.5, rounded up); transparent is transparent black; a
+        // colour over its alpha (noise from rounding) is kept at white.
+        assert_eq!(image.as_raw(), &[10, 20, 30, 255, 128, 64, 0, 128, 0, 0, 0, 0, 255, 255, 255, 1]);
+    }
+
+    #[test]
+    fn the_shadow_margin_is_in_desktop_pixels() {
+        assert_eq!(shadow_margin(2.0), (SHADOW_MARGIN_POINTS * 2.0) as i32);
+        assert_eq!(shadow_margin(f32::NAN), SHADOW_MARGIN_POINTS as i32);
+    }
+
+    #[test]
+    fn desktop_pixels_are_points_times_the_scale() {
+        assert_eq!(to_points(PixelRect { x: 400, y: 200, width: 1206, height: 1010 }, 2.0), (200.0, 100.0, 603.0, 505.0));
+        // A monitor left of the main display, and a scale that can't be used.
+        assert_eq!(to_points(PixelRect { x: -300, y: 0, width: 30, height: 15 }, 1.5), (-200.0, 0.0, 20.0, 10.0));
+        assert_eq!(to_points(PixelRect { x: 10, y: 20, width: 30, height: 40 }, 0.0), (10.0, 20.0, 30.0, 40.0));
     }
 
     #[test]

@@ -327,7 +327,8 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
             cx.background_executor().timer(Duration::from_millis(250)).await;
         }
         // `CaptureWindow.Execute`: a minimized window is restored and given 250 ms, an inactive one activated and
-        // given 100 ms.
+        // given 100 ms. On macOS its app is brought forward, and the window is drawn from its own pixels
+        // (`window_content`) whatever is in front of it.
         if let CaptureKind::Window(handle) = kind {
             let (minimized, active) = sharex_capture::restore_and_activate_window(handle);
             if minimized {
@@ -445,6 +446,27 @@ fn window_image(rect: PixelRect, task: &TaskSettings, screenshot: &Screenshot) -
     screenshot.crop(rect)
 }
 
+/// `CaptureWindow`'s result where the system keeps the window's own pixels (macOS, #1789): the window as it is in front,
+/// whatever covers it, over the screen's pixels where it is transparent (outside its rounded corners), with the cursor
+/// as the task says. Only the part on the screen, as [`window_image`]. `None` elsewhere, where the window was brought
+/// to the front and is cut out of the screenshot.
+fn window_content(handle: u64, rect: PixelRect, task: &TaskSettings, screenshot: &Screenshot) -> Option<image::RgbaImage> {
+    let rect = rect.intersect(&screenshot.bounds())?;
+    let content = sharex_capture::window_content(handle, rect)?;
+    // The screenshot has the cursor already; the window is drawn over it, so the cursor is drawn again on top.
+    let mut image = screenshot.crop(rect)?;
+    if image.dimensions() != content.dimensions() {
+        return None;
+    }
+    image::imageops::overlay(&mut image, &content, 0, 0);
+    if task.capture().show_cursor
+        && let Some((cursor, (x, y))) = sharex_capture::cursor_image(Some(screenshot))
+    {
+        sharex_capture::draw_cursor(&mut image, &cursor, (x - rect.x) as i64, (y - rect.y) as i64);
+    }
+    Some(image)
+}
+
 /// Whether a capture of `kind` opens Region Capture's overlay: a region, or the last region when there is none yet.
 fn opens_overlay(kind: CaptureKind, cx: &App) -> bool {
     kind == CaptureKind::Region || (kind == CaptureKind::LastRegion && AppState::get(cx).last_region.is_none())
@@ -508,7 +530,9 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, restore_main_window: b
         CaptureKind::Window(handle) => {
             let Some((window, client)) = sharex_capture::window_by_handle(handle) else { return };
             let rect = if task.capture().capture_client_area { client } else { window.bounds };
-            let image = transparent_window(handle, &task).or_else(|| window_image(rect, &task, &screenshot));
+            let image = transparent_window(handle, &task)
+                .or_else(|| window_content(handle, rect, &task, &screenshot))
+                .or_else(|| window_image(rect, &task, &screenshot));
             let meta = TaskMetadata { window_title: Some(window.title), process_name: Some(window.app_name), ..Default::default() };
             finish(image, meta, task, cx);
         }
