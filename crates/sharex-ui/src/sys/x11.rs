@@ -368,6 +368,11 @@ fn sync(x: &X) -> bool {
     x.conn.get_input_focus().ok().and_then(|c| c.reply().ok()).is_some()
 }
 
+/// Whether the window is override-redirect (GPUI's `PopUp`), which the window manager doesn't manage.
+fn override_redirect(x: &X, id: u32) -> bool {
+    x.conn.get_window_attributes(id).ok().and_then(|c| c.reply().ok()).is_some_and(|a| a.override_redirect)
+}
+
 /// Whether the window is on screen (mapped, and its parents too).
 fn viewable(x: &X, id: u32) -> bool {
     x.conn.get_window_attributes(id).ok().and_then(|c| c.reply().ok()).is_some_and(|a| a.map_state == MapState::VIEWABLE)
@@ -622,10 +627,13 @@ pub(crate) fn own_frame_open(window: &dyn gpui::PlatformWindow) -> Option<u32> {
 }
 
 /// Keeps the window off the taskbar (`_NET_WM_STATE_SKIP_TASKBAR`), as Avalonia's X11 backend does for
-/// `ShowInTaskbar="False"`; it stays on the pager, which Avalonia doesn't ask to skip. Returns whether the window is an X
-/// window.
+/// `ShowInTaskbar="False"`; it stays on the pager, which Avalonia doesn't ask to skip. An override-redirect window is
+/// never on the taskbar and is left alone. Returns whether the window is an X window.
 pub fn skip_taskbar(window: &Window) -> bool {
     let Some((x, id)) = target(window) else { return false };
+    if override_redirect(x, id) {
+        return true;
+    }
     if !change_state(x, id, true, [x.atoms._NET_WM_STATE_SKIP_TASKBAR, 0]) {
         log::warn!("keeping X window {id:#x} off the taskbar failed");
     }
@@ -1057,9 +1065,14 @@ pub fn mouse_button_down() -> Option<bool> {
 /// Keeps the window above the others (`_NET_WM_STATE_ABOVE`) or not. A window opened right after as its own
 /// ([`set_owner`]) takes that layer from what was asked here, not from the window's state, which the window manager
 /// changes after this returns (i3 never does): the Actions toolbar's editor opens as the bar leaves the top (#1413).
-/// Returns whether the window is an X window.
+/// An override-redirect window (GPUI's `PopUp`) is left alone: no window manager stacks it or lists it, it is already
+/// above the managed windows and off the taskbar, and no [`window_closed`] would forget it. Returns whether the window is
+/// an X window.
 pub fn set_topmost(window: &Window, topmost: bool) -> bool {
     let Some((x, id)) = target(window) else { return false };
+    if override_redirect(x, id) {
+        return true;
+    }
     if let Ok(mut above) = x.above.lock() {
         above.insert(id, topmost);
     }
@@ -1279,6 +1292,8 @@ mod tests {
         assert_eq!(changed_states(vec![3], true, [7, 7]), [3, 7]);
         assert_eq!(changed_states(vec![3, 7, 8], false, [7, 0]), [3, 8]);
         assert_eq!(changed_states(vec![3], false, [7, 8]), [3]);
+        assert_eq!(changed_states(vec![3, 7, 8], false, [7, 8]), [3]);
+        assert_eq!(changed_states(vec![3], true, [0, 0]), [3]);
     }
 
     #[test]

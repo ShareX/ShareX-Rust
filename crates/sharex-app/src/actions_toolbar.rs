@@ -537,8 +537,8 @@ fn open(cx: &mut App) {
         // on top is turned off and on again; on Windows `make_popup` above settles it after the update; on X11
         // `_NET_WM_STATE_ABOVE`.
         crate::platform::set_topmost(window, topmost);
-        // The same on X11 (nothing elsewhere), as Avalonia's X11 backend gives a window without decorations and
-        // `ShowInTaskbar="False"`: no frame, off the taskbar and the pager, above the others only with Stay on top. Its
+        // The rest of `make_popup` on X11 (nothing elsewhere), as Avalonia's X11 backend gives a window without
+        // decorations and `ShowInTaskbar="False"`: no frame, off the taskbar and the pager. Its
         // size is fixed (`set_placed_window_rect` below), so a tiling window manager floats it.
         sharex_ui::native::make_frameless(window, topmost);
         // Closed by the system (Alt+F4): the same close as the menu's, after this event, so GPUI removes the window
