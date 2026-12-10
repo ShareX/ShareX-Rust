@@ -75,8 +75,6 @@ struct Translated {
 enum Piece {
     Text(String),
     Backref(GroupRef),
-    /// `\<name>`: a back reference when the group exists, else the text `<name>`.
-    MaybeBackref(String),
     /// `(?(name)yes|no)`.
     Condition(GroupRef),
 }
@@ -273,14 +271,12 @@ impl Translator<'_> {
                 self.i += 2;
                 self.text("\\x{8}");
             }
-            // `\<name>` is a back reference in .NET.
-            '<' if !in_class && self.chars[self.i + 2..].iter().position(|&c| c == '>').is_some_and(|n| {
-                n > 0 && self.chars[self.i + 2..self.i + 2 + n].iter().all(|c| c.is_alphanumeric() || *c == '_')
-            }) =>
-            {
+            // `\<name>` and `\'name'` are back references in .NET; anything else after `\<` is the text itself.
+            '<' | '\'' if !in_class && self.backref_name(if c == '<' { '>' } else { '\'' }).is_some() => {
+                let group = self.backref_name(if c == '<' { '>' } else { '\'' }).unwrap_or(GroupRef::Number(0));
                 self.i += 2;
-                let name = self.read_until('>').unwrap_or_default();
-                self.out.push(Piece::MaybeBackref(name));
+                self.read_until(if c == '<' { '>' } else { '\'' });
+                self.out.push(Piece::Backref(group));
             }
             'K' if !in_class => return Err("Regex: unrecognized escape sequence \\K".into()),
             // Word boundaries in `fancy_regex`, the characters themselves in .NET.
@@ -296,6 +292,28 @@ impl Translator<'_> {
         Ok(())
     }
 
+    /// Opens a capturing group as `((?:`. `fancy_regex` keeps an inline option such as `(?i)` on after a
+    /// capturing group's `)`, where .NET ends it; it does end it at a non-capturing group's.
+    fn capture(&mut self) {
+        self.stack.push((self.flags, ")"));
+        self.text("((?:");
+    }
+
+    /// After `\<` or `\'` (`i` at the `\`): a group number, or a name that starts with a letter or `_`.
+    fn backref_name(&self, close: char) -> Option<GroupRef> {
+        let rest = self.chars.get(self.i + 2..)?;
+        let n = rest.iter().position(|&c| c == close)?;
+        let name: String = rest[..n].iter().collect();
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        if !name.is_empty() && name.chars().all(|c| c.is_ascii_digit()) {
+            name.parse().ok().map(GroupRef::Number)
+        } else if name.chars().next().is_some_and(|c| word(c) && !c.is_ascii_digit()) && name.chars().all(word) {
+            Some(GroupRef::Name(name))
+        } else {
+            None
+        }
+    }
+
     /// `i` is at `(`.
     fn group(&mut self) -> Result<()> {
         if self.peek(1) != Some('?') {
@@ -305,7 +323,7 @@ impl Translator<'_> {
                 self.text("(?:");
             } else {
                 self.groups.push(None);
-                self.text("(");
+                self.capture();
             }
             return Ok(());
         }
@@ -328,9 +346,8 @@ impl Translator<'_> {
             if name.is_empty() || name == "0" {
                 return Err("Regex: invalid group name".into());
             }
-            self.push_frame();
             self.groups.push(Some(name));
-            self.text("(");
+            self.capture();
             return Ok(());
         }
         if self.starts_with("(?(") {
@@ -414,7 +431,8 @@ impl Translator<'_> {
                 return Err("Regex: unterminated [] set".into());
             };
             let single = match c {
-                '\\' => !matches!(self.peek(1), Some('w' | 'W' | 's' | 'S' | 'd' | 'D' | 'p' | 'P')),
+                // .NET doesn't start a range from a class or from `\-`.
+                '\\' => !matches!(self.peek(1), Some('w' | 'W' | 's' | 'S' | 'd' | 'D' | 'p' | 'P' | '-')),
                 ']' if !first => false,
                 '-' if !first && self.peek(1) == Some('[') => false,
                 _ => true,
@@ -534,10 +552,6 @@ fn translate(pattern: &str, options: Options) -> Result<Translated> {
         match piece {
             Piece::Text(s) => out.push_str(s),
             Piece::Backref(g) => out.push_str(&format!("(?:\\{})", resolve(g)?)),
-            Piece::MaybeBackref(name) => match resolve(&GroupRef::Name(name.clone())) {
-                Ok(n) => out.push_str(&format!("(?:\\{n})")),
-                Err(e) => return Err(e),
-            },
             Piece::Condition(g) => match resolve(g) {
                 Ok(n) => out.push_str(&format!("(?({n})")),
                 // Not a group: .NET reads `(?(expr)yes|no)` as a look-ahead condition.

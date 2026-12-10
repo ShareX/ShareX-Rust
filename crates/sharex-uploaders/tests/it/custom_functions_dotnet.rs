@@ -63,7 +63,7 @@ fn json_and_regex_match_dotnet() {
             failures.push(format!("{syntax}\n    .NET: {dotnet}\n    Rust: {rust}"));
         }
     }
-    assert!(checked > 220, "only {checked} cases ran");
+    assert!(checked > 240, "only {checked} cases ran");
     assert!(failures.is_empty(), "{} of {checked} cases differ from .NET:\n{}", failures.len(), failures.join("\n"));
 }
 

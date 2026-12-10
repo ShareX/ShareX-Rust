@@ -241,6 +241,24 @@
     {"input": 2, "regex": "(?im)^LINE2$", "group": "", "dotnet": "OK line2"},
     {"input": 2, "regex": "(?-i)HREF", "group": "", "dotnet": "NULL"},
     {"input": 2, "regex": "(?i-m)href", "group": "", "dotnet": "OK href"},
-    {"input": 2, "regex": "src=\"([^\"]*)\"|href=\"([^\"]*)\"", "group": "2", "dotnet": "OK https://q/r"}
+    {"input": 2, "regex": "src=\"([^\"]*)\"|href=\"([^\"]*)\"", "group": "2", "dotnet": "OK https://q/r"},
+    {"input": 2, "regex": "(h(?i)REF)=", "group": "", "dotnet": "OK href="},
+    {"input": 2, "regex": "((?i)H)ref", "group": "", "dotnet": "OK href"},
+    {"input": 2, "regex": "(?i)(h(?-i)REF)", "group": "", "dotnet": "NULL"},
+    {"input": 2, "regex": "(?i)(H(?-i)ref)=", "group": "", "dotnet": "OK href="},
+    {"input": 2, "regex": "(?<u>(?i)HTTPS://\\S+?)\\.PNG", "group": "u", "dotnet": "NULL"},
+    {"input": 2, "regex": "(a(?s).).", "group": "", "dotnet": "OK a h"},
+    {"input": 2, "regex": "(l(?m)ine1$)\\n^l", "group": "", "dotnet": "NULL"},
+    {"input": 2, "regex": "(h(?x) r e f)=", "group": "", "dotnet": "OK href="},
+    {"input": 2, "regex": "(?<x>h)(?<y>r)\\1", "group": "y", "dotnet": "NULL"},
+    {"input": 2, "regex": "[\\--/]+", "group": "", "dotnet": "OK //"},
+    {"input": 2, "regex": "[a\\--z]+", "group": "", "dotnet": "OK a"},
+    {"input": 2, "regex": "(?<a>e)\\'a'", "group": "", "dotnet": "NULL"},
+    {"input": 2, "regex": "(?<a>p)\\'a'", "group": "", "dotnet": "NULL"},
+    {"input": 2, "regex": "\\'zz'", "group": "", "dotnet": "ERR RegexParseException: Invalid pattern '\\'zz'' at offset 5. Reference to undefined group name 'zz'."},
+    {"input": 2, "regex": "\\<1a>", "group": "", "dotnet": "NULL"},
+    {"input": 2, "regex": "(p)\\<1>", "group": "", "dotnet": "NULL"},
+    {"input": 2, "regex": "(a(?i)b)c", "group": "", "dotnet": "NULL"},
+    {"input": 2, "regex": "(?<n>p(?i)NG)", "group": "n", "dotnet": "OK png"}
   ]
 }
