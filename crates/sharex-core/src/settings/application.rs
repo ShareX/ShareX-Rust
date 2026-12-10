@@ -12,6 +12,10 @@ pub struct ApplicationConfig {
     pub default_task_settings: TaskSettings,
     pub show_start_screen: bool,
     pub show_icon_pack_prompt: bool,
+    /// Rust only (D269): the first start has asked whether to move the C# app's startup entry, Send To shortcut,
+    /// Explorer menus and browser host to this app, or found none to move. Set whatever the answer, so it is asked once.
+    #[serde(rename = "CSharpIntegrationTakeoverAsked")]
+    pub csharp_integration_takeover_asked: bool,
     pub file_upload_default_directory: String,
     pub name_parser_auto_increment_number: i64,
     pub first_time_minimize_to_tray: bool,
@@ -141,6 +145,7 @@ impl Default for ApplicationConfig {
             default_task_settings: TaskSettings::default(),
             show_start_screen: true,
             show_icon_pack_prompt: true,
+            csharp_integration_takeover_asked: false,
             file_upload_default_directory: String::new(),
             name_parser_auto_increment_number: 0,
             first_time_minimize_to_tray: true,
