@@ -258,7 +258,8 @@ impl JobWait {
 /// awaiting it. Only the jobs C# awaits hold it: the Text upload, URL upload and Shorten URL dialogs until they close,
 /// and Pin to screen (from screen) until the region is picked or the capture cancelled. Every other job starts its
 /// capture, tool or window without being awaited, so `done` is dropped before this returns. (C# also awaits Scrolling
-/// capture, whose `StartStopAsync` returns once the window is posted, and OCR, which is not ported yet.)
+/// capture, whose `StartStopAsync` returns once the window is posted, and OCR until its window closes; here the OCR
+/// window opens without being awaited.)
 pub fn execute_job_awaited(job: HotkeyType, done: JobDone, cx: &mut App) {
     let mut task = AppState::get(cx).default_task_settings();
     task.job = job;
