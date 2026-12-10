@@ -1466,7 +1466,7 @@ mod metadata_tests {
     }
 
     fn window(app: &str, bounds: PixelRect) -> WindowInfo {
-        WindowInfo { title: "CF Capture Target".into(), app_name: app.into(), pid: 1, bounds, handle: 1, control: false }
+        WindowInfo { title: "CF Capture Target".into(), app_name: app.into(), pid: 1, bounds, handle: 1, kind: sharex_capture::WindowKind::Window }
     }
 
     #[test]

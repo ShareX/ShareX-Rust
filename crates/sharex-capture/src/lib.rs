@@ -96,7 +96,7 @@ impl MonitorInfo {
     }
 }
 
-/// A visible top-level window.
+/// A visible top-level window, or on Windows its client area or a control inside it (`kind`).
 #[derive(Clone, Debug)]
 pub struct WindowInfo {
     pub title: String,
@@ -106,9 +106,31 @@ pub struct WindowInfo {
     pub bounds: PixelRect,
     /// The native handle: the `HWND` on Windows, the X11 window or `CGWindowID` elsewhere; 0 when unknown.
     pub handle: u64,
-    /// A control inside a window (a child window on Windows), not the window or its client area. Region Capture
-    /// leaves these out unless it detects controls (`RegionCaptureOptions.DetectControls`). Only Windows lists them.
-    pub control: bool,
+    /// What the rectangle is: the window itself, its client area or a control inside it. Only Windows lists client
+    /// areas and controls.
+    pub kind: WindowKind,
+}
+
+/// What a [`WindowInfo`] rectangle is (`SimpleWindowInfo.IsWindow` and `WindowsRectangleList`'s child windows).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowKind {
+    /// A top-level window (`IsWindow`).
+    #[default]
+    Window,
+    /// A window's client area: the window's handle and title with the bounds of `GetClientRect`, listed when they
+    /// differ from the window's.
+    ClientArea,
+    /// A control inside a window (a child window on Windows). Region Capture leaves these out unless it detects
+    /// controls (`RegionCaptureOptions.DetectControls`).
+    Control,
+}
+
+impl WindowKind {
+    /// `SimpleWindowInfo.IsWindow`: a top-level window, not its client area or a control. Only these name a capture
+    /// (`%t`, the window's title and process) and give Region Capture's result a window handle.
+    pub fn is_window(self) -> bool {
+        self == WindowKind::Window
+    }
 }
 
 /// A frozen image of every monitor.
@@ -431,7 +453,7 @@ fn xcap_windows() -> Vec<WindowInfo> {
                 pid: w.pid().unwrap_or(0),
                 handle: w.id().map(u64::from).unwrap_or(0),
                 bounds: xcap_window_rect((x, y, wd, ht), max_scale),
-                control: false,
+                kind: WindowKind::Window,
             })
         })
         .collect();
@@ -841,7 +863,7 @@ pub fn active_window() -> Option<(WindowInfo, PixelRect)> {
         // from the wrong corner).
         let mut bounds = xcap_window_rect((w.x().ok()?, w.y().ok()?, w.width().ok()?, w.height().ok()?), xcap_window_scale());
         sys::window_rects(&mut [&mut bounds]);
-        Some((WindowInfo { title: w.title().unwrap_or_default(), app_name: w.app_name().unwrap_or_default(), pid: w.pid().unwrap_or(0), bounds, handle: w.id().map(u64::from).unwrap_or(0), control: false }, bounds))
+        Some((WindowInfo { title: w.title().unwrap_or_default(), app_name: w.app_name().unwrap_or_default(), pid: w.pid().unwrap_or(0), bounds, handle: w.id().map(u64::from).unwrap_or(0), kind: WindowKind::Window }, bounds))
     }
 }
 
