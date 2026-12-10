@@ -659,15 +659,6 @@ impl PhotoDocument {
         self.committed(s::EditorCommands_ClearLayerStyle)
     }
 
-    /// Records a style the Layer Style dialog applied, dropping a style with no effect on (`LayerStyle` after OK).
-    pub fn commit_layer_style(&mut self) -> CommandOutcome {
-        let Some(layer) = self.active_mut() else { return CommandOutcome::Nothing };
-        if layer.style.as_ref().is_some_and(|s| !s.has_any()) {
-            layer.style = None;
-        }
-        self.committed(s::EditorCommands_LayerStyle)
-    }
-
     /// Layer > Layer Mask > Disable or Enable (`layer.mask.toggle`).
     pub fn toggle_mask_enabled(&mut self) -> CommandOutcome {
         let Some(layer) = self.active_mut().filter(|l| l.mask.is_some()) else { return CommandOutcome::Nothing };

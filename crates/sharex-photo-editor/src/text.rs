@@ -399,19 +399,6 @@ impl TextContent {
         runs
     }
 
-    /// A line's width with tracking (`MeasureLine`).
-    pub fn measure_line(&self, font: &Font, line: &str) -> f32 {
-        if line.is_empty() {
-            return 0.0;
-        }
-        let mut width = font.measure_text(line);
-        if self.tracking != 0.0 {
-            // C# counts UTF-16 code units.
-            width += self.font_size * self.tracking / 1000.0 * (line.encode_utf16().count() as f32 - 1.0);
-        }
-        width
-    }
-
     /// Adds a run's outlines as `GetTextPath` builds them, a character at a time with tracking.
     fn append_run(&self, pb: &mut PathBuilder, font: &Font, text: &str, origin: Point) {
         if self.tracking == 0.0 {
