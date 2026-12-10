@@ -1,5 +1,5 @@
 //! Linux and macOS: the FFmpeg executable ShareX already needs (screen recording, the trimmer's export) decodes, and the
-//! system's sound output plays the sound ([`super::audio`]: PulseAudio's simple API on Linux, an Audio Queue on macOS).
+//! system's sound output plays the sound ([`super::audio`]: PulseAudio's client library on Linux, an Audio Queue on macOS).
 //! C# ShareX has no player off Windows (`WindowsMediaPlayer.LoadAsync` throws `PlatformNotSupportedException`); this
 //! goes further so the Video player and the Video trimmer work there.
 //!
