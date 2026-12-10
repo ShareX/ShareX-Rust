@@ -112,7 +112,7 @@ pub fn upload_at(
     let mut upload_position: usize = 0;
     // One `ProgressManager(fileSize)` across the chunks, reporting only when it says so.
     let mut progress = http::ProgressManager::new(file_size, Instant::now());
-    let chunk_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None };
+    let chunk_job = job.without_progress();
 
     for chunk_size in chunk_sizes(data.len()) {
         if job.is_cancelled() {
@@ -753,7 +753,7 @@ impl MegaClient {
         }
 
         let payload = Value::Array(vec![request.clone()]).to_string().into_bytes();
-        let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None };
+        let meta_job = job.without_progress();
         let mut hashcash: Option<String> = None;
 
         for attempt in 0..2 {

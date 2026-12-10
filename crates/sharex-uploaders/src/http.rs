@@ -52,6 +52,14 @@ pub struct Job {
     pub early_url: Option<EarlyUrlFn>,
 }
 
+impl Job {
+    /// The job for a request whose progress isn't the upload's (a chunk, the calls before and after): the same cancel
+    /// flag and proxy, no progress, no known hosts and no early URL.
+    pub fn without_progress(&self) -> Job {
+        Job { progress: None, cancel: self.cancel.clone(), proxy: self.proxy.clone(), known_hosts: None, early_url: None }
+    }
+}
+
 impl Default for Job {
     fn default() -> Self {
         Self { progress: None, cancel: Arc::new(AtomicBool::new(false)), proxy: None, known_hosts: None, early_url: None }
