@@ -297,6 +297,11 @@ fn enable_image_effects_box() -> crate::message_box::MessageBox {
 /// What runs when an Editor mode window closes: the presets as edited and the selected one.
 type OnClosed = Box<dyn FnOnce(Vec<ImageEffectPreset>, usize, &mut App)>;
 
+/// Whether the window focuses Continue as it opens: after a capture (Editor mode) only.
+fn focuses_continue(mode: Mode) -> bool {
+    mode == Mode::Editor
+}
+
 /// Opens the window in `mode`; GPUI opens it asynchronously, and `on_open` runs with it once it is open.
 #[allow(clippy::too_many_arguments)]
 fn open_with(
@@ -404,6 +409,8 @@ pub struct ImageEffectsWindow {
     error: String,
     focus: FocusHandle,
     list_focus: FocusHandle,
+    /// Editor mode's Continue button, focused as the window opens.
+    pub(super) continue_focus: FocusHandle,
     list_scroll: ScrollHandle,
     /// Editor mode: whether Continue closed the window.
     accepted: bool,
@@ -490,6 +497,7 @@ impl ImageEffectsWindow {
             error: String::new(),
             focus: cx.focus_handle(),
             list_focus: cx.focus_handle().tab_stop(true),
+            continue_focus: cx.focus_handle().tab_stop(true),
             list_scroll: ScrollHandle::new(),
             accepted: false,
             target,
@@ -498,6 +506,11 @@ impl ImageEffectsWindow {
             on_closed,
             _subscriptions: subscriptions,
         };
+        // `Opened`: after a capture Continue takes the focus (fd0a8ff0a), so Enter continues; a plain `Focus()`, so
+        // without the adorner. The other modes keep the window's own focus.
+        if focuses_continue(mode) {
+            window.focus(&this.continue_focus, cx);
+        }
         this.preset_changed(window, cx);
         // `InitializeAsync`: the first preview at once.
         this.refresh_preview(Duration::ZERO, window, cx);
@@ -939,6 +952,13 @@ fn save_result(image: &RgbaImage, path: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continue_takes_the_focus_after_a_capture_only() {
+        assert!(focuses_continue(Mode::Editor));
+        assert!(!focuses_continue(Mode::Tool));
+        assert!(!focuses_continue(Mode::Presets));
+    }
 
     #[test]
     fn the_result_saves_as_jpeg_and_bmp() {
