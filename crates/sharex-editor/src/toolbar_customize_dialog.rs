@@ -66,6 +66,14 @@ impl SpacerResize {
         let width = (f64::from(self.start_width) + f64::from(x - self.start_x)).round_ties_even();
         width.clamp(0.0, f64::from(MAX_SPACER_WIDTH)) as i32
     }
+
+    /// `EndResize`: committed, the spacer keeps the width it was dragged to; cancelled, it goes back to the width the
+    /// drag started with.
+    fn end(&self, model: &mut CustomizeModel, commit: bool) {
+        if !commit {
+            model.set_spacer_width(&self.id, self.start_width);
+        }
+    }
 }
 
 /// The selected spacer's width box (`SpacerWidthBox`): its text, its `NumericUpDown` value, and which spacer it shows.
@@ -175,9 +183,7 @@ impl ToolbarCustomizationDialog {
     /// deactivated, as `PointerCaptureLost` does), the spacer goes back to the width it started with.
     fn end_resize(&mut self, commit: bool, cx: &mut Context<Self>) {
         if let Some(r) = self.resizing.take() {
-            if !commit {
-                self.model.set_spacer_width(&r.id, r.start_width);
-            }
+            r.end(&mut self.model, commit);
             cx.notify();
         }
     }
@@ -401,6 +407,7 @@ impl ToolbarCustomizationDialog {
         div()
             .id(("toolbar-slot", index))
             .group(group)
+            .flex_none()
             .w(px(width))
             .h(px(SLOT_HEIGHT))
             .flex()
@@ -495,6 +502,13 @@ impl Focusable for ToolbarCustomizationDialog {
 impl Render for ToolbarCustomizationDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
+        // A window that is deactivated during a drag ends it as a lost capture does: the width goes back. Done before
+        // anything is built, so this frame shows it.
+        if self.resizing.is_some() && !window.is_window_active() {
+            if let Some(r) = self.resizing.take() {
+                r.end(&mut self.model, false);
+            }
+        }
         let p = Theme::get(cx).palette.clone();
         let caption = |text: String| div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(text));
         let hover = hsla(p.control_background_hover);
@@ -532,12 +546,14 @@ impl Render for ToolbarCustomizationDialog {
             .border_1()
             .border_color(hsla(p.border))
             .bg(hsla(p.background_toolbar))
+            // The row keeps its width and scrolls, rather than being stretched to the strip with its slots shrunk.
+            .flex()
             .overflow_x_scroll()
             .track_scroll(&strip_scroll)
             .child(sharex_ui::scroll_bar::horizontal(&strip_scroll).wheel_only())
             .drag_over::<DragSlot>(move |s, _, _, _| s.border_color(hsla(Rgba8::rgb(0x0078D7))).bg(hover))
             .on_drop(cx.listener(|this, d: &DragSlot, _, cx| this.drop_on_toolbar(d, None, cx)))
-            .child(row);
+            .child(row.flex_none());
 
         let palette_slots = self.model.palette_slots();
         let has_hidden = palette_slots.iter().any(|s| !s.is_spacer());
@@ -626,49 +642,64 @@ impl Render for ToolbarCustomizationDialog {
         if !matches!(self.selected, Selected::Spacer(_)) {
             self.width_box = None;
         }
-        // A window that is deactivated during a drag ends it as a lost capture does: the width goes back.
-        if self.resizing.is_some() && !window.is_window_active() {
-            self.end_resize(false, cx);
-        }
         // While a spacer's edge is dragged the pointer is followed over the whole window and the SizeWestEast cursor
-        // stays, as the view that captured the pointer has them.
-        let resize_tracker = self.resizing.is_some().then(|| {
-            let view = cx.entity().downgrade();
-            canvas(
-                |_, _, _| {},
-                move |_, _, window, _| {
+        // stays, as the view that captured the pointer has them. The listeners are there on every frame, so a release
+        // that comes before the frame after the press is still seen; they act only during a drag. The first child, so
+        // they run before the other elements' and can keep a drag's moves from them.
+        let resizing = self.resizing.is_some();
+        let view = cx.entity().downgrade();
+        let resize_tracker = canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                if resizing {
                     window.set_window_cursor_style(CursorStyle::ResizeLeftRight);
-                    let moved = view.clone();
-                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
-                        if phase != gpui::DispatchPhase::Capture {
-                            return;
-                        }
-                        let _ = moved.update(cx, |this, cx| {
+                }
+                let moved = view.clone();
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                    if phase != gpui::DispatchPhase::Capture {
+                        return;
+                    }
+                    let handled = moved
+                        .update(cx, |this, cx| {
+                            if this.resizing.is_none() {
+                                return false;
+                            }
                             if e.pressed_button == Some(MouseButton::Left) {
                                 this.resize_to(f32::from(e.position.x), cx);
                             } else {
                                 // The release never came: the drag ends where it was.
                                 this.end_resize(true, cx);
                             }
-                        });
+                            true
+                        })
+                        .unwrap_or(false);
+                    if handled {
                         cx.stop_propagation();
-                    });
-                    let released = view.clone();
-                    window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
-                        if phase != gpui::DispatchPhase::Capture || e.button != MouseButton::Left {
-                            return;
-                        }
-                        let _ = released.update(cx, |this, cx| {
+                    }
+                });
+                let released = view.clone();
+                window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                    if phase != gpui::DispatchPhase::Capture || e.button != MouseButton::Left {
+                        return;
+                    }
+                    let handled = released
+                        .update(cx, |this, cx| {
+                            if this.resizing.is_none() {
+                                return false;
+                            }
                             this.resize_to(f32::from(e.position.x), cx);
                             this.end_resize(true, cx);
-                        });
+                            true
+                        })
+                        .unwrap_or(false);
+                    if handled {
                         cx.stop_propagation();
-                    });
-                },
-            )
-            .absolute()
-            .size_full()
-        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full();
 
         let validation = self.model.validation();
         let can_save = validation.is_none();
@@ -690,6 +721,7 @@ impl Render for ToolbarCustomizationDialog {
             .overflow_hidden()
             .flex()
             .flex_col()
+            .child(resize_tracker)
             .child(
                 div()
                     .bg(hsla(p.background_toolbar))
@@ -751,7 +783,6 @@ impl Render for ToolbarCustomizationDialog {
                     )
                     .child(button("toolbar-cancel", tr(s::ToolbarCustomizationDialogView_Cancel), 40.0).on_click(move |_, window, cx| on_cancel(window, cx))),
             )
-            .children(resize_tracker)
     }
 }
 
@@ -853,17 +884,21 @@ mod tests {
         let start = model.item(&id).map(|i| i.spacer_width).unwrap_or_default();
         let r = SpacerResize { id: id.clone(), start_width: start, start_x: 50.0 };
 
-        // Dragged 30px right, then cancelled: what `end_resize(false)` does.
+        let dragged = (start + 30).min(MAX_SPACER_WIDTH);
+        assert_ne!(dragged, start);
+
+        // Dragged 30px right, then Escape.
         let mut cancelled = model.clone();
         cancelled.set_spacer_width(&id, r.width_at(80.0));
-        assert_eq!(cancelled.item(&id).map(|i| i.spacer_width), Some((start + 30).min(MAX_SPACER_WIDTH)));
-        cancelled.set_spacer_width(&r.id, r.start_width);
+        assert_eq!(cancelled.item(&id).map(|i| i.spacer_width), Some(dragged));
+        r.end(&mut cancelled, false);
         assert_eq!(cancelled.item(&id).map(|i| i.spacer_width), Some(start));
 
-        // Released: the width stays where it was dragged.
+        // Dragged and released: the width stays where it was dragged.
         let mut released = model;
         released.set_spacer_width(&id, r.width_at(80.0));
-        assert_eq!(released.item(&id).map(|i| i.spacer_width), Some((start + 30).min(MAX_SPACER_WIDTH)));
+        r.end(&mut released, true);
+        assert_eq!(released.item(&id).map(|i| i.spacer_width), Some(dragged));
     }
 
     #[test]
