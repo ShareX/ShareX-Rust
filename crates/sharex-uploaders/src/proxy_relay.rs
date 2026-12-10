@@ -557,7 +557,8 @@ fn serve(local: &TcpStream, shared: &Shared) -> Result<(), String> {
         if status == 407 {
             let challenges = proxy_auth::challenges(response.values("Proxy-Authenticate"));
             if let Some(answer) = sign_in.answer(&challenges, &method, &uri) {
-                if !(keeps_alive(&response) && drain(&mut conn, &response)) {
+                // A connection the request could not be written to whole is done, whatever the proxy says.
+                if !(sent.is_ok() && keeps_alive(&response) && drain(&mut conn, &response)) {
                     if answer.same_connection {
                         // The handshake belongs to the connection the proxy just closed.
                         return forward(conn, local, response, connect_tunnel);
