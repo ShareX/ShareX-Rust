@@ -626,16 +626,17 @@ fn begin(
             let p = *poll.lock().unwrap();
             let running = cx
                 .update(|cx| {
-                    let state = AppState::get_mut(cx);
-                    let Some(t) = state.tasks.iter_mut().find(|t| t.id == item_id) else { return false };
+                    // Read first: `get_mut` wakes every observer of the app state, and a stalled upload's progress
+                    // doesn't move for many ticks.
+                    let Some(t) = AppState::get(cx).tasks.iter().find(|t| t.id == item_id) else { return false };
                     if t.status != TaskStatus::Working {
                         return t.status == TaskStatus::Preparing;
                     }
                     let moved = p.is_some() && t.progress.map(|x| x.position) != p.map(|x| x.position);
                     if moved {
-                        t.progress = p;
-                    }
-                    if moved {
+                        if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
+                            t.progress = p;
+                        }
                         crate::main_window::refresh(cx);
                     }
                     true
