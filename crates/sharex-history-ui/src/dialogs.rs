@@ -510,8 +510,13 @@ fn import_folder(db: &Path, folder: &Path, images_only: bool, existing: &HashSet
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir)?.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            let Ok(kind) = entry.file_type() else { continue };
+            // `Directory.EnumerateFiles` doesn't descend into linked folders (symbolic links, junctions): one that
+            // points at a parent would walk forever.
+            if kind.is_dir() {
                 stack.push(path);
+            } else if kind.is_symlink() && path.is_dir() {
+                continue;
             } else if !images_only || is_image(&path.to_string_lossy()) {
                 files.push(path);
             }
