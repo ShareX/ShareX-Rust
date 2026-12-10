@@ -2,7 +2,9 @@
 
 use std::path::Path;
 
-/// One notification: title, body, buttons as `(action id, label)`, and the icon file.
+/// One notification: title, body, buttons as `(action id, label)`, and the icon file. Only the Linux sender reads
+/// the fields.
+#[allow(dead_code)]
 pub struct DesktopNotification<'a> {
     pub app_name: &'a str,
     pub title: &'a str,

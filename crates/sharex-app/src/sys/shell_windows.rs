@@ -21,9 +21,6 @@ use windows_sys::Win32::System::Registry::{
 /// The options exist on Windows.
 pub const AVAILABLE: bool = true;
 
-/// The file manager entries are for Linux.
-pub const FILE_MANAGER_AVAILABLE: bool = false;
-
 /// The native messaging host is registered in the registry, not with manifest files.
 pub const NATIVE_MESSAGING: Option<crate::integration::native_messaging::Layout> = None;
 
