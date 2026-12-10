@@ -211,71 +211,122 @@ named_enum! {
     pub enum GIFQuality { Default, Bit8, Bit4, Grayscale, Adaptive }
 }
 
-/// `SKPngEncoderFilterFlags` (SkiaSharp): `[Flags]` enum serialized by name (`StringEnumConverter`)
-/// or SkiaSharp numeric bitmask (`NoFilters = 0`, `None = 8`, `Sub = 16`, `Up = 32`, `Avg = 64`,
-/// `Paeth = 128`, `AllFilters = 248`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum SKPngEncoderFilterFlags {
-    #[default]
-    AllFilters,
-    None,
-    Sub,
-    Up,
-    Avg,
-    Paeth,
-}
+/// `SKPngEncoderFilterFlags` (SkiaSharp): a `[Flags]` enum over `int` (`NoFilters = 0`, `None = 8`, `Sub = 16`,
+/// `Up = 32`, `Avg = 64`, `Paeth = 128`, `AllFilters = 248`). Json.NET's `StringEnumConverter` writes it by name,
+/// and a combination as its names joined by `", "` in ascending value order (`"Avg, Paeth"`), so the bits are kept
+/// as they are read: a hand-edited combination, `NoFilters` or a number with other bits saves back as C# writes it.
+/// The C# UI offers the single values only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SKPngEncoderFilterFlags(i32);
 
+#[allow(non_upper_case_globals)]
 impl SKPngEncoderFilterFlags {
-    pub const ALL: &'static [SKPngEncoderFilterFlags] = &[
-        SKPngEncoderFilterFlags::AllFilters,
-        SKPngEncoderFilterFlags::None,
-        SKPngEncoderFilterFlags::Sub,
-        SKPngEncoderFilterFlags::Up,
-        SKPngEncoderFilterFlags::Avg,
-        SKPngEncoderFilterFlags::Paeth,
+    pub const NoFilters: Self = Self(0);
+    pub const None: Self = Self(8);
+    pub const Sub: Self = Self(16);
+    pub const Up: Self = Self(32);
+    pub const Avg: Self = Self(64);
+    pub const Paeth: Self = Self(128);
+    pub const AllFilters: Self = Self(248);
+
+    /// The defined names in ascending value order, as .NET sorts an enum's values.
+    const NAMES: [(i32, &'static str); 7] = [
+        (0, "NoFilters"),
+        (8, "None"),
+        (16, "Sub"),
+        (32, "Up"),
+        (64, "Avg"),
+        (128, "Paeth"),
+        (248, "AllFilters"),
     ];
 
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::AllFilters => "AllFilters",
-            Self::None => "None",
-            Self::Sub => "Sub",
-            Self::Up => "Up",
-            Self::Avg => "Avg",
-            Self::Paeth => "Paeth",
+    /// The flags with these bits, defined or not (`Enum.ToObject`).
+    pub const fn from_bits(bits: i32) -> Self {
+        Self(bits)
+    }
+
+    pub const fn bits(self) -> i32 {
+        self.0
+    }
+
+    /// The text Json.NET writes for the value (`EnumUtils.TryToString`): a defined name, else the names whose bits
+    /// make it up, highest first taken and written in ascending order joined by `", "`; `None` when the bits don't
+    /// add up to names, where Json.NET writes the number instead.
+    pub fn name(self) -> Option<String> {
+        if let Some((_, name)) = Self::NAMES.iter().find(|(v, _)| *v == self.0) {
+            return Some((*name).to_string());
         }
+        // `InternalFlagsFormat`, over the value as `ulong`.
+        let mut rest = self.0 as i64 as u64;
+        let mut names = Vec::new();
+        for (value, name) in Self::NAMES.iter().rev() {
+            let value = *value as u64;
+            if value != 0 && rest & value == value {
+                rest -= value;
+                names.push(*name);
+            }
+        }
+        if rest != 0 {
+            return None;
+        }
+        names.reverse();
+        Some(names.join(", "))
     }
 
-    pub fn from_name(s: &str) -> Option<Self> {
-        let s = s.trim();
-        Self::ALL.iter().copied().find(|v| v.name().eq_ignore_ascii_case(s))
+    /// Reads the text as Json.NET's `EnumUtils.ParseEnum` does: a number (`"80"`), or names separated by commas,
+    /// each trimmed and matched ignoring case, their bits combined. `None` where Json.NET throws (an unknown or
+    /// empty name, an empty text).
+    pub fn parse(text: &str) -> Option<Self> {
+        let find = |name: &str| Self::NAMES.iter().find(|(_, n)| n.eq_ignore_ascii_case(name)).map(|(v, _)| *v);
+        if let Some(v) = find(text) {
+            return Some(Self(v));
+        }
+        let trimmed = text.trim();
+        if trimmed.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '+')
+            && let Ok(bits) = trimmed.parse::<i32>()
+        {
+            return Some(Self(bits));
+        }
+        if trimmed.is_empty() {
+            return None;
+        }
+        let mut bits = 0;
+        for part in trimmed.split(',') {
+            bits |= find(part.trim())?;
+        }
+        Some(Self(bits))
     }
 
-    pub fn index(self) -> usize {
-        Self::ALL.iter().position(|v| *v == self).unwrap_or(0)
+    /// One of the single filters C#'s encoder takes as it is (`TaskHelpers.GetPNGEncoderOptions`); every other value,
+    /// a combination or `NoFilters` included, encodes as `AllFilters`.
+    pub fn single_filter(self) -> Option<Self> {
+        [Self::None, Self::Sub, Self::Up, Self::Avg, Self::Paeth].into_iter().find(|f| *f == self)
+    }
+}
+
+impl Default for SKPngEncoderFilterFlags {
+    fn default() -> Self {
+        Self::AllFilters
     }
 }
 
 impl serde::Serialize for SKPngEncoderFilterFlags {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(self.name())
+        match self.name() {
+            Some(name) => s.serialize_str(&name),
+            None => s.serialize_i32(self.0),
+        }
     }
 }
 
 impl<'de> serde::Deserialize<'de> for SKPngEncoderFilterFlags {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let v = serde_json::Value::deserialize(d)?;
+        // Where Json.NET would throw, the field takes its default.
         Ok(match v {
-            serde_json::Value::String(s) => Self::from_name(&s).unwrap_or(Self::AllFilters),
-            serde_json::Value::Number(n) => match n.as_u64() {
-                Some(8) => Self::None,
-                Some(16) => Self::Sub,
-                Some(32) => Self::Up,
-                Some(64) => Self::Avg,
-                Some(128) => Self::Paeth,
-                _ => Self::AllFilters,
-            },
-            _ => Self::AllFilters,
+            serde_json::Value::String(s) => Self::parse(&s).unwrap_or_default(),
+            serde_json::Value::Number(n) => n.as_i64().and_then(|n| i32::try_from(n).ok()).map(Self).unwrap_or_default(),
+            _ => Self::default(),
         })
     }
 }
@@ -477,23 +528,85 @@ mod tests {
             let s = serde_json::to_string(v).unwrap();
             assert_eq!(serde_json::from_str::<GIFQuality>(&s).unwrap(), *v);
         }
-        for v in SKPngEncoderFilterFlags::ALL {
-            let s = serde_json::to_string(v).unwrap();
-            assert_eq!(serde_json::from_str::<SKPngEncoderFilterFlags>(&s).unwrap(), *v);
-        }
         for v in SKJpegEncoderDownsample::ALL {
             let s = serde_json::to_string(v).unwrap();
             assert_eq!(serde_json::from_str::<SKJpegEncoderDownsample>(&s).unwrap(), *v);
         }
+    }
 
-        // SkiaSharp numeric flag values for SKPngEncoderFilterFlags.
-        assert_eq!(serde_json::from_str::<SKPngEncoderFilterFlags>("8").unwrap(), SKPngEncoderFilterFlags::None);
-        assert_eq!(serde_json::from_str::<SKPngEncoderFilterFlags>("16").unwrap(), SKPngEncoderFilterFlags::Sub);
-        assert_eq!(serde_json::from_str::<SKPngEncoderFilterFlags>("32").unwrap(), SKPngEncoderFilterFlags::Up);
-        assert_eq!(serde_json::from_str::<SKPngEncoderFilterFlags>("64").unwrap(), SKPngEncoderFilterFlags::Avg);
-        assert_eq!(serde_json::from_str::<SKPngEncoderFilterFlags>("128").unwrap(), SKPngEncoderFilterFlags::Paeth);
-        assert_eq!(serde_json::from_str::<SKPngEncoderFilterFlags>("248").unwrap(), SKPngEncoderFilterFlags::AllFilters);
-        assert_eq!(serde_json::from_str::<SKPngEncoderFilterFlags>("0").unwrap(), SKPngEncoderFilterFlags::AllFilters);
-        assert_eq!(serde_json::from_str::<SKPngEncoderFilterFlags>("\"NoFilters\"").unwrap(), SKPngEncoderFilterFlags::AllFilters);
+    fn png_flags(json: &str) -> SKPngEncoderFilterFlags {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn png_json(flags: SKPngEncoderFilterFlags) -> String {
+        serde_json::to_string(&flags).unwrap()
+    }
+
+    #[test]
+    fn png_filter_single_values_round_trip_by_name() {
+        use SKPngEncoderFilterFlags as F;
+        for (flags, name, bits) in [
+            (F::NoFilters, "NoFilters", 0),
+            (F::None, "None", 8),
+            (F::Sub, "Sub", 16),
+            (F::Up, "Up", 32),
+            (F::Avg, "Avg", 64),
+            (F::Paeth, "Paeth", 128),
+            (F::AllFilters, "AllFilters", 248),
+        ] {
+            assert_eq!(flags.bits(), bits);
+            assert_eq!(png_json(flags), format!("\"{name}\""));
+            assert_eq!(png_flags(&format!("\"{name}\"")), flags);
+            // SkiaSharp's numeric values read as the same flags, and Json.NET writes them back by name.
+            assert_eq!(png_flags(&bits.to_string()), flags);
+        }
+        assert_eq!(F::default(), F::AllFilters);
+    }
+
+    #[test]
+    fn png_filter_combinations_keep_their_flags_and_write_like_json_net() {
+        use SKPngEncoderFilterFlags as F;
+        // Ascending value order and ", " whatever order and spacing the file had.
+        assert_eq!(png_flags("\"Avg, Paeth\""), F::from_bits(192));
+        assert_eq!(png_json(F::from_bits(192)), "\"Avg, Paeth\"");
+        assert_eq!(png_flags("\"Paeth,avg\""), F::from_bits(192));
+        assert_eq!(png_flags("\" sub ,  UP \""), F::from_bits(48));
+        assert_eq!(png_json(F::from_bits(48)), "\"Sub, Up\"");
+        assert_eq!(png_json(F::from_bits(8 | 16 | 32 | 64)), "\"None, Sub, Up, Avg\"");
+        // Bits that make up every filter are AllFilters, however they are written.
+        assert_eq!(png_flags("\"None, Sub, Up, Avg, Paeth\""), F::AllFilters);
+        assert_eq!(png_flags("\"AllFilters, Sub\""), F::AllFilters);
+        // NoFilters adds nothing to a combination.
+        assert_eq!(png_flags("\"NoFilters, Up\""), F::Up);
+        // A number or a numeric string with the bits of a combination.
+        assert_eq!(png_flags("80"), F::from_bits(80));
+        assert_eq!(png_flags("\" 80 \""), F::from_bits(80));
+        assert_eq!(png_json(F::from_bits(80)), "\"Sub, Avg\"");
+        // Bits no name covers are written as the number, as Json.NET does.
+        assert_eq!(png_flags("9"), F::from_bits(9));
+        assert_eq!(png_json(F::from_bits(9)), "9");
+        assert_eq!(png_json(F::from_bits(-1)), "-1");
+    }
+
+    #[test]
+    fn png_filter_unknown_names_read_as_all_filters() {
+        use SKPngEncoderFilterFlags as F;
+        // Where Json.NET throws, the field keeps its default.
+        for json in ["\"Bogus\"", "\"Avg, Bogus\"", "\"Avg,\"", "\"\"", "\"  \"", "\"1.5\"", "4294967296", "true", "null"] {
+            assert_eq!(png_flags(json), F::AllFilters, "{json}");
+        }
+        assert_eq!(F::parse("Avg, Bogus"), None);
+        assert_eq!(F::parse(""), None);
+    }
+
+    #[test]
+    fn png_filter_encodes_single_values_only() {
+        use SKPngEncoderFilterFlags as F;
+        for f in [F::None, F::Sub, F::Up, F::Avg, F::Paeth] {
+            assert_eq!(f.single_filter(), Some(f));
+        }
+        for f in [F::AllFilters, F::NoFilters, F::from_bits(192), F::from_bits(9)] {
+            assert_eq!(f.single_filter(), None);
+        }
     }
 }
