@@ -11,11 +11,12 @@
 //!   right, in `GetButtonDefinitions`'s order, with the default button in the accent color.
 //! - It opens as the modal dialog of its owner (`ShowDialog(owner)`), centred on it: Windows disables the owner while
 //!   it is open, as Avalonia does, and elsewhere the owner ignores input itself (see [`blocks`] and
-//!   [`owner_blocker`]). Without an owner it is centred on the screen and, on Windows and macOS, on top of everything. [`show_over_active`]
+//!   [`owner_blocker`]). Without an owner it is centred on the screen and, on Windows, macOS and X11, on top of everything. [`show_over_active`]
 //!   takes the active window as the owner, as `MessageBox.Show` without one does (`FindOwner`). On Windows no box has a
 //!   taskbar button (`ShowInTaskbar="False"`) and one without an owner is on top: it belongs to a hidden window, as in
-//!   Avalonia. On Linux and macOS the box is a normal window with a taskbar button (the Dock on macOS); it is not forced
-//!   on top on Linux, and on macOS it is (D048).
+//!   Avalonia. On X11 it is off the taskbar and, without an owner, on top too, as Avalonia's X11 backend asks
+//!   (`_NET_WM_STATE_SKIP_TASKBAR`, `_ABOVE`, #1658), keeping its title bar. On macOS and Wayland the box is a normal
+//!   window with a taskbar button (the Dock on macOS); it is on top on macOS, and not on Wayland (D048).
 //! - The default button has the focus (without the focus adorner, as a focus set from code has none) and Enter presses
 //!   it; Escape and the window's close button answer the cancel result (`GetCancelResult`) and do nothing when the
 //!   buttons have none (Yes/No, Abort/Retry/Ignore). Alt plus the first letter or digit of a button or of the check
@@ -331,7 +332,7 @@ pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(D
     let for_window = pending.clone();
     let opened = cx.open_window(options, move |window, cx| {
         window.set_window_title(&caption);
-        // The owner first, then `ShowInTaskbar="False"` (checked on Windows), which the taskbar reads while the window is
+        // The owner first, then `ShowInTaskbar="False"` (Windows and X11), which the taskbar reads while the window is
         // hidden. Without an owner Windows lists a window on the taskbar, so a hidden one owns it (Avalonia's
         // `OffscreenParentWindow`).
         match owner_info {
@@ -343,8 +344,8 @@ pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(D
                 }
             }
         }
-        native::hide_from_taskbar(native::native_handle(window));
-        // `WindowStartupLocation.CenterScreen` and `Topmost` (on top on Windows and macOS, not on Linux, D048), so nothing hides it (startup waits on it).
+        native::hide_from_taskbar(window);
+        // `WindowStartupLocation.CenterScreen` and `Topmost` (on top on Windows, macOS and X11, not on Wayland, D048), so nothing hides it (startup waits on it).
         // Activated, also where the C# box opens without the foreground (D227): GPUI shows the window before its owner and
         // `Topmost` are set, so a box left inactive opened behind the active window, with no taskbar button to find it by.
         if owner_info.is_none() {
@@ -387,10 +388,10 @@ pub fn show(mb: MessageBox, owner: Option<&mut Window>, on_closed: impl FnOnce(D
     });
 }
 
-/// The box's window. Always a normal window with a title bar, on every platform (D048): on Linux and macOS GPUI has no
-/// way to keep a window on top or off the taskbar without losing the title bar (`PopUp`) or needing a parent (`Dialog`,
-/// `Floating`), and Wayland has no always-on-top request. The taskbar button also stays the way back to a startup box
-/// when no other window is open; Windows gets both through [`native`].
+/// The box's window. Always a normal window with a title bar, on every platform (D048): GPUI has no window kind that is
+/// on top and off the taskbar without losing the title bar (`PopUp`) or needing a parent (`Dialog`, `Floating`), so
+/// Windows and X11 get both through [`native`], macOS the floating level alone, and Wayland, which has no request for
+/// either, neither. The taskbar button stays the way back to a startup box there when no other window is open.
 fn window_options(bounds: Bounds<gpui::Pixels>, display: Option<gpui::DisplayId>, caption: SharedString) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -682,14 +683,11 @@ C:/gone/a.png");
     }
 
     #[test]
-    fn the_box_is_a_normal_window_with_a_title_bar_and_a_taskbar_button_off_windows() {
+    fn the_box_is_a_normal_window_with_a_title_bar() {
         let bounds = Bounds::new(gpui::point(px(0.0), px(0.0)), gpui::size(px(480.0), px(160.0)));
         let options = window_options(bounds, None, "ShareX - Error".into());
         assert_eq!(options.kind, gpui::WindowKind::Normal);
         assert!(options.titlebar.is_some() && !options.is_resizable);
-        // Only Windows takes the box off the taskbar (D048); elsewhere the call does nothing, even for a real handle.
-        #[cfg(not(windows))]
-        assert!(!native::hide_from_taskbar(1));
     }
 
     #[test]

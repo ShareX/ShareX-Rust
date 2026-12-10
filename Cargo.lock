@@ -24,9 +24,8 @@ dependencies = [
 
 [[package]]
 name = "accesskit_atspi_common"
-version = "0.19.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "023da0e5097f46df7092d5280b02efb9bbf8d93298daeced42652463e357d636"
+version = "0.19.1+sharex.1"
+source = "git+https://github.com/ShareX/gpui-fast?rev=fc72cf9861fd0112d73d33a94ebeac0271311e0c#fc72cf9861fd0112d73d33a94ebeac0271311e0c"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_consumer 0.38.0",
@@ -105,7 +104,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "03e156ed3802e35eefe894ef2671bc6c889303d8a7e110b5e1b48f504b91362f"
 dependencies = [
  "accesskit 0.24.1",
- "accesskit_atspi_common 0.19.1",
+ "accesskit_atspi_common 0.19.1+sharex.1",
  "async-channel",
  "async-executor",
  "async-task",
@@ -3199,7 +3198,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast"
 version = "0.1.22+sharex.1"
-source = "git+https://github.com/ShareX/gpui-fast?rev=199f87a76fc09faccc0d829f2ebbee04668d4171#199f87a76fc09faccc0d829f2ebbee04668d4171"
+source = "git+https://github.com/ShareX/gpui-fast?rev=fc72cf9861fd0112d73d33a94ebeac0271311e0c#fc72cf9861fd0112d73d33a94ebeac0271311e0c"
 dependencies = [
  "accesskit 0.24.1",
  "anyhow",
@@ -3326,8 +3325,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-fast-linux"
-version = "0.1.22+sharex.7"
-source = "git+https://github.com/ShareX/gpui-fast?rev=199f87a76fc09faccc0d829f2ebbee04668d4171#199f87a76fc09faccc0d829f2ebbee04668d4171"
+version = "0.1.22+sharex.8"
+source = "git+https://github.com/ShareX/gpui-fast?rev=fc72cf9861fd0112d73d33a94ebeac0271311e0c#fc72cf9861fd0112d73d33a94ebeac0271311e0c"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_unix 0.22.1",
@@ -3515,7 +3514,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast-windows"
 version = "0.1.22+sharex.1"
-source = "git+https://github.com/ShareX/gpui-fast?rev=199f87a76fc09faccc0d829f2ebbee04668d4171#199f87a76fc09faccc0d829f2ebbee04668d4171"
+source = "git+https://github.com/ShareX/gpui-fast?rev=fc72cf9861fd0112d73d33a94ebeac0271311e0c#fc72cf9861fd0112d73d33a94ebeac0271311e0c"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_windows 0.34.0",

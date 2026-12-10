@@ -77,28 +77,33 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 
-# GPUI Fast's Linux crate (`gpui-fast-linux` 0.1.22) with eleven ShareX changes (docs/rust/DEPENDENCIES.md): it stays on the
+# GPUI Fast's Linux crate (`gpui-fast-linux` 0.1.22) with twelve ShareX changes (docs/rust/DEPENDENCIES.md): it stays on the
 # first Wayland seat (with a second one, ShareX ignored the keyboard and mouse, #951), it hands drags with no files to
 # ShareX, for dropped text (#436) and the image dragged with it (#1255), it reads dropped file lists whole, also when the
 # drop comes before the list (#254), it lets ShareX drag files out of a window (#422), it gives X11 windows a restore
 # rectangle (#803), it opens override-redirect X11 windows where they are asked (#1438), on Wayland it brings a window
 # forward with the activation token of a second launch (#1427), on X11 a window opened with `focus: false` (the After
 # upload, Scrolling capture and update-check windows) does not take the keyboard focus (#1338), a pinch zooms by
-# how far the fingers moved (#1592), and a drop whose data comes after the next drag starts is kept (#1384). The fork is
+# how far the fingers moved (#1592), a drop whose data comes after the next drag starts is kept (#1384), and on Wayland
+# a window can be given a maximum size, or a new minimum, once it is open (#1705). The fork is
 # `ShareX/gpui-fast`, branch `sharex`; `sharex/gpui-fast-linux/Cargo.toml` there is the package, versioned
 # `0.1.22+sharex.N`.
 # GPUI Fast's core crate (`gpui-fast` 0.1.22) with one ShareX change, `sharex/gpui-fast/Cargo.toml` in the same
 # repository, versioned `0.1.22+sharex.N`: a file drop counts as pointer input, so a drop after a key press is not lost
 # (#1441). Every platform builds it, Windows and macOS too, so it stays that one change.
-# GPUI Fast's Windows platform (`gpui-fast-windows` 0.1.22) with one ShareX change, `sharex/gpui-fast-windows/Cargo.toml`
-# in the same repository, versioned `0.1.22+sharex.N`: quitting frees the popup panels of windows still open, so ShareX
-# doesn't abort on exit after a menu was shown (#1720). The three entries name the same `rev`.
+# GPUI Fast's Windows crate (`gpui-fast-windows` 0.1.22) with one ShareX change, `sharex/gpui-fast-windows/Cargo.toml` in
+# the same repository, versioned `0.1.22+sharex.N`: quitting while a window that had shown a popup is still open no
+# longer aborts the app on exit (#1720). Windows only.
+# AccessKit's AT-SPI layer (`accesskit_atspi_common` 0.19.1, which GPUI Fast's Linux crate reaches through
+# `accesskit_unix`), `sharex/accesskit_atspi_common` in the same repository, versioned `0.19.1+sharex.N`: combo boxes and
+# submenus report their expanded state, and a combo box its value, to screen readers (#1226). Linux only.
+# All four entries name the same `rev`.
 # Move them to each new `gpui-fast` version (rebase the branch on the tag, one commit per patch). Drop a patch
-# when GPUI Fast has it; drop this whole entry once GPUI Fast fixes Zed's issue 66735, reports drops other than files and
+# when GPUI Fast (or AccessKit) has it; drop these entries once GPUI Fast fixes Zed's issue 66735, reports drops other than files and
 # reads file lists whole, has an outbound file drag on X11 that ShareX can start, reports X11 restore bounds, places
 # override-redirect windows exactly, activates with another process's token, counts file drops as pointer input,
-# honours `focus: false` on X11, sends relative pinch deltas, keeps a drop whose data comes after the next drag and
-# frees the popups of open windows when the Windows platform stops.
+# honours `focus: false` on X11, sends relative pinch deltas, keeps a drop whose data comes after the next drag, takes
+# size limits after a Wayland window opens and frees popups on quit, and AccessKit's AT-SPI layer has both states.
 [patch.crates-io]
 # ShareX's copy of GPUI Kit, with the patches in its PATCHES.md. The five crates move together, at one `rev`.
 gpui-kit = { git = "https://github.com/ShareX/gpui-kit", rev = "0b5d5a9a3f7efaa342d316a91a5d9fde47bfb60f" }
@@ -106,9 +111,10 @@ gpui-component = { git = "https://github.com/ShareX/gpui-kit", rev = "0b5d5a9a3f
 gpui-base = { git = "https://github.com/ShareX/gpui-kit", rev = "0b5d5a9a3f7efaa342d316a91a5d9fde47bfb60f" }
 gpui-component-macros = { git = "https://github.com/ShareX/gpui-kit", rev = "0b5d5a9a3f7efaa342d316a91a5d9fde47bfb60f" }
 gpui-kit-assets = { git = "https://github.com/ShareX/gpui-kit", rev = "0b5d5a9a3f7efaa342d316a91a5d9fde47bfb60f" }
-gpui-fast-linux = { git = "https://github.com/ShareX/gpui-fast", rev = "199f87a76fc09faccc0d829f2ebbee04668d4171" }
-gpui-fast = { git = "https://github.com/ShareX/gpui-fast", rev = "199f87a76fc09faccc0d829f2ebbee04668d4171" }
-gpui-fast-windows = { git = "https://github.com/ShareX/gpui-fast", rev = "199f87a76fc09faccc0d829f2ebbee04668d4171" }
+gpui-fast-linux = { git = "https://github.com/ShareX/gpui-fast", rev = "fc72cf9861fd0112d73d33a94ebeac0271311e0c" }
+gpui-fast = { git = "https://github.com/ShareX/gpui-fast", rev = "fc72cf9861fd0112d73d33a94ebeac0271311e0c" }
+gpui-fast-windows = { git = "https://github.com/ShareX/gpui-fast", rev = "fc72cf9861fd0112d73d33a94ebeac0271311e0c" }
+accesskit_atspi_common = { git = "https://github.com/ShareX/gpui-fast", rev = "fc72cf9861fd0112d73d33a94ebeac0271311e0c" }
 
 [profile.dev]
 # Keep workspace crates at opt-level 0 for fast incremental UI rebuilds; hot imaging/rendering workspace crates and

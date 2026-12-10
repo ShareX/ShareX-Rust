@@ -1059,7 +1059,7 @@ impl MainWindow {
                     match sharex_uploaders::s3::delete_object(&job, &settings, &key) {
                         Ok(()) => Some(()),
                         Err(e) => {
-                            log::error!("deleting {key} from Amazon S3 failed: {e}");
+                            log::error!("deleting {key} from Amazon S3 failed: {}", sharex_uploaders::http::log_line(&e));
                             None
                         }
                     }
