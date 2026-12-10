@@ -446,19 +446,12 @@ fn window_image(rect: PixelRect, task: &TaskSettings, screenshot: &Screenshot) -
     screenshot.crop(rect)
 }
 
-/// `CaptureWindow`'s result where the system keeps the window's own pixels (macOS, #1789): the window as it is in front,
-/// whatever covers it, over the screen's pixels where it is transparent (outside its rounded corners), with the cursor
-/// as the task says. Only the part on the screen, as [`window_image`]. `None` elsewhere, where the window was brought
-/// to the front and is cut out of the screenshot.
+/// `CaptureWindow`'s result where the system keeps the window's own pixels (macOS, #1789): the window as it shows in
+/// front, whatever covers it, with the cursor as the task says. Only the part on the screen, as [`window_image`].
+/// `None` elsewhere, where the window was brought to the front and is cut out of the screenshot.
 fn window_content(handle: u64, rect: PixelRect, task: &TaskSettings, screenshot: &Screenshot) -> Option<image::RgbaImage> {
     let rect = rect.intersect(&screenshot.bounds())?;
-    let content = sharex_capture::window_content(handle, rect)?;
-    // The screenshot has the cursor already; the window is drawn over it, so the cursor is drawn again on top.
-    let mut image = screenshot.crop(rect)?;
-    if image.dimensions() != content.dimensions() {
-        return None;
-    }
-    image::imageops::overlay(&mut image, &content, 0, 0);
+    let mut image = sharex_capture::window_content(handle, rect)?;
     if task.capture().show_cursor
         && let Some((cursor, (x, y))) = sharex_capture::cursor_image(Some(screenshot))
     {

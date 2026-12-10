@@ -935,15 +935,19 @@ pub fn restore_and_activate_window(handle: u64) -> (bool, bool) {
     }
 }
 
-/// The window `handle`'s own pixels in `rect` (desktop pixels), as they are with nothing over it: the window with its
-/// sheets, popovers and menus, transparent outside its rounded corners and where `rect` goes past it, at `rect`'s size
-/// (#1789). macOS only, where the Window Server keeps each window's image, so a window covered by another app's is
-/// still captured whole. `None` elsewhere, where the window is captured from the screen once
-/// [`restore_and_activate_window`] has brought it to the front, as ShareX does, or when the image can't be made.
+/// `rect` (desktop pixels) as the screen would show it with the window `handle` in front (#1789): the window with its
+/// sheets, popovers and menus and its shadow, over what is below it, opaque, without the cursor, at `rect`'s size.
+/// macOS only, where the Window Server keeps each window's image, so a window covered by another app's is still
+/// captured whole. `None` elsewhere, where the window is captured from the screen once [`restore_and_activate_window`]
+/// has brought it to the front, as ShareX does, or when the images can't be made.
 pub fn window_content(handle: u64, rect: PixelRect) -> Option<RgbaImage> {
     #[cfg(target_os = "macos")]
     {
-        sys::macos_capture::window_image(u32::try_from(handle).ok()?, rect, max_monitor_scale(), false)
+        let (id, scale) = (u32::try_from(handle).ok()?, max_monitor_scale());
+        let window = sys::macos_capture::window_image(id, rect, scale, true)?;
+        let mut image = sys::macos_capture::below_window_image(id, rect, scale)?;
+        image::imageops::overlay(&mut image, &window, 0, 0);
+        Some(image)
     }
     #[cfg(not(target_os = "macos"))]
     {

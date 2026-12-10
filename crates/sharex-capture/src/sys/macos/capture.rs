@@ -40,22 +40,21 @@ pub(crate) fn display_image(display_id: u32) -> Option<RgbaImage> {
 /// The window `window_id` (a `CGWindowID`) with its sheets, popovers and menus ([`window_with_attached`]) and nothing
 /// else, as it shows in `rect` (desktop pixels, `scale` per point), at that size with straight alpha. With `shadow`
 /// the window's shadow is drawn around it, else only the window. `None` when the image can't be made: the window is
-/// gone, or Screen Recording isn't allowed (the Window Server then gives only the desktop's own windows, so no image of
-/// this window).
+/// gone, or the image has nothing in it (without Screen Recording other apps' windows are listed but not drawn).
 ///
 /// [`window_with_attached`]: crate::sys::macos_windows::window_with_attached
 #[cfg(target_os = "macos")]
 #[allow(deprecated)]
 pub(crate) fn window_image(window_id: u32, rect: PixelRect, scale: f32, shadow: bool) -> Option<RgbaImage> {
     use crate::sys::macos_windows::{list, window_with_attached};
-    use objc2_core_foundation::{CFArray, CGPoint, CGRect, CGSize};
-    use objc2_core_graphics::{CGDataProvider, CGImage, CGImageAlphaInfo, CGWindowImageOption, CGWindowListCreateImageFromArray};
+    use objc2_core_foundation::CFArray;
+    use objc2_core_graphics::{CGWindowImageOption, CGWindowListCreateImageFromArray};
 
     if rect.width == 0 || rect.height == 0 {
         return None;
     }
     let rows = list()?;
-    // Not on screen: nothing of it to draw (and without Screen Recording no app window is listed).
+    // Not on screen: nothing of it to draw.
     if !rows.iter().any(|r| r.id == window_id) {
         return None;
     }
@@ -64,27 +63,99 @@ pub(crate) fn window_image(window_id: u32, rect: PixelRect, scale: f32, shadow: 
     // SAFETY: the window list function takes an array of `CGWindowID`s stored as the values themselves, so no
     // callbacks; `values` outlives the call that copies them.
     let array = unsafe { CFArray::new(None, values.as_mut_ptr(), values.len() as isize, std::ptr::null()) }?;
+    let create = |bounds, option| {
+        // SAFETY: `array` holds window ids, as the function expects.
+        unsafe { CGWindowListCreateImageFromArray(bounds, &array, option) }.and_then(|i| rgba(&i))
+    };
+    let image = if shadow {
+        create(cg_rect(rect, scale), CGWindowImageOption::BestResolution)?
+    } else {
+        // `BoundsIgnoreFraming` leaves the shadow out only of the bounds the Window Server works out itself
+        // (`CGRectNull`, as `screencapture -o` asks), so the corners have no shadow in them. Those bounds are the window's
+        // when nothing attached to it reaches outside it; otherwise `rect` is drawn as it is.
+        let null = objc2_core_foundation::CGRect::new(objc2_core_foundation::CGPoint::new(f64::INFINITY, f64::INFINITY), objc2_core_foundation::CGSize::ZERO);
+        let option = CGWindowImageOption::BestResolution | CGWindowImageOption::BoundsIgnoreFraming;
+        let own = create(null, option).filter(|i| fits(i.dimensions(), rect, scale));
+        match own {
+            Some(image) => image,
+            None => create(cg_rect(rect, scale), option)?,
+        }
+    };
+    if image.pixels().all(|p| p[3] == 0) {
+        return None;
+    }
+    Some(sized(image, rect))
+}
+
+/// What is under the window `window_id` in `rect` (desktop pixels): every on-screen window below it and the desktop,
+/// opaque, at `rect`'s size; the background a [`window_image`] is drawn over so that it shows as it does on the screen
+/// when it is in front. `None` when the image can't be made.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+pub(crate) fn below_window_image(window_id: u32, rect: PixelRect, scale: f32) -> Option<RgbaImage> {
+    use objc2_core_graphics::{CGWindowImageOption, CGWindowListCreateImage, CGWindowListOption};
+
+    if rect.width == 0 || rect.height == 0 {
+        return None;
+    }
+    let cg_image = CGWindowListCreateImage(cg_rect(rect, scale), CGWindowListOption::OptionOnScreenBelowWindow, window_id, CGWindowImageOption::BestResolution)?;
+    let mut image = rgba(&cg_image)?;
+    // Nothing is under the desktop's own pixels; any gap (off every monitor) is black, as a screenshot's.
+    for p in image.pixels_mut() {
+        p[3] = 255;
+    }
+    Some(sized(image, rect))
+}
+
+/// `rect` (desktop pixels) as a rectangle of global points.
+#[cfg(target_os = "macos")]
+fn cg_rect(rect: PixelRect, scale: f32) -> objc2_core_foundation::CGRect {
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
     let (x, y, w, h) = to_points(rect, scale);
-    let bounds = CGRect { origin: CGPoint { x, y }, size: CGSize { width: w, height: h } };
-    let mut option = CGWindowImageOption::BestResolution;
-    if !shadow {
-        option |= CGWindowImageOption::BoundsIgnoreFraming;
+    CGRect::new(CGPoint::new(x, y), CGSize::new(w, h))
+}
+
+/// A Window Server image as straight-alpha RGBA. `None` unless it is the 8-bit, 32-bit-per-pixel BGRA the Window Server
+/// gives (`display_image` reads the same).
+#[cfg(target_os = "macos")]
+fn rgba(cg_image: &objc2_core_graphics::CGImage) -> Option<RgbaImage> {
+    use objc2_core_graphics::{CGDataProvider, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo};
+
+    let image = Some(cg_image);
+    let order = CGImage::byte_order_info(image);
+    if CGImage::bits_per_pixel(image) != 32 || CGImage::bits_per_component(image) != 8 || !(order == CGImageByteOrderInfo::Order32Little || order == CGImageByteOrderInfo::OrderDefault) {
+        log::debug!("window image in an unexpected format: {} bits per pixel, byte order {order:?}", CGImage::bits_per_pixel(image));
+        return None;
     }
-    // SAFETY: `array` holds window ids, as the function expects.
-    let cg_image = unsafe { CGWindowListCreateImageFromArray(bounds, &array, option) }?;
-    let (width, height) = (CGImage::width(Some(&cg_image)), CGImage::height(Some(&cg_image)));
-    let provider = CGImage::data_provider(Some(&cg_image));
+    let provider = CGImage::data_provider(image);
     let data = CGDataProvider::data(provider.as_deref())?.to_vec();
-    let mut image = to_rgba(&data, width, height, CGImage::bytes_per_row(Some(&cg_image)))?;
-    let alpha = CGImage::alpha_info(Some(&cg_image));
+    let mut rgba = to_rgba(&data, CGImage::width(image), CGImage::height(image), CGImage::bytes_per_row(image))?;
+    let alpha = CGImage::alpha_info(image);
     if alpha == CGImageAlphaInfo::PremultipliedFirst || alpha == CGImageAlphaInfo::PremultipliedLast {
-        unpremultiply(&mut image);
+        unpremultiply(&mut rgba);
     }
-    if image.dimensions() != (rect.width, rect.height) {
-        // A window on a monitor of a lower scale than the largest comes at that monitor's resolution.
-        image = image::imageops::resize(&image, rect.width, rect.height, image::imageops::FilterType::Triangle);
+    Some(rgba)
+}
+
+/// Whether an image of `dimensions` covers `rect` (desktop pixels, `scale` per point): its size, or the size of its
+/// points at another monitor's scale (a window on a monitor of a lower scale than the largest comes at that one's).
+fn fits(dimensions: (u32, u32), rect: PixelRect, scale: f32) -> bool {
+    let (_, _, w, h) = to_points(rect, scale);
+    if dimensions.0 == 0 || dimensions.1 == 0 || w <= 0.0 || h <= 0.0 {
+        return false;
     }
-    Some(image)
+    // The same number of pixels per point both ways, within a pixel's rounding.
+    let per_point = f64::from(dimensions.0) / w;
+    (f64::from(dimensions.1) - h * per_point).abs() <= 1.0
+}
+
+/// `image` at `rect`'s size: a window on a monitor of a lower scale than the largest comes at that monitor's resolution.
+fn sized(image: RgbaImage, rect: PixelRect) -> RgbaImage {
+    if image.dimensions() == (rect.width, rect.height) {
+        image
+    } else {
+        image::imageops::resize(&image, rect.width, rect.height, image::imageops::FilterType::Triangle)
+    }
 }
 
 /// How far a window's shadow may reach past its bounds, in points: estimated, not measured (an active window's
@@ -159,6 +230,26 @@ mod tests {
         // Opaque stays; half covered doubles (64 * 255 / 128 = 127.5, rounded up); transparent is transparent black; a
         // colour over its alpha (noise from rounding) is kept at white.
         assert_eq!(image.as_raw(), &[10, 20, 30, 255, 128, 64, 0, 128, 0, 0, 0, 0, 255, 255, 255, 1]);
+    }
+
+    #[test]
+    fn an_image_fits_a_rectangle_at_any_scale_with_the_same_proportions() {
+        let rect = PixelRect { x: 0, y: 0, width: 1206, height: 1010 };
+        // At the desktop's 2x, and at a 1x monitor's resolution.
+        assert!(fits((1206, 1010), rect, 2.0));
+        assert!(fits((603, 505), rect, 2.0));
+        // A menu reaching out of the window makes the Window Server's own bounds bigger: not the window's.
+        assert!(!fits((1206, 1300), rect, 2.0));
+        assert!(!fits((1500, 1010), rect, 2.0));
+        assert!(!fits((0, 0), rect, 2.0));
+    }
+
+    #[test]
+    fn a_smaller_image_is_resized_to_the_rectangle() {
+        let rect = PixelRect { x: 5, y: 5, width: 4, height: 2 };
+        assert_eq!(sized(RgbaImage::new(2, 1), rect).dimensions(), (4, 2));
+        let same = RgbaImage::from_pixel(4, 2, image::Rgba([1, 2, 3, 4]));
+        assert_eq!(sized(same.clone(), rect), same);
     }
 
     #[test]
