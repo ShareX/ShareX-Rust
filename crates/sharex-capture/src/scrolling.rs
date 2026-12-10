@@ -128,7 +128,8 @@ impl Stitcher {
         ignore_bottom_offset = ignore_bottom_offset.min(ignore_bottom_offset_max);
 
         // The last result row compared, `rect.Bottom - ignoreBottomOffset - 1` with the rectangle ending at the
-        // result's bottom.
+        // result's bottom. A frame that kept fewer rows of the last one than are left out here (a page-sized scroll,
+        // as Page down gives) has nothing to match and ends the capture, in C# too (#1793).
         let rect_bottom = result_height as isize - ignore_bottom_offset as isize - 1;
 
         let mut current_y = current_height as isize - 1;
@@ -717,6 +718,48 @@ mod tests {
         assert_eq!(down.2, wheel.2);
         assert_eq!(down.0, wheel.0);
         assert!(down.1 == wheel.1);
+    }
+
+    /// A document of `lines` nearly identical lines of text, 28 rows each (20 of text, 8 blank), that differ only in a
+    /// small block holding the line's number, as in the TextEdit and Notepad documents of #1793.
+    fn text_document(width: u32, lines: u32) -> RgbaImage {
+        RgbaImage::from_fn(width, lines * 28, |x, y| {
+            let (line, r) = (y / 28, y % 28);
+            let ink = r < 20 && (60..700).contains(&x) && (x / 3 + r) % 5 == 0;
+            let number = (4..16).contains(&r) && (52..106).contains(&x) && (line >> ((x - 52) / 6)) & 1 == 1;
+            if ink || number { Rgba([0, 0, 0, 255]) } else { Rgba([255, 255, 255, 255]) }
+        })
+    }
+
+    fn page_down(document: &RgbaImage, height: u32, step: u32) -> (ScrollingStatus, Option<RgbaImage>) {
+        let mut target = FakeTarget { page: document.clone(), top: 0, height, step, log: Vec::new() };
+        let options = ScrollingOptions {
+            start_delay: Duration::ZERO,
+            scroll_delay: Duration::ZERO,
+            scroll_method: ScrollMethod::PageDown,
+            ..Default::default()
+        };
+        run(&mut target, &options, &AtomicBool::new(false), |_| {})
+    }
+
+    /// Page down keeps only a line or two of the last page (#1793). The match is looked for above the bottom edge that
+    /// `combine` leaves out (at least 50 rows and a tenth of the frame, 84 here), so a page that moved further than
+    /// that has nothing to match and the capture fails after its first frame. C#'s `CombineImages` does the same: run
+    /// on the same frames of a Windows Edit control paged by 29 and by 28 of 30 lines, it also failed after the first
+    /// frame, and both stitched the whole document from a page step of 26 lines (10 Dec 2026). Nearly identical lines
+    /// don't change that, nor does a document of distinct lines.
+    #[test]
+    fn page_down_needs_more_overlap_than_the_left_out_bottom_edge_as_in_csharp() {
+        let document = text_document(900, 300);
+        let height = 30 * 28 + 2;
+        // 28 of 30 lines a page, as TextEdit pages: 58 rows overlap.
+        let (status, result) = page_down(&document, height, 28 * 28);
+        assert_eq!(status, ScrollingStatus::Failed);
+        assert_eq!(result.unwrap(), image::imageops::crop_imm(&document, 0, 0, 900, height).to_image());
+        // 26 of 30 lines: 114 rows overlap, more than the 84 left out, and the whole document is stitched.
+        let (status, result) = page_down(&document, height, 26 * 28);
+        assert_eq!(status, ScrollingStatus::Successful);
+        assert_eq!(result.unwrap(), document);
     }
 
     #[test]
