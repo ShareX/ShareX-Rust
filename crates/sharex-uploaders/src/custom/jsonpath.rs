@@ -793,7 +793,9 @@ fn regex_equals(input: &Value, pattern: &Value) -> Result<bool> {
         return Ok(false);
     };
     let delimiter = pattern.rfind('/').filter(|&d| d > 0).ok_or_else(|| format!("'{pattern}' is not a /regex/"))?;
-    let (text, flags) = (&pattern[1..delimiter], &pattern[delimiter + 1..]);
+    // Newtonsoft skips the first character whatever it is (`'é/'` is a quoted string, not a `/regex/`).
+    let first = pattern.chars().next().map_or(0, char::len_utf8);
+    let (text, flags) = (pattern.get(first..delimiter).unwrap_or(""), &pattern[delimiter + 1..]);
     let options = super::dotnet_regex::Options {
         ignore_case: flags.contains('i'),
         multiline: flags.contains('m'),
@@ -860,6 +862,13 @@ mod tests {
         assert_eq!(get(json, "$..g").unwrap().as_deref(), Some("deep"));
         assert_eq!(get(json, "a['b c'][-2]").unwrap().as_deref(), Some("1"));
         assert_eq!(get(json, "a.z").unwrap(), None);
+    }
+
+    #[test]
+    fn regex_filter_on_a_quoted_value() {
+        let json = r#"{"a":[{"n":"x"}]}"#;
+        assert_eq!(get(json, "a[?(@.n =~ 'éx/')].n").unwrap().as_deref(), Some("x"));
+        assert!(get(json, "a[?(@.n =~ 'x')].n").is_err());
     }
 
     #[test]
