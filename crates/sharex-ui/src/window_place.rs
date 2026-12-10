@@ -247,6 +247,30 @@ pub fn remembered_frame_position(window: &gpui::Window) -> Option<(i32, i32)> {
     remembered_position(window).or_else(|| crate::native::window_rect(window).map(|(x, y, _, _)| (x, y)))
 }
 
+/// [`placement_screens`] in the unit [`remembered_frame_position`] keeps a position in: on Windows the monitors'
+/// bounds in desktop pixels, as Avalonia's `Screen.Bounds` (GPUI gives each display's bounds divided by its scale), so a
+/// remembered frame position is checked against them at any scale; elsewhere as [`placement_screens`] gives them.
+pub fn frame_placement_screens(cx: &App) -> Vec<PlacementScreen> {
+    let mut screens = placement_screens(cx);
+    for screen in &mut screens {
+        // X11's monitors are already in desktop pixels.
+        if screen.target.monitor.is_some() {
+            continue;
+        }
+        let Some(display) = screen.target.display.and_then(|id| cx.find_display(id)) else { continue };
+        if let Some(m) = crate::sys::display_metrics(display.id(), display.visible_bounds()) {
+            screen.bounds = desktop_bounds(screen.bounds, m.scale);
+        }
+    }
+    screens
+}
+
+/// A display's bounds as GPUI gives them on Windows (desktop pixels divided by the display's `scale`) back in desktop
+/// pixels.
+fn desktop_bounds((x, y, w, h): (f32, f32, f32, f32), scale: f32) -> (f32, f32, f32, f32) {
+    ((x * scale).round(), (y * scale).round(), (w * scale).round(), (h * scale).round())
+}
+
 /// Bounds of client `size` for a window with the system's title bar that opens with its frame's top left corner at a
 /// remembered `location` (`WindowStartupLocation.Manual` and `Position`, as [`remembered_frame_position`] gives it), on
 /// the display `display_id`. On Windows that is in desktop pixels with the invisible resize border included, as
@@ -1086,6 +1110,15 @@ mod tests {
         // On no monitor: the primary one's working area.
         assert_eq!(fit_to_working_area(&UNEVEN, (9000, 0), (480, 1200), (0, 0)), Some(((9000, 30), 1050)));
         assert_eq!(fit_to_working_area(&[], (0, 0), (480, 1200), (0, 0)), None);
+    }
+
+    #[test]
+    fn display_bounds_go_back_to_desktop_pixels() {
+        // 1920x1080 at 150% is 1280x720 in GPUI; a frame saved at (1400,100) desktop pixels is on it.
+        assert_eq!(desktop_bounds((0.0, 0.0, 1280.0, 720.0), 1.5), (0.0, 0.0, 1920.0, 1080.0));
+        // A second monitor right of it at 125%: GPUI's origin is divided by that monitor's scale too.
+        assert_eq!(desktop_bounds((1536.0, 0.0, 2048.0, 1152.0), 1.25), (1920.0, 0.0, 2560.0, 1440.0));
+        assert_eq!(desktop_bounds((10.0, 20.0, 800.0, 600.0), 1.0), (10.0, 20.0, 800.0, 600.0));
     }
 
     #[test]

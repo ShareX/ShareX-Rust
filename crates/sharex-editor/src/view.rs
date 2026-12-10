@@ -2533,7 +2533,8 @@ impl EditorView {
     /// `QueueAutoSize`: tries to size the window to the image on the next frames, `retries` more times while it can't
     /// be measured yet.
     fn queue_auto_size(&mut self, retries: u32, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.window_state.auto_size_pending {
+        // Under the start screen there is no image yet; loading one closes it and queues this again.
+        if !self.window_state.auto_size_pending || matches!(self.modal, Some(Modal::StartScreen(_))) {
             return;
         }
         cx.on_next_frame(window, move |v: &mut Self, window, cx| {

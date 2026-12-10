@@ -50,8 +50,8 @@ pub fn blank_image() -> image::RgbaImage {
 /// remembered frame position, and maximized there before it is mapped (#1248). Wayland doesn't let a window place
 /// itself, so only the size and the maximized state apply there. Without a screen, the primary display.
 fn editor_window_options(options: &EditorOptions, screen: Option<TargetScreen>, cx: &App) -> (WindowOptions, window_state::OpenState) {
-    // GPUI's displays, or the monitors on X11, where GPUI has one display for all of them.
-    let screens = sharex_ui::window_place::placement_screens(cx);
+    // The screens in the unit the position is remembered in (desktop pixels on Windows and X11).
+    let screens = sharex_ui::window_place::frame_placement_screens(cx);
     let rects: Vec<_> = screens.iter().map(|s| s.bounds).collect();
     let target = screen.and_then(|t| screens.iter().position(|s| s.target.is(t)));
     let state = window_state::open_state(options, &rects, target);
