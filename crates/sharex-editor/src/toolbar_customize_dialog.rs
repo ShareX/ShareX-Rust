@@ -436,9 +436,10 @@ impl ToolbarCustomizationDialog {
                     div()
                         .id(("spacer-grip", index))
                         .absolute()
-                        // Against the right of the slot's content, inside its border, shrunk with the row.
-                        .right(px(SLOT_BORDER))
-                        .top(px(SLOT_BORDER + shrunk(top - SLOT_BORDER, scale)))
+                        // Against the right of the slot's content, shrunk with the row. An absolute child is placed
+                        // from inside its parent's border, so the border is taken off `grip_bounds`.
+                        .right(px(0.0))
+                        .top(px(shrunk(top - SLOT_BORDER, scale)))
                         .w(px(shrunk(right - left, scale)))
                         .h(px(shrunk(bottom - top, scale)))
                         .rounded(px(2.0))
