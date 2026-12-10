@@ -743,8 +743,9 @@ mod tests {
     }
 
     /// Page down keeps only a line or two of the last page (#1793). The match is looked for above the bottom edge that
-    /// `combine` leaves out (at least 50 rows and a tenth of the frame, 84 here), so a page that moved further than
-    /// that has nothing to match and the capture fails after its first frame. C#'s `CombineImages` does the same: run
+    /// `combine` leaves out (the larger of 50 rows and a tenth of the frame, 84 here, and 98 once the 14 rows that end
+    /// every frame alike are added), so a page that keeps fewer rows of the last one than that has nothing to match and
+    /// the capture fails after its first frame. C#'s `CombineImages` does the same: run
     /// on the same frames of a Windows Edit control paged by 29 and by 28 of 30 lines, it also failed after the first
     /// frame, and both stitched the whole document from a page step of 26 lines (10 Dec 2026). Nearly identical lines
     /// don't change that, nor does a document of distinct lines.
@@ -756,7 +757,7 @@ mod tests {
         let (status, result) = page_down(&document, height, 28 * 28);
         assert_eq!(status, ScrollingStatus::Failed);
         assert_eq!(result.unwrap(), image::imageops::crop_imm(&document, 0, 0, 900, height).to_image());
-        // 26 of 30 lines: 114 rows overlap, more than the 84 left out, and the whole document is stitched.
+        // 26 of 30 lines: 114 rows overlap, more than the 98 left out, and the whole document is stitched.
         let (status, result) = page_down(&document, height, 26 * 28);
         assert_eq!(status, ScrollingStatus::Successful);
         assert_eq!(result.unwrap(), document);
