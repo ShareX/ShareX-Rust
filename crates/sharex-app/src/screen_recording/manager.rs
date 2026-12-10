@@ -6,19 +6,17 @@ use super::record_window::{
 };
 use super::setup_bar::{self, ScreenRecorderBarWindow};
 use crate::state::AppState;
-use crate::tasks::TaskItem;
 use gpui::{App, Global, WindowHandle};
 use sharex_core::drawing::DRect;
 use sharex_core::enums::{FFmpegVideoCodec, ScreenRecordOutput, ScreenRecordStartMethod};
 use sharex_core::settings::{FFmpegOptions, TaskSettings, TaskSettingsCapture};
 use sharex_core::task_helpers::{self, TaskMetadata};
-use sharex_core::{AfterCaptureTasks, TaskJob, TaskStatus};
+use sharex_core::AfterCaptureTasks;
 use sharex_l10n::{main as m, tr};
 use sharex_record::{
     PixelRect, RecorderBackend, RecorderCallbacks, RecordingOptions, RecordingResult,
     RecordingTarget,
 };
-use sharex_uploaders::DataKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -1217,7 +1215,7 @@ fn finish_after_quick_task_menu(
                 cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
                 if let Some((task, custom_name)) = result {
                     let final_path = maybe_rename_recording(path, &custom_name);
-                    run_file_job_task(final_path, metadata, task, cx);
+                    crate::tasks::run_file_job(final_path, metadata, task, cx);
                 }
             },
             cx,
@@ -1225,7 +1223,7 @@ fn finish_after_quick_task_menu(
         return;
     }
     cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::Idle;
-    run_file_job_task(path, metadata, task, cx);
+    crate::tasks::run_file_job(path, metadata, task, cx);
 }
 
 /// Renames `path` in-place when the user typed a different stem in `AfterCaptureWindow`
@@ -1261,108 +1259,6 @@ pub fn maybe_rename_recording(path: PathBuf, custom_file_name: &str) -> PathBuf 
             path
         }
     }
-}
-
-/// Runs the post-recording file jobs, task list entry, upload, history, and toast notification
-/// (`WorkerTask.CreateFileJobTask`).
-fn run_file_job_task(
-    path: PathBuf,
-    metadata: TaskMetadata,
-    task: TaskSettings,
-    cx: &mut App,
-) {
-    let jobs = task.after_capture_job;
-    if jobs.contains(AfterCaptureTasks::CopyFileToClipboard) {
-        let _ = crate::tasks::copy_file(&path);
-    } else if jobs.contains(AfterCaptureTasks::CopyFilePathToClipboard) {
-        let _ = crate::tasks::copy_text(&path.to_string_lossy());
-    } else if jobs.contains(AfterCaptureTasks::CopyFolderPathToClipboard) {
-        let _ = crate::tasks::copy_text(
-            &path
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        );
-    }
-    if jobs.contains(AfterCaptureTasks::ShowInExplorer) {
-        crate::tasks::show_in_explorer(&path);
-    }
-
-    let kind = crate::upload_jobs::find_data_type(&path, &task);
-    let file_name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let id = {
-        let state = AppState::get_mut(cx);
-        let id = state.next_task_id;
-        state.next_task_id += 1;
-        id
-    };
-
-    let item = TaskItem {
-        id,
-        file_name,
-        file_path: Some(path.clone()),
-        url: None,
-        status: TaskStatus::Completed,
-        error: None,
-        image: None,
-        thumbnail_file: None,
-        started: chrono::Local::now(),
-        data_kind: kind,
-        host: String::new(),
-        thumbnail_url: None,
-        deletion_url: None,
-        shortened_url: None,
-        progress: None,
-        upload_cancel: None,
-        downloading: false,
-        upload_result: None,
-    };
-
-    // Disable upload is `upload::start`'s check (`IsUploadAllowed`), which also shows the message. Checking the
-    // setting here would skip that box, and would still upload when only the system policy is on.
-    let uploads = jobs.contains(AfterCaptureTasks::UploadImageToHost);
-    AppState::get_mut(cx).tasks.push(item.clone());
-
-    if uploads {
-        match std::fs::read(&path) {
-            Ok(bytes) => {
-                crate::upload::start(
-                    item.id,
-                    crate::upload::Payload::Data(kind, Arc::from(bytes)),
-                    TaskJob::Job,
-                    task,
-                    Some(path),
-                    metadata,
-                    cx,
-                );
-                return;
-            }
-            Err(e) => {
-                log::error!("reading completed recording {} failed: {e}", path.display());
-            }
-        }
-    }
-
-    let history_kind = match kind {
-        DataKind::Image => "Image",
-        DataKind::Text => "Text",
-        DataKind::File => "File",
-    };
-    crate::tasks::add_to_history(&item, history_kind, "", &metadata, cx);
-    crate::main_window::refresh(cx);
-
-    let general = task.general();
-    let text = path.to_string_lossy().into_owned();
-    let result = crate::notification::TaskResult {
-        text,
-        url: None,
-        file_path: Some(path),
-        image: None,
-    };
-    crate::notification::show_task_completed(&general, result, cx);
 }
 
 #[cfg(test)]

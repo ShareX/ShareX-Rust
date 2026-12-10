@@ -693,6 +693,78 @@ pub(crate) fn file_upload_jobs(path: PathBuf, task: TaskSettings, is_image: bool
     .detach();
 }
 
+/// `WorkerTask.CreateFileJobTask` for a file ShareX made itself (a screen recording). The task is listed as working
+/// while the file jobs run ([`file_upload_jobs`]: the active actions, then copy, show in the folder, and Analyze image
+/// and Scan QR code for an image). Then it uploads the file, or adds it to the history and notifies, with the
+/// TaskCompleted sound, when nothing is uploaded. A missing action result file stops the task, as in `DoFileJobs`.
+pub(crate) fn run_file_job(path: PathBuf, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+    let kind = crate::upload_jobs::find_data_type(&path, &task);
+    let id = {
+        let state = AppState::get_mut(cx);
+        let id = state.next_task_id;
+        state.next_task_id += 1;
+        id
+    };
+    let item = TaskItem {
+        id,
+        file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        file_path: Some(path.clone()),
+        url: None,
+        status: TaskStatus::Working,
+        error: None,
+        image: None,
+        thumbnail_file: None,
+        started: chrono::Local::now(),
+        data_kind: kind,
+        host: String::new(),
+        thumbnail_url: None,
+        deletion_url: None,
+        shortened_url: None,
+        progress: None,
+        upload_cancel: None,
+        downloading: false,
+        upload_result: None,
+    };
+    list_task(&item, cx);
+    let is_image = kind == sharex_uploaders::DataKind::Image;
+    file_upload_jobs(path, task.clone(), is_image, cx, move |path, cx| {
+        if !still_listed(item.id, cx) {
+            return;
+        }
+        let mut item = item;
+        let Some(path) = path else {
+            return stop_task(item, "an action's result file does not exist", cx);
+        };
+        if item.file_path.as_deref() != Some(path.as_path()) {
+            // `ChangeFileNameExtension`: the task keeps its name with the new file's extension.
+            let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+            item.file_name = Path::new(&item.file_name).with_extension(ext).to_string_lossy().into_owned();
+            item.file_path = Some(path.clone());
+        }
+        item.status = TaskStatus::Completed;
+        list_task(&item, cx);
+        // Disable upload is `upload::start`'s check (`IsUploadAllowed`), which also shows the message.
+        if task.after_capture_job.contains(AfterCaptureTasks::UploadImageToHost) {
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    let payload = crate::upload::Payload::Data(kind, Arc::from(bytes));
+                    return crate::upload::start(item.id, payload, TaskJob::Job, task, Some(path), metadata, cx);
+                }
+                Err(e) => log::error!("reading {} to upload it failed: {e}", path.display()),
+            }
+        }
+        let history_kind = match kind {
+            sharex_uploaders::DataKind::Image => "Image",
+            sharex_uploaders::DataKind::Text => "Text",
+            sharex_uploaders::DataKind::File => "File",
+        };
+        add_to_history(&item, history_kind, "", &metadata, cx);
+        notify_capture_done(&item, &task, cx);
+        crate::main_window::refresh(cx);
+        task_completed(cx);
+    });
+}
+
 /// `StopRequested`: the task ends stopped, without uploading or reaching the history.
 fn stop_task(mut item: TaskItem, reason: &str, cx: &mut App) {
     log::warn!("task stopped: {reason}");
