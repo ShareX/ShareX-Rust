@@ -318,8 +318,8 @@ impl Translator<'_> {
     fn group(&mut self) -> Result<()> {
         if self.peek(1) != Some('?') {
             self.i += 1;
-            self.push_frame();
             if self.flags.explicit_capture {
+                self.push_frame();
                 self.text("(?:");
             } else {
                 self.groups.push(None);
