@@ -30,18 +30,20 @@ touched. States: `not started`, `in progress`, `working`, `checked` (compared ag
 
 ## Completion by platform
 
-From the Windows, Linux and macOS columns of [FEATURES.md](FEATURES.md), up to 247 rows per platform (n/a and Not planned left out).
+From the Windows, Linux and macOS columns of [FEATURES.md](FEATURES.md), up to 228 rows per platform (n/a, Not planned and Deferred left out).
 **Verified** counts Done as 1 and Partial as a half: a platform only says Done after the feature was run and works on
 it (AGENTS.md §5). **Built** also counts Not checked, which is code that exists but has not been run on that
-platform yet. Regenerate the rows with `scripts/feature-completion.py` and update the date when you change FEATURES.md.
+platform yet. **Deferred** cells are the uploader checks, which need live accounts and outside services: they are not
+run during development and get picked up outside of it (10 Dec 2026), so they are counted on their own and left out of
+the percentages. Regenerate the rows with `scripts/feature-completion.py` and update the date when you change FEATURES.md.
 
-| Platform | Verified | Built | Done | Partial | Not checked | Not started | Rows |
-|---|---|---|---|---|---|---|---|
-| Windows | 91% | 100% | 222 | 5 | 20 | 0 | 247 |
-| Linux | 70% | 100% | 133 | 75 | 35 | 1 | 244 |
-| macOS | 87% | 99% | 203 | 18 | 19 | 3 | 243 |
+| Platform | Verified | Built | Done | Partial | Not checked | Not started | Deferred | Rows |
+|---|---|---|---|---|---|---|---|---|
+| Windows | 98% | 100% | 222 | 5 | 1 | 0 | 19 | 228 |
+| Linux | 78% | 100% | 133 | 71 | 10 | 1 | 29 | 215 |
+| macOS | 95% | 99% | 203 | 15 | 0 | 3 | 22 | 221 |
 
-Counted on 2026-12-07. Linux rows are now compared with the C# app's cross-platform build (ShareX/ShareX `cross-platform`)
+Counted on 2026-12-10. Linux rows are now compared with the C# app's cross-platform build (ShareX/ShareX `cross-platform`)
 running on Linux, so far only on Hyprland (Wayland, 125%); X11, GNOME and KDE are not checked. The Image Editor is the
 first section compared. The layer-shell overlays, toast, screen recording and S3 upload were also checked by hand on
 Hyprland, and FEATURES.md notes which rows were compared with the reference. Linux rows marked "works on headless sway,
