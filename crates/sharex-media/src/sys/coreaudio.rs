@@ -1,5 +1,5 @@
 //! Sound output on macOS through an Audio Queue (AudioToolbox), the system's own playback queue: the same small
-//! interface as PulseAudio's simple API on Linux (`pulse.rs`), a stream that takes interleaved 32-bit floats,
+//! interface as PulseAudio on Linux (`pulse.rs`), a stream that takes interleaved 32-bit floats,
 //! blocks while it holds enough, and says how late the sound is.
 //!
 //! The queue calls back on a thread of its own when it has played a buffer; the buffer goes back to a pool that

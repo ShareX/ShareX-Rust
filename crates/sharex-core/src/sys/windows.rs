@@ -453,6 +453,14 @@ fn ends_with_ignore_case(text: &str, suffix: &str) -> bool {
     text.len() >= suffix.len() && text.is_char_boundary(start) && text[start..].eq_ignore_ascii_case(suffix)
 }
 
+/// `ColorTranslator.COLORREFToARGB(GetSysColor(index))`: opaque, as .NET makes it.
+pub fn system_color(index: i32) -> u32 {
+    // SAFETY: `GetSysColor` takes any index and returns 0 for one it does not know.
+    let bgr = unsafe { windows_sys::Win32::Graphics::Gdi::GetSysColor(index as _) };
+    let (r, g, b) = (bgr & 0xFF, (bgr >> 8) & 0xFF, (bgr >> 16) & 0xFF);
+    0xFF00_0000 | (r << 16) | (g << 8) | b
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

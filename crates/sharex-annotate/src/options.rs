@@ -179,7 +179,8 @@ pub struct EditorOptions {
     pub background_image_path: String,
 
     pub recent_image_files: Vec<String>,
-    pub max_recent_image_files: usize,
+    /// `int` as in C#, so a hand-edited negative value reads; the list then keeps no files ([`Self::max_recent_files`]).
+    pub max_recent_image_files: i32,
     /// Effect ids of the effect browser's Recent group, newest first (`RecentEffects`).
     pub recent_effects: Vec<String>,
     /// Effect ids of the Favorites group, in the order they were added (`FavoriteEffects`).
@@ -462,6 +463,13 @@ impl ToolOptionVisibility {
 }
 
 impl EditorOptions {
+    /// How many recent image files the list keeps: `MaxRecentImageFiles`, with a negative value as none. C#'s
+    /// `AddRecentImageFile` puts the file first and then throws on a negative value (`RemoveRange` with a negative
+    /// index), so its list is never trimmed again; keeping none is the safe reading of a value only a hand edit makes.
+    pub fn max_recent_files(&self) -> usize {
+        usize::try_from(self.max_recent_image_files).unwrap_or(0)
+    }
+
     pub fn shadow_settings(&self) -> Shadow {
         Shadow {
             color: self.shadow_color,
@@ -694,6 +702,17 @@ mod tests {
         assert_eq!(o.arrow_style, ArrowStyle::Modern);
         assert_eq!(o.step_type, StepType::UppercaseRoman);
         assert_eq!(o.text_font_size, 48.0);
+    }
+
+    #[test]
+    fn a_negative_max_recent_image_files_reads_and_keeps_none() {
+        let o: EditorOptions = serde_json::from_str(r#"{"MaxRecentImageFiles":-3,"RecentImageFiles":["a.png"]}"#).unwrap();
+        assert_eq!(o.max_recent_image_files, -3);
+        assert_eq!(o.max_recent_files(), 0);
+        assert_eq!(o.recent_image_files, ["a.png"]);
+        // The value is kept as written.
+        assert!(serde_json::to_string(&o).unwrap().contains(r#""MaxRecentImageFiles":-3"#));
+        assert_eq!(EditorOptions::default().max_recent_files(), 10);
     }
 
     #[test]

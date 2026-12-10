@@ -322,6 +322,19 @@ pub fn rename_no_replace(from: &std::path::Path, to: &std::path::Path) -> std::i
     }
 }
 
+/// The Windows system colour `index` (a `GetSysColor` index: `COLOR_HIGHLIGHT` is 13) as `0xAARRGGBB`, which is what
+/// .NET gives a system colour name on Windows (`KnownColorTable.GetSystemColorArgb`). `None` elsewhere: .NET on Linux
+/// and macOS has no system colours and uses fixed values, which the caller holds.
+pub fn system_color(index: i32) -> Option<u32> {
+    #[cfg(windows)]
+    return Some(windows::system_color(index));
+    #[cfg(not(windows))]
+    {
+        let _ = index;
+        None
+    }
+}
+
 /// Whether .NET would throw `FileNotFoundException` for `error` from a folder operation: Windows'
 /// `ERROR_FILE_NOT_FOUND`. On Linux and macOS .NET reports a missing path in a folder operation as
 /// `DirectoryNotFoundException`, so nothing counts there.

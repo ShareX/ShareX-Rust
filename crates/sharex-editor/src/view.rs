@@ -1768,7 +1768,6 @@ impl EditorView {
                         .border_color(hsla(p.border))
                         .rounded(px(4.0))
                         .p(px(8.0))
-                        .shadow(toolbar::popup_shadow())
                         .child(list),
                     )
                     // `popup-surface zoom-upward`: fades in while it rises 8px over 0.18 s.
@@ -2151,7 +2150,7 @@ impl Render for EditorView {
                 )
             })
             .children(self.effect_browser(&p, window, cx))
-            .children(self.notification_element(&p, cx))
+            .children(self.notification_element(&p, window.scale_factor(), cx))
             .children(self.context_menu_element(cx))
             .children(self.modal_element(cx))
     }
