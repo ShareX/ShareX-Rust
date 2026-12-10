@@ -357,14 +357,14 @@ fn load_candidates<T: Default>(
     let mut candidates = vec![path.to_path_buf(), with_suffix(path, ".temp")];
     if let (Some(folder), Some(name)) = (backup_folder, path.file_name()) {
         candidates.push(folder.join(name));
-        if let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) {
+        if let (Some(stem), Some(ext)) = (path.file_stem().map(|s| s.to_string_lossy().into_owned()), path.extension().map(|e| e.to_string_lossy().into_owned())) {
             if let Ok(entries) = std::fs::read_dir(folder) {
+                // `GetFiles(backupFolder, name + "-*")`, kept to the weekly backups' own names: the prefix alone also
+                // took another file's backups (`UploadersConfig-mypc.json`, which sorts after every date) and a
+                // `.temp` cut short.
                 let mut weekly: Vec<PathBuf> = entries
                     .filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| {
-                        p.file_name()
-                            .is_some_and(|n| n.to_string_lossy().starts_with(&format!("{stem}-")))
-                    })
+                    .filter(|p| p.file_name().is_some_and(|n| is_weekly_backup(&n.to_string_lossy(), &stem, &ext)))
                     .collect();
                 weekly.sort();
                 candidates.extend(weekly.pop());
@@ -389,6 +389,21 @@ fn load_candidates<T: Default>(
     }
     log::info!("settings not found, using defaults: {}", path.display());
     (T::default(), report)
+}
+
+/// Whether `name` is a weekly backup of `stem`.`ext` ([`backup_weekly`]): `{stem}-YYYY-MM-Www.{ext}`.
+fn is_weekly_backup(name: &str, stem: &str, ext: &str) -> bool {
+    let Some(date) = name.strip_prefix(stem).and_then(|n| n.strip_prefix('-')).and_then(|n| n.strip_suffix(ext)).and_then(|n| n.strip_suffix('.')) else {
+        return false;
+    };
+    let b = date.as_bytes();
+    b.len() == 11
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 => *c == b'-',
+            7 => *c == b'-',
+            8 => *c == b'W',
+            _ => c.is_ascii_digit(),
+        })
 }
 
 fn read<T>(path: &Path, parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>) -> anyhow::Result<Option<T>> {
@@ -556,6 +571,14 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_dated_backups_count_as_weekly() {
+        assert!(is_weekly_backup("UploadersConfig-2026-12-W50.json", "UploadersConfig", "json"));
+        assert!(!is_weekly_backup("UploadersConfig-mypc.json", "UploadersConfig", "json"));
+        assert!(!is_weekly_backup("UploadersConfig-mypc-2026-12-W50.json", "UploadersConfig", "json"));
+        assert!(!is_weekly_backup("UploadersConfig-2026-12-W50.json.temp", "UploadersConfig", "json"));
+    }
 
     #[test]
     fn either_the_json_key_or_the_policy_disables_the_update_check() {
