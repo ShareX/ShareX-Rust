@@ -202,9 +202,92 @@ pub fn xml_encode(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
 
+/// One URL for a log line, cut to its scheme and host. The userinfo, path and query string can hold a key or token
+/// (`?key=`, webhook and bot tokens in the path, `user:pass@`), and the log file ends up in bug reports. The port
+/// goes too, and text that is not `scheme://…` is replaced whole.
+pub fn redact_url(url: &str) -> String {
+    match url.find("://") {
+        Some(i) if i > 0 && url[..i].chars().all(is_scheme_char) => format!("{}://{}", &url[..i], redacted_authority(&url[i + 3..])),
+        _ if url.is_empty() => String::new(),
+        _ => "...".to_string(),
+    }
+}
+
+/// [`redact_url`] for every `scheme://` URL in free text, such as an error message: ureq's transport errors start
+/// with the full request URL. A URL ends at white space only, as a quote can be part of one.
+pub fn redact_urls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("://") {
+        out.push_str(&rest[..i + 3]);
+        let after = &rest[i + 3..];
+        let has_scheme = rest[..i].chars().next_back().is_some_and(is_scheme_char);
+        if !has_scheme {
+            rest = after;
+            continue;
+        }
+        let end = after.find(char::is_whitespace).unwrap_or(after.len());
+        out.push_str(&redacted_authority(&after[..end]));
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn is_scheme_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')
+}
+
+/// The host of what follows `scheme://`, and `/...` when anything came after it.
+fn redacted_authority(rest: &str) -> String {
+    let authority_end = rest.find(['/', '?', '#', '\\']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let host = match authority.rfind('@') {
+        Some(at) => &authority[at + 1..],
+        // A raw `/`, `?` or `#` in a password ends the authority early (`user:p/ss@host`): show no host at all.
+        None if authority.contains(':') && rest[authority_end..].contains('@') => "[redacted]",
+        None => authority,
+    };
+    let host = if host.starts_with('[') { host.split_inclusive(']').next().unwrap_or(host) } else { host.split(':').next().unwrap_or(host) };
+    if authority_end < rest.len() { format!("{host}/...") } else { host.to_string() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redact_url_keeps_only_scheme_and_host() {
+        assert_eq!(
+            redact_url("https://firebasedynamiclinks.googleapis.com/v1/shortLinks?key=AIza-SECRET&fields=shortLink"),
+            "https://firebasedynamiclinks.googleapis.com/..."
+        );
+        assert_eq!(redact_url("https://discord.com/api/webhooks/1/TOKEN"), "https://discord.com/...");
+        assert_eq!(redact_url("https://discord.com\\api\\webhooks\\1\\TOKEN"), "https://discord.com/...");
+        assert_eq!(redact_url("https://user:pass@example.com:8443/up"), "https://example.com/...");
+        assert_eq!(redact_url("https://user:pa'ss@h.test/TOKEN"), "https://h.test/...");
+        assert_eq!(redact_url("ftp://user:p/ss@host/x"), "ftp://[redacted]/...");
+        assert_eq!(redact_url("http://[::1]:8080/a?k=v"), "http://[::1]/...");
+        assert_eq!(redact_url("https://h.test/my folder/TOKEN"), "https://h.test/...");
+        assert_eq!(redact_url("https://example.com"), "https://example.com");
+        assert_eq!(redact_url("not a url?key=SECRET"), "...");
+        assert_eq!(redact_url(""), "");
+    }
+
+    #[test]
+    fn redact_urls_rewrites_urls_inside_error_text() {
+        // ureq's transport errors start with the full request URL.
+        assert_eq!(
+            redact_urls("https://x.test/a?key=SECRET: Connection Failed: Connect error: refused"),
+            "https://x.test/... Connection Failed: Connect error: refused"
+        );
+        assert_eq!(redact_urls("https://user:pa'ss@h.test/TOKEN: Connection Failed"), "https://h.test/... Connection Failed");
+        assert_eq!(redact_urls("https://h.test/a'b/TOKEN"), "https://h.test/...");
+        assert_eq!(redact_urls("é \"http://a.test/?t=1\" and HTTPS://b.test/p"), "é \"http://a.test/... and HTTPS://b.test/...");
+        assert_eq!(redact_urls("no url here :// at all"), "no url here :// at all");
+        assert_eq!(redact_urls("ends with https://"), "ends with https://");
+        assert_eq!(redact_urls(""), "");
+    }
 
     #[test]
     fn a_character_across_the_prefix_length_does_not_panic() {
