@@ -1111,7 +1111,6 @@ fn popup_surface(content: impl IntoElement, p: &sharex_theme::Palette) -> impl I
     .with_priority(1)
 }
 
-
 #[allow(clippy::too_many_arguments)]
 fn color_dropdown<H: ToolbarHost>(
     which: Popup,
