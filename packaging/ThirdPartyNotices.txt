@@ -782,7 +782,7 @@ gpui-fast-macros 0.1.22: Apache-2.0, https://github.com/longbridge/gpui-fast
 gpui-fast-platform 0.1.22: Apache-2.0, https://github.com/longbridge/gpui-fast
 gpui-fast-scheduler 0.1.22: Apache-2.0, https://github.com/longbridge/gpui-fast
 gpui-fast-wgpu 0.1.22: Apache-2.0, https://github.com/longbridge/gpui-fast
-gpui-fast-windows 0.1.22: Apache-2.0, https://github.com/longbridge/gpui-fast
+gpui-fast-windows 0.1.22+sharex.1: Apache-2.0, https://github.com/ShareX/gpui-fast
 gpui-kit 0.13.0+sharex.2: Apache-2.0, https://github.com/longbridge/gpui-kit
 gpui-kit-assets 0.13.0+sharex.2: Apache-2.0, https://github.com/longbridge/gpui-kit
 gpui-pre 0.3.16: Apache-2.0, https://github.com/zed-industries/zed
@@ -11227,7 +11227,7 @@ gpui-fast-macros 0.1.22 (LICENSE)
 gpui-fast-platform 0.1.22 (LICENSE)
 gpui-fast-scheduler 0.1.22 (LICENSE)
 gpui-fast-wgpu 0.1.22 (LICENSE)
-gpui-fast-windows 0.1.22 (LICENSE)
+gpui-fast-windows 0.1.22+sharex.1 (LICENSE)
 ================================================================================
 
 Copyright 2022 - 2025 Zed Industries, Inc.
