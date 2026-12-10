@@ -115,7 +115,9 @@ pub fn activate_with_token(window: &Window, token: &str) -> bool {
     }
 }
 
-/// Keeps a window above the others (`Topmost`). Like Avalonia, this does not activate it.
+/// Keeps a window above the others (`Topmost`). Like Avalonia, this does not activate it. On X11 as Avalonia's X11
+/// backend sets it (`_NET_WM_STATE_ABOVE`, #1658), which a window manager may ignore (i3 does). Wayland has no request
+/// for it, so there it does nothing.
 pub fn set_topmost(window: &mut Window, topmost: bool) {
     #[cfg(windows)]
     {
@@ -132,12 +134,10 @@ pub fn set_topmost(window: &mut Window, topmost: bool) {
     if !super::macos_window::set_topmost(window, topmost) {
         log::warn!("always on top: the window has no AppKit window yet");
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        // The Actions toolbar and a pinned image call this on every open; X11 keeps them above through
-        // `make_frameless` and `set_placed_topmost`, so this isn't worth a warning each time.
-        let _ = (window, topmost);
-        log::debug!("always on top is not supported on this platform yet");
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if !super::x11::set_topmost(window, topmost) {
+        // Wayland. The Actions toolbar and a pinned image call this on every open, so this isn't worth a warning.
+        log::debug!("always on top: Wayland has no request for it");
     }
 }
 
@@ -313,29 +313,27 @@ pub fn set_window_enabled(native_handle: isize, enabled: bool) -> bool {
     }
 }
 
-/// Takes a window off the taskbar (`ShowInTaskbar="False"`), by its native handle. GPUI gives every window
-/// `WS_EX_APPWINDOW`, which puts even an owned window there; a window without an owner also needs one
-/// ([`hidden_owner`]). The taskbar only reads the style when a window is shown, so a visible window's button is
-/// removed through the taskbar (`ITaskbarList::DeleteTab`) rather than by hiding and showing it again: this runs inside
-/// GPUI's `open_window`, where GPUI fails to draw a window shown again and to take in its activation (#1039). Only if
-/// that fails is it hidden and shown. Returns whether it was handled (Windows only; elsewhere a dialog's place there is
-/// up to the desktop).
-pub fn hide_from_taskbar(native_handle: isize) -> bool {
+/// Takes a window off the taskbar (`ShowInTaskbar="False"`). On Windows GPUI gives every window `WS_EX_APPWINDOW`,
+/// which puts even an owned window there; a window without an owner also needs one ([`hidden_owner`]). The taskbar only
+/// reads the style when a window is shown, so a visible window's button is removed through the taskbar
+/// (`ITaskbarList::DeleteTab`) rather than by hiding and showing it again: this runs inside GPUI's `open_window`, where
+/// GPUI fails to draw a window shown again and to take in its activation (#1039). Only if that fails is it hidden and
+/// shown. On X11 as Avalonia's X11 backend does it, with `_NET_WM_STATE_SKIP_TASKBAR` alone (#1658): the window stays
+/// on the pager. Returns whether it was handled (Windows and X11; macOS keeps the Dock entry (D048), and Wayland has no
+/// request for it).
+pub fn hide_from_taskbar(window: &Window) -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             GetWindowLongPtrW, IsWindowVisible, SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE, SW_HIDE, SW_SHOW, WS_EX_APPWINDOW,
         };
-        if native_handle == 0 {
-            return false;
-        }
-        let h = native_handle as HWND;
+        let Some(h) = hwnd(window) else { return false };
         unsafe {
             let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
             if ex & WS_EX_APPWINDOW != 0 {
                 let visible = IsWindowVisible(h) != 0;
                 SetWindowLongPtrW(h, GWL_EXSTYLE, (ex & !WS_EX_APPWINDOW) as isize);
-                if visible && !delete_taskbar_tab(native_handle) {
+                if visible && !delete_taskbar_tab(h as isize) {
                     ShowWindow(h, SW_HIDE);
                     ShowWindow(h, SW_SHOW);
                 }
@@ -343,9 +341,13 @@ pub fn hide_from_taskbar(native_handle: isize) -> bool {
         }
         true
     }
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
-        let _ = native_handle;
+        super::x11::skip_taskbar(window)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = window;
         false
     }
 }
@@ -723,16 +725,6 @@ pub fn transparent_windows() -> bool {
         return super::x11::compositing() != Some(false);
     }
     true
-}
-
-/// [`set_topmost`] for a window ShareX places itself ([`placed_window_rect`]), on X11 too (`_NET_WM_STATE_ABOVE`).
-/// [`set_topmost`] itself does nothing on X11, so the dialogs that ask for it keep the place in the stack D048 gives them.
-pub fn set_placed_topmost(window: &mut Window, topmost: bool) {
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    if super::x11::set_topmost(window, topmost) {
-        return;
-    }
-    set_topmost(window, topmost);
 }
 
 /// [`owner`] for a window ShareX places itself, so a window it owns stays above it: on X11 too, where [`owner`] is

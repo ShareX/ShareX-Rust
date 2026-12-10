@@ -468,7 +468,7 @@ fn change_topmost(bar: WindowHandle<ActionsToolbarWindow>, change: TopmostChange
         if topmost != view.topmost {
             view.topmost = topmost;
             // On X11 too (`_NET_WM_STATE_ABOVE`), where the bar is a window the window manager stacks.
-            sharex_ui::native::set_placed_topmost(window, topmost);
+            crate::platform::set_topmost(window, topmost);
         }
     });
 }
@@ -534,7 +534,8 @@ fn open(cx: &mut App) {
         // A plain popup without Windows 11's frame, activated (`Activate()`), where GPUI placed it.
         crate::platform::make_popup(window, true, None, topmost, cx);
         // On top, or at the normal level so other windows can cover it: on macOS the floating level, as after Stay
-        // on top is turned off and on again; on Windows `make_popup` above settles it after the update.
+        // on top is turned off and on again; on Windows `make_popup` above settles it after the update; on X11
+        // `_NET_WM_STATE_ABOVE`.
         crate::platform::set_topmost(window, topmost);
         // The same on X11 (nothing elsewhere), as Avalonia's X11 backend gives a window without decorations and
         // `ShowInTaskbar="False"`: no frame, off the taskbar and the pager, above the others only with Stay on top. Its

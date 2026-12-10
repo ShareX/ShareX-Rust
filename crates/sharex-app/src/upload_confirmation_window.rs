@@ -161,7 +161,7 @@ fn open_prompt(prompt: PendingPrompt, cx: &mut App) {
         if let Some(hidden) = sharex_ui::native::hidden_owner() {
             sharex_ui::native::set_owner(window, hidden);
         }
-        sharex_ui::native::hide_from_taskbar(sharex_ui::native::native_handle(window));
+        sharex_ui::native::hide_from_taskbar(window);
         crate::platform::set_topmost(window, true);
         window.activate_window();
         let view = cx.new(|cx| UploadConfirmationWindow::new(kind, for_window, window, cx));
