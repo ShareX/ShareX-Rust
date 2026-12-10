@@ -4,7 +4,8 @@
 //! diagnostic and keep screen and audio recording running.
 
 use super::audio::current_macos_version;
-use super::config::camera_resolution_dimensions;
+use super::config::{CaptureMedia, camera_resolution_dimensions};
+use super::permission::ensure_capture_access;
 use crate::{CameraCaptureInfo, CameraDevice, RecordingOptions};
 use anyhow::{Result, anyhow, bail};
 use dispatch2::{DispatchQueue, DispatchQueueAttr, DispatchRetained};
@@ -12,7 +13,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, define_class, msg_send};
 use objc2_av_foundation::{
-    AVAuthorizationStatus, AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceDiscoverySession,
+    AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceDiscoverySession,
     AVCaptureDeviceInput, AVCaptureDevicePosition, AVCaptureDeviceType,
     AVCaptureDeviceTypeBuiltInWideAngleCamera, AVCaptureDeviceTypeExternal,
     AVCaptureDeviceTypeExternalUnknown, AVCaptureOutput, AVCaptureSession,
@@ -170,13 +171,8 @@ impl MacCameraCapture {
         let media = unsafe { AVMediaTypeVideo }
             .ok_or_else(|| anyhow!("AVMediaTypeVideo is unavailable."))?;
 
-        let auth = unsafe { AVCaptureDevice::authorizationStatusForMediaType(media) };
-        if auth == AVAuthorizationStatus::Denied || auth == AVAuthorizationStatus::Restricted {
-            bail!(
-                "Camera permission is denied. Enable Camera access for ShareX in \
-                 System Settings -> Privacy & Security -> Camera."
-            );
-        }
+        // Ask before opening the device: macOS quits an app that opens the camera without permission (#1792).
+        ensure_capture_access(CaptureMedia::Camera)?;
 
         let device = if let Some(uid) = options
             .camera_device_id
