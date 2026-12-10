@@ -510,6 +510,8 @@ impl Render for HotkeySettingsWindow {
                                 // A duplicate keeps the task and its settings but not the hotkey.
                                 list.insert(s + 1, HotkeySettings { hotkey_info: HotkeyInfo::default(), ..h });
                                 v.selected = Some(s + 1);
+                                // The registrations go by index: the hotkeys below moved down one.
+                                hotkeys_changed(cx);
                             }
                         }
                         cx.notify();
@@ -522,6 +524,8 @@ impl Render for HotkeySettingsWindow {
                                     if let Some(s) = v.selected.filter(|s| *s > 0) {
                                         AppState::get_mut(cx).hotkeys.hotkeys.swap(s, s - 1);
                                         v.selected = Some(s - 1);
+                                        // The registrations go by index, so the two keys follow their tasks.
+                                        hotkeys_changed(cx);
                                         cx.notify();
                                     }
                                 })
@@ -536,6 +540,7 @@ impl Render for HotkeySettingsWindow {
                                     if let Some(s) = v.selected.filter(|s| s + 1 < len) {
                                         AppState::get_mut(cx).hotkeys.hotkeys.swap(s, s + 1);
                                         v.selected = Some(s + 1);
+                                        hotkeys_changed(cx);
                                         cx.notify();
                                     }
                                 })
