@@ -109,11 +109,13 @@ jobs:
           restore-keys: |
             onnxruntime-${{ runner.os }}-
 
-      # Only pushes to rust save the cache; pull requests restore it. A new prefix starts a cache for the updated ci profile.
+      # Only the whole-workspace runs on rust (nightly, or started by hand) save the cache; everything else restores it.
+      # A push builds only the packages it reaches, and a cache key is saved once, so a push could fill it with a few
+      # packages until the next lock change. A new prefix starts a cache for the updated ci profile.
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v2-ci
-          save-if: ${{ github.ref == 'refs/heads/rust' }}
+          save-if: ${{ github.ref == 'refs/heads/rust' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
 
       - name: Check third-party notices are current
         if: runner.os == 'Linux'
