@@ -2417,6 +2417,9 @@ impl RecorderBackend for FfmpegRecorder {
             return Ok(());
         }
         self.clock.pause();
+        // Paused before the segment ends: its process is taken either way, so a segment that ends with an error still
+        // leaves the recorder paused, and Resume starts the next one, instead of a stopped clock with no process.
+        self.paused = true;
         if let Some((proc, seg_path)) = self.active_process.take() {
             let summary = proc.finish(
                 true,
@@ -2426,7 +2429,6 @@ impl RecorderBackend for FfmpegRecorder {
             )?;
             self.keep_segment(summary, seg_path);
         }
-        self.paused = true;
         Ok(())
     }
 
