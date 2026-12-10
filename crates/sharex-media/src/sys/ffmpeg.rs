@@ -55,6 +55,12 @@ fn sound_overdue(waited: Duration, latency: f64) -> bool {
     waited.as_secs_f64() > SOUND_START_GRACE + believed_latency(latency)
 }
 
+/// Seconds of sound heard: what was `written` less what the output still holds before it is heard (its latency, or
+/// while draining, the time left). Not positive until the first sample is heard.
+fn heard(written: f64, held: f64) -> f64 {
+    written - held
+}
+
 /// How long to keep the output open after the last sample was written, so the sound it still holds is heard: its
 /// latency.
 fn drain_time(latency: f64) -> Duration {
@@ -567,7 +573,7 @@ impl Session {
         let sound_done = sound.map(|mut out| {
             // What the output reports before anything is written (on macOS the device's own latency, #1604); the
             // sound thread keeps it current.
-            clock.set_latency(out.latency());
+            clock.set_latency(believed_latency(out.latency()));
             let done = Arc::new(AtomicBool::new(false));
             let (source, stop, clock, gain, slot, flag, pictured) = (source.clone(), stop.clone(), clock.clone(), gain.clone(), audio_slot.clone(), done.clone(), pictured.clone());
             std::thread::spawn(move || {
@@ -683,6 +689,7 @@ fn play_sound(source: &Source, at: f64, mut out: Output, stop: &AtomicBool, pict
     let mut bytes = vec![0u8; AUDIO_CHUNK * channels * 4];
     let mut samples = vec![0f32; AUDIO_CHUNK * channels];
     let mut written = 0usize;
+    let mut broken = false;
     // FFmpeg starts decoding meanwhile; nothing is heard before the first picture is ready.
     while !pictured.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(2));
@@ -706,23 +713,37 @@ fn play_sound(source: &Source, at: f64, mut out: Output, stop: &AtomicBool, pict
         for (s, b) in samples.iter_mut().zip(bytes[..frames * channels * 4].as_chunks::<4>().0) {
             *s = f32::from_le_bytes(*b) * level;
         }
-        if stop.load(Ordering::Relaxed) || !out.write(&samples[..frames * channels]) {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if !out.write(&samples[..frames * channels]) {
+            broken = true;
             break;
         }
         written += frames;
-        let latency = out.latency();
+        let latency = believed_latency(out.latency());
         clock.set_latency(latency);
-        let heard = written as f64 / RATE as f64 - latency;
-        if heard > 0.0 {
-            clock.follow(at + heard);
+        let played = heard(written as f64 / RATE as f64, latency);
+        if played > 0.0 {
+            clock.follow(at + played);
         }
     }
     reap(slot);
-    if !stop.load(Ordering::Relaxed) {
-        // Let the last of the sound play out before the stream goes, checking for a pause meanwhile.
+    if !stop.load(Ordering::Relaxed) && !broken && written > 0 {
+        // Let the last of the sound play out before the stream goes, checking for a pause meanwhile. The clock goes on
+        // following what is heard: when less sound was left than the output's latency (a short clip, a seek near the
+        // end), none of it was heard before the last write.
         let until = Instant::now() + drain_time(out.latency());
-        while Instant::now() < until && !stop.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(10));
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let played = heard(written as f64 / RATE as f64, left.as_secs_f64());
+            if played > 0.0 {
+                clock.follow(at + played);
+            }
+            if left.is_zero() || stop.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(10)));
         }
     }
     if written == 0 && clock.now().is_none() {
@@ -934,9 +955,11 @@ mod tests {
         let ms = Duration::from_millis;
         assert!(!sound_overdue(ms(6400), 60.0));
         assert!(sound_overdue(ms(6600), 60.0));
-        assert!(sound_overdue(ms(6600), f64::INFINITY));
-        assert!(sound_overdue(ms(1600), f64::NAN));
-        assert!(sound_overdue(ms(1600), -3.0));
+        // Nonsense counts as no latency.
+        for nonsense in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN, -3.0] {
+            assert!(!sound_overdue(ms(1400), nonsense), "{nonsense}");
+            assert!(sound_overdue(ms(1600), nonsense), "{nonsense}");
+        }
     }
 
     #[test]
@@ -947,8 +970,21 @@ mod tests {
         // At most a few seconds, whatever the output says.
         assert_eq!(drain_time(60.0), Duration::from_secs_f64(MAX_OUTPUT_LATENCY));
         assert_eq!(drain_time(f64::INFINITY), Duration::ZERO);
+        assert_eq!(drain_time(f64::NEG_INFINITY), Duration::ZERO);
         assert_eq!(drain_time(f64::NAN), Duration::ZERO);
         assert_eq!(drain_time(-1.0), Duration::ZERO);
+    }
+
+    #[test]
+    fn the_sound_is_heard_through_the_drain() {
+        // 1.5 s written to a 2 s output: nothing heard by the last write...
+        assert!(heard(1.5, 2.0) <= 0.0);
+        // ...so draining carries on from there: with 2 s left it is where the last write left it, and the sound
+        // starts being heard half a second later and is all heard when the drain ends.
+        assert_eq!(heard(1.5, drain_time(2.0).as_secs_f64()), heard(1.5, 2.0));
+        assert!(heard(1.5, 1.6) < 0.0);
+        assert!(heard(1.5, 1.4) > 0.0);
+        assert_eq!(heard(1.5, 0.0), 1.5);
     }
 
     #[test]
