@@ -1,0 +1,11 @@
+ui:
+  MessageBox_Abort: "הפסק"
+  MessageBox_Cancel: "ביטול"
+  MessageBox_Continue: "המשך"
+  MessageBox_Ignore: "התעלם"
+  MessageBox_No: "לא"
+  MessageBox_OK: "אישור"
+  MessageBox_Retry: "נסה שוב"
+  MessageBox_Try_again: "נסה שוב"
+  MessageBox_Yes: "כן"
+  SettingsNavigation_Search_settings: "חיפוש בהגדרות"

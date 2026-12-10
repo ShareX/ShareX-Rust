@@ -1,0 +1,11 @@
+ui:
+  MessageBox_Abort: "中止"
+  MessageBox_Cancel: "取消"
+  MessageBox_Continue: "繼續"
+  MessageBox_Ignore: "忽略"
+  MessageBox_No: "否"
+  MessageBox_OK: "確定"
+  MessageBox_Retry: "重試"
+  MessageBox_Try_again: "再試一次"
+  MessageBox_Yes: "是"
+  SettingsNavigation_Search_settings: "搜尋設定"

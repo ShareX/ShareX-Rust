@@ -1,0 +1,11 @@
+ui:
+  MessageBox_Abort: "निरस्त करें"
+  MessageBox_Cancel: "रद्द करें"
+  MessageBox_Continue: "जारी रखें"
+  MessageBox_Ignore: "अनदेखा करें"
+  MessageBox_No: "नहीं"
+  MessageBox_OK: "ठीक है"
+  MessageBox_Retry: "पुनः प्रयास करें"
+  MessageBox_Try_again: "फिर से प्रयास करें"
+  MessageBox_Yes: "हाँ"
+  SettingsNavigation_Search_settings: "सेटिंग खोजें"

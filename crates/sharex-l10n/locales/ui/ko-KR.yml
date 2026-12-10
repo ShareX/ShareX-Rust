@@ -1,0 +1,11 @@
+ui:
+  MessageBox_Abort: "중단"
+  MessageBox_Cancel: "취소"
+  MessageBox_Continue: "계속"
+  MessageBox_Ignore: "무시"
+  MessageBox_No: "아니요"
+  MessageBox_OK: "확인"
+  MessageBox_Retry: "다시 시도"
+  MessageBox_Try_again: "다시 시도"
+  MessageBox_Yes: "네"
+  SettingsNavigation_Search_settings: "설정 검색"

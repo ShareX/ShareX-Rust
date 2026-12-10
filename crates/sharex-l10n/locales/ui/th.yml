@@ -1,0 +1,11 @@
+ui:
+  MessageBox_Abort: "หยุด"
+  MessageBox_Cancel: "ยกเลิก"
+  MessageBox_Continue: "ดำเนินการต่อ"
+  MessageBox_Ignore: "ละเว้น"
+  MessageBox_No: "ไม่"
+  MessageBox_OK: "ตกลง"
+  MessageBox_Retry: "ลองใหม่"
+  MessageBox_Try_again: "ลองอีกครั้ง"
+  MessageBox_Yes: "ใช่"
+  SettingsNavigation_Search_settings: "ค้นหา การตั้งค่า"

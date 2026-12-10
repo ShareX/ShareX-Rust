@@ -36,7 +36,7 @@ use gpui::{
     UnderlineStyle, WeakEntity, Window, WindowBounds, WindowOptions,
 };
 use sharex_icons::app as i;
-use sharex_l10n::{avalonia as a, tr, Key};
+use sharex_l10n::{ui as a, tr, Key};
 use sharex_theme::Rgba8;
 use std::cell::{Cell, RefCell};
 use std::ops::Range;

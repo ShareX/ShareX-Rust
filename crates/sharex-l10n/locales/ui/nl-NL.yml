@@ -1,0 +1,11 @@
+ui:
+  MessageBox_Abort: "Afbreken"
+  MessageBox_Cancel: "Annuleer"
+  MessageBox_Continue: "Doorgaan"
+  MessageBox_Ignore: "Negeren"
+  MessageBox_No: "Nee"
+  MessageBox_OK: "OK"
+  MessageBox_Retry: "Opnieuw"
+  MessageBox_Try_again: "Opnieuw proberen"
+  MessageBox_Yes: "Ja"
+  SettingsNavigation_Search_settings: "Instellingen doorzoeken"

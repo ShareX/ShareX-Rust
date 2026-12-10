@@ -1,0 +1,11 @@
+ui:
+  MessageBox_Abort: "Afbryd"
+  MessageBox_Cancel: "Annuller"
+  MessageBox_Continue: "Fortsæt"
+  MessageBox_Ignore: "Ignorer"
+  MessageBox_No: "Nej"
+  MessageBox_OK: "OK"
+  MessageBox_Retry: "Prøv igen"
+  MessageBox_Try_again: "Prøv igen"
+  MessageBox_Yes: "Ja"
+  SettingsNavigation_Search_settings: "Søg i indstillinger"

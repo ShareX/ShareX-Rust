@@ -1,0 +1,11 @@
+ui:
+  MessageBox_Abort: "Megszakítás"
+  MessageBox_Cancel: "Mégsem"
+  MessageBox_Continue: "Folytatás"
+  MessageBox_Ignore: "Kihagyás"
+  MessageBox_No: "Nem"
+  MessageBox_OK: "OK"
+  MessageBox_Retry: "Újra"
+  MessageBox_Try_again: "Újrapróbálkozás"
+  MessageBox_Yes: "Igen"
+  SettingsNavigation_Search_settings: "Keresés a beállítások között"

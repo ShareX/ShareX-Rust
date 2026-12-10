@@ -1,0 +1,11 @@
+ui:
+  MessageBox_Abort: "Anular"
+  MessageBox_Cancel: "Cancelar"
+  MessageBox_Continue: "Continuar"
+  MessageBox_Ignore: "Ignorar"
+  MessageBox_No: "Não"
+  MessageBox_OK: "OK"
+  MessageBox_Retry: "Repetir"
+  MessageBox_Try_again: "Tentar novamente"
+  MessageBox_Yes: "Sim"
+  SettingsNavigation_Search_settings: "Pesquisar nas configurações"

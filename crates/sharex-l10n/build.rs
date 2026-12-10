@@ -2,10 +2,10 @@
 //! mistake in one fails the build instead of showing English or a raw key at run time, and packs them into string
 //! tables.
 //!
-//! Each catalog becomes a module of `Key` constants named exactly like the RESX entries of the ShareX project it came
-//! from, so code can be cross-referenced with the original ShareX sources. Every language gets a table with one slot
-//! per key, and every catalog a sorted name table for lookups by name (enum descriptions: `AfterCaptureTasks_DoOCR`,
-//! and rust-i18n keys: `helpers.AfterCaptureTasks_DoOCR`).
+//! Each catalog becomes a module of `Key` constants named exactly like the RESX entries the strings came from, so code
+//! can be cross-referenced with the original ShareX sources. Every language gets a table with one slot per key, and
+//! every catalog a sorted name table for lookups by name (enum descriptions: `AfterCaptureTasks_DoOCR`, and rust-i18n
+//! keys: `helpers.AfterCaptureTasks_DoOCR`).
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -13,18 +13,23 @@ use std::{
     path::Path,
 };
 
-/// Rust module name and the ShareX project the catalog's strings came from (`<Project>/Localization/Strings.resx`).
+/// Rust module name and what the catalog holds: most began as the RESX catalog of a ShareX project
+/// (`<Project>/Localization/Strings.resx`).
 const CATALOGS: &[(&str, &str)] = &[
-    ("avalonia", "ShareX.Avalonia"),
-    ("helpers", "ShareX.HelpersLib"),
-    ("history", "ShareX.HistoryLib"),
-    ("image_editor", "ShareX.ImageEditor"),
-    ("image_effects", "ShareX.ImageEffectsLib"),
-    ("main", "ShareX"),
-    ("photo_editor", "ShareX.PhotoEditor"),
-    ("screen_capture", "ShareX.ScreenCaptureLib"),
-    ("tools", "ShareX.Tools"),
-    ("uploaders", "ShareX.UploadersLib"),
+    ("helpers", "Strings of `ShareX.HelpersLib/Localization`"),
+    ("history", "Strings of `ShareX.HistoryLib/Localization`"),
+    ("image_editor", "Strings of `ShareX.ImageEditor/Localization`"),
+    ("image_effects", "Strings of `ShareX.ImageEffectsLib/Localization`"),
+    ("main", "Strings of `ShareX/Localization`"),
+    ("photo_editor", "Strings of `ShareX.PhotoEditor/Localization`"),
+    ("screen_capture", "Strings of `ShareX.ScreenCaptureLib/Localization`"),
+    ("tools", "Strings of `ShareX.Tools/Localization`"),
+    (
+        "ui",
+        "Strings of the shared controls in `sharex-ui` (message box buttons, the scroll bar menu, settings search), from \
+         the C# app's own catalog (`ShareX.Avalonia/Localization`)",
+    ),
+    ("uploaders", "Strings of `ShareX.UploadersLib/Localization`"),
 ];
 
 /// The `{0}`, `{1:N2}` ... placeholders of a string: a translation must have the same ones as English, or
@@ -176,9 +181,9 @@ fn main() {
         CATALOGS.iter().map(|(c, _)| *c).collect::<Vec<_>>()
     ));
 
-    for (catalog_index, (catalog, project)) in CATALOGS.iter().enumerate() {
+    for (catalog_index, (catalog, about)) in CATALOGS.iter().enumerate() {
         out.push_str(&format!(
-            "/// Strings of `{project}/Localization`, in `locales/{catalog}/`.\n#[allow(non_upper_case_globals)]\npub mod {catalog} {{\n    use super::Key;\n    pub const CATALOG: usize = {catalog_index};\n"
+            "/// {about}, in `locales/{catalog}/`.\n#[allow(non_upper_case_globals)]\npub mod {catalog} {{\n    use super::Key;\n    pub const CATALOG: usize = {catalog_index};\n"
         ));
         for (index, (name, value)) in english[catalog].iter().enumerate() {
             let doc = value.replace('\n', " ").replace('\r', "");
