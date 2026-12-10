@@ -60,6 +60,8 @@ raw-window-handle = "0.6"
 # SIGINT, SIGTERM and SIGHUP as a stream, so a stopped ShareX can save and quit. Already in the build through
 # async-process.
 async-signal = "0.2"
+# Reads the signal stream, and on Linux runs the portal watch on its own thread (`block_on`). Already in the build
+# through ksni and async-io.
 futures-lite = "2"
 
 [target.'cfg(windows)'.dependencies]
@@ -131,9 +133,6 @@ ksni = { version = "0.3", default-features = false, features = ["async-io", "blo
 # (`org.freedesktop.portal.GlobalShortcuts`) from the XDG desktop portal. GPUI already builds this version with
 # `async-io` and `settings`; `global_shortcuts` adds no extra crates.
 ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings", "global_shortcuts"] }
-# Runs the portal watch on its own thread (`block_on`) and reads the signal stream. Already in the build through
-# ksni and async-io.
-futures-lite = "2"
 # Desktop notifications with ShareX's own icon (GPUI's system notification has no icon field). Already in the build
 # through GPUI, same version and features.
 notify-rust = "4"
