@@ -417,7 +417,8 @@ struct GlyphCase {
     ascent: u32,
     descent: u32,
     measure: u32,
-    face: Option<(String, String)>,
+    /// The face C# drew with on Linux: family name, `head` revision and [`Font::face_fingerprint`].
+    face: Option<(String, String, String)>,
 }
 
 fn glyph_cases() -> Vec<GlyphCase> {
@@ -435,7 +436,7 @@ fn glyph_cases_from(file: &str) -> Vec<GlyphCase> {
         .filter(|l| !l.is_empty())
         .map(|line| {
             let f: Vec<&str> = line.split('\t').collect();
-            assert!(f.len() == 21 || f.len() == 23, "fields in {line}");
+            assert!(f.len() == 21 || f.len() == 24, "fields in {line}");
             let values: Vec<f32> = f[14].split(',').map(bits).collect();
             let text = TextContent {
                 text: f[20].replace("\\n", "\n").replace("\\\\", "\\"),
@@ -463,7 +464,7 @@ fn glyph_cases_from(file: &str) -> Vec<GlyphCase> {
                 ascent: hex(f[17]),
                 descent: hex(f[18]),
                 measure: hex(f[19]),
-                face: (f.len() == 23).then(|| (f[21].to_string(), f[22].to_string())),
+                face: (f.len() == 24).then(|| (f[21].to_string(), f[22].to_string(), f[23].to_string())),
             }
         })
         .collect()
@@ -539,7 +540,7 @@ fn glyphs_render_as_csharp() {
 /// Glyphs drawn as C# draws them on Linux through Skia's FreeType backend (#943): `Part19`'s cases (built by
 /// `scripts/photo-editor-parity/linux`), each mode's hinting and advances, the 256 px path threshold, colours, tracking,
 /// vertical text, transforms that turn hinting off, faux styles and the families an Ubuntu desktop has. Compared on
-/// Linux only, for the cases whose face this machine matches to the same family and `head` revision C#'s did; C#
+/// Linux only, for the cases whose face this machine matches to the same family, `head` revision and tables C#'s did; C#
 /// bundles FreeType 2.13.2 and the core uses the system's, so cases may differ by the amounts
 /// [`freetype_version_tolerance`] lists. Layout (metrics and width) must match to the bit.
 #[test]
@@ -556,7 +557,7 @@ fn glyphs_render_as_csharp_on_linux() {
         if std::env::var("PE_GLYPH_DIFF").is_ok_and(|v| !case.name.contains(&v)) {
             continue;
         }
-        let (family, revision) = case.face.clone().expect("Linux cases name their face");
+        let (family, revision, tables) = case.face.clone().expect("Linux cases name their face");
         let golden = &goldens[&format!("glyphs/{}", case.name)];
         if family.is_empty() {
             // C# found no face (`FromFamilyName` gave null and SkiaSharp's `SKTypeface.Default` is empty on Linux), so
@@ -567,12 +568,23 @@ fn glyphs_render_as_csharp_on_linux() {
         }
         let font = case.text.font();
         let have = font.revision().map(|r| format!("{r:08x}"));
+        let have_tables = font.face_fingerprint().map(|hash| format!("{hash:016x}"));
         // The face C# drew with, found by its family name: two families can share a revision (Liberation Sans and
         // Liberation Serif), and the case's family can resolve to another face through fontconfig's aliases.
         let same_face = Font::family_exists(&family)
             && Font::new(&family, case.text.bold, case.text.italic, case.text.font_size).same_face(&font);
         if !same_face || have.as_deref() != Some(revision.as_str()) {
             println!("{}: C# drew with {family:?} {revision}, this machine has {have:?}, skipped", case.name);
+            continue;
+        }
+        // The face C# hashed has tables to hash here too: were `face_fingerprint` to break, every case would skip.
+        assert!(tables == "-" || have_tables.is_some(), "{}: no fingerprint for {family:?} {revision}", case.name);
+        // And the same tables: a family and revision can still be another face. DejaVu Serif 2.37 bold italic is
+        // DejaVuSerif-BoldItalic.ttf where fonts-dejavu-extra is installed (GitHub's Ubuntu runner) and
+        // DejaVuSerif-Bold.ttf slanted by fontconfig where it isn't (#1738). Ubuntu 24.04's and 26.04's builds of the
+        // same font differ only in their build dates, which the hash leaves out, so they still compare.
+        if have_tables.as_deref() != Some(tables.as_str()) {
+            println!("{}: C# drew with {family:?} {revision} (tables {tables}), this machine has {have_tables:?}, skipped", case.name);
             continue;
         }
         let Some(allowed) = freetype_version_tolerance(&case.name, version) else {
@@ -619,6 +631,10 @@ fn glyphs_render_as_csharp_on_linux() {
         }
     }
     println!("{compared} cases compared, {exact} exact");
+    // CI's Ubuntu runner has the DejaVu and Liberation faces the goldens were drawn with (#1738), so a run there that
+    // compares nothing has lost the check.
+    let on_ci = std::env::var("CI").is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false"));
+    assert!(compared > 0 || !on_ci || std::env::var_os("PE_GLYPH_DIFF").is_some(), "no case compared on CI");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
