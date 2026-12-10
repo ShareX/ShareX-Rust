@@ -14,3 +14,14 @@ paths), so it is deterministic and needs no network.
 
 Rule: recording a fingerprint is part of marking a FEATURES.md row Done. After merging legacy upstream, run
 `scripts/legacy-drift.sh check` and look at every DRIFT line.
+
+## Files the app ships from legacy/
+
+The Rust build reads nothing from `legacy/`. The files it ships from the C# app have copies in the crates that use
+them: the RESX catalogs (`crates/sharex-l10n/catalogs`), the OCR models (`crates/sharex-ocr/models`), the sounds and
+the logo (`crates/sharex-app/assets`), the name parser's word lists (`crates/sharex-core/assets`), the emoji catalog
+(`crates/sharex-editor/assets`), the Directory Indexer's style sheet (`crates/sharex-tools/assets`) and the PaddleOCR
+and Avalonia licences (`packaging/licenses`). `scripts/legacy-assets.py` lists them.
+
+After merging legacy upstream, run `python3 scripts/legacy-assets.py` and commit what it copied, so new translations
+reach the app. CI runs it with `--check` and fails while a copy differs from `legacy/`.

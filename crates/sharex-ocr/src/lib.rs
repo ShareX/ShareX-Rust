@@ -227,7 +227,7 @@ mod tests {
     /// The only test that uses the shared engine, so no other one loads or frees it meanwhile.
     #[test]
     fn the_shared_engine_is_freed_when_nothing_holds_it() {
-        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../legacy/ShareX.OCR/Models");
+        let models = Path::new(env!("CARGO_MANIFEST_DIR")).join("models");
         let image = RgbaImage::from_pixel(32, 32, image::Rgba([255, 255, 255, 255]));
         // On its own, a recognition frees the engine when it ends.
         recognize_with(&models, &image).unwrap();

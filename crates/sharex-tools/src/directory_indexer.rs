@@ -66,10 +66,9 @@ use chrono::{DateTime, Utc};
 /// `Links.Website` (`legacy/ShareX.HelpersLib/Links.cs`), where both footers point.
 pub const WEBSITE: &str = "https://getsharex.com";
 
-/// Legacy's embedded style sheet (`ShareX.Tools.DirectoryIndexer.IndexerDefault.css`), kept
-/// where legacy keeps it: in the tree under `legacy/`, embedded at compile time.
-const DEFAULT_CSS: &str =
-    include_str!("../../../legacy/ShareX.Tools/Tools/DirectoryIndexer/IndexerDefault.css");
+/// Legacy's embedded style sheet (`ShareX.Tools.DirectoryIndexer.IndexerDefault.css`), copied to this crate's
+/// `assets/` by `scripts/legacy-assets.py` and embedded at compile time.
+const DEFAULT_CSS: &str = include_str!("../assets/IndexerDefault.css");
 
 /// `Enums.cs`'s `IndexerOutput`: which formatter `Indexer.Index` dispatches to. The order is
 /// legacy's declaration order; the window lists the choices in its own order

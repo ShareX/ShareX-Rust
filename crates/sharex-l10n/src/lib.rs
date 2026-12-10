@@ -1,6 +1,6 @@
 //! ShareX UI strings.
 //!
-//! The strings come from the original RESX catalogs (`legacy/<Project>/Localization/Strings*.resx`), so every
+//! The strings come from the original RESX catalogs (`catalogs/<Project>/Strings*.resx` in this crate), so every
 //! translation of ShareX is available, plus the strings that exist only in the Rust app (`resx/<catalog>/Strings.resx`
 //! in this crate, and their translations in `Strings.<lang>.resx` beside it). A language without its own translation
 //! of a Rust-only key shows the translated ShareX string the key stands in for, if there is one (`merge::FALLBACKS`),

@@ -1,5 +1,6 @@
-//! Generates string tables from the RESX catalogs of the ShareX projects (`<Project>/Localization/Strings[.<lang>].resx`),
-//! plus the keys that exist only in the Rust app (`resx/<catalog>/Strings[.<lang>].resx` in this crate).
+//! Generates string tables from the RESX catalogs of the ShareX projects (`catalogs/<Project>/Strings[.<lang>].resx` in
+//! this crate, copied from the C# app's `<Project>/Localization` by `scripts/legacy-assets.py`), plus the keys that exist
+//! only in the Rust app (`resx/<catalog>/Strings[.<lang>].resx` in this crate).
 //!
 //! Each catalog becomes a module of `Key` constants named exactly like the RESX entries, so code can be
 //! cross-referenced with the original ShareX sources. Every language gets a table with one slot per key, and
@@ -14,7 +15,7 @@ use std::{
 #[path = "src/merge.rs"]
 mod merge;
 
-/// Rust module name and the ShareX project whose `Localization` folder holds the catalog.
+/// Rust module name and the ShareX project whose catalog is in `catalogs/<project>`.
 const CATALOGS: &[(&str, &str)] = &[
     ("avalonia", "ShareX.Avalonia"),
     ("helpers", "ShareX.HelpersLib"),
@@ -69,14 +70,14 @@ fn push_slot(
 }
 
 fn main() {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../legacy");
+    let catalogs = Path::new(env!("CARGO_MANIFEST_DIR")).join("catalogs");
 
     // language -> catalog -> map
     let mut languages: BTreeMap<String, BTreeMap<String, BTreeMap<String, String>>> = BTreeMap::new();
     let mut english: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
 
     for (catalog, project) in CATALOGS {
-        let dir = repo.join(project).join("Localization");
+        let dir = catalogs.join(project);
         println!("cargo:rerun-if-changed={}", dir.display());
         for entry in fs::read_dir(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
             let path = entry.unwrap().path();
@@ -122,7 +123,7 @@ fn main() {
                         rust_translations.entry(lang.to_string()).or_default().insert(name.clone(), parse(&path));
                     }
                     Some(lang) => panic!(
-                        "{}: ShareX has no {lang:?} catalogs; name the file after one of the languages in legacy/ShareX/Localization",
+                        "{}: ShareX has no {lang:?} catalogs; name the file after one of the languages in catalogs/ShareX",
                         path.display()
                     ),
                     None => panic!("{}: only Strings.resx and Strings.<lang>.resx are read from resx/<catalog>/", path.display()),

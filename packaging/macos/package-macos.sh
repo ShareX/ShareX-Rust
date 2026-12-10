@@ -116,8 +116,8 @@ else
   mkdir -p "$app/Contents/Resources/Models"
   for model in PP-OCRv6_small_det PP-OCRv6_small_rec; do
     mkdir -p "$app/Contents/Resources/Models/$model"
-    cp -a "$repo/legacy/ShareX.OCR/Models/$model/inference.onnx" "$app/Contents/Resources/Models/$model/"
-    cp -a "$repo/legacy/ShareX.OCR/Models/$model/inference.yml" "$app/Contents/Resources/Models/$model/"
+    cp -a "$repo/crates/sharex-ocr/models/$model/inference.onnx" "$app/Contents/Resources/Models/$model/"
+    cp -a "$repo/crates/sharex-ocr/models/$model/inference.yml" "$app/Contents/Resources/Models/$model/"
   done
 fi
 

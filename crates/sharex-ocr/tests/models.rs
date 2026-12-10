@@ -1,11 +1,11 @@
-//! Reads a rendered page with the real PP-OCRv6 models from `legacy/ShareX.OCR/Models`.
+//! Reads a rendered page with the real PP-OCRv6 models in this crate's `models/`.
 
 use std::path::Path;
 
 use sharex_ocr::{DEFAULT_MIN_SCORE, OcrEngine};
 
 fn models_folder() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../legacy/ShareX.OCR/Models")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("models")
 }
 
 #[test]
