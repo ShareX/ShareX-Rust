@@ -51,7 +51,7 @@ struct BufferAttr {
 }
 
 // `pa_timing_info` starts with a `struct timeval` of two `long`s: true on 64-bit Linux, which is all ShareX builds for.
-// A 32-bit build with a 64-bit `time_t` would read every field after it wrong, so it doesn't build.
+// A 32-bit build (where a 64-bit `time_t` would move every field after it) doesn't build.
 const _: () = assert!(size_of::<c_long>() == 8);
 
 #[repr(C)]
@@ -173,8 +173,9 @@ fn heard_from(t: Timing, written: f64) -> Option<f64> {
     let age = if t.age.is_finite() { t.age.clamp(0.0, MAX_EXTRAPOLATION) } else { 0.0 };
     let heard = match t.dry {
         _ if t.playing => t.read + age - t.sink,
-        // The stream ran dry: the output goes on playing what the server had taken, and no more.
-        Some(dry) if dry.is_finite() && dry >= 0.0 => (t.read - t.sink + dry + age).min(t.read),
+        // The stream ran dry: the output goes on playing what the server had taken, and no more. (PulseAudio also stops
+        // a stream while it moves to another output; the next report, which libpulse asks for at once, corrects that.)
+        Some(dry) if t.read > 0.0 && dry.is_finite() && dry >= 0.0 => (t.read - t.sink + dry + age).min(t.read),
         _ => t.read - t.sink,
     };
     (heard.is_finite() && t.sink >= 0.0).then(|| heard.min(written))
@@ -326,14 +327,20 @@ impl Output {
     pub(crate) fn latency(&mut self) -> f64 {
         self.dispatch();
         let written = self.written as f64 / self.bytes_per_second;
-        // SAFETY: a live stream; the report stays valid until the main loop is turned again, and it is copied first.
-        let info = unsafe { (self.lib.stream_get_timing_info)(self.stream).as_ref().map(|i| (i.timestamp.sec, i.timestamp.usec, i.sink_usec, i.playing, i.read_index, i.read_index_corrupt, i.since_underrun)) };
-        if let Some((sec, usec, sink, playing, read, corrupt, since_underrun)) = info
-            && corrupt == 0
+        // SAFETY: a live stream; the report stays valid until the main loop is turned again, and it is used before that.
+        let report = unsafe { (self.lib.stream_get_timing_info)(self.stream).as_ref() };
+        if let Some(i) = report
+            && i.read_index_corrupt == 0
         {
-            let reported = sec as f64 + usec as f64 / 1_000_000.0;
+            let reported = i.timestamp.sec as f64 + i.timestamp.usec as f64 / 1_000_000.0;
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(reported, |d| d.as_secs_f64());
-            let timing = Timing { read: read.max(0) as f64 / self.bytes_per_second, sink: sink as f64 / 1_000_000.0, playing: playing != 0, dry: (since_underrun >= 0).then(|| since_underrun as f64 / self.bytes_per_second), age: now - reported };
+            let timing = Timing {
+                read: i.read_index.max(0) as f64 / self.bytes_per_second,
+                sink: i.sink_usec as f64 / 1_000_000.0,
+                playing: i.playing != 0,
+                dry: (i.since_underrun >= 0).then(|| i.since_underrun as f64 / self.bytes_per_second),
+                age: now - reported,
+            };
             self.heard = heard_from(timing, written).or(self.heard);
         }
         (written - self.heard.unwrap_or(0.0).min(written)).max(0.0)
@@ -420,8 +427,8 @@ mod tests {
         assert!(close(dry(0.5, 0.3), 1.8));
         // ...until all of it is heard, and no further.
         assert!(close(dry(1.9, 0.5), 3.0));
-        // Never played (the buffer is filling): nothing is on its way yet.
-        assert!(close(heard_from(Timing { read: 0.0, sink: 2.0, playing: false, dry: Some(5.0), age: 1.0 }, 0.1).unwrap(), 0.0));
+        // Nothing taken yet (the buffer is filling): the whole latency is still ahead, whatever the server says.
+        assert!(close(heard_from(Timing { read: 0.0, sink: 2.0, playing: false, dry: Some(5.0), age: 1.0 }, 0.1).unwrap(), -2.0));
         let nonsense = Timing { read: 3.0, sink: 2.0, playing: false, dry: Some(f64::NAN), age: 0.0 };
         assert!(close(heard_from(nonsense, 3.0).unwrap(), 1.0));
     }
