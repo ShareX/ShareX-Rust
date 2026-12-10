@@ -342,6 +342,10 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
         if auto_hide_notification && cx.update(hold_notifications) {
             cx.background_executor().timer(NOTIFICATION_GONE).await;
         }
+        // Picked in the tray menu: the menu leaves the screen first. The waits above count towards it.
+        if let Some(left) = cx.update(crate::tray_menu::time_to_leave) {
+            cx.background_executor().timer(left).await;
+        }
         let _ = cx.update(|cx| {
             let overlay = opens_overlay(kind, cx);
             run_capture(kind, task, hide, cx);
@@ -655,6 +659,11 @@ pub fn region_options(rc: &sharex_core::settings::task::RegionCaptureOptions) ->
 
 /// `TaskHelpers.OpenClassicRuler`: the classic ruler over a frozen screenshot, with the task's Region Capture options.
 fn classic_ruler(task: &TaskSettings, cx: &mut App) {
+    let task = task.clone();
+    crate::tray_menu::after_menu_gone(cx, move |cx| classic_ruler_now(&task, cx));
+}
+
+fn classic_ruler_now(task: &TaskSettings, cx: &mut App) {
     let screenshot = match sharex_capture::capture_all() {
         Ok(s) => s,
         Err(e) => return log::error!("capture failed: {e:#}"),
@@ -926,6 +935,10 @@ fn transparent_region_in(task: TaskSettings, restore_main_window: bool, cx: &mut
             if auto_hide_notification && cx.update(hold_notifications) {
                 cx.background_executor().timer(NOTIFICATION_GONE).await;
             }
+            // And the tray menu the capture was picked in.
+            if let Some(left) = cx.update(crate::tray_menu::time_to_leave) {
+                cx.background_executor().timer(left).await;
+            }
             let _ = cx.update(|cx| {
                 let screenshot = sharex_capture::capture_all_with_cursor(show_cursor).map(|mut s| {
                     if hdr {
@@ -1108,6 +1121,11 @@ pub(crate) fn capture_region_image(task: &TaskSettings, done: Box<dyn FnOnce(Opt
 /// `RegionCaptureTasks.GetRegionImageWithRectangleAsync`: lets the user select a region and hands back its image with
 /// its top left corner in desktop pixels, or `None` when the capture was cancelled.
 pub fn select_region(task: &TaskSettings, done: Box<dyn FnOnce(Option<(image::RgbaImage, (i32, i32))>, &mut App)>, cx: &mut App) {
+    let task = task.clone();
+    crate::tray_menu::after_menu_gone(cx, move |cx| select_region_now(&task, done, cx));
+}
+
+fn select_region_now(task: &TaskSettings, done: Box<dyn FnOnce(Option<(image::RgbaImage, (i32, i32))>, &mut App)>, cx: &mut App) {
     let screenshot = match capture_screen(task) {
         Ok(s) => s,
         Err(e) => {

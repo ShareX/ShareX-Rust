@@ -596,6 +596,16 @@ pub fn start_stop_recording(
     task: TaskSettings,
     cx: &mut App,
 ) {
+    // Picked in the tray menu: the region is selected on a screenshot, which waits for the menu to leave the screen.
+    crate::tray_menu::after_menu_gone(cx, move |cx| start_stop_recording_now(output, start_method, task, cx));
+}
+
+fn start_stop_recording_now(
+    output: ScreenRecordOutput,
+    start_method: ScreenRecordStartMethod,
+    task: TaskSettings,
+    cx: &mut App,
+) {
     let existing = cx.try_global::<ScreenRecordGlobal>().map(|g| match &g.phase {
         ActivePhase::Idle => 0u8,
         ActivePhase::SelectingRegion => 1,

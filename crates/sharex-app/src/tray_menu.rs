@@ -3,6 +3,8 @@
 //! the monitor's work area (where the system keeps C#'s popups, clear of the taskbar), so submenus open inside the same
 //! window as smoothly as in the main window. The menu closes when an
 //! item is chosen, on Escape, on a click outside it (also on another monitor) or when another window becomes active.
+//! What an item starts that reads the screen waits for the menu to leave it first ([`after_menu_gone`]), as C#'s native
+//! tray menu is gone before its command runs and ours is a window of our own.
 //!
 //! Each menu gets its own window, removed when it closes. Creating it is most of the time it takes to open the menu,
 //! about 15 ms in a release build (measured), short enough not to keep a hidden window around between menus. On
@@ -25,7 +27,11 @@ use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How long a menu that closed for one of its items may still be on screen: its window goes after the click's own
+/// event, and the compositor drops it a little later (the wait the screen color picker has too).
+const MENU_GONE: Duration = Duration::from_millis(150);
 
 /// How the menu's window is made and what becomes of it when the menu closes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +90,8 @@ struct TrayMenuGlobal {
     /// The windows there were when the menu closed itself for an item (or on Escape), so the ones the item opens can
     /// be brought to the front; `None` when it closed any other way, which opens nothing.
     windows_before: Option<Vec<gpui::WindowId>>,
+    /// When a menu last closed itself for an item, for what that item reads from the screen.
+    item_closed: Option<Instant>,
 }
 impl Global for TrayMenuGlobal {}
 
@@ -197,7 +205,7 @@ fn close_now(cx: &mut App) {
         // GPUI opens a window on a later turn of the main thread: this task, queued after the item's windows, finds
         // them open.
         let menu = handle.window_id();
-        cx.spawn(async move |cx| cx.update(|cx| bring_new_windows_forward(&before, menu, cx))).detach();
+        cx.spawn(async move |cx| cx.update(|cx| bring_new_windows_forward(&before, Some(menu), cx))).detach();
     }
     let _ = handle.update(cx, |view, window, _| {
         view.menu = None;
@@ -209,11 +217,11 @@ fn close_now(cx: &mut App) {
 /// front where the system leaves them behind ([`crate::sys::bring_opened_windows_forward`]: macOS, where the tray icon
 /// and its menu don't activate ShareX, so Application settings... picked over the Finder opened behind it). A window
 /// opened minimized or without the focus (Scrolling capture's, a toast) is left as it is.
-fn bring_new_windows_forward(before: &[gpui::WindowId], menu: gpui::WindowId, cx: &mut App) {
+fn bring_new_windows_forward(before: &[gpui::WindowId], menu: Option<gpui::WindowId>, cx: &mut App) {
     let opened: Vec<_> = cx
         .windows()
         .into_iter()
-        .filter(|w| w.window_id() != menu && !before.contains(&w.window_id()) && !crate::platform::opened_without_focus(w.window_id(), cx))
+        .filter(|w| Some(w.window_id()) != menu && !before.contains(&w.window_id()) && !crate::platform::opened_without_focus(w.window_id(), cx))
         .collect();
     if !opened.is_empty() {
         crate::sys::bring_opened_windows_forward(&opened, cx);
@@ -227,8 +235,37 @@ fn close_for_item(cx: &mut App) {
     let global = cx.default_global::<TrayMenuGlobal>();
     if global.open {
         global.windows_before = Some(windows);
+        global.item_closed = Some(Instant::now());
     }
     close(cx);
+}
+
+/// What is left at `now` of the wait for a menu that closed for an item at `closed`; `None` when there is nothing to
+/// wait for, as for a hotkey.
+fn left_to_wait(closed: Option<Instant>, now: Instant) -> Option<Duration> {
+    MENU_GONE.checked_sub(now.saturating_duration_since(closed?)).filter(|left| !left.is_zero())
+}
+
+/// How long a screenshot taken now would still have the menu in it (#1593).
+pub(crate) fn time_to_leave(cx: &mut App) -> Option<Duration> {
+    left_to_wait(cx.default_global::<TrayMenuGlobal>().item_closed, Instant::now())
+}
+
+/// Runs `read`, which takes a screenshot as it starts, once the menu that started it has left the screen: at once when
+/// no menu just closed (a hotkey, a button). A window it opens after a wait is brought to the front as the ones an item
+/// opens at once are.
+pub(crate) fn after_menu_gone(cx: &mut App, read: impl FnOnce(&mut App) + 'static) {
+    let Some(left) = time_to_leave(cx) else { return read(cx) };
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(left).await;
+        let before: Vec<_> = cx.update(|cx| {
+            let before = cx.windows().iter().map(|w| w.window_id()).collect();
+            read(cx);
+            before
+        });
+        cx.update(|cx| bring_new_windows_forward(&before, None, cx));
+    })
+    .detach();
 }
 
 /// Whether the tray menu or a context menu from [`show_context_menu`] is open.
