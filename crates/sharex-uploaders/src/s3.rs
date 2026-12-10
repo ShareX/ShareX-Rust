@@ -519,7 +519,13 @@ fn upload_multipart(
             unix_now_secs(),
         );
         let part_url = request_url(req_data, &query);
-        let body = Body::Stream { data: Arc::from(chunk.to_vec()), content_type: Some(content_type.into()) };
+        // Progress over the whole file (`UploadPartsAsync`'s one `ProgressManager`), not 0 to 100% per part.
+        let body = Body::StreamRange {
+            data: Arc::from(chunk),
+            content_type: Some(content_type.into()),
+            position: (idx * part_size) as u64,
+            total: data.len() as u64,
+        };
         match http::request(job, &mut result.errors, Method::Put, &part_url, &headers, body) {
             Some(r) if r.is_success() => match r.header("ETag").map(str::trim).filter(|e| !e.is_empty()) {
                 Some(etag) => parts.push((part_num, etag.to_string())),
