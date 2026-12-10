@@ -86,6 +86,10 @@ the tag that `gpui-fast-linux` was published from, plus one commit per patch in 
 `PATCHES.md`, and `sharex/gpui-fast-linux/Cargo.toml`, the package ShareX builds (version `0.1.22+sharex.N`). To change it,
 commit on `sharex`, update `PATCHES.md`, raise N, run `cargo test --manifest-path sharex/gpui-fast-linux/Cargo.toml --lib`,
 then move `rev` in the root `Cargo.toml`, `GPUI_LINUX_VERSION` in `startup_log.rs` and the lock entry in a PR of its own.
+The core crate works the same way: its patches are commits in `crates/gpui`, the package ShareX builds is
+`sharex/gpui-fast/Cargo.toml` (also `0.1.22+sharex.N`, its own N), its tests run with
+`cargo test --manifest-path sharex/gpui-fast/Cargo.toml --lib`, and its version is `GPUI_CORE_VERSION` in
+`startup_log.rs`. Both crates come from the same `rev`.
 Never push `main` or a tag of that repository: a `v*` tag starts upstream's publish workflow. To move to a new GPUI Fast
 version, rebase `sharex` onto its tag, one patch at a time.
 
