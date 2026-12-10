@@ -8,7 +8,7 @@ use std::ffi::OsString;
 /// The Rust compiler that built this copy (`build.rs`).
 pub const RUST_VERSION: &str = env!("SHAREX_RUSTC_VERSION");
 
-/// GPUI itself, GPUI Fast: the `gpui-fast` version GPUI Fast published, which both ShareX copies below start from (the
+/// GPUI itself, GPUI Fast: the `gpui-fast` version GPUI Fast published, which the ShareX copies below start from (the
 /// test of `Cargo.lock` checks them against it).
 #[cfg(test)]
 pub const GPUI_VERSION: &str = "0.1.22";
@@ -19,6 +19,9 @@ pub const GPUI_CORE_VERSION: &str = "0.1.22+sharex.1";
 
 /// ShareX's patched copy of GPUI Fast's Linux platform (`[patch.crates-io]`), named in the log on Linux.
 pub const GPUI_LINUX_VERSION: &str = "0.1.22+sharex.7";
+
+/// ShareX's patched copy of GPUI Fast's Windows platform (`[patch.crates-io]`, #1720), named in the log on Windows.
+pub const GPUI_WINDOWS_VERSION: &str = "0.1.22+sharex.1";
 
 /// What the lines say about this run.
 struct Startup {
@@ -50,6 +53,9 @@ fn lines(s: &Startup) -> Vec<String> {
     ]);
     if cfg!(any(target_os = "linux", target_os = "freebsd")) {
         lines.push(format!("GPUI Linux (ShareX copy): {GPUI_LINUX_VERSION}"));
+    }
+    if cfg!(target_os = "windows") {
+        lines.push(format!("GPUI Windows (ShareX copy): {GPUI_WINDOWS_VERSION}"));
     }
     lines.extend([
         // `bool.ToString()`.
@@ -237,6 +243,9 @@ mod tests {
         if cfg!(any(target_os = "linux", target_os = "freebsd")) {
             expected.insert(expected.len() - 1, format!("GPUI Linux (ShareX copy): {GPUI_LINUX_VERSION}"));
         }
+        if cfg!(target_os = "windows") {
+            expected.insert(expected.len() - 1, format!("GPUI Windows (ShareX copy): {GPUI_WINDOWS_VERSION}"));
+        }
         assert_eq!(lines(&startup), expected);
         assert!(RUST_VERSION.starts_with(|c: char| c.is_ascii_digit()), "{RUST_VERSION}");
     }
@@ -293,10 +302,14 @@ mod tests {
         let packages = |name: &str| -> Vec<String> {
             lock.split("\n[[package]]\n").filter(|pkg| pkg.lines().any(|l| l == format!("name = \"{name}\""))).map(str::to_string).collect()
         };
-        // Both crates are ShareX's copies (`[patch.crates-io]`, one copy of each in the lock), each at the one git rev. Their
-        // versions carry build metadata (`0.1.22+sharex.N`); the version before it is GPUI Fast's.
+        // The three crates are ShareX's copies (`[patch.crates-io]`, one copy of each in the lock), each at the one git rev.
+        // Their versions carry build metadata (`0.1.22+sharex.N`); the version before it is GPUI Fast's.
         let mut revs = Vec::new();
-        for (name, expected, constant) in [("gpui-fast", GPUI_CORE_VERSION, "GPUI_CORE_VERSION"), ("gpui-fast-linux", GPUI_LINUX_VERSION, "GPUI_LINUX_VERSION")] {
+        for (name, expected, constant) in [
+            ("gpui-fast", GPUI_CORE_VERSION, "GPUI_CORE_VERSION"),
+            ("gpui-fast-linux", GPUI_LINUX_VERSION, "GPUI_LINUX_VERSION"),
+            ("gpui-fast-windows", GPUI_WINDOWS_VERSION, "GPUI_WINDOWS_VERSION"),
+        ] {
             let pkgs = packages(name);
             assert_eq!(pkgs.len(), 1, "{name}: one copy expected in Cargo.lock, found {}", pkgs.len());
             let pkg = &pkgs[0];
@@ -305,11 +318,11 @@ mod tests {
             let source = pkg.lines().find(|l| l.starts_with("source = ")).unwrap_or_default();
             assert!(
                 source.starts_with("source = \"git+https://github.com/ShareX/gpui-fast?rev="),
-                "{name} lost the pinned ShareX/gpui-fast git rev (#951, #1441); check Cargo.toml [patch.crates-io]:\n{pkg}"
+                "{name} lost the pinned ShareX/gpui-fast git rev (#951, #1441, #1720); check Cargo.toml [patch.crates-io]:\n{pkg}"
             );
             revs.push(source.rsplit('#').next().unwrap_or_default().trim_end_matches('"').to_string());
         }
-        assert_eq!(revs[0], revs[1], "both gpui-fast crates come from the same ShareX/gpui-fast commit");
+        assert!(revs.iter().all(|rev| *rev == revs[0]), "the gpui-fast crates come from the same ShareX/gpui-fast commit: {revs:?}");
         assert_eq!(revs[0].len(), 40, "a full commit id: {}", revs[0]);
     }
 
