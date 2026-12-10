@@ -2051,6 +2051,7 @@ impl NotificationWindow {
 impl Render for NotificationWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
+        let shadow_scale = window.scale_factor();
         if let Some(previous) = self.replaces.take() {
             cx.defer(move |cx| {
                 close_window(previous, cx);
@@ -2073,7 +2074,7 @@ impl Render for NotificationWindow {
             .border_color(hsla(p.accent_border))
             .overflow_hidden()
             .when(!has_image, |d| d.bg(hsla(self.config.background_color)))
-            .shadow(vec![sharex_ui::shadow::from_avalonia(0.0, 0.0, SHADOW_BLUR, 0.0, Rgba8::argb(0x80000000))])
+            .shadow(vec![sharex_ui::shadow::from_avalonia(shadow_scale, 0.0, 0.0, SHADOW_BLUR, 0.0, Rgba8::argb(0x80000000))])
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.on_card_pointer(Pointer::Hover(*hovered), cx)))
             .when(crate::platform::paint_hover_is_stale(), |d| d.on_mouse_move(cx.listener(|this, _, _, cx| this.on_card_pointer(Pointer::Moved, cx))));
         for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {

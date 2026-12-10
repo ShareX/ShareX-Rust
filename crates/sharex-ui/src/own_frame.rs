@@ -114,8 +114,8 @@ pub fn content_size(window: &Window) -> Size<Pixels> {
 /// `WindowDrawnDecorationsWindowBorderBoxShadow`: `0 2 10 2 #80000000`, blurred as Avalonia does
 /// ([`crate::shadow`]): it fades over the 8 px as Avalonia's does (measured under openbox with picom, 5 Dec 2026), not
 /// past them.
-fn shadow() -> BoxShadow {
-    crate::shadow::from_avalonia(0.0, 2.0, 10.0, 2.0, sharex_theme::Rgba8::argb(0x80000000))
+fn shadow(scale: f32) -> BoxShadow {
+    crate::shadow::from_avalonia(scale, 0.0, 2.0, 10.0, 2.0, sharex_theme::Rgba8::argb(0x80000000))
 }
 
 /// The resize grips of a window `width` by `height` with a ring `ring` wide, as `ResizeGripLayer.ArrangeOverride`
@@ -175,7 +175,7 @@ pub fn frame(window: &Window, resizable: bool, content: impl IntoElement) -> Any
         .p(px(SHADOW))
         // The content is cut at the client area, as Avalonia's is: what reaches past its edge (a scroll bar laid out
         // under the bottom) would otherwise show in the ring, which is part of the window. Deferred pop-ups aren't cut.
-        .child(div().size_full().shadow(vec![shadow()]).child(div().size_full().overflow_hidden().child(content)))
+        .child(div().size_full().shadow(vec![shadow(window.scale_factor())]).child(div().size_full().overflow_hidden().child(content)))
         .children(grips)
         .child(gesture_listener())
         .into_any_element()

@@ -2105,7 +2105,7 @@ impl Render for EditorView {
                 )
             })
             .children(self.effect_browser(&p, window, cx))
-            .children(self.notification_element(&p, cx))
+            .children(self.notification_element(&p, window.scale_factor(), cx))
             .children(self.context_menu_element(cx))
             .children(self.modal_element(cx))
     }

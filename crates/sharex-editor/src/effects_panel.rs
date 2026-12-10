@@ -551,6 +551,7 @@ impl EditorView {
 
     /// The effect browser over the editor, with a scrim that closes it when clicked.
     pub(crate) fn effect_browser(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let shadow_scale = window.scale_factor();
         let open = self.effects.browser_open;
         if !open && !self.anim.browser.visible() {
             return None;
@@ -662,7 +663,7 @@ impl EditorView {
             // `floating-panel`: the shadow (`0 22 40 -22 #66000000` when open), the fade and the 24px rise follow the
             // transition, which moves the shadow's numbers, blur included, from 0.
             .shadow(vec![{
-                let open = sharex_ui::shadow::from_avalonia(0.0, 22.0 * shown, 40.0 * shown, -22.0 * shown, Rgba8::argb(0x66000000));
+                let open = sharex_ui::shadow::from_avalonia(shadow_scale, 0.0, 22.0 * shown, 40.0 * shown, -22.0 * shown, Rgba8::argb(0x66000000));
                 gpui::BoxShadow { color: open.color.opacity(shown), ..open }
             }])
             .opacity(shown)

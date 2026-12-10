@@ -6,6 +6,11 @@
 //! rounded rectangle), so a C# blur number passed as it is blurs about three times as wide: blur 8 is a sigma of 8
 //! instead of 2.81. Both sigmas are in logical pixels and scale with the display, so the conversion holds at any scale.
 //!
+//! Avalonia moves the shadow by its offset after the window's scale (`Transform * Matrix.CreateTranslation(OffsetX,
+//! OffsetY)` in the same `DrawingContextImpl`), so the offset is in device pixels while the blur and spread scale: at
+//! 125%, C#'s effect browser shadow (`0 22 40 -22`) sits 22 device pixels down, not 27.5 (measured on Windows), where
+//! GPUI scales every length. [`from_avalonia`] divides the offset by the window's scale to land where C#'s does.
+//!
 //! Use [`from_avalonia`] for a shadow written as C#'s `BoxShadow="x y blur spread color"`, and [`blur_to_sigma`] where
 //! only the blur is needed.
 
@@ -18,9 +23,17 @@ pub fn blur_to_sigma(blur: f32) -> f32 {
     if blur > 0.0 { 0.288_675 * blur + 0.5 } else { 0.0 }
 }
 
-/// C#'s `BoxShadow="offset_x offset_y blur spread color"` (an outer shadow) as GPUI draws it.
-pub fn from_avalonia(offset_x: f32, offset_y: f32, blur: f32, spread: f32, color: Rgba8) -> BoxShadow {
-    BoxShadow { color: hsla(color), offset: point(px(offset_x), px(offset_y)), blur_radius: px(blur_to_sigma(blur)), spread_radius: px(spread), inset: false }
+/// C#'s `BoxShadow="offset_x offset_y blur spread color"` (an outer shadow) as GPUI draws it in a window of scale
+/// `scale` (`Window::scale_factor`): the offset in device pixels as Avalonia's, the blur and spread in logical ones.
+pub fn from_avalonia(scale: f32, offset_x: f32, offset_y: f32, blur: f32, spread: f32, color: Rgba8) -> BoxShadow {
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    BoxShadow {
+        color: hsla(color),
+        offset: point(px(offset_x / scale), px(offset_y / scale)),
+        blur_radius: px(blur_to_sigma(blur)),
+        spread_radius: px(spread),
+        inset: false,
+    }
 }
 
 #[cfg(test)]
@@ -57,13 +70,24 @@ mod tests {
     }
 
     #[test]
-    fn from_avalonia_keeps_offsets_spread_and_color() {
-        let s = from_avalonia(1.0, 22.0, 40.0, -22.0, Rgba8::argb(0x66000000));
+    fn from_avalonia_keeps_offsets_spread_and_color_at_100_percent() {
+        let s = from_avalonia(1.0, 1.0, 22.0, 40.0, -22.0, Rgba8::argb(0x66000000));
         assert_eq!(s.offset, point(px(1.0), px(22.0)));
         assert_eq!(s.spread_radius, px(-22.0));
         assert_eq!(s.blur_radius, px(blur_to_sigma(40.0)));
         assert_eq!(s.color, hsla(Rgba8::argb(0x66000000)));
         assert!(!s.inset);
+    }
+
+    #[test]
+    fn the_offset_stays_in_device_pixels_as_avalonias() {
+        // At 125% GPUI scales the offset back to 22 device pixels; blur and spread scale with the window.
+        let s = from_avalonia(1.25, 0.0, 22.0, 40.0, -22.0, Rgba8::argb(0x66000000));
+        assert!((f32::from(s.offset.y) * 1.25 - 22.0).abs() < 1e-4);
+        assert_eq!(s.spread_radius, px(-22.0));
+        assert_eq!(s.blur_radius, px(blur_to_sigma(40.0)));
+        // A scale that isn't known yet counts as 100%.
+        assert_eq!(from_avalonia(0.0, 0.0, 6.0, 24.0, 0.0, Rgba8::argb(0x5A000000)).offset.y, px(6.0));
     }
 
     /// How far below a straight bottom edge a black shadow over a flat `bg` still darkens it by a level, in pixels.
@@ -85,12 +109,31 @@ mod tests {
         if x >= 0.0 { y } else { 2.0 - y }
     }
 
+    /// `reach` in device pixels for `from_avalonia(scale, 0, offset, blur, spread)` drawn by GPUI at `scale`.
+    fn device_reach(scale: f32, offset: f32, blur: f32, spread: f32, alpha: u8, bg: f32) -> u32 {
+        let s = from_avalonia(scale, 0.0, offset, blur, spread, Rgba8::argb((alpha as u32) << 24));
+        let device = |p: gpui::Pixels| f32::from(p) * scale;
+        reach(device(s.blur_radius), device(s.offset.y), device(s.spread_radius), alpha, bg)
+    }
+
     #[test]
     fn reach_matches_the_c_sharp_effect_browser_on_screen() {
-        // `floating-panel.open`: `0 22 40 -22 #66000000`. Measured under C#'s Image Effects browser on Windows at 100%
-        // (light theme, background 199): the shadow darkens the background by a level for 30 px below the panel.
-        assert_eq!(reach(blur_to_sigma(40.0), 22.0, -22.0, 0x66, 199.0), 30);
-        // The blur passed to GPUI as it is reached 100 px.
+        // `floating-panel.open`: `0 22 40 -22 #66000000`. Measured under C#'s Image Effects browser on Windows (light
+        // theme, background 199): the shadow darkens the background by a level for 30 px below the panel at 100%, 32 at
+        // 125%.
+        assert_eq!(device_reach(1.0, 22.0, 40.0, -22.0, 0x66, 199.0), 30);
+        assert_eq!(device_reach(1.25, 22.0, 40.0, -22.0, 0x66, 199.0), 32);
+        // The blur passed to GPUI as it is reached 100 px at 100%.
         assert_eq!(reach(40.0, 22.0, -22.0, 0x66, 199.0), 100);
+    }
+
+    #[test]
+    fn reach_matches_the_c_sharp_ocr_image_on_screen() {
+        // `OCRPreview.ImageShadow`: blur 24, offset 6, alpha 90, over 233. Measured in C# on Windows: 25 px below and 13
+        // above the image at 100%, 29 and 17 at 125%.
+        assert_eq!(device_reach(1.0, 6.0, 24.0, 0.0, 90, 233.0), 25);
+        assert_eq!(device_reach(1.0, -6.0, 24.0, 0.0, 90, 233.0), 13);
+        assert_eq!(device_reach(1.25, 6.0, 24.0, 0.0, 90, 233.0), 29);
+        assert_eq!(device_reach(1.25, -6.0, 24.0, 0.0, 90, 233.0), 17);
     }
 }

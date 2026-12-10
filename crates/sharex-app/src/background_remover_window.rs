@@ -613,6 +613,7 @@ fn pulse(elapsed: f32) -> f32 {
 impl Render for BackgroundRemoverWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
+        let shadow_scale = window.scale_factor();
         let theme = Theme::get(cx).clone();
         let p = theme.palette.clone();
         let idle = !self.processing;
@@ -677,7 +678,7 @@ impl Render for BackgroundRemoverWindow {
                     .rounded(px(8.0))
                     .px(px(14.0))
                     .py(px(10.0))
-                    .shadow(vec![sharex_ui::shadow::from_avalonia(0.0, 14.0, 28.0, -16.0, Rgba8::argb(0x70000000))])
+                    .shadow(vec![sharex_ui::shadow::from_avalonia(shadow_scale, 0.0, 14.0, 28.0, -16.0, Rgba8::argb(0x70000000))])
                     .flex()
                     .items_center()
                     .gap(px(10.0))

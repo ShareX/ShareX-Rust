@@ -14,7 +14,7 @@ impl EditorView {
     /// The toast (`Border.app-toast`): `Background.Popup`, 1px border, radius 8, padding 14,10, shadow
     /// `0 14 28 -16 #70000000`; an 18px accent icon 10px from the wrapped text, a TextBlock in `Text` (13px semibold,
     /// the global TextBlock style); 68px above the bottom.
-    pub(crate) fn notification_element(&self, p: &sharex_theme::Palette, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    pub(crate) fn notification_element(&self, p: &sharex_theme::Palette, scale: f32, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let n = self.notification.as_ref()?;
         let lines: Vec<String> = n.text.split('\n').map(str::to_string).collect();
         Some(
@@ -36,7 +36,7 @@ impl EditorView {
                         .px(px(14.0))
                         .py(px(10.0))
                         // `Border.app-toast`.
-                        .shadow(vec![sharex_ui::shadow::from_avalonia(0.0, 14.0, 28.0, -16.0, Rgba8::argb(0x70000000))])
+                        .shadow(vec![sharex_ui::shadow::from_avalonia(scale, 0.0, 14.0, 28.0, -16.0, Rgba8::argb(0x70000000))])
                         .flex()
                         .items_center()
                         .gap(px(10.0))

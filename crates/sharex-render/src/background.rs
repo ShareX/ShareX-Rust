@@ -587,6 +587,17 @@ mod tests {
     }
 
     #[test]
+    fn the_shadow_falls_ten_image_pixels() {
+        // `CanvasShadowOffsetY`, in the output's pixels as C#'s export draws it; the editor draws the same geometry
+        // scaled with the zoom (D255).
+        let s = settings();
+        let l = layout(100, 50, (0, 0, 0, 0), &s);
+        let sh = shadow(&l, &s).unwrap();
+        let b = l.frame_box;
+        assert_eq!(sh.rect, Rect::new(b.left, b.top + 10.0, b.right, b.bottom + 10.0));
+    }
+
+    #[test]
     fn smart_insets_find_the_uniform_border() {
         let mut img = RgbaImage::from_pixel(100, 80, image::Rgba([250, 250, 250, 255]));
         for y in 10..60 {

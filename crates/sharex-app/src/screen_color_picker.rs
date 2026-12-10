@@ -243,7 +243,7 @@ fn magnifier_panel(pixels: Vec<[u8; 3]>) -> impl IntoElement {
     .h(px(MAGNIFIER_PANEL))
 }
 
-fn preview_element(preview: Preview, theme: &Theme) -> impl IntoElement {
+fn preview_element(preview: Preview, theme: &Theme, scale: f32) -> impl IntoElement {
     let p = &theme.palette;
     let row = div()
         .flex()
@@ -272,7 +272,7 @@ fn preview_element(preview: Preview, theme: &Theme) -> impl IntoElement {
         .bg(hsla(p.background_main))
         .scaled_border(1.0)
         .border_color(hsla(p.border))
-        .shadow(vec![sharex_ui::shadow::from_avalonia(0.0, 8.0, 24.0, 0.0, Rgba8::argb(0x66000000))])
+        .shadow(vec![sharex_ui::shadow::from_avalonia(scale, 0.0, 8.0, 24.0, 0.0, Rgba8::argb(0x66000000))])
         .text_font(theme.font_family)
         .line_height(gpui::relative(theme.line_height))
         .child(content.child(row))
@@ -281,6 +281,7 @@ fn preview_element(preview: Preview, theme: &Theme) -> impl IntoElement {
 impl Render for ScreenColorPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
+        let shadow_scale = window.scale_factor();
         let entity: Entity<Self> = cx.entity();
         let theme = Theme::get(cx).clone();
         let preview = self.slots.get(&window.window_handle().window_id()).and_then(|(monitor, _)| {
@@ -336,7 +337,7 @@ impl Render for ScreenColorPicker {
             .size_full()
             .relative()
             .child(surface)
-            .children(preview.map(|p| preview_element(p, &theme)))
+            .children(preview.map(|p| preview_element(p, &theme, shadow_scale)))
     }
 }
 
