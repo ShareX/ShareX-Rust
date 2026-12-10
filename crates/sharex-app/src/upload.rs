@@ -1005,7 +1005,13 @@ fn finish(
         if result.is_error() {
             item.status = TaskStatus::Failed;
             item.error = Some(result.errors_text());
-            log::warn!("upload failed: {}", if result.error_title.is_empty() { result.errors.first().map(String::as_str).unwrap_or_default() } else { &result.error_title });
+            // Never the full report: it holds the request URL (a shortener's `?key=`), response headers and body.
+            let summary = if result.error_title.is_empty() {
+                sharex_uploaders::http::log_line(result.errors.first().map(String::as_str).unwrap_or_default())
+            } else {
+                result.error_title.clone()
+            };
+            log::warn!("upload failed: {summary}");
         } else {
             item.status = TaskStatus::Completed;
         }
