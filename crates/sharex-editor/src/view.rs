@@ -229,6 +229,8 @@ struct WindowStateTracking {
     auto_size_pending: bool,
     /// The active tool as last seen, so a change of it is remembered once (`OnActiveToolChanged`).
     tool: EditorTool,
+    /// The window has been seen shown maximized, as it opens (`Opened`), so a later size is kept.
+    shown: bool,
 }
 
 /// A toast above the bottom toolbar (`EditorNotificationHost`).
@@ -2556,7 +2558,8 @@ impl EditorView {
         let Some(top) = self.top_toolbar.bounds.get() else { return false };
         // The canvas and the toolbars were laid out at this viewport (the last frame may predate a resize).
         let laid_out = (f32::from(host.size.height) + 2.0 * CANVAS_MARGIN - f32::from(viewport.height)).abs() < 0.5;
-        if host.size.width <= px(0.0) || viewport.width <= px(0.0) || !(last_try || (laid_out && Self::shown_maximized(window))) {
+        self.window_state.shown = self.window_state.shown || Self::shown_maximized(window);
+        if host.size.width <= px(0.0) || viewport.width <= px(0.0) || !(last_try || (laid_out && self.window_state.shown)) {
             return false;
         }
         self.window_state.auto_size_pending = false;
