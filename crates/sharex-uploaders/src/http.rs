@@ -615,7 +615,7 @@ fn parse_proxy_url(url: &str) -> Option<ProxyUrlParts> {
     };
     let rest = rest.split(['/', '?', '#']).next().unwrap_or("");
     let (credentials, host_part) = match rest.rsplit_once('@') {
-        Some((credentials, host_part)) => (credentials.split_once(':').map(|(u, p)| (percent_decode(u), percent_decode(p))), host_part),
+        Some((credentials, host_part)) => (credentials.split_once(':').map(|(u, p)| (url::unescape_data_string(u), url::unescape_data_string(p))), host_part),
         None => (None, rest),
     };
     let (host, port) = if let Some(inner) = host_part.strip_prefix('[') {
@@ -636,22 +636,6 @@ fn parse_proxy_url(url: &str) -> Option<ProxyUrlParts> {
     Some((scheme, host.to_string(), port, credentials))
 }
 
-/// Percent-decoding for the userinfo of a URL (`%40` for `@`); `+` stays literal there.
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() && let Ok(b) = u8::from_str_radix(&text[i + 1..i + 3], 16) {
-            out.push(b);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
 
 /// A redirect target: `Location` resolved against the URL it came from, as far as real redirect
 /// headers go, with the `.` and `..` segments resolved as `Url::join` normalizes them. Absolute
@@ -1161,12 +1145,12 @@ fn relay_down(
     let _ = remote.shutdown(std::net::Shutdown::Both);
 }
 
-fn is_http(url: &str) -> bool {
-    url.len() >= 7 && url[..7].eq_ignore_ascii_case("http://")
+fn is_http(address: &str) -> bool {
+    url::strip_prefix_ignore_ascii_case(address, "http://").is_some()
 }
 
-fn is_https(url: &str) -> bool {
-    url.len() >= 8 && url[..8].eq_ignore_ascii_case("https://")
+fn is_https(address: &str) -> bool {
+    url::strip_prefix_ignore_ascii_case(address, "https://").is_some()
 }
 
 /// Sends a request. Returns the response, also for non-2xx statuses; `Err` only when no response came.

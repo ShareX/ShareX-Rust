@@ -229,24 +229,6 @@ fn url_parts(url: &str) -> Option<(String, String, Option<u16>, String)> {
     Some((scheme, host.to_ascii_lowercase(), port, path.to_string()))
 }
 
-/// `Uri.UnescapeDataString`: `%XX` escapes decoded as UTF-8; `+` stays as it is.
-fn unescape_data_string(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && let Some(b) = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok())
-        {
-            out.push(b);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
 
 /// `AmazonS3.TryGetObjectKey`: the object key of an uploaded file's `url`, when the URL is under the object base URL
 /// these settings make (same scheme, host and port, and a path below the base path). `None` otherwise.
@@ -258,7 +240,7 @@ pub fn try_get_object_key(settings: &AmazonS3Settings, url: &str) -> Option<Stri
     }
     let base_path = base_path.trim_end_matches('/');
     let escaped = object_path.strip_prefix(base_path)?.strip_prefix('/')?;
-    let key = unescape_data_string(escaped);
+    let key = url::unescape_data_string(escaped);
     (!key.is_empty()).then_some(key)
 }
 
