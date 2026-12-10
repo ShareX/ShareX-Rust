@@ -772,7 +772,7 @@ impl MainWindow {
                         v.topmost = !v.topmost;
                         // `Topmost`: on X11 too (`_NET_WM_STATE_ABOVE`), as Avalonia sets it there. Wayland has no
                         // request for it.
-                        sharex_ui::native::set_placed_topmost(window, v.topmost);
+                        crate::platform::set_topmost(window, v.topmost);
                         cx.notify();
                     })),
             )

@@ -10,6 +10,9 @@ mod windows;
 mod windows_clipboard;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod wayland_clipboard;
+// Compiled everywhere for its tests; only Linux (and the other non-macOS Unixes) uses it.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+mod xdg;
 
 use std::path::{Path, PathBuf};
 
@@ -22,6 +25,16 @@ pub fn portable_base_folder(application_folder: &Path) -> PathBuf {
         return folder;
     }
     application_folder.to_path_buf()
+}
+
+/// `Environment.GetFolderPath(SpecialFolder.MyDocuments)`: the user's Documents folder where .NET finds it. On Linux
+/// that is `XDG_DOCUMENTS_DIR`, its `user-dirs.dirs` line, or `~/Documents` (`dirs` has no fallback and ignores the
+/// variable); elsewhere it is `dirs::document_dir`.
+pub fn documents_dir() -> Option<PathBuf> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return xdg::documents_dir();
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    return dirs::document_dir();
 }
 
 /// `WindowsClipboard.SetImage`: puts `dib` (`CF_DIB`), `png` and `html` (`HTML Format`) on the Windows clipboard.
