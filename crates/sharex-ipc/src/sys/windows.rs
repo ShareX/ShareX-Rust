@@ -317,3 +317,35 @@ pub fn wait_for_exit(pid: u32, timeout: Duration) {
         CloseHandle(process);
     }
 }
+
+/// The Rust app's mutex, the installer's `MyAppMutex`. It differs from the C# app's (`ApplicationInfo.MutexName`): the C#
+/// app takes its own mutex to decide whether it is the first C# instance, so sharing it would make a C# ShareX started next
+/// to the Rust one forward its arguments to a pipe that the Rust app does not listen on.
+pub const APP_MUTEX_NAME: &str = "7BCB0962-F856-4D12-9CBA-C6844B669DD2";
+
+/// Creates the app mutex and keeps it until the process exits, so the installer's `AppMutex` and `CheckForMutexes`
+/// find a running Rust ShareX. Single instance itself is the named pipe; this mutex only tells others that ShareX runs.
+pub fn hold_app_mutex() {
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    let name = APP_MUTEX_NAME.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    // Never closed: the system closes it when the process exits.
+    let handle = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
+    if handle.is_null() {
+        log::warn!("cannot create the app mutex: {}", io::Error::last_os_error());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+
+    #[test]
+    fn the_app_mutex_exists_while_the_app_runs() {
+        hold_app_mutex();
+        let name = APP_MUTEX_NAME.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let handle = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
+        assert!(!handle.is_null(), "the installer's CheckForMutexes would not find it");
+        unsafe { CloseHandle(handle) };
+    }
+}
