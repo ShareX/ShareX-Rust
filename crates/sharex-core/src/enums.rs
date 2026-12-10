@@ -325,7 +325,10 @@ impl<'de> serde::Deserialize<'de> for SKPngEncoderFilterFlags {
         // Where Json.NET would throw, the field takes its default.
         Ok(match v {
             serde_json::Value::String(s) => Self::parse(&s).unwrap_or_default(),
-            serde_json::Value::Number(n) => n.as_i64().and_then(|n| i32::try_from(n).ok()).map(Self).unwrap_or_default(),
+            // Json.NET takes an integer outside `int`'s range by its low 32 bits.
+            serde_json::Value::Number(n) => {
+                n.as_i64().map(|n| n as i32).or_else(|| n.as_u64().map(|n| n as i32)).map(Self).unwrap_or_default()
+            }
             _ => Self::default(),
         })
     }
@@ -592,9 +595,17 @@ mod tests {
     fn png_filter_unknown_names_read_as_all_filters() {
         use SKPngEncoderFilterFlags as F;
         // Where Json.NET throws, the field keeps its default.
-        for json in ["\"Bogus\"", "\"Avg, Bogus\"", "\"Avg,\"", "\"\"", "\"  \"", "\"1.5\"", "4294967296", "true", "null"] {
+        for json in ["\"Bogus\"", "\"Avg, Bogus\"", "\"Avg,\"", "\"\"", "\"  \"", "\"1.5\"", "\"4294967296\""] {
             assert_eq!(png_flags(json), F::AllFilters, "{json}");
         }
+        // A token that isn't a string or a number keeps the default too (C# fails the whole file there).
+        for json in ["true", "null"] {
+            assert_eq!(png_flags(json), F::AllFilters, "{json}");
+        }
+        // An integer outside `int`'s range is cut to its low 32 bits, as Json.NET reads it.
+        assert_eq!(png_flags("4294967296"), F::NoFilters);
+        assert_eq!(png_flags("4294967304"), F::None);
+        assert_eq!(png_flags("-2147483649"), F::from_bits(i32::MAX));
         assert_eq!(F::parse("Avg, Bogus"), None);
         assert_eq!(F::parse(""), None);
     }
