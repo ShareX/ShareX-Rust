@@ -1542,9 +1542,11 @@ mod tests {
 
     #[test]
     fn new_magnify_shapes_take_the_magnifier_border_style() {
-        let mut options = EditorOptions::default();
-        options.border_style = crate::model::BorderStyle::Dot;
-        options.magnifier_border_style = crate::model::BorderStyle::Dash;
+        let options = EditorOptions {
+            border_style: crate::model::BorderStyle::Dot,
+            magnifier_border_style: crate::model::BorderStyle::Dash,
+            ..Default::default()
+        };
         let mut e = Editor::new(RgbaImage::new(200, 100), options);
         e.set_tool(EditorTool::Magnify);
         draw(&mut e, Point::new(10.0, 10.0), Point::new(60.0, 60.0));
