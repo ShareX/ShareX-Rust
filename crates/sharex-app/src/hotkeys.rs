@@ -51,8 +51,8 @@ enum BackendState {
         handle: PortalHandle,
         /// Portal shortcut ID -> index in `AppState::hotkeys.hotkeys`.
         by_id: HashMap<String, usize>,
-        /// Hotkeys currently confirmed active by the portal / compositor.
-        registered: Vec<HotkeyInfo>,
+        /// The IDs of the shortcuts the portal / compositor confirmed active.
+        registered: Vec<String>,
     },
     TriggerOnly,
 }
@@ -466,11 +466,17 @@ pub fn is_registered(index: usize, info: &HotkeyInfo, cx: &App) -> bool {
             BackendState::GlobalHotkey { registered, .. } => {
                 to_hotkey(info).is_some_and(|h| registered.get(&h.id()) == Some(&index))
             }
-            BackendState::Portal { registered, .. } => registered.contains(info),
+            BackendState::Portal { by_id, registered, .. } => portal_holds(by_id, registered, index),
             BackendState::TriggerOnly => false,
         },
         None => false,
     }
+}
+
+/// Whether one of the confirmed shortcut IDs is the one of the hotkey at `index`. By ID, because two hotkeys may have
+/// the same keys and only one of them be bound.
+fn portal_holds(by_id: &HashMap<String, usize>, registered: &[String], index: usize) -> bool {
+    registered.iter().any(|id| by_id.get(id) == Some(&index))
 }
 
 fn on_global_hotkey(id: u32, cx: &mut App) {
@@ -648,6 +654,14 @@ mod tests {
     fn only_a_media_key_failure_asks_for_the_permission() {
         assert!(super::needs_permission_for(&global_hotkey::Error::FailedToWatchMediaKeyEvent));
         assert!(!super::needs_permission_for(&global_hotkey::Error::FailedToRegister("taken".into())));
+    }
+
+    #[test]
+    fn the_portal_status_goes_by_shortcut_not_by_keys() {
+        let by_id = HashMap::from([("sharex-RectangleRegion".to_string(), 0), ("sharex-ActiveWindow".to_string(), 1)]);
+        let confirmed = ["sharex-RectangleRegion".to_string()];
+        assert!(portal_holds(&by_id, &confirmed, 0));
+        assert!(!portal_holds(&by_id, &confirmed, 1));
     }
 
     #[test]

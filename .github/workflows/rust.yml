@@ -131,6 +131,8 @@ jobs:
         run: bash scripts/check-differences.sh
 
       # `cargo test` builds libs, test binaries and binaries; `--lib --tests --bins` skips compiling examples that have no tests.
+      # `--no-fail-fast` runs every test binary even after one fails, and the routes-ui run goes ahead too, so one red
+      # test doesn't hide the others (#1738); the step still fails if any did.
       - name: Test
         shell: bash
         run: |
@@ -140,10 +142,12 @@ jobs:
             exit 0
           fi
           effective="${args:---workspace}"
-          cargo test $effective --lib --tests --bins --locked --profile ci
+          status=0
+          cargo test $effective --lib --tests --bins --locked --profile ci --no-fail-fast || status=$?
           if [ "$effective" = "--workspace" ] || [[ " $effective " == *" -p sharex-app "* ]]; then
-            cargo test -p sharex-app --features routes-ui --lib --locked --profile ci
+            cargo test -p sharex-app --features routes-ui --lib --locked --profile ci --no-fail-fast || status=$?
           fi
+          exit $status
 
       - name: Disk left
         if: always() && runner.os != 'Windows'
