@@ -122,6 +122,10 @@ macro_rules! named_enum {
                 Ok(match v {
                     serde_json::Value::String(s) => match Self::from_name(&s) {
                         Some(v) => v,
+                        // A number in a string reads as the number does (`StringEnumConverter` allows integers).
+                        None if s.trim().parse::<u64>().is_ok() => {
+                            s.trim().parse::<u64>().ok().and_then(|i| Self::ALL.get(i as usize).copied()).unwrap_or_default()
+                        }
                         None if $crate::serde_enum::unknown_name(&s) => {
                             return Err($crate::serde_enum::unknown_name_error(&s, stringify!($name)));
                         }
@@ -263,6 +267,8 @@ mod tests {
         assert!(error.contains("Error converting value \"Hexagon\""), "{error}");
         assert!(strict(|| flags("Dot, Arrow")).is_err());
         assert_eq!(strict(|| read(" Circle ")).unwrap(), Shape::Circle);
+        // A number in a string is no unknown name.
+        assert_eq!(strict(|| read("1")).unwrap(), Shape::Circle);
         // The mode ends with the call, nested ones too.
         let ((), names) = recording(|| strict(|| assert!(read("Hexagon").is_err())));
         assert!(names.is_empty());

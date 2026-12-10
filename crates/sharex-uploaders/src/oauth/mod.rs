@@ -611,7 +611,8 @@ fn iso8601_offset_secs(rest: &str) -> Option<i64> {
 /// The date and time fields of a timestamp (its first 19 characters) as Unix seconds, ignoring what follows.
 fn parse_iso8601_fields(s: &str) -> Option<i64> {
     let s = s.trim();
-    if s.len() < 19 {
+    // The fields are ASCII, so slicing them never cuts a character.
+    if s.len() < 19 || !s.as_bytes()[..19].is_ascii() {
         return None;
     }
     let b = s.as_bytes();
@@ -695,6 +696,7 @@ mod tests {
         assert_eq!(parse_iso8601_utc("2026-12-10T12:00:00+1:00"), Some(utc));
         assert_eq!(parse_iso8601_utc("2026-12-10T12:00:00 UTC"), Some(utc));
         assert_eq!(parse_iso8601_utc("2026-12-10T12:00:00+é1"), Some(utc));
+        assert_eq!(parse_iso8601_utc("2026-12-10T12:00:0é"), None, "no panic inside a character");
 
         // A token C# saved in another zone's local time expires at the right moment.
         let token = OAuth2Token { expire_date: Some("2026-12-10T13:00:00+01:00".into()), ..OAuth2Token::default() };

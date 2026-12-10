@@ -464,7 +464,8 @@ impl ToolOptionVisibility {
 
 impl EditorOptions {
     /// How many recent image files the list keeps: `MaxRecentImageFiles`, with a negative value as none. C#'s
-    /// `AddRecentImageFile` throws on a negative value (`RemoveRange` with a negative index), so no file is added.
+    /// `AddRecentImageFile` puts the file first and then throws on a negative value (`RemoveRange` with a negative
+    /// index), so its list is never trimmed again; keeping none is the safe reading of a value only a hand edit makes.
     pub fn max_recent_files(&self) -> usize {
         usize::try_from(self.max_recent_image_files).unwrap_or(0)
     }

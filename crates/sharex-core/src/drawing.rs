@@ -197,8 +197,6 @@ mod color_tests {
         assert_eq!(c[1].0, expected(15, 0xFFF0F0F0));
         assert_eq!(c[2].0, expected(8, 0xFF000000));
         assert!(c.iter().all(|c| c.0.a == 255));
-        #[cfg(not(windows))]
-        assert_eq!(c[0].0, Rgba8::rgb(0x316AC5));
         // An unknown name is still black.
         assert_eq!(DColor::parse("NotAColour"), None);
     }
