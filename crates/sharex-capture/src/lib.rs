@@ -577,8 +577,10 @@ pub fn capture_rect(rect: PixelRect) -> Result<RgbaImage> {
 pub fn capture_rect_with_cursor(rect: PixelRect, include_cursor: bool) -> Result<RgbaImage> {
     anyhow::ensure!(rect.width > 0 && rect.height > 0, "empty capture rectangle");
     if cfg!(target_os = "windows") {
-        let list = xcap_monitors()?;
-        let infos = monitors()?;
+        // One listing for both: two could differ when a monitor is plugged in or out between them, and the zip below
+        // would pair a monitor with another's bounds.
+        let Listed { xcap, infos } = list_monitors()?;
+        let list = xcap.context("listing monitors")?;
         let mut image = RgbaImage::new(rect.width, rect.height);
         for (m, info) in list.iter().zip(infos.iter()) {
             let Some(part) = info.bounds.intersect(&rect) else { continue };
