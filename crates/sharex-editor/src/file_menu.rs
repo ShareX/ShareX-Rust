@@ -28,7 +28,8 @@ pub fn add_recent_file(options: &mut EditorOptions, path: &str) {
     }
     options.recent_image_files.retain(|p| p != path);
     options.recent_image_files.insert(0, path.to_string());
-    options.recent_image_files.truncate(options.max_recent_image_files);
+    let max = options.max_recent_files();
+    options.recent_image_files.truncate(max);
 }
 
 /// A size typed in the dialog: whole pixels from 1 to 10000 (`NumericUpDown Minimum="1" Maximum="10000"`).
@@ -282,6 +283,10 @@ mod tests {
         assert_eq!(o.recent_image_files, vec!["d", "b", "c"]);
         add_recent_file(&mut o, "");
         assert_eq!(o.recent_image_files.len(), 3);
+        // A hand-edited negative maximum keeps no files.
+        o.max_recent_image_files = -1;
+        add_recent_file(&mut o, "e");
+        assert!(o.recent_image_files.is_empty());
     }
 
     #[test]

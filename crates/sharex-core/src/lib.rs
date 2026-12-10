@@ -15,7 +15,8 @@ pub mod input_key;
 pub mod locale;
 pub mod name_parser;
 pub mod paths;
-mod serde_enum;
+#[doc(hidden)]
+pub mod serde_enum;
 pub mod settings;
 pub mod shell;
 pub mod sys;
