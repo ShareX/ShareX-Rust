@@ -139,4 +139,18 @@ mod tests {
         let t = TopToolbar::new(f64::NAN, 0.0);
         assert_eq!(t.offset, Point::default());
     }
+
+    /// A plain click on the handle, in a view too small for the remembered offset, keeps that offset for a larger view.
+    #[test]
+    fn a_click_on_the_handle_keeps_the_remembered_offset() {
+        let mut t = TopToolbar::new(0.0, 5000.0);
+        t.bounds.set(Some(Bounds::new(point(px(100.0), px(0.0)), size(px(600.0), px(90.0)))));
+        assert_eq!(t.clamped(size(px(800.0), px(600.0))), Point::new(0.0, 510.0));
+        let at = point(px(400.0), px(540.0));
+        let down = MouseDownEvent { button: MouseButton::Left, position: at, modifiers: Default::default(), click_count: 1, first_mouse: false };
+        assert!(!t.mouse_down(&down));
+        assert!(t.mouse_move(at));
+        assert!(!t.mouse_up(), "nothing to save");
+        assert_eq!(t.offset, Point::new(0.0, 5000.0));
+    }
 }

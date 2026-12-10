@@ -135,6 +135,14 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
 }
 
+/// Whether [`STATE`] can still be used. The window procedure and the hook also run while the process exits, after `main`
+/// returned: thread-local destructors (GPUI's popup host keeps its panels in one) destroy windows, which sends messages
+/// to the windows still open, once `STATE` may be gone. Reading it then would panic inside an `extern "system"`
+/// function, which aborts the process and holds it for seconds while it crashes; the messages go on to GPUI instead.
+fn state_alive() -> bool {
+    STATE.try_with(|_| ()).is_ok()
+}
+
 /// The cursor to show now.
 fn effective() -> Option<Shown> {
     STATE.with_borrow(|s| match s.shown {
@@ -338,6 +346,12 @@ pub(crate) fn refresh_icons() {
 }
 
 unsafe extern "system" fn subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    if !state_alive() {
+        if msg == WM_NCDESTROY {
+            unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) };
+        }
+        return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+    }
     match msg {
         WM_SETCURSOR => {
             STATE.with_borrow_mut(|s| s.hwnd = hwnd as usize);
@@ -521,7 +535,7 @@ pub(crate) fn own_title_bar_top_border(dpi: u32) -> i32 {
 /// Subclasses the window a hook in [`CursorPlatform::open_window`] sees created, and gives it the top border of a
 /// window with its own title bar ([`own_title_bar_top_border`]).
 unsafe extern "system" fn cbt_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 && code as u32 == HCBT_CREATEWND {
+    if code >= 0 && code as u32 == HCBT_CREATEWND && state_alive() {
         let hwnd = wparam as HWND;
         // GPUI's normal window: top-level, no parent or owner, `WS_EX_APPWINDOW` (`WindowsWindow::new`). Anything else
         // created on the thread meanwhile (a child, a pop-up, a message-only window) isn't it.

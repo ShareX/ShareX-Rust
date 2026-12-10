@@ -547,6 +547,23 @@ impl EditorOptions {
         }
     }
 
+    /// The border style the tool uses: Magnify keeps its own (`MagnifierBorderStyle`), the other tools share one.
+    pub fn border_style_for(&self, tool: EditorTool) -> BorderStyle {
+        match tool {
+            EditorTool::Magnify => self.magnifier_border_style,
+            _ => self.border_style,
+        }
+    }
+
+    /// `OnSelectedBorderStyleChanged`: remembers `style` for the tools that have a border style.
+    pub fn set_border_style_for(&mut self, tool: EditorTool, style: BorderStyle) {
+        match tool {
+            EditorTool::Magnify => self.magnifier_border_style = style,
+            EditorTool::Rectangle | EditorTool::Ellipse | EditorTool::Line | EditorTool::Freehand => self.border_style = style,
+            _ => {}
+        }
+    }
+
     /// The strength slider value of an effect tool and its maximum.
     pub fn strength_for(&self, tool: EditorTool) -> Option<(f32, f32)> {
         match tool {
@@ -644,6 +661,29 @@ impl EditorOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn magnify_keeps_its_own_border_style() {
+        let json = r##"{"BorderStyle":"Dot","MagnifierBorderStyle":"DashDot"}"##;
+        let mut o: EditorOptions = serde_json::from_str(json).unwrap();
+        assert_eq!(o.border_style_for(EditorTool::Magnify), BorderStyle::DashDot);
+        assert_eq!(o.border_style_for(EditorTool::Rectangle), BorderStyle::Dot);
+
+        o.set_border_style_for(EditorTool::Magnify, BorderStyle::Dash);
+        assert_eq!((o.magnifier_border_style, o.border_style), (BorderStyle::Dash, BorderStyle::Dot));
+        o.set_border_style_for(EditorTool::Freehand, BorderStyle::DashDotDot);
+        assert_eq!((o.magnifier_border_style, o.border_style), (BorderStyle::Dash, BorderStyle::DashDotDot));
+        // Tools without a border style remember nothing.
+        o.set_border_style_for(EditorTool::Arrow, BorderStyle::Solid);
+        assert_eq!((o.magnifier_border_style, o.border_style), (BorderStyle::Dash, BorderStyle::DashDotDot));
+
+        // The saved file keeps both under their ShareX keys.
+        let text = serde_json::to_string(&o).unwrap();
+        assert!(text.contains(r#""MagnifierBorderStyle":"Dash""#), "{text}");
+        assert!(text.contains(r#""BorderStyle":"DashDotDot""#), "{text}");
+        let back: EditorOptions = serde_json::from_str(&text).unwrap();
+        assert_eq!((back.magnifier_border_style, back.border_style), (BorderStyle::Dash, BorderStyle::DashDotDot));
+    }
 
     #[test]
     fn reads_sharex_json() {

@@ -65,6 +65,7 @@ impl HistoryView {
 
     fn show_modal(&mut self, modal: Modal, cx: &mut Context<Self>) {
         self.popup = None;
+        self.cancel_marquee(cx);
         self.modal = Some(modal);
         cx.notify();
     }

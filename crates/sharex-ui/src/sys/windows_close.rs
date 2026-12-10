@@ -23,6 +23,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicIsize, Ordering};
+use std::thread::LocalKey;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -49,6 +50,23 @@ thread_local! {
     static REMOVING: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
     /// Whether GPUI is dropping a window it removed (from its window-closed observers to the end of that app update).
     static DROPPING: Cell<bool> = const { Cell::new(false) };
+}
+
+// The hook and the window procedure also run while the process exits, after `main` returned: thread-local destructors
+// (GPUI's popup host keeps its panels in one) destroy windows once the lists above may be gone already. They are read
+// with `try_with` there and count as empty, so the windows go straight to GPUI and Windows; `with` would panic inside
+// an `extern "system"` function, which aborts the process and holds it for seconds while it crashes.
+
+fn has(list: &'static LocalKey<RefCell<Vec<isize>>>, h: isize) -> bool {
+    list.try_with(|l| l.borrow().contains(&h)).unwrap_or(false)
+}
+
+fn add(list: &'static LocalKey<RefCell<Vec<isize>>>, h: isize) {
+    let _ = list.try_with(|l| l.borrow_mut().push(h));
+}
+
+fn remove(list: &'static LocalKey<RefCell<Vec<isize>>>, h: isize) {
+    let _ = list.try_with(|l| l.borrow_mut().retain(|&w| w != h));
 }
 
 #[link(name = "kernel32")]
@@ -107,7 +125,7 @@ unsafe fn subclass(h: HWND) {
     };
     if gpui == current {
         unsafe { SetWindowLongPtrW(h, GWLP_WNDPROC, ours) };
-        SUBCLASSED.with_borrow_mut(|s| s.push(h as isize));
+        add(&SUBCLASSED, h as isize);
     }
 }
 
@@ -116,20 +134,22 @@ unsafe extern "system" fn cbt(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRES
         // Before the window gets its first message, so GPUI still sees all of them.
         HCBT_CREATEWND => unsafe { subclass(wparam as HWND) },
         HCBT_DESTROYWND => {
-            let refused = CLOSING.with_borrow_mut(|closing| match closing.last_mut() {
-                Some((h, destroyed)) if *h == wparam as isize => {
-                    *destroyed = true;
-                    true
-                }
-                _ => false,
-            });
+            let refused = CLOSING
+                .try_with(|closing| match closing.borrow_mut().last_mut() {
+                    Some((h, destroyed)) if *h == wparam as isize => {
+                        *destroyed = true;
+                        true
+                    }
+                    _ => false,
+                })
+                .unwrap_or(false);
             if refused {
                 return 1;
             }
             let result = unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
             // Only a window going through this procedure, which sees its `WM_NCDESTROY`.
-            if result == 0 && SUBCLASSED.with_borrow(|s| s.contains(&(wparam as isize))) {
-                DESTROYING.with_borrow_mut(|d| d.push(wparam as isize));
+            if result == 0 && has(&SUBCLASSED, wparam as isize) {
+                add(&DESTROYING, wparam as isize);
             }
             return result;
         }
@@ -143,29 +163,29 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, wparam: WPARAM, lparam:
     let gpui: WNDPROC = unsafe { std::mem::transmute::<isize, WNDPROC>(GPUI_PROC.load(Ordering::Relaxed)) };
     match msg {
         // Closed already: GPUI removes it next, and asking it again would run its `on_window_should_close` twice.
-        WM_CLOSE if REMOVING.with_borrow(|r| r.contains(&(h as isize))) => 0,
+        WM_CLOSE if has(&REMOVING, h as isize) => 0,
         WM_CLOSE => {
-            CLOSING.with_borrow_mut(|closing| closing.push((h as isize, false)));
+            let _ = CLOSING.try_with(|closing| closing.borrow_mut().push((h as isize, false)));
             let result = unsafe { CallWindowProcW(gpui, h, msg, wparam, lparam) };
-            let allowed = CLOSING.with_borrow_mut(|closing| closing.pop()).is_some_and(|(_, destroyed)| destroyed);
+            let allowed = CLOSING.try_with(|closing| closing.borrow_mut().pop()).ok().flatten().is_some_and(|(_, destroyed)| destroyed);
             if allowed {
-                REMOVING.with_borrow_mut(|r| r.push(h as isize));
+                add(&REMOVING, h as isize);
                 remove_through_gpui(h as isize);
             }
             result
         }
-        WM_ACTIVATE if wparam & 0xFFFF == WA_INACTIVE as usize && DESTROYING.with_borrow(|d| d.contains(&(h as isize))) => unsafe {
+        WM_ACTIVATE if wparam & 0xFFFF == WA_INACTIVE as usize && has(&DESTROYING, h as isize) => unsafe {
             DefWindowProcW(h, msg, wparam, lparam)
         },
         // GPUI hears of it after the update, unless the window is the one it dropped.
-        WM_ACTIVATE if DROPPING.get() => {
+        WM_ACTIVATE if DROPPING.try_with(Cell::get).unwrap_or(false) => {
             activation_after_update(h as isize, wparam);
             unsafe { DefWindowProcW(h, msg, wparam, lparam) }
         }
         WM_NCDESTROY => {
-            DESTROYING.with_borrow_mut(|d| d.retain(|&w| w != h as isize));
-            SUBCLASSED.with_borrow_mut(|s| s.retain(|&w| w != h as isize));
-            REMOVING.with_borrow_mut(|r| r.retain(|&w| w != h as isize));
+            remove(&DESTROYING, h as isize);
+            remove(&SUBCLASSED, h as isize);
+            remove(&REMOVING, h as isize);
             unsafe { CallWindowProcW(gpui, h, msg, wparam, lparam) }
         }
         _ => unsafe { CallWindowProcW(gpui, h, msg, wparam, lparam) },
@@ -173,8 +193,8 @@ unsafe extern "system" fn window_proc(h: HWND, msg: u32, wparam: WPARAM, lparam:
 }
 
 fn spawn(f: impl AsyncFnOnce(&mut gpui::AsyncApp) + 'static) {
-    APP.with_borrow(|app| {
-        if let Some(app) = app {
+    let _ = APP.try_with(|app| {
+        if let Some(app) = &*app.borrow() {
             app.spawn(f).detach();
         }
     });

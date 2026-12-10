@@ -225,7 +225,52 @@ impl EditorView {
     }
 }
 
+/// An answer to the exit confirmation typed on the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExitAnswer {
+    Yes,
+    No,
+}
+
+/// `ConfirmationDialogView.OnTopLevelKeyDown`: which button a key answers. Y and N always work, like a Windows message
+/// box; the first letter of the translated button (`yes`, `no`) works too (J for "Ja", O for "Oui") unless both
+/// buttons share it. `key` is the key's name and `typed` the text it types.
+pub(crate) fn exit_answer_for_key(key: &str, typed: Option<&str>, yes: &str, no: &str) -> Option<ExitAnswer> {
+    fn first_letter(label: &str) -> Option<String> {
+        label.chars().next().map(|c| c.to_lowercase().collect())
+    }
+    let typed: Option<String> = typed.filter(|t| !t.is_empty()).map(str::to_lowercase);
+    let answers = |physical: &str, label: &str, other: &str| {
+        if key.eq_ignore_ascii_case(physical) {
+            return true;
+        }
+        let (Some(typed), Some(first)) = (typed.as_deref(), first_letter(label)) else { return false };
+        first_letter(other).as_deref() != Some(first.as_str()) && typed == first
+    };
+    if answers("y", yes, no) {
+        Some(ExitAnswer::Yes)
+    } else if answers("n", no, yes) {
+        Some(ExitAnswer::No)
+    } else {
+        None
+    }
+}
+
 impl EditorView {
+    /// Answers the exit confirmation: Yes saves and closes the editor (`SaveAndCloseAfterConfirmationAsync`), No
+    /// closes it without saving.
+    pub(crate) fn answer_exit(&mut self, answer: ExitAnswer, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.modal, Some(Modal::ConfirmExit)) {
+            return;
+        }
+        self.modal = None;
+        cx.notify();
+        match answer {
+            ExitAnswer::Yes => self.save_then_close(window, cx),
+            ExitAnswer::No => self.close_now(window, cx),
+        }
+    }
+
     /// `ConfirmationDialogView`: 400px, a 15px title on the toolbar background, a 40px warning sign 25px from the
     /// message, and Yes, No and Cancel on the right. Yes saves and closes, No closes, Cancel or a click outside keeps
     /// editing.
@@ -277,11 +322,8 @@ impl EditorView {
                     .flex()
                     .justify_end()
                     .gap(px(5.0))
-                    .child(button("confirm-yes", tr(s::ConfirmationDialogView_Yes)).on_click(cx.listener(|this, _, window, cx| {
-                        this.modal = None;
-                        this.save_then_close(window, cx);
-                    })))
-                    .child(button("confirm-no", tr(s::ConfirmationDialogView_No)).on_click(cx.listener(|this, _, window, cx| this.close_now(window, cx))))
+                    .child(button("confirm-yes", tr(s::ConfirmationDialogView_Yes)).on_click(cx.listener(|this, _, window, cx| this.answer_exit(ExitAnswer::Yes, window, cx))))
+                    .child(button("confirm-no", tr(s::ConfirmationDialogView_No)).on_click(cx.listener(|this, _, window, cx| this.answer_exit(ExitAnswer::No, window, cx))))
                     .child(button("confirm-cancel", tr(s::ConfirmationDialogView_Cancel)).on_click(cx.listener(|this, _, _, cx| {
                         this.modal = None;
                         cx.notify();
@@ -295,5 +337,39 @@ impl EditorView {
             })
         })
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{exit_answer_for_key, ExitAnswer};
+
+    #[test]
+    fn y_and_n_always_answer_the_exit_confirmation() {
+        assert_eq!(exit_answer_for_key("y", Some("y"), "Yes", "No"), Some(ExitAnswer::Yes));
+        assert_eq!(exit_answer_for_key("y", Some("Y"), "Yes", "No"), Some(ExitAnswer::Yes));
+        assert_eq!(exit_answer_for_key("n", Some("n"), "Yes", "No"), Some(ExitAnswer::No));
+        // The key, not the character: Y on a layout that types something else still answers Yes.
+        assert_eq!(exit_answer_for_key("y", Some("\u{43d}"), "Yes", "No"), Some(ExitAnswer::Yes));
+        assert_eq!(exit_answer_for_key("x", Some("x"), "Yes", "No"), None);
+        assert_eq!(exit_answer_for_key("escape", None, "Yes", "No"), None);
+    }
+
+    #[test]
+    fn the_first_letter_of_a_translated_button_answers_unless_both_share_it() {
+        // French: O answers Oui, N answers Non.
+        assert_eq!(exit_answer_for_key("o", Some("o"), "Oui", "Non"), Some(ExitAnswer::Yes));
+        // German: J answers Ja.
+        assert_eq!(exit_answer_for_key("j", Some("J"), "Ja", "Nein"), Some(ExitAnswer::Yes));
+        // Czech: A answers Ano.
+        assert_eq!(exit_answer_for_key("a", Some("a"), "Ano", "Ne"), Some(ExitAnswer::Yes));
+        // Arabic: the typed letter, whatever the key's name.
+        assert_eq!(exit_answer_for_key("m", Some("\u{646}"), "\u{646}\u{639}\u{645}", "\u{644}\u{627}"), Some(ExitAnswer::Yes));
+        assert_eq!(exit_answer_for_key("g", Some("\u{644}"), "\u{646}\u{639}\u{645}", "\u{644}\u{627}"), Some(ExitAnswer::No));
+        // Both start with the same letter: only Y and N answer.
+        assert_eq!(exit_answer_for_key("s", Some("s"), "Si", "Salir"), None);
+        assert_eq!(exit_answer_for_key("y", Some("y"), "Si", "Salir"), Some(ExitAnswer::Yes));
+        // English: other letters answer nothing.
+        assert_eq!(exit_answer_for_key("e", Some("e"), "Yes", "No"), None);
     }
 }

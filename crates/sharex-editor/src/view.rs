@@ -796,6 +796,23 @@ impl EditorView {
     }
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The exit confirmation takes the keys while it is open: Y and N answer it (`ConfirmationDialogView.OnTopLevelKeyDown`),
+        // with Shift or no modifier, and Escape keeps editing. It answers once: the answer closes it, and a held key's
+        // repeats answer nothing. Other keys don't reach the editor behind it.
+        if matches!(self.modal, Some(Modal::ConfirmExit)) {
+            let k = &e.keystroke;
+            let m = &k.modifiers;
+            if k.key == "escape" {
+                self.modal = None;
+                cx.notify();
+            } else if !(m.control || m.alt || m.platform || m.function) && !e.is_held {
+                let answer = crate::overlays::exit_answer_for_key(&k.key, k.key_char.as_deref(), tr(s::ConfirmationDialogView_Yes), tr(s::ConfirmationDialogView_No));
+                if let Some(answer) = answer {
+                    self.answer_exit(answer, window, cx);
+                }
+            }
+            return;
+        }
         // The effect browser and panel: Escape closes or cancels; keys typed into their boxes are not hotkeys.
         if self.effects_key(e.keystroke.key.as_str(), window, cx) || self.effects_typing(window, cx) {
             return;
@@ -1322,12 +1339,19 @@ impl EditorView {
             return;
         }
         if self.editor.options.show_exit_confirmation && self.is_dirty() {
-            self.popup = None;
-            self.modal = Some(Modal::ConfirmExit);
-            cx.notify();
+            self.open_exit_confirmation(window, cx);
         } else {
             self.close_now(window, cx);
         }
+    }
+
+    /// Opens the exit confirmation. It takes the keyboard from any box or popup, as C#'s takes it for its Yes button,
+    /// so Y and N reach it.
+    fn open_exit_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.popup = None;
+        self.modal = Some(Modal::ConfirmExit);
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     /// Whether the window may close now (its close button); otherwise the exit confirmation opens.
@@ -1337,10 +1361,7 @@ impl EditorView {
             return true;
         }
         if self.modal.is_none() {
-            self.popup = None;
-            self.modal = Some(Modal::ConfirmExit);
-            let _ = window;
-            cx.notify();
+            self.open_exit_confirmation(window, cx);
         }
         false
     }
@@ -2056,7 +2077,12 @@ impl Render for EditorView {
                 crate::text_box::text_box_element(self, |p| pl.to_window(p), pl.zoom)
             })
             .when(show_toolbars, |d| {
-                d.child(
+                // The bottom toolbar comes first, so a top toolbar dragged down over it is drawn, hovered and clicked on
+                // top (`TopToolbarHost`'s `ZIndex="1"`). Their popups are deferred, so this order leaves them alone.
+                d.children(bottom.map(|b| {
+                    div().absolute().bottom(px(-toolbar_slide)).left_0().right(px(-1.0)).flex().justify_center().opacity(toolbars_shown).child(b)
+                }))
+                .child(
                     // One pixel wider than the window: GPUI rounds a centered half-pixel position down where
                     // Avalonia rounds it up.
                     // Moved by the drag handle's offset; the toolbars' bounds are measured without it to keep them in view.
@@ -2078,9 +2104,6 @@ impl Render for EditorView {
                         .child(main)
                         .children(options),
                 )
-                .children(bottom.map(|b| {
-                    div().absolute().bottom(px(-toolbar_slide)).left_0().right(px(-1.0)).flex().justify_center().opacity(toolbars_shown).child(b)
-                }))
             })
             .children(self.effect_browser(&p, window, cx))
             .children(self.notification_element(&p, cx))
@@ -2568,6 +2591,50 @@ mod tests {
         assert!(bounds.left() >= px(0.0) && bounds.right() <= px(641.0), "{bounds:?}");
     }
 
+    /// A top toolbar dragged down over the bottom toolbar takes the clicks where they overlap (`TopToolbarHost`'s
+    /// `ZIndex="1"`, #1700): a click on the Zoom button, now under the top toolbar, leaves its picker closed.
+    #[gpui::test]
+    fn a_top_toolbar_dragged_over_the_bottom_toolbar_takes_its_clicks(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor(false, cx);
+        // The Select tool has no options row, so the top toolbar is the main toolbar alone, and a click on the canvas
+        // draws nothing.
+        view.update(cx, |v, cx| {
+            v.editor.set_tool(EditorTool::Select);
+            v.editor.select(None);
+            cx.notify();
+        });
+        cx.simulate_resize(size(px(1280.0), px(800.0)));
+        draw_frame(cx);
+        draw_frame(cx);
+        // From the left along the bottom toolbar's middle, the first thing that opens a popup is the Zoom button.
+        let y = px(800.0 - 24.0);
+        let zoom = (0..320).map(|i| px(i as f32 * 4.0)).find(|&x| {
+            cx.simulate_click(gpui::point(x, y), gpui::Modifiers::default());
+            draw_frame(cx);
+            view.update(cx, |v, cx| {
+                let open = v.popup.take();
+                cx.notify();
+                open
+            }) == Some(Popup::Zoom)
+        });
+        let zoom = gpui::point(zoom.expect("a click opened the Zoom picker") + px(8.0), y);
+        draw_frame(cx);
+        // Drag the top toolbar down until its top is 10px above that point.
+        let bounds = view.update(cx, |v, _| v.top_toolbar.bounds.get()).expect("the toolbars were measured");
+        assert!(bounds.left() < zoom.x && zoom.x < bounds.right(), "the top toolbar spans the Zoom button: {bounds:?} {zoom:?}");
+        view.update(cx, |v, cx| {
+            v.top_toolbar.offset = gpui::Point::new(0.0, f32::from(zoom.y - bounds.top()) - 10.0);
+            cx.notify();
+        });
+        draw_frame(cx);
+        draw_frame(cx);
+        let drawn = view.update(cx, |v, _| v.top_toolbar.drawn.get());
+        assert!(f32::from(bounds.top()) + drawn.y < f32::from(zoom.y) && f32::from(bounds.bottom()) + drawn.y > f32::from(zoom.y), "the top toolbar covers the Zoom button: {bounds:?} {drawn:?} {zoom:?}");
+        cx.simulate_click(zoom, gpui::Modifiers::default());
+        draw_frame(cx);
+        assert!(view.update(cx, |v, _| v.popup) != Some(Popup::Zoom), "the click went to the bottom toolbar under the top one");
+    }
+
     #[gpui::test]
     fn the_annotations_follow_the_canvas_while_the_background_panel_moves(cx: &mut gpui::TestAppContext) {
         let (view, cx) = editor(false, cx);
@@ -2678,6 +2745,59 @@ mod tests {
     fn press_key(cx: &mut VisualTestContext, view: &Entity<EditorView>, key: &'static str) {
         let event = KeyDownEvent { keystroke: gpui::Keystroke::parse(key).unwrap(), is_held: false, prefer_character_input: false };
         view.update_in(cx, |v, window, cx| v.on_key_down(&event, window, cx));
+    }
+
+    fn key(cx: &mut VisualTestContext, view: &Entity<EditorView>, key: &'static str, is_held: bool) {
+        let event = KeyDownEvent { keystroke: gpui::Keystroke::parse(key).unwrap(), is_held, prefer_character_input: false };
+        view.update_in(cx, |v, window, cx| v.on_key_down(&event, window, cx));
+    }
+
+    /// Y answers the unsaved changes prompt with Yes (save, then close) once: the held key's repeats start no second
+    /// save (#1711). Ctrl+Y doesn't answer, and N answers No.
+    #[gpui::test]
+    fn y_and_n_answer_the_exit_confirmation_once(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor(false, cx);
+        let saves = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = saves.clone();
+        let open_prompt = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |v, window, cx| {
+                v.editor.options.show_exit_confirmation = true;
+                v.request_close(window, cx);
+                assert!(matches!(v.modal, Some(Modal::ConfirmExit)));
+            })
+        };
+        view.update(cx, |v, _| {
+            // The host's save fails, so the editor stays open after Yes.
+            v.config.services.save = Some(std::rc::Rc::new(move |_, _, _| {
+                counted.set(counted.get() + 1);
+                None
+            }));
+        });
+        open_prompt(cx);
+        // Other keys don't answer it, and don't reach the editor behind it: Ctrl+Z doesn't undo the rectangle.
+        key(cx, &view, "ctrl-y", false);
+        key(cx, &view, "ctrl-z", false);
+        key(cx, &view, "x", false);
+        assert_eq!(saves.get(), 0);
+        assert!(view.update(cx, |v, _| matches!(v.modal, Some(Modal::ConfirmExit)) && v.editor.document.annotations.len() == 1));
+        // Escape keeps editing.
+        key(cx, &view, "escape", false);
+        assert!(view.update(cx, |v, _| v.modal.is_none() && !v.close_confirmed));
+
+        open_prompt(cx);
+        key(cx, &view, "shift-y", false);
+        key(cx, &view, "y", true);
+        key(cx, &view, "y", true);
+        assert_eq!(saves.get(), 1);
+        assert!(view.update(cx, |v, _| v.modal.is_none() && !v.close_confirmed));
+
+        // A repeat that arrives while the prompt is open answers nothing either.
+        open_prompt(cx);
+        key(cx, &view, "n", true);
+        assert!(view.update(cx, |v, _| matches!(v.modal, Some(Modal::ConfirmExit))));
+        key(cx, &view, "n", false);
+        assert_eq!(saves.get(), 1);
+        assert!(view.update(cx, |v, _| v.modal.is_none() && v.close_confirmed));
     }
 
     fn click(cx: &mut VisualTestContext, view: &Entity<EditorView>, x: f32, y: f32) {
