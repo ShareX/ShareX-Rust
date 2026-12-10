@@ -487,11 +487,11 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, restore_main_window: b
     };
     match kind {
         CaptureKind::Fullscreen => {
-            let image = screenshot.image.clone();
             // `CreateMetadata(CaptureHelpers.GetScreenWorkingArea())`: every monitor's work area.
             let monitors: Vec<PixelRect> = screenshot.monitors.iter().map(|m| m.bounds).collect();
             let meta = screen_work_area(&monitors).map(foreground_metadata).unwrap_or_default();
-            finish(Some(image), meta, task, cx);
+            // Moved, not copied: the whole desktop, and the screenshot isn't used after this.
+            finish(Some(screenshot.image), meta, task, cx);
         }
         CaptureKind::ActiveMonitor => {
             let (x, y) = cursor.unwrap_or(screenshot.origin);
