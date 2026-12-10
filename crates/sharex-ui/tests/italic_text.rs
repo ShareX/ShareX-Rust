@@ -1,5 +1,5 @@
-//! Text asked for in italics (`.italic()`: the Photo editor's Background layer, its Info and Navigator notes, text
-//! boxes in the editors) is drawn slanted in the window's font and in Inter, as the C# app draws it. The bundled Inter
+//! Text asked for in italics (`.italic()`: the Photo editor's Background layer and its Paths panel's work path and
+//! shape path rows; italic text boxes in the editors) is drawn slanted in the window's font and in Inter, as the C# app draws it. The bundled Inter
 //! has no italic face, and the UI font may have none either, so this needs a text system that slants an upright face
 //! when no italic exists: GPUI Fast does on macOS and Linux, and DirectWrite on Windows. GPUI Kit 0.12 on `gpui-pre`
 //! drew it upright on macOS (#1615).
