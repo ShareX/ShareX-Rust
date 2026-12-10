@@ -186,7 +186,7 @@ impl GridGeometry {
     /// The cards of the rows `area` reaches, by index: only those can touch it.
     fn candidates(&self, area: Area) -> std::ops::Range<usize> {
         let row_height = self.row_height();
-        if self.loaded == 0 || !(row_height > 0.0) {
+        if self.loaded == 0 || !row_height.is_finite() || row_height <= 0.0 {
             return 0..0;
         }
         let columns = self.columns.max(1);
@@ -495,10 +495,10 @@ impl HistoryView {
         }
         let Some((origin, viewport, _)) = self.grid_geometry() else { return };
         let point = (f32::from(position.x - origin.x), f32::from(position.y - origin.y));
-        if let Some(marquee) = self.grid.as_mut().and_then(|g| g.marquee.as_mut()) {
-            if marquee.moved(point, viewport) {
-                cx.notify();
-            }
+        if let Some(marquee) = self.grid.as_mut().and_then(|g| g.marquee.as_mut())
+            && marquee.moved(point, viewport)
+        {
+            cx.notify();
         }
     }
 
@@ -506,15 +506,15 @@ impl HistoryView {
     /// and every other item deselected, and the selection's anchor is the first selected card.
     pub(crate) fn marquee_released(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
         let Some(marquee) = self.grid.as_ref().and_then(|g| g.marquee) else { return };
-        if marquee.shown {
-            if let Some((origin, viewport, geometry)) = self.grid_geometry() {
-                let point = (f32::from(position.x - origin.x), f32::from(position.y - origin.y));
-                let hits = marquee_area(marquee.start, point, viewport).map_or_else(Vec::new, |area| geometry.cards_in(area));
-                self.selection = hits.iter().filter_map(|&i| self.filtered.get(i)).map(|&item| self.items[item].id).collect();
-                self.anchor = hits.first().copied();
-                // The first selected card is the primary item (`GetPrimaryItem`), as C# takes the first selected one.
-                self.cursor = self.anchor;
-            }
+        if marquee.shown
+            && let Some((origin, viewport, geometry)) = self.grid_geometry()
+        {
+            let point = (f32::from(position.x - origin.x), f32::from(position.y - origin.y));
+            let hits = marquee_area(marquee.start, point, viewport).map_or_else(Vec::new, |area| geometry.cards_in(area));
+            self.selection = hits.iter().filter_map(|&i| self.filtered.get(i)).map(|&item| self.items[item].id).collect();
+            self.anchor = hits.first().copied();
+            // The first selected card is the primary item (`GetPrimaryItem`), as C# takes the first selected one.
+            self.cursor = self.anchor;
         }
         self.cancel_marquee(cx);
     }
