@@ -60,7 +60,7 @@ pub const VORBIS_QUALITIES: [i32; 11] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 pub const MP3_QUALITIES: [i32; 10] = [9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
 
 /// Whether the FFmpeg options wording is the Windows one. Its strings name `ffmpeg.exe` and DirectShow, which only
-/// Windows has; elsewhere the `..._Unix` strings (`resx/screen_capture`, Rust only) name the binary and the devices plainly.
+/// Windows has; elsewhere the `..._Unix` strings (`locales/screen_capture`, Rust only) name the binary and the devices plainly.
 fn windows_wording(platform: CapturePlatform) -> bool {
     platform == CapturePlatform::Windows
 }
