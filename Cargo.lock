@@ -3096,9 +3096,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-base"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32a77e3d0a9fd6527d9616a1ede22460a8e7f94b5ce3b4873aa2c7aa2c823856"
+version = "0.13.0+sharex.1"
+source = "git+https://github.com/ShareX/gpui-kit?rev=b15d364bce94085f8cfbecf761b324b92b002664#b15d364bce94085f8cfbecf761b324b92b002664"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -3141,9 +3140,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-component"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e2e4f712c3556b092e2865b46ad21f24f991161420ecdba3ca86ad065c3e9406"
+version = "0.13.0+sharex.1"
+source = "git+https://github.com/ShareX/gpui-kit?rev=b15d364bce94085f8cfbecf761b324b92b002664#b15d364bce94085f8cfbecf761b324b92b002664"
 dependencies = [
  "anyhow",
  "core-text",
@@ -3189,9 +3187,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-component-macros"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "886eb4629450a3c18d212e78fe642bbe2f846f9399b6e0443ec62e7de43b3eb5"
+version = "0.13.0+sharex.1"
+source = "git+https://github.com/ShareX/gpui-kit?rev=b15d364bce94085f8cfbecf761b324b92b002664#b15d364bce94085f8cfbecf761b324b92b002664"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -3546,9 +3543,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-kit"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "87ca0063ec744a635833b5fa3e4b73d9cb2decc8de286e7132d02dc54ae104aa"
+version = "0.13.0+sharex.1"
+source = "git+https://github.com/ShareX/gpui-kit?rev=b15d364bce94085f8cfbecf761b324b92b002664#b15d364bce94085f8cfbecf761b324b92b002664"
 dependencies = [
  "gpui-base",
  "gpui-component",
@@ -3563,9 +3559,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-kit-assets"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74055c3cbad7e5a496ba680d688854d63684bda070af782ebeeba655b3259eb1"
+version = "0.13.0+sharex.1"
+source = "git+https://github.com/ShareX/gpui-kit?rev=b15d364bce94085f8cfbecf761b324b92b002664#b15d364bce94085f8cfbecf761b324b92b002664"
 dependencies = [
  "anyhow",
  "gpui-fast",

@@ -3137,7 +3137,7 @@ mod tests {
     }
 
     /// The preview is the command itself, to copy or to start custom commands from: its switches keep plain hyphens
-    /// (no non-breaking hyphen to steer where the box wraps, D243).
+    /// (no non-breaking hyphen to steer where the box wraps: GPUI Kit keeps a switch whole, #1672).
     #[test]
     fn the_preview_keeps_plain_hyphens() {
         let mut win = base_cmd(CapturePlatform::Windows);
