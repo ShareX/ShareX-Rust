@@ -178,8 +178,9 @@ pub fn connect(loc: &Location) -> io::Result<Stream> {
         if handle == INVALID_HANDLE_VALUE {
             let e = io::Error::last_os_error();
             return Err(match e.raw_os_error() {
-                // Every instance is serving someone: try again shortly, like a pipe that is not up yet.
-                Some(code) if code == ERROR_PIPE_BUSY as i32 => io::Error::from(io::ErrorKind::ConnectionRefused),
+                // Every instance is serving someone: not ready, so callers try again shortly (`WouldBlock`, as Unix
+                // reports a socket that is not ready). `ConnectionRefused` made `send` say ShareX was not running.
+                Some(code) if code == ERROR_PIPE_BUSY as i32 => io::Error::from(io::ErrorKind::WouldBlock),
                 // The pipe exists and is not ours to open: not our instance.
                 Some(code) if code == ERROR_ACCESS_DENIED as i32 => io::Error::new(io::ErrorKind::PermissionDenied, "access to the pipe is denied"),
                 _ => e,
