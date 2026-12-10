@@ -9,7 +9,12 @@ JSON=docs/rust/legacy-fingerprints.json
 FEATURES=docs/rust/FEATURES.md
 US=$'\x1f'
 REF=$(tr -d '[:space:]' < scripts/legacy.rev)
-git cat-file -e "$REF^{commit}" 2>/dev/null || git fetch --quiet --no-tags origin "$REF" || { echo "legacy-drift: cannot fetch $REF" >&2; exit 2; }
+# The pinned commit, fetched when the clone lacks it (shallow only when the clone already is).
+need_ref() {
+  git cat-file -e "$REF^{commit}" 2>/dev/null && return 0
+  local depth=(); [ "$(git rev-parse --is-shallow-repository)" = true ] && depth=(--depth=1)
+  git fetch --quiet --no-tags "${depth[@]}" origin "$REF" || { echo "legacy-drift: cannot fetch $REF" >&2; exit 2; }
+}
 
 if command -v python3 >/dev/null; then ENGINE=py
 elif command -v jq >/dev/null; then ENGINE=jq
@@ -68,6 +73,7 @@ feature_warn() {
 cmd_list() { rows | while IFS=$'\t' read -r id name hash date paths; do echo "$id  $date  ${hash:0:10}  $name  [${paths//$US/, }]"; done; }
 
 cmd_check() {
+  need_ref
   local fail=0 drift=0
   while IFS=$'\t' read -r id name hash date paths; do
     feature_warn "$id"
@@ -95,6 +101,7 @@ cmd_record() {
   row=$(rows | awk -F'\t' -v i="$id" '$1==i') || true
   [ -n "$row" ] || { echo "unknown area $id (use add)" >&2; exit 2; }
   IFS=$'\t' read -r _ _ _ _ paths <<<"$row"
+  need_ref
   local h; h=$(digest "$REF" "$paths") || { echo "no legacy files at ${REF:0:9} for $id" >&2; exit 2; }
   set_area "$id" "" "$h" "$(today)" ""
   echo "$id recorded ${h:0:10} $(today)"
@@ -105,6 +112,7 @@ cmd_add() {
   [ $# -gt 0 ] || { echo "need at least one legacy path" >&2; exit 2; }
   rows | awk -F'\t' -v i="$id" '$1==i{f=1} END{exit !f}' && { echo "area $id exists (use record)" >&2; exit 2; }
   feature_warn "$id"
+  need_ref
   local IFS=$US; local paths="$*"; IFS=$' \t\n'
   local h; h=$(digest "$REF" "$paths") || { echo "no files under the given paths at ${REF:0:9}" >&2; exit 2; }
   set_area "$id" "$name" "$h" "$(today)" "$paths"

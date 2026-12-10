@@ -23,7 +23,8 @@ Rule: recording a fingerprint is part of marking a FEATURES.md row Done. After m
 ## Moving to a newer C# app
 
 `scripts/legacy.rev` is the last commit of `rust` that tracked `legacy/`. To take a newer C# app, the new commit has to
-be in this repository with the C# app at `legacy/`, as before: merge upstream ShareX into a branch that keeps
-`legacy/` (started from that commit), push it, and put the merge commit in `scripts/legacy.rev`. Then run
-`scripts/fetch-legacy.sh` and `scripts/legacy-drift.sh check`, and commit the pin and the fingerprints you re-recorded
-in one pull request.
+be in this repository with the C# app at `legacy/`, as before, and must stay reachable, or `fetch-legacy.sh` fails
+for everyone and in CI. So keep it on one long-lived branch, `csharp-reference`, that is never deleted (it is not a
+task branch; protect it): start it from that commit the first time, merge upstream ShareX into it, push it, and put the
+merge commit in `scripts/legacy.rev`. Then run `scripts/fetch-legacy.sh` and `scripts/legacy-drift.sh check`, and
+commit the pin and the fingerprints you re-recorded in one pull request.
