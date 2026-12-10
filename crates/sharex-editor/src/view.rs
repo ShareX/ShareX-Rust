@@ -208,6 +208,23 @@ pub struct EditorView {
     /// A held press on a scroll bar.
     scroll_press: Option<ScrollPress>,
     scroll_press_id: u64,
+    /// The window's state as `SaveWindowState` keeps it ([`EditorView::watch_window_state`]).
+    window_state: WindowStateTracking,
+    /// The bottom toolbar's bounds in the view, measured each frame, for `TryAutoSize`.
+    bottom_toolbar_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+}
+
+/// What the editor window keeps of its own state while it is open (`SaveNormalWindowSize`, `QueueAutoSize`).
+#[derive(Default)]
+struct WindowStateTracking {
+    /// The last normal placement seen: the frame's position and the client size (`SaveNormalWindowSize`).
+    normal: Option<((i32, i32), (f32, f32))>,
+    /// Where only sampling the window gives its normal placement and maximized state (X11).
+    sampled: sharex_ui::window_place::TrackedPlacement,
+    /// The window sizes itself to the image once it shows one (`AutoSizeWindow`, `_autoSizePending`).
+    auto_size_pending: bool,
+    /// The active tool as last seen, so a change of it is remembered once (`OnActiveToolChanged`).
+    tool: EditorTool,
 }
 
 /// A toast above the bottom toolbar (`EditorNotificationHost`).
@@ -274,6 +291,9 @@ impl EditorView {
         // Where the wallpaper lookup is slow (Linux), start it now so it is ready when picked (`MainViewModel`).
         sharex_capture::prewarm_desktop_wallpaper();
         let zoom_to_fit_pending = editor.options.zoom_to_fit_on_open;
+        // The editor starts on the last used annotation tool (`GetInitialAnnotationTool`).
+        editor.tool = crate::window_state::initial_tool(&editor.options);
+        let (auto_size_pending, tool) = (editor.options.auto_size_window, editor.tool);
         Self {
             toolbar_layout,
             editor,
@@ -318,6 +338,8 @@ impl EditorView {
             scroll_hover: None,
             scroll_press: None,
             scroll_press_id: 0,
+            window_state: WindowStateTracking { auto_size_pending, tool, ..Default::default() },
+            bottom_toolbar_bounds: Default::default(),
         }
     }
 
@@ -1357,7 +1379,7 @@ impl EditorView {
     /// Whether the window may close now (its close button); otherwise the exit confirmation opens.
     pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.close_confirmed || !self.editor.options.show_exit_confirmation || !self.is_dirty() {
-            self.hand_back_options(cx);
+            self.hand_back_options(window, cx);
             return true;
         }
         if self.modal.is_none() {
@@ -1369,7 +1391,7 @@ impl EditorView {
     /// Closes the window without asking; a task editor cancels its task.
     pub(crate) fn close_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_confirmed = true;
-        self.hand_back_options(cx);
+        self.hand_back_options(window, cx);
         self.modal = None;
         if self.task.is_some() {
             self.finish_task(false, window, cx);
@@ -1412,6 +1434,8 @@ impl EditorView {
         self.scroll = Point::default();
         self.layer_dirty = true;
         window.set_window_title(&self.title());
+        // A window still waiting to size itself does it for the image it now shows (`HasPreviewImage` -> `QueueAutoSize`).
+        self.queue_auto_size(10, window, cx);
         cx.notify();
     }
 
@@ -1791,6 +1815,11 @@ impl ToolbarHost for EditorView {
     }
 
     fn apply(&mut self, changes: Changes, window: &mut Window, cx: &mut Context<Self>) {
+        // `OnActiveToolChanged` -> `RememberAnnotationToolIfEligible`: a tool change comes through here.
+        if self.editor.tool != self.window_state.tool {
+            self.window_state.tool = self.editor.tool;
+            crate::window_state::remember_tool(&mut self.editor.options, self.editor.tool);
+        }
         // The image changed from somewhere else (undo, a new image): the canvas size tool closes.
         if changes.image && self.canvas_resize.is_some() {
             self.cancel_canvas_size(window, cx);
@@ -2051,6 +2080,7 @@ impl Render for EditorView {
         let main = toolbar::main_toolbar(self, Some(handle), self.config.show_file_menu, window, cx);
         let drawn = self.top_toolbar.clamped(window.viewport_size());
         let measured = self.top_toolbar.bounds.clone();
+        let bottom_measured = self.bottom_toolbar_bounds.clone();
         let viewport = window.viewport_size();
         let bottom = self.config.show_bottom_toolbar.then(|| self.bottom_toolbar(viewport, cx));
 
@@ -2080,7 +2110,16 @@ impl Render for EditorView {
                 // The bottom toolbar comes first, so a top toolbar dragged down over it is drawn, hovered and clicked on
                 // top (`TopToolbarHost`'s `ZIndex="1"`). Their popups are deferred, so this order leaves them alone.
                 d.children(bottom.map(|b| {
-                    div().absolute().bottom(px(-toolbar_slide)).left_0().right(px(-1.0)).flex().justify_center().opacity(toolbars_shown).child(b)
+                    div()
+                        .absolute()
+                        .bottom(px(-toolbar_slide))
+                        .left_0()
+                        .right(px(-1.0))
+                        .flex()
+                        .justify_center()
+                        .opacity(toolbars_shown)
+                        .on_children_prepainted(move |children, _, _| bottom_measured.set(children.first().copied()))
+                        .child(b)
                 }))
                 .child(
                     // One pixel wider than the window: GPUI rounds a centered half-pixel position down where
@@ -2231,7 +2270,7 @@ impl EditorView {
 impl EditorView {
     /// Ends a task-mode session: Continue runs the remaining tasks with the edited image, Cancel stops them.
     pub fn finish_task(&mut self, continue_task: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.hand_back_options(cx);
+        self.hand_back_options(window, cx);
         if let Some(done) = self.task.take() {
             let image = continue_task.then(|| self.exported());
             window.remove_window();
@@ -2252,7 +2291,7 @@ impl EditorView {
             self.finish_task(true, window, cx);
         } else if let Some(run) = self.config.run_tasks.clone() {
             self.close_confirmed = true;
-            self.hand_back_options(cx);
+            self.hand_back_options(window, cx);
             let image = self.exported();
             window.remove_window();
             cx.defer(move |cx| run(image, cx));
@@ -2429,9 +2468,102 @@ fn crop_cursor(h: CropHandle) -> CursorStyle {
 }
 
 impl EditorView {
+    /// Follows the window's state once it has opened, `opened_maximized` or not: its normal placement on each move and
+    /// resize (`OnWindowResized` -> `SaveNormalWindowSize`), and with `AutoSizeWindow` on, its size to the image
+    /// (`Opened` -> `QueueAutoSize`).
+    pub fn watch_window_state(view: &Entity<Self>, opened_maximized: bool, window: &mut Window, cx: &mut App) {
+        view.update(cx, |v, cx| {
+            v.window_state.sampled = sharex_ui::window_place::TrackedPlacement::opening(opened_maximized);
+            // A window opening maximized isn't sampled as it opens: the window manager may have maximized it before
+            // that is read (X11).
+            if !opened_maximized {
+                v.sample_window(window);
+            }
+            // Each on the next frame, as a maximize can move the window before its state says so (X11).
+            cx.observe_window_bounds(window, |_, window, cx| cx.on_next_frame(window, |v: &mut Self, window, _| v.sample_window(window))).detach();
+            if v.window_state.auto_size_pending {
+                v.queue_auto_size(10, window, cx);
+            }
+        });
+    }
+
+    /// `SaveNormalWindowSize`: the window's position and client size while it is normal, when it remembers its state.
+    fn sample_window(&mut self, window: &Window) {
+        use sharex_ui::window_place as wp;
+        if !self.editor.options.remember_window_state || self.window_state.sampled.sample(window) {
+            return;
+        }
+        if wp::is_maximized(window) || window.is_fullscreen() || sharex_ui::native::is_minimized(window) {
+            return;
+        }
+        let gpui::WindowBounds::Windowed(bounds) = wp::saved_window_bounds(window) else { return };
+        let origin = (f32::from(bounds.origin.x).round() as i32, f32::from(bounds.origin.y).round() as i32);
+        let position = wp::remembered_frame_position(window).unwrap_or(origin);
+        self.window_state.normal = Some((position, (f32::from(bounds.size.width), f32::from(bounds.size.height))));
+    }
+
+    /// `SaveWindowState`, as the window closes: its last normal placement and whether it is maximized.
+    fn save_window_state(&mut self, window: &Window) {
+        if !self.editor.options.remember_window_state {
+            return;
+        }
+        self.sample_window(window);
+        let (normal, maximized) = if self.window_state.sampled.sample(window) {
+            // X11: the frame's position and the last normal placement seen, as GPUI has no restore rectangle there.
+            let (normal, maximized) = self.window_state.sampled.to_save();
+            (normal.map(|(p, (w, h))| (p, (w as f32, h as f32))), maximized)
+        } else {
+            (self.window_state.normal, sharex_ui::window_place::is_maximized(window))
+        };
+        crate::window_state::save_window_state(&mut self.editor.options, normal, maximized);
+    }
+
+    /// `QueueAutoSize`: tries to size the window to the image on the next frames, `retries` more times while it can't
+    /// be measured yet.
+    fn queue_auto_size(&mut self, retries: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.window_state.auto_size_pending {
+            return;
+        }
+        cx.on_next_frame(window, move |v: &mut Self, window, cx| {
+            if !v.try_auto_size(window, cx) && retries > 0 {
+                v.queue_auto_size(retries - 1, window, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// `TryAutoSize`: once the editor shows an image (no start screen) and its toolbars are laid out, the window takes
+    /// the size of the image with the toolbars above and below it, or is maximized when that doesn't fit its screen.
+    /// Returns whether there is nothing left to do.
+    fn try_auto_size(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.window_state.auto_size_pending || matches!(self.modal, Some(Modal::StartScreen(_))) {
+            return !self.window_state.auto_size_pending;
+        }
+        let viewport = window.viewport_size();
+        let host = self.placement.host;
+        let Some(top) = self.top_toolbar.bounds.get() else { return false };
+        if host.size.width <= px(0.0) || viewport.width <= px(0.0) {
+            return false;
+        }
+        self.window_state.auto_size_pending = false;
+        // The toolbars float over the canvas: the widest one, and the most one reaches in from its edge.
+        let bottom = self.bottom_toolbar_bounds.get();
+        let toolbar_width = f32::from(top.size.width).max(bottom.map_or(0.0, |b| f32::from(b.size.width)));
+        let toolbar_height = f32::from(top.bottom()).max(bottom.map_or(0.0, |b| f32::from(viewport.height - b.origin.y)));
+        let size = crate::window_state::auto_size(crate::window_state::AutoSizeInput {
+            image: self.content_size(),
+            toolbar: (toolbar_width, toolbar_height),
+            chrome: (f32::from(viewport.width - host.size.width), f32::from(viewport.height - host.size.height)),
+            scale: window.scale_factor(),
+        });
+        sharex_ui::window_place::auto_size_window(window, gpui::size(px(size.0), px(size.1)), cx);
+        true
+    }
+
     /// Gives the options to the host (`EditorConfig::on_options`), once, when the editor closes.
-    pub(crate) fn hand_back_options(&mut self, cx: &mut App) {
+    pub(crate) fn hand_back_options(&mut self, window: &Window, cx: &mut App) {
         if let Some(f) = self.config.on_options.take() {
+            self.save_window_state(window);
             f(&self.editor.options, cx);
         }
     }

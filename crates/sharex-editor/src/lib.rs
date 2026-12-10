@@ -26,6 +26,7 @@ mod transition;
 pub mod emoji;
 pub mod emoji_picker;
 pub mod top_toolbar;
+pub mod window_state;
 
 pub use view::{CaptureRequest, EditorConfig, EditorView, HostServices, ImageAction, OptionsCallback};
 
@@ -34,33 +35,46 @@ use sharex_annotate::EditorOptions;
 use sharex_ui::window_place::TargetScreen;
 use std::path::PathBuf;
 
-/// Opens an Image Editor window, maximized like `EditorWindow` (`WindowState="Maximized"`).
 /// The image the editor holds when it opens without one, under the start screen: 800 x 600 in the editor's background
 /// color (`Background.Main`), so it does not show, as ShareX shows no image there.
 pub fn blank_image() -> image::RgbaImage {
     image::RgbaImage::from_pixel(800, 600, image::Rgba([0x27, 0x27, 0x27, 255]))
 }
 
-/// The window options the editor opens with: maximized (`WindowState="Maximized"`) on `screen`
-/// (`DesktopServices.PlaceOnMainWindowScreen`: the main window's screen while it is shown, else the pointer's), with its
-/// restore bounds centred there as `CenterScreen` centres them. On Windows and macOS the window opens on the screen's
-/// display (GPUI on Windows keeps the bounds only when they are on that display, which is the primary without one); on
-/// X11 the window is placed on the screen's monitor and maximized there before it is mapped (#1248). Without a
-/// screen, the primary display, as before.
-fn editor_window_options(screen: Option<TargetScreen>, cx: &App) -> WindowOptions {
-    let restored = size(px(1280.0), px(720.0));
-    let bounds = match screen {
-        Some(target) => sharex_ui::window_place::centered_on_screen(target, restored, cx),
-        None => Bounds::centered(None, restored, cx),
+/// The window options the editor opens with ([`window_state::open_state`]): maximized (`WindowState="Maximized"`) or
+/// at the remembered size, position and state (`ApplySavedWindowState`), on `screen`
+/// (`DesktopServices.PlaceOnMainWindowScreen`: the main window's screen while it is shown, else the pointer's) unless
+/// the remembered position is on it, with the restore bounds centred there as `CenterScreen` centres them. On Windows
+/// and macOS the window opens on the screen's display (GPUI on Windows keeps the bounds only when they are on that
+/// display, which is the primary without one); on X11 the window is placed on the screen's monitor, or at the
+/// remembered frame position, and maximized there before it is mapped (#1248). Wayland doesn't let a window place
+/// itself, so only the size and the maximized state apply there. Without a screen, the primary display.
+fn editor_window_options(options: &EditorOptions, screen: Option<TargetScreen>, cx: &App) -> (WindowOptions, window_state::OpenState) {
+    // GPUI's displays, or the monitors on X11, where GPUI has one display for all of them.
+    let screens = sharex_ui::window_place::placement_screens(cx);
+    let rects: Vec<_> = screens.iter().map(|s| s.bounds).collect();
+    let target = screen.and_then(|t| screens.iter().position(|s| s.target.is(t)));
+    let state = window_state::open_state(options, &rects, target);
+    // The screen the window opens on: the target, the remembered position's, or the one given when it isn't listed.
+    let screen = state.screen.map(|i| screens[i].target).or(screen);
+    let display_id = screen.and_then(|s| s.display);
+    let restored = size(px(state.size.0), px(state.size.1));
+    let bounds = match (state.position, screen) {
+        // `WindowStartupLocation.Manual` at the remembered position: put there before the map on X11.
+        (Some(position), _) => sharex_ui::window_place::opens_at_saved_frame_position(position, display_id, restored, cx),
+        (None, Some(target)) => sharex_ui::window_place::centered_on_screen(target, restored, cx),
+        (None, None) => sharex_ui::window_place::centered(None, restored, cx),
     };
-    WindowOptions {
-        window_bounds: Some(sharex_ui::window_place::maximized(bounds)),
+    let window_bounds = if state.maximized { sharex_ui::window_place::maximized(bounds) } else { WindowBounds::Windowed(bounds) };
+    let window_options = WindowOptions {
+        window_bounds: Some(window_bounds),
         titlebar: Some(TitlebarOptions { title: None, appears_transparent: false, traffic_light_position: None }),
-        window_min_size: Some(size(px(640.0), px(360.0))),
-        display_id: screen.and_then(|s| s.display),
+        window_min_size: Some(size(px(window_state::MIN_SIZE.0), px(window_state::MIN_SIZE.1))),
+        display_id,
         app_id: Some("ShareX".into()),
         ..Default::default()
-    }
+    };
+    (window_options, state)
 }
 
 /// Opens the editor on `image` in its own window; the task gives the window once it is open (`sharex_ui::when_open`).
@@ -72,8 +86,8 @@ pub fn open_editor_window(
     screen: Option<TargetScreen>,
     cx: &mut App,
 ) -> gpui::Task<anyhow::Result<gpui::AnyWindowHandle>> {
-    let window_options = editor_window_options(screen, cx);
-    let opening = gpui::open_window(window_options, cx, |window, cx| {
+    let (window_options, state) = editor_window_options(&options, screen, cx);
+    let opening = gpui::open_window(window_options, cx, move |window, cx| {
         let view = cx.new(|cx| {
             let mut v = EditorView::new(image, options, config, cx);
             if let Some(p) = &path {
@@ -89,6 +103,7 @@ pub fn open_editor_window(
             v
         });
         window.set_window_title(&view.read(cx).title());
+        EditorView::watch_window_state(&view, state.maximized, window, cx);
         let handle = view.focus_handle(cx);
         window.focus(&handle, cx);
         // Closing with unsaved changes asks first (`RequestClose`).
@@ -111,8 +126,8 @@ pub fn open_editor_task(
     cx: &mut App,
     done: impl FnOnce(Option<image::RgbaImage>, &mut App) + 'static,
 ) -> gpui::Task<anyhow::Result<gpui::AnyWindowHandle>> {
-    let window_options = editor_window_options(screen, cx);
-    let opening = gpui::open_window(window_options, cx, |window, cx| {
+    let (window_options, state) = editor_window_options(&options, screen, cx);
+    let opening = gpui::open_window(window_options, cx, move |window, cx| {
         let view = cx.new(|cx| {
             let mut v = EditorView::new(image, options, config, cx);
             v.task = Some(Box::new(done));
@@ -122,6 +137,7 @@ pub fn open_editor_task(
             v
         });
         window.set_window_title(&view.read(cx).title());
+        EditorView::watch_window_state(&view, state.maximized, window, cx);
         let handle = view.focus_handle(cx);
         window.focus(&handle, cx);
         let v = view.clone();

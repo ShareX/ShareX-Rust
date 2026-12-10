@@ -247,6 +247,55 @@ pub fn remembered_frame_position(window: &gpui::Window) -> Option<(i32, i32)> {
     remembered_position(window).or_else(|| crate::native::window_rect(window).map(|(x, y, _, _)| (x, y)))
 }
 
+/// Bounds of client `size` for a window with the system's title bar that opens with its frame's top left corner at a
+/// remembered `location` (`WindowStartupLocation.Manual` and `Position`, as [`remembered_frame_position`] gives it), on
+/// the display `display_id`. On Windows that is in desktop pixels with the invisible resize border included, as
+/// Avalonia keeps `Position`, so a position either app wrote opens the window at the same pixel; GPUI is given the
+/// client origin that puts the frame there ([`client_origin`]). On X11 it is [`opens_at_saved_position`]; elsewhere
+/// (macOS) `location` is GPUI's own origin.
+pub fn opens_at_saved_frame_position(location: (i32, i32), display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
+    let display = display_id.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display());
+    if display.and_then(|d| crate::sys::display_metrics(d.id(), d.visible_bounds())).is_some() {
+        return place(display_id, size, cx, |m, _| client_origin(m, location));
+    }
+    opens_at_saved_position(location, size, cx)
+}
+
+/// `EditorWindow.TryAutoSize` once a window has measured the client `size` its content wants: when the window's frame
+/// at that size is larger than its screen's work area the window is maximized; otherwise it is made normal at that
+/// size, its frame centred in the work area (`PixelRect` arithmetic, halves dropped). On Windows that is done in desktop
+/// pixels with the display's own frame. On macOS, X11 and Wayland the frame isn't known, so the client size is checked
+/// against the display's visible area and the window is made normal at that size where it is (macOS keeps its top left
+/// corner; on X11 and Wayland the window manager places it).
+pub fn auto_size_window(window: &mut gpui::Window, size: Size<Pixels>, cx: &mut App) {
+    let display = window.display(cx);
+    let client = (f32::from(size.width), f32::from(size.height));
+    if let Some(m) = display.as_ref().and_then(|d| crate::sys::display_metrics(d.id(), d.visible_bounds())) {
+        let outer = ((client.0 * m.scale).ceil() as i32 + m.frame.0, (client.1 * m.scale).ceil() as i32 + m.frame.1);
+        let (_, _, aw, ah) = m.area;
+        if outer.0 > aw || outer.1 > ah {
+            if !window.is_maximized() {
+                window.zoom_window();
+            }
+            return;
+        }
+        let (x, y) = center_rect(m.area, outer);
+        crate::native::set_normal_window_rect(window, (x, y, outer.0, outer.1), cx);
+        return;
+    }
+    let fits = display.is_none_or(|d| {
+        let visible = d.visible_bounds();
+        client.0 <= f32::from(visible.size.width) && client.1 <= f32::from(visible.size.height)
+    });
+    if !fits {
+        if !window.is_maximized() {
+            window.zoom_window();
+        }
+        return;
+    }
+    crate::native::restore_and_resize(window, size);
+}
+
 /// [`opens_at_saved_position`] at a remembered `location` when that isn't (0,0) and the window there, of client `size`,
 /// meets a screen (`IsOnScreen`); for [`at_saved_frame_position_with_own_title_bar`] where the frame isn't known before
 /// the window opens.

@@ -404,6 +404,62 @@ pub fn set_window_rect(window: &mut Window, rect: (i32, i32, i32, i32), cx: &mut
     }
 }
 
+/// Whether a window is minimized (`WindowState.Minimized`), which GPUI doesn't say: Windows. `false` elsewhere.
+pub fn is_minimized(window: &Window) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
+        // SAFETY: the handle is this window's own.
+        hwnd(window).is_some_and(|h| unsafe { IsIconic(h) } != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        false
+    }
+}
+
+/// [`set_window_rect`] for a window that may be maximized: it is made normal first (`WindowState.Normal`), then moved
+/// and sized, both right after the current event. Windows only (GPUI's zoom only maximizes there); elsewhere nothing
+/// happens, see [`restore_and_resize`].
+pub fn set_normal_window_rect(window: &mut Window, rect: (i32, i32, i32, i32), cx: &mut App) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsZoomed, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE};
+        if let Some(h) = hwnd(window) {
+            // Restoring sends the window its new size at once, which GPUI must not get while it is busy with an event.
+            cx.foreground_executor()
+                .spawn(async move {
+                    // SAFETY: `h` is this window's own handle.
+                    unsafe {
+                        if IsZoomed(h) != 0 {
+                            ShowWindow(h, SW_RESTORE);
+                        }
+                        SetWindowPos(h, std::ptr::null_mut(), rect.0, rect.1, rect.2, rect.3, SWP_NOZORDER | SWP_NOACTIVATE);
+                    }
+                })
+                .detach();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, rect, cx);
+    }
+}
+
+/// Makes a maximized window normal (GPUI's zoom toggles it outside Windows) and gives it the client `size` (logical
+/// pixels) once the system has restored it, where the system places it. On Windows it only sets the size; use
+/// [`set_normal_window_rect`] there.
+pub fn restore_and_resize(window: &mut Window, size: gpui::Size<gpui::Pixels>) {
+    if cfg!(not(windows)) && window.is_maximized() {
+        window.zoom_window();
+        // The restored size comes from the system after the toggle; the asked size follows it.
+        window.on_next_frame(move |window, _| window.on_next_frame(move |window, _| resize_window(window, size)));
+        return;
+    }
+    resize_window(window, size);
+}
+
 /// Resizes a window to `size` (logical pixels), as `Window::resize` does, so that the compositor takes the new size on
 /// Wayland too. There GPUI sends the new window geometry at once but gives the buffer its new size a moment later, and
 /// sway takes the geometry from the commit that sets it, clipped to that commit's buffer: a window that sizes to its
