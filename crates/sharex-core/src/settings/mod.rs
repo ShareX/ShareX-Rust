@@ -235,14 +235,23 @@ pub fn parse_value<T>(
     parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
     let (first, unknown) = crate::serde_enum::recording(|| parse(value.clone()));
+    // A read that stopped at a refused `null` may not have reached an unknown name after it (members are read in key
+    // order), so the names are also noted while the `null`s are repaired.
+    let (result, unknown, repaired) = match first {
+        Err(strict) if unknown.is_empty() => {
+            let (result, unknown) = crate::serde_enum::recording(|| without_refused_nulls_after(value.clone(), strict, parse));
+            (result, unknown, true)
+        }
+        other => (other, unknown, false),
+    };
     if !unknown.is_empty()
         && let Some(value) = without_unknown_names(&value, &unknown, parse)
     {
         return without_refused_nulls(value, parse);
     }
-    match first {
-        Ok(v) => Ok(v),
-        Err(strict) => without_refused_nulls_after(value, strict, parse),
+    match result {
+        Err(strict) if !repaired => without_refused_nulls_after(value, strict, parse),
+        other => other,
     }
 }
 
@@ -736,6 +745,12 @@ mod tests {
         assert_eq!(s.text, "Hexagon");
         let inner = s.inner.unwrap();
         assert_eq!((inner.shape, inner.text.as_str()), (Shape::Circle, ""), "beside a refused null too");
+        // A refused null read before the unknown name (keys are read in order) stops the first read before the name.
+        let s: S = parse_value(serde_json::json!({"inner": {"text": null}, "shape": "Hexagon"}), &mut |v| {
+            Ok(serde_json::from_value(v)?)
+        })
+        .unwrap();
+        assert_eq!((s.shape, s.other_shape, s.inner.unwrap().text.as_str()), (Shape::Circle, Shape::Star, ""));
 
         // A `[Flags]` member with an unknown flag keeps its default too: a hotkey's after capture tasks.
         let json = serde_json::json!({"Hotkeys": [{"TaskSettings": {"Description": "Mine",
@@ -744,6 +759,11 @@ mod tests {
         let task = &hotkeys.hotkeys[0].task_settings;
         assert_eq!(task.after_capture_job, TaskSettings::default().after_capture_job);
         assert_eq!((task.description.as_str(), task.use_default_after_capture_job), ("Mine", false));
+        // The same beside refused nulls read before it.
+        let json = serde_json::json!({"Hotkeys": [{"HotkeyInfo": null, "TaskSettings": {"Description": null,
+            "UseDefaultAfterCaptureJob": false, "AfterCaptureJob": "SaveImageToFile, UploadToTheFuture"}}]});
+        let hotkeys: HotkeysConfig = parse_value(json, &mut |v| Ok(serde_json::from_value(v)?)).unwrap();
+        assert_eq!(hotkeys.hotkeys[0].task_settings.after_capture_job, TaskSettings::default().after_capture_job);
     }
 
     /// Hundreds of refused `null`s cost two parses of the whole file, not one per `null`.
