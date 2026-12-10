@@ -217,7 +217,7 @@ pub fn dpapi_unprotect_with_entropy(blob: &[u8], entropy: &[u8]) -> Result<Vec<u
 mod tests {
     use super::NtAuth;
 
-    /// NTLM and Negotiate go through SSPI on Windows; elsewhere they are not spoken (D258, D259) and a proxy's other
+    /// NTLM and Negotiate go through SSPI on Windows; elsewhere they are not spoken (D261, D262) and a proxy's other
     /// schemes are used.
     #[test]
     fn ntlm_and_negotiate_are_spoken_on_windows_only() {

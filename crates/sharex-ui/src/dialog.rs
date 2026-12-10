@@ -8,7 +8,7 @@ use gpui::{
     div, px, AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window,
 };
-use sharex_theme::{Palette, Rgba8};
+use sharex_theme::Palette;
 
 /// A standard `Button` holding a string: height 40 (`MinHeight` where the content is taller), padding 10,6, 13px text
 /// in the colour of each state ([`ButtonContent::Text`]). Name it after the text the caller puts in it
@@ -106,8 +106,9 @@ pub fn modal(content: impl IntoElement, p: &Palette, on_dismiss: impl Fn(&mut Wi
 }
 
 /// The frame of the editor's dialogs (`InsertImageDialogView`, `NewImageDialogView`, ...): `Background.Popup`,
-/// 1px border, radius 4, shadow `0 8 24 #50000000`; a `Background.Toolbar` title bar (padding 14,8, 15px title,
-/// 32px close button) above the body on `Background.Panel`.
+/// 1px border, radius 4; a `Background.Toolbar` title bar (padding 14,8, 15px title, 32px close button) above the
+/// body on `Background.Panel`. No shadow: `InsertImageDialogView` declares `BoxShadow="0 8 24 0 #50000000"`, but none
+/// shows around it in the editor's modal host (measured on Windows, #1751), as for the start screen.
 pub fn dialog_frame(
     title: impl Into<SharedString>,
     width: f32,
@@ -124,13 +125,6 @@ pub fn dialog_frame(
         .border_color(hsla(p.border))
         .rounded(px(4.0))
         .overflow_hidden()
-        .shadow(vec![gpui::BoxShadow {
-            color: hsla(Rgba8::argb(0x50000000)),
-            offset: gpui::point(px(0.0), px(8.0)),
-            blur_radius: px(24.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }])
         .text_font(theme.font_family)
         .line_height(gpui::relative(theme.line_height))
         .flex()
