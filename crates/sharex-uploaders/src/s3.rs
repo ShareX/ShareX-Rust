@@ -589,8 +589,10 @@ fn upload_multipart(
         unix_now_secs(),
     );
     let abort_url = request_url(req_data, &abort_query);
-    let mut ignored = Vec::new();
-    let _ = http::request(&Job::default(), &mut ignored, Method::Delete, &abort_url, &abort_headers, Body::None);
+    // Through the upload's proxy, not cancelled with it, and given 30 s (`AbortMultipartUploadAsync`): an abort that
+    // can't reach S3 leaves the parts stored, and billed.
+    let abort_job = Job { cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), ..job.without_progress() };
+    let _ = http::send_with_timeout(&abort_job, Method::Delete, &abort_url, &abort_headers, Body::None, Some(std::time::Duration::from_secs(30)));
     false
 }
 
