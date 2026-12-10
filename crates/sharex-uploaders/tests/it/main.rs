@@ -8,6 +8,7 @@ mod byte_roundtrip;
 mod cloud_uploaders;
 mod config_roundtrip;
 mod csharp_22_5_roundtrip;
+mod custom_functions_dotnet;
 mod custom_upload;
 mod dropbox;
 mod email;
