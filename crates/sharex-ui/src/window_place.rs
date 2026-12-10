@@ -247,6 +247,79 @@ pub fn remembered_frame_position(window: &gpui::Window) -> Option<(i32, i32)> {
     remembered_position(window).or_else(|| crate::native::window_rect(window).map(|(x, y, _, _)| (x, y)))
 }
 
+/// [`placement_screens`] in the unit [`remembered_frame_position`] keeps a position in: on Windows the monitors'
+/// bounds in desktop pixels, as Avalonia's `Screen.Bounds` (GPUI gives each display's bounds divided by its scale), so a
+/// remembered frame position is checked against them at any scale; elsewhere as [`placement_screens`] gives them.
+pub fn frame_placement_screens(cx: &App) -> Vec<PlacementScreen> {
+    let mut screens = placement_screens(cx);
+    for screen in &mut screens {
+        // X11's monitors are already in desktop pixels.
+        if screen.target.monitor.is_some() {
+            continue;
+        }
+        let Some(display) = screen.target.display.and_then(|id| cx.find_display(id)) else { continue };
+        if let Some(m) = crate::sys::display_metrics(display.id(), display.visible_bounds()) {
+            screen.bounds = desktop_bounds(screen.bounds, m.scale);
+        }
+    }
+    screens
+}
+
+/// A display's bounds as GPUI gives them on Windows (desktop pixels divided by the display's `scale`) back in desktop
+/// pixels.
+fn desktop_bounds((x, y, w, h): (f32, f32, f32, f32), scale: f32) -> (f32, f32, f32, f32) {
+    ((x * scale).round(), (y * scale).round(), (w * scale).round(), (h * scale).round())
+}
+
+/// Bounds of client `size` for a window with the system's title bar that opens with its frame's top left corner at a
+/// remembered `location` (`WindowStartupLocation.Manual` and `Position`, as [`remembered_frame_position`] gives it), on
+/// the display `display_id`. On Windows that is in desktop pixels with the invisible resize border included, as
+/// Avalonia keeps `Position`, so a position either app wrote opens the window at the same pixel; GPUI is given the
+/// client origin that puts the frame there ([`client_origin`]). On X11 it is [`opens_at_saved_position`]; elsewhere
+/// (macOS) `location` is GPUI's own origin.
+pub fn opens_at_saved_frame_position(location: (i32, i32), display_id: Option<DisplayId>, size: Size<Pixels>, cx: &App) -> Bounds<Pixels> {
+    let display = display_id.and_then(|id| cx.find_display(id)).or_else(|| cx.primary_display());
+    if display.and_then(|d| crate::sys::display_metrics(d.id(), d.visible_bounds())).is_some() {
+        return place(display_id, size, cx, |m, _| client_origin(m, location));
+    }
+    opens_at_saved_position(location, size, cx)
+}
+
+/// `EditorWindow.TryAutoSize` once a window has measured the client `size` its content wants: when the window's frame
+/// at that size is larger than its screen's work area the window is maximized; otherwise it is made normal at that
+/// size, its frame centred in the work area (`PixelRect` arithmetic, halves dropped). On Windows that is done in desktop
+/// pixels with the display's own frame. On macOS, X11 and Wayland the frame isn't known, so the client size is checked
+/// against the display's visible area and the window is made normal at that size where it is (macOS keeps its top left
+/// corner; on X11 and Wayland the window manager places it).
+pub fn auto_size_window(window: &mut gpui::Window, size: Size<Pixels>, cx: &mut App) {
+    let display = window.display(cx);
+    let client = (f32::from(size.width), f32::from(size.height));
+    if let Some(m) = display.as_ref().and_then(|d| crate::sys::display_metrics(d.id(), d.visible_bounds())) {
+        let outer = ((client.0 * m.scale).ceil() as i32 + m.frame.0, (client.1 * m.scale).ceil() as i32 + m.frame.1);
+        let (_, _, aw, ah) = m.area;
+        if outer.0 > aw || outer.1 > ah {
+            if !window.is_maximized() {
+                window.zoom_window();
+            }
+            return;
+        }
+        let (x, y) = center_rect(m.area, outer);
+        crate::native::set_normal_window_rect(window, (x, y, outer.0, outer.1), cx);
+        return;
+    }
+    let fits = display.is_none_or(|d| {
+        let visible = d.visible_bounds();
+        client.0 <= f32::from(visible.size.width) && client.1 <= f32::from(visible.size.height)
+    });
+    if !fits {
+        if !window.is_maximized() {
+            window.zoom_window();
+        }
+        return;
+    }
+    crate::native::restore_and_resize(window, size);
+}
+
 /// [`opens_at_saved_position`] at a remembered `location` when that isn't (0,0) and the window there, of client `size`,
 /// meets a screen (`IsOnScreen`); for [`at_saved_frame_position_with_own_title_bar`] where the frame isn't known before
 /// the window opens.
@@ -1037,6 +1110,15 @@ mod tests {
         // On no monitor: the primary one's working area.
         assert_eq!(fit_to_working_area(&UNEVEN, (9000, 0), (480, 1200), (0, 0)), Some(((9000, 30), 1050)));
         assert_eq!(fit_to_working_area(&[], (0, 0), (480, 1200), (0, 0)), None);
+    }
+
+    #[test]
+    fn display_bounds_go_back_to_desktop_pixels() {
+        // 1920x1080 at 150% is 1280x720 in GPUI; a frame saved at (1400,100) desktop pixels is on it.
+        assert_eq!(desktop_bounds((0.0, 0.0, 1280.0, 720.0), 1.5), (0.0, 0.0, 1920.0, 1080.0));
+        // A second monitor right of it at 125%: GPUI's origin is divided by that monitor's scale too.
+        assert_eq!(desktop_bounds((1536.0, 0.0, 2048.0, 1152.0), 1.25), (1920.0, 0.0, 2560.0, 1440.0));
+        assert_eq!(desktop_bounds((10.0, 20.0, 800.0, 600.0), 1.0), (10.0, 20.0, 800.0, 600.0));
     }
 
     #[test]
