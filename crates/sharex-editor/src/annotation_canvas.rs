@@ -195,11 +195,16 @@ pub fn canvas_cursor(editor: &Editor, over_handle: bool, over_shape: bool) -> Cu
     }
 }
 
-/// A selection handle centred on window point `c`: a white 15px circle with a soft shadow.
+/// A selection handle centred on window point `c`: a white 15px circle with a soft shadow (`SelectionResizeNode`:
+/// `BoxShadow` blur 8, #64000000). GPUI takes its blur radius as the Gaussian's sigma, and Avalonia's Skia backend
+/// makes the sigma from half the blur (as in `sharex_ui::own_frame`); blur 8 passed as it is blurred about three times
+/// as wide, and on the tip of a Line arrow it read as a filled head in the arrow's shadow (#1590).
 pub fn paint_handle(c: Point<Pixels>, window: &mut Window) {
     let b = Bounds::new(point(c.x - px(HANDLE_SIZE / 2.0), c.y - px(HANDLE_SIZE / 2.0)), size(px(HANDLE_SIZE), px(HANDLE_SIZE)));
     let radius = Corners::all(px(HANDLE_SIZE / 2.0));
-    window.paint_drop_shadows(b, radius, &[BoxShadow { color: hsla(Rgba8::argb(0x64000000)), offset: point(px(0.0), px(0.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }]);
+    let sigma = sharex_render::effects::radius_to_sigma(8.0 / 2.0);
+    let shadow = BoxShadow { color: hsla(Rgba8::argb(0x64000000)), offset: point(px(0.0), px(0.0)), blur_radius: px(sigma), spread_radius: px(0.0), inset: false };
+    window.paint_drop_shadows(b, radius, &[shadow]);
     window.paint_quad(gpui::quad(b, radius, hsla(Rgba8::WHITE), Edges::default(), gpui::transparent_black(), BorderStyle::Solid));
 }
 
