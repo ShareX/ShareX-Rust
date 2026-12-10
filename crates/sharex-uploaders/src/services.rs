@@ -65,10 +65,7 @@ pub fn uguu(job: &Job, data: Arc<[u8]>, file_name: &str) -> UploadResult {
     result
 }
 
-fn basic_auth_header(username: &str, password: &str) -> (String, String) {
-    let token = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
-    ("Authorization".to_string(), format!("Basic {token}"))
-}
+use crate::http::basic_auth_header;
 
 /// Converts Unix seconds since 1970-01-01T00:00:00Z to `(year, month, day, hour, minute, second)` in UTC.
 fn utc_ymdhms(unix_secs: i64) -> (i32, u32, u32, u32, u32, u32) {
