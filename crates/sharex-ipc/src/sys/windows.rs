@@ -317,13 +317,13 @@ pub fn wait_for_exit(pid: u32, timeout: Duration) {
     }
 }
 
-/// The name of the C# app's mutex (`ApplicationInfo.MutexName`), which is also the installer's `AppId` and `AppMutex`.
-pub const APP_MUTEX_NAME: &str = "82E6AC09-0FEF-4390-AD9F-0DD3F5561EFC";
+/// The Rust app's mutex, the installer's `MyAppMutex`. It differs from the C# app's (`ApplicationInfo.MutexName`): the C#
+/// app takes its own mutex to decide whether it is the first C# instance, so sharing it would make a C# ShareX started next
+/// to the Rust one forward its arguments to a pipe that the Rust app does not listen on.
+pub const APP_MUTEX_NAME: &str = "7BCB0962-F856-4D12-9CBA-C6844B669DD2";
 
 /// Creates the app mutex and keeps it until the process exits, so the installer's `AppMutex` and `CheckForMutexes`
-/// find a running ShareX, the Rust app or the C# one. The handle is opened without taking ownership: the C# app takes it
-/// (`MutexManager`, `WaitOne(0)`) to decide whether it is the first C# instance, and an owner here would make every C#
-/// launch forward its arguments to a pipe that the Rust app does not listen on.
+/// find a running Rust ShareX. Single instance itself is the named pipe; this mutex only tells others that ShareX runs.
 pub fn hold_app_mutex() {
     use windows_sys::Win32::System::Threading::CreateMutexW;
     let name = APP_MUTEX_NAME.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
@@ -337,19 +337,14 @@ pub fn hold_app_mutex() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::System::Threading::{OpenMutexW, ReleaseMutex, SYNCHRONIZATION_SYNCHRONIZE};
+    use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
 
     #[test]
-    fn the_app_mutex_exists_and_is_not_owned() {
+    fn the_app_mutex_exists_while_the_app_runs() {
         hold_app_mutex();
         let name = APP_MUTEX_NAME.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
         let handle = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr()) };
         assert!(!handle.is_null(), "the installer's CheckForMutexes would not find it");
-        // Only the owner can release it: this thread created it and must not own it, or C# launches would forward.
-        let released = unsafe { ReleaseMutex(handle) };
-        let error = io::Error::last_os_error().raw_os_error();
         unsafe { CloseHandle(handle) };
-        assert_eq!(released, 0);
-        assert_eq!(error, Some(windows_sys::Win32::Foundation::ERROR_NOT_OWNER as i32));
     }
 }

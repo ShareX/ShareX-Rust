@@ -183,7 +183,7 @@ fn main() {
     let mut _error_box_lock = None;
     let listener = match &command {
         Command::App(options) => {
-            // Every launch, like the C# app: the installer looks for it to close a running ShareX.
+            // Every launch, like the C# app's own mutex: the installer looks for it to close a running ShareX.
             sys::hold_app_mutex();
             let detected = sharex_core::AppPaths::detect_startup(&raw_args);
             let claimed = claim_single_instance(&detected.paths, options);
