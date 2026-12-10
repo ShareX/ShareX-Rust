@@ -198,7 +198,7 @@ impl EditorView {
             .border_1()
             .border_color(hsla(p.border))
             .rounded(px(4.0))
-            .shadow(vec![gpui::BoxShadow { color: hsla(Rgba8::argb(0x40000000)), offset: gpui::point(px(0.0), px(4.0)), blur_radius: px(10.0), spread_radius: px(0.0), inset: false }])
+            // No shadow: `NewImageDialogView` declares `BoxShadow="0 4 10 0 #40000000"`, but none shows around it in the modal host (measured on Windows, #1751).
             .flex()
             .flex_col()
             .child(div().bg(hsla(p.background_toolbar)).border_b_1().border_color(hsla(p.border)).px(px(14.0)).py(px(8.0)).text_size(px(15.0)).child(tr(s::NewImageDialogView_Title)))

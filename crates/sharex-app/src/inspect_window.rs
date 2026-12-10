@@ -587,13 +587,7 @@ impl InspectWindow {
             .scaled_border(1.0)
             .border_color(hsla(p.border))
             .rounded(px(4.0))
-            .shadow(vec![gpui::BoxShadow {
-                color: hsla(Rgba8::argb(0x40000000)),
-                offset: point(px(0.0), px(8.0)),
-                blur_radius: px(16.0),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
+            // No shadow: C#'s `ComboBox` popup sets no `BoxShadow`, as `form::combo_list` (#1751).
             .child(rows)
     }
 

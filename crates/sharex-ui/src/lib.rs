@@ -30,6 +30,7 @@ pub mod open_dialog;
 pub mod own_frame;
 pub mod progress;
 pub mod settings;
+pub mod shadow;
 mod settings_nav;
 pub mod single_window;
 pub mod size_to_content;
