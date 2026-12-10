@@ -8,6 +8,8 @@ mod audio;
 #[cfg(target_os = "macos")]
 mod camera;
 #[cfg(target_os = "macos")]
+mod permission;
+#[cfg(target_os = "macos")]
 mod recorder;
 #[cfg(target_os = "macos")]
 mod sck;
