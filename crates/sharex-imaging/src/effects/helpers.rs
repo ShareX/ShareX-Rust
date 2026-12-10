@@ -147,8 +147,20 @@ pub fn blend(from: Px, to: Px, amount: f32) -> Px {
     std::array::from_fn(|i| to_byte(lerp(from[i] as f32, to[i] as f32, t)))
 }
 
+/// The largest image an effect makes: 1 GiB of pixels (16384 x 16384), as in `sharex-image-effects`. Checked before
+/// allocating, since a failed allocation aborts the process where a failed check is a panic
+/// [`EffectDefinition::apply`](super::EffectDefinition::apply) turns into the unchanged image.
+const MAX_IMAGE_BYTES: i64 = 1 << 30;
+
+/// Fails the effect (a panic, caught by [`EffectDefinition::apply`](super::EffectDefinition::apply)) when a `w` x `h`
+/// image would be negative or too large.
+pub fn check_size(w: i64, h: i64) {
+    assert!(w >= 0 && h >= 0 && w.saturating_mul(h).saturating_mul(4) <= MAX_IMAGE_BYTES, "an image of {w} x {h} is too large");
+}
+
 /// Builds the output image row by row, rows split over the CPU cores (`Parallel.For` over rows).
 pub fn par_rows(w: usize, h: usize, f: impl Fn(usize, &mut [Px]) + Sync) -> RgbaImage {
+    check_size(w as i64, h as i64);
     let mut out = vec![TRANSPARENT; w * h];
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(h.max(1));
     // Below about 64k pixels the threads cost more than they save.
@@ -298,6 +310,7 @@ pub fn from_canvas(canvas: &sharex_render::sk_canvas::Canvas) -> RgbaImage {
 
 /// A pixmap filled with a straight-alpha color (`canvas.Clear(color)`).
 pub fn filled_pixmap(w: u32, h: u32, color: Px) -> Pixmap {
+    check_size(w as i64, h as i64);
     let mut pixmap = Pixmap::new(w.max(1), h.max(1)).expect("non-empty size");
     pixmap.fill(tiny_skia::Color::from_rgba8(color[0], color[1], color[2], color[3]));
     pixmap
