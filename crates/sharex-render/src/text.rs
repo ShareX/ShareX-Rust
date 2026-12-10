@@ -25,6 +25,9 @@ pub struct TextEngine {
     fonts: FontSystem,
     cache: SwashCache,
     resolved: HashMap<(String, bool, bool), Option<ResolvedFace>>,
+    /// [`TextEngine::measure`]'s answers by text, family, size bits, bold and italic: the editor measures each step
+    /// number on every hit test and every draw, several times per pointer move.
+    measured: HashMap<(String, String, u32, bool, bool), (f32, f32)>,
 }
 
 static ENGINE: OnceLock<Mutex<TextEngine>> = OnceLock::new();
@@ -36,6 +39,7 @@ pub fn engine() -> &'static Mutex<TextEngine> {
             fonts: FontSystem::new(),
             cache: SwashCache::new(),
             resolved: HashMap::new(),
+            measured: HashMap::new(),
         })
     })
 }
@@ -159,14 +163,16 @@ impl TextEngine {
 
     /// Width and height of the laid out text, in the spec's units.
     pub fn measure(&mut self, spec: &TextSpec) -> (f32, f32) {
-        let buffer = self.buffer(spec, 1.0, None);
-        let mut width: f32 = 0.0;
-        let mut lines = 0;
-        for run in buffer.layout_runs() {
-            width = width.max(run.line_w);
-            lines += 1;
+        let key = (spec.text.to_string(), spec.family.to_string(), spec.size.to_bits(), spec.bold, spec.italic);
+        if let Some(&size) = self.measured.get(&key) {
+            return size;
         }
-        (width, line_count(lines, spec.text) as f32 * spec.size * LINE_HEIGHT)
+        let size = self.measure_wrapped(spec, None);
+        if self.measured.len() >= 1024 {
+            self.measured.clear();
+        }
+        self.measured.insert(key, size);
+        size
     }
 
     /// Draws text with its layout box's top-left at (`x`, `y`) device pixels, scaled by `scale`.
