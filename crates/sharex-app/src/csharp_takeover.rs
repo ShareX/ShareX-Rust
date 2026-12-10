@@ -6,9 +6,8 @@
 //! folder, so it is never asked again, and so is a first start that found nothing. Not in `ApplicationConfig.json`:
 //! both apps use the same file in `Documents\ShareX`, and the C# app drops fields it doesn't know whenever it saves,
 //! so the people who answered No and still run the C# app would be asked on every start. A yes turns on each found
-//! option here through the
-//! same calls as the Integration page, which replace the C# app's entry (they share the names and keys), and leaves the
-//! C# app's own files alone.
+//! option here through the same calls as the Integration page, which replace the C# app's entry (they share the names
+//! and keys), and leaves the C# app's own files alone.
 //!
 //! The C# app is built for Windows only, so only Windows has anything to find (`sys::csharp_registrations`). What is
 //! read goes through [`SystemReads`], so the detection is tested here without the real registry or shortcuts.
@@ -479,14 +478,14 @@ mod tests {
         for answer in [Answer::Yes, Answer::No, Answer::NothingFound] {
             record(&folder, answer).unwrap();
             assert!(!should_look(&folder, false), "{answer:?}");
-            // The C# app rewrites ApplicationConfig.json without the fields it doesn't know; the answer isn't in it.
-            std::fs::write(folder.join("ApplicationConfig.json"), "{}").unwrap();
-            assert!(!should_look(&folder, false), "{answer:?} survives a C# save");
             let text = std::fs::read_to_string(folder.join(ANSWER_FILE)).unwrap();
             assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap()["Answer"], format!("{answer:?}"));
             std::fs::remove_file(folder.join(ANSWER_FILE)).unwrap();
         }
         let _ = std::fs::remove_dir_all(&folder);
+        // The C# app rewrites ApplicationConfig.json without the fields it doesn't know, so the answer is not in it.
+        let config = serde_json::to_string(&sharex_core::settings::ApplicationConfig::default()).unwrap();
+        assert!(!config.contains("Takeover"), "{config}");
     }
 
     #[test]
