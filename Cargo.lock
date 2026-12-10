@@ -8898,7 +8898,8 @@ dependencies = [
 name = "sharex-l10n"
 version = "0.2.0"
 dependencies = [
- "roxmltree 0.20.0",
+ "rust-i18n",
+ "rust-i18n-support",
 ]
 
 [[package]]

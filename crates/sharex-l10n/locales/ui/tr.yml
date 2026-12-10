@@ -1,0 +1,11 @@
+ui:
+  MessageBox_Abort: "Durdur"
+  MessageBox_Cancel: "İptal"
+  MessageBox_Continue: "Devam et"
+  MessageBox_Ignore: "Yoksay"
+  MessageBox_No: "Hayır"
+  MessageBox_OK: "Tamam"
+  MessageBox_Retry: "Yeniden dene"
+  MessageBox_Try_again: "Yeniden deneyin"
+  MessageBox_Yes: "Evet"
+  SettingsNavigation_Search_settings: "Ayarlarda ara"

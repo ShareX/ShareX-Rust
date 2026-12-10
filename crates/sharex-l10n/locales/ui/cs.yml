@@ -1,0 +1,11 @@
+ui:
+  MessageBox_Abort: "Přerušit"
+  MessageBox_Cancel: "Zrušit"
+  MessageBox_Continue: "Pokračovat"
+  MessageBox_Ignore: "Ignorovat"
+  MessageBox_No: "Ne"
+  MessageBox_OK: "OK"
+  MessageBox_Retry: "Opakovat"
+  MessageBox_Try_again: "Zkusit znovu"
+  MessageBox_Yes: "Ano"
+  SettingsNavigation_Search_settings: "Hledat v nastavení"

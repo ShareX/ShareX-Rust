@@ -1,0 +1,11 @@
+ui:
+  MessageBox_Abort: "Hentikan"
+  MessageBox_Cancel: "Batal"
+  MessageBox_Continue: "Lanjutkan"
+  MessageBox_Ignore: "Abaikan"
+  MessageBox_No: "Tidak"
+  MessageBox_OK: "Oke"
+  MessageBox_Retry: "Coba lagi"
+  MessageBox_Try_again: "Coba lagi"
+  MessageBox_Yes: "Ya"
+  SettingsNavigation_Search_settings: "Cari pengaturan"

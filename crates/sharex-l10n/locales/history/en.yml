@@ -1,0 +1,242 @@
+history:
+  HistoryHelpers_Empty: "(empty)"
+  HistoryHelpers_FileExtensions: "File extensions:"
+  HistoryHelpers_HistoryItemCounts: "History item counts:"
+  HistoryHelpers_Hosts: "Hosts:"
+  HistoryHelpers_ProcessNames: "Process names:"
+  HistoryHelpers_Total: "Total:"
+  HistoryHelpers_YearlyUsages: "Yearly usages:"
+  HistoryManager_Error: "Error"
+  HistoryManager_ErrorOccurredWhileReadingHistoryFile: "Error occurred while reading history file:"
+  HistoryWindow_CalculatingStatistics: "Calculating statistics..."
+  HistoryWindow_ConfirmDeleteFormat: "Do you really want to delete {0}? This action cannot be undone."
+  HistoryWindow_Delete: "Delete"
+  HistoryWindow_DeleteFiles: "Delete files?"
+  HistoryWindow_DeleteHistoryItems: "Delete history items?"
+  HistoryWindow_EditTag: "Edit tag"
+  HistoryWindow_EnterNewFileName: "Enter a new file name."
+  HistoryWindow_EnterTagForHistoryItem: "Enter a tag for this history item."
+  HistoryWindow_ImportingFiles: "Importing files..."
+  HistoryWindow_ItemsFormat: "{0:N0} items"
+  HistoryWindow_NoItemsMatchCurrentFilters: "No items match the current filters"
+  HistoryWindow_ProcessName: "Process name"
+  HistoryWindow_Rename: "Rename"
+  HistoryWindow_RenameFile: "Rename file"
+  HistoryWindow_ResetColumns: "Reset columns"
+  HistoryWindow_SelectFolderToImport: "Select folder to import"
+  HistoryWindow_SelectedFolderDoesNotExist: "The selected folder does not exist."
+  HistoryWindow_SuccessfullyImportedFilesFormat: "Successfully imported {0:N0} files."
+  HistoryWindow_Tag: "Tag"
+  HistoryWindow_TheseFilesFormat: "these {0:N0} files"
+  HistoryWindow_TheseItemsFormat: "these {0:N0} items"
+  HistoryWindow_ThisFile: "this file"
+  HistoryWindow_ThisItem: "this item"
+  HistoryWindow_Unfavorite: "Unfavorite"
+  HistoryWindow_WindowTitle: "Window title"
+  HistoryWindows_Advanced: "Advanced"
+  HistoryWindows_Advanced_filters: "Advanced filters"
+  HistoryWindows_All_hosts: "All hosts"
+  HistoryWindows_All_types: "All types"
+  HistoryWindows_Analyze_image: "Analyze image..."
+  HistoryWindows_Bottom: "Bottom"
+  HistoryWindows_Browse: "Browse..."
+  HistoryWindows_Cancel: "Cancel"
+  HistoryWindows_Close: "Close"
+  HistoryWindows_Copy: "Copy"
+  HistoryWindows_Date: "Date"
+  HistoryWindows_Date_range: "Date range"
+  HistoryWindows_Delete_file_and_history_item: "Delete file and history item..."
+  HistoryWindows_Delete_from_history: "Delete from history..."
+  HistoryWindows_Deletion_URL: "Deletion URL"
+  HistoryWindows_Done: "Done"
+  HistoryWindows_EditImageInPhotoEditor: "Edit in Photo editor..."
+  HistoryWindows_Edit_history_item: "Edit history item"
+  HistoryWindows_Edit_image: "Edit image..."
+  HistoryWindows_Edit_item: "Edit item..."
+  HistoryWindows_Edit_tag: "Edit tag..."
+  HistoryWindows_Favorite: "Favorite"
+  HistoryWindows_Favorites: "Favorites"
+  HistoryWindows_File: "File"
+  HistoryWindows_File_name: "File name"
+  HistoryWindows_File_name_with_extension: "File name with extension"
+  HistoryWindows_File_path: "File path"
+  HistoryWindows_Folder: "Folder"
+  HistoryWindows_Folder_path: "Folder path"
+  HistoryWindows_Forum_BBCode_image: "Forum (BBCode) image"
+  HistoryWindows_Forum_BBCode_link: "Forum (BBCode) link"
+  HistoryWindows_Forum_BBCode_linked_image: "Forum (BBCode) linked image"
+  HistoryWindows_Forum_image: "Forum image"
+  HistoryWindows_Forum_link: "Forum link"
+  HistoryWindows_Forum_linked_image: "Forum linked image"
+  HistoryWindows_HTML_image: "HTML image"
+  HistoryWindows_HTML_link: "HTML link"
+  HistoryWindows_HTML_linked_image: "HTML linked image"
+  HistoryWindows_Hide_missing_files: "Hide missing files"
+  HistoryWindows_History_settings: "History settings"
+  HistoryWindows_History_statistics: "History statistics"
+  HistoryWindows_Host: "Host"
+  HistoryWindows_Image: "Image"
+  HistoryWindows_Image_history_settings: "Image history settings"
+  HistoryWindows_Import: "Import"
+  HistoryWindows_Import_folder: "Import folder"
+  HistoryWindows_Items_per_batch: "Items per batch"
+  HistoryWindows_Load_the_next_batch_near_the_end: "Load the next batch near the end"
+  HistoryWindows_Loading: "Loading..."
+  HistoryWindows_Markdown_image: "Markdown image"
+  HistoryWindows_Markdown_link: "Markdown link"
+  HistoryWindows_Markdown_linked_image: "Markdown linked image"
+  HistoryWindows_No_history_items: "No history items"
+  HistoryWindows_No_image_history_items: "No image history items"
+  HistoryWindows_No_image_preview: "No image preview"
+  HistoryWindows_None: "None"
+  HistoryWindows_OK: "OK"
+  HistoryWindows_One_key_value_pair_per_line: "One key=value pair per line"
+  HistoryWindows_Only_import_image_files: "Only import image files"
+  HistoryWindows_Open: "Open"
+  HistoryWindows_Open_image: "Open image"
+  HistoryWindows_Pin_to_screen: "Pin to screen"
+  HistoryWindows_Remember_search_text: "Remember search text"
+  HistoryWindows_Remember_window_size_and_position: "Remember window size and position"
+  HistoryWindows_Rename_file: "Rename file..."
+  HistoryWindows_Reset_filters: "Reset filters"
+  HistoryWindows_Save: "Save"
+  HistoryWindows_Search_file_names_and_tags: "Search file names and tags"
+  HistoryWindows_Select_an_item_to_preview: "Select an item to preview"
+  HistoryWindows_Settings: "Settings"
+  HistoryWindows_ShareX_History: "ShareX - History"
+  HistoryWindows_ShareX_Image_History: "ShareX - Image History"
+  HistoryWindows_Shortened_URL: "Shortened URL"
+  HistoryWindows_Show_image_files_only: "Show image and video files only"
+  HistoryWindows_Show_image_preview: "Show image preview"
+  HistoryWindows_Show_preview_below_list: "Show preview below the list"
+  HistoryWindows_Skip_duplicate_files: "Skip duplicate files"
+  HistoryWindows_Stats: "Stats"
+  HistoryWindows_Tags: "Tags"
+  HistoryWindows_Text: "Text"
+  HistoryWindows_Thumbnail_URL: "Thumbnail URL"
+  HistoryWindows_Thumbnail_header: "Thumbnail header"
+  HistoryWindows_Thumbnail_height: "Thumbnail height"
+  HistoryWindows_Thumbnail_width: "Thumbnail width"
+  HistoryWindows_Toggle_favorite: "Toggle favorite"
+  HistoryWindows_Top: "Top"
+  HistoryWindows_TrimAnimatedGif: "Trim animated GIF..."
+  HistoryWindows_TrimVideo: "Trim video..."
+  HistoryWindows_Type: "Type"
+  HistoryWindows_URL: "URL"
+  HistoryWindows_Upload_file: "Upload file"
+  ImageHistoryWindow_CalculatingStatistics: "Calculating statistics..."
+  ImageHistoryWindow_ConfirmDeleteFormat: "Do you really want to delete {0}? This action cannot be undone."
+  ImageHistoryWindow_ConfirmOpenFileFormat: "Would you like to open this file?\n\n{0}"
+  ImageHistoryWindow_Delete: "Delete"
+  ImageHistoryWindow_DeleteFiles: "Delete files?"
+  ImageHistoryWindow_DeleteHistoryItems: "Delete history items?"
+  ImageHistoryWindow_EditTag: "Edit tag"
+  ImageHistoryWindow_EnterNewFileName: "Enter a new file name."
+  ImageHistoryWindow_EnterTagForHistoryItem: "Enter a tag for this history item."
+  ImageHistoryWindow_ImportingFiles: "Importing files..."
+  ImageHistoryWindow_ItemsFormat: "{0:N0} items"
+  ImageHistoryWindow_NoItemsMatchCurrentFilter: "No items match the current filter"
+  ImageHistoryWindow_OpenFile: "Open file?"
+  ImageHistoryWindow_Rename: "Rename"
+  ImageHistoryWindow_RenameFile: "Rename file"
+  ImageHistoryWindow_SelectFolderToImport: "Select folder to import"
+  ImageHistoryWindow_SelectedFolderDoesNotExist: "The selected folder does not exist."
+  ImageHistoryWindow_SuccessfullyImportedFilesFormat: "Successfully imported {0:N0} files."
+  ImageHistoryWindow_TheseFilesFormat: "these {0:N0} files"
+  ImageHistoryWindow_TheseItemsFormat: "these {0:N0} items"
+  ImageHistoryWindow_ThisFile: "this file"
+  ImageHistoryWindow_ThisItem: "this item"
+  # Average rate under the total. {0} is a number such as 26 or 2.5.
+  StatsWindow_AboutADay: "about {0} a day"
+  # Average rate under the total, for less than one a day. {0} is a number.
+  StatsWindow_AboutAWeek: "about {0} a week"
+  # Calendar heading note. {0} is a count of days with history items, {1} is a day count such as "365 days".
+  StatsWindow_ActiveDays: "{0} of {1} active"
+  # Part of the day, 12:00-18:00.
+  StatsWindow_Afternoon: "Afternoon"
+  # Chart filter showing every kind of item.
+  StatsWindow_All: "All"
+  # Calendar range option showing every year.
+  StatsWindow_AllYears: "All years"
+  # Calendar tooltip for a day before the first history item.
+  StatsWindow_BeforeHistory: "Before your history began"
+  # Stat tile title: the day with the most history items.
+  StatsWindow_BusiestDay: "Busiest day"
+  # Day of the week heading note. {0} is a day name such as Tuesday.
+  StatsWindow_BusiestOn: "busiest on {0}"
+  # Time of day heading note. {0} is an hour range such as 22:00-23:00.
+  StatsWindow_BusiestTime: "busiest {0}"
+  # Stats subtitle. {0} is the date of the first history item, {1} is a day count such as "4,097 days".
+  StatsWindow_CountingSince: "Counting since {0} · {1}"
+  # Stats section heading.
+  StatsWindow_DayOfWeek: "Day of the week"
+  # Day count for any number other than one. {0} is a number.
+  StatsWindow_Days: "{0} days"
+  # Stats section heading: the upload services items were sent to.
+  StatsWindow_Destinations: "Destinations"
+  # Part of the day, 18:00-24:00.
+  StatsWindow_Evening: "Evening"
+  # Stats section heading for the calendar of daily activity.
+  StatsWindow_EveryDay: "Every day"
+  # Stats section heading: file extensions such as PNG or MP4.
+  StatsWindow_FileTypes: "File types"
+  # Kind of history item: screenshots and other images.
+  StatsWindow_Images: "Images"
+  # Calendar legend, at the end with the faintest color.
+  StatsWindow_Less: "Less"
+  # Streak tile note. {0} is a number of days, {1} is the date the longest streak ended.
+  StatsWindow_LongestStreak: "longest {0} to {1}"
+  # Streak tile note when the current streak is the longest one.
+  StatsWindow_LongestYet: "your longest yet"
+  # Calendar legend, at the end with the strongest color.
+  StatsWindow_More: "More"
+  # Part of the day, 06:00-12:00.
+  StatsWindow_Morning: "Morning"
+  # Part of the day, 00:00-06:00.
+  StatsWindow_Night: "Night"
+  # Shown in a stats list that has nothing to show.
+  StatsWindow_NoData: "No data yet"
+  # Shown in place of the stats when the history is empty.
+  StatsWindow_NoHistory: "Nothing to count yet. Captures and uploads show up here once they are saved to history."
+  # Past 7 days tile note when the 7 days before had nothing.
+  StatsWindow_NoneInPrevious7Days: "none in the 7 days before"
+  # Past 7 days tile note when the past 7 days and the 7 days before both have nothing.
+  StatsWindow_NonePrevious7DaysEither: "none the 7 days before either"
+  # Tile note or tooltip line for a period with no history items.
+  StatsWindow_NothingYet: "nothing yet"
+  # Day count for exactly one day. {0} is the number 1.
+  StatsWindow_OneDay: "{0} day"
+  # List row combining every entry past the top few.
+  StatsWindow_Other: "Other"
+  # Kind of history item: anything that isn't an image or a recording, such as text or uploaded files.
+  StatsWindow_OtherFiles: "Other files"
+  # Stat tile title. Counts items from exactly 7 days ago up to now.
+  StatsWindow_Past7Days: "Past 7 days"
+  # Calendar range option showing the last twelve months.
+  StatsWindow_PastYear: "Past year"
+  # Kind of history item: screen recordings, videos and GIFs.
+  StatsWindow_Recordings: "Recordings"
+  # Button that counts the history again.
+  StatsWindow_Refresh: "Refresh"
+  # Button that takes a picture of the stats page and runs the after capture tasks on it.
+  StatsWindow_Share: "Share"
+  # Tooltip of the Share button.
+  StatsWindow_ShareToolTip: "Take a picture of these stats and run your after capture tasks on it."
+  # Stats window heading.
+  StatsWindow_Stats: "Stats"
+  # Stat tile title: days in a row with at least one history item.
+  StatsWindow_Streak: "Streak"
+  # Stats section heading for the chart by hour.
+  StatsWindow_TimeOfDay: "Time of day"
+  # Stats window title.
+  StatsWindow_Title: "ShareX - Stats"
+  # Stat tile title.
+  StatsWindow_Today: "Today"
+  # Stats section heading: the apps captured most often.
+  StatsWindow_TopApps: "Top apps captured"
+  # Title of the card with the total number of history items.
+  StatsWindow_Total: "Total"
+  # Tooltip line. {0} is a number.
+  StatsWindow_TotalCount: "Total: {0}"
+  # Past 7 days tile note after a percentage change such as "64%".
+  StatsWindow_VsPrevious7Days: "vs previous 7 days"

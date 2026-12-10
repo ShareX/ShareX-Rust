@@ -1996,9 +1996,9 @@ impl Render for SettingsView {
                         div()
                             .flex_1()
                             .relative()
-                            .child(crate::text_menu::input(crate::a11y::text_input(Input::new(&self.search).appearance(false), sharex_l10n::tr(sharex_l10n::avalonia::SettingsNavigation_Search_settings)), &self.search))
+                            .child(crate::text_menu::input(crate::a11y::text_input(Input::new(&self.search).appearance(false), sharex_l10n::tr(sharex_l10n::ui::SettingsNavigation_Search_settings)), &self.search))
                             // The input's own padding comes before its text; 9px lines the watermark up with the reference.
-                            .children(crate::fields::watermark(&self.search, sharex_l10n::tr(sharex_l10n::avalonia::SettingsNavigation_Search_settings), 9.0, cx)),
+                            .children(crate::fields::watermark(&self.search, sharex_l10n::tr(sharex_l10n::ui::SettingsNavigation_Search_settings), 9.0, cx)),
                     ),
             )
             .child(nav.child(crate::list_item::exit_tracker(&pointer)).vertical_scroll_bar(&scroll, cx));

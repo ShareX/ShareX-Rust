@@ -30,7 +30,7 @@ use gpui::{
     Modifiers, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollDelta, ScrollEvent, Style, Styled, Task,
     WeakEntity, Window,
 };
-use sharex_l10n::{avalonia as a, tr};
+use sharex_l10n::{ui as a, tr};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
