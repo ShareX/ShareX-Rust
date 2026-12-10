@@ -76,6 +76,9 @@ impl SpacerResize {
     }
 }
 
+/// Steps the width box up (`true`) or down, from a spinner button or a screen reader.
+type StepWidth = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
 /// The selected spacer's width box (`SpacerWidthBox`): its text, its `NumericUpDown` value, and which spacer it shows.
 struct WidthBox {
     id: String,
@@ -504,10 +507,10 @@ impl Render for ToolbarCustomizationDialog {
         sharex_ui::border::set_scale(window);
         // A window that is deactivated during a drag ends it as a lost capture does: the width goes back. Done before
         // anything is built, so this frame shows it.
-        if self.resizing.is_some() && !window.is_window_active() {
-            if let Some(r) = self.resizing.take() {
-                r.end(&mut self.model, false);
-            }
+        if !window.is_window_active()
+            && let Some(r) = self.resizing.take()
+        {
+            r.end(&mut self.model, false);
         }
         let p = Theme::get(cx).palette.clone();
         let caption = |text: String| div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(text));
@@ -813,7 +816,7 @@ impl ToolbarCustomizationDialog {
         density.settings_number_box_height = WIDTH_BOX_HEIGHT;
         let name: SharedString = tr(s::ToolbarCustomizationDialogView_SpacerWidth).into();
         let view = cx.entity().downgrade();
-        let on_step: Rc<dyn Fn(bool, &mut Window, &mut App)> = Rc::new(move |up, window, cx| {
+        let on_step: StepWidth = Rc::new(move |up, window, cx| {
             let _ = view.update(cx, |this, cx| this.step_width(up, window, cx));
         });
         // A press on a spinner button takes the focus into the box, as Avalonia's `NumericUpDown` does.
