@@ -204,11 +204,6 @@ pub fn try_parse_hex(text: &str) -> Option<Color> {
     Color::parse_hex(text)
 }
 
-/// `ColorMath.Lerp`.
-pub fn lerp(a: Color, b: Color, t: f32) -> Color {
-    Color::lerp(a, b, t)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

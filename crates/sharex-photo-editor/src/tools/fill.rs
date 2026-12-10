@@ -60,12 +60,10 @@ fn set_blend_mode(target: &mut LayerBlendMode, i: usize) {
 
 /// `OptionsBuilder.Percent`: the value times 100 in single precision, 0 to 100 %.
 fn percent(id: &'static str, label: sharex_l10n::Key, value: f32) -> ToolOption {
-    ToolOption::number(id, tr(label).into(), 0.0, 100.0, (value * 100.0) as f64, "0", Some("%".into())).with_width(40.0)
+    super::brush::percent(id, label, value, None)
 }
 
-fn check(id: &'static str, key: sharex_l10n::Key, value: bool) -> ToolOption {
-    ToolOption::Check { id, text: tr(key).into(), value, tooltip: None }
-}
+use super::brush::check;
 
 /// The Gradient tool (`GradientTool`): drag to fill the layer, the layer mask or the quick mask with a gradient.
 pub struct GradientTool {
