@@ -26,7 +26,7 @@ use sharex_ui::text_area::{text_area_box, VerticalContent};
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
 use sharex_uploaders::custom::{syntax::Parser, CustomUploaderBody, CustomUploaderDestinationType as Dest, HttpMethod};
 use sharex_uploaders::http::ResponseInfo;
-use sharex_uploaders::{CustomUploaderItem, Interaction, Job, NoInteraction};
+use sharex_uploaders::{CustomUploaderItem, Interaction, Job};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use sharex_ui::text_undo::SetText as _;
@@ -708,9 +708,10 @@ impl CustomUploaderSettings {
         self.testing = true;
         self.select(Some(selected as usize), window, cx);
         self.status = tr(m::CustomUploaderSettingsWindow_Testing).replace("{0}", &item.display_name());
+        // The prompts of a real upload: `{inputbox:...}` and `{select:...}` ask, `{outputbox:...}` shows (#1597).
+        let interaction: Arc<dyn Interaction> = Arc::new(crate::upload_dialogs::AppInteraction::new(cx));
         let task = sharex_ui::large_stack::spawn("custom-uploader-test", move || {
             let job = Job { proxy, ..Default::default() };
-            let interaction: Arc<dyn Interaction> = Arc::new(NoInteraction);
             const LOGO: &[u8] = include_bytes!("../../../legacy/ShareX.HelpersLib/Resources/ShareX_Logo.png");
             let (data, file_name, input): (Option<Arc<[u8]>>, &str, String) = match kind {
                 k if k == Dest::TextUploader => {
