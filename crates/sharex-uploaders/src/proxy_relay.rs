@@ -107,6 +107,8 @@ impl ProxyRelay {
     }
 
     /// Why the last connection to the proxy failed, taken: a relay serves many requests, and each reports only its own.
+    /// Two uploads running at once through the same proxy share this slot, so one may show the other's reason, or
+    /// ureq's bare error. Only the message can be wrong, never whether the request worked.
     pub(crate) fn take_failure(&self) -> Option<String> {
         lock(&self.failure).take()
     }
