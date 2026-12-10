@@ -625,6 +625,7 @@ fn icon_button(id: &'static str, icon_key: &'static str, tip: &'static str, p: &
 impl Render for PinnedImage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
+        let shadow_scale = window.scale_factor();
         // `OnScalingChanged`: keep the image pixel for pixel on a monitor with another scale. Windows also gives the
         // window its own size for the new scale, sometimes after ours, so whenever the window is not the size the
         // image needs, it is sized again right after this frame.
@@ -687,13 +688,7 @@ impl Render for PinnedImage {
                     .bg(hsla(self.options.background_color.0))
                     .when(border > 0, |d| d.border(dip(border)).border_color(hsla(self.options.border_color.0)))
                     .when(self.options.shadow, |d| {
-                        d.shadow(vec![gpui::BoxShadow {
-                            color: hsla(Rgba8 { r: 0, g: 0, b: 0, a: 110 }),
-                            offset: point(px(0.0), px(3.0)),
-                            blur_radius: px(14.0),
-                            spread_radius: px(0.0),
-                            inset: false,
-                        }])
+                        d.shadow(vec![sharex_ui::shadow::from_avalonia(shadow_scale, 0.0, 3.0, 14.0, 0.0, Rgba8 { r: 0, g: 0, b: 0, a: 110 })])
                     })
                     .children(self.shown.clone().map(|shown| img(shown).w(dip(iw)).h(dip(ih)))),
             )

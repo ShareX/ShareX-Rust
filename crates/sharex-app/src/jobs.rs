@@ -624,6 +624,7 @@ pub fn region_options(rc: &sharex_core::settings::task::RegionCaptureOptions) ->
         allow_multiple_regions: false,
         enable_annotations: true,
         detect_windows: rc.detect_windows,
+        detect_controls: rc.detect_controls,
         background_dim_strength: rc.background_dim_strength.clamp(0, 100) as u8,
         dim_all_except_selection: rc.dim_all_except_selection,
         action_right_click: action(rc.region_capture_action_right_click),
@@ -1446,7 +1447,7 @@ mod metadata_tests {
     }
 
     fn window(app: &str, bounds: PixelRect) -> WindowInfo {
-        WindowInfo { title: "CF Capture Target".into(), app_name: app.into(), pid: 1, bounds, handle: 1 }
+        WindowInfo { title: "CF Capture Target".into(), app_name: app.into(), pid: 1, bounds, handle: 1, control: false }
     }
 
     #[test]
@@ -1478,5 +1479,21 @@ mod metadata_tests {
         assert_eq!(metadata_if_inside(Some(maximized), monitor).process_name, None);
         // No work area reported (macOS, Wayland): the monitor's bounds.
         assert_eq!(work_area_in(monitor, &[]), monitor);
+    }
+}
+
+#[cfg(test)]
+mod region_options_tests {
+    use super::region_options;
+    use sharex_core::settings::task::RegionCaptureOptions;
+
+    #[test]
+    fn detect_controls_reaches_region_capture() {
+        let mut rc = RegionCaptureOptions::default();
+        assert!(region_options(&rc).detect_controls);
+        rc.detect_controls = false;
+        let options = region_options(&rc);
+        assert!(!options.detect_controls);
+        assert!(options.detect_windows);
     }
 }

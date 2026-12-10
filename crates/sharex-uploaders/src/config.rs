@@ -1323,7 +1323,16 @@ impl UploadersConfig {
     /// Loads `UploadersConfig.json` (with the fallbacks of `SettingsBase`), reading the values legacy ShareX saved
     /// encrypted ([`crate::legacy_secrets`]).
     pub fn load(path: &std::path::Path, backup_folder: Option<&std::path::Path>) -> Self {
-        sharex_core::settings::load_with(path, backup_folder, |raw| Ok(Self::from_legacy_value(raw)?))
+        Self::load_reported(path, backup_folder).0
+    }
+
+    /// [`Self::load`], also saying whether the file itself could be read
+    /// ([`sharex_core::settings::LoadReport`]).
+    pub fn load_reported(
+        path: &std::path::Path,
+        backup_folder: Option<&std::path::Path>,
+    ) -> (Self, sharex_core::settings::LoadReport) {
+        sharex_core::settings::load_with_reported(path, backup_folder, |raw| Ok(Self::from_legacy_value(raw)?))
     }
 
     /// The settings of an `UploadersConfig.json` text, reading the values legacy ShareX saved encrypted.
