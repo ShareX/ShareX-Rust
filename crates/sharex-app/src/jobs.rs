@@ -1039,23 +1039,25 @@ pub fn editor_services(task: &TaskSettings) -> sharex_editor::HostServices {
         })),
         save: Some({
             let task = task.clone();
-            std::rc::Rc::new(move |image, path, cx| {
+            std::rc::Rc::new(move |image, path, done, cx| {
                 // `SaveImageRequested`: the editor's file, or a new one named and placed as the task names a capture.
                 let path = match path {
                     Some(path) => path,
                     None if AppState::get(cx).paths.sandbox => {
                         log::info!("Sandbox mode: skipped saving editor image to the screenshots folder");
-                        return None;
+                        cx.defer(move |cx| done(None, cx));
+                        return;
                     }
                     None => editor_new_file_path(&task, cx),
                 };
-                match save_image_creating_folder(&image, &path) {
-                    Ok(()) => Some(path),
-                    Err(e) => {
-                        log::error!("saving the image failed: {e:#}");
-                        None
-                    }
-                }
+                // Encoded and written off the UI thread, as Save as does: a 4K JPEG takes about 290 ms to encode
+                // (measured, dev profile).
+                let work = cx.background_executor().spawn(async move { save_image_creating_folder(&image, &path).map(|()| path) });
+                cx.spawn(async move |cx| {
+                    let saved = work.await.map_err(|e| log::error!("saving the image failed: {e:#}")).ok();
+                    cx.update(|cx| done(saved, cx));
+                })
+                .detach();
             })
         }),
         save_as: Some({
