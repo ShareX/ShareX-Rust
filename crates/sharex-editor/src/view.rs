@@ -30,12 +30,31 @@ use crate::annotation_canvas::{self, DoubleClick, HoverOutline};
 use crate::annotation_layers::{AnnotationLayers, EffectTextures, LayerTarget, LayersFrame};
 use crate::scroll_bars::{Axis, Bar, Part, ScrollPress};
 const ZOOM_LEVELS: [f32; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
+/// The zoom range Zoom to Fit keeps to (`MainViewModel.MinZoom`, `MaxZoom`).
+const FIT_MIN_ZOOM: f32 = 0.25;
+const FIT_MAX_ZOOM: f32 = 4.0;
 
-/// The zoom at which an image of `image_w` x `image_h` fits a window of `viewport_w` x `viewport_h` less the canvas
-/// margin, at most 100%: an image that fits is not magnified.
-fn fit_zoom(viewport_w: f32, viewport_h: f32, image_w: f32, image_h: f32) -> f32 {
-    let (w, h) = (viewport_w - 2.0 * CANVAS_MARGIN, viewport_h - 2.0 * CANVAS_MARGIN);
-    (w / image_w).min(h / image_h).min(1.0)
+/// The window's scale factor as the zoom divides it out: at least 0.01 (`MainViewModel.DpiScale`).
+fn dpi_scale(scale: f32) -> f32 {
+    if scale.is_finite() { scale.max(0.01) } else { 1.0 }
+}
+
+/// Window pixels per image pixel at `zoom` in a window of `scale` device pixels per window pixel: 100% shows one image
+/// pixel per device pixel at any display scale (`MainViewModel.EffectiveZoom => Zoom / _dpiScale`, #1776).
+fn effective_zoom(zoom: f32, scale: f32) -> f32 {
+    zoom / dpi_scale(scale)
+}
+
+/// What Zoom to Fit leaves free inside the canvas, in window pixels (`ZoomToFit`'s `margin`).
+const FIT_MARGIN: f32 = 24.0;
+
+/// The zoom at which content of `content_w` x `content_h` image pixels fits a canvas of `canvas_w` x `canvas_h` window
+/// pixels less [`FIT_MARGIN`], in a window of `scale` device pixels per window pixel, at most `max_zoom` and within
+/// 25% to 400% (`EditorZoomController.ZoomToFit`: the fit ratio times `DpiScale`). Zoom to Fit magnifies up to 400%;
+/// on open the most is 100%, so an image that fits is not magnified.
+fn fit_zoom(canvas_w: f32, canvas_h: f32, content_w: f32, content_h: f32, scale: f32, max_zoom: f32) -> f32 {
+    let (w, h) = ((canvas_w - FIT_MARGIN).max(1.0), (canvas_h - FIT_MARGIN).max(1.0));
+    ((w / content_w).min(h / content_h) * dpi_scale(scale)).min(max_zoom).clamp(FIT_MIN_ZOOM, FIT_MAX_ZOOM)
 }
 
 /// How the editor is hosted.
@@ -158,7 +177,11 @@ pub struct EditorView {
     pub task: Option<TaskCallback>,
     renderer: Renderer,
     pub(crate) focus: FocusHandle,
+    /// The zoom as the picker shows it: 100% is one image pixel per device pixel ([`EditorView::effective_zoom`]).
     pub(crate) zoom: f32,
+    /// The window's scale factor as last read (`DpiScale`): each frame reads it again, so a move to a monitor of
+    /// another scale follows.
+    dpi_scale: f32,
     /// "Zoom to fit on open" is on and the image just opened has not been fitted yet: the first frame with a canvas
     /// size does it (`QueueZoomToFitOnOpenIfNeeded`).
     zoom_to_fit_pending: bool,
@@ -309,6 +332,7 @@ impl EditorView {
             renderer: Renderer::new(),
             focus: cx.focus_handle(),
             zoom: 1.0,
+            dpi_scale: 1.0,
             zoom_to_fit_pending,
             scroll: Point::default(),
             tiles: Vec::new(),
@@ -371,28 +395,46 @@ impl EditorView {
         self.framed(flat)
     }
 
-    fn content_size(&self) -> (f32, f32) {
-        // With the Background panel open the content is the whole frame.
-        let (w, h) = match &self.bg_layout {
+    /// The shown content in image pixels, before the zoom (`PreviewFrame.Bounds`): with the Background panel open the
+    /// content is the whole frame.
+    fn content_image_size(&self) -> (f32, f32) {
+        match &self.bg_layout {
             Some(l) => (l.width as f32, l.height as f32),
             None => (self.editor.document.width() as f32, self.editor.document.height() as f32),
-        };
-        (w * self.zoom + 2.0 * self.room.0, h * self.zoom + 2.0 * self.room.1)
+        }
+    }
+
+    /// The zoomed content and the room around it, in window pixels.
+    fn content_size(&self) -> (f32, f32) {
+        let (w, h) = self.content_image_size();
+        let z = self.effective_zoom();
+        (w * z + 2.0 * self.room.0, h * z + 2.0 * self.room.1)
+    }
+
+    /// Window pixels per image pixel: the zoom with the window's scale factor divided out (`EffectiveZoom`).
+    pub(crate) fn effective_zoom(&self) -> f32 {
+        effective_zoom(self.zoom, self.dpi_scale)
+    }
+
+    /// Reads the window's scale factor again (`UpdateDpiScaleFromTopLevel`, every layout pass): after a move to a
+    /// monitor of another scale the image keeps one image pixel per device pixel at 100%, and the scroll offset moves
+    /// with the content so the same part of the image stays in view.
+    fn sync_dpi_scale(&mut self, window: &Window) {
+        let scale = dpi_scale(window.scale_factor());
+        if (scale - self.dpi_scale).abs() <= 0.0001 {
+            return;
+        }
+        let ratio = self.dpi_scale / scale;
+        self.dpi_scale = scale;
+        self.scroll = Point { x: self.scroll.x * ratio, y: self.scroll.y * ratio };
+        self.layer_dirty = true;
     }
 
     fn layout(&mut self, window: &Window) -> Placement {
-        let viewport = window.viewport_size();
-        // The Background panel takes the left side.
-        // Their width moves with their open and close transitions.
-        let left = crate::background_panel::PANEL_WIDTH * self.anim.background.value(crate::transition::SIDEBAR_MOVE);
-        // The effect panel takes the right side.
-        let right = crate::effects_panel::SIDEBAR_WIDTH * self.anim.effect_panel.value(crate::transition::SIDEBAR_MOVE);
-        let host = Bounds::new(
-            point(px(CANVAS_MARGIN + left), px(CANVAS_MARGIN)),
-            size(viewport.width - px(2.0 * CANVAS_MARGIN + left + right), viewport.height - px(2.0 * CANVAS_MARGIN)),
-        );
+        let host = self.canvas_host(window);
         self.bg_layout = self.background_layout();
-        let image_origin = self.bg_layout.map_or((0.0, 0.0), |l| (l.image_origin.0 * self.zoom, l.image_origin.1 * self.zoom));
+        let zoom = self.effective_zoom();
+        let image_origin = self.bg_layout.map_or((0.0, 0.0), |l| (l.image_origin.0 * zoom, l.image_origin.1 * zoom));
         let (cw, ch) = self.content_size();
         let (hw, hh) = (f32::from(host.size.width), f32::from(host.size.height));
         let scale = window.scale_factor();
@@ -414,7 +456,7 @@ impl EditorView {
         };
         let x = place(cw, hw, &mut self.scroll.x);
         let y = place(ch, hh, &mut self.scroll.y);
-        let placement = Placement { host, origin: point(host.origin.x + px(x + self.room.0 + image_origin.0), host.origin.y + px(y + self.room.1 + image_origin.1)), zoom: self.zoom };
+        let placement = Placement { host, origin: point(host.origin.x + px(x + self.room.0 + image_origin.0), host.origin.y + px(y + self.room.1 + image_origin.1)), zoom };
         self.placement = placement;
         placement
     }
@@ -428,19 +470,39 @@ impl EditorView {
         let anchor = anchor.unwrap_or_else(|| pl.host.center());
         let image_point = pl.to_image(anchor);
         self.zoom = zoom;
-        // Keep the image point under the anchor.
+        // Keep the image point under the anchor, in window pixels (`AdjustZoomToAnchor`).
+        let z = self.effective_zoom();
         let ax = f32::from(anchor.x - pl.host.origin.x);
         let ay = f32::from(anchor.y - pl.host.origin.y);
         let io = self.bg_layout.map_or((0.0, 0.0), |l| l.image_origin);
-        self.scroll = Point { x: (image_point.x + io.0) * zoom + self.room.0 - ax, y: (image_point.y + io.1) * zoom + self.room.1 - ay };
+        self.scroll = Point { x: (image_point.x + io.0) * z + self.room.0 - ax, y: (image_point.y + io.1) * z + self.room.1 - ay };
         self.layer_dirty = true;
         cx.notify();
     }
 
-    pub fn zoom_to_fit(&mut self, window: &Window, cx: &mut Context<Self>) {
+    /// The canvas's viewport in the window (`CanvasScrollViewer`): the window less the canvas margin and the side panels,
+    /// whose width moves with their open and close transitions.
+    fn canvas_host(&self, window: &Window) -> Bounds<Pixels> {
         let viewport = window.viewport_size();
-        let (iw, ih) = (self.editor.document.width() as f32, self.editor.document.height() as f32);
-        self.zoom = fit_zoom(f32::from(viewport.width), f32::from(viewport.height), iw, ih);
+        // The Background panel takes the left side, the effect panel the right.
+        let left = crate::background_panel::PANEL_WIDTH * self.anim.background.value(crate::transition::SIDEBAR_MOVE);
+        let right = crate::effects_panel::SIDEBAR_WIDTH * self.anim.effect_panel.value(crate::transition::SIDEBAR_MOVE);
+        Bounds::new(
+            point(px(CANVAS_MARGIN + left), px(CANVAS_MARGIN)),
+            size(viewport.width - px(2.0 * CANVAS_MARGIN + left + right), viewport.height - px(2.0 * CANVAS_MARGIN)),
+        )
+    }
+
+    /// The zoom that fits the shown content (the frame, with the Background panel open) in the canvas.
+    fn fitting_zoom(&self, window: &Window, max_zoom: f32) -> f32 {
+        let host = self.canvas_host(window).size;
+        let (cw, ch) = self.content_image_size();
+        fit_zoom(f32::from(host.width), f32::from(host.height), cw, ch, self.dpi_scale, max_zoom)
+    }
+
+    pub fn zoom_to_fit(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.sync_dpi_scale(window);
+        self.zoom = self.fitting_zoom(window, FIT_MAX_ZOOM);
         self.layer_dirty = true;
         cx.notify();
     }
@@ -451,15 +513,13 @@ impl EditorView {
         if !self.zoom_to_fit_pending {
             return;
         }
-        let viewport = window.viewport_size();
-        let (w, h) = (f32::from(viewport.width) - 2.0 * CANVAS_MARGIN, f32::from(viewport.height) - 2.0 * CANVAS_MARGIN);
+        let host = self.canvas_host(window).size;
         // The window has no size yet: the next frame tries again.
-        if w <= 0.0 || h <= 0.0 {
+        if host.width <= px(0.0) || host.height <= px(0.0) {
             return;
         }
         self.zoom_to_fit_pending = false;
-        let (iw, ih) = (self.editor.document.width() as f32, self.editor.document.height() as f32);
-        let zoom = fit_zoom(f32::from(viewport.width), f32::from(viewport.height), iw, ih);
+        let zoom = self.fitting_zoom(window, 1.0);
         if zoom < self.zoom {
             self.zoom = zoom;
             self.layer_dirty = true;
@@ -2015,6 +2075,7 @@ impl Render for EditorView {
         if self.anim.background.animating() || self.anim.effect_panel.animating() || self.anim.browser.animating() || self.anim.toolbars.animating() {
             window.request_animation_frame();
         }
+        self.sync_dpi_scale(window);
         self.apply_pending_zoom_to_fit(window);
         let pl = self.layout(window);
         self.ensure_tiles();
@@ -2173,8 +2234,9 @@ impl EditorView {
         let Some(id) = self.editor.selected().map(|a| a.id) else { return };
         let (changes, left, top) = self.editor.auto_expand_to_fit(&[id]);
         if changes.image {
-            self.scroll.x += left as f32 * self.zoom;
-            self.scroll.y += top as f32 * self.zoom;
+            let z = self.effective_zoom();
+            self.scroll.x += left as f32 * z;
+            self.scroll.y += top as f32 * z;
             self.apply(changes, window, cx);
         }
     }
@@ -2568,7 +2630,8 @@ impl EditorView {
         let toolbar_width = f32::from(top.size.width).max(bottom.map_or(0.0, |b| f32::from(b.size.width)));
         let toolbar_height = f32::from(top.bottom()).max(bottom.map_or(0.0, |b| f32::from(viewport.height - b.origin.y)));
         let size = crate::window_state::auto_size(crate::window_state::AutoSizeInput {
-            image: self.content_size(),
+            // In image pixels, whatever the zoom: `auto_size` divides the scale out, as the reference does.
+            image: self.content_image_size(),
             toolbar: (toolbar_width, toolbar_height),
             chrome: (f32::from(viewport.width - host.size.width), f32::from(viewport.height - host.size.height)),
             scale: window.scale_factor(),
@@ -3058,12 +3121,14 @@ mod tests {
     fn a_large_image_opens_zoomed_to_fit_when_the_option_is_on(cx: &mut gpui::TestAppContext) {
         let (view, cx) = editor_of(3840, 2160, true, cx);
         draw_frame(cx);
-        let viewport = cx.update(|window, _| window.viewport_size());
-        let expected = ((f32::from(viewport.width) - 16.0) / 3840.0).min((f32::from(viewport.height) - 16.0) / 2160.0);
+        let (viewport, scale) = cx.update(|window, _| (window.viewport_size(), window.scale_factor()));
+        // The canvas less its 8px margins and the 24px fit margin; the fit ratio in window pixels times the scale, as
+        // the zoom counts device pixels (#1776).
+        let expected = ((f32::from(viewport.width) - 40.0) / 3840.0).min((f32::from(viewport.height) - 40.0) / 2160.0) * scale;
         assert!(expected < 1.0);
         assert_eq!(zoom_of(&view, cx), expected);
         // The image fits the canvas, and the layers are drawn for that zoom.
-        view.update(cx, |v, _| assert!(v.placement.zoom == expected));
+        view.update(cx, |v, _| assert_eq!(v.placement.zoom, effective_zoom(expected, scale)));
     }
 
     #[gpui::test]
@@ -3090,16 +3155,94 @@ mod tests {
         // A new image replaces it (File > Open): it is fitted too, as C# does when the annotations are cleared.
         view.update_in(cx, |v, window, cx| v.load(image::RgbaImage::from_pixel(4000, 3000, image::Rgba([0, 0, 0, 255])), None, window, cx));
         draw_frame(cx);
-        let viewport = cx.update(|window, _| window.viewport_size());
-        let expected = ((f32::from(viewport.width) - 16.0) / 4000.0).min((f32::from(viewport.height) - 16.0) / 3000.0);
+        let (viewport, scale) = cx.update(|window, _| (window.viewport_size(), window.scale_factor()));
+        let expected = ((f32::from(viewport.width) - 40.0) / 4000.0).min((f32::from(viewport.height) - 40.0) / 3000.0) * scale;
         assert_eq!(zoom_of(&view, cx), expected);
     }
 
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-3
+    }
+
+    /// 100% zoom shows one image pixel per device pixel at any display scale (`EffectiveZoom => Zoom / _dpiScale`,
+    /// #1776): a 900 pixel wide image is 900 device pixels wide at 100%, 1800 at 200%.
     #[test]
-    fn the_fit_zoom_is_the_smaller_ratio_and_never_magnifies() {
-        assert_eq!(fit_zoom(1016.0, 768.0, 1000.0, 1000.0), 752.0 / 1000.0);
-        assert_eq!(fit_zoom(1016.0, 768.0, 2000.0, 100.0), 1000.0 / 2000.0);
-        assert_eq!(fit_zoom(1016.0, 768.0, 400.0, 300.0), 1.0);
+    fn the_zoom_counts_device_pixels_at_every_scale() {
+        for (scale, window_px) in [(1.0, 900.0), (1.25, 720.0), (1.5, 600.0), (2.0, 450.0)] {
+            let z = effective_zoom(1.0, scale);
+            assert!(close(900.0 * z, window_px), "{scale}: {} window pixels", 900.0 * z);
+            assert!(close(900.0 * z * scale, 900.0), "{scale}: {} device pixels", 900.0 * z * scale);
+            assert!(close(900.0 * effective_zoom(2.0, scale) * scale, 1800.0), "{scale} at 200%");
+            assert!(close(900.0 * effective_zoom(0.5, scale) * scale, 450.0), "{scale} at 50%");
+        }
+        // A scale the window can't report counts as 1, and the smallest is 0.01 (`DpiScale`'s `Math.Max(0.01, …)`).
+        assert_eq!(effective_zoom(1.0, f32::NAN), 1.0);
+        assert!(close(effective_zoom(1.0, 0.0), 100.0));
+    }
+
+    /// Zoom to Fit fits the image in device pixels: the fit ratio in window pixels times the scale, at most 400% (the
+    /// picker's Zoom to Fit) or 100% (on open), at least 25% (`EditorZoomController.ZoomToFit`).
+    #[test]
+    fn the_fit_zoom_counts_device_pixels() {
+        // A 1024x776 canvas less the 24px fit margin: 1000x752 window pixels.
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let fit = fit_zoom(1024.0, 776.0, 1000.0, 1000.0, scale, FIT_MAX_ZOOM);
+            assert!(close(fit, 0.752 * scale), "{scale}: {fit}");
+            // The fitted image is as tall as the canvas, in window and in device pixels.
+            assert!(close(1000.0 * effective_zoom(fit, scale), 752.0), "{scale}");
+            assert!(close(1000.0 * effective_zoom(fit, scale) * scale, 752.0 * scale), "{scale}");
+            assert!(close(fit_zoom(1024.0, 776.0, 2000.0, 100.0, scale, FIT_MAX_ZOOM), 0.5 * scale), "{scale}: the smaller ratio");
+        }
+        // Zoom to Fit magnifies a small image, up to 400%; on open an image that fits stays at 100%.
+        assert_eq!(fit_zoom(1024.0, 776.0, 400.0, 300.0, 1.0, FIT_MAX_ZOOM), 2.5);
+        assert_eq!(fit_zoom(1024.0, 776.0, 400.0, 300.0, 1.0, 1.0), 1.0);
+        assert_eq!(fit_zoom(1024.0, 776.0, 100.0, 100.0, 1.5, FIT_MAX_ZOOM), 4.0);
+        // At 150% a 1000 pixel image fits 1128 device pixels: 112.8% from the picker, 100% on open.
+        assert!(close(fit_zoom(1024.0, 776.0, 1000.0, 1000.0, 1.5, FIT_MAX_ZOOM), 1.128));
+        assert_eq!(fit_zoom(1024.0, 776.0, 1000.0, 1000.0, 1.5, 1.0), 1.0);
+        // A huge image stops at 25%.
+        assert_eq!(fit_zoom(1024.0, 776.0, 20000.0, 20000.0, 1.25, FIT_MAX_ZOOM), 0.25);
+    }
+
+    /// The canvas follows the window's scale: after a move to a 125% or 150% monitor the image is still one image pixel
+    /// per device pixel at 100%, and the zoom the picker shows stays (`UpdateDpiScaleFromTopLevel`).
+    #[gpui::test]
+    fn a_move_to_another_scale_keeps_one_image_pixel_per_device_pixel(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor_of(300, 200, false, cx);
+        for scale in [1.25, 1.5, 1.0, 2.0] {
+            cx.simulate_scale_factor_change(scale);
+            draw_frame(cx);
+            assert_eq!(cx.update(|window, _| window.scale_factor()), scale);
+            assert_eq!(zoom_of(&view, cx), 1.0);
+            view.update(cx, |v, _| {
+                let pl = v.placement;
+                let width = f32::from(pl.to_window(sharex_annotate::Point::new(300.0, 0.0)).x - pl.origin.x);
+                assert!(close(width * scale, 300.0), "{scale}: {} device pixels", width * scale);
+                // The image's corner is on a device pixel, so it is drawn without blending.
+                let x = f32::from(pl.origin.x) * scale;
+                assert!(close(x, x.round()), "{scale}: the image starts at device x {x}");
+            });
+        }
+    }
+
+    /// Ctrl + wheel and the zoom steps keep the image point under the pointer at 125% and 150%, and step through the
+    /// picker's levels in its units (`EditorZoomController`'s anchor maths).
+    #[gpui::test]
+    fn zooming_at_the_pointer_keeps_its_image_point_at_a_scaled_display(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor_of(4000, 3000, false, cx);
+        for scale in [1.25, 1.5] {
+            cx.simulate_scale_factor_change(scale);
+            view.update(cx, |v, cx| v.set_zoom(1.0, None, cx));
+            draw_frame(cx);
+            let anchor = view.update(cx, |v, _| v.placement.host.center() + point(px(-120.0), px(80.0)));
+            let before = view.update(cx, |v, _| v.placement.to_image(anchor));
+            view.update(cx, |v, cx| v.step_zoom(true, Some(anchor), cx));
+            draw_frame(cx);
+            assert_eq!(zoom_of(&view, cx), 1.25, "{scale}: one step up from 100%");
+            let after = view.update(cx, |v, _| v.placement.to_image(anchor));
+            assert!((before.x - after.x).abs() < 1.0 && (before.y - after.y).abs() < 1.0, "{scale}: {before:?} -> {after:?}");
+            view.update(cx, |v, _| assert!(close(v.placement.zoom, 1.25 / scale), "{scale}: {}", v.placement.zoom));
+        }
     }
 
     /// The gestures of the entries of a menu, as written.
