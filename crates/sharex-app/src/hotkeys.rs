@@ -398,7 +398,8 @@ struct Registration {
 }
 
 /// Registers each valid hotkey with `register`, in order. One whose keys an earlier hotkey already holds fails without
-/// asking the system, so the first of them keeps the keys on every platform.
+/// asking the system, so the first of them keeps the keys wherever ShareX
+/// registers them itself.
 fn register_each(hotkeys: &[HotkeySettings], mut register: impl FnMut(HotKey) -> Result<(), global_hotkey::Error>) -> Registration {
     let mut result = Registration::default();
     for (index, hk) in hotkeys.iter().enumerate() {

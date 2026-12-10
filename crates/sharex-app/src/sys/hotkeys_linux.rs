@@ -358,6 +358,8 @@ fn sync_registered_state(
         (Vec::new(), Vec::new())
     };
     let mut known_binds = hypr_binds;
+    // The chords this pass has bound or found bound: the first shortcut on a chord keeps it (#1599).
+    let mut held: Vec<(u32, &str)> = Vec::new();
 
     for spec in specs {
         let portal_trigger = portal_bound_triggers.get(&spec.id).map(|s| s.trim()).unwrap_or("");
@@ -383,6 +385,11 @@ fn sync_registered_state(
             }
         };
         let modmask = hypr_modmask(&spec.info);
+        // Before `classify_hypr_key`, which takes an earlier shortcut with the same description for a leftover.
+        if held.contains(&(modmask, key)) {
+            log::warn!("hotkey {} ({}) could not be registered: an earlier hotkey has its keys", spec.info.display(), spec.id);
+            continue;
+        }
         let desc = sanitize_hypr_description(&spec.description);
         let mut state = classify_hypr_key(&known_binds, modmask, key, &target, &desc);
         if state == HyprKeyState::LeftBehind {
@@ -396,6 +403,7 @@ fn sync_registered_state(
             HyprKeyState::LeftBehind => {}
             HyprKeyState::AlreadyBoundToUs => {
                 registered.push(spec.id.clone());
+                held.push((modmask, key));
             }
             HyprKeyState::TakenByOther => {
                 log::warn!(
@@ -416,6 +424,7 @@ fn sync_registered_state(
                         description: desc,
                     });
                     registered.push(spec.id.clone());
+                    held.push((modmask, key));
                 }
             }
         }
@@ -576,6 +585,65 @@ impl HyprIpc {
             })
             .ok()?;
         Some(rx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sharex_core::HotkeyInfo;
+    use sharex_core::input_key::InputKey;
+    use std::os::unix::net::UnixListener;
+
+    /// Two shortcuts with the same keys and description on a stand-in Hyprland socket: the first binds, the second
+    /// neither binds nor removes the first one's binding (#1599).
+    #[test]
+    fn the_first_of_two_shortcuts_with_the_same_keys_is_the_one_bound() {
+        let path = std::env::temp_dir().join(format!("sharex-hypr-test-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).expect("stand-in socket");
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for stream in listener.incoming() {
+                let mut stream = stream.expect("connection");
+                let mut buffer = [0u8; 1024];
+                let length = stream.read(&mut buffer).expect("request");
+                let request = String::from_utf8_lossy(&buffer[..length]).into_owned();
+                if request == "stop" {
+                    break;
+                }
+                let reply = match request.as_str() {
+                    "j/binds" => "[]",
+                    "j/globalshortcuts" => r#"[{"name":"app:sharex-A"},{"name":"app:sharex-A-2"}]"#,
+                    _ => "ok",
+                };
+                stream.write_all(reply.as_bytes()).expect("reply");
+                requests.push(request);
+            }
+            requests
+        });
+        let info = HotkeyInfo { hotkey: InputKey::new(122, true, false, false), win: false };
+        let specs: Vec<PortalShortcut> = ["sharex-A", "sharex-A-2"]
+            .iter()
+            .enumerate()
+            .map(|(index, id)| PortalShortcut {
+                id: id.to_string(),
+                index,
+                info,
+                description: "Capture region".into(),
+                preferred_trigger: "CTRL+F11".into(),
+            })
+            .collect();
+        let mut hypr = HyprIpc { cmd_socket: path.clone(), event_socket: path.clone(), owned_binds: Vec::new() };
+
+        let registered = sync_registered_state(&specs, &HashMap::new(), Some(&mut hypr), Some("app"));
+
+        UnixStream::connect(&path).expect("stop").write_all(b"stop").expect("stop");
+        let requests = server.join().expect("server");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(registered, ["sharex-A"]);
+        assert_eq!(hypr.owned_binds.len(), 1, "{requests:?}");
+        assert!(!requests.iter().any(|r| r.contains("unbind")), "{requests:?}");
     }
 }
 
