@@ -414,6 +414,15 @@ fn strip_ffmpeg_log_prefix<'a>(line: &'a str, prefixes: &[&str]) -> Option<&'a s
     }
 }
 
+/// The AVFoundation input name of screen `monitor_index` (`Capture screen 0` is the main display).
+///
+/// AVFoundation numbers its screens after the cameras (`[0] FaceTime HD Camera`, `[1] Capture screen 0`), so a bare
+/// index would open a camera on any Mac that has one (#1790). FFmpeg also takes a device by its name and looks the
+/// screens up by this one, which needs no device listing first.
+pub fn avfoundation_screen_device(monitor_index: usize) -> String {
+    format!("Capture screen {monitor_index}")
+}
+
 /// Lists capture devices supported by FFmpeg on `platform`.
 pub fn list_ffmpeg_devices(ffmpeg_path: &Path, platform: CapturePlatform) -> Result<FfmpegDevices> {
     match platform {
@@ -1122,7 +1131,7 @@ pub fn build_ffmpeg_args(
                         .strip_prefix("avfoundation:")
                         .filter(|s| !s.is_empty())
                         .map(str::to_string)
-                        .unwrap_or_else(|| options.monitor_index.to_string());
+                        .unwrap_or_else(|| avfoundation_screen_device(options.monitor_index));
                     let audio_idx = if ffmpeg.is_audio_source_selected() {
                         ffmpeg
                             .audio_source
@@ -2959,7 +2968,17 @@ mod tests {
         mac.ffmpeg.audio_source = "avfoundation:1".into();
         let mac_args = format_cli_args(&build_ffmpeg_args(&mac, false).unwrap());
         assert!(mac_args.contains("-f avfoundation"));
-        assert!(mac_args.contains("-capture_cursor 1 -i 0:1"));
+        assert!(mac_args.contains("-capture_cursor 1 -i \"Capture screen 0:1\""));
+        // A chosen device keeps its index.
+        mac.ffmpeg.video_source = "avfoundation:2".into();
+        let picked = build_ffmpeg_args(&mac, false).unwrap();
+        assert!(picked.iter().any(|a| a == "2:1"), "{picked:?}");
+        // Another screen goes by its own name, never by a bare index that a camera holds.
+        mac.ffmpeg.video_source = "gdigrab".into();
+        mac.ffmpeg.audio_source = FFmpegOptions::DEVICE_NONE.into();
+        mac.monitor_index = 1;
+        let second = build_ffmpeg_args(&mac, false).unwrap();
+        assert!(second.iter().any(|a| a == "Capture screen 1:none"), "{second:?}");
         assert!(mac_args.contains("-vf crop=1280:720:10:20"));
 
         // Linux X11 x11grab + pulse & alsa
