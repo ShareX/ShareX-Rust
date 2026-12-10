@@ -510,6 +510,7 @@ impl Render for HotkeySettingsWindow {
                                 // A duplicate keeps the task and its settings but not the hotkey.
                                 list.insert(s + 1, HotkeySettings { hotkey_info: HotkeyInfo::default(), ..h });
                                 v.selected = Some(s + 1);
+                                crate::hotkeys::inserted(s + 1, cx);
                             }
                         }
                         cx.notify();
@@ -521,6 +522,7 @@ impl Render for HotkeySettingsWindow {
                                     v.stop_capture(None, cx);
                                     if let Some(s) = v.selected.filter(|s| *s > 0) {
                                         AppState::get_mut(cx).hotkeys.hotkeys.swap(s, s - 1);
+                                        crate::hotkeys::swapped(s, s - 1, cx);
                                         v.selected = Some(s - 1);
                                         cx.notify();
                                     }
@@ -535,6 +537,7 @@ impl Render for HotkeySettingsWindow {
                                     let len = AppState::get(cx).hotkeys.hotkeys.len();
                                     if let Some(s) = v.selected.filter(|s| s + 1 < len) {
                                         AppState::get_mut(cx).hotkeys.hotkeys.swap(s, s + 1);
+                                        crate::hotkeys::swapped(s, s + 1, cx);
                                         v.selected = Some(s + 1);
                                         cx.notify();
                                     }
