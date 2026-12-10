@@ -164,9 +164,11 @@ pub enum PressResult {
 #[derive(Clone, Debug)]
 enum Interaction {
     Idle,
-    Drawing { id: Uuid, origin: Point, last: Point, moving: bool, ctrl_was_held: bool },
+    /// `straight`: Shift is drawing a straight segment in a freehand stroke (`_isFreehandStraightLine`).
+    Drawing { id: Uuid, origin: Point, last: Point, moving: bool, ctrl_was_held: bool, straight: bool },
     Moving { id: Uuid, last: Point, before: Snapshot },
-    Handle { id: Uuid, handle: Handle, origin: Point, original: Annotation, before: Snapshot },
+    /// `free` is the last pointer position handled without Shift: Shift keeps the proportions the shape had there.
+    Handle { id: Uuid, handle: Handle, origin: Point, free: Point, original: Annotation, before: Snapshot },
     /// A rectangle dragged for the Crop, Clone or Cut out tool.
     /// For Cut out, `vertical` is the cut direction once the drag passed the direction threshold.
     Region { tool: EditorTool, origin: Point, rect: Rect, vertical: Option<bool> },
@@ -761,7 +763,7 @@ impl Editor {
         // committed to the history on release.
         self.document.annotations.push(annotation);
         self.selected = Some(id);
-        self.interaction = Interaction::Drawing { id, origin: p, last: p, moving: false, ctrl_was_held: mods.control };
+        self.interaction = Interaction::Drawing { id, origin: p, last: p, moving: false, ctrl_was_held: mods.control, straight: false };
         PressResult::Drawing
     }
 
@@ -782,7 +784,7 @@ impl Editor {
                 }
             }
         }
-        self.interaction = Interaction::Handle { id: a.id, handle, origin: p, original: a, before };
+        self.interaction = Interaction::Handle { id: a.id, handle, origin: p, free: p, original: a, before };
     }
 
     /// Pointer moved with the left button down.
@@ -811,15 +813,16 @@ impl Editor {
                 self.interaction = Interaction::Moving { id, last: p, before };
                 Changes::CONTENT
             }
-            Interaction::Handle { id, handle, origin, original, before } => {
+            Interaction::Handle { id, handle, origin, free, original, before } => {
                 let rotation_center = self.bounds_of(&original).center();
                 if let Some(a) = self.document.find_mut(id) {
-                    apply_handle(a, &original, handle, origin, p, mods, rotation_center);
+                    apply_handle(a, &original, handle, origin, free, p, mods, rotation_center);
                 }
-                self.interaction = Interaction::Handle { id, handle, origin, original, before };
+                let free = if mods.shift { free } else { p };
+                self.interaction = Interaction::Handle { id, handle, origin, free, original, before };
                 Changes::CONTENT
             }
-            Interaction::Drawing { id, origin, last, moving, ctrl_was_held } => {
+            Interaction::Drawing { id, origin, last, moving, ctrl_was_held, mut straight } => {
                 let tool = self.tool;
                 let p = if matches!(tool, EditorTool::SmartEraser | EditorTool::Clone) { clamp_to(p, image_rect) } else { p };
 
@@ -830,14 +833,14 @@ impl Editor {
                         a.move_by(dx, dy);
                     }
                     let origin = Point::new(origin.x + dx, origin.y + dy);
-                    self.interaction = Interaction::Drawing { id, origin, last: p, moving: true, ctrl_was_held: true };
+                    self.interaction = Interaction::Drawing { id, origin, last: p, moving: true, ctrl_was_held: true, straight };
                     return Changes::CONTENT;
                 }
 
                 if let Some(a) = self.document.find_mut(id) {
                     match &mut a.kind {
                         Kind::Freehand { points, .. } => {
-                            add_freehand_point(points, p, mods.shift);
+                            add_freehand_point(points, p, mods.shift, &mut straight);
                         }
                         Kind::Line { .. } | Kind::Arrow { .. } => {
                             let end = if mods.shift { snap_45(origin, p) } else { p };
@@ -866,7 +869,7 @@ impl Editor {
                         *fill = EraserFill::configure(&image, r);
                     }
                 }
-                self.interaction = Interaction::Drawing { id, origin, last: p, moving: false, ctrl_was_held: mods.control };
+                self.interaction = Interaction::Drawing { id, origin, last: p, moving: false, ctrl_was_held: mods.control, straight };
                 Changes::CONTENT
             }
         }
@@ -1006,7 +1009,7 @@ impl Editor {
             EditorTool::Highlight => Kind::Highlight,
             EditorTool::Blur => Kind::Blur { amount: o.blur_strength, ellipse: false },
             EditorTool::Pixelate => Kind::Pixelate { amount: o.pixelate_strength, ellipse: false },
-            EditorTool::Magnify => Kind::Magnify { zoom: o.magnifier_strength, ellipse: o.magnifier_ellipse, border_style: o.border_style },
+            EditorTool::Magnify => Kind::Magnify { zoom: o.magnifier_strength, ellipse: o.magnifier_ellipse, border_style: o.magnifier_border_style },
             EditorTool::Spotlight => Kind::Spotlight {
                 darken_opacity: (o.spotlight_strength / 100.0 * 255.0).round().clamp(0.0, 255.0) as u8,
                 blur: o.spotlight_blur,
@@ -1133,21 +1136,38 @@ pub fn snap_45(origin: Point, p: Point) -> Point {
     Point::new(origin.x + len * snapped.cos(), origin.y + len * snapped.sin())
 }
 
-fn add_freehand_point(points: &mut Vec<Point>, p: Point, straight: bool) {
-    if straight && points.len() >= 2 {
-        // Shift draws a straight segment from the last committed point.
-        *points.last_mut().unwrap() = p;
+/// `AddFreehandPoint`: while Shift is held the stroke stops following the pointer and draws one straight segment
+/// from its last point to the pointer instead. The smoothed path uses each point as a curve control point, so the
+/// segment's ends are doubled to keep it straight and its corners sharp. `in_segment` says a segment is being drawn.
+fn add_freehand_point(points: &mut Vec<Point>, p: Point, straight: bool, in_segment: &mut bool) {
+    let Some(&last) = points.last() else {
+        points.push(p);
+        return;
+    };
+    if straight {
+        if *in_segment {
+            *points.last_mut().unwrap() = p;
+        } else {
+            points.extend([last, p]);
+            *in_segment = true;
+        }
         return;
     }
-    if let Some(last) = points.last() {
-        if last.distance(p) < 1.0 {
-            return;
-        }
+    if *in_segment {
+        // The segment's far end, doubled; the stroke follows the pointer again from there.
+        points.push(last);
+        *in_segment = false;
+    }
+    if last.distance(p) < 1.0 {
+        return;
     }
     points.push(p);
 }
 
-fn apply_handle(a: &mut Annotation, original: &Annotation, handle: Handle, origin: Point, p: Point, mods: Modifiers, center: Point) {
+/// Moves `handle` of `a` (`original` when the drag started at `origin`) to `p`. `free` is the last pointer position
+/// handled without Shift, where Shift's proportional resizing starts from.
+#[allow(clippy::too_many_arguments)]
+fn apply_handle(a: &mut Annotation, original: &Annotation, handle: Handle, origin: Point, free: Point, p: Point, mods: Modifiers, center: Point) {
     let delta = p - origin;
     match handle {
         Handle::SegmentStart => {
@@ -1190,12 +1210,15 @@ fn apply_handle(a: &mut Annotation, original: &Annotation, handle: Handle, origi
         _ => {
             // Resize in the annotation's own (unrotated) frame.
             let r = original.rect();
-            let local = if original.rotation != 0.0 {
-                let (sin, cos) = (-original.rotation).to_radians().sin_cos();
-                Point::new(delta.x * cos - delta.y * sin, delta.x * sin + delta.y * cos)
-            } else {
-                delta
+            let to_local = |d: Point| {
+                if original.rotation != 0.0 {
+                    let (sin, cos) = (-original.rotation).to_radians().sin_cos();
+                    Point::new(d.x * cos - d.y * sin, d.x * sin + d.y * cos)
+                } else {
+                    d
+                }
             };
+            let local = to_local(delta);
             let (hx, hy) = handle.direction();
             // An emoji stays square (`TryGetRotatedSquareResizeBounds`), and a cursor keeps its image's proportions.
             let keep = match &original.kind {
@@ -1214,7 +1237,7 @@ fn apply_handle(a: &mut Annotation, original: &Annotation, handle: Handle, origi
                 _ => None,
             };
             if let Some((r, min)) = keep {
-                if let Some(resized) = proportional_resize(r, original.rotation, (hx, hy), local, min) {
+                if let Some(resized) = proportional_resize(r, original.rotation, (hx, hy), local, min, None, Lead::Larger) {
                     a.start = resized.top_left();
                     a.end = resized.bottom_right();
                 }
@@ -1222,30 +1245,18 @@ fn apply_handle(a: &mut Annotation, original: &Annotation, handle: Handle, origi
             }
             let balloon = matches!(original.kind, Kind::SpeechBalloon { .. });
             let min = if balloon { crate::balloon::MIN_BODY_SIZE } else { 1.0 };
-            let (mut left, mut top, mut right, mut bottom) = (r.left, r.top, r.right, r.bottom);
-            if hx > 0 {
-                right = (right + local.x).max(left + min);
-            } else if hx < 0 {
-                left = (left + local.x).min(right - min);
-            }
-            if hy > 0 {
-                bottom = (bottom + local.y).max(top + min);
-            } else if hy < 0 {
-                top = (top + local.y).min(bottom - min);
-            }
-            if mods.shift && hx != 0 && hy != 0 {
-                let size = (right - left).max(bottom - top);
-                if hx > 0 { right = left + size } else { left = right - size }
-                if hy > 0 { bottom = top + size } else { top = bottom - size }
-            }
-            let mut new_rect = Rect::new(left, top, right, bottom);
-            if original.rotation != 0.0 {
-                // Keep the opposite edge fixed on screen: shift by how far the rotated center moved.
-                let old_c = r.center();
-                let new_c = new_rect.center();
-                let moved = new_c.rotate_around(old_c, original.rotation) - new_c;
-                new_rect = new_rect.offset(moved.x, moved.y);
-            }
+            let new_rect = if mods.shift && hx != 0 && hy != 0 {
+                // `TryGetProportionalResizeRect`: Shift on a corner keeps the proportions the shape had when Shift
+                // resizing started, the opposite corner staying in place; an image keeps its bitmap's proportions.
+                let base = free_resize(r, original.rotation, (hx, hy), to_local(free - origin), min);
+                let aspect = match &original.kind {
+                    Kind::Image { image, .. } if image.width() > 0 && image.height() > 0 => Some((image.width() as f32, image.height() as f32)),
+                    _ => None,
+                };
+                proportional_resize(base, original.rotation, (hx, hy), to_local(p - free), min, aspect, Lead::Smaller).unwrap_or(base)
+            } else {
+                free_resize(r, original.rotation, (hx, hy), local, min)
+            };
             a.start = new_rect.top_left();
             a.end = new_rect.bottom_right();
             if let Kind::Step { .. } = a.kind {
@@ -1265,13 +1276,47 @@ const MIN_EMOJI_SIZE: f32 = 16.0;
 /// The smallest side a cursor is resized to.
 const MIN_CURSOR_SIZE: f32 = 8.0;
 
-/// `r` resized at its own proportions by the handle in direction (`hx`, `hy`) moved by `local` in the annotation's
-/// unrotated frame, with the opposite corner or edge staying in place on screen (`TryGetRotatedSquareResizeBounds`,
-/// for any proportions). A corner follows the larger move; a side handle keeps the rectangle centered on the other
-/// axis. The shorter side stays at least `min`.
-fn proportional_resize(r: Rect, rotation: f32, (hx, hy): (i32, i32), local: Point, min: f32) -> Option<Rect> {
+/// `r` resized freely by the handle in direction (`hx`, `hy`) moved by `local` in the annotation's unrotated frame,
+/// each side at least `min`, with the opposite corner or edge staying in place on screen.
+fn free_resize(r: Rect, rotation: f32, (hx, hy): (i32, i32), local: Point, min: f32) -> Rect {
+    let (mut left, mut top, mut right, mut bottom) = (r.left, r.top, r.right, r.bottom);
+    if hx > 0 {
+        right = (right + local.x).max(left + min);
+    } else if hx < 0 {
+        left = (left + local.x).min(right - min);
+    }
+    if hy > 0 {
+        bottom = (bottom + local.y).max(top + min);
+    } else if hy < 0 {
+        top = (top + local.y).min(bottom - min);
+    }
+    let new_rect = Rect::new(left, top, right, bottom);
+    if rotation == 0.0 {
+        return new_rect;
+    }
+    // Keep the opposite edge fixed on screen: shift by how far the rotated center moved.
+    let new_c = new_rect.center();
+    let moved = new_c.rotate_around(r.center(), rotation) - new_c;
+    new_rect.offset(moved.x, moved.y)
+}
+
+/// Which axis a proportional corner resize follows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lead {
+    /// The larger move, so the shape reaches the pointer (emoji and cursor, `TryGetRotatedSquareResizeBounds`).
+    Larger,
+    /// The smaller move, so the shape stays within the pointer (Shift, `TryGetProportionalResizeRect`).
+    Smaller,
+}
+
+/// `r` resized at the proportions `aspect` (width, height; `r`'s own when `None`) by the handle in direction
+/// (`hx`, `hy`) moved by `local` in the annotation's unrotated frame, with the opposite corner or edge staying in
+/// place on screen (`TryGetRotatedSquareResizeBounds`, for any proportions). A corner follows the move `lead` picks;
+/// a side handle keeps the rectangle centered on the other axis. The shorter side stays at least `min`.
+fn proportional_resize(r: Rect, rotation: f32, (hx, hy): (i32, i32), local: Point, min: f32, aspect: Option<(f32, f32)>, lead: Lead) -> Option<Rect> {
     let (w, h) = (r.width(), r.height());
-    if (hx == 0 && hy == 0) || w <= 0.0 || h <= 0.0 {
+    let (aw, ah) = aspect.unwrap_or((w, h));
+    if (hx == 0 && hy == 0) || w <= 0.0 || h <= 0.0 || aw <= 0.0 || ah <= 0.0 {
         return None;
     }
     let center = r.center();
@@ -1279,16 +1324,17 @@ fn proportional_resize(r: Rect, rotation: f32, (hx, hy): (i32, i32), local: Poin
     // The grabbed handle followed the pointer: where it is now, and the anchor across from it.
     let (anchor_x, anchor_y) = (center.x - hx * w / 2.0, center.y - hy * h / 2.0);
     let (dragged_x, dragged_y) = (center.x + hx * w / 2.0 + local.x, center.y + hy * h / 2.0 + local.y);
-    // The new size from the axis that leads: a corner follows the larger move, relative to the size.
+    // The new size from the axis that leads, relative to the proportions.
     let from_x = (dragged_x - anchor_x) * hx;
     let from_y = (dragged_y - anchor_y) * hy;
     let by_width = match (hx != 0.0, hy != 0.0) {
-        (true, true) => from_x * h >= from_y * w,
+        (true, true) if lead == Lead::Larger => from_x * ah >= from_y * aw,
+        (true, true) => from_x * ah <= from_y * aw,
         (by_x, _) => by_x,
     };
-    let (mut nw, mut nh) = if by_width { (from_x, from_x * h / w) } else { (from_y * w / h, from_y) };
+    let (mut nw, mut nh) = if by_width { (from_x, from_x * ah / aw) } else { (from_y * aw / ah, from_y) };
     if nw.min(nh) < min {
-        (nw, nh) = if w <= h { (min, min * h / w) } else { (min * w / h, min) };
+        (nw, nh) = if aw <= ah { (min, min * ah / aw) } else { (min * aw / ah, min) };
     }
     let new_center = Point::new(
         if hx != 0.0 { anchor_x + hx * nw / 2.0 } else { center.x },
@@ -1307,29 +1353,29 @@ mod tests {
     fn emoji_resizes_as_a_square() {
         let r = Rect::new(0.0, 0.0, 100.0, 100.0);
         // Bottom right corner: the larger move wins, the top left stays.
-        let s = proportional_resize(r, 0.0, (1, 1), Point::new(50.0, 10.0), MIN_EMOJI_SIZE).unwrap();
+        let s = proportional_resize(r, 0.0, (1, 1), Point::new(50.0, 10.0), MIN_EMOJI_SIZE, None, Lead::Larger).unwrap();
         assert_eq!(s, Rect::new(0.0, 0.0, 150.0, 150.0));
         // Left edge: grows to the left and stays centered vertically.
-        let s = proportional_resize(r, 0.0, (-1, 0), Point::new(-20.0, 30.0), MIN_EMOJI_SIZE).unwrap();
+        let s = proportional_resize(r, 0.0, (-1, 0), Point::new(-20.0, 30.0), MIN_EMOJI_SIZE, None, Lead::Larger).unwrap();
         assert_eq!(s, Rect::new(-20.0, -10.0, 100.0, 110.0));
         // Top edge dragged past the bottom stops at the smallest size.
-        let s = proportional_resize(r, 0.0, (0, -1), Point::new(0.0, 500.0), MIN_EMOJI_SIZE).unwrap();
+        let s = proportional_resize(r, 0.0, (0, -1), Point::new(0.0, 500.0), MIN_EMOJI_SIZE, None, Lead::Larger).unwrap();
         assert_eq!((s.width(), s.height()), (MIN_EMOJI_SIZE, MIN_EMOJI_SIZE));
         assert_eq!(s.bottom, 100.0);
-        assert!(proportional_resize(r, 0.0, (0, 0), Point::new(5.0, 5.0), MIN_EMOJI_SIZE).is_none());
+        assert!(proportional_resize(r, 0.0, (0, 0), Point::new(5.0, 5.0), MIN_EMOJI_SIZE, None, Lead::Larger).is_none());
     }
 
     #[test]
     fn a_wide_rectangle_keeps_its_proportions() {
         let r = Rect::new(0.0, 0.0, 40.0, 20.0);
         // Bottom right corner: the larger move wins (x doubles), the top left stays.
-        let s = proportional_resize(r, 0.0, (1, 1), Point::new(40.0, 5.0), MIN_CURSOR_SIZE).unwrap();
+        let s = proportional_resize(r, 0.0, (1, 1), Point::new(40.0, 5.0), MIN_CURSOR_SIZE, None, Lead::Larger).unwrap();
         assert_eq!(s, Rect::new(0.0, 0.0, 80.0, 40.0));
         // Bottom edge: the height sets the size, centered horizontally.
-        let s = proportional_resize(r, 0.0, (0, 1), Point::new(0.0, 20.0), MIN_CURSOR_SIZE).unwrap();
+        let s = proportional_resize(r, 0.0, (0, 1), Point::new(0.0, 20.0), MIN_CURSOR_SIZE, None, Lead::Larger).unwrap();
         assert_eq!(s, Rect::new(-20.0, 0.0, 60.0, 40.0));
         // Dragged past the anchor: the shorter side stops at the smallest size.
-        let s = proportional_resize(r, 0.0, (1, 1), Point::new(-500.0, -500.0), MIN_CURSOR_SIZE).unwrap();
+        let s = proportional_resize(r, 0.0, (1, 1), Point::new(-500.0, -500.0), MIN_CURSOR_SIZE, None, Lead::Larger).unwrap();
         assert_eq!((s.width(), s.height()), (16.0, 8.0));
     }
 
@@ -1342,7 +1388,7 @@ mod tests {
         // The bottom right handle dragged 20px right: the height follows at 1:2.
         let mut a = original.clone();
         let c = original.rect().center();
-        apply_handle(&mut a, &original, Handle::BottomRight, Point::new(30.0, 50.0), Point::new(50.0, 50.0), Modifiers::default(), c);
+        apply_handle(&mut a, &original, Handle::BottomRight, Point::new(30.0, 50.0), Point::new(30.0, 50.0), Point::new(50.0, 50.0), Modifiers::default(), c);
         assert_eq!(a.rect(), Rect::new(10.0, 10.0, 50.0, 90.0));
     }
 
@@ -1351,7 +1397,7 @@ mod tests {
         let r = Rect::new(0.0, 0.0, 100.0, 100.0);
         // The top left corner on screen, rotated 90 degrees around the center.
         let anchor = r.top_left().rotate_around(r.center(), 90.0);
-        let s = proportional_resize(r, 90.0, (1, 1), Point::new(40.0, 40.0), MIN_EMOJI_SIZE).unwrap();
+        let s = proportional_resize(r, 90.0, (1, 1), Point::new(40.0, 40.0), MIN_EMOJI_SIZE, None, Lead::Larger).unwrap();
         assert!((s.width() - 140.0).abs() < 1e-3 && (s.height() - 140.0).abs() < 1e-3);
         let moved = s.top_left().rotate_around(s.center(), 90.0);
         assert!((moved.x - anchor.x).abs() < 1e-3 && (moved.y - anchor.y).abs() < 1e-3, "{moved:?} vs {anchor:?}");
@@ -1359,6 +1405,155 @@ mod tests {
 
     fn editor() -> Editor {
         Editor::new(RgbaImage::new(200, 100), EditorOptions::default())
+    }
+
+    const SHIFT: Modifiers = Modifiers { shift: true, control: false, alt: false };
+
+    fn freehand_points(e: &Editor) -> Vec<(f32, f32)> {
+        match &e.document.annotations.last().unwrap().kind {
+            Kind::Freehand { points, .. } => points.iter().map(|p| (p.x, p.y)).collect(),
+            k => panic!("{k:?}"),
+        }
+    }
+
+    #[test]
+    fn freehand_shift_draws_a_sharp_straight_segment() {
+        let mut e = editor();
+        e.set_tool(EditorTool::Freehand);
+        e.press(Point::new(10.0, 10.0), Modifiers::default());
+        e.drag(Point::new(20.0, 10.0), Modifiers::default());
+        // Shift: the last sampled point stays and is doubled, and the segment's end follows the pointer.
+        e.drag(Point::new(40.0, 30.0), SHIFT);
+        assert_eq!(freehand_points(&e), [(10.0, 10.0), (20.0, 10.0), (20.0, 10.0), (40.0, 30.0)]);
+        e.drag(Point::new(60.0, 50.0), SHIFT);
+        assert_eq!(freehand_points(&e), [(10.0, 10.0), (20.0, 10.0), (20.0, 10.0), (60.0, 50.0)]);
+        // Shift released: the segment's far end is doubled too, and the stroke follows the pointer again.
+        e.drag(Point::new(70.0, 50.0), Modifiers::default());
+        assert_eq!(freehand_points(&e), [(10.0, 10.0), (20.0, 10.0), (20.0, 10.0), (60.0, 50.0), (60.0, 50.0), (70.0, 50.0)]);
+        // A second segment starts from the stroke's last point.
+        e.drag(Point::new(90.0, 20.0), SHIFT);
+        e.release(Point::new(90.0, 20.0), SHIFT);
+        assert_eq!(
+            freehand_points(&e),
+            [(10.0, 10.0), (20.0, 10.0), (20.0, 10.0), (60.0, 50.0), (60.0, 50.0), (70.0, 50.0), (70.0, 50.0), (90.0, 20.0)]
+        );
+        assert_eq!(e.document.annotations.len(), 1);
+    }
+
+    #[test]
+    fn freehand_shift_from_the_first_point_draws_a_line() {
+        let mut e = editor();
+        e.set_tool(EditorTool::Freehand);
+        e.press(Point::new(10.0, 10.0), SHIFT);
+        e.drag(Point::new(50.0, 30.0), SHIFT);
+        e.drag(Point::new(80.0, 40.0), SHIFT);
+        e.release(Point::new(80.0, 40.0), SHIFT);
+        assert_eq!(freehand_points(&e), [(10.0, 10.0), (10.0, 10.0), (80.0, 40.0)]);
+    }
+
+    /// The annotation's rect after its `handle` is dragged from `from` through `path` (pointer, Shift held).
+    fn drag_handle(e: &mut Editor, handle: Handle, from: Point, path: &[(Point, bool)]) -> Rect {
+        e.press_handle(handle, from);
+        for &(p, shift) in path {
+            e.drag(p, Modifiers { shift, ..Default::default() });
+        }
+        let (p, _) = *path.last().unwrap();
+        e.release(p, Modifiers::default());
+        e.selected().unwrap().rect()
+    }
+
+    fn rectangle(e: &mut Editor, r: Rect) {
+        e.set_tool(EditorTool::Rectangle);
+        draw(e, r.top_left(), r.bottom_right());
+        e.set_tool(EditorTool::Select);
+        e.selected = Some(e.document.annotations.last().unwrap().id);
+    }
+
+    #[test]
+    fn shift_on_a_corner_keeps_the_proportions_with_the_opposite_corner_fixed() {
+        // 2:1. The bottom right corner dragged to (200, 200): the shape stays within the pointer (C# takes the
+        // smaller ratio), so it is 200 x 100 from the top left.
+        let mut e = editor();
+        rectangle(&mut e, Rect::new(0.0, 0.0, 100.0, 50.0));
+        let r = drag_handle(&mut e, Handle::BottomRight, Point::new(100.0, 50.0), &[(Point::new(200.0, 200.0), true)]);
+        assert_eq!(r, Rect::new(0.0, 0.0, 200.0, 100.0));
+
+        // The top left corner: the bottom right stays.
+        let mut e = editor();
+        rectangle(&mut e, Rect::new(0.0, 0.0, 100.0, 50.0));
+        let r = drag_handle(&mut e, Handle::TopLeft, Point::new(0.0, 0.0), &[(Point::new(50.0, -100.0), true)]);
+        assert_eq!(r, Rect::new(50.0, 25.0, 100.0, 50.0));
+
+        // A side handle resizes freely with Shift.
+        let mut e = editor();
+        rectangle(&mut e, Rect::new(0.0, 0.0, 100.0, 50.0));
+        let r = drag_handle(&mut e, Handle::RightCenter, Point::new(100.0, 25.0), &[(Point::new(150.0, 90.0), true)]);
+        assert_eq!(r, Rect::new(0.0, 0.0, 150.0, 50.0));
+
+        // Without Shift a corner resizes freely.
+        let mut e = editor();
+        rectangle(&mut e, Rect::new(0.0, 0.0, 100.0, 50.0));
+        let r = drag_handle(&mut e, Handle::BottomRight, Point::new(100.0, 50.0), &[(Point::new(130.0, 120.0), false)]);
+        assert_eq!(r, Rect::new(0.0, 0.0, 130.0, 120.0));
+    }
+
+    #[test]
+    fn shift_pressed_during_a_drag_keeps_the_proportions_from_then() {
+        let mut e = editor();
+        rectangle(&mut e, Rect::new(0.0, 0.0, 100.0, 50.0));
+        // Freely to 150 x 50 (3:1), then Shift: 300 x 100, not the 2:1 the shape had when the drag started.
+        let r = drag_handle(
+            &mut e,
+            Handle::BottomRight,
+            Point::new(100.0, 50.0),
+            &[(Point::new(150.0, 50.0), false), (Point::new(300.0, 120.0), true)],
+        );
+        assert_eq!(r, Rect::new(0.0, 0.0, 300.0, 100.0));
+    }
+
+    #[test]
+    fn shift_resizes_an_image_at_its_bitmap_proportions() {
+        let mut e = editor();
+        e.insert_image(RgbaImage::new(40, 20), Point::new(0.0, 0.0), EditorTool::Image, None);
+        let id = e.document.annotations.last().unwrap().id;
+        // Stretched to a square without Shift, then Shift brings back the image's 2:1.
+        let r = drag_handle(&mut e, Handle::BottomRight, Point::new(40.0, 20.0), &[(Point::new(100.0, 100.0), false)]);
+        assert_eq!(r, Rect::new(0.0, 0.0, 100.0, 100.0));
+        e.selected = Some(id);
+        let r = drag_handle(&mut e, Handle::BottomRight, Point::new(100.0, 100.0), &[(Point::new(101.0, 100.0), true)]);
+        assert_eq!(r, Rect::new(0.0, 0.0, 101.0, 50.5));
+    }
+
+    #[test]
+    fn shift_keeps_a_rotated_shape_s_proportions_and_anchor() {
+        let mut e = editor();
+        rectangle(&mut e, Rect::new(0.0, 0.0, 100.0, 50.0));
+        let id = e.selected.unwrap();
+        e.document.find_mut(id).unwrap().rotation = 90.0;
+        let original = e.document.find(id).unwrap().clone();
+        let anchor = original.rect().top_left().rotate_around(original.rect().center(), 90.0);
+        // Rotated 90 degrees, the bottom right handle's local +x is screen +y.
+        let handle = original.rect().bottom_right().rotate_around(original.rect().center(), 90.0);
+        let r = drag_handle(&mut e, Handle::BottomRight, handle, &[(Point::new(handle.x - 50.0, handle.y + 100.0), true)]);
+        assert!((r.width() - 200.0).abs() < 1e-3 && (r.height() - 100.0).abs() < 1e-3, "{r:?}");
+        let moved = r.top_left().rotate_around(r.center(), 90.0);
+        assert!((moved.x - anchor.x).abs() < 1e-3 && (moved.y - anchor.y).abs() < 1e-3, "{moved:?} vs {anchor:?}");
+    }
+
+    #[test]
+    fn new_magnify_shapes_take_the_magnifier_border_style() {
+        let options = EditorOptions {
+            border_style: crate::model::BorderStyle::Dot,
+            magnifier_border_style: crate::model::BorderStyle::Dash,
+            ..Default::default()
+        };
+        let mut e = Editor::new(RgbaImage::new(200, 100), options);
+        e.set_tool(EditorTool::Magnify);
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(60.0, 60.0));
+        assert!(matches!(e.document.annotations.last().unwrap().kind, Kind::Magnify { border_style: crate::model::BorderStyle::Dash, .. }));
+        e.set_tool(EditorTool::Rectangle);
+        draw(&mut e, Point::new(100.0, 10.0), Point::new(150.0, 60.0));
+        assert!(matches!(e.document.annotations.last().unwrap().kind, Kind::Rectangle { border_style: crate::model::BorderStyle::Dot, .. }));
     }
 
     fn draw(e: &mut Editor, from: Point, to: Point) {

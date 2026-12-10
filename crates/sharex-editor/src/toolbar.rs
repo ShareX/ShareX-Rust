@@ -579,7 +579,7 @@ pub fn options_toolbar<H: ToolbarHost>(host: &H, window: &mut Window, cx: &mut C
         row = row.child(width_dropdown(width, popup == Some(Popup::Width), viewport, &p, cx));
     }
     if vis.border_style {
-        let style = selected.and_then(border_style_of).unwrap_or(o.border_style);
+        let style = selected.and_then(border_style_of).unwrap_or_else(|| o.border_style_for(tool));
         row = row.child(border_style_dropdown(style, popup == Some(Popup::BorderStyle), viewport, &p, cx));
     }
     if vis.corner_radius {
@@ -1286,8 +1286,9 @@ fn border_style_dropdown<H: ToolbarHost>(style: BorderStyle, open: bool, viewpor
                     .child(div().flex_1().text_size(px(14.0)).text_color(hsla(p.text)).child(border_style_name(option)))
                     .child(div().ml(px(16.0)).child(vector(dash_svg(option, p.text), 36.0, 14.0)))
                     .on_click(cx.listener(move |host: &mut H, _, window, cx| {
+                        let tool = effective_tool(host.editor());
                         let e = host.editor_mut();
-                        e.options.border_style = option;
+                        e.options.set_border_style_for(tool, option);
                         let mut changes = e.modify_selected(|a| match &mut a.kind {
                             Kind::Rectangle { border_style, .. }
                             | Kind::Ellipse { border_style }
