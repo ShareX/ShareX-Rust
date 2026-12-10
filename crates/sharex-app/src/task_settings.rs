@@ -378,7 +378,7 @@ impl Pages {
             |_| i::DESTINATIONS,
             |_| format!("{}...", tr(m::TaskSettingsWindow_Destinations)).into(),
             300.0,
-            move |cx| destination_entries(cx, &binding, false),
+            move |cx| destination_entries(cx, &binding, false, false),
         )
         .enabled_when(overridden);
         let mut rows = Vec::new();

@@ -702,14 +702,16 @@ fn with_target_settings(
 /// The pure model in `destination_menu_model` is built from the default task settings and mapped onto
 /// flyout entries here.
 fn destinations_menu(cx: &App) -> Vec<FlyoutEntry> {
-    destination_entries(cx, &DestinationBinding::defaults(), true)
+    destination_entries(cx, &DestinationBinding::defaults(), true, true)
 }
 
 /// The Destinations menu bound to `binding`'s task settings. `with_settings_item` appends the separator and
 /// "Destination settings..." (the tray's menu has it; the Task page's `Destinations...` menu does not).
-pub fn destination_entries(cx: &App, binding: &DestinationBinding, with_settings_item: bool) -> Vec<FlyoutEntry> {
+/// `accent_text` draws each category's selected destination in the accent color (the tray's menu does; the
+/// Task page's `Destinations...` menu shows the category headers as plain menu text).
+pub fn destination_entries(cx: &App, binding: &DestinationBinding, with_settings_item: bool, accent_text: bool) -> Vec<FlyoutEntry> {
     let model = destinations_menu_model(&(binding.read)(cx));
-    let mut items: Vec<FlyoutEntry> = model.sections.iter().map(|s| section_entry(binding, s)).collect();
+    let mut items: Vec<FlyoutEntry> = model.sections.iter().map(|s| section_entry(binding, s, accent_text)).collect();
     if with_settings_item {
         items.push(FlyoutEntry::Separator);
         items.push(FlyoutEntry::item(model.settings_item, i::DESTINATION_SETTINGS, |cx| crate::destination_settings::open(cx)));
@@ -720,15 +722,19 @@ pub fn destination_entries(cx: &App, binding: &DestinationBinding, with_settings
 /// One category submenu. The header and accent text are fixed when the Destinations menu is built; the
 /// submenu's items are re-read from the state when it opens, and the nested "File uploader" children from
 /// that same moment, matching the menu's behaviour before the model existed.
-fn section_entry(binding: &DestinationBinding, section: &DestinationSection) -> FlyoutEntry {
+fn section_entry(binding: &DestinationBinding, section: &DestinationSection, accent_text: bool) -> FlyoutEntry {
     let kind = section.kind;
     let binding = binding.clone();
-    FlyoutEntry::parent(section.header.clone(), section_icon(kind), move |cx| {
+    let entry = FlyoutEntry::parent(section.header.clone(), section_icon(kind), move |cx| {
         let model = destinations_menu_model(&(binding.read)(cx));
         let Some(current) = model.sections.iter().find(|s| s.kind == kind) else { return Vec::new() };
         current.items.iter().map(|item| item_entry(&binding, kind, item)).collect()
-    })
-    .accent_text(section.accent.clone())
+    });
+    if accent_text {
+        entry.accent_text(section.accent.clone())
+    } else {
+        entry
+    }
 }
 
 /// One destination: a radio item that writes its value back to the bound task settings. "File uploader"
