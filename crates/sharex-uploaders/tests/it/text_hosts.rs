@@ -284,6 +284,32 @@ fn text_hosts_send_the_task_text_format() {
     assert_eq!(sent, want);
 }
 
+/// A Paste2 or Slexy instance with settings of its own goes through the flat merge, which rebuilds the config through
+/// JSON (and, sealed, blanks the base's credentials the same way): the task's text format still reaches the upload.
+#[test]
+fn task_text_format_survives_instance_settings() {
+    use sharex_uploaders::instance_secrets::{save_instance_secrets, try_apply_instance_to_config_with_secrets};
+    use sharex_uploaders::oauth::MemorySecretStore;
+
+    let base = UploadersConfig { task_text_format: "csharp".into(), ..Default::default() };
+    let store = MemorySecretStore::new();
+    for uploader in ["Paste2", "Slexy"] {
+        let mut inst = DestinationInstance {
+            id: "inst-1".into(),
+            name: uploader.into(),
+            uploader: uploader.into(),
+            settings: serde_json::json!({ "Note": "x" }),
+            accepts: vec![],
+            secret_ref: None,
+        };
+        assert_eq!(apply_instance_to_config(&base, &inst).0.task_text_format, "csharp", "{uploader}");
+        let secrets = [("Other".to_string(), "y".to_string())].into_iter().collect();
+        inst.secret_ref = save_instance_secrets(&store, uploader, &inst.id, &secrets).unwrap();
+        let (sealed, _) = try_apply_instance_to_config_with_secrets(&base, &inst, Some(&store)).unwrap();
+        assert_eq!(sealed.task_text_format, "csharp", "{uploader} sealed");
+    }
+}
+
 /// The task's text format is handed over per upload, never saved with or read from the uploaders file.
 #[test]
 fn task_text_format_is_not_a_saved_setting() {
