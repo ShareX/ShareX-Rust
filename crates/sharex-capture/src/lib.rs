@@ -106,6 +106,9 @@ pub struct WindowInfo {
     pub bounds: PixelRect,
     /// The native handle: the `HWND` on Windows, the X11 window or `CGWindowID` elsewhere; 0 when unknown.
     pub handle: u64,
+    /// A control inside a window (a child window on Windows), not the window or its client area. Region Capture
+    /// leaves these out unless it detects controls (`RegionCaptureOptions.DetectControls`). Only Windows lists them.
+    pub control: bool,
 }
 
 /// A frozen image of every monitor.
@@ -428,6 +431,7 @@ fn xcap_windows() -> Vec<WindowInfo> {
                 pid: w.pid().unwrap_or(0),
                 handle: w.id().map(u64::from).unwrap_or(0),
                 bounds: xcap_window_rect((x, y, wd, ht), max_scale),
+                control: false,
             })
         })
         .collect();
@@ -835,7 +839,7 @@ pub fn active_window() -> Option<(WindowInfo, PixelRect)> {
         // from the wrong corner).
         let mut bounds = xcap_window_rect((w.x().ok()?, w.y().ok()?, w.width().ok()?, w.height().ok()?), xcap_window_scale());
         sys::window_rects(&mut [&mut bounds]);
-        Some((WindowInfo { title: w.title().unwrap_or_default(), app_name: w.app_name().unwrap_or_default(), pid: w.pid().unwrap_or(0), bounds, handle: w.id().map(u64::from).unwrap_or(0) }, bounds))
+        Some((WindowInfo { title: w.title().unwrap_or_default(), app_name: w.app_name().unwrap_or_default(), pid: w.pid().unwrap_or(0), bounds, handle: w.id().map(u64::from).unwrap_or(0), control: false }, bounds))
     }
 }
 

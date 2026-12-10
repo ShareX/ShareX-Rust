@@ -72,6 +72,9 @@ pub struct RegionOptions {
     /// `EnableAnnotations`: false hides the annotation tools (custom region selection).
     pub enable_annotations: bool,
     pub detect_windows: bool,
+    /// `DetectControls`: the controls inside windows (buttons, text areas) can be selected by hovering too, not only
+    /// windows and their client areas.
+    pub detect_controls: bool,
     /// `BackgroundDimStrength`, percent.
     pub background_dim_strength: u8,
     pub dim_all_except_selection: bool,
@@ -122,6 +125,7 @@ impl Default for RegionOptions {
             allow_multiple_regions: false,
             enable_annotations: true,
             detect_windows: true,
+            detect_controls: true,
             background_dim_strength: 20,
             dim_all_except_selection: false,
             action_right_click: RegionAction::RemoveShapeCancelCapture,
@@ -2049,6 +2053,15 @@ pub fn classic_ruler(screenshot: Screenshot, options: RegionOptions, cx: &mut Ap
     start_with(screenshot, options, EditorOptions::default(), None, true, cx, |_, _, _| {})
 }
 
+/// The rectangles hovering can select: the capture's window list, without the controls inside windows unless
+/// `detect_controls` (`WindowsRectangleList.IncludeChildWindows`).
+fn hover_targets(mut windows: Vec<WindowInfo>, detect_controls: bool) -> Vec<WindowInfo> {
+    if !detect_controls {
+        windows.retain(|w| !w.control);
+    }
+    windows
+}
+
 /// `RegionCaptureOptions.InputDelay`.
 const INPUT_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -2064,6 +2077,7 @@ fn start_with(
     // The pointer as the capture read it (Hyprland), else as the platform tells it now; read once.
     let pointer = screenshot.pointer();
     let Screenshot { image, origin, mut monitors, windows, .. } = screenshot;
+    let windows = hover_targets(windows, options.detect_controls);
     overlay::monitors_in_gpui_units(&mut monitors, cx);
     let tiles = surface::tiles(&image);
     sharex_capture::profile::mark("region: tiles");
@@ -2380,5 +2394,27 @@ impl RegionCapture {
             })
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod hover_target_tests {
+    use super::hover_targets;
+    use sharex_capture::{PixelRect, WindowInfo};
+
+    fn info(title: &str, control: bool) -> WindowInfo {
+        WindowInfo { title: title.into(), app_name: String::new(), pid: 1, bounds: PixelRect { x: 0, y: 0, width: 100, height: 100 }, handle: 1, control }
+    }
+
+    fn titles(list: &[WindowInfo]) -> Vec<&str> {
+        list.iter().map(|w| w.title.as_str()).collect()
+    }
+
+    #[test]
+    fn controls_are_hover_targets_only_when_detected() {
+        // Topmost first, as the capture lists them: a control, the client area, the window.
+        let list = vec![info("Text area", true), info("Notepad client", false), info("Notepad", false)];
+        assert_eq!(titles(&hover_targets(list.clone(), true)), ["Text area", "Notepad client", "Notepad"]);
+        assert_eq!(titles(&hover_targets(list, false)), ["Notepad client", "Notepad"]);
     }
 }
