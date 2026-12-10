@@ -69,7 +69,7 @@ pub fn ocr_region_from_menu(task: TaskSettings, hide: bool, cx: &mut App) {
         if hidden {
             cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
         }
-        let _ = cx.update(|cx| ocr_region_in(task, hidden, cx));
+        cx.update(|cx| ocr_region_in(task, hidden, cx));
     })
     .detach();
 }
