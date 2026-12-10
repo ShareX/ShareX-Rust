@@ -59,6 +59,8 @@ pub(crate) struct Grid {
     cards: CardGeometry,
     /// The marquee being dragged over the grid (`_marquee`).
     marquee: Option<Marquee>,
+    /// A card took the left press the grid is handling, so it starts no marquee.
+    card_press: bool,
 }
 
 /// A rectangle in the grid's viewport, in layout units: Avalonia's `Rect`, for the marquee.
@@ -125,6 +127,14 @@ impl Marquee {
     }
 }
 
+/// The list's scroll offset as GPUI lays its rows out: on whole device pixels, halves toward zero.
+fn snap_offset(offset: f32, scale: f32) -> f32 {
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    let v = offset * scale;
+    let snapped = if (v - v.trunc()).abs() == 0.5 { v.trunc() } else { v.round() };
+    snapped / scale
+}
+
 /// Whether the pointer at `current` has moved 5px or more across or down from `start`.
 fn marquee_passed(start: (f32, f32), current: (f32, f32)) -> bool {
     (current.0 - start.0).abs() >= MARQUEE_THRESHOLD || (current.1 - start.1).abs() >= MARQUEE_THRESHOLD
@@ -187,15 +197,6 @@ impl GridGeometry {
             return 0..0;
         }
         first * columns..((last + 1) * columns).min(self.loaded)
-    }
-
-    /// The card under `point`, if any: a press there selects it rather than starting a marquee.
-    fn card_at(&self, point: (f32, f32)) -> Option<usize> {
-        let spot = Area { x: point.0, y: point.1, w: 0.0, h: 0.0 };
-        self.candidates(spot).find(|&i| {
-            let c = self.card(i);
-            point.0 >= c.x && point.0 < c.right() && point.1 >= c.y && point.1 < c.bottom()
-        })
     }
 
     /// The cards `area` touches (`OnMarqueePointerReleased`), in order.
@@ -331,6 +332,8 @@ impl HistoryView {
     }
 
     pub(crate) fn apply_image_filter(&mut self, cx: &mut Context<Self>) {
+        // `ResetLoadedEntries` cancels the marquee.
+        self.cancel_marquee(cx);
         let settings = self.image_settings();
         let search = self.search.read(cx).value().to_string();
         self.filtered = image_filter(&self.items, &search, &settings, self.settings.favorites);
@@ -342,8 +345,6 @@ impl HistoryView {
             }
             grid.queue.clear();
             grid.loaded_count = 0;
-            // `ResetLoadedEntries` cancels the marquee.
-            grid.marquee = None;
         }
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.load_next_batch(cx);
@@ -459,21 +460,21 @@ impl HistoryView {
         let state = self.scroll.0.borrow();
         let bounds = state.base_handle.bounds();
         let size = state.last_item_size.map_or(bounds.size, |s| s.item);
-        let geometry = GridGeometry { card: grid.cards, columns: grid.columns, loaded: grid.loaded_count, top: f32::from(state.base_handle.offset().y) };
+        let top = snap_offset(f32::from(state.base_handle.offset().y), self.scale_factor);
+        let geometry = GridGeometry { card: grid.cards, columns: grid.columns, loaded: grid.loaded_count, top };
         Some((bounds.origin, (f32::from(size.width), f32::from(size.height)), geometry))
     }
 
     /// A left press on the grid (`OnMarqueePointerPressed`): one with no modifiers on empty space in the viewport, not on
     /// a card, while no dialog is over the window and there are cards, starts a marquee.
     fn marquee_press(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
-        let busy = self.grid.as_ref().is_none_or(|g| g.marquee.is_some() || g.loaded_count == 0);
+        let busy = self.grid.as_ref().is_none_or(|g| g.marquee.is_some() || g.loaded_count == 0 || g.card_press);
         if busy || self.modal.is_some() || e.modifiers.modified() {
             return;
         }
-        let Some((origin, viewport, geometry)) = self.grid_geometry() else { return };
+        let Some((origin, viewport, _)) = self.grid_geometry() else { return };
         let point = (f32::from(e.position.x - origin.x), f32::from(e.position.y - origin.y));
-        let inside = point.0 >= 0.0 && point.1 >= 0.0 && point.0 < viewport.0 && point.1 < viewport.1;
-        if !inside || geometry.card_at(point).is_some() {
+        if !(point.0 >= 0.0 && point.1 >= 0.0 && point.0 < viewport.0 && point.1 < viewport.1) {
             return;
         }
         if let Some(grid) = self.grid.as_mut() {
@@ -511,6 +512,8 @@ impl HistoryView {
                 let hits = marquee_area(marquee.start, point, viewport).map_or_else(Vec::new, |area| geometry.cards_in(area));
                 self.selection = hits.iter().filter_map(|&i| self.filtered.get(i)).map(|&item| self.items[item].id).collect();
                 self.anchor = hits.first().copied();
+                // The first selected card is the primary item (`GetPrimaryItem`), as C# takes the first selected one.
+                self.cursor = self.anchor;
             }
         }
         self.cancel_marquee(cx);
@@ -727,6 +730,7 @@ impl HistoryView {
                             this.popup = None;
                             if let Some(g) = this.grid.as_mut() {
                                 g.suppress_open = sharex_ui::keys::ctrl_held(&e.modifiers) || e.modifiers.shift;
+                                g.card_press = true;
                             }
                             this.select_card(index, e.modifiers, cx);
                             this.file_drag.press(e.position);
@@ -817,6 +821,12 @@ impl HistoryView {
                     .m(px(round(6.0, scale)))
                     .mt(px(sharex_ui::layout_round::margin_at(toolbar_height, 6.0, scale)))
                     .relative()
+                    // A card marks the press on the way back up; the grid then reads it (`thumbnail-card` ancestors).
+                    .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, _| {
+                        if let Some(g) = this.grid.as_mut() {
+                            g.card_press = false;
+                        }
+                    }))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| this.marquee_press(e, cx)))
                     .child(list)
                     .child(sharex_ui::scroll_bar::vertical(&self.scroll))
@@ -970,15 +980,16 @@ mod tests {
     }
 
     #[test]
-    fn a_press_between_cards_or_past_the_last_is_empty_space() {
-        let g = geometry(4, 0.0);
-        assert_eq!(g.card_at((10.0, 10.0)), Some(0));
-        assert_eq!(g.card_at((274.0, 50.0)), None, "the margins between two cards");
-        assert_eq!(g.card_at((300.0, 250.0)), None, "beside the last card of the last row");
-        assert_eq!(g.card_at((100.0, 199.0)), None, "between two rows");
-        assert_eq!(g.card_at((100.0, 250.0)), Some(3));
-        assert_eq!(g.card_at((100.0, 500.0)), None, "below the last row");
-        assert_eq!(geometry(0, 0.0).card_at((10.0, 10.0)), None);
+    fn the_scroll_offset_snaps_as_the_list_lays_out_its_rows() {
+        assert_eq!(snap_offset(-150.4, 1.0), -150.0);
+        assert_eq!(snap_offset(-150.6, 1.0), -151.0);
+        // Halves go toward zero.
+        assert_eq!(snap_offset(-150.5, 1.0), -150.0);
+        assert_eq!(snap_offset(-8.0, 1.25), -8.0);
+        // -12.5 device pixels at 125%: -12.
+        assert_eq!(snap_offset(-10.0, 1.25), -9.6);
+        assert_eq!(snap_offset(-10.3, 1.25), -10.4);
+        assert_eq!(snap_offset(-3.0, 0.0), -3.0);
     }
 
     #[test]
