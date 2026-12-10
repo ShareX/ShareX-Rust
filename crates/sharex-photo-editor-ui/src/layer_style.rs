@@ -228,7 +228,7 @@ const SIDEBAR: Rgba8 = Rgba8::rgb(0x282828);
 const SIDEBAR_BORDER: Rgba8 = Rgba8::rgb(0x1E1E1E);
 const ROW_SELECTED: Rgba8 = Rgba8::rgb(0x4B4B4B);
 /// `TextBlock.header`'s colour.
-const HEADER: Rgba8 = Rgba8::rgb(0xEDEDED);
+const HEADER: Rgba8 = sharex_theme::photo_editor::colors::HEADER_TEXT;
 
 impl Render for LayerStyleView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

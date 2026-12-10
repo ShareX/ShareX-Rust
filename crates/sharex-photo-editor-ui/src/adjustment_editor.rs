@@ -1296,7 +1296,7 @@ fn replace_color_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSett
 
 /// A `TextBlock.header`: semibold, #EDEDED.
 fn header_row(text: &'static str) -> AnyElement {
-    div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(sharex_theme::Rgba8::rgb(0xEDEDED))).child(text).into_any_element()
+    div().font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(sharex_theme::photo_editor::colors::HEADER_TEXT)).child(text).into_any_element()
 }
 
 /// A `Border.hsep`: a 1 px divider 4 in from each side and 4 above and below. Its height rounds up as a desired size
