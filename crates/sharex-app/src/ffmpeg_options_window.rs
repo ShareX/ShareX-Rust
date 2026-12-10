@@ -662,7 +662,8 @@ type OnSave = Rc<dyn Fn(FFmpegOptions, &mut App)>;
 
 /// Opens the FFmpeg screen recording options window (`940 × 720`, min `760 × 620`).
 ///
-/// Invokes `on_save` whenever options change so edits stay in sync with the caller's settings. Centred on `owner`
+/// Invokes `on_save` whenever options change so edits stay in sync with the caller's settings, and saves the settings
+/// files once, when the window closes (a field typed into would otherwise write them on every key). Centred on `owner`
 /// (`CenterOwner`; its rectangle and display, [`sharex_ui::window_place::owner_place`]).
 pub fn open(
     on_save: impl Fn(FFmpegOptions, &mut App) + 'static,
@@ -691,6 +692,10 @@ pub fn open(
     let on_save: OnSave = Rc::new(on_save);
     let opened = cx.open_window(window_options, move |window, cx| {
         window.set_window_title(&title);
+        window.on_window_should_close(cx, |_, cx| {
+            AppState::get_mut(cx).save();
+            true
+        });
         cx.new(|cx| FfmpegOptionsWindow::new(initial, fps, duration, draw_cursor, on_save, window, cx))
     });
     sharex_ui::when_open(opened, cx, move |opened, _| {
@@ -744,7 +749,6 @@ pub fn open_for_task_settings(hotkey_index: Option<usize>, owner: sharex_ui::win
                     }
                 }
             }
-            state.save();
         },
         capture.ffmpeg_options,
         capture.screen_record_fps,
@@ -1066,6 +1070,8 @@ impl FfmpegOptionsWindow {
             cx.notify();
             cx.stop_propagation();
         } else {
+            // `remove_window` skips the close handler that saves the settings.
+            AppState::get_mut(cx).save();
             window.remove_window();
             cx.stop_propagation();
         }
