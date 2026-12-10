@@ -2865,6 +2865,43 @@ mod tests {
         );
     }
 
+    /// The chunk types of a PNG file, in order.
+    fn png_chunk_types(bytes: &[u8]) -> Vec<String> {
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        let mut types = Vec::new();
+        let mut at = 8;
+        while at + 8 <= bytes.len() {
+            let len = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+            types.push(String::from_utf8_lossy(&bytes[at + 4..at + 8]).into_owned());
+            at += 12 + len;
+        }
+        types
+    }
+
+    /// `PNGStripColorSpaceInformation` (#1765) strips gAMA, cHRM, sRGB and iCCP from Skia's PNG. Our encoder never
+    /// writes them, at any bit depth, filter or level, so with the setting on or off the PNG is what C# gives with it on
+    /// (D255).
+    #[test]
+    fn png_output_has_no_colour_space_chunks() {
+        let mut transparent = solid(3, 2, RED);
+        transparent.put_pixel(0, 0, TRANSPARENT);
+        for image in [solid(3, 2, RED), transparent] {
+            for depth in [PngBitDepth::Default, PngBitDepth::Automatic, PngBitDepth::Bit32, PngBitDepth::Bit24] {
+                for level in [0, 1, 9] {
+                    let mut settings = options(ImageConverterOutputFormat::Png);
+                    settings.png_bit_depth = depth;
+                    settings.png_compression_level = level;
+                    let types = png_chunk_types(&encode_to_vec(&image, &settings).unwrap());
+                    assert_eq!(types.first().map(String::as_str), Some("IHDR"));
+                    assert_eq!(types.last().map(String::as_str), Some("IEND"));
+                    for chunk in ["gAMA", "cHRM", "sRGB", "iCCP"] {
+                        assert!(!types.iter().any(|t| t == chunk), "{depth:?} level {level} wrote {chunk}: {types:?}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn save_accepts_every_png_filter_and_level() {
         let folder = temp_folder("png-filters");
