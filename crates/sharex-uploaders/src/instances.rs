@@ -438,8 +438,10 @@ pub(crate) fn apply_instance_settings(base: &UploadersConfig, instance: &Destina
         for (k, v) in patch {
             base_map.insert(k.clone(), v.clone());
         }
-        if let Ok(merged) = serde_json::from_value::<UploadersConfig>(Value::Object(base_map)) {
-            // OAuth accounts (their secrets never serialize) are restored by the caller.
+        if let Ok(mut merged) = serde_json::from_value::<UploadersConfig>(Value::Object(base_map)) {
+            // OAuth accounts (their secrets never serialize) are restored by the caller. The task's text format
+            // never serializes either: keep the one this upload was given.
+            merged.task_text_format = std::mem::take(&mut cfg.task_text_format);
             cfg = merged;
         }
     }
