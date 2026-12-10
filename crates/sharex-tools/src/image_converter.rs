@@ -2879,8 +2879,8 @@ mod tests {
     }
 
     /// `PNGStripColorSpaceInformation` (#1765) strips gAMA, cHRM, sRGB and iCCP from Skia's PNG. Our encoder never
-    /// writes them, at any bit depth, filter or level, so with the setting on or off the PNG is what C# gives with it on
-    /// (D259).
+    /// writes them, at any bit depth, filter or level, so the setting has nothing to strip. C#'s task images carry no
+    /// colour space either (`SkiaImageHelpers.CreateBitmap`, also under `Decode`), so neither does its PNG.
     #[test]
     fn png_output_has_no_colour_space_chunks() {
         let mut transparent = solid(3, 2, RED);
