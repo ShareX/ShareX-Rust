@@ -545,7 +545,9 @@ impl Default for PrivateBinSettings {
     }
 }
 
-fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+/// A `null` read as the type's default, as Newtonsoft.Json leaves the member's default value: for
+/// `#[serde(deserialize_with = "de_null_default")]` across the crate.
+pub(crate) fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Default + serde::Deserialize<'de>,

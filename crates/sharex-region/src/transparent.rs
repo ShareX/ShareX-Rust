@@ -259,18 +259,16 @@ pub fn select_transparent_region(screen: PixelRect, lock_cursor: bool, cx: &mut 
         focus: cx.focus_handle(),
         done: Some(Box::new(done)),
     });
+    // Each monitor's display as Region Capture pairs them: by output name first, as GPUI can report every Wayland
+    // output at 0,0 and an output at a fractional scale at another size.
     let displays = cx.displays();
+    let matched = crate::overlay::match_monitors(&monitors, &displays);
+    let wayland = crate::overlay::session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref());
+    let x_screens = crate::overlay::displays_are_x_screens(std::env::consts::OS, wayland);
     let mut opening = Vec::new();
     for (index, monitor) in monitors.iter().enumerate() {
-        let display = displays.iter().find(|d| {
-            let b = d.bounds();
-            let (x, y, w, h) = monitor.logical;
-            (f32::from(b.origin.x) - x).abs() < 2.0 && (f32::from(b.origin.y) - y).abs() < 2.0 && (f32::from(b.size.width) - w).abs() < 2.0 && (f32::from(b.size.height) - h).abs() < 2.0
-        });
-        let bounds = display.map(|d| d.bounds()).unwrap_or_else(|| {
-            let (x, y, w, h) = monitor.logical;
-            Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
-        });
+        let display = matched[index].map(|i| &displays[i]);
+        let bounds = crate::overlay::overlay_bounds(monitor.logical, display.map(|d| d.bounds()), x_screens);
         let options = WindowOptions {
             window_bounds: Some(if cfg!(target_os = "windows") { WindowBounds::Fullscreen(bounds) } else { WindowBounds::Windowed(bounds) }),
             titlebar: None::<TitlebarOptions>,

@@ -140,6 +140,13 @@ impl AppState {
         std::mem::take(&mut self.unreadable_settings)
     }
 
+    /// A new task's id: one more than the last.
+    pub fn alloc_task_id(&mut self) -> u64 {
+        let id = self.next_task_id;
+        self.next_task_id += 1;
+        id
+    }
+
     pub fn get(cx: &App) -> &AppState {
         cx.global::<AppState>()
     }
@@ -167,6 +174,7 @@ impl AppState {
         let path = self.paths.hotkeys_config_file(self.config.custom_hotkeys_config_path.as_deref().unwrap_or(""));
         if let Err(e) = settings::save_private(&hotkeys, &path, Some(&backup)) {
             log::error!("saving hotkey settings failed: {e:#}");
+            self.save_failure = Some(save_failure_message(&e));
         }
         self.save_uploaders();
     }

@@ -255,13 +255,9 @@ pub fn wrap_room(state: &Entity<TextareaState>, text_area: impl IntoElement, cx:
 /// text area, which would then be past the room, so the box keeps GPUI Kit's margin (its lines wrap up to 10px early)
 /// rather than draw them into its padding or cut them off.
 fn overhang(state: &Entity<TextareaState>, cx: &App) -> f32 {
-    if has_rtl(&state.read(cx).value()) { 0.0 } else { WRAP_MARGIN }
-}
-
-/// Whether `text` has a character of a script written right to left (Hebrew, Arabic, Syriac, Thaana, N'Ko and the
-/// others in those blocks), which makes a paragraph read right to left.
-fn has_rtl(text: &str) -> bool {
-    text.chars().any(|c| matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}' | '\u{10800}'..='\u{10FFF}' | '\u{1E800}'..='\u{1EFFF}'))
+    // By bidi class, read in place: a block range took the byte-order mark (U+FEFF) for Arabic, and `value()` copies
+    // the whole text on every frame.
+    if state.read(cx).text().chunks().any(crate::bidi::has_right_to_left) { 0.0 } else { WRAP_MARGIN }
 }
 
 /// Whether GPUI moved a vertical wheel notch onto x although Avalonia keeps it vertical: a line step with Shift and
@@ -591,9 +587,12 @@ mod tests {
 
     #[test]
     fn right_to_left_text_keeps_the_kits_margin() {
+        use crate::bidi::has_right_to_left as has_rtl;
         assert!(!has_rtl("Two column layout, 12.5 \u{2014} caf\u{e9}"));
         assert!(has_rtl("Line\n\u{5E9}\u{5DC}\u{5D5}\u{5DD}"));
         assert!(has_rtl("\u{645}\u{631}\u{62D}\u{628}\u{627}"));
+        // A byte-order mark at the start of pasted JSON is not Arabic.
+        assert!(!has_rtl("\u{FEFF}{\"a\": 1}"));
     }
 
     #[test]

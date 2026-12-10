@@ -105,8 +105,8 @@ pub fn build_metadata(upload_path: &str, set_public_acl: bool) -> String {
 
 /// Uploads `data` as `file_name` to Google Cloud Storage (`GoogleCloudStorage.UploadCoreAsync`).
 pub fn upload(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: &str) -> UploadResult {
-    let mut auth = config.google_cloud_storage_oauth2_info.clone();
-    upload_with_auth(job, config, auth.as_mut(), data, file_name)
+    // The refreshed token goes back to the caller to store (#1799).
+    crate::oauth::refreshed::upload_refreshing(crate::oauth::OAuthAccount::GoogleCloudStorage, config, |auth| upload_with_auth(job, config, auth, data, file_name))
 }
 
 /// Uploads to Google Cloud Storage with an explicit mutable [`OAuth2Info`] so refreshed tokens can be persisted.

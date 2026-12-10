@@ -298,8 +298,8 @@ pub fn get_drives_at(
 
 /// Uploads `data` as `file_name` to Google Drive (`GoogleDrive.UploadCoreAsync`).
 pub fn upload(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: &str) -> UploadResult {
-    let mut auth = config.google_drive_oauth2_info.clone();
-    upload_with_auth(job, config, auth.as_mut(), data, file_name)
+    // The refreshed token goes back to the caller to store (#1799).
+    crate::oauth::refreshed::upload_refreshing(crate::oauth::OAuthAccount::GoogleDrive, config, |auth| upload_with_auth(job, config, auth, data, file_name))
 }
 
 /// Uploads to Google Drive with an explicit mutable [`OAuth2Info`] so refreshed tokens can be persisted.

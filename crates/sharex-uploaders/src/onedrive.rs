@@ -36,13 +36,7 @@ impl OneDriveLinkType {
     }
 }
 
-fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Default + serde::Deserialize<'de>,
-{
-    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
-}
+use crate::config::de_null_default;
 
 /// `OneDrivePermission` (`OneDrive.cs`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -276,8 +270,8 @@ fn create_session(
 
 /// Uploads `data` as `file_name` to OneDrive (`OneDrive.UploadCoreAsync`).
 pub fn upload(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: &str) -> UploadResult {
-    let mut auth = config.onedrive_v2_oauth2_info.clone();
-    upload_with_auth(job, config, auth.as_mut(), data, file_name)
+    // The refreshed token goes back to the caller to store (#1799).
+    crate::oauth::refreshed::upload_refreshing(crate::oauth::OAuthAccount::OneDrive, config, |auth| upload_with_auth(job, config, auth, data, file_name))
 }
 
 /// Uploads to OneDrive with an explicit mutable [`OAuth2Info`] so refreshed tokens can be persisted.

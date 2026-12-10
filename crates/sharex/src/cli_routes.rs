@@ -23,9 +23,15 @@ use sharex_uploaders::{DataKind, Destinations, Job, NoInteraction, UploaderServi
 use std::path::Path;
 use std::sync::Arc;
 
+/// Where the verb is: the first argument that isn't a switch, `/portable`, `/p`, `/sandbox` and `/silent` being the
+/// switches written with a slash that the start accepts.
+pub(crate) fn verb_index(args: &[String]) -> Option<usize> {
+    args.iter().position(|a| !a.starts_with('-') && !crate::is_leading_start_option(a))
+}
+
 /// Checks if the command line invokes `instance`, `route`, or `upload`; if so, runs it and returns `Some(exit_code)`.
 pub fn try_run(args: &[String]) -> Option<i32> {
-    let sub_idx = args.iter().position(|a| !a.starts_with('-'))?;
+    let sub_idx = verb_index(args)?;
     let cmd = args[sub_idx].as_str();
     if cmd != "route" && cmd != "upload" && cmd != "instance" {
         return None;
@@ -508,6 +514,9 @@ fn run_upload(args: &[String], paths: &AppPaths, app_config: &ApplicationConfig,
         &file_name,
         &interaction,
     );
+    if let Some(refreshed) = &result.refreshed_oauth {
+        store_refreshed_oauth(paths, app_config, refreshed);
+    }
     if !result.errors.is_empty() {
         if !result.error_title.is_empty() {
             eprintln!("{}\n", result.error_title);
@@ -520,6 +529,24 @@ fn run_upload(args: &[String], paths: &AppPaths, app_config: &ApplicationConfig,
         println!("{out}");
     }
     0
+}
+
+/// Saves a token a built-in uploader refreshed (#1799): the settings are read again, so whatever changed on disk
+/// during the upload stays, and the token goes in only while the account still holds the one the upload started from.
+fn store_refreshed_oauth(paths: &AppPaths, app_config: &ApplicationConfig, refreshed: &sharex_uploaders::oauth::RefreshedOAuth) {
+    if paths.sandbox {
+        return;
+    }
+    let backup = paths.backup_folder();
+    let path = paths.uploaders_config_file_for(app_config);
+    let (mut current, report) = UploadersConfig::load_reported(&path, Some(&backup));
+    // Settings that came from a backup or the defaults are not written over a file that could not be read.
+    if report.unreadable.is_none()
+        && refreshed.store_into(&mut current)
+        && let Err(e) = current.save(&path, Some(&backup))
+    {
+        eprintln!("Warning: saving the refreshed sign-in failed: {e:#}");
+    }
 }
 
 fn explain_file(

@@ -41,18 +41,9 @@ pub fn load_reported<T: DeserializeOwned + Default>(path: &Path, backup_folder: 
     load_candidates(path, backup_folder, &mut |value| Ok(serde_json::from_value(value)?))
 }
 
-/// [`load`], building the settings from each candidate's JSON value with `parse`, which may change the value before
-/// it is deserialized (for example to read values a legacy file stores encrypted). A candidate whose `parse` fails is
-/// skipped like one that is not valid JSON.
-pub fn load_with<T: Default>(
-    path: &Path,
-    backup_folder: Option<&Path>,
-    parse: impl FnMut(serde_json::Value) -> anyhow::Result<T>,
-) -> T {
-    load_with_reported(path, backup_folder, parse).0
-}
-
-/// [`load_with`], also saying whether the file itself could be read.
+/// [`load_reported`], building the settings from each candidate's JSON value with `parse`, which may change the value
+/// before it is deserialized (for example to read values a legacy file stores encrypted). A candidate whose `parse`
+/// fails is skipped like one that is not valid JSON.
 pub fn load_with_reported<T: Default>(
     path: &Path,
     backup_folder: Option<&Path>,
@@ -357,14 +348,14 @@ fn load_candidates<T: Default>(
     let mut candidates = vec![path.to_path_buf(), with_suffix(path, ".temp")];
     if let (Some(folder), Some(name)) = (backup_folder, path.file_name()) {
         candidates.push(folder.join(name));
-        if let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) {
+        if let (Some(stem), Some(ext)) = (path.file_stem().map(|s| s.to_string_lossy().into_owned()), path.extension().map(|e| e.to_string_lossy().into_owned())) {
             if let Ok(entries) = std::fs::read_dir(folder) {
+                // `GetFiles(backupFolder, name + "-*")`, kept to the weekly backups' own names: the prefix alone also
+                // took another file's backups (`UploadersConfig-mypc.json`, which sorts after every date) and a
+                // `.temp` cut short.
                 let mut weekly: Vec<PathBuf> = entries
                     .filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| {
-                        p.file_name()
-                            .is_some_and(|n| n.to_string_lossy().starts_with(&format!("{stem}-")))
-                    })
+                    .filter(|p| p.file_name().is_some_and(|n| is_weekly_backup(&n.to_string_lossy(), &stem, &ext)))
                     .collect();
                 weekly.sort();
                 candidates.extend(weekly.pop());
@@ -389,6 +380,21 @@ fn load_candidates<T: Default>(
     }
     log::info!("settings not found, using defaults: {}", path.display());
     (T::default(), report)
+}
+
+/// Whether `name` is a weekly backup of `stem`.`ext` ([`backup_weekly`]): `{stem}-YYYY-MM-Www.{ext}`.
+fn is_weekly_backup(name: &str, stem: &str, ext: &str) -> bool {
+    let Some(date) = name.strip_prefix(stem).and_then(|n| n.strip_prefix('-')).and_then(|n| n.strip_suffix(ext)).and_then(|n| n.strip_suffix('.')) else {
+        return false;
+    };
+    let b = date.as_bytes();
+    b.len() == 11
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 => *c == b'-',
+            7 => *c == b'-',
+            8 => *c == b'W',
+            _ => c.is_ascii_digit(),
+        })
 }
 
 fn read<T>(path: &Path, parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>) -> anyhow::Result<Option<T>> {
@@ -474,8 +480,13 @@ fn save_with<T: Serialize>(
 
 /// Restricts a Backup folder an earlier build made, and the weekly backups of `path` in it, to their owner
 /// (`create_dir_all_owner_only` only sets the mode of a folder it creates). A failure is logged, not an error: the
-/// settings are saved by now.
+/// settings are saved by now. Once per file and run: the backups made after it are owner-only from the start, and a
+/// save (three files after every task, with Save settings after task completed) need not list the folder again.
 fn tighten_backups(path: &Path, folder: &Path) {
+    static TIGHTENED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<(PathBuf, PathBuf)>>> = std::sync::OnceLock::new();
+    if !TIGHTENED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert((path.to_path_buf(), folder.to_path_buf())) {
+        return;
+    }
     let (Some(stem), Some(ext)) = (path.file_stem(), path.extension()) else {
         return;
     };
@@ -556,6 +567,14 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_dated_backups_count_as_weekly() {
+        assert!(is_weekly_backup("UploadersConfig-2026-12-W50.json", "UploadersConfig", "json"));
+        assert!(!is_weekly_backup("UploadersConfig-mypc.json", "UploadersConfig", "json"));
+        assert!(!is_weekly_backup("UploadersConfig-mypc-2026-12-W50.json", "UploadersConfig", "json"));
+        assert!(!is_weekly_backup("UploadersConfig-2026-12-W50.json.temp", "UploadersConfig", "json"));
+    }
 
     #[test]
     fn either_the_json_key_or_the_policy_disables_the_update_check() {

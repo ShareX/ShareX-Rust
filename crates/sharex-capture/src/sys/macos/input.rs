@@ -60,3 +60,19 @@ pub fn activate_app(pid: u32) -> bool {
         None => false,
     }
 }
+
+/// `CaptureWindow.Execute`'s activation (#1789): brings the app that owns the window forward, so the window is drawn
+/// as the active one, as on Windows. Returns whether the app was active already (no wait needed then); true when it
+/// can't be found, so the capture doesn't wait for nothing.
+pub fn activate_app_for_capture(pid: u32) -> bool {
+    let Ok(pid) = i32::try_from(pid) else { return true };
+    if pid <= 0 {
+        return true;
+    }
+    let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else { return true };
+    if app.isActive() {
+        return true;
+    }
+    // Only the app's front window comes forward; the capture draws the window itself, whatever is in front of it.
+    !app.activateWithOptions(NSApplicationActivationOptions::empty())
+}

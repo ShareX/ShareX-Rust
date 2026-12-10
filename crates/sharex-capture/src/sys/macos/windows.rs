@@ -15,9 +15,23 @@ pub(crate) struct WindowRow {
     pub layer: i32,
     /// `kCGWindowOwnerName`.
     pub owner: String,
-    /// `kCGWindowBounds`, in points.
+    /// `kCGWindowOwnerPID`, 0 when not listed.
+    pub pid: i32,
+    /// `kCGWindowBounds`, in global points from the main display's top left.
+    pub x: f64,
+    pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+impl WindowRow {
+    fn intersects(&self, other: &WindowRow) -> bool {
+        self.x < other.x + other.width && other.x < self.x + self.width && self.y < other.y + other.height && other.y < self.y + self.height
+    }
+
+    fn inside(&self, other: &WindowRow) -> bool {
+        self.x >= other.x && self.y >= other.y && self.x + self.width <= other.x + other.width && self.y + self.height <= other.y + other.height
+    }
 }
 
 /// `kCGNormalWindowLevel`: where app windows are, and the lowest layer kept (below it are the desktop's own windows).
@@ -49,6 +63,31 @@ const CURSOR_LAYER: i32 = 2_147_483_630;
 /// pointer, and drawing only below it would hide the menus above that.
 pub(crate) fn pointer_window(rows: &[WindowRow]) -> Option<u32> {
     rows.iter().find(|r| r.layer == CURSOR_LAYER && r.owner == "Window Server" && r.width >= 1.0 && r.height >= 1.0).map(|r| r.id)
+}
+
+/// The windows drawn into a capture of the window `target` (#1789), topmost first as `rows` are, the order
+/// `CGWindowListCreateImageFromArray` takes them in: the window itself and, above it, its app's windows that belong to
+/// it, so a capture shows them as the screen does when the window is in front. Those are the app's windows over it on
+/// its own layer that lie inside it (its sheets) and the ones on a higher layer that cross it (its popovers, menus and
+/// tooltips). Everything else is left out, other apps' windows and the app's other document windows, so what covers
+/// the window does not show. Just `target` when it is not in `rows`.
+pub(crate) fn window_with_attached(rows: &[WindowRow], target: u32) -> Vec<u32> {
+    let Some(index) = rows.iter().position(|r| r.id == target) else { return vec![target] };
+    let window = &rows[index];
+    let mut ids: Vec<u32> = rows[..index]
+        .iter()
+        .filter(|r| {
+            r.pid == window.pid
+                && r.pid != 0
+                && r.layer != CURSOR_LAYER
+                && r.width >= 1.0
+                && r.height >= 1.0
+                && ((r.layer > window.layer && r.intersects(window)) || (r.layer == window.layer && r.inside(window)))
+        })
+        .map(|r| r.id)
+        .collect();
+    ids.push(target);
+    ids
 }
 
 /// The ids of the app windows on screen now; `None` when the list can't be read.
@@ -91,6 +130,7 @@ pub(crate) fn list() -> Option<Vec<WindowRow>> {
         let Some(dict) = dict else { continue };
         let (Some(id), Some(layer)) = (int(dict, "kCGWindowNumber"), int(dict, "kCGWindowLayer")) else { continue };
         let owner = string(dict, "kCGWindowOwnerName").unwrap_or_default();
+        let pid = int(dict, "kCGWindowOwnerPID").unwrap_or(0);
         let mut rect = CGRect::default();
         let bounds = value(dict, "kCGWindowBounds").and_then(|b| {
             // The bounds are a rectangle's dictionary representation; anything else gives no area.
@@ -98,8 +138,8 @@ pub(crate) fn list() -> Option<Vec<WindowRow>> {
             // SAFETY: `b` is a live CFDictionary, and `rect` is a rectangle to fill.
             unsafe { CGRectMakeWithDictionaryRepresentation(Some(b), &mut rect) }.then_some(())
         });
-        let (width, height) = if bounds.is_some() { (rect.size.width, rect.size.height) } else { (0.0, 0.0) };
-        rows.push(WindowRow { id: id as u32, layer, owner, width, height });
+        let (x, y, width, height) = if bounds.is_some() { (rect.origin.x, rect.origin.y, rect.size.width, rect.size.height) } else { (0.0, 0.0, 0.0, 0.0) };
+        rows.push(WindowRow { id: id as u32, layer, owner, pid, x, y, width, height });
     }
     Some(rows)
 }
@@ -109,7 +149,40 @@ mod tests {
     use super::*;
 
     fn row(id: u32, layer: i32, owner: &str, width: f64, height: f64) -> WindowRow {
-        WindowRow { id, layer, owner: owner.into(), width, height }
+        WindowRow { id, layer, owner: owner.into(), pid: 0, x: 0.0, y: 0.0, width, height }
+    }
+
+    fn placed(id: u32, layer: i32, pid: i32, (x, y, width, height): (f64, f64, f64, f64)) -> WindowRow {
+        WindowRow { id, layer, owner: String::new(), pid, x, y, width, height }
+    }
+
+    #[test]
+    fn a_window_capture_takes_the_window_and_what_belongs_to_it() {
+        // TextEdit (pid 7) with a sheet and an open menu, behind Finder (pid 3); the pointer on top.
+        let rows = [
+            placed(1, CURSOR_LAYER, 7, (500.0, 300.0, 28.0, 40.0)),
+            // Finder's window over TextEdit's: left out (#1789).
+            placed(2, 0, 3, (100.0, 100.0, 900.0, 700.0)),
+            // TextEdit's menu (layer 101) crossing its window's edge, and a tooltip elsewhere on the screen.
+            placed(3, 101, 7, (700.0, 150.0, 200.0, 300.0)),
+            placed(4, 101, 7, (1500.0, 900.0, 80.0, 20.0)),
+            // A second TextEdit document over the first, partly outside it: another window, left out.
+            placed(5, 0, 7, (300.0, 250.0, 600.0, 500.0)),
+            // The Save sheet, inside the window.
+            placed(6, 0, 7, (360.0, 128.0, 480.0, 300.0)),
+            // The window.
+            placed(7, 0, 7, (200.0, 100.0, 800.0, 600.0)),
+            // TextEdit's window below it: never in front of it.
+            placed(8, 0, 7, (210.0, 110.0, 100.0, 100.0)),
+            // An empty window of the app above it.
+            placed(9, 0, 7, (0.0, 0.0, 0.0, 0.0)),
+        ];
+        assert_eq!(window_with_attached(&rows, 7), vec![3, 6, 7]);
+        // Not listed (it closed, or the list could not be read): the window alone.
+        assert_eq!(window_with_attached(&rows, 42), vec![42]);
+        // A window whose owner is unknown takes nothing along, not every window without an owner.
+        let rows = [placed(1, 0, 0, (10.0, 10.0, 10.0, 10.0)), placed(2, 0, 0, (0.0, 0.0, 100.0, 100.0))];
+        assert_eq!(window_with_attached(&rows, 2), vec![2]);
     }
 
     /// A list as #1509 and #1500 saw it (3840x2160 at 2x is 1920x1080 points), topmost first.

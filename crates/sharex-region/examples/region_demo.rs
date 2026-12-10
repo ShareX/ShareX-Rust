@@ -73,7 +73,6 @@ fn main() {
                 sharex_region::RegionResult::Captured { image, rect, regions, window, .. } => {
                     println!("captured {}x{} at {:?}, {} region(s), window {:?}", image.width(), image.height(), rect, regions.len(), window.map(|w| w.title));
                 }
-                sharex_region::RegionResult::Color(c) => println!("color {c:?}"),
                 sharex_region::RegionResult::Cancelled => println!("cancelled"),
             }
             cx.quit();

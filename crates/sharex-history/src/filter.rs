@@ -74,6 +74,14 @@ impl HistoryFilter {
         let name = (!self.filename.is_empty()).then(|| Wildcard::new(&self.filename));
         let url = self.url.to_lowercase();
         let host = self.host.to_lowercase();
+        // One buffer for every item's lowered host and URL, not two new strings per item and keystroke.
+        let lowered = std::cell::RefCell::new(String::new());
+        let contains = |text: &str, needle: &str| {
+            let mut buffer = lowered.borrow_mut();
+            buffer.clear();
+            buffer.extend(text.chars().flat_map(char::to_lowercase));
+            buffer.contains(needle)
+        };
         let matches = |item: &HistoryItem| -> bool {
             if self.filter_favorites {
                 return item.favorite();
@@ -81,7 +89,7 @@ impl HistoryFilter {
             if self.filter_type && !self.kind.is_empty() && !item.kind.eq_ignore_ascii_case(&self.kind) {
                 return false;
             }
-            if self.filter_host && !host.is_empty() && !item.host.to_lowercase().contains(&host) {
+            if self.filter_host && !host.is_empty() && !contains(&item.host, &host) {
                 return false;
             }
             if let Some(w) = &name {
@@ -91,7 +99,7 @@ impl HistoryFilter {
                     return false;
                 }
             }
-            if !url.is_empty() && !item.url.to_lowercase().contains(&url) {
+            if !url.is_empty() && !contains(&item.url, &url) {
                 return false;
             }
             if self.filter_date {

@@ -207,14 +207,25 @@ pub fn resize(
     height: u32,
     mode: ImageResizeMode,
 ) -> Result<RgbaImage> {
+    if width > MAX_DIMENSION || height > MAX_DIMENSION {
+        bail!("width and height must be at most {MAX_DIMENSION}");
+    }
+    resize_any_size(source, width, height, mode)
+}
+
+/// [`resize`] without the window's [`MAX_DIMENSION`], which the legacy service doesn't have: for the Animated GIF
+/// maker, whose canvas is its first image's size.
+pub(crate) fn resize_any_size(
+    source: &RgbaImage,
+    width: u32,
+    height: u32,
+    mode: ImageResizeMode,
+) -> Result<RgbaImage> {
     if width == 0 {
         bail!("width must be at least 1");
     }
     if height == 0 {
         bail!("height must be at least 1");
-    }
-    if width > MAX_DIMENSION || height > MAX_DIMENSION {
-        bail!("width and height must be at most {MAX_DIMENSION}");
     }
 
     let (source_width, source_height) = source.dimensions();

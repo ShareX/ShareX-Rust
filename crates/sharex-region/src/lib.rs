@@ -13,7 +13,7 @@ pub mod selection;
 mod transparent;
 
 pub use transparent::select_transparent_region;
-pub use overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_displays, match_monitors, overlay_bounds, overlay_open_order, overlay_style, overlay_takes_keys, overlay_window_kind, overlay_window_options, session_is_wayland, OverlayStyle};
+pub use overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_monitors, overlay_bounds, overlay_open_order, overlay_style, overlay_takes_keys, overlay_window_options, session_is_wayland, OverlayStyle};
 
 use gpui::{
     canvas, div, point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Corners, CursorStyle,
@@ -207,18 +207,7 @@ pub enum RegionResult {
         /// selected by clicking it (`AvaloniaRegionCaptureResult.WindowHandle`), for its transparent capture.
         window_handle: Option<u64>,
     },
-    /// The color under the pointer, from [`pick_color`].
-    Color(Rgba8),
     Cancelled,
-}
-
-/// What a click picks a color for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ColorPick {
-    /// The whole capture is a screen color picker ([`pick_color`]).
-    Finish,
-    /// The toolbar color picker's screen color picker button, for this color popup.
-    Popup(Popup),
 }
 
 /// Called once with the result and the options as they ended, so the host can keep what the user changed (the
@@ -315,7 +304,8 @@ pub struct RegionCapture {
     toolbar_layout: ToolbarLayout,
     color_picker: Option<toolbar::OpenColorPicker>,
     font_picker: Option<toolbar::OpenFontPicker>,
-    color_pick: Option<ColorPick>,
+    /// The toolbar color picker's screen color picker button was pressed: a click picks the color for this popup.
+    color_pick: Option<Popup>,
     /// The classic ruler ([`classic_ruler`]): the selection is measured and never captured.
     ruler: bool,
 }
@@ -1245,17 +1235,12 @@ impl RegionCapture {
     }
 
     /// Ends picking a color: `None` cancels.
-    fn end_color_pick(&mut self, pick: ColorPick, color: Option<Rgba8>, window: &mut Window, cx: &mut Context<Self>) {
+    fn end_color_pick(&mut self, which: Popup, color: Option<Rgba8>, window: &mut Window, cx: &mut Context<Self>) {
         self.color_pick = None;
-        match (pick, color) {
-            (ColorPick::Finish, Some(c)) => self.finish(RegionResult::Color(c), cx),
-            (ColorPick::Finish, None) => self.cancel(cx),
-            (ColorPick::Popup(which), Some(c)) => {
-                sharex_ui::color_picker::add_recent_color(c, cx);
-                let changes = toolbar::apply_color(self, which, c, None);
-                self.apply(changes, window, cx);
-            }
-            (ColorPick::Popup(_), None) => {}
+        if let Some(c) = color {
+            sharex_ui::color_picker::add_recent_color(c, cx);
+            let changes = toolbar::apply_color(self, which, c, None);
+            self.apply(changes, window, cx);
         }
         cx.notify();
     }
@@ -1436,6 +1421,8 @@ impl RegionCapture {
 
         // `RegionCaptureWindow`: the crosshair, the open hand over a resize node and the closed hand while moving or
         // resizing the selection.
+        // A hit test over every annotation: once per frame.
+        let hovered = self.annotation_hover();
         let cursor = if self.color_pick.is_some() {
             CursorStyle::Crosshair
         } else if self.region_tool {
@@ -1447,9 +1434,9 @@ impl RegionCapture {
         } else {
             let to_window = |p: sharex_annotate::Point| map.point((p.x as f64, p.y as f64));
             let over_handle = self.cursor.is_some_and(|c| annotation_canvas::handle_at(&self.editor, map.point(c), to_window).is_some());
-            annotation_canvas::canvas_cursor(&self.editor, over_handle, self.annotation_hover().is_some())
+            annotation_canvas::canvas_cursor(&self.editor, over_handle, hovered.is_some())
         };
-        let hover = self.annotation_hover().and_then(|i| HoverOutline::of(&self.editor, i, 1.0 / s, |p| map.point((p.x as f64, p.y as f64))));
+        let hover = hovered.and_then(|i| HoverOutline::of(&self.editor, i, 1.0 / s, |p| map.point((p.x as f64, p.y as f64))));
 
         let tool_region = self.editor.region_rect().map(|(tool, r)| {
             (tool, Bounds::from_corners(map.point((r.left as f64, r.top as f64)), map.point((r.right as f64, r.bottom as f64))))
@@ -1502,7 +1489,7 @@ impl ToolbarHost for RegionCapture {
 
     /// Picks from the frozen screenshot this capture already shows.
     fn pick_screen_color(&mut self, which: Popup, _window: &mut Window, cx: &mut Context<Self>) {
-        self.color_pick = Some(ColorPick::Popup(which));
+        self.color_pick = Some(which);
         cx.notify();
     }
 
@@ -2010,16 +1997,7 @@ const TOOLBAR_BUTTON_SIZE_MAX: u32 = 96;
 
 /// Starts Region Capture on every monitor. `done` receives the result after the windows close.
 pub fn start(screenshot: Screenshot, options: RegionOptions, editor_options: EditorOptions, cx: &mut App, done: impl FnOnce(RegionResult, &RegionOptions, &mut App) + 'static) -> anyhow::Result<()> {
-    start_with(screenshot, options, editor_options, None, false, cx, done)
-}
-
-/// A screen color picker over the frozen screen (`ScreenColorPickerWindow`): the magnifier and the color under the
-/// pointer follow the mouse; a left click or Enter picks the color, right click or Escape cancels.
-pub fn pick_color(screenshot: Screenshot, cx: &mut App, done: impl FnOnce(Option<Rgba8>, &mut App) + 'static) -> anyhow::Result<()> {
-    let options = RegionOptions { detect_windows: false, background_dim_strength: 0, show_info: true, show_magnifier: true, show_center_crosshair: false, enable_annotations: false, ..RegionOptions::default() };
-    start_with(screenshot, options, EditorOptions::default(), Some(ColorPick::Finish), false, cx, move |result, _, cx| {
-        done(if let RegionResult::Color(c) = result { Some(c) } else { None }, cx)
-    })
+    start_with(screenshot, options, editor_options, false, cx, done)
 }
 
 /// The classic ruler over the frozen screen (`ClassicRulerWindow`, the ShareX 21 ruler), with Region Capture's
@@ -2040,7 +2018,7 @@ pub fn classic_ruler(screenshot: Screenshot, options: RegionOptions, cx: &mut Ap
         last_regions: Vec::new(),
         ..options
     };
-    start_with(screenshot, options, EditorOptions::default(), None, true, cx, |_, _, _| {})
+    start_with(screenshot, options, EditorOptions::default(), true, cx, |_, _, _| {})
 }
 
 /// The rectangles hovering can select: the capture's window list, without the controls inside windows unless
@@ -2079,7 +2057,6 @@ fn start_with(
     screenshot: Screenshot,
     options: RegionOptions,
     editor_options: EditorOptions,
-    color_pick: Option<ColorPick>,
     ruler: bool,
     cx: &mut App,
     done: impl FnOnce(RegionResult, &RegionOptions, &mut App) + 'static,
@@ -2155,7 +2132,7 @@ fn start_with(
             toolbar_layout,
             color_picker: None,
             font_picker: None,
-            color_pick,
+            color_pick: None,
             ruler,
         };
         if let Some(c) = cursor {
