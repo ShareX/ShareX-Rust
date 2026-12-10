@@ -480,8 +480,13 @@ fn save_with<T: Serialize>(
 
 /// Restricts a Backup folder an earlier build made, and the weekly backups of `path` in it, to their owner
 /// (`create_dir_all_owner_only` only sets the mode of a folder it creates). A failure is logged, not an error: the
-/// settings are saved by now.
+/// settings are saved by now. Once per file and run: the backups made after it are owner-only from the start, and a
+/// save (three files after every task, with Save settings after task completed) need not list the folder again.
 fn tighten_backups(path: &Path, folder: &Path) {
+    static TIGHTENED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<(PathBuf, PathBuf)>>> = std::sync::OnceLock::new();
+    if !TIGHTENED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert((path.to_path_buf(), folder.to_path_buf())) {
+        return;
+    }
     let (Some(stem), Some(ext)) = (path.file_stem(), path.extension()) else {
         return;
     };
