@@ -31,13 +31,6 @@ on:
         description: Dry run (build & stage artifacts + checksums without publishing a GitHub Release)
         type: boolean
         default: true
-      runner_mode:
-        description: Runner pool to use for Linux/prepare/release jobs
-        type: choice
-        options:
-          - self-hosted
-          - github-hosted
-        default: self-hosted
 
 permissions:
   contents: read
@@ -49,7 +42,7 @@ env:
 jobs:
   prepare:
     name: Prepare release metadata
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner_mode == 'self-hosted' && fromJSON('["self-hosted","linux","x64","sharex-rust"]') || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.meta.outputs.version }}
       profile: ${{ steps.meta.outputs.profile }}
@@ -354,11 +347,11 @@ jobs:
     name: Linux (${{ matrix.arch }})
     needs: prepare
     if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == 'linux'
-    runs-on: ${{ (github.event_name == 'workflow_dispatch' && inputs.runner_mode == 'self-hosted') && fromJSON('["self-hosted","linux","x64","sharex-rust"]') || (matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
-        arch: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.runner_mode == 'self-hosted') && '["x64"]' || '["x64","arm64"]') }}
+        arch: [x64, arm64]
     env:
       HAS_LINUX_GPG_KEY: ${{ secrets.LINUX_GPG_KEY != '' }}
     steps:
@@ -564,7 +557,7 @@ jobs:
       (needs.windows.result == 'success' || needs.windows.result == 'skipped') &&
       (needs.macos.result == 'success' || needs.macos.result == 'skipped') &&
       (needs.linux.result == 'success' || needs.linux.result == 'skipped')
-    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner_mode == 'self-hosted' && fromJSON('["self-hosted","linux","x64","sharex-rust"]') || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
