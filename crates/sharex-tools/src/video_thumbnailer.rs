@@ -264,6 +264,7 @@ pub fn take_thumbnails(
             .arg(video)
             .args(["-f", "image2", "-vframes", "1", "-y"])
             .arg(&path)
+            .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
