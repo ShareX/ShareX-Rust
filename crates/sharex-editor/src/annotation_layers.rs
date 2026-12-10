@@ -860,6 +860,42 @@ mod tests {
         assert!(!Arc::ptr_eq(&again.image, &cut.image), "the rectangle is cut at the left edge");
     }
 
+    /// A selected arrow with a shadow switched to each style, as the toolbar's style picker does, is drawn at once with
+    /// its shadow in the new style: the layer is the one a new canvas draws for it, and it changes with the style
+    /// (#1590).
+    #[test]
+    fn a_selected_arrow_switched_to_another_style_redraws_its_shadow() {
+        use sharex_annotate::ArrowStyle;
+        let mut e = shadowed_editor();
+        let id = draw(&mut e, EditorTool::Arrow, P::new(50.0, 150.0), P::new(300.0, 150.0));
+        assert_eq!(e.selected_id(), Some(id));
+        assert!(e.document.annotations[0].shadow.is_some());
+        let t = target(600, 450);
+        let (mut layers, mut r) = (AnnotationLayers::default(), Renderer::new());
+        layers.update(&mut r, &e, &mut EffectTextures::default(), &t, &mut Vec::new());
+        let drawn = |l: &AnnotationLayers| {
+            assert!(l.active.is_none() && l.above.is_none() && l.gpu.is_none(), "at rest");
+            l.below.as_ref().map(|l| (l.bounds, l.image.as_bytes(0).map(<[u8]>::to_vec)))
+        };
+        let mut seen = vec![drawn(&layers)];
+        // Every style from every other: Line after Classic is the one #1590 saw.
+        for style in [ArrowStyle::Line, ArrowStyle::Classic, ArrowStyle::Modern, ArrowStyle::Line, ArrowStyle::Double, ArrowStyle::Basic, ArrowStyle::Line] {
+            let changes = e.modify_selected(|a| {
+                if let Kind::Arrow { style: s, .. } = &mut a.kind {
+                    *s = style;
+                }
+            });
+            assert!(changes.any());
+            layers.update(&mut r, &e, &mut EffectTextures::default(), &t, &mut Vec::new());
+            let mut fresh = AnnotationLayers::default();
+            fresh.update(&mut Renderer::new(), &e, &mut EffectTextures::default(), &t, &mut Vec::new());
+            let now = drawn(&layers);
+            assert!(now == drawn(&fresh), "{style:?} differs from a fresh drawing");
+            assert!(now != *seen.last().unwrap(), "{style:?} drawn as the style before");
+            seen.push(now);
+        }
+    }
+
     #[test]
     fn a_moved_line_keeps_its_layer() {
         let mut e = shadowed_editor();
