@@ -1738,7 +1738,6 @@ impl EditorView {
                         .border_color(hsla(p.border))
                         .rounded(px(4.0))
                         .p(px(8.0))
-                        .shadow(toolbar::popup_shadow())
                         .child(list),
                     )
                     // `popup-surface zoom-upward`: fades in while it rises 8px over 0.18 s.

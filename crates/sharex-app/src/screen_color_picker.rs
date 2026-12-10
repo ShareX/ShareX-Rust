@@ -272,13 +272,7 @@ fn preview_element(preview: Preview, theme: &Theme) -> impl IntoElement {
         .bg(hsla(p.background_main))
         .scaled_border(1.0)
         .border_color(hsla(p.border))
-        .shadow(vec![gpui::BoxShadow {
-            color: hsla(Rgba8::argb(0x66000000)),
-            offset: point(px(0.0), px(8.0)),
-            blur_radius: px(24.0),
-            spread_radius: px(0.0),
-            inset: false,
-        }])
+        .shadow(vec![sharex_ui::shadow::from_avalonia(0.0, 8.0, 24.0, 0.0, Rgba8::argb(0x66000000))])
         .text_font(theme.font_family)
         .line_height(gpui::relative(theme.line_height))
         .child(content.child(row))

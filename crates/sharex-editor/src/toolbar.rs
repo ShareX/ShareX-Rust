@@ -1099,7 +1099,9 @@ fn popup_surface(content: impl IntoElement, p: &sharex_theme::Palette) -> impl I
                     .border_color(hsla(p.border))
                     .rounded(px(4.0))
                     .p(px(8.0))
-                    .shadow(popup_shadow())
+                    // No shadow, here or in the other pickers' popups: `Border.popup-surface.open` declares
+                    // `0 14 28 -14 #66000000`, but C# draws it inside the `Popup`'s own window, which is sized to the
+                    // border, so none of it shows (measured on Windows, #1751).
                     .child(content),
             )
             .with_animation("popup-open", gpui::Animation::new(std::time::Duration::from_millis(180)).with_easing(gpui::ease_out_quint()), |d, t| {
@@ -1109,16 +1111,6 @@ fn popup_surface(content: impl IntoElement, p: &sharex_theme::Palette) -> impl I
     .with_priority(1)
 }
 
-/// `Border.popup-surface.open`'s shadow.
-pub fn popup_shadow() -> Vec<gpui::BoxShadow> {
-    vec![gpui::BoxShadow {
-        color: hsla(Rgba8::argb(0x66000000)),
-        offset: gpui::point(px(0.0), px(14.0)),
-        blur_radius: px(28.0),
-        spread_radius: px(-14.0),
-        inset: false,
-    }]
-}
 
 #[allow(clippy::too_many_arguments)]
 fn color_dropdown<H: ToolbarHost>(
@@ -1560,7 +1552,6 @@ fn shadow_options<H: ToolbarHost>(host: &H, viewport: Viewport, p: &sharex_theme
         .text_size(px(14.0))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(hsla(p.text))
-        .shadow(popup_shadow())
         .child(div().text_size(px(16.0)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(hsla(p.accent_text)).child(tr(s::AnnotationToolbar_Shadow)))
         .child(div().flex().items_center().gap(px(8.0)).mb(px(8.0)).child(div().w(px(90.0)).child(tr(s::AnnotationToolbar_Color))).child(div().flex_1()).child(color_button));
     if let Some(picker) = picker_for(host, Popup::ShadowColor) {

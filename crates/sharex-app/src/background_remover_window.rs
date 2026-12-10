@@ -10,7 +10,7 @@ use sharex_ui::tooltip::TooltipExt as _;
 use crate::comparison_slider::{ComparisonSlider, SliderImage};
 use crate::state::AppState;
 use gpui::{
-    div, point, prelude::FluentBuilder, px, size, App, AppContext, BoxShadow, Context, CursorStyle, Entity, ExternalPaths,
+    div, prelude::FluentBuilder, px, size, App, AppContext, Context, CursorStyle, Entity, ExternalPaths,
     FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Window,
 };
@@ -677,7 +677,7 @@ impl Render for BackgroundRemoverWindow {
                     .rounded(px(8.0))
                     .px(px(14.0))
                     .py(px(10.0))
-                    .shadow(vec![BoxShadow { color: hsla(Rgba8::argb(0x70000000)), offset: point(px(0.0), px(14.0)), blur_radius: px(28.0), spread_radius: px(-16.0), inset: false }])
+                    .shadow(vec![sharex_ui::shadow::from_avalonia(0.0, 14.0, 28.0, -16.0, Rgba8::argb(0x70000000))])
                     .flex()
                     .items_center()
                     .gap(px(10.0))

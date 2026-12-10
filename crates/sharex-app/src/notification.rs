@@ -468,9 +468,8 @@ pub fn tooltip_place(card: (f32, f32), button: (f32, f32), button_size: f32, siz
 /// The scale of a pressed hover button (`Button.notification-action:pressed`, `RenderTransform` `scale(0.97)`).
 const PRESSED_SCALE: f32 = 0.97;
 
-/// The card's shadow (`BoxShadow="0 0 15 #80000000"`): Avalonia draws a blur of 15 as a Gaussian of Skia's sigma for
-/// half of it (`SkBlurMask::ConvertRadiusToSigma(7.5)`, 4.83), and GPUI's `blur_radius` is that sigma.
-const SHADOW_SIGMA: f32 = 0.57735 * 7.5 + 0.5;
+/// The card's shadow's blur (`BoxShadow="0 0 15 #80000000"`), drawn with Avalonia's sigma by `sharex_ui::shadow`.
+const SHADOW_BLUR: f32 = 15.0;
 
 /// A monitor a notification can go on: its name, whether it is the primary one, whether the pointer is on it.
 #[derive(Clone, Debug, PartialEq)]
@@ -2074,13 +2073,7 @@ impl Render for NotificationWindow {
             .border_color(hsla(p.accent_border))
             .overflow_hidden()
             .when(!has_image, |d| d.bg(hsla(self.config.background_color)))
-            .shadow(vec![gpui::BoxShadow {
-                color: hsla(Rgba8::argb(0x80000000)),
-                offset: point(px(0.0), px(0.0)),
-                blur_radius: px(SHADOW_SIGMA),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
+            .shadow(vec![sharex_ui::shadow::from_avalonia(0.0, 0.0, SHADOW_BLUR, 0.0, Rgba8::argb(0x80000000))])
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| this.on_card_pointer(Pointer::Hover(*hovered), cx)))
             .when(crate::platform::paint_hover_is_stale(), |d| d.on_mouse_move(cx.listener(|this, _, _, cx| this.on_card_pointer(Pointer::Moved, cx))));
         for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {

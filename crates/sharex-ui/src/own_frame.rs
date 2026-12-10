@@ -32,7 +32,7 @@ use crate::sys;
 use gpui::{
     AnyElement, BoxShadow, CursorStyle, Decorations, DispatchPhase, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent,
     MouseUpEvent, ParentElement, Pixels, ResizeEdge, Size, Styled, Window, WindowBackgroundAppearance, WindowControlArea, WindowDecorations,
-    WindowOptions, div, point, px,
+    WindowOptions, div, px,
 };
 use std::cell::Cell;
 
@@ -111,13 +111,11 @@ pub fn content_size(window: &Window) -> Size<Pixels> {
     grow(window.viewport_size(), -ring(window))
 }
 
-/// `WindowDrawnDecorationsWindowBorderBoxShadow`: `0 2 10 2 #80000000`. Skia blurs a blur of 10 with a sigma of
-/// 10 / 2 x 0.57735 + 0.5 (`ConvertRadiusToSigma` of half the blur), where GPUI takes its blur radius as the sigma: the
-/// shadow then fades over the 8 px as Avalonia's does (measured under openbox with picom, 5 Dec 2026), not past them.
+/// `WindowDrawnDecorationsWindowBorderBoxShadow`: `0 2 10 2 #80000000`, blurred as Avalonia does
+/// ([`crate::shadow`]): it fades over the 8 px as Avalonia's does (measured under openbox with picom, 5 Dec 2026), not
+/// past them.
 fn shadow() -> BoxShadow {
-    const BLUR: f32 = 10.0;
-    let sigma = BLUR / 2.0 * 0.57735 + 0.5;
-    BoxShadow { color: gpui::black().opacity(0.5), offset: point(px(0.0), px(2.0)), blur_radius: px(sigma), spread_radius: px(2.0), inset: false }
+    crate::shadow::from_avalonia(0.0, 2.0, 10.0, 2.0, sharex_theme::Rgba8::argb(0x80000000))
 }
 
 /// The resize grips of a window `width` by `height` with a ring `ring` wide, as `ResizeGripLayer.ArrangeOverride`
@@ -354,7 +352,7 @@ mod tests {
 
     #[test]
     fn options_ask_for_the_frame_and_grow_the_minimum_size() {
-        let bounds = WindowBounds::Maximized(gpui::Bounds::new(point(px(400.0), px(250.0)), gpui::size(px(816.0), px(516.0))));
+        let bounds = WindowBounds::Maximized(gpui::Bounds::new(gpui::point(px(400.0), px(250.0)), gpui::size(px(816.0), px(516.0))));
         let mut options = WindowOptions { window_bounds: Some(bounds), window_min_size: Some(gpui::size(px(640.0), px(400.0))), ..Default::default() };
         apply(&mut options);
         // The bounds were placed already, by the size they were grown to.

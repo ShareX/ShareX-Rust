@@ -659,13 +659,11 @@ impl EditorView {
             .border_1()
             .border_color(hsla(p.border))
             .rounded(px(8.0))
-            // `floating-panel`: the shadow, the fade and the 24px rise follow the transition.
-            .shadow(vec![gpui::BoxShadow {
-                color: hsla(Rgba8::argb(0x66000000)).opacity(shown),
-                offset: gpui::point(px(0.0), px(22.0 * shown)),
-                blur_radius: px(40.0 * shown),
-                spread_radius: px(-22.0 * shown),
-                inset: false,
+            // `floating-panel`: the shadow (`0 22 40 -22 #66000000` when open), the fade and the 24px rise follow the
+            // transition, which moves the shadow's numbers, blur included, from 0.
+            .shadow(vec![{
+                let open = sharex_ui::shadow::from_avalonia(0.0, 22.0 * shown, 40.0 * shown, -22.0 * shown, Rgba8::argb(0x66000000));
+                gpui::BoxShadow { color: open.color.opacity(shown), ..open }
             }])
             .opacity(shown)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -829,7 +827,6 @@ impl EditorView {
                                         .border_color(hsla(p.border))
                                         .rounded(px(8.0))
                                         .p(px(4.0))
-                                        .shadow(crate::toolbar::popup_shadow())
                                         .child(picker.clone()),
                                 ),
                             )

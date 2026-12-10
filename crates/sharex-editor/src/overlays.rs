@@ -2,7 +2,7 @@
 
 use crate::view::{EditorView, InsertPlacement, Modal};
 use gpui::{
-    div, point, px, App, BoxShadow, Context, CursorStyle, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    div, px, App, Context, CursorStyle, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, Window,
 };
 use sharex_l10n::{image_editor as s, tr};
@@ -35,13 +35,8 @@ impl EditorView {
                         .rounded(px(8.0))
                         .px(px(14.0))
                         .py(px(10.0))
-                        .shadow(vec![BoxShadow {
-                            color: hsla(Rgba8::argb(0x70000000)),
-                            offset: point(px(0.0), px(14.0)),
-                            blur_radius: px(28.0),
-                            spread_radius: px(-16.0),
-                            inset: false,
-                        }])
+                        // `Border.app-toast`.
+                        .shadow(vec![sharex_ui::shadow::from_avalonia(0.0, 14.0, 28.0, -16.0, Rgba8::argb(0x70000000))])
                         .flex()
                         .items_center()
                         .gap(px(10.0))
@@ -300,7 +295,7 @@ impl EditorView {
             .border_color(hsla(p.border))
             .rounded(px(4.0))
             .overflow_hidden()
-            .shadow(vec![BoxShadow { color: hsla(Rgba8::argb(0x40000000)), offset: point(px(0.0), px(4.0)), blur_radius: px(10.0), spread_radius: px(0.0), inset: false }])
+            // No shadow: `ConfirmationDialogView` declares `BoxShadow="0 4 10 0 #40000000"`, but none shows around it in the modal host (measured on Windows, #1751).
             .flex()
             .flex_col()
             .child(div().bg(hsla(p.background_toolbar)).border_b_1().border_color(hsla(p.border)).px(px(14.0)).py(px(8.0)).text_size(px(15.0)).child(tr(s::ConfirmationDialogView_Title)))

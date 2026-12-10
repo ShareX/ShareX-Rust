@@ -10,7 +10,7 @@ use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui::{
-    canvas, div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, BoxShadow, Context, Corners, CursorStyle, Entity,
+    canvas, div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, Corners, CursorStyle, Entity,
     FocusHandle, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
     Pixels, Render, RenderImage, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
 };
@@ -977,8 +977,8 @@ impl OcrWindow {
                 let r = Bounds::new(point(origin.x + px(layout.image.x), origin.y + px(layout.image.y)), size(px(layout.image.width), px(layout.image.height)));
                 let corners = Corners::all(px(preview::IMAGE_CORNER_RADIUS));
                 window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
-                    // A soft shadow separates the image from a background of the same colour.
-                    window.paint_drop_shadows(r, corners, &[BoxShadow { color: hsla(Rgba8::argb(0x5A000000)), offset: point(px(0.0), px(6.0)), blur_radius: px(24.0), spread_radius: px(0.0), inset: false }]);
+                    // A soft shadow separates the image from a background of the same colour (`OCRPreview.ImageShadow`).
+                    window.paint_drop_shadows(r, corners, &[sharex_ui::shadow::from_avalonia(0.0, 6.0, 24.0, 0.0, Rgba8::argb(0x5A000000))]);
                     let _ = window.paint_image(r, r, corners, image.clone(), 0, false);
                     if let Some(position) = scan {
                         // The scan line: the image dimmed, a glow and a 2px line in the accent colour.
@@ -1048,7 +1048,7 @@ impl OcrWindow {
                     .bg(hsla(p.background_popup))
                     .scaled_border(1.0)
                     .border_color(hsla(p.border))
-                    .shadow(vec![BoxShadow { color: hsla(Rgba8::argb(0x60000000)), offset: point(px(0.0), px(10.0)), blur_radius: px(28.0), spread_radius: px(-8.0), inset: false }])
+                    .shadow(vec![sharex_ui::shadow::from_avalonia(0.0, 10.0, 28.0, -8.0, Rgba8::argb(0x60000000))])
                     .child(toolbar_button("ocr-select-region", i::CROP, tr(t::OCRWindow_Select_region), idle, p, cx).when(idle, |d| d.on_click(cx.listener(|this, _, w, cx| this.select_region(w, cx)))))
                     .child(toolbar_button("ocr-select-image", i::IMAGE, tr(t::OCRWindow_Select_image), idle, p, cx).when(idle, |d| d.on_click(cx.listener(|this, _, w, cx| this.select_image(w, cx))))),
             );
@@ -1257,7 +1257,7 @@ impl OcrWindow {
             .id("ocr-service-editor")
             .w(px(620.0))
             .p(px(20.0))
-            .shadow(vec![BoxShadow { color: hsla(Rgba8::argb(0x70000000)), offset: point(px(0.0), px(20.0)), blur_radius: px(48.0), spread_radius: px(-12.0), inset: false }])
+            .shadow(vec![sharex_ui::shadow::from_avalonia(0.0, 20.0, 48.0, -12.0, Rgba8::argb(0x70000000))])
             .flex()
             .flex_col()
             .gap(px(14.0))
