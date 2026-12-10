@@ -772,6 +772,9 @@ main:
   SettingsTransfer_ResetKeepsDestinations: "Destinations are kept, and so are the credentials stored for each destination. A destination that uses the default account loses its sign-in, because UploadersConfig.json is reset (it is backed up first)."
   SettingsTransfer_SecretsNotIncluded: "Credentials that destinations keep in this computer's secret store are not part of a backup."
   SettingsTransfer_SettingsBackedUpTo: "The previous settings were copied to {0}"
+  # A settings file the Rust app could not read; the C# app keeps every value it can convert and only logs it.
+  Settings_UnreadableSettingsFile: "ShareX could not read the settings file {0}, so it used its backup or the default settings instead."
+  Settings_UnreadableSettingsFileKept: "A copy of the file was kept as {0}."
   ShareXCannotBeClosedWhileScreenRecordingIsActive: "ShareX cannot be closed while screen recording is active.\n\nDo you want to abort the active screen recording?"
   ShareXIsMinimizedToTheSystemTray: "ShareX is minimized to the system tray."
   ShareXIsUpToDate: "ShareX is up to date!"
