@@ -22,6 +22,26 @@ pub(super) fn title_bar_height() -> f32 {
     (frame.size.height - content.size.height).max(0.0) as f32
 }
 
+/// Gives `window` a maximum content size in points (`setContentMaxSize:`), as Avalonia's `MaxWidth` and `MaxHeight`:
+/// dragging an edge and the zoom button both keep to it. A maximum under the window's `contentMinSize` (GPUI's
+/// `window_min_size`) is raised to it, as the minimum wins in Avalonia. False off the main thread or before the window
+/// has an AppKit window.
+pub(super) fn set_max_size(window: &gpui::Window, width: f32, height: f32) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let Some(ns_window) = ns_window(window, mtm) else { return false };
+    let min = ns_window.contentMinSize();
+    let (w, h) = max_size_at_least((width as f64, height as f64), (min.width, min.height));
+    ns_window.setContentMaxSize(NSSize::new(w, h));
+    true
+}
+
+/// A maximum size of `max`, never under `min`, never negative (NaN counts as 0) and at most `FLT_MAX`, the "no maximum"
+/// AppKit itself uses (an infinite size isn't one AppKit's geometry takes).
+fn max_size_at_least(max: (f64, f64), min: (f64, f64)) -> (f64, f64) {
+    let at_least = |v: f64, floor: f64| (if v.is_nan() { floor } else { v.max(floor) }).max(0.0).min(f32::MAX as f64);
+    (at_least(max.0, min.0), at_least(max.1, min.1))
+}
+
 /// The window's number in the window server, which names it as an owner for [`attach_to_owner`]; `None` off the main
 /// thread or before it has an AppKit window.
 pub(super) fn window_number(window: &gpui::Window) -> Option<isize> {
@@ -586,8 +606,18 @@ fn apply_cover(ns_window: &NSWindow, frame: NSRect) {
 
 #[cfg(test)]
 mod tests {
-    use super::{about_center, covering_level, covering_style, dialog_topmost_level, followed_level, raised_level, topmost_level, OwnerButtons};
+    use super::{about_center, covering_level, covering_style, dialog_topmost_level, followed_level, max_size_at_least, raised_level, topmost_level, OwnerButtons};
     use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel, NSWindowStyleMask};
+
+    /// The input box: 1000 x 120 at most, over GPUI's minimum of 384 x 120 (#1705).
+    #[test]
+    fn a_maximum_never_goes_under_the_minimum() {
+        assert_eq!(max_size_at_least((1000.0, 120.0), (384.0, 120.0)), (1000.0, 120.0));
+        assert_eq!(max_size_at_least((200.0, 500.0), (400.0, 300.0)), (400.0, 500.0));
+        assert_eq!(max_size_at_least((-5.0, f64::NAN), (0.0, 50.0)), (0.0, 50.0));
+        assert_eq!(max_size_at_least((f64::INFINITY, 120.0), (384.0, 120.0)), (f32::MAX as f64, 120.0));
+        assert_eq!(max_size_at_least((f64::NAN, 120.0), (f64::INFINITY, 0.0)), (f32::MAX as f64, 120.0));
+    }
 
     #[test]
     fn a_dialog_takes_a_higher_owner_level_only() {
