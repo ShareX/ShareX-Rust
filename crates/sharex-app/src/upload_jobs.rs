@@ -669,10 +669,25 @@ pub fn download_and_upload_url(url: String, task: TaskSettings, cx: &mut App) {
 /// downloads and processes remote images when `ProcessImagesDuringExtensionUpload` is enabled, or falls back to
 /// `download_and_upload_url`.
 pub fn upload_data_url_or_download_image(url: String, task: TaskSettings, cx: &mut App) {
-    if let Some(image) = decode_data_url_image(&url) {
-        crate::tasks::run_capture_task(image, TaskMetadata::default(), task, cx);
+    // Decoded off the UI thread: a page's image can be megabytes of base64.
+    if is_data_url(&url) {
+        let data = url.clone();
+        let decoding = sharex_ui::large_stack::spawn_opt("upload-data-url", move || decode_data_url_image(&data));
+        cx.spawn(async move |cx| {
+            let image = decoding.await;
+            cx.update(|cx| match image {
+                Some(image) => crate::tasks::run_capture_task(image, TaskMetadata::default(), task, cx),
+                None => download_image(url, task, cx),
+            });
+        })
+        .detach();
         return;
     }
+    download_image(url, task, cx);
+}
+
+/// [`upload_data_url_or_download_image`] for a URL that isn't a data URL, or one that didn't decode.
+fn download_image(url: String, task: TaskSettings, cx: &mut App) {
     if task.advanced().process_images_during_extension_upload && is_valid_http_url(&url) {
         let download_url = url.trim().to_string();
         let job = sharex_uploaders::Job {
@@ -703,10 +718,15 @@ pub fn upload_data_url_or_download_image(url: String, task: TaskSettings, cx: &m
     download_and_upload_url(url, task, cx);
 }
 
+/// Whether `url` starts with `data:`. `get`, not `[..5]`: the URL comes from the browser and byte 5 can fall inside a
+/// character.
+fn is_data_url(url: &str) -> bool {
+    url.trim().get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+}
+
 fn decode_data_url_image(url: &str) -> Option<image::RgbaImage> {
     let trimmed = url.trim();
-    // `get`, not `[..5]`: the URL comes from the browser and byte 5 can fall inside a character.
-    if !trimmed.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:")) {
+    if !is_data_url(trimmed) {
         return None;
     }
     let (meta, payload) = trimmed[5..].split_once(',')?;
