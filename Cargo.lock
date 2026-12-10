@@ -3199,7 +3199,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast"
 version = "0.1.22+sharex.1"
-source = "git+https://github.com/ShareX/gpui-fast?rev=3c8e07fdd160da342b8e5928b7c2328f875ca4d2#3c8e07fdd160da342b8e5928b7c2328f875ca4d2"
+source = "git+https://github.com/ShareX/gpui-fast?rev=199f87a76fc09faccc0d829f2ebbee04668d4171#199f87a76fc09faccc0d829f2ebbee04668d4171"
 dependencies = [
  "accesskit 0.24.1",
  "anyhow",
@@ -3327,7 +3327,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast-linux"
 version = "0.1.22+sharex.7"
-source = "git+https://github.com/ShareX/gpui-fast?rev=3c8e07fdd160da342b8e5928b7c2328f875ca4d2#3c8e07fdd160da342b8e5928b7c2328f875ca4d2"
+source = "git+https://github.com/ShareX/gpui-fast?rev=199f87a76fc09faccc0d829f2ebbee04668d4171#199f87a76fc09faccc0d829f2ebbee04668d4171"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_unix 0.22.1",
@@ -3514,9 +3514,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-fast-windows"
-version = "0.1.22"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9acec2e0b37a3f2368cec3570173e5f70d645d6ac7cd7d5aa4f9bdc88b833878"
+version = "0.1.22+sharex.1"
+source = "git+https://github.com/ShareX/gpui-fast?rev=199f87a76fc09faccc0d829f2ebbee04668d4171#199f87a76fc09faccc0d829f2ebbee04668d4171"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_windows 0.34.0",
