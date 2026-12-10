@@ -2,7 +2,7 @@
 //! (`pipewire-pulse`). The library is opened at run time, so ShareX starts and plays pictures without it; the video is
 //! then silent.
 //!
-//! The stream runs on a main loop of its own that the sound thread turns, as PulseAudio's simple API does it, but
+//! The stream runs on a main loop of its own that the sound thread turns (the simple API runs one on a thread of its own),
 //! without that API's interpolated timing (#1745): libpulse's smoother counts wall time from the stream's start as
 //! played until the server has played more than the output's latency, so on an output that takes 2 s (a latency
 //! offset, Bluetooth, AirPlay) the sound counted as heard 0.1 s after the first write, about 2 s before it was. The
@@ -49,6 +49,10 @@ struct BufferAttr {
     minreq: u32,
     fragsize: u32,
 }
+
+// `pa_timing_info` starts with a `struct timeval` of two `long`s: true on 64-bit Linux, which is all ShareX builds for.
+// A 32-bit build with a 64-bit `time_t` would read every field after it wrong, so it doesn't build.
+const _: () = assert!(size_of::<c_long>() == 8);
 
 #[repr(C)]
 struct Timeval {
@@ -154,17 +158,25 @@ struct Timing {
     sink: f64,
     /// Whether the server was playing the stream: only then does the read index move on between reports.
     playing: bool,
+    /// When it wasn't: how long it had had nothing to play (what it had taken is still on its way to be heard), or
+    /// `None` when it has never played the stream.
+    dry: Option<f64>,
     /// How long ago the server reported.
     age: f64,
 }
 
-/// Seconds of sound heard: what the server had taken, carried forward by the time since it said so while it plays, less
-/// the output's latency; never more than was `written`. Negative until the first sample is heard, by how long that
+/// Seconds of sound heard: what the server had taken, carried forward by the time since it said so while it plays (or,
+/// once it ran dry, up to what it had taken), less the output's latency; never more than was `written`. Negative until the first sample is heard, by how long that
 /// takes, so the time until a sample written now is heard (`written` less this) holds before the sound starts too.
 /// `None` for a report that makes no sense.
 fn heard_from(t: Timing, written: f64) -> Option<f64> {
-    let age = if t.playing && t.age.is_finite() { t.age.clamp(0.0, MAX_EXTRAPOLATION) } else { 0.0 };
-    let heard = t.read + age - t.sink;
+    let age = if t.age.is_finite() { t.age.clamp(0.0, MAX_EXTRAPOLATION) } else { 0.0 };
+    let heard = match t.dry {
+        _ if t.playing => t.read + age - t.sink,
+        // The stream ran dry: the output goes on playing what the server had taken, and no more.
+        Some(dry) if dry.is_finite() && dry >= 0.0 => (t.read - t.sink + dry + age).min(t.read),
+        _ => t.read - t.sink,
+    };
     (heard.is_finite() && t.sink >= 0.0).then(|| heard.min(written))
 }
 
@@ -315,13 +327,13 @@ impl Output {
         self.dispatch();
         let written = self.written as f64 / self.bytes_per_second;
         // SAFETY: a live stream; the report stays valid until the main loop is turned again, and it is copied first.
-        let info = unsafe { (self.lib.stream_get_timing_info)(self.stream).as_ref().map(|i| (i.timestamp.sec, i.timestamp.usec, i.sink_usec, i.playing, i.read_index, i.read_index_corrupt)) };
-        if let Some((sec, usec, sink, playing, read, corrupt)) = info
+        let info = unsafe { (self.lib.stream_get_timing_info)(self.stream).as_ref().map(|i| (i.timestamp.sec, i.timestamp.usec, i.sink_usec, i.playing, i.read_index, i.read_index_corrupt, i.since_underrun)) };
+        if let Some((sec, usec, sink, playing, read, corrupt, since_underrun)) = info
             && corrupt == 0
         {
             let reported = sec as f64 + usec as f64 / 1_000_000.0;
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(reported, |d| d.as_secs_f64());
-            let timing = Timing { read: read.max(0) as f64 / self.bytes_per_second, sink: sink as f64 / 1_000_000.0, playing: playing != 0, age: now - reported };
+            let timing = Timing { read: read.max(0) as f64 / self.bytes_per_second, sink: sink as f64 / 1_000_000.0, playing: playing != 0, dry: (since_underrun >= 0).then(|| since_underrun as f64 / self.bytes_per_second), age: now - reported };
             self.heard = heard_from(timing, written).or(self.heard);
         }
         (written - self.heard.unwrap_or(0.0).min(written)).max(0.0)
@@ -356,7 +368,11 @@ mod tests {
     use super::*;
 
     fn heard(read: f64, sink: f64, playing: bool, age: f64, written: f64) -> f64 {
-        heard_from(Timing { read, sink, playing, age }, written).unwrap()
+        heard_from(Timing { read, sink, playing, dry: None, age }, written).unwrap()
+    }
+
+    fn timing(read: f64, sink: f64, age: f64) -> Timing {
+        Timing { read, sink, playing: true, dry: None, age }
     }
 
     fn close(a: f64, b: f64) -> bool {
@@ -397,6 +413,20 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_that_ran_dry_is_heard_to_its_end() {
+        // A 2 s output: the server took 3 s, then had nothing to play for 0.5 s. What it took goes on being heard.
+        let dry = |dry: f64, age: f64| heard_from(Timing { read: 3.0, sink: 2.0, playing: false, dry: Some(dry), age }, 3.0).unwrap();
+        assert!(close(dry(0.5, 0.0), 1.5));
+        assert!(close(dry(0.5, 0.3), 1.8));
+        // ...until all of it is heard, and no further.
+        assert!(close(dry(1.9, 0.5), 3.0));
+        // Never played (the buffer is filling): nothing is on its way yet.
+        assert!(close(heard_from(Timing { read: 0.0, sink: 2.0, playing: false, dry: Some(5.0), age: 1.0 }, 0.1).unwrap(), 0.0));
+        let nonsense = Timing { read: 3.0, sink: 2.0, playing: false, dry: Some(f64::NAN), age: 0.0 };
+        assert!(close(heard_from(nonsense, 3.0).unwrap(), 1.0));
+    }
+
+    #[test]
     fn what_was_not_written_is_not_heard() {
         // The stream ran dry: the server's clock runs on, but only what was written can be heard.
         assert!(close(heard(3.0, 0.03, true, 1.0, 3.0), 3.0));
@@ -405,10 +435,10 @@ mod tests {
     #[test]
     fn nonsense_is_no_report() {
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert_eq!(heard_from(Timing { read: bad, sink: 0.03, playing: true, age: 0.0 }, 1.0), None, "{bad}");
-            assert_eq!(heard_from(Timing { read: 0.5, sink: bad, playing: true, age: 0.0 }, 1.0), None, "{bad}");
+            assert_eq!(heard_from(timing(bad, 0.03, 0.0), 1.0), None, "{bad}");
+            assert_eq!(heard_from(timing(0.5, bad, 0.0), 1.0), None, "{bad}");
             assert!(close(heard(0.5, 0.03, true, bad, 1.0), 0.47), "{bad}");
         }
-        assert_eq!(heard_from(Timing { read: 0.5, sink: -1.0, playing: true, age: 0.0 }, 1.0), None);
+        assert_eq!(heard_from(timing(0.5, -1.0, 0.0), 1.0), None);
     }
 }
