@@ -140,9 +140,12 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for e in entries.flatten() {
             let p = e.path();
-            if p.is_dir() {
+            let Ok(kind) = e.file_type() else { continue };
+            // `Directory.GetFiles` doesn't descend into linked folders: one that points at a parent would recurse
+            // until the stack overflows. A linked file is still taken.
+            if kind.is_dir() {
                 collect_files(&p, out);
-            } else {
+            } else if !(kind.is_symlink() && p.is_dir()) {
                 out.push(p);
             }
         }
