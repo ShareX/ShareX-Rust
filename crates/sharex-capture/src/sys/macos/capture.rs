@@ -122,31 +122,33 @@ fn rgba(cg_image: &objc2_core_graphics::CGImage) -> Option<RgbaImage> {
     use objc2_core_graphics::{CGDataProvider, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo};
 
     let image = Some(cg_image);
-    let order = CGImage::byte_order_info(image);
-    if CGImage::bits_per_pixel(image) != 32 || CGImage::bits_per_component(image) != 8 || !(order == CGImageByteOrderInfo::Order32Little || order == CGImageByteOrderInfo::OrderDefault) {
-        log::debug!("window image in an unexpected format: {} bits per pixel, byte order {order:?}", CGImage::bits_per_pixel(image));
+    let (order, alpha) = (CGImage::byte_order_info(image), CGImage::alpha_info(image));
+    // B, G, R, A in memory: a little-endian 32-bit pixel with its alpha (or the unused byte) first.
+    let alpha_first = [CGImageAlphaInfo::PremultipliedFirst, CGImageAlphaInfo::First, CGImageAlphaInfo::NoneSkipFirst].contains(&alpha);
+    if CGImage::bits_per_pixel(image) != 32 || CGImage::bits_per_component(image) != 8 || order != CGImageByteOrderInfo::Order32Little || !alpha_first {
+        log::debug!("window image in an unexpected format: {} bits per pixel, byte order {order:?}, alpha {alpha:?}", CGImage::bits_per_pixel(image));
         return None;
     }
     let provider = CGImage::data_provider(image);
     let data = CGDataProvider::data(provider.as_deref())?.to_vec();
     let mut rgba = to_rgba(&data, CGImage::width(image), CGImage::height(image), CGImage::bytes_per_row(image))?;
-    let alpha = CGImage::alpha_info(image);
-    if alpha == CGImageAlphaInfo::PremultipliedFirst || alpha == CGImageAlphaInfo::PremultipliedLast {
+    if alpha == CGImageAlphaInfo::PremultipliedFirst {
         unpremultiply(&mut rgba);
+    } else if alpha == CGImageAlphaInfo::NoneSkipFirst {
+        for p in rgba.pixels_mut() {
+            p[3] = 255;
+        }
     }
     Some(rgba)
 }
 
-/// Whether an image of `dimensions` covers `rect` (desktop pixels, `scale` per point): its size, or the size of its
-/// points at another monitor's scale (a window on a monitor of a lower scale than the largest comes at that one's).
+/// Whether an image of `dimensions` covers `rect` (desktop pixels, `scale` per point): its size, or its size in
+/// points at 1x (a window on a non-Retina monitor beside a Retina one comes at that monitor's resolution), within a
+/// pixel's rounding.
 fn fits(dimensions: (u32, u32), rect: PixelRect, scale: f32) -> bool {
     let (_, _, w, h) = to_points(rect, scale);
-    if dimensions.0 == 0 || dimensions.1 == 0 || w <= 0.0 || h <= 0.0 {
-        return false;
-    }
-    // The same number of pixels per point both ways, within a pixel's rounding.
-    let per_point = f64::from(dimensions.0) / w;
-    (f64::from(dimensions.1) - h * per_point).abs() <= 1.0
+    let close = |size: (f64, f64)| (f64::from(dimensions.0) - size.0).abs() <= 1.0 && (f64::from(dimensions.1) - size.1).abs() <= 1.0;
+    dimensions.0 > 0 && dimensions.1 > 0 && (close((f64::from(rect.width), f64::from(rect.height))) || close((w, h)))
 }
 
 /// `image` at `rect`'s size: a window on a monitor of a lower scale than the largest comes at that monitor's resolution.
@@ -242,6 +244,9 @@ mod tests {
         assert!(!fits((1206, 1300), rect, 2.0));
         assert!(!fits((1500, 1010), rect, 2.0));
         assert!(!fits((0, 0), rect, 2.0));
+        // The same proportions at another size: a whole window where only part of it is in the rectangle.
+        assert!(!fits((2412, 2020), rect, 2.0));
+        assert!(!fits((402, 336), rect, 2.0));
     }
 
     #[test]
