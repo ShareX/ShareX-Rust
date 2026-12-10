@@ -167,6 +167,7 @@ impl AppState {
         let path = self.paths.hotkeys_config_file(self.config.custom_hotkeys_config_path.as_deref().unwrap_or(""));
         if let Err(e) = settings::save_private(&hotkeys, &path, Some(&backup)) {
             log::error!("saving hotkey settings failed: {e:#}");
+            self.save_failure = Some(save_failure_message(&e));
         }
         self.save_uploaders();
     }
