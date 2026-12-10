@@ -770,9 +770,9 @@ globset 0.4.22: Unlicense OR MIT, https://github.com/BurntSushi/ripgrep/tree/mas
 globwalk 0.8.1: MIT, https://github.com/gilnaa/globwalk
 glow 0.17.0: MIT OR Apache-2.0 OR Zlib, https://github.com/grovesNL/glow
 gpu-allocator 0.28.0: MIT OR Apache-2.0, https://github.com/Traverse-Research/gpu-allocator
-gpui-base 0.13.0+sharex.1: Apache-2.0, https://github.com/longbridge/gpui-kit
-gpui-component 0.13.0+sharex.1: Apache-2.0, https://github.com/longbridge/gpui-kit
-gpui-component-macros 0.13.0+sharex.1: Apache-2.0, https://crates.io/crates/gpui-component-macros
+gpui-base 0.13.0+sharex.2: Apache-2.0, https://github.com/longbridge/gpui-kit
+gpui-component 0.13.0+sharex.2: Apache-2.0, https://github.com/longbridge/gpui-kit
+gpui-component-macros 0.13.0+sharex.2: Apache-2.0, https://crates.io/crates/gpui-component-macros
 gpui-fast 0.1.22+sharex.1: Apache-2.0, https://github.com/ShareX/gpui-fast
 gpui-fast-apple 0.1.22: Apache-2.0, https://github.com/longbridge/gpui-fast
 gpui-fast-d3d11 0.1.22: Apache-2.0, https://github.com/longbridge/gpui-fast
@@ -783,8 +783,8 @@ gpui-fast-platform 0.1.22: Apache-2.0, https://github.com/longbridge/gpui-fast
 gpui-fast-scheduler 0.1.22: Apache-2.0, https://github.com/longbridge/gpui-fast
 gpui-fast-wgpu 0.1.22: Apache-2.0, https://github.com/longbridge/gpui-fast
 gpui-fast-windows 0.1.22: Apache-2.0, https://github.com/longbridge/gpui-fast
-gpui-kit 0.13.0+sharex.1: Apache-2.0, https://github.com/longbridge/gpui-kit
-gpui-kit-assets 0.13.0+sharex.1: Apache-2.0, https://github.com/longbridge/gpui-kit
+gpui-kit 0.13.0+sharex.2: Apache-2.0, https://github.com/longbridge/gpui-kit
+gpui-kit-assets 0.13.0+sharex.2: Apache-2.0, https://github.com/longbridge/gpui-kit
 gpui-pre 0.3.16: Apache-2.0, https://github.com/zed-industries/zed
 gpui-pre-apple 0.3.16: Apache-2.0, https://github.com/zed-industries/zed
 gpui-pre-bench-metrics 0.3.16: Apache-2.0, https://github.com/zed-industries/zed
@@ -1451,7 +1451,7 @@ fdeflate 0.3.7 (LICENSE-APACHE)
 gl 0.14.0 (Apache-2.0 (the crate ships no licence file))
 gpui-fast 0.1.22+sharex.1 (Apache-2.0 (the crate ships no licence file))
 gpui-fast-linux 0.1.22+sharex.7 (Apache-2.0 (the crate ships no licence file))
-gpui-kit 0.13.0+sharex.1 (Apache-2.0 (the crate ships no licence file))
+gpui-kit 0.13.0+sharex.2 (Apache-2.0 (the crate ships no licence file))
 half 2.7.1 (LICENSE-APACHE)
 image 0.25.10 (LICENSE-APACHE)
 image-webp 0.2.4 (LICENSE-APACHE)
@@ -11055,9 +11055,9 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ================================================================================
-gpui-base 0.13.0+sharex.1 (LICENSE-APACHE)
-gpui-component 0.13.0+sharex.1 (LICENSE-APACHE)
-gpui-component-macros 0.13.0+sharex.1 (LICENSE-APACHE)
+gpui-base 0.13.0+sharex.2 (LICENSE-APACHE)
+gpui-component 0.13.0+sharex.2 (LICENSE-APACHE)
+gpui-component-macros 0.13.0+sharex.2 (LICENSE-APACHE)
 ================================================================================
 
 Copyright 2024 - 2026 Longbridge <https://longbridge.com>
@@ -11471,7 +11471,7 @@ Apache License
    END OF TERMS AND CONDITIONS
 
 ================================================================================
-gpui-kit-assets 0.13.0+sharex.1 (LICENSE-LUCIDE)
+gpui-kit-assets 0.13.0+sharex.2 (LICENSE-LUCIDE)
 ================================================================================
 
 ISC License
