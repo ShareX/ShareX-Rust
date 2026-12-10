@@ -980,7 +980,7 @@ fn figures_bounds(figures: &[Figure]) -> Option<tiny_skia::Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sharex_annotate::{Editor, EditorOptions, EditorTool, Modifiers};
+    use sharex_annotate::{ArrowStyle, Editor, EditorOptions, EditorTool, Modifiers};
     use tiny_skia::PixmapPaint;
 
     #[test]
@@ -1136,8 +1136,14 @@ mod tests {
                         let channels = |p: &tiny_skia::PremultipliedColorU8| [p.red(), p.green(), p.blue(), p.alpha()];
                         let diffs: Vec<u8> = whole.pixels().iter().zip(banded.pixels()).map(|(x, y)| channels(x).iter().zip(channels(y)).map(|(a, b)| a.abs_diff(b)).max().unwrap_or(0)).collect();
                         let (apart, differ) = (diffs.iter().max().copied().unwrap_or(0), diffs.iter().filter(|&&d| d > 0).count());
-                        // Measured: at most 128 of 500K pixels, one level apart, and none at 100% with a 2x zoom.
-                        assert!(apart <= 1 && differ <= 200, "zoom {zoom}, view {view:?}, ellipse {ellipse}, {quality:?}: {differ} pixels up to {apart} levels apart");
+                        // Which pixels come out a level apart depends on where the bands start, and so on the machine:
+                        // `par_bands` makes up to two bands for each of the pool's min(cores, 6) threads, fewer for a
+                        // small fill. Measured on x86 with 1 to 6 threads: at most 1,070 of the target's 990K pixels,
+                        // never more than one level apart, and none at 100% with a 2x zoom, where the pattern's
+                        // transform is exact; arm64 with 3 threads gave the same 1,070. A band's pattern 1/256 pixel off
+                        // still stays within a level but makes 229K pixels differ, so the count is what catches it.
+                        let limit = if view == Transform::identity() && zoom == 2.0 { 0 } else { 5_000 };
+                        assert!(apart <= 1 && differ <= limit, "zoom {zoom}, view {view:?}, ellipse {ellipse}, {quality:?}: {differ} pixels up to {apart} levels apart");
                     }
                 }
             }
@@ -1354,6 +1360,36 @@ mod tests {
         }
         // 1x moves 1 to 3, 1.5x moves 2 and 3, the recolor and the last frame.
         assert!(SHADOW_HITS.get() - hits_before >= 7, "{} cache hits", SHADOW_HITS.get() - hits_before);
+    }
+
+    /// An arrow whose style changes between frames, drawn by a renderer that holds the strokes and shadows of the
+    /// styles before, has the shadow of its new style: the arrow's own body blurred, at 100% and at 200% (#1590).
+    #[test]
+    fn an_arrow_switched_to_another_style_has_the_shadow_of_that_style() {
+        let mut e = Editor::new(RgbaImage::new(400, 300), EditorOptions::default());
+        e.options.shadow = true;
+        e.set_tool(EditorTool::Arrow);
+        e.press(Point::new(60.0, 150.0), Modifiers::default());
+        e.drag(Point::new(190.0, 150.0), Modifiers::default());
+        e.release(Point::new(190.0, 150.0), Modifiers::default());
+        let mut a = e.document.annotations[0].clone();
+        assert!(a.shadow.is_some());
+        for view in [View::identity(), View { transform: Transform::from_scale(2.0, 2.0), scale: 2.0 }] {
+            let mut r = Renderer::new();
+            for style in [ArrowStyle::Classic, ArrowStyle::Line, ArrowStyle::Modern, ArrowStyle::Line, ArrowStyle::Double, ArrowStyle::Basic, ArrowStyle::Line] {
+                if let Kind::Arrow { style: s, .. } = &mut a.kind {
+                    *s = style;
+                }
+                // The whole image at the view's scale, so the arrow and its shadow are never cut.
+                let mut expected = Pixmap::new((400.0 * view.scale) as u32, (300.0 * view.scale) as u32).unwrap();
+                expected.fill(Color::WHITE);
+                let mut actual = expected.clone();
+                whole_target_shadow(&mut Renderer::new(), &mut expected, &e, &a, view);
+                r.draw(&mut actual, &e.document, [&a], view, &|_| 0.0);
+                let differ = expected.pixels().iter().zip(actual.pixels()).filter(|(x, y)| x != y).count();
+                assert_eq!(differ, 0, "{style:?} at scale {}: {differ} pixels differ", view.scale);
+            }
+        }
     }
 
     #[test]
