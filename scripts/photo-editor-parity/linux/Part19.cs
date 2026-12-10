@@ -4,7 +4,9 @@
 // skew and faux italic turn hinting off. The cases use fonts an Ubuntu desktop has (DejaVu, Liberation, Ubuntu,
 // Nimbus); a case whose family the machine lacks, or has in another version, is skipped by the Rust test
 // (`glyphs_render_as_csharp_on_linux` in crates/sharex-photo-editor/tests/layers.rs). glyphs_linux_cases.txt holds the
-// same fields as Part16's glyphs_cases.txt, then the face Skia drew with (family name and head revision).
+// same fields as Part16's glyphs_cases.txt, then the face Skia drew with: its family name, head revision and a hash of
+// its tables (FaceFingerprint, which tells a Bold Italic file from a Bold face slanted by fontconfig when both are the
+// same family and revision, #1738).
 using System.Text;
 using ShareX.PhotoEditor.Core;
 using SkiaSharp;
@@ -156,11 +158,45 @@ static class Part19
                 Bits(t.FontSize), ((uint)t.Color).ToString("x8"), t.AntiAlias.ToString(), Bits(t.Tracking), t.Vertical ? "1" : "0",
                 string.Join(",", t.Transform.Values.Select(Bits)), Bits(t.Position.X), Bits(t.Position.Y),
                 Bits(m.Ascent), Bits(m.Descent), Bits(font.MeasureText(t.Text)), text,
-                font.Typeface.FamilyName, Revision(font.Typeface),
+                font.Typeface.FamilyName, Revision(font.Typeface), FaceFingerprint(font.Typeface),
             ];
             sb.Append(string.Join('\t', fields)).Append('\n');
         }
         File.WriteAllText(Path.Combine(output, "glyphs_linux_cases.txt"), sb.ToString());
+    }
+
+    /// <summary>A hash of the face's tables as sixteen hex digits, or "-": the 64-bit FNV-1a hash of each table's tag
+    /// and length (big-endian) and then its bytes, in the order of their tags, leaving out FFTM and DSIG and zeroing
+    /// checkSumAdjustment, created and modified in head and bhed, so that two builds of one font hash alike;
+    /// `Font::face_fingerprint` in the Rust core.</summary>
+    static string FaceFingerprint(SKTypeface typeface)
+    {
+        ulong hash = 0xcbf29ce484222325;
+        void Add(ReadOnlySpan<byte> bytes)
+        {
+            foreach (byte b in bytes)
+                hash = (hash ^ b) * 0x100000001b3;
+        }
+        Span<byte> be = stackalloc byte[4];
+        uint[] tags = typeface.GetTableTags();
+        if (tags.Length == 0) return "-";
+        foreach (uint tag in tags.Order())
+        {
+            if (tag is 0x4646544d or 0x44534947) continue; // FFTM, DSIG
+            if (!typeface.TryGetTableData(tag, out byte[] data)) return "-";
+            if (tag is 0x68656164 or 0x62686564) // head, bhed
+            {
+                data = (byte[])data.Clone();
+                if (data.Length >= 12) data.AsSpan(8, 4).Clear();
+                if (data.Length >= 36) data.AsSpan(20, 16).Clear();
+            }
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(be, tag);
+            Add(be);
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(be, (uint)data.Length);
+            Add(be);
+            Add(data);
+        }
+        return hash.ToString("x16");
     }
 
     /// <summary>The face's `head.fontRevision` as eight hex digits, or "-".</summary>

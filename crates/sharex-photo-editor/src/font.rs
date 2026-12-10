@@ -13,7 +13,7 @@ use std::path::Path as FilePath;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use cosmic_text::fontdb::{self, Database, Family, Query, Source, Stretch, Style, Weight};
-use cosmic_text::ttf_parser::{Face, GlyphId, OutlineBuilder, Tag};
+use cosmic_text::ttf_parser::{Face, GlyphId, OutlineBuilder, RawFace, Tag};
 use tiny_skia::{Path, PathBuilder, Stroke};
 
 use crate::geometry::Point;
@@ -374,6 +374,29 @@ fn glyph_path_cache() -> &'static Mutex<HashMap<GlyphPathKey, Option<Arc<Path>>>
     CACHE.get_or_init(Default::default)
 }
 
+/// The 64-bit FNV-1a hash of a face's tables, each as its tag and length (big-endian) and then its bytes, in the order
+/// of their tags, leaving out `FFTM` and `DSIG` and zeroing `checkSumAdjustment`, `created` and `modified` in `head` and
+/// `bhed`. `scripts/photo-editor-parity/linux/Part19.cs` computes it the same way for the face C# drew with.
+fn face_fingerprint(mut tables: Vec<(u32, &[u8])>) -> u64 {
+    const HASH: u64 = 0xcbf2_9ce4_8422_2325;
+    let fnv = |h: u64, bytes: &[u8]| bytes.iter().fold(h, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    tables.sort_by_key(|&(tag, _)| tag);
+    tables.into_iter().filter(|&(tag, _)| !matches!(&tag.to_be_bytes(), b"FFTM" | b"DSIG")).fold(HASH, |h, (tag, data)| {
+        let h = fnv(fnv(h, &tag.to_be_bytes()), &(data.len() as u32).to_be_bytes());
+        if matches!(&tag.to_be_bytes(), b"head" | b"bhed") {
+            let mut data = data.to_vec();
+            for range in [8..12, 20..36] {
+                if let Some(bytes) = data.get_mut(range) {
+                    bytes.fill(0);
+                }
+            }
+            fnv(h, &data)
+        } else {
+            fnv(h, data)
+        }
+    })
+}
+
 fn face_bytes(id: fontdb::ID) -> Option<FaceBytes> {
     static CACHE: OnceLock<Mutex<FaceByteCache<FaceSourceKey>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(FaceByteCache::new(MAX_FACE_CACHE_ENTRIES, MAX_FACE_CACHE_BYTES, MAX_FACE_CACHE_SINGLE_BYTES)));
@@ -428,6 +451,22 @@ impl Font {
             Some(u32::from_be_bytes(head.get(4..8)?.try_into().ok()?))
         })
         .flatten()
+    }
+
+    /// A hash of the face this font draws with, to tell faces apart where the family name and `head` revision don't:
+    /// a distribution's Bold Italic file and its Bold face slanted by fontconfig are both "DejaVu Serif" 2.37 (#1738).
+    /// It covers the face's own tables (not the rest of a collection) and leaves out what only records when the file
+    /// was built, so two builds of one font hash alike: `FFTM` (FontForge's timestamps), `DSIG`, and the checksum and
+    /// dates in `head` (or `bhed`). `None` without a face.
+    pub fn face_fingerprint(&self) -> Option<u64> {
+        let (bytes, index) = face_bytes(self.face?)?;
+        let raw = RawFace::parse(&bytes, index).ok()?;
+        let tables: Vec<(u32, &[u8])> = raw
+            .table_records
+            .into_iter()
+            .filter_map(|r| Some((u32::from_be_bytes(r.tag.to_bytes()), raw.data.get(r.offset as usize..)?.get(..r.length as usize)?)))
+            .collect();
+        Some(face_fingerprint(tables))
     }
 
     pub(crate) fn with_face<R>(&self, f: impl FnOnce(&Face) -> R) -> Option<R> {
@@ -948,6 +987,34 @@ fn push_reversed(pb: &mut PathBuilder, path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn face_fingerprint_ignores_build_stamps_only() {
+        let head = |stamp: u8| {
+            let mut head = vec![0u8; 54];
+            head[4..8].copy_from_slice(&0x0002_5eb8u32.to_be_bytes());
+            head[8..12].fill(stamp);
+            head[20..36].fill(stamp);
+            head
+        };
+        let (glyf, fftm) = (vec![1u8, 2, 3], vec![9u8; 28]);
+        let tag = |t: &[u8; 4]| u32::from_be_bytes(*t);
+        let built = |stamp: u8, glyf: &[u8]| {
+            // The table directory's order doesn't count, nor do FontForge's or the checksum's and dates' bytes.
+            let (head, fftm) = (head(stamp), vec![stamp; 28]);
+            face_fingerprint(vec![(tag(b"glyf"), glyf), (tag(b"head"), &head), (tag(b"FFTM"), &fftm)])
+        };
+        assert_eq!(built(1, &glyf), built(2, &glyf));
+        assert_eq!(built(1, &glyf), face_fingerprint(vec![(tag(b"head"), &head(3)), (tag(b"glyf"), &glyf)]));
+        assert_ne!(built(1, &glyf), built(1, &[1, 2, 4]));
+        let mut revised = head(1);
+        revised[7] = 0xb9;
+        assert_ne!(built(1, &glyf), face_fingerprint(vec![(tag(b"glyf"), &glyf), (tag(b"head"), &revised), (tag(b"FFTM"), &fftm)]));
+        // FNV-1a 64 of nothing (no tables) is its offset basis; of the bytes "glyf", 0, 0, 0, 0 a fixed value the C#
+        // generator gives too.
+        assert_eq!(face_fingerprint(Vec::new()), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(face_fingerprint(vec![(tag(b"glyf"), &[])]), 0x2892_0870_f3cd_b5e9);
+    }
 
     #[test]
     fn macos_private_families_are_not_listed() {
