@@ -631,6 +631,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_screen_read_waits_only_while_a_menu_just_closed() {
+        let closed = Instant::now();
+        // No menu closed for an item: a hotkey reads the screen at once.
+        assert_eq!(left_to_wait(None, closed), None);
+        // From the menu's item it waits for the rest of the time the menu may take to go.
+        assert_eq!(left_to_wait(Some(closed), closed), Some(MENU_GONE));
+        assert_eq!(left_to_wait(Some(closed), closed + MENU_GONE / 3), Some(MENU_GONE - MENU_GONE / 3));
+        // Once it has gone there is nothing to wait for, so a later hotkey is not slower.
+        assert_eq!(left_to_wait(Some(closed), closed + MENU_GONE), None);
+        assert_eq!(left_to_wait(Some(closed), closed + MENU_GONE * 10), None);
+    }
+
+    #[test]
     fn the_first_item_is_past_any_separators() {
         let capture = || FlyoutEntry::parent("Capture", "", |_| Vec::new());
         assert_eq!(first_item(&[capture(), FlyoutEntry::Separator]), Some(0));
