@@ -1251,7 +1251,8 @@ pub fn maybe_rename_recording(path: PathBuf, custom_file_name: &str) -> PathBuf 
         .parent()
         .unwrap_or_else(|| Path::new(""))
         .join(format!("{trimmed}{ext}"));
-    match std::fs::rename(&path, &target) {
+    // `FileHelpers.RenameFile`: `File.Move`, which fails instead of replacing a file of that name.
+    match sharex_core::sys::rename_no_replace(&path, &target) {
         Ok(()) => target,
         Err(e) => {
             log::warn!(
@@ -1643,6 +1644,12 @@ mod tests {
         assert_eq!(renamed, dir.join("renamed-clip.mp4"));
         assert!(renamed.is_file());
         assert!(!orig.exists());
+        // A name another file has keeps the recording's name and leaves that file alone (`File.Move` throws).
+        std::fs::write(dir.join("other.mp4"), b"other").unwrap();
+        let kept = maybe_rename_recording(renamed.clone(), "other");
+        assert_eq!(kept, renamed);
+        assert_eq!(std::fs::read(dir.join("other.mp4")).unwrap(), b"other");
+        assert_eq!(std::fs::read(&renamed).unwrap(), b"data");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
