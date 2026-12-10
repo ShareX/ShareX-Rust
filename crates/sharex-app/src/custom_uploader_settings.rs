@@ -362,6 +362,20 @@ pub(crate) fn initial_selection(count: usize, image_selected: i32) -> Option<usi
     (count > 0).then(|| (image_selected.max(0) as usize).min(count - 1))
 }
 
+/// The data, file name and input of a test upload (`RunTestAsync`): the ShareX logo, the `text` of the Text upload
+/// dialog, or the ShareX website to shorten or share. `None` for an empty text, which cancels the test.
+fn test_sample(kind: Dest, text: Option<String>) -> Option<(Option<Arc<[u8]>>, &'static str, String)> {
+    const LOGO: &[u8] = include_bytes!("../../../legacy/ShareX.HelpersLib/Resources/ShareX_Logo.png");
+    Some(match kind {
+        k if k == Dest::TextUploader => {
+            let text = text.filter(|t| !t.is_empty())?;
+            (Some(Arc::from(text.as_bytes())), "Test.txt", text)
+        }
+        k if k == Dest::URLShortener || k == Dest::URLSharingService => (None, "", "https://getsharex.com".into()),
+        _ => (Some(Arc::from(LOGO)), "Test.png", String::new()),
+    })
+}
+
 fn uploaders(cx: &App) -> &Vec<CustomUploaderItem> {
     &AppState::get(cx).uploaders.custom_uploaders_list
 }
@@ -698,29 +712,42 @@ impl CustomUploaderSettings {
         Some((selected, item))
     }
 
-    /// Uploads a sample with the selected uploader of a kind (`TestAsync`): the ShareX logo, a text, or the
-    /// ShareX website to shorten.
+    /// A Test button: a text uploader asks for the text first, in the Text upload dialog holding the sample, and
+    /// uploads only when it is confirmed (`OnTestTextClick`).
     fn test(&mut self, kind: Dest, window: &mut Window, cx: &mut Context<Self>) {
+        if kind != Dest::TextUploader {
+            return self.run_test(kind, None, window, cx);
+        }
+        if Self::prepare_test(self.testing, &AppState::get(cx).uploaders.clone(), kind, cx).is_none() {
+            return;
+        }
+        let this = cx.weak_entity();
+        let handle = window.window_handle();
+        let sample = tr(m::CustomUploaderSettingsWindow_TextUploadSample).to_string();
+        crate::upload_dialogs::ask_upload_text(sample, move |text, cx| {
+            let Some(text) = text else { return };
+            let _ = handle.update(cx, |_, window, cx| this.update(cx, |this, cx| this.run_test(kind, Some(text), window, cx)));
+        }, cx);
+    }
+
+    /// Uploads a sample with the selected uploader of a kind (`TestAsync`); `text` is what a text uploader sends.
+    fn run_test(&mut self, kind: Dest, text: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let config = AppState::get(cx).uploaders.clone();
         // The test upload is a real request, so it goes through the proxy like any other.
         let proxy = crate::upload::job_proxy(&AppState::get(cx).config);
         let Some((selected, item)) = Self::prepare_test(self.testing, &config, kind, cx) else { return };
-        self.testing = true;
         self.select(Some(selected as usize), window, cx);
+        let Some((data, file_name, input)) = test_sample(kind, text) else {
+            self.status = tr(m::CustomUploaderSettingsWindow_TestCancelled).into();
+            cx.notify();
+            return;
+        };
+        self.testing = true;
         self.status = tr(m::CustomUploaderSettingsWindow_Testing).replace("{0}", &item.display_name());
         // The prompts of a real upload: `{inputbox:...}` and `{select:...}` ask, `{outputbox:...}` shows (#1597).
         let interaction: Arc<dyn Interaction> = Arc::new(crate::upload_dialogs::AppInteraction::new(cx));
         let task = sharex_ui::large_stack::spawn("custom-uploader-test", move || {
             let job = Job { proxy, ..Default::default() };
-            const LOGO: &[u8] = include_bytes!("../../../legacy/ShareX.HelpersLib/Resources/ShareX_Logo.png");
-            let (data, file_name, input): (Option<Arc<[u8]>>, &str, String) = match kind {
-                k if k == Dest::TextUploader => {
-                    let text = tr(m::CustomUploaderSettingsWindow_TextUploadSample).to_string();
-                    (Some(Arc::from(text.as_bytes())), "Test.txt", text)
-                }
-                k if k == Dest::URLShortener || k == Dest::URLSharingService => (None, "", "https://getsharex.com".into()),
-                _ => (Some(Arc::from(LOGO)), "Test.png", String::new()),
-            };
             let mut temp = sharex_uploaders::UploadersConfig::default();
             temp.custom_uploaders_list.push(item);
             sharex_uploaders::services::custom(&job, &temp, kind, 0, data, file_name, &input, &interaction)
