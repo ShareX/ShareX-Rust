@@ -2887,15 +2887,18 @@ mod tests {
         transparent.put_pixel(0, 0, TRANSPARENT);
         for image in [solid(3, 2, RED), transparent] {
             for depth in [PngBitDepth::Default, PngBitDepth::Automatic, PngBitDepth::Bit32, PngBitDepth::Bit24] {
-                for level in [0, 1, 9] {
-                    let mut settings = options(ImageConverterOutputFormat::Png);
-                    settings.png_bit_depth = depth;
-                    settings.png_compression_level = level;
-                    let types = png_chunk_types(&encode_to_vec(&image, &settings).unwrap());
-                    assert_eq!(types.first().map(String::as_str), Some("IHDR"));
-                    assert_eq!(types.last().map(String::as_str), Some("IEND"));
-                    for chunk in ["gAMA", "cHRM", "sRGB", "iCCP"] {
-                        assert!(!types.iter().any(|t| t == chunk), "{depth:?} level {level} wrote {chunk}: {types:?}");
+                for filter in (0..6).map(PngFilter::from_index) {
+                    for level in [0, 1, 9] {
+                        let mut settings = options(ImageConverterOutputFormat::Png);
+                        settings.png_bit_depth = depth;
+                        settings.png_filter = filter;
+                        settings.png_compression_level = level;
+                        let types = png_chunk_types(&encode_to_vec(&image, &settings).unwrap());
+                        assert_eq!(types.first().map(String::as_str), Some("IHDR"));
+                        assert_eq!(types.last().map(String::as_str), Some("IEND"));
+                        for chunk in ["gAMA", "cHRM", "sRGB", "iCCP"] {
+                            assert!(!types.iter().any(|t| t == chunk), "{depth:?} {filter:?} level {level} wrote {chunk}: {types:?}");
+                        }
                     }
                 }
             }
