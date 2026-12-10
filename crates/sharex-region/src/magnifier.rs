@@ -37,11 +37,11 @@ struct LayerKey {
     accent: [u8; 4],
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Key {
     center: (i32, i32),
     layers: LayerKey,
-    image: usize,
+    image: sharex_render::ImageKey,
 }
 
 impl Magnifier {
@@ -56,7 +56,8 @@ impl Magnifier {
         scale: f32,
         stale: &mut Vec<Arc<RenderImage>>,
     ) -> Option<(Arc<RenderImage>, Size<Pixels>)> {
-        let count = normalize_count(options.magnifier_pixel_count, options.magnifier_size, scale);
+        // The count the mouse wheel steps from (`selection`), so a zoom step always shows.
+        let count = crate::selection::normalize_magnifier_pixel_count(options.magnifier_pixel_count as i32, options.magnifier_size, scale);
         let layer_key = LayerKey {
             size: options.magnifier_size,
             count,
@@ -64,7 +65,7 @@ impl Magnifier {
             scale_bits: scale.to_bits(),
             accent: [accent.r, accent.g, accent.b, accent.a],
         };
-        let key = Key { center, layers: layer_key, image: Arc::as_ptr(image) as usize };
+        let key = Key { center, layers: layer_key, image: sharex_render::ImageKey::of(image) };
         if let Some((k, img, sz)) = &self.cache {
             if *k == key {
                 return Some((img.clone(), *sz));
@@ -82,20 +83,6 @@ impl Magnifier {
         }
         Some((rendered, logical))
     }
-}
-
-/// `NormalizeMagnifierPixelCount`: odd, within 3..35 and leaving at least 3 physical pixels per cell.
-fn normalize_count(requested: u32, magnifier_size: u32, scale: f32) -> u32 {
-    let size = magnifier_size.clamp(50, 500) as f32;
-    let mut maximum = ((size * scale / 3.0).floor() as u32).clamp(3, 35);
-    if maximum % 2 == 0 {
-        maximum -= 1;
-    }
-    let mut count = requested.clamp(3, maximum);
-    if count % 2 == 0 {
-        count = if count < maximum { count + 1 } else { count - 1 };
-    }
-    count
 }
 
 /// The `count` x `count` source pixels around `center`, clamped at the image edges, premultiplied RGBA.
@@ -368,14 +355,6 @@ mod tests {
                 println!("size {size} scale {scale} square {square}: {:?} a move", t.elapsed() / n as u32);
             }
         }
-    }
-
-    #[test]
-    fn counts_are_odd_and_bounded() {
-        assert_eq!(normalize_count(15, 150, 1.0), 15);
-        assert_eq!(normalize_count(16, 150, 1.0), 17);
-        assert_eq!(normalize_count(99, 150, 1.0), 35);
-        assert_eq!(normalize_count(35, 50, 1.0), 15);
     }
 
     #[test]

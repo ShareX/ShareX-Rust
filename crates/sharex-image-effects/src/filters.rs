@@ -784,6 +784,9 @@ fn add_reflection(image: &RgbaImage, percentage: i32, max_alpha: i32, min_alpha:
 /// points), nearest sampling, no antialiasing.
 fn add_skew(image: &RgbaImage, x: i32, y: i32) -> RgbaImage {
     let (w, h) = (image.width() as i32, image.height() as i32);
+    // In i64 first, as `manipulations::add_skew` does: `w + x.abs()` wraps for a Skew size near `i32::MAX`, and
+    // Reflection's Skew size has no limit.
+    crate::check_size(w as i64 + (x as i64).abs(), h as i64 + (y as i64).abs());
     let mut result = canvas(w + x.abs(), h + y.abs());
     let (start_x, start_y) = (-x.min(0), -y.min(0));
     let (end_x, end_y) = (x.max(0), y.max(0));
@@ -1138,6 +1141,16 @@ mod tests {
 
     fn opaque(w: u32, h: u32) -> RgbaImage {
         RgbaImage::from_fn(w, h, |x, y| image::Rgba([(x * 7 % 256) as u8, (y * 5 % 256) as u8, 90, 255]))
+    }
+
+    #[test]
+    fn a_reflection_skew_too_large_for_an_image_fails_instead_of_wrapping() {
+        let image = opaque(4, 4);
+        for skew in [i32::MAX, i32::MIN] {
+            let r = std::panic::catch_unwind(|| draw_reflection(&image, 20, 255, 0, 0, true, skew));
+            let message = r.err().and_then(|e| e.downcast::<String>().ok()).map(|s| *s).unwrap_or_default();
+            assert!(message.contains("too large"), "{skew}: {message}");
+        }
     }
 
     #[test]

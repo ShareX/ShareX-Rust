@@ -160,7 +160,6 @@ fn dynamic_items(dynamic: Dynamic, editor: &PhotoEditorWindow, view: &WeakEntity
             let mut items: Vec<FlyoutEntry> = editor
                 .menu_recent
                 .iter()
-                .cloned()
                 .map(|path| {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     let open = path.clone();

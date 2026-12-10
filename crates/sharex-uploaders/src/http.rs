@@ -52,6 +52,14 @@ pub struct Job {
     pub early_url: Option<EarlyUrlFn>,
 }
 
+impl Job {
+    /// The job for a request whose progress isn't the upload's (a chunk, the calls before and after): the same cancel
+    /// flag and proxy, no progress, no known hosts and no early URL.
+    pub fn without_progress(&self) -> Job {
+        Job { progress: None, cancel: self.cancel.clone(), proxy: self.proxy.clone(), known_hosts: None, early_url: None }
+    }
+}
+
 impl Default for Job {
     fn default() -> Self {
         Self { progress: None, cancel: Arc::new(AtomicBool::new(false)), proxy: None, known_hosts: None, early_url: None }
@@ -880,7 +888,30 @@ struct Client {
     relay: Option<Arc<TlsProxyRelay>>,
 }
 
+/// The agent for a request. Agents are kept, one per proxy, redirect rule and deadline, so their connection pools
+/// carry a connection from one request to the next (the chunks of one upload, the calls after it), as `HttpClient`
+/// does in the C# app. An https proxy's relay belongs to its agent, so that agent is made for each request.
 fn agent(proxy_url: Option<&str>, follow: bool, timeout: Option<Duration>) -> anyhow::Result<Client> {
+    type Key = (Option<String>, bool, Option<Duration>);
+    static AGENTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<Key, ureq::Agent>>> = std::sync::OnceLock::new();
+    let agents = AGENTS.get_or_init(Default::default);
+    let key: Key = (proxy_url.map(str::to_string), follow, timeout);
+    if let Some(agent) = agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
+        return Ok(Client { agent: agent.clone(), relay: None });
+    }
+    let client = new_agent(proxy_url, follow, timeout)?;
+    if client.relay.is_none() {
+        let mut agents = agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A few kinds of request at most; the bound only guards against an unexpected mix of deadlines.
+        if agents.len() >= 32 {
+            agents.clear();
+        }
+        agents.insert(key, client.agent.clone());
+    }
+    Ok(client)
+}
+
+fn new_agent(proxy_url: Option<&str>, follow: bool, timeout: Option<Duration>) -> anyhow::Result<Client> {
     let mut builder = ureq::AgentBuilder::new().user_agent(&format!("ShareX/{}", sharex_core::settings::SHAREX_VERSION));
     if let Some(timeout) = timeout {
         // ureq's overall deadline: connecting, redirects and reading the body all count against it.
@@ -1293,8 +1324,13 @@ fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)],
         text: String::new(),
         bytes: Vec::new(),
     };
+    // One byte past the limit tells a longer response from one that fits, which would otherwise be parsed cut short.
+    const MAX_RESPONSE: u64 = 64 * 1024 * 1024;
     let mut bytes = Vec::new();
-    response.into_reader().take(64 * 1024 * 1024).read_to_end(&mut bytes)?;
+    response.into_reader().take(MAX_RESPONSE + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_RESPONSE {
+        anyhow::bail!("Response exceeds maximum allowed size of {MAX_RESPONSE} bytes.");
+    }
     let text = String::from_utf8_lossy(&bytes).into_owned();
     Ok(ResponseInfo { text, bytes, ..info })
 }

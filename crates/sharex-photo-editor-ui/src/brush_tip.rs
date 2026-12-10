@@ -26,7 +26,8 @@ pub(crate) fn render(preset: &BrushPreset, size: f32, scale: f32) -> Option<Pixm
     let mut pixmap = Pixmap::new(side as u32, side as u32)?;
     let raw = tip_diameter(preset, size) * scale;
     let (d, h) = (raw.ceil(), (raw * preset.roundness.clamp(0.2, 1.0)).ceil());
-    let (x, y) = (round_half_even((side - d) / 2.0), round_half_even((side - h) / 2.0));
+    // `Math.Round`: halves go to the even neighbour.
+    let (x, y) = (((side - d) / 2.0).round_ties_even(), ((side - h) / 2.0).round_ties_even());
     // `CornerRadius(diameter / 2)` from the unrounded diameter (1 for a square tip).
     let radius = if preset.shape == BrushTipShape::Square { scale } else { raw / 2.0 };
     // Skia scales both radii by the same factor until they fit the box.
@@ -53,11 +54,6 @@ pub(crate) fn render(preset: &BrushPreset, size: f32, scale: f32) -> Option<Pixm
     Some(pixmap)
 }
 
-/// .NET's `Math.Round`: halves go to the even neighbour.
-fn round_half_even(v: f32) -> f32 {
-    let r = v.round();
-    if (v - v.trunc()).abs() == 0.5 && r % 2.0 != 0.0 { r - v.signum() } else { r }
-}
 
 fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     if r <= 0.0 {

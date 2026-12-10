@@ -245,7 +245,9 @@ impl RecordWindowGeometry {
         }
     }
 
-    /// Recomputes the capture region for a moved window origin (`ScreenRecordWindow.RecordingRegion`).
+    /// Recomputes the capture region for a moved window origin (`ScreenRecordWindow.RecordingRegion`). The tests check
+    /// the window geometry against it.
+    #[cfg(test)]
     pub fn region_for_origin(&self, origin_px: (i32, i32), capture_size: (u32, u32)) -> PixelRect {
         PixelRect::new(
             origin_px.0 + self.frame_left_px + BORDER_PIXELS,
@@ -269,7 +271,6 @@ pub struct RecordControlState {
     pub abort_confirmation_visible: bool,
     pub show_timer: bool,
     pub show_button_labels: bool,
-    pub restart_requested: bool,
     pub is_countdown: bool,
     pub countdown: Duration,
     pub elapsed_accumulated: Duration,
@@ -291,7 +292,6 @@ impl RecordControlState {
             abort_confirmation_visible: false,
             show_timer: true,
             show_button_labels: true,
-            restart_requested: false,
             is_countdown: false,
             countdown: Duration::ZERO,
             elapsed_accumulated: Duration::ZERO,
@@ -440,7 +440,6 @@ impl RecordControlState {
         }
         let stop_active = self.status == ScreenRecordingStatus::Recording
             || (self.use_in_process_pause && self.status == ScreenRecordingStatus::Paused);
-        self.restart_requested = true;
         self.abort_confirmation_visible = false;
         self.status = ScreenRecordingStatus::Waiting;
         self.is_countdown = false;
@@ -451,10 +450,6 @@ impl RecordControlState {
             RecordControlAction::Restart { stop_active },
             RecordControlAction::WakeGate,
         ]
-    }
-
-    pub fn consume_restart_request(&mut self) -> bool {
-        std::mem::take(&mut self.restart_requested)
     }
 
     pub fn start_countdown(&mut self, duration: Duration, now: Instant) {
@@ -1582,7 +1577,7 @@ mod tests {
         state.cancel_abort();
         assert!(!state.abort_confirmation_visible);
 
-        // Restart sets restart flag and returns to Waiting.
+        // Restart asks the manager to restart and returns to Waiting.
         assert_eq!(
             state.restart(),
             vec![
@@ -1591,8 +1586,6 @@ mod tests {
             ]
         );
         assert_eq!(state.status, ScreenRecordingStatus::Waiting);
-        assert!(state.consume_restart_request());
-        assert!(!state.consume_restart_request());
 
         // Confirming abort stops and marks Aborted.
         assert_eq!(
