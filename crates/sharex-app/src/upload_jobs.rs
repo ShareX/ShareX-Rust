@@ -44,9 +44,17 @@ fn add_task(file_name: String, file_path: Option<PathBuf>, kind: DataKind, image
 /// `WorkerTask.CreateFileUploaderTask`: uploads a file, named by the name pattern when `FileUploadUseNamePattern`.
 pub fn upload_file(path: PathBuf, task: TaskSettings, cx: &mut App) {
     if path.is_dir() {
-        let mut files = Vec::new();
-        collect_files(&path, &mut files);
-        upload_files(files, task, cx);
+        // The folder is walked off the UI thread: it can hold thousands of files.
+        let walking = cx.background_executor().spawn(async move {
+            let mut files = Vec::new();
+            collect_files(&path, &mut files);
+            files
+        });
+        cx.spawn(async move |cx| {
+            let files = walking.await;
+            cx.update(|cx| upload_files(files, task, cx));
+        })
+        .detach();
         return;
     }
     if !path.is_file() {
@@ -54,14 +62,28 @@ pub fn upload_file(path: PathBuf, task: TaskSettings, cx: &mut App) {
     }
     // `CreateFileUploaderTask`: with `ProcessImagesDuringFileUpload`, an image file runs as a capture would
     // (`TaskJob.Job`), its after capture tasks and image settings and all, named as the file unless the name pattern is on.
-    if task.advanced().process_images_during_file_upload
-        && find_data_type(&path, &task) == DataKind::Image
-        && let Some(image) = sharex_tools::image_converter::load_image(&path)
-    {
-        let name = (!task.upload().file_upload_use_name_pattern).then(|| path.file_stem().map(|s| s.to_string_lossy().into_owned())).flatten();
-        crate::tasks::run_file_image_task(image, task, name, cx);
+    // Decoded off the UI thread; a file that doesn't decode is uploaded as a file.
+    if task.advanced().process_images_during_file_upload && find_data_type(&path, &task) == DataKind::Image {
+        let source = path.clone();
+        let decoding = sharex_ui::large_stack::spawn_opt("file-upload-decode", move || sharex_tools::image_converter::load_image(&source));
+        cx.spawn(async move |cx| {
+            let image = decoding.await;
+            cx.update(|cx| match image {
+                Some(image) => {
+                    let name = (!task.upload().file_upload_use_name_pattern).then(|| path.file_stem().map(|s| s.to_string_lossy().into_owned())).flatten();
+                    crate::tasks::run_file_image_task(image, task, name, cx);
+                }
+                None => upload_file_unprocessed(path, task, cx),
+            });
+        })
+        .detach();
         return;
     }
+    upload_file_unprocessed(path, task, cx);
+}
+
+/// [`upload_file`] for a file that isn't processed as an image: the file jobs, then the upload.
+fn upload_file_unprocessed(path: PathBuf, task: TaskSettings, cx: &mut App) {
     // `UseAfterCaptureTasksDuringFileUpload`: the file jobs (actions, copy, open folder, analyze, QR) first.
     if task.advanced().use_after_capture_tasks_during_file_upload {
         let original = path.clone();
