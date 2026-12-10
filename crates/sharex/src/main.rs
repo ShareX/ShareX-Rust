@@ -444,15 +444,16 @@ fn guard_record(target: &str, level: log::Level, message: &str) -> Option<String
     Some(message.to_string())
 }
 
-/// GPUI's vsync thread on Windows (`begin_vsync_thread`, gpui-fast-windows 0.1.22 `platform.rs` lines 518 and 538)
-/// walks its window handles until the UI thread drops a destroyed window from the list, so a close can log
-/// "Invalid window handle" from `PostMessageW` and `RedrawWindow` there, once or once a vsync. It is harmless, and the
-/// fix belongs in GPUI (#1208); only those two lines are dropped, so the same error from anywhere else still shows.
-/// After a GPUI update the version no longer matches and nothing is dropped.
+/// GPUI's vsync thread on Windows (`begin_vsync_thread`) walks its window handles until the UI thread drops a destroyed
+/// window from the list, so a close can log "Invalid window handle" from `PostMessageW` and `RedrawWindow` there, once or
+/// once a vsync. It is harmless, and the fix belongs in GPUI (#1208); only those two lines are dropped, so the same error
+/// from anywhere else still shows. The crate is ShareX's copy in the GPUI Fast fork (`Cargo.toml`), whose manifest builds
+/// the source two folders up, so that `..` is part of the file name Rust records: `crates/gpui_windows/src/platform.rs`
+/// lines 517 and 537. After a fork update that moves them, nothing is dropped.
 fn is_gpui_vsync_noise(file: Option<&str>, line: Option<u32>, message: &str) -> bool {
     let Some(file) = file else { return false };
     let file = file.replace('\\', "/");
-    file.contains("gpui-fast-windows-0.1.22/") && file.ends_with("/src/platform.rs") && matches!(line, Some(518 | 538)) && message.contains("Invalid window handle")
+    file.ends_with("/sharex/gpui-fast-windows/../../crates/gpui_windows/src/platform.rs") && matches!(line, Some(517 | 537)) && message.contains("Invalid window handle")
 }
 
 /// GPUI's error for an activation change it reports to a window it has already removed ("handling active status
@@ -634,17 +635,19 @@ mod tests {
 
     #[test]
     fn only_gpuis_two_vsync_lines_are_dropped() {
-        let file = r"C:\Users\a\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\gpui-fast-windows-0.1.22\src\platform.rs";
+        // As the compiler records it for the fork's copy: Cargo's checkout, the package's folder, then its `..` to the source.
+        let file = r"C:\Users\a\.cargo\git\checkouts\gpui-fast-8f7c0c5b1187de47\fc72cf9\sharex\gpui-fast-windows\../../crates/gpui_windows/src\platform.rs";
         let message = "Invalid window handle. (0x80070578)";
-        assert!(super::is_gpui_vsync_noise(Some(file), Some(518), message));
-        assert!(super::is_gpui_vsync_noise(Some(&file.replace('\\', "/")), Some(538), message));
-        // Another line of the same file, another file, another message or another GPUI version still logs.
+        assert!(super::is_gpui_vsync_noise(Some(file), Some(517), message));
+        assert!(super::is_gpui_vsync_noise(Some(&file.replace('\\', "/")), Some(537), message));
+        // Another line of the same file, another file, another message or another crate still logs.
         assert!(!super::is_gpui_vsync_noise(Some(file), Some(303), message));
-        assert!(!super::is_gpui_vsync_noise(Some(&file.replace("platform.rs", "events.rs")), Some(518), message));
-        assert!(!super::is_gpui_vsync_noise(Some(file), Some(518), "Access is denied."));
-        assert!(!super::is_gpui_vsync_noise(Some(&file.replace("0.1.22", "0.1.23")), Some(518), message));
-        assert!(!super::is_gpui_vsync_noise(Some(&file.replace("gpui-fast-windows-0.1.22", "gpui-pre-windows-0.3.15")), Some(480), message));
-        assert!(!super::is_gpui_vsync_noise(None, Some(518), message));
+        assert!(!super::is_gpui_vsync_noise(Some(&file.replace("platform.rs", "events.rs")), Some(517), message));
+        assert!(!super::is_gpui_vsync_noise(Some(file), Some(517), "Access is denied."));
+        let registry = r"C:\Users\a\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\gpui-fast-windows-0.1.22\src\platform.rs";
+        assert!(!super::is_gpui_vsync_noise(Some(registry), Some(517), message));
+        assert!(!super::is_gpui_vsync_noise(Some(&registry.replace("gpui-fast-windows-0.1.22", "gpui-pre-windows-0.3.15")), Some(480), message));
+        assert!(!super::is_gpui_vsync_noise(None, Some(517), message));
     }
 
     #[test]
