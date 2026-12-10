@@ -624,6 +624,16 @@ mod tests {
         assert_eq!(parse_hex("#GGGGGG"), None);
     }
 
+    /// D250: ten recent colors in a row of their own under the palette (C# shows five beside the eyedropper).
+    #[test]
+    fn the_popup_shows_ten_recent_colors_under_the_palette() {
+        let shown = RECENT_SHOWN;
+        assert_eq!(shown, 10);
+        // The row fits the popup's width, as the palette's rows of ten do.
+        let row = shown as f32 * SWATCH + (shown - 1) as f32 * 4.0;
+        assert!(row <= WIDTH, "{row}");
+    }
+
     #[test]
     fn recent_colors_move_to_front_and_are_capped() {
         let mut colors = Vec::new();
