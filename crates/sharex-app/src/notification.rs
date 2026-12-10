@@ -1644,7 +1644,7 @@ pub struct NotificationWindow {
     drag: sharex_ui::file_drag::Gesture,
     /// The notification this one replaces, closed once this one has drawn.
     replaces: Option<WindowHandle<NotificationWindow>>,
-    /// Whether a frame of the toast has reached the screen; presses before that are ignored.
+    /// Whether GPUI has presented a frame of the toast; presses before that are ignored.
     first_frame: FirstFrame,
     /// The last press on the card came before the first frame, so its release runs nothing.
     press_ignored: bool,
