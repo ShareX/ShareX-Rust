@@ -2579,6 +2579,7 @@ mod tests {
         // draws nothing.
         view.update(cx, |v, cx| {
             v.editor.set_tool(EditorTool::Select);
+            v.editor.select(None);
             cx.notify();
         });
         cx.simulate_resize(size(px(1280.0), px(800.0)));
