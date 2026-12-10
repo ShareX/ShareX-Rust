@@ -376,14 +376,23 @@ fn glyph_path_cache() -> &'static Mutex<HashMap<GlyphPathKey, Option<Arc<Path>>>
 
 /// The 64-bit FNV-1a hash of a face's tables, each as its tag and length (big-endian) and then its bytes, in the order
 /// of their tags, leaving out `FFTM` and `DSIG` and zeroing `checkSumAdjustment`, `created` and `modified` in `head` and
-/// `bhed`. `scripts/photo-editor-parity/linux/Part19.cs` computes it the same way for the face C# drew with.
-fn face_fingerprint(mut tables: Vec<(u32, &[u8])>) -> u64 {
+/// `bhed`. A tag the directory lists twice counts once, with its first table. `None` (C#'s "-") where no table is
+/// left or one can't be read: empty, or past the end of the file (`TryGetTableData` fails then).
+/// `scripts/photo-editor-parity/linux/Part19.cs` computes it the same way for the face C# drew with.
+fn face_fingerprint(mut tables: Vec<(u32, Option<&[u8]>)>) -> Option<u64> {
     const HASH: u64 = 0xcbf2_9ce4_8422_2325;
     let fnv = |h: u64, bytes: &[u8]| bytes.iter().fold(h, |h, &b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    tables.retain(|&(tag, _)| !matches!(&tag.to_be_bytes(), b"FFTM" | b"DSIG"));
+    // Stable, so the first of a repeated tag stays first.
     tables.sort_by_key(|&(tag, _)| tag);
-    tables.into_iter().filter(|&(tag, _)| !matches!(&tag.to_be_bytes(), b"FFTM" | b"DSIG")).fold(HASH, |h, (tag, data)| {
+    tables.dedup_by_key(|&mut (tag, _)| tag);
+    if tables.is_empty() {
+        return None;
+    }
+    tables.into_iter().try_fold(HASH, |h, (tag, data)| {
+        let data = data.filter(|d| !d.is_empty())?;
         let h = fnv(fnv(h, &tag.to_be_bytes()), &(data.len() as u32).to_be_bytes());
-        if matches!(&tag.to_be_bytes(), b"head" | b"bhed") {
+        Some(if matches!(&tag.to_be_bytes(), b"head" | b"bhed") {
             let mut data = data.to_vec();
             for range in [8..12, 20..36] {
                 if let Some(bytes) = data.get_mut(range) {
@@ -393,7 +402,7 @@ fn face_fingerprint(mut tables: Vec<(u32, &[u8])>) -> u64 {
             fnv(h, &data)
         } else {
             fnv(h, data)
-        }
+        })
     })
 }
 
@@ -457,16 +466,16 @@ impl Font {
     /// a distribution's Bold Italic file and its Bold face slanted by fontconfig are both "DejaVu Serif" 2.37 (#1738).
     /// It covers the face's own tables (not the rest of a collection) and leaves out what only records when the file
     /// was built, so two builds of one font hash alike: `FFTM` (FontForge's timestamps), `DSIG`, and the checksum and
-    /// dates in `head` (or `bhed`). `None` without a face.
+    /// dates in `head` (or `bhed`). `None` without a face, or with a table that can't be read.
     pub fn face_fingerprint(&self) -> Option<u64> {
         let (bytes, index) = face_bytes(self.face?)?;
         let raw = RawFace::parse(&bytes, index).ok()?;
-        let tables: Vec<(u32, &[u8])> = raw
+        let tables: Vec<(u32, Option<&[u8]>)> = raw
             .table_records
             .into_iter()
-            .filter_map(|r| Some((u32::from_be_bytes(r.tag.to_bytes()), raw.data.get(r.offset as usize..)?.get(..r.length as usize)?)))
+            .map(|r| (u32::from_be_bytes(r.tag.to_bytes()), raw.data.get(r.offset as usize..).and_then(|d| d.get(..r.length as usize))))
             .collect();
-        Some(face_fingerprint(tables))
+        face_fingerprint(tables)
     }
 
     pub(crate) fn with_face<R>(&self, f: impl FnOnce(&Face) -> R) -> Option<R> {
@@ -1002,18 +1011,26 @@ mod tests {
         let built = |stamp: u8, glyf: &[u8]| {
             // The table directory's order doesn't count, nor do FontForge's or the checksum's and dates' bytes.
             let (head, fftm) = (head(stamp), vec![stamp; 28]);
-            face_fingerprint(vec![(tag(b"glyf"), glyf), (tag(b"head"), &head), (tag(b"FFTM"), &fftm)])
+            face_fingerprint(vec![(tag(b"glyf"), Some(glyf)), (tag(b"head"), Some(&head)), (tag(b"FFTM"), Some(&fftm))])
         };
+        assert!(built(1, &glyf).is_some());
         assert_eq!(built(1, &glyf), built(2, &glyf));
-        assert_eq!(built(1, &glyf), face_fingerprint(vec![(tag(b"head"), &head(3)), (tag(b"glyf"), &glyf)]));
+        assert_eq!(built(1, &glyf), face_fingerprint(vec![(tag(b"head"), Some(&head(3))), (tag(b"glyf"), Some(&glyf))]));
         assert_ne!(built(1, &glyf), built(1, &[1, 2, 4]));
         let mut revised = head(1);
         revised[7] = 0xb9;
-        assert_ne!(built(1, &glyf), face_fingerprint(vec![(tag(b"glyf"), &glyf), (tag(b"head"), &revised), (tag(b"FFTM"), &fftm)]));
-        // FNV-1a 64 of nothing (no tables) is its offset basis; of the bytes "glyf", 0, 0, 0, 0 a fixed value the C#
-        // generator gives too.
-        assert_eq!(face_fingerprint(Vec::new()), 0xcbf2_9ce4_8422_2325);
-        assert_eq!(face_fingerprint(vec![(tag(b"glyf"), &[])]), 0x2892_0870_f3cd_b5e9);
+        let revised = face_fingerprint(vec![(tag(b"glyf"), Some(&glyf)), (tag(b"head"), Some(&revised)), (tag(b"FFTM"), Some(&fftm))]);
+        assert_ne!(built(1, &glyf), revised);
+        // A repeated tag counts once, with its first table.
+        let repeated = face_fingerprint(vec![(tag(b"glyf"), Some(&glyf)), (tag(b"head"), Some(&head(1))), (tag(b"glyf"), Some(&[5]))]);
+        assert_eq!(built(1, &glyf), repeated);
+        // Where C# writes "-": no table left, an empty one, or one past the end of the file.
+        assert_eq!(face_fingerprint(Vec::new()), None);
+        assert_eq!(face_fingerprint(vec![(tag(b"FFTM"), Some(&fftm))]), None);
+        assert_eq!(face_fingerprint(vec![(tag(b"glyf"), Some(&glyf)), (tag(b"loca"), Some(&[]))]), None);
+        assert_eq!(face_fingerprint(vec![(tag(b"glyf"), Some(&glyf)), (tag(b"loca"), None)]), None);
+        // FNV-1a 64 of the bytes "glyf", 0, 0, 0, 1, 7, worked out apart from this code.
+        assert_eq!(face_fingerprint(vec![(tag(b"glyf"), Some(&[7]))]), Some(0xbdd6_d5ee_4689_2f43));
     }
 
     #[test]

@@ -167,8 +167,9 @@ static class Part19
 
     /// <summary>A hash of the face's tables as sixteen hex digits, or "-": the 64-bit FNV-1a hash of each table's tag
     /// and length (big-endian) and then its bytes, in the order of their tags, leaving out FFTM and DSIG and zeroing
-    /// checkSumAdjustment, created and modified in head and bhed, so that two builds of one font hash alike;
-    /// `Font::face_fingerprint` in the Rust core.</summary>
+    /// checkSumAdjustment, created and modified in head and bhed, so that two builds of one font hash alike. A tag listed
+    /// twice counts once (FreeType reads its first table). "-" where no table is left or one can't be read (an empty
+    /// table, or a face that isn't sfnt). `Font::face_fingerprint` in the Rust core.</summary>
     static string FaceFingerprint(SKTypeface typeface)
     {
         ulong hash = 0xcbf29ce484222325;
@@ -178,12 +179,13 @@ static class Part19
                 hash = (hash ^ b) * 0x100000001b3;
         }
         Span<byte> be = stackalloc byte[4];
-        uint[] tags = typeface.GetTableTags();
-        if (tags.Length == 0) return "-";
-        foreach (uint tag in tags.Order())
+        // GetTableTags throws where there are none (an empty SKTypeface.Default, a face that isn't sfnt).
+        if (!typeface.TryGetTableTags(out uint[] tags)) return "-";
+        int hashed = 0;
+        foreach (uint tag in tags.Where(t => t is not (0x4646544d or 0x44534947)).Distinct().Order()) // FFTM, DSIG
         {
-            if (tag is 0x4646544d or 0x44534947) continue; // FFTM, DSIG
-            if (!typeface.TryGetTableData(tag, out byte[] data)) return "-";
+            if (!typeface.TryGetTableData(tag, out byte[] data) || data.Length == 0) return "-";
+            hashed++;
             if (tag is 0x68656164 or 0x62686564) // head, bhed
             {
                 data = (byte[])data.Clone();
@@ -196,7 +198,7 @@ static class Part19
             Add(be);
             Add(data);
         }
-        return hash.ToString("x16");
+        return hashed == 0 ? "-" : hash.ToString("x16");
     }
 
     /// <summary>The face's `head.fontRevision` as eight hex digits, or "-".</summary>
