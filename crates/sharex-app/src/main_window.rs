@@ -885,8 +885,8 @@ impl MainWindow {
             })
             .fold(155.0f32, f32::max);
         let mut rows = div().flex().flex_col();
-        for (n, h) in state.hotkeys.hotkeys.iter().filter(|h| h.hotkey_info.is_valid()).enumerate() {
-            let registered = crate::hotkeys::is_registered(&h.hotkey_info, cx);
+        for (n, (index, h)) in state.hotkeys.hotkeys.iter().enumerate().filter(|(_, h)| h.hotkey_info.is_valid()).enumerate() {
+            let registered = crate::hotkeys::is_registered(index, cx);
             rows = rows.child(
                 div()
                     .scaled_border_t(1.0)

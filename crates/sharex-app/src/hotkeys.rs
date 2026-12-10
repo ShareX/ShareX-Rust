@@ -43,15 +43,16 @@ enum BackendState {
         registered: HashMap<u32, usize>,
         /// The registered hotkeys, to unregister them.
         active: Vec<HotKey>,
-        /// Hotkeys that failed to register (taken by another application).
-        failed: Vec<HotkeyInfo>,
+        /// Hotkeys that failed to register (taken by another application), by their index in
+        /// `AppState::hotkeys.hotkeys`: two can have the same keys.
+        failed: Vec<usize>,
     },
     Portal {
         handle: PortalHandle,
         /// Portal shortcut ID -> index in `AppState::hotkeys.hotkeys`.
         by_id: HashMap<String, usize>,
-        /// Hotkeys currently confirmed active by the portal / compositor.
-        registered: Vec<HotkeyInfo>,
+        /// The IDs of the shortcuts the portal / compositor confirmed active.
+        registered: Vec<String>,
     },
     TriggerOnly,
 }
@@ -379,7 +380,7 @@ pub fn register_all(cx: &mut App) {
                     Err(e) => {
                         log::warn!("hotkey {} could not be registered: {e}", info.display());
                         needs_permission |= needs_permission_for(&e);
-                        failed.push(info);
+                        failed.push(index);
                     }
                 }
             }
@@ -421,10 +422,8 @@ pub fn show_failed(cx: &mut App) {
     let hotkeys = &AppState::get(cx).hotkeys.hotkeys;
     let lines: Vec<String> = failed
         .iter()
-        .map(|info| {
-            let task = hotkeys.iter().find(|h| h.hotkey_info == *info).map(|h| h.task_settings.display_name()).unwrap_or_default();
-            format!("[{}] {task}", info.display())
-        })
+        .filter_map(|&index| hotkeys.get(index))
+        .map(|h| format!("[{}] {}", h.hotkey_info.display(), h.task_settings.display_name()))
         .collect();
     use sharex_l10n::{main as m, tr};
     let title = format!("ShareX - {}", tr(m::HotkeyManager_ShowFailedHotkeys_Hotkey_registration_failed));
@@ -459,14 +458,12 @@ pub fn set_disabled(disabled: bool, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Whether a hotkey is registered with the system (the check mark in the hotkey panel).
-pub fn is_registered(info: &HotkeyInfo, cx: &App) -> bool {
+/// Whether the hotkey at `index` of the hotkey settings is registered with the system.
+pub fn is_registered(index: usize, cx: &App) -> bool {
     match cx.try_global::<Hotkeys>() {
         Some(state) => match &state.backend {
-            BackendState::GlobalHotkey { registered, .. } => {
-                to_hotkey(info).is_some_and(|h| registered.contains_key(&h.id()))
-            }
-            BackendState::Portal { registered, .. } => registered.contains(info),
+            BackendState::GlobalHotkey { registered, .. } => registered.values().any(|&i| i == index),
+            BackendState::Portal { by_id, registered, .. } => registered.iter().any(|id| by_id.get(id) == Some(&index)),
             BackendState::TriggerOnly => false,
         },
         None => false,
@@ -561,12 +558,13 @@ pub enum HotkeyStatus {
     NotConfigured,
 }
 
-/// The status of the hotkey `info` of `job`: one left unregistered because hotkeys are disabled is "Not configured", as
+/// The status of the hotkey `info` of `job` at `index` of the hotkey settings: one left unregistered because hotkeys are disabled is "Not configured", as
 /// C# leaves it (`UnregisterHotkey` sets it, and `RegisterHotkey` skips it).
-pub fn status(info: &HotkeyInfo, job: sharex_core::HotkeyType, cx: &App) -> HotkeyStatus {
-    if !info.is_valid() || !registers(job, AppState::get(cx).config.disable_hotkeys) && !is_registered(info, cx) {
+pub fn status(index: usize, info: &HotkeyInfo, job: sharex_core::HotkeyType, cx: &App) -> HotkeyStatus {
+    let registered = is_registered(index, cx);
+    if !info.is_valid() || !registers(job, AppState::get(cx).config.disable_hotkeys) && !registered {
         HotkeyStatus::NotConfigured
-    } else if is_registered(info, cx) {
+    } else if registered {
         HotkeyStatus::Registered
     } else {
         HotkeyStatus::Failed

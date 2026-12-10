@@ -13,7 +13,6 @@ use ashpd::desktop::global_shortcuts::{
 };
 use ashpd::desktop::{CreateSessionOptions, Session};
 use futures_lite::StreamExt;
-use sharex_core::HotkeyInfo;
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -343,7 +342,7 @@ fn sync_registered_state(
     portal_bound_triggers: &HashMap<String, String>,
     mut hypr: Option<&mut HyprIpc>,
     registered_app_id: Option<&str>,
-) -> Vec<HotkeyInfo> {
+) -> Vec<String> {
     let mut registered = Vec::new();
     let needs_hypr_sync = specs.iter().any(|s| {
         portal_bound_triggers.get(&s.id).is_none_or(|t| t.trim().is_empty())
@@ -363,7 +362,7 @@ fn sync_registered_state(
     for spec in specs {
         let portal_trigger = portal_bound_triggers.get(&spec.id).map(|s| s.trim()).unwrap_or("");
         if !portal_trigger.is_empty() {
-            registered.push(spec.info);
+            registered.push(spec.id.clone());
             continue;
         }
         let Some(h) = hypr.as_deref_mut() else {
@@ -396,7 +395,7 @@ fn sync_registered_state(
             // Replaced above.
             HyprKeyState::LeftBehind => {}
             HyprKeyState::AlreadyBoundToUs => {
-                registered.push(spec.info);
+                registered.push(spec.id.clone());
             }
             HyprKeyState::TakenByOther => {
                 log::warn!(
@@ -416,7 +415,7 @@ fn sync_registered_state(
                         arg: target,
                         description: desc,
                     });
-                    registered.push(spec.info);
+                    registered.push(spec.id.clone());
                 }
             }
         }
@@ -583,6 +582,7 @@ impl HyprIpc {
 #[cfg(test)]
 mod live_tests {
     use super::*;
+    use sharex_core::HotkeyInfo;
     use sharex_core::input_key::InputKey;
 
     /// Manual live test on a real Hyprland Wayland desktop (`cargo test -p sharex-app --lib live_portal_and_hyprland_sync -- --ignored --nocapture`).
@@ -607,7 +607,7 @@ mod live_tests {
 
         let evt = futures_lite::future::block_on(events.recv()).expect("status event 1");
         eprintln!("event 1: {evt:?}");
-        assert_eq!(evt, PortalEvent::StatusUpdated { registered: vec![f12] });
+        assert_eq!(evt, PortalEvent::StatusUpdated { registered: vec!["sharex-test-live".into()] });
 
         let binds = hypr.query_binds();
         let gs = hypr.query_globalshortcuts();
@@ -636,7 +636,7 @@ mod live_tests {
 
         let evt2 = futures_lite::future::block_on(events.recv()).expect("status event 2");
         eprintln!("event 2: {evt2:?}");
-        assert_eq!(evt2, PortalEvent::StatusUpdated { registered: vec![f11] });
+        assert_eq!(evt2, PortalEvent::StatusUpdated { registered: vec!["sharex-test-live".into()] });
 
         let binds2 = hypr.query_binds();
         assert!(!binds2.iter().any(|b| b.modmask == modmask && b.key.eq_ignore_ascii_case("F12") && b.dispatcher.contains("global")));
