@@ -19,7 +19,7 @@ use gpui::{
     canvas, div, img, point, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, DispatchPhase,
     FontWeight, Global, ImageSource, InteractiveElement, IntoElement, MouseButton, MouseMoveEvent, ParentElement, Pixels,
     Point, Render, RenderImage, SharedString, Size, StatefulInteractiveElement, Styled, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    WeakEntity, WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 use sharex_core::settings::task::{NotificationActionButton, TaskSettingsGeneral};
 use sharex_core::{ContentAlignment, ToastClickAction, ToastWindowMonitor};
@@ -452,6 +452,52 @@ impl TooltipClock {
         }
         self.shown
     }
+}
+
+/// Whether GPUI has presented a frame of the toast, so that a press on it counts (#1498). Its window takes clicks from the
+/// moment it is shown, but a window that has drawn nothing yet looks like the desktop or whatever is under it (on macOS
+/// a toast once stayed blank over the Actions toolbar, and the next click meant for the toolbar ran the toast's click
+/// action). The first render happens as the window opens, without presenting it; GPUI presents a frame only from a
+/// frame request of the platform, and runs the next-frame callbacks at the start of that request, before presenting.
+/// So the toast counts as drawn at the second frame request, which comes after the first one was presented.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FirstFrame {
+    /// The next-frame callback was asked for.
+    requested: bool,
+    /// The frame requests seen, up to [`Self::FRAMES`].
+    frames: u8,
+}
+
+impl FirstFrame {
+    /// The frame requests before the toast counts as drawn.
+    const FRAMES: u8 = 2;
+
+    /// A render: whether to ask for a next-frame callback, which calls [`Self::frame_requested`]. Asked for once.
+    pub fn rendered(&mut self) -> bool {
+        let ask = !self.requested && !self.takes_clicks();
+        self.requested |= ask;
+        ask
+    }
+
+    /// The platform asked for a frame: whether to ask for the next one's callback too.
+    pub fn frame_requested(&mut self) -> bool {
+        self.frames = (self.frames + 1).min(Self::FRAMES);
+        !self.takes_clicks()
+    }
+
+    /// Whether a press on the toast counts.
+    pub fn takes_clicks(&self) -> bool {
+        self.frames >= Self::FRAMES
+    }
+}
+
+/// Calls [`FirstFrame::frame_requested`] on the toast's next frame requests until it counts as drawn.
+fn watch_first_frame(view: WeakEntity<NotificationWindow>, window: &Window) {
+    window.on_next_frame(move |window, cx| {
+        if view.update(cx, |this, _| this.first_frame.frame_requested()).unwrap_or(false) {
+            watch_first_frame(view, window);
+        }
+    });
 }
 
 /// Where the tooltip of `size` for the hover button at `button` (card pixels, `button_size` square) goes in the toast
@@ -1598,6 +1644,10 @@ pub struct NotificationWindow {
     drag: sharex_ui::file_drag::Gesture,
     /// The notification this one replaces, closed once this one has drawn.
     replaces: Option<WindowHandle<NotificationWindow>>,
+    /// Whether GPUI has presented a frame of the toast; presses before that are ignored.
+    first_frame: FirstFrame,
+    /// The last press on the card came before the first frame, so its release runs nothing.
+    press_ignored: bool,
     closed: bool,
 }
 
@@ -1623,6 +1673,8 @@ impl NotificationWindow {
             pressed: None,
             drag: Default::default(),
             replaces: None,
+            first_frame: FirstFrame::default(),
+            press_ignored: false,
             closed: false,
         }
     }
@@ -1731,6 +1783,14 @@ impl NotificationWindow {
         // A press on a hover button reaches the card after the button, and is not a click on the card
         // (`OnActionButtonPointerPressed`), nor the start of a drag.
         let on_button = std::mem::take(&mut self.button_pressed);
+        // A press on a toast that has drawn nothing yet is no click, on the card or a button, and no drag (#1498).
+        self.press_ignored = !self.first_frame.takes_clicks();
+        if self.press_ignored {
+            self.pressed = None;
+            self.held_button = None;
+            self.drag.cancel();
+            return;
+        }
         self.pressed = (!on_button).then_some(button);
         if button == MouseButton::Left && !on_button {
             self.drag.press(position);
@@ -1857,6 +1917,10 @@ impl NotificationWindow {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.held_button = None;
+                        if this.press_ignored {
+                            cx.notify();
+                            return;
+                        }
                         this.run_and_close(action, dismiss, window, cx);
                     }))
                     .into_any_element()
@@ -2052,6 +2116,9 @@ impl NotificationWindow {
 impl Render for NotificationWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
+        if self.first_frame.rendered() {
+            watch_first_frame(cx.entity().downgrade(), window);
+        }
         if let Some(previous) = self.replaces.take() {
             cx.defer(move |cx| {
                 close_window(previous, cx);
@@ -2141,6 +2208,27 @@ mod tests {
         // The review's example: a 2x MacBook and a 1x screen to its right; external point 1612 reads as pixel 3224.
         let external = grid_scale("macos", 3840, 1920.0, 1.0);
         assert_eq!(1512.0 + (3224 - 3024) as f32 / external, 1612.0);
+    }
+
+    /// #1498: a toast takes no click until the platform has asked for a second frame, the first having been presented
+    /// before it; the callback is asked for once however often the toast renders.
+    #[test]
+    fn a_toast_takes_clicks_only_once_a_frame_was_presented() {
+        let mut f = FirstFrame::default();
+        assert!(!f.takes_clicks());
+        assert!(f.rendered());
+        // Renders before the platform's next frame (hover changes, the clock) ask for nothing more.
+        assert!(!f.rendered());
+        // The first frame request runs the callback before it presents: ask for the next one.
+        assert!(f.frame_requested());
+        assert!(!f.takes_clicks());
+        assert!(!f.rendered());
+        // The second comes after the first frame was presented.
+        assert!(!f.frame_requested());
+        assert!(f.takes_clicks());
+        assert!(!f.rendered());
+        assert!(!f.frame_requested());
+        assert!(f.takes_clicks());
     }
 
     fn general() -> TaskSettingsGeneral {
