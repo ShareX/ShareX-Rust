@@ -209,16 +209,30 @@ pub fn set_modeless_owner(window: &mut Window, owner: Owner) {
     attach(window, owner, false);
 }
 
-/// Before ShareX hides `window` without closing it (to the tray, or out of a screenshot): on macOS, where hiding is a
-/// minimise, takes its [`set_modeless_owner`] dialogs off it so they stay on screen, as a window shown with C#'s
-/// `Show(owner)` does when Windows hides its owner, and puts them back on it when it comes out of the Dock
-/// (`super::macos_window::release_modeless_dialogs`). On Windows it does nothing, as hiding the owner leaves them
-/// shown; on Linux, where hiding is a minimise too, it does nothing yet, so a window manager that iconifies a transient
-/// dialog with its owner takes them along.
+/// Before ShareX hides `window` without closing it (to the tray, or out of a screenshot), which on macOS and Linux is a
+/// minimise: takes its [`set_modeless_owner`] dialogs off it so they stay on screen, as a window shown with C#'s
+/// `Show(owner)` does when Windows hides its owner. On macOS they go back on it when it comes out of the Dock
+/// (`super::macos_window::release_modeless_dialogs`). On X11, where window managers that iconify a transient window
+/// with its owner (openbox, xfwm4, metacity) took them along (#1618), `WM_TRANSIENT_FOR` comes off until
+/// [`restore_modeless_dialogs`] (`super::x11::release_modeless_dialogs`). On Windows it does nothing, as hiding the owner
+/// leaves them shown, and on Wayland ShareX gives a window no owner.
 pub fn release_modeless_dialogs(window: &Window) {
     #[cfg(target_os = "macos")]
     super::macos_window::release_modeless_dialogs(window);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    super::x11::release_modeless_dialogs(window);
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "freebsd")))]
+    let _ = window;
+}
+
+/// Puts the dialogs [`release_modeless_dialogs`] took off `window` back on it once it is shown again: call it when the
+/// window becomes active, however it came back. On X11 they are its transient windows again, in front of it
+/// (`super::x11::restore_modeless_dialogs`); macOS does this itself when the window comes out of the Dock, and elsewhere
+/// there is nothing to put back.
+pub fn restore_modeless_dialogs(window: &Window) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    super::x11::restore_modeless_dialogs(window);
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     let _ = window;
 }
 
@@ -239,7 +253,7 @@ fn attach(window: &mut Window, owner: Owner, modal: bool) {
         }
     }
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    super::x11::set_owner(window, owner.0);
+    super::x11::set_owner(window, owner.0, !modal);
     #[cfg(target_os = "macos")]
     if !super::macos_window::attach_to_owner(window, owner.0, modal) {
         log::warn!("dialog owner: the window or its owner has no AppKit window");
