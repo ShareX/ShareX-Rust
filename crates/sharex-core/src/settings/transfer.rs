@@ -279,13 +279,15 @@ fn check_package(package: &ImportPackage) -> Result<(), TransferError> {
             return Err(TransferError::NewerVersion { name: name.to_string(), found: found.to_string() });
         }
         // The files this crate knows the shape of: a wrong type for a field refuses the whole import here, not at
-        // the next start.
+        // the next start. Read as the app reads them, so the `null`s a C# file holds are no reason to refuse it.
         match name {
             APPLICATION_CONFIG_NAME => {
-                serde_json::from_value::<ApplicationConfig>(value).map_err(|e| invalid(name, e.to_string()))?;
+                super::parse_value(value, &mut |v| Ok(serde_json::from_value::<ApplicationConfig>(v)?))
+                    .map_err(|e| invalid(name, format!("{e:#}")))?;
             }
             HOTKEYS_CONFIG_NAME => {
-                serde_json::from_value::<HotkeysConfig>(value).map_err(|e| invalid(name, e.to_string()))?;
+                super::parse_value(value, &mut |v| Ok(serde_json::from_value::<HotkeysConfig>(v)?))
+                    .map_err(|e| invalid(name, format!("{e:#}")))?;
             }
             _ => {}
         }
@@ -532,9 +534,21 @@ mod tests {
         assert!(matches!(read(archive(&[(APPLICATION_CONFIG_NAME, &newer)])), Err(TransferError::NewerVersion { .. })));
         // Any of the files counts.
         assert!(matches!(read(archive(&[(APPLICATION_CONFIG_NAME, "{}"), (UPLOADERS_CONFIG_NAME, &newer)])), Err(TransferError::NewerVersion { .. })));
-        for ok in ["", "19.0.2", "22.4.0", "22.3.9"] {
+        for ok in ["", "19.0.2", "22.4.0", "22.3.9", "22.5.0"] {
             read(archive(&[(APPLICATION_CONFIG_NAME, &format!("{{\"ApplicationVersion\":\"{ok}\"}}"))])).unwrap();
         }
+    }
+
+    /// A backup ShareX 22.5 exported: its own version, and the `null`s Json.NET writes for members with no value,
+    /// which the app reads (`settings::parse_value`), so the import takes them too.
+    #[test]
+    fn a_22_5_backup_with_nulls_is_imported() {
+        let app = r#"{"ApplicationVersion":"22.5.0","CustomScreenshotsPath":null,"HiddenTools":null,
+            "DefaultTaskSettings":{"Description":null,"AdvancedSettings":{"TextFormat":null}}}"#;
+        let hotkeys = r#"{"ApplicationVersion":"22.5.0","Hotkeys":[{"HotkeyInfo":{"Hotkey":"PrintScreen, Control","Win":false},
+            "TaskSettings":{"Description":null,"Job":"RectangleRegion"}}]}"#;
+        let package = read(archive(&[(APPLICATION_CONFIG_NAME, app), (HOTKEYS_CONFIG_NAME, hotkeys)])).unwrap();
+        assert!(package.application.is_some() && package.hotkeys.is_some());
     }
 
     #[test]
