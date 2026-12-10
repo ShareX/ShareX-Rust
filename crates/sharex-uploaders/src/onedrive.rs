@@ -170,10 +170,6 @@ fn folder_path(folder_id: &str) -> String {
     }
 }
 
-fn without_progress(job: &Job) -> Job {
-    Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None }
-}
-
 /// Lists child folders inside `folder_id` (or root when empty) (`OneDrive.GetPathInfoAsync`).
 pub fn get_path_info(
     job: &Job,
@@ -325,7 +321,7 @@ pub fn upload_with_segment_size_at(
         return result;
     };
 
-    let meta_job = without_progress(job);
+    let meta_job = job.without_progress();
     let Some(session_url) = create_session(
         &meta_job,
         &mut result.errors,

@@ -374,7 +374,7 @@ pub fn upload_with_oauth_at(
         && !upload.id.is_empty()
         && let Some(oauth) = auth
     {
-        let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None };
+        let meta_job = job.without_progress();
         let _ = set_permissions_at(
             &meta_job,
             &mut result.errors,

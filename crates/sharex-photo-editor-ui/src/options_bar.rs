@@ -131,11 +131,6 @@ fn decimal_fixed(value: f64, decimals: usize) -> String {
     if decimals == 0 { format!("{sign}{int}") } else { format!("{sign}{int}.{frac:0decimals$}") }
 }
 
-/// .NET's `Math.Round`: halves go to the even neighbour.
-fn round_half_even(v: f64) -> f64 {
-    let r = v.round();
-    if (v - v.trunc()).abs() == 0.5 && r % 2.0 != 0.0 { r - v.signum() } else { r }
-}
 
 /// The value a drag of `dx` pixels on a number's label gives (`PointerMoved`): a step per 2 pixels, 1 for ranges over
 /// 200 or else the box's increment, ten times that with Shift.
@@ -144,12 +139,12 @@ pub(crate) fn scrub_value(start: f64, dx: f64, min: f64, max: f64, increment: f6
     if shift {
         step *= 10.0;
     }
-    (start + round_half_even(dx / 2.0) * step).clamp(min, max)
+    (start + (dx / 2.0).round_ties_even() * step).clamp(min, max)
 }
 
 /// A slider's value as the box takes it (`Math.Round(NewValue / increment) * increment`).
 pub(crate) fn slider_step(value: f64, increment: f64) -> f64 {
-    round_half_even(value / increment) * increment
+    (value / increment).round_ties_even() * increment
 }
 
 impl PhotoEditorWindow {

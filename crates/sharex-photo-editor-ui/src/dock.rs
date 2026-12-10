@@ -74,11 +74,6 @@ pub fn is_visible(layout: &[PanelGroupLayout], id: &str) -> bool {
     layout.iter().any(|g| g.panels.iter().any(|p| p == id))
 }
 
-/// `IsPanelShown`: whether the panel is the selected tab of an expanded group, so it is on screen.
-pub fn is_shown(layout: &[PanelGroupLayout], id: &str) -> bool {
-    layout.iter().any(|g| !g.collapsed && g.selected.as_deref() == Some(id))
-}
-
 /// `ShowPanel`: the panel's tab selected and its group expanded; a hidden panel joins the last group.
 pub fn show(layout: &mut Vec<PanelGroupLayout>, id: &str) {
     let index = match layout.iter().position(|g| g.panels.iter().any(|p| p == id)) {
