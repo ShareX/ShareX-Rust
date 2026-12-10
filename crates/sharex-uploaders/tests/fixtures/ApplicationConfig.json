@@ -642,6 +642,8 @@
     "SearchText": "",
     "Favorites": false,
     "HistoryListWidth": 720.0,
+    "PreviewBelowList": false,
+    "HistoryListHeight": 360.0,
     "Columns": null
   },
   "ImageHistorySettings": {
