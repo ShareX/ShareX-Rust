@@ -574,7 +574,6 @@
   },
   "ShowStartScreen": true,
   "ShowIconPackPrompt": true,
-  "CSharpIntegrationTakeoverAsked": false,
   "FileUploadDefaultDirectory": "",
   "NameParserAutoIncrementNumber": 0,
   "FirstTimeMinimizeToTray": true,

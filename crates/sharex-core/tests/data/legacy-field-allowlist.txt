@@ -10,7 +10,6 @@
 #                exception. Fix the struct and remove the entry.
 
 [rust-only]
-ApplicationConfig.CSharpIntegrationTakeoverAsked # Rust only (D269): the first start asked once whether to move the C# app's registrations to this app (#1764)
 HistorySettings.HistoryListHeight # Rust only (D246): the list's height when History shows the preview below it
 HistorySettings.PreviewBelowList # Rust only (D246): History shows the preview below the list instead of beside it
 RegionCaptureOptions.ShowFPS # ShareX 21 key the Avalonia app dropped; Region Capture frame rate display (D055)

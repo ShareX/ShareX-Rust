@@ -2,8 +2,11 @@
 //! startup shortcut, Send To shortcut, Explorer context menus and browser extension host pointing at the C# app, and
 //! this app shows those options as off: C# keeps starting at login and from Explorer, and both apps run and fight over
 //! the hotkeys (D099). So the first start looks for them and, when any of them starts the C# app, asks once whether to
-//! move them here. Nothing changes without a yes; the answer is kept in `CSharpIntegrationTakeoverAsked`, so it is
-//! never asked again, and so is a first start that found nothing. A yes turns on each found option here through the
+//! move them here. Nothing changes without a yes; the answer is kept in `CSharpIntegrationTakeover.json` in the personal
+//! folder, so it is never asked again, and so is a first start that found nothing. Not in `ApplicationConfig.json`:
+//! both apps use the same file in `Documents\ShareX`, and the C# app drops fields it doesn't know whenever it saves,
+//! so the people who answered No and still run the C# app would be asked on every start. A yes turns on each found
+//! option here through the
 //! same calls as the Integration page, which replace the C# app's entry (they share the names and keys), and leaves the
 //! C# app's own files alone.
 //!
@@ -165,25 +168,45 @@ pub fn question(found: &[Registration]) -> MessageBox {
     MessageBox::new(tr(m::IntegrationTakeover_Message).replace("{0}", &list(found)), "ShareX", Buttons::YesNo).icon(Icon::Question)
 }
 
-/// Whether the first start should look: not yet asked, and never in sandbox mode, which must not change the system.
-pub fn should_look(config: &sharex_core::settings::ApplicationConfig, sandbox: bool) -> bool {
-    !config.csharp_integration_takeover_asked && !sandbox
+/// The file in the personal folder that records the answer (Rust only, D269).
+const ANSWER_FILE: &str = "CSharpIntegrationTakeover.json";
+
+/// The answer kept in [`ANSWER_FILE`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Yes,
+    No,
+    /// The first start found nothing to move.
+    NothingFound,
 }
 
-/// The answer is kept, so it is never asked again.
-fn finish(cx: &mut App) {
-    let state = AppState::get_mut(cx);
-    if !state.config.csharp_integration_takeover_asked {
-        state.config.csharp_integration_takeover_asked = true;
-        state.save();
+/// Whether the first start should look: not yet answered in `personal_folder`, and never in sandbox mode, which must
+/// not change the system.
+pub fn should_look(personal_folder: &Path, sandbox: bool) -> bool {
+    !sandbox && !personal_folder.join(ANSWER_FILE).exists()
+}
+
+/// Keeps the answer in `personal_folder`, so it is never asked again.
+pub fn record(personal_folder: &Path, answer: Answer) -> std::io::Result<()> {
+    std::fs::create_dir_all(personal_folder)?;
+    std::fs::write(personal_folder.join(ANSWER_FILE), format!("{{\"Answer\":\"{answer:?}\"}}\n"))
+}
+
+fn finish(answer: Answer, cx: &App) {
+    let folder = AppState::get(cx).paths.personal_folder.clone();
+    if let Err(e) = record(&folder, answer) {
+        log::error!("cannot save the answer to moving the C# app's registrations: {e}");
     }
 }
 
 /// At startup: looks for the C# app's registrations on the first start, and asks once whether to move the ones found
-/// to this app, over the main window when it is open.
+/// to this app, over the main window when it is open. While the icon pack prompt is due it waits for that to close
+/// ([`crate::icon_pack_prompt`] calls this again), so the two don't open at once.
 pub fn offer_once(cx: &mut App) {
     let state = AppState::get(cx);
-    if !should_look(&state.config, state.paths.sandbox) {
+    if !should_look(&state.paths.personal_folder, state.paths.sandbox)
+        || crate::icon_pack_prompt::should_show(&state.config, state.paths.sandbox)
+    {
         return;
     }
     let Some(reads) = crate::sys::csharp_registrations::reads() else { return };
@@ -192,7 +215,7 @@ pub fn offer_once(cx: &mut App) {
     let found = detect(&*reads, &own);
     log::info!("looked for the C# app's registrations in {:?}: {found:?}", started.elapsed());
     if found.is_empty() {
-        finish(cx);
+        finish(Answer::NothingFound, cx);
         return;
     }
     let owner = crate::main_window::handle(cx);
@@ -201,10 +224,10 @@ pub fn offer_once(cx: &mut App) {
         question(&found),
         move |result, _, cx| match result {
             DialogResult::Yes => {
-                finish(cx);
+                finish(Answer::Yes, cx);
                 move_here(&found, cx);
             }
-            DialogResult::No => finish(cx),
+            DialogResult::No => finish(Answer::No, cx),
             // The box went without an answer (ShareX quit): asked again next time.
             _ => {}
         },
@@ -449,16 +472,21 @@ mod tests {
 
     #[test]
     fn asked_once_and_never_in_the_sandbox() {
-        let mut config = sharex_core::settings::ApplicationConfig::default();
-        assert!(should_look(&config, false), "a new settings file looks");
-        assert!(!should_look(&config, true), "never in the sandbox");
-        config.csharp_integration_takeover_asked = true;
-        assert!(!should_look(&config, false));
-        // A C# 22.5 settings file has no such field: it looks, and the answer is saved with the rest.
-        let migrated: sharex_core::settings::ApplicationConfig = serde_json::from_str(r#"{"ShowStartScreen":false}"#).unwrap();
-        assert!(should_look(&migrated, false));
-        let json = serde_json::to_value(&config).unwrap();
-        assert_eq!(json["CSharpIntegrationTakeoverAsked"], true);
+        let folder = std::env::temp_dir().join(format!("sharex csharp takeover {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        assert!(should_look(&folder, false), "a new personal folder looks");
+        assert!(!should_look(&folder, true), "never in the sandbox");
+        for answer in [Answer::Yes, Answer::No, Answer::NothingFound] {
+            record(&folder, answer).unwrap();
+            assert!(!should_look(&folder, false), "{answer:?}");
+            // The C# app rewrites ApplicationConfig.json without the fields it doesn't know; the answer isn't in it.
+            std::fs::write(folder.join("ApplicationConfig.json"), "{}").unwrap();
+            assert!(!should_look(&folder, false), "{answer:?} survives a C# save");
+            let text = std::fs::read_to_string(folder.join(ANSWER_FILE)).unwrap();
+            assert_eq!(serde_json::from_str::<serde_json::Value>(&text).unwrap()["Answer"], format!("{answer:?}"));
+            std::fs::remove_file(folder.join(ANSWER_FILE)).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
