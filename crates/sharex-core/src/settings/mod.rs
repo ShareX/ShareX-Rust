@@ -238,11 +238,17 @@ pub fn parse_value<T>(
     // A read that stopped at a refused `null` may not have reached an unknown name after it (members are read in key
     // order), so the names are also noted while the `null`s are repaired.
     let (result, unknown, repaired) = match first {
-        Err(strict) if unknown.is_empty() => {
-            let (result, unknown) = crate::serde_enum::recording(|| without_refused_nulls_after(value.clone(), strict, parse));
+        Err(strict) => {
+            let (result, more) = crate::serde_enum::recording(|| without_refused_nulls_after(value.clone(), strict, parse));
+            let mut unknown = unknown;
+            for name in more {
+                if !unknown.contains(&name) {
+                    unknown.push(name);
+                }
+            }
             (result, unknown, true)
         }
-        other => (other, unknown, false),
+        ok => (ok, unknown, false),
     };
     if !unknown.is_empty()
         && let Some(value) = without_unknown_names(&value, &unknown, parse)
@@ -751,6 +757,17 @@ mod tests {
         })
         .unwrap();
         assert_eq!((s.shape, s.other_shape, s.inner.unwrap().text.as_str()), (Shape::Circle, Shape::Star, ""));
+        // Different unknown names before and after the refused null.
+        let s: S = parse_value(serde_json::json!({"inner": {"text": null}, "other_shape": "Hexagon", "shape": "Pentagon"}), &mut |v| {
+            Ok(serde_json::from_value(v)?)
+        })
+        .unwrap();
+        assert_eq!((s.shape, s.other_shape), (Shape::Circle, Shape::Star));
+        let s: S = parse_value(serde_json::json!({"inner": {"other_shape": "Hexagon", "text": null}, "shape": "Pentagon"}), &mut |v| {
+            Ok(serde_json::from_value(v)?)
+        })
+        .unwrap();
+        assert_eq!((s.shape, s.inner.unwrap().other_shape), (Shape::Circle, Shape::Star));
 
         // A `[Flags]` member with an unknown flag keeps its default too: a hotkey's after capture tasks.
         let json = serde_json::json!({"Hotkeys": [{"TaskSettings": {"Description": "Mine",
