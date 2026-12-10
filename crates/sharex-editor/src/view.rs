@@ -796,6 +796,21 @@ impl EditorView {
     }
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The exit confirmation answers Y and N wherever focus is (`ConfirmationDialogView.OnTopLevelKeyDown`), with
+        // Shift or no modifier. It answers once: the answer closes it, and a held key's repeats answer nothing.
+        if matches!(self.modal, Some(Modal::ConfirmExit)) {
+            let m = &e.keystroke.modifiers;
+            if !(m.control || m.alt || m.platform || m.function) {
+                let k = &e.keystroke;
+                let answer = crate::overlays::exit_answer_for_key(&k.key, k.key_char.as_deref(), tr(s::ConfirmationDialogView_Yes), tr(s::ConfirmationDialogView_No));
+                if let Some(answer) = answer {
+                    if !e.is_held {
+                        self.answer_exit(answer, window, cx);
+                    }
+                    return;
+                }
+            }
+        }
         // The effect browser and panel: Escape closes or cancels; keys typed into their boxes are not hotkeys.
         if self.effects_key(e.keystroke.key.as_str(), window, cx) || self.effects_typing(window, cx) {
             return;
@@ -2724,6 +2739,53 @@ mod tests {
     fn press_key(cx: &mut VisualTestContext, view: &Entity<EditorView>, key: &'static str) {
         let event = KeyDownEvent { keystroke: gpui::Keystroke::parse(key).unwrap(), is_held: false, prefer_character_input: false };
         view.update_in(cx, |v, window, cx| v.on_key_down(&event, window, cx));
+    }
+
+    fn key(cx: &mut VisualTestContext, view: &Entity<EditorView>, key: &'static str, is_held: bool) {
+        let event = KeyDownEvent { keystroke: gpui::Keystroke::parse(key).unwrap(), is_held, prefer_character_input: false };
+        view.update_in(cx, |v, window, cx| v.on_key_down(&event, window, cx));
+    }
+
+    /// Y answers the unsaved changes prompt with Yes (save, then close) once: the held key's repeats start no second
+    /// save (#1711). Ctrl+Y doesn't answer, and N answers No.
+    #[gpui::test]
+    fn y_and_n_answer_the_exit_confirmation_once(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor(false, cx);
+        let saves = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = saves.clone();
+        let open_prompt = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |v, window, cx| {
+                v.editor.options.show_exit_confirmation = true;
+                v.request_close(window, cx);
+                assert!(matches!(v.modal, Some(Modal::ConfirmExit)));
+            })
+        };
+        view.update(cx, |v, _| {
+            // The host's save fails, so the editor stays open after Yes.
+            v.config.services.save = Some(std::rc::Rc::new(move |_, _, _| {
+                counted.set(counted.get() + 1);
+                None
+            }));
+        });
+        open_prompt(cx);
+        key(cx, &view, "ctrl-y", false);
+        key(cx, &view, "x", false);
+        assert_eq!(saves.get(), 0);
+        assert!(view.update(cx, |v, _| matches!(v.modal, Some(Modal::ConfirmExit))));
+
+        key(cx, &view, "shift-y", false);
+        key(cx, &view, "y", true);
+        key(cx, &view, "y", true);
+        assert_eq!(saves.get(), 1);
+        assert!(view.update(cx, |v, _| v.modal.is_none() && !v.close_confirmed));
+
+        // A repeat that arrives while the prompt is open answers nothing either.
+        open_prompt(cx);
+        key(cx, &view, "n", true);
+        assert!(view.update(cx, |v, _| matches!(v.modal, Some(Modal::ConfirmExit))));
+        key(cx, &view, "n", false);
+        assert_eq!(saves.get(), 1);
+        assert!(view.update(cx, |v, _| v.modal.is_none() && v.close_confirmed));
     }
 
     fn click(cx: &mut VisualTestContext, view: &Entity<EditorView>, x: f32, y: f32) {
