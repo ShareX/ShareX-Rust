@@ -61,9 +61,8 @@ impl Default for CombineOptions {
     }
 }
 
-/// The window's `NumericUpDown` limits for Spacing and Wrap after.
+/// The window's `NumericUpDown` limit for Spacing and for Wrap after, which share it.
 pub const MAX_SPACE: u32 = 1000;
-pub const MAX_WRAP_AFTER: u32 = 1000;
 
 /// Where each image goes: its top-left corner in the output, and the output's size.
 pub fn layout(sizes: &[(u32, u32)], options: &CombineOptions) -> (Vec<(i64, i64)>, (u32, u32)) {
