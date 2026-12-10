@@ -50,7 +50,7 @@ fn fit(source: &RgbaImage, canvas: (u32, u32)) -> Result<RgbaImage> {
     if source.dimensions() == canvas {
         return Ok(source.clone());
     }
-    image_resizer::resize(source, canvas.0, canvas.1, ImageResizeMode::Fit)
+    image_resizer::resize_any_size(source, canvas.0, canvas.1, ImageResizeMode::Fit)
 }
 
 /// `CreatePreviewFrames`: every image fitted to the first one's size, scaled down for the preview.
