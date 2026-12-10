@@ -55,7 +55,7 @@ impl TextMeasure for EngineMeasure {
 /// Caches derived from the source image, reused across frames.
 #[derive(Default)]
 pub struct Renderer {
-    source: Option<(usize, Arc<Pixmap>)>,
+    source: Option<(ImageKey, Arc<Pixmap>)>,
     blurred: HashMap<u32, Arc<Pixmap>>,
     regions: HashMap<(Uuid, u64), Arc<(Pixmap, IntRect)>>,
     /// Pixmaps of image annotations, by image identity.
@@ -173,6 +173,32 @@ impl View {
     }
 }
 
+/// Which `Arc<RgbaImage>` a cache was made from, compared by address. It holds a `Weak`, which keeps the allocation,
+/// so another image can't be given the same address while the key lives: a key made from a bare address could match an
+/// image allocated where a freed one was, and the cache would hand out the freed image's pixels.
+#[derive(Clone, Debug, Default)]
+pub struct ImageKey(std::sync::Weak<RgbaImage>);
+
+impl ImageKey {
+    pub fn of(image: &Arc<RgbaImage>) -> Self {
+        Self(Arc::downgrade(image))
+    }
+}
+
+impl PartialEq for ImageKey {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.0.as_ptr(), other.0.as_ptr())
+    }
+}
+
+impl Eq for ImageKey {}
+
+impl std::hash::Hash for ImageKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::ptr::hash(self.0.as_ptr(), state);
+    }
+}
+
 impl Renderer {
     pub fn new() -> Self {
         Self::default()
@@ -180,7 +206,7 @@ impl Renderer {
 
     /// The source image as a premultiplied pixmap, cached while the image is unchanged.
     pub fn source(&mut self, image: &Arc<RgbaImage>) -> Arc<Pixmap> {
-        let key = Arc::as_ptr(image) as usize;
+        let key = ImageKey::of(image);
         if let Some((k, p)) = &self.source {
             if *k == key {
                 return p.clone();
@@ -956,6 +982,29 @@ mod tests {
     use super::*;
     use sharex_annotate::{Editor, EditorOptions, EditorTool, Modifiers};
     use tiny_skia::PixmapPaint;
+
+    #[test]
+    fn an_image_key_never_matches_an_image_made_after_its_own_was_freed() {
+        let first = Arc::new(RgbaImage::new(2, 2));
+        let key = ImageKey::of(&first);
+        assert_eq!(key, ImageKey::of(&first));
+        drop(first);
+        // The allocator hands freed blocks of the same size out again; the key holds its block.
+        for _ in 0..64 {
+            let other = Arc::new(RgbaImage::new(2, 2));
+            assert_ne!(key, ImageKey::of(&other));
+        }
+    }
+
+    #[test]
+    fn the_source_pixmap_follows_a_replaced_image() {
+        let mut renderer = Renderer::new();
+        let red = Arc::new(RgbaImage::from_pixel(1, 1, image::Rgba([255, 0, 0, 255])));
+        assert_eq!(renderer.source(&red).pixel(0, 0).unwrap().red(), 255);
+        drop(red);
+        let blue = Arc::new(RgbaImage::from_pixel(1, 1, image::Rgba([0, 0, 255, 255])));
+        assert_eq!(renderer.source(&blue).pixel(0, 0).unwrap().blue(), 255);
+    }
 
     #[test]
     fn flatten_draws_rectangle_border() {

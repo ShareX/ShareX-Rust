@@ -638,8 +638,9 @@ fn encode_png<W: Write>(image: &RgbaImage, options: &ConvertOptions, writer: &mu
                 ExtendedColorType::Rgb8,
             )
         }
+        // An opaque capture: converted straight from the borrowed pixels, not through a copy of them.
         PngBitDepth::Automatic if !has_transparency(image) => encoder.write_image(
-            DynamicImage::ImageRgba8(image.clone()).to_rgb8().as_raw(),
+            image::buffer::ConvertBuffer::<image::RgbImage>::convert(image).as_raw(),
             image.width(),
             image.height(),
             ExtendedColorType::Rgb8,

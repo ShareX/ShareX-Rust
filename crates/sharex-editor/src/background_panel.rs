@@ -47,7 +47,7 @@ fn modes() -> Vec<(&'static str, sharex_l10n::Key)> {
 
 /// The frame around the image, kept until the settings, the image or the checkerboard change.
 pub(crate) struct FrameLayers {
-    key: (usize, u64, (Rgba8, Rgba8)),
+    key: (sharex_render::ImageKey, u64, (Rgba8, Rgba8)),
     pub(crate) frame: FramePaint,
 }
 
@@ -219,7 +219,7 @@ pub(crate) struct BackgroundState {
     /// Bumped when a setting changes, so the frame is drawn again.
     version: u64,
     /// The smart padding border of the image, by image identity.
-    insets: Option<(usize, (u32, u32, u32, u32))>,
+    insets: Option<(sharex_render::ImageKey, (u32, u32, u32, u32))>,
     /// The loaded background picture, by path.
     picture: Option<(String, Option<Arc<image::RgbaImage>>)>,
     /// The background picture's GPU tiles, with the picture they were made from, whether they hold it repeated for
@@ -253,10 +253,10 @@ impl EditorView {
 
     /// The smart padding border of the current image, worked out once per image.
     fn smart_insets(&mut self) -> (u32, u32, u32, u32) {
-        let key = Arc::as_ptr(&self.editor.document.image) as usize;
-        if let Some((k, insets)) = self.background.insets {
-            if k == key {
-                return insets;
+        let key = sharex_render::ImageKey::of(&self.editor.document.image);
+        if let Some((k, insets)) = &self.background.insets {
+            if *k == key {
+                return *insets;
             }
         }
         let insets = background::smart_insets(&self.editor.document.image);
@@ -352,7 +352,7 @@ impl EditorView {
             self.release_background_images(true);
             return;
         };
-        let key = (Arc::as_ptr(&self.editor.document.image) as usize, self.background.version, (p.checker_base, p.checker_alt));
+        let key = (sharex_render::ImageKey::of(&self.editor.document.image), self.background.version, (p.checker_base, p.checker_alt));
         if self.background.layers.as_ref().is_some_and(|l| l.key == key) {
             return;
         }

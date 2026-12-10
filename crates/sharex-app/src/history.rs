@@ -24,8 +24,7 @@ fn upload_history_file(path: &std::path::Path, cx: &mut App) {
     crate::upload_jobs::upload_file(path.to_path_buf(), task, cx);
 }
 
-/// The actions `TaskHelpers.OpenHistory` gives both windows. The animated GIF trimmer (TL-32) is not built yet, so its
-/// entry stays hidden, as the windows hide an action that is not given.
+/// The actions `TaskHelpers.OpenHistory` gives both windows. The windows hide an action that is not given.
 fn services(cx: &App) -> HistoryServices {
     let proxy = crate::upload::job_proxy(&AppState::get(cx).config);
     HistoryServices {

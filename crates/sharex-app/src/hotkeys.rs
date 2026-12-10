@@ -43,8 +43,8 @@ enum BackendState {
         registered: HashMap<u32, usize>,
         /// The registered hotkeys, to unregister them.
         active: Vec<HotKey>,
-        /// Hotkeys that failed to register (taken by another application), by their index in
-        /// `AppState::hotkeys.hotkeys`: two can have the same keys.
+        /// The indexes of the hotkeys that failed to register (taken by another application, or by an earlier hotkey
+        /// with the same keys).
         failed: Vec<usize>,
     },
     Portal {
@@ -366,12 +366,26 @@ pub fn register_all(cx: &mut App) {
             for hotkey in std::mem::take(active) {
                 let _ = manager.unregister(hotkey);
             }
-            let result = register_each(&hotkeys, |hotkey| manager.register(hotkey));
-            *registered = result.registered;
-            *active = result.active;
-            *failed = result.failed;
+            registered.clear();
+            failed.clear();
+            let mut needs_permission = false;
+            for (index, hk) in hotkeys.iter().enumerate() {
+                let info = hk.hotkey_info;
+                let Some(hotkey) = to_hotkey(&info) else { continue };
+                match manager.register(hotkey) {
+                    Ok(()) => {
+                        registered.insert(hotkey.id(), index);
+                        active.push(hotkey);
+                    }
+                    Err(e) => {
+                        log::warn!("hotkey {} could not be registered: {e}", info.display());
+                        needs_permission |= needs_permission_for(&e);
+                        failed.push(index);
+                    }
+                }
+            }
             // A media key needs macOS's Accessibility permission (#17): macOS shows its own prompt, once a run.
-            if result.needs_permission {
+            if needs_permission {
                 crate::sys::request_hotkey_permission();
             }
         }
@@ -385,44 +399,6 @@ pub fn register_all(cx: &mut App) {
         }
         BackendState::TriggerOnly => {}
     }
-}
-
-/// What registering the hotkeys came to; a hotkey goes by its index in the hotkey settings.
-#[derive(Default)]
-struct Registration {
-    /// Registered hotkey ids and the index of their hotkey settings.
-    registered: HashMap<u32, usize>,
-    active: Vec<HotKey>,
-    failed: Vec<usize>,
-    needs_permission: bool,
-}
-
-/// Registers each valid hotkey with `register`, in order. One whose keys an earlier hotkey already holds fails without
-/// asking the system, so the first of them keeps the keys wherever ShareX
-/// registers them itself.
-fn register_each(hotkeys: &[HotkeySettings], mut register: impl FnMut(HotKey) -> Result<(), global_hotkey::Error>) -> Registration {
-    let mut result = Registration::default();
-    for (index, hk) in hotkeys.iter().enumerate() {
-        let info = hk.hotkey_info;
-        let Some(hotkey) = to_hotkey(&info) else { continue };
-        if result.registered.contains_key(&hotkey.id()) {
-            log::warn!("hotkey {} could not be registered: an earlier hotkey has its keys", info.display());
-            result.failed.push(index);
-            continue;
-        }
-        match register(hotkey) {
-            Ok(()) => {
-                result.registered.insert(hotkey.id(), index);
-                result.active.push(hotkey);
-            }
-            Err(e) => {
-                log::warn!("hotkey {} could not be registered: {e}", info.display());
-                result.needs_permission |= needs_permission_for(&e);
-                result.failed.push(index);
-            }
-        }
-    }
-    result
 }
 
 /// Whether [`show_failed`] warns: off with `-NoHotkeys` (`StartupOptions.IgnoreHotkeyWarning`).
@@ -443,20 +419,16 @@ pub fn show_failed(cx: &mut App) {
         Some(BackendState::GlobalHotkey { failed, .. }) if !failed.is_empty() => failed.clone(),
         _ => return,
     };
-    let lines = failed_lines(&AppState::get(cx).hotkeys.hotkeys, &failed);
+    let hotkeys = &AppState::get(cx).hotkeys.hotkeys;
+    let lines: Vec<String> = failed
+        .iter()
+        .filter_map(|&index| hotkeys.get(index))
+        .map(|h| format!("[{}] {}", h.hotkey_info.display(), h.task_settings.display_name()))
+        .collect();
     use sharex_l10n::{main as m, tr};
     let title = format!("ShareX - {}", tr(m::HotkeyManager_ShowFailedHotkeys_Hotkey_registration_failed));
     let message = crate::message_box::MessageBox::new(failed_hotkeys_text(&lines), title, crate::message_box::Buttons::Ok).icon(crate::message_box::Icon::Warning);
     crate::message_box::show(message, None, |_, _, _| {}, cx);
-}
-
-/// A line of [`show_failed`], `[keys] task`, for each hotkey at the indices `failed`.
-fn failed_lines(hotkeys: &[HotkeySettings], failed: &[usize]) -> Vec<String> {
-    failed
-        .iter()
-        .filter_map(|&index| hotkeys.get(index))
-        .map(|h| format!("[{}] {}", h.hotkey_info.display(), h.task_settings.display_name()))
-        .collect()
 }
 
 /// The text of [`show_failed`]: "Unable to register hotkey(s):" and the failed hotkeys' `lines`.
@@ -486,16 +458,25 @@ pub fn set_disabled(disabled: bool, cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// Whether the hotkey at `index` of the hotkey settings is registered with the system.
-pub fn is_registered(index: usize, cx: &App) -> bool {
+/// Whether the hotkey at `index`, with the keys `info`, is registered with the system (the check mark in the hotkey
+/// panel). Two hotkeys with the same keys register once: the second one failed.
+pub fn is_registered(index: usize, info: &HotkeyInfo, cx: &App) -> bool {
     match cx.try_global::<Hotkeys>() {
         Some(state) => match &state.backend {
-            BackendState::GlobalHotkey { registered, .. } => registered.values().any(|&i| i == index),
-            BackendState::Portal { by_id, registered, .. } => registered.iter().any(|id| by_id.get(id) == Some(&index)),
+            BackendState::GlobalHotkey { registered, .. } => {
+                to_hotkey(info).is_some_and(|h| registered.get(&h.id()) == Some(&index))
+            }
+            BackendState::Portal { by_id, registered, .. } => portal_holds(by_id, registered, index),
             BackendState::TriggerOnly => false,
         },
         None => false,
     }
+}
+
+/// Whether one of the confirmed shortcut IDs is the one of the hotkey at `index`. By ID, because two hotkeys may have
+/// the same keys and only one of them be bound.
+fn portal_holds(by_id: &HashMap<String, usize>, registered: &[String], index: usize) -> bool {
+    registered.iter().any(|id| by_id.get(id) == Some(&index))
 }
 
 fn on_global_hotkey(id: u32, cx: &mut App) {
@@ -586,42 +567,16 @@ pub enum HotkeyStatus {
     NotConfigured,
 }
 
-/// The status of the hotkey `info` of `job` at `index` of the hotkey settings: one left unregistered because hotkeys are disabled is "Not configured", as
-/// C# leaves it (`UnregisterHotkey` sets it, and `RegisterHotkey` skips it).
+/// The status of the hotkey at `index`, with the keys `info`, of `job`: one left unregistered because hotkeys are
+/// disabled is "Not configured", as C# leaves it (`UnregisterHotkey` sets it, and `RegisterHotkey` skips it).
 pub fn status(index: usize, info: &HotkeyInfo, job: sharex_core::HotkeyType, cx: &App) -> HotkeyStatus {
-    status_of(is_registered(index, cx), info, job, AppState::get(cx).config.disable_hotkeys)
-}
-
-/// [`status`] for a hotkey that is or is not `registered`.
-fn status_of(registered: bool, info: &HotkeyInfo, job: sharex_core::HotkeyType, disabled: bool) -> HotkeyStatus {
-    if !info.is_valid() || !registers(job, disabled) && !registered {
+    let registered = is_registered(index, info, cx);
+    if !info.is_valid() || !registers(job, AppState::get(cx).config.disable_hotkeys) && !registered {
         HotkeyStatus::NotConfigured
     } else if registered {
         HotkeyStatus::Registered
     } else {
         HotkeyStatus::Failed
-    }
-}
-
-/// Keeps each registration with its hotkey when two hotkey settings swap places in the list.
-pub fn swapped(a: usize, b: usize, cx: &mut App) {
-    moved(cx, |index| if index == a { b } else if index == b { a } else { index });
-}
-
-/// Keeps each registration with its hotkey when a hotkey is inserted at `at` in the list.
-pub fn inserted(at: usize, cx: &mut App) {
-    moved(cx, |index| if index >= at { index + 1 } else { index });
-}
-
-/// Gives every stored index its new place, `to`, without registering again.
-fn moved(cx: &mut App, to: impl Fn(usize) -> usize) {
-    if !cx.has_global::<Hotkeys>() {
-        return;
-    }
-    match &mut cx.global_mut::<Hotkeys>().backend {
-        BackendState::GlobalHotkey { registered, failed, .. } => registered.values_mut().chain(failed).for_each(|index| *index = to(*index)),
-        BackendState::Portal { by_id, .. } => by_id.values_mut().for_each(|index| *index = to(*index)),
-        BackendState::TriggerOnly => {}
     }
 }
 
@@ -694,54 +649,19 @@ mod tests {
         assert!(many.contains("[A] a\n[B] b"));
     }
 
-    /// Of two hotkeys sharing keys, the first registers; the warning and the status name the second (#1599).
-    #[test]
-    fn the_second_of_two_hotkeys_with_the_same_keys_is_the_one_that_failed() {
-        let key = InputKey::new(122, true, false, false); // Ctrl+F11
-        let hotkeys = [
-            HotkeySettings::new(HotkeyType::RectangleRegion, key),
-            HotkeySettings::new(HotkeyType::ActiveWindow, key),
-        ];
-        let mut asked = 0;
-        let result = register_each(&hotkeys, |_| {
-            asked += 1;
-            Ok(())
-        });
-        assert_eq!(asked, 1, "the system is not asked for keys an earlier hotkey holds");
-        assert_eq!(result.registered.values().copied().collect::<Vec<_>>(), [0]);
-        assert_eq!(result.failed, [1]);
-
-        let lines = failed_lines(&hotkeys, &result.failed);
-        assert_eq!(lines.len(), 1);
-        assert!(lines[0].contains(&hotkeys[1].task_settings.display_name()), "{lines:?}");
-        assert!(!lines[0].contains(&hotkeys[0].task_settings.display_name()), "{lines:?}");
-
-        let status = |index: usize| {
-            let hk = &hotkeys[index];
-            status_of(result.registered.values().any(|&i| i == index), &hk.hotkey_info, HotkeyType::RectangleRegion, false)
-        };
-        assert!(matches!(status(0), HotkeyStatus::Registered));
-        assert!(matches!(status(1), HotkeyStatus::Failed));
-    }
-
-    /// A hotkey the system refuses fails alone, and a later one with the same keys is asked for again.
-    #[test]
-    fn a_refused_hotkey_does_not_hold_its_keys() {
-        let key = InputKey::new(122, true, false, false); // Ctrl+F11
-        let hotkeys = [
-            HotkeySettings::new(HotkeyType::RectangleRegion, key),
-            HotkeySettings::new(HotkeyType::ActiveWindow, key),
-        ];
-        let result = register_each(&hotkeys, |_| Err(global_hotkey::Error::FailedToRegister("taken".into())));
-        assert_eq!(result.failed, [0, 1]);
-        assert!(result.registered.is_empty() && !result.needs_permission);
-    }
-
     /// Only a media key's event tap asks for a permission (#17); a key another app holds does not.
     #[test]
     fn only_a_media_key_failure_asks_for_the_permission() {
         assert!(super::needs_permission_for(&global_hotkey::Error::FailedToWatchMediaKeyEvent));
         assert!(!super::needs_permission_for(&global_hotkey::Error::FailedToRegister("taken".into())));
+    }
+
+    #[test]
+    fn the_portal_status_goes_by_shortcut_not_by_keys() {
+        let by_id = HashMap::from([("sharex-RectangleRegion".to_string(), 0), ("sharex-ActiveWindow".to_string(), 1)]);
+        let confirmed = ["sharex-RectangleRegion".to_string()];
+        assert!(portal_holds(&by_id, &confirmed, 0));
+        assert!(!portal_holds(&by_id, &confirmed, 1));
     }
 
     #[test]

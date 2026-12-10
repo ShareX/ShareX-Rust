@@ -307,9 +307,11 @@ impl BrushBase {
         // A stroke left from before a tool switch skips a surface an undo has since resized.
         self.with_target(host, |t| if stroke.fits(t) { stroke.line_to(t, target, input.pressure) });
         self.stroke = Some(stroke);
-        self.smoothed = target;
+        let previous = std::mem::replace(&mut self.smoothed, target);
         self.apply_target(host);
-        host.invalidate_canvas(Some(self.dab_rect(target)));
+        // The dabs run from the previous point to this one, so the canvas is redrawn over both ends (what C#'s
+        // `changed.Union(DabRect(_smoothed))` meant to cover): only the dirty area is composited again.
+        host.invalidate_canvas(Some(RectI::union(self.dab_rect(previous), self.dab_rect(target))));
         true
     }
 

@@ -394,7 +394,13 @@ fn run(url: &str, commands: Receiver<Command>, shared: &Arc<Mutex<Shared>>) -> R
                 last_pts = Some(pts);
                 let position = unsafe { engine.GetCurrentTime() };
                 match t.grab(&engine, position) {
-                    Ok(frame) => set(&|s| s.frame = Some(frame.clone())),
+                    // Moved in, not through `set`, whose `Fn` would copy the whole frame each time.
+                    Ok(frame) => {
+                        if let Ok(mut s) = shared.lock() {
+                            s.frame = Some(frame);
+                            s.version += 1;
+                        }
+                    }
                     Err(e) => log::debug!("copying a video frame failed: {e:#}"),
                 }
             }

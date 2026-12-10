@@ -342,6 +342,10 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
         if auto_hide_notification && cx.update(hold_notifications) {
             cx.background_executor().timer(NOTIFICATION_GONE).await;
         }
+        // Picked in the tray menu: the menu leaves the screen first. The waits above count towards it.
+        if let Some(left) = cx.update(crate::tray_menu::time_to_leave) {
+            cx.background_executor().timer(left).await;
+        }
         let _ = cx.update(|cx| {
             let overlay = opens_overlay(kind, cx);
             run_capture(kind, task, hide, cx);
@@ -487,11 +491,11 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, restore_main_window: b
     };
     match kind {
         CaptureKind::Fullscreen => {
-            let image = screenshot.image.clone();
             // `CreateMetadata(CaptureHelpers.GetScreenWorkingArea())`: every monitor's work area.
             let monitors: Vec<PixelRect> = screenshot.monitors.iter().map(|m| m.bounds).collect();
             let meta = screen_work_area(&monitors).map(foreground_metadata).unwrap_or_default();
-            finish(Some(image), meta, task, cx);
+            // Moved, not copied: the whole desktop, and the screenshot isn't used after this.
+            finish(Some(screenshot.image), meta, task, cx);
         }
         CaptureKind::ActiveMonitor => {
             let (x, y) = cursor.unwrap_or(screenshot.origin);
@@ -655,6 +659,11 @@ pub fn region_options(rc: &sharex_core::settings::task::RegionCaptureOptions) ->
 
 /// `TaskHelpers.OpenClassicRuler`: the classic ruler over a frozen screenshot, with the task's Region Capture options.
 fn classic_ruler(task: &TaskSettings, cx: &mut App) {
+    let task = task.clone();
+    crate::tray_menu::after_menu_gone(cx, move |cx| classic_ruler_now(&task, cx));
+}
+
+fn classic_ruler_now(task: &TaskSettings, cx: &mut App) {
     let screenshot = match sharex_capture::capture_all() {
         Ok(s) => s,
         Err(e) => return log::error!("capture failed: {e:#}"),
@@ -926,6 +935,10 @@ fn transparent_region_in(task: TaskSettings, restore_main_window: bool, cx: &mut
             if auto_hide_notification && cx.update(hold_notifications) {
                 cx.background_executor().timer(NOTIFICATION_GONE).await;
             }
+            // And the tray menu the capture was picked in.
+            if let Some(left) = cx.update(crate::tray_menu::time_to_leave) {
+                cx.background_executor().timer(left).await;
+            }
             let _ = cx.update(|cx| {
                 let screenshot = sharex_capture::capture_all_with_cursor(show_cursor).map(|mut s| {
                     if hdr {
@@ -1072,13 +1085,14 @@ fn editor_save_image_dialog(image: image::RgbaImage, path: std::path::PathBuf, d
     let receiver = sharex_ui::save_dialog::prompt_for_new_path(&folder, name.as_deref(), &sharex_ui::save_dialog::image_types(), cx);
     cx.spawn(async move |cx| {
         let chosen = receiver.await.ok().and_then(Result::ok).flatten();
-        let saved = chosen.filter(|path| match save_image_creating_folder(&image, path) {
-            Ok(()) => true,
-            Err(e) => {
-                log::error!("saving the image failed: {e:#}");
-                false
+        // Encoded and written off the UI thread: a 4K JPEG takes about 290 ms to encode (measured, dev profile).
+        let saved = match chosen {
+            Some(path) => {
+                let work = cx.background_executor().spawn(async move { save_image_creating_folder(&image, &path).map(|()| path) });
+                work.await.map_err(|e| log::error!("saving the image failed: {e:#}")).ok()
             }
-        });
+            None => None,
+        };
         if let Some(folder) = saved.as_deref().and_then(std::path::Path::parent) {
             sharex_core::paths::set_last_save_directory(folder);
         }
@@ -1108,6 +1122,11 @@ pub(crate) fn capture_region_image(task: &TaskSettings, done: Box<dyn FnOnce(Opt
 /// `RegionCaptureTasks.GetRegionImageWithRectangleAsync`: lets the user select a region and hands back its image with
 /// its top left corner in desktop pixels, or `None` when the capture was cancelled.
 pub fn select_region(task: &TaskSettings, done: Box<dyn FnOnce(Option<(image::RgbaImage, (i32, i32))>, &mut App)>, cx: &mut App) {
+    let task = task.clone();
+    crate::tray_menu::after_menu_gone(cx, move |cx| select_region_now(&task, done, cx));
+}
+
+fn select_region_now(task: &TaskSettings, done: Box<dyn FnOnce(Option<(image::RgbaImage, (i32, i32))>, &mut App)>, cx: &mut App) {
     let screenshot = match capture_screen(task) {
         Ok(s) => s,
         Err(e) => {

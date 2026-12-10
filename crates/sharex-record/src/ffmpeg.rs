@@ -685,68 +685,57 @@ fn replace_ignore_case(text: &str, needle: &str, replacement: &str) -> String {
     result
 }
 
-/// Splits a custom FFmpeg argument string into an argument vector without invoking a shell.
-///
-/// Honors double quotes, single quotes, and backslash escaping outside single quotes.
+/// Splits a custom FFmpeg argument string into arguments the way the C# app's `Process.Start` hands them to FFmpeg:
+/// the Windows command line rules (`CommandLineToArgvW`), which .NET also follows on Linux and macOS. Whitespace
+/// separates arguments outside double quotes; a backslash is an ordinary character unless backslashes come before a
+/// `"`, where each pair gives one backslash and an odd one makes the quote literal; `""` inside quotes is a literal
+/// quote. Single quotes are ordinary characters, so `C:\Videos\out.mp4` keeps its backslashes.
 pub fn split_cli_args(input: &str) -> Vec<String> {
+    let chars: Vec<char> = input.chars().collect();
     let mut args = Vec::new();
     let mut current = String::new();
-    let mut in_single = false;
-    let mut in_double = false;
+    let mut in_quotes = false;
     let mut token_started = false;
-    let mut chars = input.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        if in_single {
-            if c == '\'' {
-                in_single = false;
-            } else {
-                current.push(c);
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' {
+            let start = i;
+            while chars.get(i) == Some(&'\\') {
+                i += 1;
             }
-        } else if in_double {
-            if c == '"' {
-                in_double = false;
-            } else if c == '\\' {
-                if let Some(&next) = chars.peek()
-                    && (next == '"' || next == '\\')
-                {
-                    current.push(chars.next().unwrap());
-                } else {
-                    current.push('\\');
+            let count = i - start;
+            token_started = true;
+            if chars.get(i) == Some(&'"') {
+                current.extend(std::iter::repeat_n('\\', count / 2));
+                if count % 2 == 1 {
+                    current.push('"');
+                    i += 1;
                 }
             } else {
-                current.push(c);
+                current.extend(std::iter::repeat_n('\\', count));
             }
+        } else if c == '"' {
+            token_started = true;
+            if in_quotes && chars.get(i + 1) == Some(&'"') {
+                current.push('"');
+                i += 2;
+            } else {
+                in_quotes = !in_quotes;
+                i += 1;
+            }
+        } else if c.is_whitespace() && !in_quotes {
+            if token_started {
+                args.push(std::mem::take(&mut current));
+                token_started = false;
+            }
+            i += 1;
         } else {
-            match c {
-                '\'' => {
-                    in_single = true;
-                    token_started = true;
-                }
-                '"' => {
-                    in_double = true;
-                    token_started = true;
-                }
-                '\\' => {
-                    token_started = true;
-                    if let Some(next) = chars.next() {
-                        current.push(next);
-                    }
-                }
-                ch if ch.is_whitespace() => {
-                    if token_started {
-                        args.push(std::mem::take(&mut current));
-                        token_started = false;
-                    }
-                }
-                ch => {
-                    token_started = true;
-                    current.push(ch);
-                }
-            }
+            token_started = true;
+            current.push(c);
+            i += 1;
         }
     }
-
     if token_started {
         args.push(current);
     }
@@ -769,8 +758,28 @@ fn format_cli_token(token: &str) -> String {
     if !needs_quotes {
         return token.to_string();
     }
-    let escaped = token.replace('"', "\\\"");
-    format!("\"{escaped}\"")
+    // The quoting [`split_cli_args`] reads back: backslashes before a quote, and at the end before the closing quote,
+    // are doubled; a quote in the argument gets one more.
+    let mut out = String::from('"');
+    let mut backslashes = 0;
+    for c in token.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            c => {
+                out.extend(std::iter::repeat_n('\\', backslashes));
+                out.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+    out
 }
 
 fn append_input_device(args: &mut Vec<String>, input_device: &str, audio_buffer: bool) {
@@ -3116,6 +3125,18 @@ mod tests {
                 "/tmp/out.mp4"
             ]
         );
+    }
+
+    /// Custom arguments split as the C# app's `Process.Start` passes them (`CommandLineToArgvW` rules).
+    #[test]
+    fn custom_arguments_split_as_windows_command_lines_do() {
+        assert_eq!(split_cli_args(r#"-i C:\Videos\in.mp4 -vf "drawtext=text='a b'""#), ["-i", r"C:\Videos\in.mp4", "-vf", "drawtext=text='a b'"]);
+        assert_eq!(split_cli_args(r#""C:\My Videos\" -y"#), [r#"C:\My Videos" -y"#]);
+        assert_eq!(split_cli_args(r#""C:\My Videos\\" -y"#), [r"C:\My Videos\", "-y"]);
+        assert_eq!(split_cli_args(r#"a\\\"b "x""y" """#), [r#"a\"b"#, r#"x"y"#, ""]);
+        for arg in ["plain", r"C:\My Videos\", r#"say "hi""#, r#"\\server\share\a b\"#, "", "it's"] {
+            assert_eq!(split_cli_args(&format_cli_args(&[arg.to_string()])), [arg], "{arg}");
+        }
     }
 
     /// `GetFFmpegArgs` quotes the output whatever it holds: `-y "output.mp4"` in the preview and `-y "$output$"` in
