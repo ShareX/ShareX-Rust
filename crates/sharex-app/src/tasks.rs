@@ -888,7 +888,7 @@ pub fn any_busy(cx: &App) -> bool {
 }
 
 /// Whether a task with `status` still counts as busy (`WorkerTask.IsBusy`): queued, preparing, working or stopping.
-fn is_busy(status: TaskStatus) -> bool {
+pub(crate) fn is_busy(status: TaskStatus) -> bool {
     matches!(status, TaskStatus::InQueue | TaskStatus::Preparing | TaskStatus::Working | TaskStatus::Stopping)
 }
 

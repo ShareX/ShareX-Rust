@@ -1018,9 +1018,14 @@ fn switch_task_view_mode(cx: &mut App) {
 /// `ClearTasks`: stops the running uploads and removes every task (`TaskManager.Remove`).
 fn clear_tasks(cx: &mut App) {
     crate::upload::stop_all(cx);
+    let busy = AppState::get(cx).tasks.iter().any(|t| crate::tasks::is_busy(t.status));
     AppState::get_mut(cx).tasks.clear();
     crate::recent_tasks::clear(cx);
     cx.defer(refresh);
+    // As in `remove_tasks`: a task waiting in a dialog frees its slot here.
+    if busy {
+        cx.defer(crate::tasks::task_completed);
+    }
 }
 
 impl MainWindow {

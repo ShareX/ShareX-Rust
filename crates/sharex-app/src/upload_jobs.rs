@@ -148,6 +148,8 @@ fn upload_existing_file(path: PathBuf, original: Option<PathBuf>, task: TaskSett
                     log::error!("cannot read {}: {e}", path.display());
                     state.tasks.remove(at);
                     crate::main_window::refresh(cx);
+                    // Its slot is free: the next queued upload starts, and `-AutoClose` exits once nothing is left.
+                    crate::tasks::task_completed(cx);
                 }
             }
         });
