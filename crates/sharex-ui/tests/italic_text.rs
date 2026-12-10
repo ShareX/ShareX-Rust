@@ -39,17 +39,20 @@ fn main() {
             let (w, h) = (size.width.0 as usize, size.height.0 as usize);
             assert!(w > 0 && h > 2, "{family} {style:?}: no ink");
             let channels = pixels.len() / (w * h);
-            // The mean x of the ink in rows `rows`, weighted by coverage (the last channel: alpha, or the only one).
+            // The mean x of the ink in rows `rows`, weighted by coverage: the last channel, which is the only one for
+            // greyscale text, or alpha in a 4-byte raster. Subpixel rendering is off above because Windows' subpixel
+            // raster leaves alpha 0.
             let centre = |rows: std::ops::Range<usize>| {
                 let (mut sum, mut ink) = (0.0, 0.0);
-                for y in rows {
+                for y in rows.clone() {
                     for x in 0..w {
                         let a = pixels[(y * w + x) * channels + channels - 1] as f32;
                         sum += a * x as f32;
                         ink += a;
                     }
                 }
-                sum / ink.max(1.0)
+                assert!(ink > 0.0, "{family} {style:?}: no ink in rows {rows:?} of {h}");
+                sum / ink
             };
             (run.font_id, centre(0..h / 3) - centre(h - h / 3..h))
         };
