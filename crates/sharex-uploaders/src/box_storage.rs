@@ -177,17 +177,6 @@ pub fn get_files_at(
     serde_json::from_str(&resp.text).ok()
 }
 
-/// Creates a shared link on a Box file (`Box.CreateSharedLinkAsync`).
-pub fn create_shared_link(
-    job: &Job,
-    errors: &mut Vec<String>,
-    auth: &OAuth2Info,
-    file_id: &str,
-    access_level: BoxShareAccessLevel,
-) -> Option<String> {
-    create_shared_link_at(job, errors, auth, file_id, access_level, API_BASE)
-}
-
 /// Creates a shared link against a configurable API base URL, for tests.
 pub fn create_shared_link_at(
     job: &Job,

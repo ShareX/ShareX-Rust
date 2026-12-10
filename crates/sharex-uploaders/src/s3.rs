@@ -17,7 +17,6 @@ const DEFAULT_REGION: &str = "us-east-1";
 const SIGNATURE_ALGORITHM: &str = "AWS4-HMAC-SHA256";
 const UNSIGNED_PAYLOAD: &str = "UNSIGNED-PAYLOAD";
 const DEFAULT_PART_SIZE: usize = 100 * 1024 * 1024;
-const MINIMUM_PART_SIZE: usize = 5 * 1024 * 1024;
 const MAXIMUM_PART_COUNT: usize = 10_000;
 const LAMBDA_UPLOAD_ENDPOINT: &str = "https://lbda.net/api/upload";
 
@@ -824,9 +823,6 @@ pub fn lambda_upload_to(job: &Job, settings: &LambdaSettings, data: Arc<[u8]>, f
     }
     result
 }
-
-/// Ensures `MINIMUM_PART_SIZE` constant matches S3's 5 MiB minimum.
-pub const S3_MIN_PART_SIZE: usize = MINIMUM_PART_SIZE;
 
 #[cfg(test)]
 mod tests {

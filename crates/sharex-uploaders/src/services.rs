@@ -362,7 +362,7 @@ pub fn hastebin(job: &Job, config: &UploadersConfig, text: &str, file_name: &str
         let mut url = url::combine(&domain, &key);
         let mut syntax = config.hastebin_syntax_highlighting.clone();
         if config.hastebin_use_file_extension {
-            let ext = sharex_history::stats::file_name_extension(file_name);
+            let ext = sharex_core::files::file_name_extension(file_name);
             if !ext.is_empty() && !ext.eq_ignore_ascii_case("txt") {
                 syntax = ext.to_lowercase();
             }

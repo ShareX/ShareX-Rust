@@ -495,9 +495,6 @@ fn a_wrong_code_fails_cleanly_leaves_the_pending_sign_in_reusable_and_stores_not
     assert!(is_signed_in(&store, &inst));
 }
 
-#[allow(dead_code)]
-fn _uses(_: Arc<Mutex<()>>, _: TcpListener) {}
-
 #[test]
 fn a_failed_exchange_shows_only_a_short_safe_reason() {
     let mut huge = String::from(r#"{"error":"invalid_grant","error_description":"x"#);

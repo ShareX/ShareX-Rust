@@ -2,7 +2,6 @@
 //! HelpersLib catalog, falling back to the value's name.
 
 use crate::enums::*;
-use crate::settings::task::{RegionCaptureAction, RegionCaptureMagnifierScrollAction};
 
 fn describe(type_name: &str, value: &'static str) -> &'static str {
     describe_on(type_name, value, crate::sys::MACOS_LABELS)
@@ -31,14 +30,6 @@ pub fn after_capture_task_description(v: AfterCaptureTasks) -> &'static str {
 
 pub fn after_upload_task_description(v: AfterUploadTasks) -> &'static str {
     describe("AfterUploadTasks", AfterUploadTasks::name_of(v))
-}
-
-pub fn region_capture_action_description(v: RegionCaptureAction) -> &'static str {
-    describe("RegionCaptureAction", v.name())
-}
-
-pub fn magnifier_scroll_action_description(v: RegionCaptureMagnifierScrollAction) -> &'static str {
-    describe("RegionCaptureMagnifierScrollAction", v.name())
 }
 
 /// Any named enum, given its C# type name.
