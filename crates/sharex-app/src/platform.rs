@@ -58,6 +58,8 @@ pub fn set_window_visible(window: &mut Window, visible: bool, cx: &App) -> bool 
             window.minimize_window();
             true
         } else {
+            // At once where the window manager didn't minimize it (i3); elsewhere when it is active again (main window).
+            sharex_ui::native::restore_modeless_dialogs(window);
             window.activate_window();
             false
         }
