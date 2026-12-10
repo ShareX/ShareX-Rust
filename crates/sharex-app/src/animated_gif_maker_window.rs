@@ -489,7 +489,9 @@ impl AnimatedGifMakerWindow {
             }))
             .child(row(tr(s::AnimatedGifMakerWindow_Repeat_count), self.numeric(false, self.loop_animation, p, cx).into_any_element()))
             .child(div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(tr(s::AnimatedGifMakerWindow_Zero_repeats_forever))));
-        let output = self.output.as_ref().filter(|o| o.is_file()).map(|o| {
+        // Set only once the GIF is written, so it exists without asking the disk on every preview frame (`HasOutput`
+        // is read when `OutputFilePath` changes).
+        let output = self.output.as_ref().map(|o| {
             let path = o.clone();
             tool_panel(p)
                 .flex()
