@@ -1034,6 +1034,12 @@ pub struct UploadersConfig {
     /// user did not change them. Not a setting: never serialized.
     #[serde(skip)]
     pub legacy_secrets: crate::legacy_secrets::LegacySecrets,
+
+    /// The text format of the task that uploads (`TaskReferenceHelper.TextFormat`, from the task's
+    /// `AdvancedSettings.TextFormat`), which Paste2 and Slexy send and Pastebin falls back to when its own is empty.
+    /// Set per upload by the app; `"text"` otherwise, the task setting's default. Not a setting: never serialized.
+    #[serde(skip)]
+    pub task_text_format: String,
 }
 
 impl std::fmt::Debug for UploadersConfig {
@@ -1297,6 +1303,7 @@ impl Default for UploadersConfig {
             application_version: String::new(),
             other: Map::new(),
             legacy_secrets: Default::default(),
+            task_text_format: "text".into(),
         }
     }
 }

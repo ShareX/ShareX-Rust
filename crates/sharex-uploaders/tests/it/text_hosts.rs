@@ -6,9 +6,9 @@ use sharex_uploaders::config::{
 use sharex_uploaders::crypto;
 use sharex_uploaders::instances::{DestinationInstance, apply_instance_to_config, snapshot_settings_from_config};
 use sharex_uploaders::text_hosts::{
-    SlexySettings, one_time_secret_upload_at, paste2_upload_at, paste_ee_upload_at, pastebin_login_at,
-    pastebin_syntax_list, pastebin_upload_at, pastie_upload_at, private_bin_upload_at, slexy_upload_at,
-    upaste_upload_at,
+    SlexySettings, one_time_secret_upload_at, paste2_to, paste2_upload_at, paste_ee_upload_at, pastebin_login_at,
+    pastebin_syntax_list, pastebin_to, pastebin_upload_at, pastie_upload_at, private_bin_upload_at, slexy_to,
+    slexy_upload_at, upaste_upload_at,
 };
 use sharex_uploaders::{DataKind, Destinations, Interaction, Job, NoInteraction, UploadersConfig, upload};
 use std::collections::HashMap;
@@ -221,6 +221,77 @@ fn paste2_slexy_and_pastie_capture_redirect_response_url() {
     assert!(pastie_body.contains("paste[body]=hello+pastie") || pastie_body.contains("paste%5Bbody%5D") || pastie_body.contains("paste[body]=hello"));
     assert!(pastie_body.contains("paste[restricted]=0"));
     assert!(pastie_body.contains("paste[authorization]=burger"));
+}
+
+/// The value of a multipart form field in a captured body.
+fn multipart_field(body: &[u8], name: &str) -> Option<String> {
+    let body = String::from_utf8_lossy(body);
+    let start = body.find(&format!("name=\"{name}\"\r\n\r\n"))? + name.len() + 11;
+    let len = body[start..].find("\r\n")?;
+    Some(body[start..start + len].to_string())
+}
+
+/// #1761: the task's text format (`AdvancedSettings.TextFormat`, handed over as `TaskReferenceHelper.TextFormat`) is
+/// what Paste2 and Slexy send, and what Pastebin sends when its own format is empty; Pastebin's own format wins
+/// otherwise (`PastebinTextUploaderService.CreateUploader`).
+#[test]
+fn text_hosts_send_the_task_text_format() {
+    let (base, reqs) = serve_responses((0..8).map(|_| ("200 OK", vec![], "ok".to_string())).collect());
+    let job = Job::default();
+    let post = |cfg: &UploadersConfig| {
+        paste2_to(&job, cfg, "a", &format!("{base}/paste2"));
+        slexy_to(&job, cfg, "a", &format!("{base}/slexy"));
+        pastebin_to(&job, cfg, "dev", "a", &format!("{base}/pastebin"), &format!("{base}/raw/"));
+    };
+
+    // The defaults: a task and Pastebin both say "text".
+    let default = UploadersConfig::default();
+    assert_eq!(default.task_text_format, "text");
+    post(&default);
+
+    // A task set to csharp: Paste2 and Slexy take it, Pastebin keeps its own "text".
+    let mut cfg = UploadersConfig { task_text_format: "csharp".into(), ..Default::default() };
+    post(&cfg);
+    // Pastebin with no format of its own, or an empty one, takes the task's.
+    cfg.pastebin_settings.text_format = None;
+    pastebin_to(&job, &cfg, "dev", "a", &format!("{base}/pastebin"), &format!("{base}/raw/"));
+    cfg.pastebin_settings.text_format = Some(String::new());
+    pastebin_to(&job, &cfg, "dev", "a", &format!("{base}/pastebin"), &format!("{base}/raw/"));
+
+    let captured = reqs.lock().unwrap();
+    let sent: Vec<(String, Option<String>)> = captured
+        .iter()
+        .map(|r| {
+            let field = match r.path.as_str() {
+                "/paste2" => "lang",
+                "/slexy" => "language",
+                _ => "api_paste_format",
+            };
+            (r.path.clone(), multipart_field(&r.body, field))
+        })
+        .collect();
+    let want = [
+        ("/paste2", "text"),
+        ("/slexy", "text"),
+        ("/pastebin", "text"),
+        ("/paste2", "csharp"),
+        ("/slexy", "csharp"),
+        ("/pastebin", "text"),
+        ("/pastebin", "csharp"),
+        ("/pastebin", "csharp"),
+    ];
+    let want: Vec<(String, Option<String>)> = want.iter().map(|(p, f)| (p.to_string(), Some(f.to_string()))).collect();
+    assert_eq!(sent, want);
+}
+
+/// The task's text format is handed over per upload, never saved with or read from the uploaders file.
+#[test]
+fn task_text_format_is_not_a_saved_setting() {
+    let cfg = UploadersConfig { task_text_format: "csharp".into(), ..Default::default() };
+    let json = serde_json::to_value(&cfg).unwrap();
+    assert!(json.get("TaskTextFormat").is_none());
+    let read: UploadersConfig = serde_json::from_str(r#"{"TaskTextFormat":"cpp"}"#).unwrap();
+    assert_eq!(read.task_text_format, "text");
 }
 
 #[test]
