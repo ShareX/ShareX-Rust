@@ -1266,6 +1266,23 @@ pub fn error_chain(error: &anyhow::Error) -> String {
     out
 }
 
+/// The error line of an [`error_report`], without its request URL, headers, response body or trace, or the first
+/// line of any other error text. Log [`log_line`] instead: a transport error's text starts with the request URL.
+pub fn error_message(report: &str) -> &str {
+    let mut lines = report.lines();
+    match lines.next() {
+        Some(first) if first == tr(s::Uploader_Error_message) => lines.next().unwrap_or(""),
+        first => first.unwrap_or(""),
+    }
+}
+
+/// An error report or error text as one log line: its [`error_message`] with every URL cut to its host. The full
+/// report holds the request URL (a key in the query string, a token in the path), response headers and body, and the
+/// log file ends up in bug reports.
+pub fn log_line(error: &str) -> String {
+    url::redact_urls(error_message(error))
+}
+
 /// The error report of a failed request (`ProcessError`). `trace` is the Stack trace section, see [`error_chain`].
 pub fn error_report(error: &str, request_url: &str, response: Option<&ResponseInfo>, trace: &str) -> String {
     let mut out = format!("{}\n{error}\n", tr(s::Uploader_Error_message));
@@ -1297,7 +1314,7 @@ pub fn request(job: &Job, errors: &mut Vec<String>, method: Method, url: &str, h
         Ok(r) => {
             let message = format!("Response status code does not indicate success: {} ({}).", r.status, r.status_text);
             errors.push(error_report(&message, url, Some(&r), &message));
-            log::warn!("upload error: {} {}", r.status, url::remove_query(url));
+            log::warn!("upload error: {} {}", r.status, url::redact_url(url));
             Some(r)
         }
         Err(e) => {
@@ -1316,6 +1333,25 @@ mod tests {
     thread_local! {
         /// The roots [`proxy_tls_config`] gives on this test's thread instead of the web roots.
         pub(super) static PROXY_TLS: std::cell::RefCell<Option<Arc<rustls::ClientConfig>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    #[test]
+    fn error_message_leaves_out_the_request_url_headers_and_body() {
+        let r = ResponseInfo {
+            status: 400,
+            status_text: "Bad Request".into(),
+            headers: vec![("Set-Cookie".into(), "session=SECRET-COOKIE".into())],
+            text: "SECRET-BODY".into(),
+            ..Default::default()
+        };
+        let report = error_report("Response status code does not indicate success: 400 (Bad Request).", "https://x.test/?key=SECRET-KEY", Some(&r), "trace");
+        let line = error_message(&report);
+        assert_eq!(line, "Response status code does not indicate success: 400 (Bad Request).");
+        assert_eq!(error_message("plain error\nsecond line"), "plain error");
+        assert_eq!(error_message(""), "");
+        let transport = error_report("https://x.test/?key=SECRET-KEY: Connection Failed", "https://x.test/?key=SECRET-KEY", None, "");
+        assert_eq!(log_line(&transport), "https://x.test/... Connection Failed");
+        assert_eq!(log_line(&report), "Response status code does not indicate success: 400 (Bad Request).");
     }
 
     #[test]
