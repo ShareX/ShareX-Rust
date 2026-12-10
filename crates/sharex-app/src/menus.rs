@@ -963,6 +963,52 @@ mod tests {
     }
 
     #[test]
+    fn destination_headers_keep_the_accent_in_the_tray_and_are_plain_on_the_task_page() {
+        // The tray's Destinations menu draws each category's selected destination in the accent color; the
+        // Task page's `Destinations...` menu shows the same headers as plain text.
+        let state = test_state(false);
+        let (platform, _) = crate::sys::test_platform::SilentStartupPlatform::new();
+        sharex_ui::launch::run_on(gpui::Application::with_platform(platform), move |cx| {
+            cx.set_global(state);
+            crate::theme::apply(cx);
+            sharex_l10n::set_language("en");
+            let binding = DestinationBinding::defaults();
+
+            let categories = |items: Vec<FlyoutEntry>| -> Vec<sharex_ui::flyout::FlyoutItem> {
+                items
+                    .into_iter()
+                    .filter_map(|e| match e {
+                        FlyoutEntry::Item(i) if i.children.is_some() => Some(i),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let tray = destination_entries(cx, &binding, true, true);
+            let task = destination_entries(cx, &binding, false, false);
+            // The settings row is the only entry with its icon and no children, so the icon identifies it.
+            let is_settings_row = |e: &FlyoutEntry| {
+                matches!(e, FlyoutEntry::Item(item) if item.children.is_none()
+                    && matches!(&item.icon, sharex_ui::flyout::EntryIcon::Key(k) if *k == i::DESTINATION_SETTINGS))
+            };
+            let tray_has_settings = tray.iter().any(is_settings_row);
+            let task_has_settings = task.iter().any(is_settings_row);
+            let tray = categories(tray);
+            let task = categories(task);
+
+            assert!(!tray.is_empty(), "the tray's Destinations menu has category submenus");
+            assert_eq!(tray.len(), task.len(), "both menus list the same categories");
+            assert!(tray_has_settings, "the tray's menu keeps Destination settings...");
+            assert!(!task_has_settings, "the Task page's menu has no Destination settings item");
+            for (t, k) in tray.iter().zip(&task) {
+                assert_eq!(t.label, k.label, "the header text is the same in both menus");
+                let accent = t.accent_text.as_ref().map(|a| a.to_string()).unwrap_or_default();
+                assert!(!accent.is_empty(), "tray header {:?} has accent text", t.label.to_string());
+                assert!(k.accent_text.is_none(), "Task page header {:?} is plain text", k.label.to_string());
+            }
+        });
+    }
+
+    #[test]
     fn the_tray_lists_the_workflows_alone_and_the_main_menu_adds_hotkey_settings() {
         use sharex_core::settings::HotkeySettings;
         let workflow = |job| HotkeySettings { task_settings: TaskSettings { job, ..Default::default() }, ..Default::default() };
