@@ -296,7 +296,7 @@ impl Global for OpenWindow {}
 
 /// Closing the window, by its caption's close button or Escape: the uploaders are saved.
 fn closing(_: &mut Window, cx: &mut App) -> bool {
-    AppState::get_mut(cx).save();
+    AppState::get_mut(cx).save_uploaders();
     true
 }
 

@@ -331,15 +331,50 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         crate::print::print_image(image.clone(), cx);
     }
 
-    let image_settings = task.image();
-    let saves = encodes_image(jobs);
-    let mut encoded = None;
-    if saves {
-        match prepare_image(&image, &image_settings) {
-            Ok(e) => encoded = Some(e),
-            Err(e) => item.error = Some(format!("{e:#}")),
-        }
+    if !encodes_image(jobs) {
+        return name_and_save(item, image, None, copy_with_name, file_name, metadata, task, cx);
     }
+    // `PrepareImage` off the UI thread, while the task is listed: encoding a capture takes from about 17 ms (1080p
+    // PNG) to 290 ms (4K JPEG) (measured, dev profile).
+    list_task(&item, cx);
+    let image_settings = task.image();
+    let encoding = cx.background_executor().spawn({
+        let image = image.clone();
+        async move { prepare_image(&image, &image_settings) }
+    });
+    cx.spawn(async move |cx| {
+        let encoded = encoding.await;
+        cx.update(|cx| {
+            if !still_listed(item.id, cx) {
+                return;
+            }
+            let encoded = match encoded {
+                Ok(e) => Some(e),
+                Err(e) => {
+                    item.error = Some(format!("{e:#}"));
+                    None
+                }
+            };
+            name_and_save(item, image, encoded, copy_with_name, file_name, metadata, task, cx);
+        });
+    })
+    .detach();
+}
+
+/// Names the task after its encoded image, copies the image with that name when the alternative copy is on, and
+/// saves it to the screenshots folder (`SaveImageToFile`), asking first when the file exists.
+#[allow(clippy::too_many_arguments)]
+fn name_and_save(
+    mut item: TaskItem,
+    image: Arc<image::RgbaImage>,
+    encoded: Option<sharex_imaging::Encoded>,
+    copy_with_name: bool,
+    file_name: Option<String>,
+    metadata: TaskMetadata,
+    task: TaskSettings,
+    cx: &mut App,
+) {
+    let jobs = task.after_capture_job;
     let state = AppState::get_mut(cx);
     let extension = encoded.as_ref().map(|e| e.extension()).unwrap_or("png");
     item.file_name = match file_name.filter(|n| !n.is_empty()) {
@@ -362,21 +397,19 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
                 let chosen = cx.update(|cx| crate::file_exist_window::ask(path, cx)).recv().await.ok().flatten();
                 cx.update(|cx| {
                     if still_listed(item.id, cx) {
-                        if let (Some(path), Some(encoded)) = (chosen, &encoded) {
-                            save_image(&mut item, path, &encoded.bytes);
+                        match (chosen, encoded) {
+                            (Some(path), Some(encoded)) => save_then_continue(item, path, encoded, metadata, task, cx),
+                            (_, encoded) => after_image_saved(item, encoded, metadata, task, cx),
                         }
-                        after_image_saved(item, encoded, metadata, task, cx);
                     }
                 });
             })
             .detach();
         }
-        Some(ExistingFile::Use(path)) => {
-            if let Some(encoded) = &encoded {
-                save_image(&mut item, path, &encoded.bytes);
-            }
-            after_image_saved(item, encoded, metadata, task, cx);
-        }
+        Some(ExistingFile::Use(path)) => match encoded {
+            Some(encoded) => save_then_continue(item, path, encoded, metadata, task, cx),
+            None => after_image_saved(item, None, metadata, task, cx),
+        },
         Some(ExistingFile::Cancel) | None => after_image_saved(item, encoded, metadata, task, cx),
     }
 }
@@ -438,10 +471,37 @@ fn still_listed(id: u64, cx: &App) -> bool {
     AppState::get(cx).tasks.iter().any(|t| t.id == id)
 }
 
+/// Writes the encoded image to `path` off the UI thread, then goes on with [`after_image_saved`], unless the task was
+/// removed from the main window meanwhile.
+fn save_then_continue(mut item: TaskItem, path: PathBuf, encoded: sharex_imaging::Encoded, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+    list_task(&item, cx);
+    let writing = cx.background_executor().spawn(async move {
+        let result = write_file(&path, &encoded.bytes);
+        (path, encoded, result)
+    });
+    cx.spawn(async move |cx| {
+        let (path, encoded, result) = writing.await;
+        cx.update(|cx| {
+            if still_listed(item.id, cx) {
+                saved(&mut item, path, result);
+                after_image_saved(item, Some(encoded), metadata, task, cx);
+            }
+        });
+    })
+    .detach();
+}
+
 /// Writes the image where `HandleExistsFile` said, and makes it the task's file (`TaskInfo.FilePath`, which also
 /// names the task after it).
+#[cfg(test)]
 fn save_image(item: &mut TaskItem, path: PathBuf, bytes: &[u8]) {
-    match write_file(&path, bytes) {
+    let result = write_file(&path, bytes);
+    saved(item, path, result);
+}
+
+/// Makes the written file the task's file, or the failed write the task's error.
+fn saved(item: &mut TaskItem, path: PathBuf, result: anyhow::Result<()>) {
+    match result {
         Ok(()) => {
             log::info!("Image saved to file: {}", path.display());
             item.file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -474,7 +534,10 @@ fn after_image_saved(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded
         // The task is listed as working while the dialog is open.
         list_task(&item, cx);
         cx.spawn(async move |cx| {
-            let mut encoded = encoded;
+            // The image's data, re-encoded when another format is picked: moved to the background executor for each
+            // write and back.
+            let encoded = std::rc::Rc::new(std::cell::RefCell::new(encoded));
+            let background = cx.background_executor().clone();
             let ask = || {
                 // Every image format, then All files, starting on the image's own (`SaveImageFilter` and
                 // `GetSaveImageFilterIndex`).
@@ -491,16 +554,30 @@ fn after_image_saved(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded
                 cx.update(|cx| crate::notification::show_tip(&message, &crate::notification::sharex_title(tr(m::Error)), Some(5000), cx));
             };
             // Another format picked in the dialog: the image is encoded in it, and the later steps (the upload) use
-            // the same data as the saved file.
-            let write = |path: &Path| -> anyhow::Result<()> {
-                if let (Some(image), Some(format)) = (&image, saved_image_format(path))
-                    && encoded.as_ref().is_some_and(|e| e.format != image_format(format))
-                {
-                    encoded = Some(encode_as(image, &image_settings, format)?);
+            // the same data as the saved file. Encoding and writing run off the UI thread.
+            let write = |path: &Path| {
+                let (path, cell, image, image_settings) = (path.to_path_buf(), encoded.clone(), image.clone(), image_settings.clone());
+                let current = cell.borrow_mut().take();
+                let work = background.spawn(async move {
+                    let mut current = current;
+                    let result = (|| -> anyhow::Result<()> {
+                        if let (Some(image), Some(format)) = (&image, saved_image_format(&path))
+                            && current.as_ref().is_some_and(|e| e.format != image_format(format))
+                        {
+                            current = Some(encode_as(image, &image_settings, format)?);
+                        }
+                        write_file(&path, current.as_ref().map(|e| e.bytes.as_slice()).unwrap_or_default())
+                    })();
+                    (current, result)
+                });
+                async move {
+                    let (current, result) = work.await;
+                    *cell.borrow_mut() = current;
+                    result
                 }
-                write_file(path, encoded.as_ref().map(|e| e.bytes.as_slice()).unwrap_or_default())
             };
             let chosen = save_with_dialog(ask, report, write).await;
+            let encoded = encoded.borrow_mut().take();
             if let Some(folder) = chosen.as_deref().and_then(Path::parent) {
                 sharex_core::paths::set_last_save_directory(folder);
             }
@@ -522,14 +599,14 @@ fn after_image_saved(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded
 /// `SaveImageToFileWithDialog`: asks for a path until the image is written there, or the dialog is cancelled
 /// (`None`). A failed write is reported and the dialog asked again, as the legacy's `do ... while (!imageSaved)`.
 /// Cancelling after a failed write keeps the task's earlier path, where the legacy keeps the path that failed.
-async fn save_with_dialog<F: Future<Output = Option<PathBuf>>>(
+async fn save_with_dialog<F: Future<Output = Option<PathBuf>>, W: Future<Output = anyhow::Result<()>>>(
     mut ask: impl FnMut() -> F,
     mut report: impl FnMut(&Path, &anyhow::Error),
-    mut write: impl FnMut(&Path) -> anyhow::Result<()>,
+    mut write: impl FnMut(&Path) -> W,
 ) -> Option<PathBuf> {
     loop {
         let path = ask().await?;
-        match write(&path) {
+        match write(&path).await {
             Ok(()) => {
                 log::info!("Image saved to file with dialog: {}", path.display());
                 return Some(path);
@@ -553,7 +630,7 @@ fn dialog_settled(item: &mut TaskItem, chosen: Option<PathBuf>, saved_path: Opti
 /// The rest of the after capture tasks, once the file path is final: the thumbnail, the file jobs (`DoFileJobs`),
 /// then the upload, or the history and the notification when nothing is uploaded. `delete_path` is the file the
 /// `DeleteFile` task may remove after the upload: the one the task saved itself, never one saved in the dialog.
-fn finish_capture_task(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+fn finish_capture_task(item: TaskItem, encoded: Option<sharex_imaging::Encoded>, delete_path: Option<PathBuf>, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
     let jobs = task.after_capture_job;
     let sandbox = AppState::get(cx).paths.sandbox;
     let image = item.image.clone().filter(|_| encoded.is_some() && saves_thumbnail_to_file(jobs, sandbox));
@@ -578,19 +655,48 @@ fn finish_capture_task(mut item: TaskItem, encoded: Option<sharex_imaging::Encod
                 let chosen = cx.update(|cx| crate::file_exist_window::ask(path, cx)).recv().await.ok().flatten();
                 cx.update(|cx| {
                     if still_listed(item.id, cx) {
-                        item.thumbnail_file = chosen.and_then(|path| write_thumbnail(&image, path, &task));
-                        after_thumbnail(item, encoded, delete_path, metadata, task, cx);
+                        match chosen {
+                            Some(path) => thumbnail_then_continue(item, image, path, encoded, delete_path, metadata, task, cx),
+                            None => after_thumbnail(item, encoded, delete_path, metadata, task, cx),
+                        }
                     }
                 });
             })
             .detach();
         }
-        ExistingFile::Use(path) => {
-            item.thumbnail_file = write_thumbnail(&image, path, &task);
-            after_thumbnail(item, encoded, delete_path, metadata, task, cx);
-        }
+        ExistingFile::Use(path) => thumbnail_then_continue(item, image, path, encoded, delete_path, metadata, task, cx),
         ExistingFile::Cancel => after_thumbnail(item, encoded, delete_path, metadata, task, cx),
     }
+}
+
+/// Scales, encodes and writes the thumbnail off the UI thread ([`write_thumbnail`]), then goes on with
+/// [`after_thumbnail`], unless the task was removed from the main window meanwhile.
+#[allow(clippy::too_many_arguments)]
+fn thumbnail_then_continue(
+    mut item: TaskItem,
+    image: Arc<image::RgbaImage>,
+    path: PathBuf,
+    encoded: Option<sharex_imaging::Encoded>,
+    delete_path: Option<PathBuf>,
+    metadata: TaskMetadata,
+    task: TaskSettings,
+    cx: &mut App,
+) {
+    list_task(&item, cx);
+    let writing = cx.background_executor().spawn({
+        let task = task.clone();
+        async move { write_thumbnail(&image, path, &task) }
+    });
+    cx.spawn(async move |cx| {
+        let thumbnail = writing.await;
+        cx.update(|cx| {
+            if still_listed(item.id, cx) {
+                item.thumbnail_file = thumbnail;
+                after_thumbnail(item, encoded, delete_path, metadata, task, cx);
+            }
+        });
+    })
+    .detach();
 }
 
 /// `DoFileJobs`' Perform actions: the task's active actions run on its file off the UI thread while it is listed as
@@ -691,6 +797,78 @@ pub(crate) fn file_upload_jobs(path: PathBuf, task: TaskSettings, is_image: bool
         });
     })
     .detach();
+}
+
+/// `WorkerTask.CreateFileJobTask` for a file ShareX made itself (a screen recording). The task is listed as working
+/// while the file jobs run ([`file_upload_jobs`]: the active actions, then copy, show in the folder, and Analyze image
+/// and Scan QR code for an image). Then it uploads the file, or adds it to the history and notifies, with the
+/// TaskCompleted sound, when nothing is uploaded. A missing action result file stops the task, as in `DoFileJobs`.
+pub(crate) fn run_file_job(path: PathBuf, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
+    let kind = crate::upload_jobs::find_data_type(&path, &task);
+    let id = {
+        let state = AppState::get_mut(cx);
+        let id = state.next_task_id;
+        state.next_task_id += 1;
+        id
+    };
+    let item = TaskItem {
+        id,
+        file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        file_path: Some(path.clone()),
+        url: None,
+        status: TaskStatus::Working,
+        error: None,
+        image: None,
+        thumbnail_file: None,
+        started: chrono::Local::now(),
+        data_kind: kind,
+        host: String::new(),
+        thumbnail_url: None,
+        deletion_url: None,
+        shortened_url: None,
+        progress: None,
+        upload_cancel: None,
+        downloading: false,
+        upload_result: None,
+    };
+    list_task(&item, cx);
+    let is_image = kind == sharex_uploaders::DataKind::Image;
+    file_upload_jobs(path, task.clone(), is_image, cx, move |path, cx| {
+        if !still_listed(item.id, cx) {
+            return;
+        }
+        let mut item = item;
+        let Some(path) = path else {
+            return stop_task(item, "an action's result file does not exist", cx);
+        };
+        if item.file_path.as_deref() != Some(path.as_path()) {
+            // `ChangeFileNameExtension`: the task keeps its name with the new file's extension.
+            let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+            item.file_name = Path::new(&item.file_name).with_extension(ext).to_string_lossy().into_owned();
+            item.file_path = Some(path.clone());
+        }
+        item.status = TaskStatus::Completed;
+        list_task(&item, cx);
+        // Disable upload is `upload::start`'s check (`IsUploadAllowed`), which also shows the message.
+        if task.after_capture_job.contains(AfterCaptureTasks::UploadImageToHost) {
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    let payload = crate::upload::Payload::Data(kind, Arc::from(bytes));
+                    return crate::upload::start(item.id, payload, TaskJob::Job, task, Some(path), metadata, cx);
+                }
+                Err(e) => log::error!("reading {} to upload it failed: {e}", path.display()),
+            }
+        }
+        let history_kind = match kind {
+            sharex_uploaders::DataKind::Image => "Image",
+            sharex_uploaders::DataKind::Text => "Text",
+            sharex_uploaders::DataKind::File => "File",
+        };
+        add_to_history(&item, history_kind, "", &metadata, cx);
+        notify_capture_done(&item, &task, cx);
+        crate::main_window::refresh(cx);
+        task_completed(cx);
+    });
 }
 
 /// `StopRequested`: the task ends stopped, without uploading or reaching the history.
@@ -1334,7 +1512,7 @@ mod tests {
                 async move { rx.recv().await.ok().flatten() }
             },
             |_, e| panic!("unexpected write error: {e:#}"),
-            |path: &Path| write_file(path, b"image"),
+            |path: &Path| std::future::ready(write_file(path, b"image")),
         ));
         assert!(poll(save.as_mut()).is_pending());
         assert!(!picked.exists(), "nothing is written while the dialog is open");
@@ -1370,7 +1548,7 @@ mod tests {
                 async { None }
             },
             |_, e| panic!("unexpected write error: {e:#}"),
-            |path: &Path| write_file(path, b"image"),
+            |path: &Path| std::future::ready(write_file(path, b"image")),
         ));
         assert_eq!(poll(save), Poll::Ready(None));
         assert_eq!(asked.get(), 1);
@@ -1391,7 +1569,7 @@ mod tests {
                 async move { answer }
             },
             |path, _| reported.borrow_mut().push(path.to_path_buf()),
-            |path: &Path| write_file(path, b"image"),
+            |path: &Path| std::future::ready(write_file(path, b"image")),
         ));
         assert_eq!(poll(save), Poll::Ready(Some(dir.join("ok.png"))));
         assert_eq!(*reported.borrow(), vec![blocker.join("bad.png")]);

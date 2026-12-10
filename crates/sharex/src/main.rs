@@ -27,9 +27,17 @@ enum Command {
 }
 
 fn parse_args() -> Command {
-    let (args, _) = take_restart_after(std::env::args().skip(1).collect());
+    parse_args_from(std::env::args().skip(1).collect())
+}
+
+fn parse_args_from(args: Vec<String>) -> Command {
+    let (args, _) = take_restart_after(args);
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
+        // A switch only: a file named `image-editor`, or the parameter of `-task image-editor`, is not one.
+        if !arg.starts_with(['-', '/']) {
+            continue;
+        }
         let name = arg.trim_start_matches(['-', '/']);
         // Only the hyphenated switch: `-ImageEditor` is ShareX's own job (`StartOptions`), as in the C# app.
         if name.eq_ignore_ascii_case("image-editor") {
@@ -183,6 +191,8 @@ fn main() {
     let mut _error_box_lock = None;
     let listener = match &command {
         Command::App(options) => {
+            // Every launch, like the C# app's own mutex: the installer looks for it to close a running ShareX.
+            sys::hold_app_mutex();
             let detected = sharex_core::AppPaths::detect_startup(&raw_args);
             let claimed = claim_single_instance(&detected.paths, options);
             match claimed {
@@ -738,6 +748,16 @@ mod tests {
         for args in [&[][..], &["-RectangleRegion"], &["-silent"], &["-task", "My task", "a.png"], &["-task", "upload", "a.png"], &["-ImageEditor", "a.png"], &["a.png", "upload.png"], &["-PrintScreen"]] {
             assert!(validate_forwarded(&s(args)).is_ok(), "args: {args:?}");
         }
+    }
+
+    #[test]
+    fn the_parameter_of_a_switch_is_not_a_command_line_verb() {
+        let s = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(cli_routes::try_run(&s(&["-task", "upload", "a.png"])), None);
+        assert_eq!(cli_routes::try_run(&s(&["-task", "route"])), None);
+        assert!(matches!(parse_args_from(s(&["-task", "image-editor"])), Command::App(_)));
+        assert!(matches!(parse_args_from(s(&["image-editor"])), Command::App(_)));
+        assert!(matches!(parse_args_from(s(&["-image-editor", "a.png"])), Command::ImageEditor(Some(_))));
     }
 
     #[test]

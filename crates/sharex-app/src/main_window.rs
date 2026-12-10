@@ -885,8 +885,8 @@ impl MainWindow {
             })
             .fold(155.0f32, f32::max);
         let mut rows = div().flex().flex_col();
-        for (n, h) in state.hotkeys.hotkeys.iter().filter(|h| h.hotkey_info.is_valid()).enumerate() {
-            let registered = crate::hotkeys::is_registered(&h.hotkey_info, cx);
+        for (n, (index, h)) in state.hotkeys.hotkeys.iter().enumerate().filter(|(_, h)| h.hotkey_info.is_valid()).enumerate() {
+            let registered = crate::hotkeys::is_registered(index, &h.hotkey_info, cx);
             rows = rows.child(
                 div()
                     .scaled_border_t(1.0)
@@ -1131,6 +1131,12 @@ fn upload_dropped(paths: &ExternalPaths, cx: &mut App) {
     });
 }
 
+/// `Border#WindowFrame`'s thickness: 1, or none while the window is maximized, so the caption buttons reach the screen's
+/// edge (`OnPropertyChanged` on `WindowState`). `MinHeight` keeps the 1px frame either way, as in C#.
+fn frame_border(maximized: bool) -> f32 {
+    if maximized { 0.0 } else { 1.0 }
+}
+
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
@@ -1173,7 +1179,7 @@ impl Render for MainWindow {
             .line_height(gpui::relative(theme.line_height))
             .text_color(hsla(p.text))
             .bg(hsla(p.background_main))
-            .scaled_border(1.0)
+            .scaled_border(frame_border(window.is_maximized()))
             .border_color(hsla(p.border))
             // A list column being resized follows every pointer move and release the window gets, wherever the pointer
             // is, as the `Thumb` that captures the pointer does. Registered on every frame, so the press that starts a
@@ -1360,7 +1366,14 @@ mod title_tests {
 
 #[cfg(test)]
 mod height_tests {
-    use super::{opening_size, recentred, reference_height, MIN_WIDTH, WINDOW_WIDTH};
+    use super::{frame_border, opening_size, recentred, reference_height, MIN_WIDTH, WINDOW_WIDTH};
+
+    #[test]
+    fn the_frame_has_no_border_while_maximized() {
+        // `WindowFrame.BorderThickness = new Thickness(IsWindowMaximized ? 0 : WindowFrameThickness)`.
+        assert_eq!(frame_border(false), 1.0);
+        assert_eq!(frame_border(true), 0.0);
+    }
 
     #[test]
     fn a_window_on_no_screen_is_centred_on_the_pointers_monitor() {

@@ -478,6 +478,7 @@ impl HistoryView {
     /// Loads the history (`RefreshHistoryAsync`). A history that can't be read is empty, after an error box
     /// (`HistoryManager.GetHistoryItems`).
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.cancel_marquee(cx);
         self.loaded = false;
         cx.notify();
         let path = self.db_path.clone();
@@ -623,13 +624,20 @@ impl HistoryView {
         self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
     }
 
+    /// Selects every item, or in Image history every card loaded so far (`_loadedEntries`), so Delete and the copy
+    /// actions never reach cards that are not shown yet.
     fn select_all(&mut self, cx: &mut Context<Self>) {
-        self.selection = self.filtered.iter().map(|&i| self.items[i].id).collect();
+        let shown = self.grid.as_ref().map_or(self.filtered.len(), |g| g.loaded_count.min(self.filtered.len()));
+        self.selection = self.filtered[..shown].iter().map(|&i| self.items[i].id).collect();
         cx.notify();
     }
 
-    /// Shows the primary item's image: the local file, or a remote image URL (`UpdatePreviewAsync`).
+    /// Shows the primary item's image: the local file, or a remote image URL (`UpdatePreviewAsync`). Image history
+    /// has no preview pane, so it decodes nothing.
     fn update_preview(&mut self, cx: &mut Context<Self>) {
+        if self.grid.is_some() {
+            return;
+        }
         let item = self.primary_item().cloned();
         let id = item.as_ref().map(|i| i.id);
         if id == self.preview.id && (self.preview.image.is_some() || self.preview.loading.is_some()) {
@@ -676,11 +684,18 @@ impl HistoryView {
 
     /// Updates an item after an edit, in the list and in the database.
     pub(crate) fn save_item(&mut self, item: HistoryItem, cx: &mut Context<Self>) {
-        if let Err(e) = History::open(&self.db_path).and_then(|mut h| h.edit(&item)) {
+        self.save_items(vec![item], cx);
+    }
+
+    /// Saves edited items in one go: one database transaction, then the lists and the preview once.
+    pub(crate) fn save_items(&mut self, items: Vec<HistoryItem>, cx: &mut Context<Self>) {
+        if let Err(e) = History::open(&self.db_path).and_then(|mut h| h.edit_many(&items)) {
             log::error!("editing the history failed: {e:#}");
         }
-        if let Some(slot) = self.items.iter_mut().find(|i| i.id == item.id) {
-            *slot = item;
+        for item in items {
+            if let Some(slot) = self.items.iter_mut().find(|i| i.id == item.id) {
+                *slot = item;
+            }
         }
         self.process_names = sharex_history::filter::process_names(&self.items);
         self.preview.id = None;
@@ -689,8 +704,9 @@ impl HistoryView {
     }
 
     pub(crate) fn delete_items(&mut self, ids: Vec<i64>, delete_files: bool, cx: &mut Context<Self>) {
+        let set: std::collections::HashSet<i64> = ids.iter().copied().collect();
         if delete_files {
-            for item in self.items.iter().filter(|i| ids.contains(&i.id)) {
+            for item in self.items.iter().filter(|i| set.contains(&i.id)) {
                 if file_exists(&item.file_path) {
                     if let Err(e) = std::fs::remove_file(&item.file_path) {
                         log::error!("cannot delete {}: {e}", item.file_path);
@@ -701,17 +717,17 @@ impl HistoryView {
         if let Err(e) = History::open(&self.db_path).and_then(|mut h| h.delete(&ids)) {
             log::error!("deleting from the history failed: {e:#}");
         }
-        self.items.retain(|i| !ids.contains(&i.id));
+        self.items.retain(|i| !set.contains(&i.id));
         self.process_names = sharex_history::filter::process_names(&self.items);
         self.apply_filter(cx);
     }
 
     pub(crate) fn toggle_favorite(&mut self, cx: &mut Context<Self>) {
-        let items: Vec<HistoryItem> = self.selected_items().into_iter().cloned().collect();
-        for mut item in items {
+        let mut items: Vec<HistoryItem> = self.selected_items().into_iter().cloned().collect();
+        for item in &mut items {
             item.set_favorite(!item.favorite());
-            self.save_item(item, cx);
         }
+        self.save_items(items, cx);
         if self.settings.favorites && !self.advanced_visible {
             self.apply_filter(cx);
         }
@@ -1036,11 +1052,11 @@ impl HistoryView {
                 self.move_cursor(if self.cursor.is_some() { row + 1 } else { 0 }, m.shift, cx);
                 true
             }
-            "pageup" => {
+            "pageup" if self.grid.is_none() => {
                 self.move_cursor(row.saturating_sub(page), m.shift, cx);
                 true
             }
-            "pagedown" => {
+            "pagedown" if self.grid.is_none() => {
                 self.move_cursor(row + page, m.shift, cx);
                 true
             }
@@ -1862,16 +1878,22 @@ impl Render for HistoryView {
                         window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                             if phase == DispatchPhase::Bubble {
                                 v.update(cx, |this, cx| {
-                                    if this.file_drag.moved(e.position, e.pressed_button == Some(MouseButton::Left), sharex_ui::file_drag::HISTORY_THRESHOLD) {
+                                    let left_down = e.pressed_button == Some(MouseButton::Left);
+                                    if this.file_drag.moved(e.position, left_down, sharex_ui::file_drag::HISTORY_THRESHOLD) {
                                         sharex_ui::file_drag::start(window, cx, this.draggable_files());
                                     }
+                                    // The Image history grid's marquee follows the pointer out of the window too.
+                                    this.marquee_moved(e.position, left_down, cx);
                                 });
                             }
                         });
                         let v = view.clone();
                         window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
                             if phase == DispatchPhase::Bubble && e.button == MouseButton::Left {
-                                v.update(cx, |this, _| this.file_drag.cancel());
+                                v.update(cx, |this, cx| {
+                                    this.file_drag.cancel();
+                                    this.marquee_released(e.position, cx);
+                                });
                             }
                         });
                     },

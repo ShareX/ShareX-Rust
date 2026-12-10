@@ -36,10 +36,6 @@ impl Pen {
     }
 }
 
-fn pt(p: Point) -> tiny_skia::Point {
-    tiny_skia::Point::from_xy(p.x, p.y)
-}
-
 /// A rectangle deflated by half the pen, as Avalonia's `Rectangle` and `Ellipse` shapes stroke inside bounds.
 fn deflated(r: Rect, stroke: f32) -> Rect {
     let h = stroke / 2.0;
@@ -410,11 +406,6 @@ fn push_arc(pb: &mut PathBuilder, c: Point, r: f32, start: f32, sweep: f32) {
         let p3 = (c.x + r * c1, c.y + r * s1);
         pb.cubic_to(c.x + r * (c0 - k * s0), c.y + r * (s0 + k * c0), c.x + r * (c1 + k * s1), c.y + r * (s1 - k * c1), p3.0, p3.1);
     }
-}
-
-#[allow(dead_code)]
-fn _pt(p: Point) -> tiny_skia::Point {
-    pt(p)
 }
 
 /// The speech balloon outline (`SpeechBalloonControl`): the rounded body joined with the tail triangle as one figure,

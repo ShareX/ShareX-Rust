@@ -8,6 +8,18 @@ for behavior and appearance until the port replaces them.
 | Crate | Role | Depends on UI? |
 | --- | --- | --- |
 | `sharex` | The application binary: startup, command line, wiring of the features. | yes |
+| `sharex-app` | The ShareX application: main window, tray icon, hotkeys, the capture and upload tasks, and every other window. | yes |
+| `sharex-core` | Application logic without UI: settings compatible with ShareX's JSON files, enums, paths, file naming and the task pipeline. | no |
+| `sharex-history` | The task history: the `History.db` SQLite database shared with ShareX, its filter and statistics. | no |
+| `sharex-history-ui` | The History, Image history and Stats windows. | yes |
+| `sharex-uploaders` | Custom uploaders, the built-in image, text and file uploaders, URL shorteners and sharing services. | no |
+| `sharex-tools` | The logic of ShareX's tools (hash checker, image splitter, image resizer, video trimmer and more), without any window. | no |
+| `sharex-record` | Screen recording: the recorder trait, media clock, audio mixer, adaptive GIF encoder, FFmpeg runner and the native backends per platform. | no |
+| `sharex-media` | Video playback for the video tools: the player and the trimmer's preview, without any window. | no |
+| `sharex-ocr` | Offline OCR with the PaddleOCR PP-OCRv6 ONNX models (`ShareX.OCR`). | no |
+| `sharex-onnx` | The one ONNX Runtime environment the model runners (OCR, Background remover) share. | no |
+| `sharex-background-remover` | The Background remover's model runner: an ONNX matting model on the GPU or the CPU. | no |
+| `sharex-image-effects` | Applies ShareX's image effect presets (`ShareX.ImageEffectsLib`) to an image. | no |
 | `sharex-ipc` | Single-instance transport (Unix socket on Linux/macOS, named pipe on Windows) and trigger IPC protocol shared by `sharex` and `sharex-trigger`. | no |
 | `sharex-trigger` | Minimal trigger binary (`sharex-trigger`) for compositor hotkey bindings (`HK-04`): forwards capture jobs, tasks, or files to a running `sharex` instance via `sharex-ipc` without loading GPUI or UI crates. | no |
 | `sharex-native-messaging-host` | The second binary, `sharex-native-messaging-host` (`ShareX.NativeMessagingHost`): the browser starts it for each message from the ShareX extension; it echoes the message back, saves it to a temp file and starts `sharex -NativeMessagingInput <file>`. Ships beside `sharex` with the browser manifests its build copies there. | no |
@@ -26,7 +38,9 @@ for behavior and appearance until the port replaces them.
 | `sharex-photo-editor-ui` | The Photo editor window (`ShareX.PhotoEditor/UI` and `Integration`, PE-02): the title bar and menus, documents and the canvas, the dock and panels, the toolbar and options bar, and dialogs, on `sharex-photo-editor`. `sharex-app` opens it and supplies the ShareX services. | yes |
 | `parity` (`benchmarking/parity`) | Visual parity checks: compares two screenshots and reports where they differ, and finds layout shifts (not shipped). | no |
 
-Everything below the UI crates is plain Rust with unit tests and no GPU or windowing dependency.
+Everything below the UI crates is plain Rust with unit tests and no windowing dependency. The exceptions to "no GPU"
+are platform code: `sharex-capture` reads HDR screens back through Direct3D 11 on Windows, and the native recorders and
+the ONNX runners may use the GPU.
 
 ## Image Editor and Region Capture share one editing core
 

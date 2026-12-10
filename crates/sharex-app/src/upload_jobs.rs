@@ -122,27 +122,49 @@ fn upload_existing_file(path: PathBuf, original: Option<PathBuf>, task: TaskSett
             None => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         }
     };
-    let data = match std::fs::read(&path) {
-        Ok(d) => Arc::<[u8]>::from(d),
-        Err(e) => {
-            log::error!("cannot read {}: {e}", path.display());
-            return;
-        }
-    };
-    // Images get a thumbnail in the task list.
-    let image = (kind == DataKind::Image).then(|| image::load_from_memory(&data).ok().map(|i| Arc::new(i.to_rgba8()))).flatten();
-    let id = add_task(file_name, Some(path.clone()), kind, image, cx);
-    // The user's own file: it is passed as the data's source, but the delete gate keeps it (issue #135).
-    crate::upload::start(id, Payload::Data(kind, data), FILE_UPLOAD_JOB, task, Some(path), TaskMetadata::default(), cx);
+    // Listed right away, so several files keep their order; the file is read, and an image decoded for its thumbnail,
+    // off the UI thread (a video can be gigabytes).
+    let id = add_task(file_name, Some(path.clone()), kind, None, cx);
+    let source = path.clone();
+    let reading = sharex_ui::large_stack::spawn("file-upload-read", move || {
+        let data = Arc::<[u8]>::from(std::fs::read(&source)?);
+        // Images get a thumbnail in the task list.
+        let image = (kind == DataKind::Image).then(|| image::load_from_memory(&data).ok().map(|i| Arc::new(i.to_rgba8()))).flatten();
+        Ok::<_, std::io::Error>((data, image))
+    });
+    cx.spawn(async move |cx| {
+        let read = reading.await.map_err(std::io::Error::from).and_then(|r| r);
+        cx.update(|cx| {
+            let state = AppState::get_mut(cx);
+            let Some(at) = state.tasks.iter().position(|t| t.id == id) else { return };
+            match read {
+                Ok((data, image)) => {
+                    state.tasks[at].image = image;
+                    crate::main_window::refresh(cx);
+                    // The user's own file: it is passed as the data's source, but the delete gate keeps it (#135).
+                    crate::upload::start(id, Payload::Data(kind, data), FILE_UPLOAD_JOB, task, Some(path), TaskMetadata::default(), cx);
+                }
+                Err(e) => {
+                    log::error!("cannot read {}: {e}", path.display());
+                    state.tasks.remove(at);
+                    crate::main_window::refresh(cx);
+                }
+            }
+        });
+    })
+    .detach();
 }
 
 fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     if let Ok(entries) = std::fs::read_dir(dir) {
         for e in entries.flatten() {
             let p = e.path();
-            if p.is_dir() {
+            let Ok(kind) = e.file_type() else { continue };
+            // `Directory.GetFiles` doesn't descend into linked folders: one that points at a parent would recurse
+            // until the stack overflows. A linked file is still taken.
+            if kind.is_dir() {
                 collect_files(&p, out);
-            } else {
+            } else if !(kind.is_symlink() && p.is_dir()) {
                 out.push(p);
             }
         }
@@ -684,7 +706,8 @@ pub fn upload_data_url_or_download_image(url: String, task: TaskSettings, cx: &m
 
 fn decode_data_url_image(url: &str) -> Option<image::RgbaImage> {
     let trimmed = url.trim();
-    if trimmed.len() < 5 || !trimmed[..5].eq_ignore_ascii_case("data:") {
+    // `get`, not `[..5]`: the URL comes from the browser and byte 5 can fall inside a character.
+    if !trimmed.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:")) {
         return None;
     }
     let (meta, payload) = trimmed[5..].split_once(',')?;
@@ -860,6 +883,8 @@ mod tests {
         let img = decode_data_url_image(data_url).expect("should decode data URL PNG");
         assert_eq!(img.dimensions(), (1, 1));
         assert!(decode_data_url_image("https://example.com/a.png").is_none());
+        // Byte 5 inside a character must not panic.
+        assert!(decode_data_url_image("abc\u{20ac}def").is_none());
     }
 
     #[test]

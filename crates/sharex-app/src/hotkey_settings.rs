@@ -483,6 +483,8 @@ impl Render for HotkeySettingsWindow {
                         cx.notify();
                     }).into_any_element(),
                     self.toolbar_button("remove", i::TRASH, tr(m::HotkeySettingsWindow_Remove), has_selection, cx, |v, cx| {
+                        // A capture follows its row by index, so end it before the rows move (`RemoveSelected`).
+                        v.stop_capture(None, cx);
                         if let Some(s) = v.selected.take() {
                             let list = &mut AppState::get_mut(cx).hotkeys.hotkeys;
                             if s < list.len() {
@@ -501,12 +503,15 @@ impl Render for HotkeySettingsWindow {
                         }
                     }).into_any_element(),
                     self.toolbar_button("duplicate", i::DUPLICATE, tr(m::HotkeySettingsWindow_Duplicate), has_selection, cx, |v, cx| {
+                        v.stop_capture(None, cx);
                         if let Some(s) = v.selected {
                             let list = &mut AppState::get_mut(cx).hotkeys.hotkeys;
                             if let Some(h) = list.get(s).cloned() {
                                 // A duplicate keeps the task and its settings but not the hotkey.
                                 list.insert(s + 1, HotkeySettings { hotkey_info: HotkeyInfo::default(), ..h });
                                 v.selected = Some(s + 1);
+                                // The registrations go by index: the hotkeys below moved down one.
+                                hotkeys_changed(cx);
                             }
                         }
                         cx.notify();
@@ -515,9 +520,12 @@ impl Render for HotkeySettingsWindow {
                             let e = cx.entity();
                             move |_, _, cx| {
                                 e.update(cx, |v, cx| {
+                                    v.stop_capture(None, cx);
                                     if let Some(s) = v.selected.filter(|s| *s > 0) {
                                         AppState::get_mut(cx).hotkeys.hotkeys.swap(s, s - 1);
                                         v.selected = Some(s - 1);
+                                        // The registrations go by index, so the two keys follow their tasks.
+                                        hotkeys_changed(cx);
                                         cx.notify();
                                     }
                                 })
@@ -527,10 +535,12 @@ impl Render for HotkeySettingsWindow {
                             let e = cx.entity();
                             move |_, _, cx| {
                                 e.update(cx, |v, cx| {
+                                    v.stop_capture(None, cx);
                                     let len = AppState::get(cx).hotkeys.hotkeys.len();
                                     if let Some(s) = v.selected.filter(|s| s + 1 < len) {
                                         AppState::get_mut(cx).hotkeys.hotkeys.swap(s, s + 1);
                                         v.selected = Some(s + 1);
+                                        hotkeys_changed(cx);
                                         cx.notify();
                                     }
                                 })
@@ -598,10 +608,10 @@ impl Render for HotkeySettingsWindow {
             let job = hk.task_settings.job;
             let customized = !hk.task_settings.is_using_default_settings();
             let hotkey_text = hotkey_texts[index].clone();
-            let status = crate::hotkeys::status(&hk.hotkey_info, job, cx);
+            let status = crate::hotkeys::status(index, &hk.hotkey_info, job, cx);
             let (status_icon, status_color, status_text) = match status {
-                crate::hotkeys::HotkeyStatus::Registered => (i::CIRCLE_CHECK, Rgba8::rgb(0x13DD9A), tr(m::HotkeySettingsWindow_Registered)),
-                crate::hotkeys::HotkeyStatus::Failed => (i::CIRCLE_X, Rgba8::rgb(0xEF4444), tr(m::HotkeySettingsWindow_RegistrationFailed)),
+                crate::hotkeys::HotkeyStatus::Registered => (i::CIRCLE_CHECK, p.task_continue_border, tr(m::HotkeySettingsWindow_Registered)),
+                crate::hotkeys::HotkeyStatus::Failed => (i::CIRCLE_X, p.task_cancel_border, tr(m::HotkeySettingsWindow_RegistrationFailed)),
                 crate::hotkeys::HotkeyStatus::NotConfigured => (i::CIRCLE_DASHED, p.text_secondary, tr(m::HotkeySettingsWindow_NotConfigured)),
             };
             let task_selector = sharex_ui::a11y::name(button_frame(("task", index), &p, false, false), sharex_core::text::hotkey_type_description(job))
@@ -844,12 +854,12 @@ impl Render for HotkeySettingsWindow {
                                 .py(px(round(6.0)))
                                 .bg(hsla(p.control_background))
                                 .scaled_border(1.0)
-                                .border_color(hsla(Rgba8::rgb(0xEF4444)))
+                                .border_color(hsla(p.task_cancel_border))
                                 .rounded(px(4.0))
                                 .flex()
                                 .items_center()
                                 .gap(px(9.0))
-                                .child(icon(i::WARNING, 18.0, Rgba8::rgb(0xEF4444)))
+                                .child(icon(i::WARNING, 18.0, p.task_cancel_border))
                                 .child(div().flex_1().child(tr(m::HotkeySettingsWindow_GlobalHotkeysAreCurrentlyDisabled)))
                                 // This window's `Button.compact` is 34 tall with padding 9,4 (the settings windows' is 32, 10,4).
                                 .child(
@@ -954,14 +964,15 @@ impl Render for HotkeySettingsWindow {
                                             .flex()
                                             .items_center()
                                             .rounded(px(4.0))
-                                            .bg(hsla(Rgba8::rgb(0xDC2626)))
+                                            .bg(hsla(p.task_cancel_background))
                                             .scaled_border(1.0)
-                                            .border_color(hsla(Rgba8::rgb(0xEF4444)))
-                                            .text_color(hsla(Rgba8::WHITE))
-                                            .hover(|s| s.bg(hsla(Rgba8::rgb(0xEF4444))))
+                                            .border_color(hsla(p.task_cancel_border))
+                                            .text_color(hsla(p.task_foreground))
+                                            .hover(|s| s.bg(hsla(p.task_cancel_border)))
                                             .map(|d| sharex_ui::focus::tab_stop(d, true, &p))
                                             .child(tr(m::HotkeySettingsWindow_Reset))
                                             .on_click(move |_, _, cx| {
+                                                e2.update(cx, |v, cx| v.stop_capture(None, cx));
                                                 AppState::get_mut(cx).hotkeys.hotkeys = default_hotkeys();
                                                 hotkeys_changed(cx);
                                                 e2.update(cx, |v, cx| {

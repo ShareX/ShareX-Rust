@@ -11,12 +11,12 @@
 //!   sharex route set <extension|file-type> <uploader|instance>
 //!   sharex route remove <extension|file-type>
 //!   sharex route explain [--as-file] <file>
-//!   sharex route migrate [--apply]
+//!   sharex route migrate [--apply | --repair-hotkeys]
 //!   sharex upload [--as-file] [--explain] [--instance <name-or-id> | --uploader <target>] <file>
 
 use sharex_core::AppPaths;
 use sharex_core::settings::{self, ApplicationConfig, HotkeysConfig};
-use sharex_uploaders::instances::{self, FileTypeRef, PremadeFileType};
+use sharex_uploaders::instances;
 use sharex_uploaders::oauth::secrets::{PlatformSecretStore, SecretStore};
 use sharex_uploaders::routes::{self, RouteOutcome, RouteStore, RouteTarget};
 use sharex_uploaders::{DataKind, Destinations, Job, NoInteraction, UploaderService, UploadersConfig};
@@ -28,6 +28,12 @@ pub fn try_run(args: &[String]) -> Option<i32> {
     let sub_idx = args.iter().position(|a| !a.starts_with('-'))?;
     let cmd = args[sub_idx].as_str();
     if cmd != "route" && cmd != "upload" && cmd != "instance" {
+        return None;
+    }
+    // The parameter of a switch is not a verb: `sharex -task upload a.png` starts the task named `upload`, as the
+    // check for arguments sent to a running ShareX (`validate_forwarded`) already reads it.
+    let parsed = sharex_app::StartOptions::parse(args.to_vec());
+    if parsed.commands.iter().any(|c| c.is_command && c.parameter.as_deref() == Some(cmd)) {
         return None;
     }
 
@@ -557,7 +563,7 @@ const ROUTE_USAGE_LINES: &[&str] = &[
     "  sharex route set <extension|file-type> <uploader|instance>",
     "  sharex route remove <extension|file-type>",
     "  sharex route explain [--as-file] <file>",
-    "  sharex route migrate [--apply]",
+    "  sharex route migrate [--apply | --repair-hotkeys]",
 ];
 
 const UPLOAD_USAGE: &str = "sharex upload [--as-file] [--explain] [--instance <name-or-id> | --uploader <target>] <file>";
@@ -585,5 +591,4 @@ fn print_route_usage() {
     for line in ROUTE_USAGE_LINES {
         eprintln!("{line}");
     }
-    let _ = (FileTypeRef::Premade(PremadeFileType::OtherFiles), PremadeFileType::ALL);
 }

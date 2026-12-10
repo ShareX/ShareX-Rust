@@ -75,7 +75,7 @@ pub fn parse_proxy_list(value: &str) -> (Option<String>, Option<String>) {
 /// `GetUriFromString`: `host[:port]`, an `http://` prefix dropped, as an `http://` proxy URL.
 fn proxy_uri(address: &str) -> Option<String> {
     let address = address.trim();
-    let address = if address.len() >= 7 && address[..7].eq_ignore_ascii_case("http://") { &address[7..] } else { address };
+    let address = crate::url::strip_prefix_ignore_ascii_case(address, "http://").unwrap_or(address);
     let address = address.trim_end_matches('/');
     if address.is_empty() || address.contains(['/', '@', ' ']) {
         return None;
@@ -102,8 +102,8 @@ pub fn parse_bypass_list(value: &str) -> (Vec<String>, bool) {
     for raw in value.split(';') {
         let mut entry = raw.trim_start();
         for prefix in ["http://", "https://"] {
-            if entry.len() >= prefix.len() && entry[..prefix.len()].eq_ignore_ascii_case(prefix) {
-                entry = &entry[prefix.len()..];
+            if let Some(rest) = crate::url::strip_prefix_ignore_ascii_case(entry, prefix) {
+                entry = rest;
             }
         }
         let entry = entry.strip_prefix('[').unwrap_or(entry);

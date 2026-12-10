@@ -18,7 +18,7 @@ pub const GPUI_VERSION: &str = "0.1.22";
 pub const GPUI_CORE_VERSION: &str = "0.1.22+sharex.1";
 
 /// ShareX's patched copy of GPUI Fast's Linux platform (`[patch.crates-io]`), named in the log on Linux.
-pub const GPUI_LINUX_VERSION: &str = "0.1.22+sharex.7";
+pub const GPUI_LINUX_VERSION: &str = "0.1.22+sharex.8";
 
 /// What the lines say about this run.
 struct Startup {
@@ -311,5 +311,31 @@ mod tests {
         }
         assert_eq!(revs[0], revs[1], "both gpui-fast crates come from the same ShareX/gpui-fast commit");
         assert_eq!(revs[0].len(), 40, "a full commit id: {}", revs[0]);
+    }
+
+    #[test]
+    fn the_gpui_kit_crates_are_sharexs_copy_at_one_commit() {
+        let lock = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock")).unwrap().replace('\r', "");
+        let mut sources = Vec::new();
+        for name in ["gpui-kit", "gpui-component", "gpui-base", "gpui-component-macros", "gpui-kit-assets"] {
+            let pkgs: Vec<&str> = lock
+                .split("\n[[package]]\n")
+                .filter(|pkg| pkg.lines().any(|l| l == format!("name = \"{name}\"")))
+                .collect();
+            assert_eq!(pkgs.len(), 1, "{name}: one copy expected in Cargo.lock, found {}", pkgs.len());
+            assert!(
+                pkgs[0].contains(&format!("version = \"{GPUI_KIT_VERSION}\"\n")),
+                "{name}: update GPUI_KIT_VERSION:\n{}",
+                pkgs[0]
+            );
+            let source = pkgs[0].lines().find(|l| l.starts_with("source = ")).unwrap_or_default();
+            assert!(
+                source.starts_with("source = \"git+https://github.com/ShareX/gpui-kit?rev="),
+                "{name} lost the pinned ShareX/gpui-kit git rev (#1653, #1672); check Cargo.toml [patch.crates-io]:\n{}",
+                pkgs[0]
+            );
+            sources.push(source.to_string());
+        }
+        assert!(sources.windows(2).all(|pair| pair[0] == pair[1]), "the five crates come from one commit: {sources:?}");
     }
 }

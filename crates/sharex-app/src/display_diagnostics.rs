@@ -969,8 +969,9 @@ pub fn suggested_file_name(now: &chrono::DateTime<chrono::Local>) -> String {
     format!("ShareX-display-diagnostics-{}.txt", now.format("%Y-%m-%d-%H%M%S"))
 }
 
-/// The GPUI Kit version the workspace pins (`gpui-kit = "=…"` in the root `Cargo.toml`).
-pub const GPUI_KIT_VERSION: &str = "0.13.0";
+/// ShareX's copy of GPUI Kit (`[patch.crates-io]` in the root `Cargo.toml`). The version before `+` is the one the
+/// workspace pins (`gpui-kit = "=…"`).
+pub const GPUI_KIT_VERSION: &str = "0.13.0+sharex.1";
 
 #[cfg(test)]
 mod tests {
@@ -1082,7 +1083,7 @@ mod tests {
             "  Version:                      22.4 Dev",
             "  Build:                        Debug",
             "  Elevated:                     No",
-            "  GPUI Kit:                     0.13.0",
+            "  GPUI Kit:                     0.13.0+sharex.1",
             "  Process architecture:         X64",
             "  Language:                     en",
             "",
@@ -1352,7 +1353,8 @@ mod tests {
     #[test]
     fn the_gpui_kit_version_is_the_one_the_workspace_pins() {
         let manifest = include_str!("../../../Cargo.toml");
-        assert!(manifest.contains(&format!("gpui-kit\", version = \"={GPUI_KIT_VERSION}\"")), "update GPUI_KIT_VERSION");
+        let upstream = GPUI_KIT_VERSION.split('+').next().unwrap();
+        assert!(manifest.contains(&format!("gpui-kit\", version = \"={upstream}\"")), "update GPUI_KIT_VERSION");
     }
 
     #[test]

@@ -40,6 +40,20 @@ fn job(job: HotkeyType) -> impl Fn(&mut App) + 'static {
     move |cx| jobs::execute_job(job, None, cx)
 }
 
+/// Tools > OCR: `OCRImage(autoHideMainWindow: !_trayMenu)`, so `hide` is true in the main window's menu only.
+fn ocr(hide: bool) -> impl Fn(&mut App) + 'static {
+    move |cx| {
+        #[cfg(test)]
+        if tests::record_ocr_start(hide) {
+            return;
+        }
+        let mut task = AppState::get(cx).default_task_settings();
+        task.job = HotkeyType::OCR;
+        log::info!("executing job: {}", HotkeyType::OCR.name());
+        crate::ocr_window::ocr_region_from_menu(task, hide, cx);
+    }
+}
+
 fn not_ported(name: &'static str) -> impl Fn(&mut App) + 'static {
     move |cx| crate::main_window::show_message(&format!("{name}: not available yet in this version."), cx)
 }
@@ -62,7 +76,7 @@ pub fn navigation(cx: &App) -> Vec<NavSection> {
         v.push(menu(tr(m::MainMenuBuilder_Upload), i::UPLOAD, upload_menu));
     }
     v.push(menu(tr(m::MainMenuBuilder_Workflows), i::WORKFLOWS, |cx| workflows_menu(cx, false)));
-    v.push(NavSection { label: tr(m::MainMenuBuilder_Tools), icon: i::WRENCH, action: NavAction::Grid(tools_source()) });
+    v.push(NavSection { label: tr(m::MainMenuBuilder_Tools), icon: i::WRENCH, action: NavAction::Grid(tools_source(true)) });
     v.push(menu(tr(m::MainMenuBuilder_AfterCaptureTasks), i::AFTER_CAPTURE_TASKS, after_capture_menu));
     if uploads {
         v.push(menu(tr(m::MainMenuBuilder_AfterUploadTasks), i::AFTER_UPLOAD_TASKS, after_upload_menu));
@@ -364,8 +378,8 @@ pub fn job_icon(job: HotkeyType) -> &'static str {
 
 /// `BuildToolsMenu`: the tool categories one after another.
 /// `BuildToolCategories`: the tools in their categories, for the Tools grid. Ids are the setting names ShareX keeps
-/// in `HiddenTools` (the names of the label strings).
-fn tool_categories(cx: &App) -> Vec<ToolCategory> {
+/// in `HiddenTools` (the names of the label strings). `hide` is `!_trayMenu`: OCR from the main window's grid hides it.
+fn tool_categories(cx: &App, hide: bool) -> Vec<ToolCategory> {
     let hidden = &AppState::get(cx).config.hidden_tools;
     let tool = |id: &'static str, label: &'static str, icon: &'static str| ToolEntry {
         id,
@@ -473,7 +487,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 hash_checker,
                 index_folder,
                 { let mut e = t!(MainMenuBuilder_Metadata, i::TAG); e.action = Rc::new(job(HotkeyType::Metadata)); e },
-                ToolEntry { action: Rc::new(job(HotkeyType::OCR)), ..t!(MainMenuBuilder_OCR, i::TEXT_RECOGNITION) },
+                ToolEntry { action: Rc::new(ocr(hide)), ..t!(MainMenuBuilder_OCR, i::TEXT_RECOGNITION) },
                 ToolEntry { action: Rc::new(job(HotkeyType::QRCode)), ..t!(MainMenuBuilder_QRCode, i::QR_CODE) },
                 ToolEntry { action: Rc::new(crate::remote_storage_browser::open), ..t!(MainMenuBuilder_RemoteStorageBrowser, i::REMOTE_STORAGE_BROWSER) },
             ],
@@ -494,10 +508,11 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     ]
 }
 
-/// The Tools grid's tools, and `SetToolVisibility` (saved right away, as ShareX does).
-pub fn tools_source() -> ToolGridSource {
+/// The Tools grid's tools, and `SetToolVisibility` (saved right away, as ShareX does). `hide` is `!_trayMenu`: true
+/// for the main window's grid, false for the tray's.
+pub fn tools_source(hide: bool) -> ToolGridSource {
     ToolGridSource {
-        categories: Rc::new(tool_categories),
+        categories: Rc::new(move |cx| tool_categories(cx, hide)),
         set_visible: Rc::new(|id, visible, cx| {
             let state = AppState::get_mut(cx);
             let hidden = &mut state.config.hidden_tools;
@@ -687,14 +702,16 @@ fn with_target_settings(
 /// The pure model in `destination_menu_model` is built from the default task settings and mapped onto
 /// flyout entries here.
 fn destinations_menu(cx: &App) -> Vec<FlyoutEntry> {
-    destination_entries(cx, &DestinationBinding::defaults(), true)
+    destination_entries(cx, &DestinationBinding::defaults(), true, true)
 }
 
 /// The Destinations menu bound to `binding`'s task settings. `with_settings_item` appends the separator and
 /// "Destination settings..." (the tray's menu has it; the Task page's `Destinations...` menu does not).
-pub fn destination_entries(cx: &App, binding: &DestinationBinding, with_settings_item: bool) -> Vec<FlyoutEntry> {
+/// `accent_text` draws each category's selected destination in the accent color (the tray's menu does; the
+/// Task page's `Destinations...` menu shows the category headers as plain menu text).
+pub fn destination_entries(cx: &App, binding: &DestinationBinding, with_settings_item: bool, accent_text: bool) -> Vec<FlyoutEntry> {
     let model = destinations_menu_model(&(binding.read)(cx));
-    let mut items: Vec<FlyoutEntry> = model.sections.iter().map(|s| section_entry(binding, s)).collect();
+    let mut items: Vec<FlyoutEntry> = model.sections.iter().map(|s| section_entry(binding, s, accent_text)).collect();
     if with_settings_item {
         items.push(FlyoutEntry::Separator);
         items.push(FlyoutEntry::item(model.settings_item, i::DESTINATION_SETTINGS, |cx| crate::destination_settings::open(cx)));
@@ -705,15 +722,19 @@ pub fn destination_entries(cx: &App, binding: &DestinationBinding, with_settings
 /// One category submenu. The header and accent text are fixed when the Destinations menu is built; the
 /// submenu's items are re-read from the state when it opens, and the nested "File uploader" children from
 /// that same moment, matching the menu's behaviour before the model existed.
-fn section_entry(binding: &DestinationBinding, section: &DestinationSection) -> FlyoutEntry {
+fn section_entry(binding: &DestinationBinding, section: &DestinationSection, accent_text: bool) -> FlyoutEntry {
     let kind = section.kind;
     let binding = binding.clone();
-    FlyoutEntry::parent(section.header.clone(), section_icon(kind), move |cx| {
+    let entry = FlyoutEntry::parent(section.header.clone(), section_icon(kind), move |cx| {
         let model = destinations_menu_model(&(binding.read)(cx));
         let Some(current) = model.sections.iter().find(|s| s.kind == kind) else { return Vec::new() };
         current.items.iter().map(|item| item_entry(&binding, kind, item)).collect()
-    })
-    .accent_text(section.accent.clone())
+    });
+    if accent_text {
+        entry.accent_text(section.accent.clone())
+    } else {
+        entry
+    }
 }
 
 /// One destination: a radio item that writes its value back to the bound task settings. "File uploader"
@@ -847,7 +868,7 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
         v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Upload), i::UPLOAD, upload_menu));
     }
     v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Workflows), i::WORKFLOWS, |cx| workflows_menu(cx, true)));
-    v.push(FlyoutEntry::grid_parent(tr(m::MainMenuBuilder_Tools), i::WRENCH, tools_source()));
+    v.push(FlyoutEntry::grid_parent(tr(m::MainMenuBuilder_Tools), i::WRENCH, tools_source(false)));
     v.push(FlyoutEntry::Separator);
     v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_AfterCaptureTasks), i::AFTER_CAPTURE_TASKS, after_capture_menu));
     if uploads {
@@ -885,6 +906,107 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// While set, Tools > OCR records its hide flag here instead of starting Region Capture.
+        static OCR_STARTS: std::cell::RefCell<Option<Vec<bool>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Records an OCR start from a menu; whether it was recorded (and so must not run).
+    pub(super) fn record_ocr_start(hide: bool) -> bool {
+        OCR_STARTS.with(|s| s.borrow_mut().as_mut().map(|v| v.push(hide)).is_some())
+    }
+
+    fn run_ocr_tool(source: &ToolGridSource, cx: &mut App) {
+        let ocr = (source.categories)(cx)
+            .into_iter()
+            .flat_map(|c| c.entries)
+            .find(|e| e.id == "MainMenuBuilder_OCR")
+            .expect("the Tools grid has OCR");
+        (ocr.action)(cx);
+    }
+
+    #[test]
+    fn ocr_hides_the_main_window_from_its_own_tools_grid_and_not_from_the_trays() {
+        // `OCRImage(autoHideMainWindow: !_trayMenu)`.
+        let state = test_state(false);
+        let (platform, _) = crate::sys::test_platform::SilentStartupPlatform::new();
+        sharex_ui::launch::run_on(gpui::Application::with_platform(platform), move |cx| {
+            cx.set_global(state);
+            crate::theme::apply(cx);
+            sharex_l10n::set_language("en");
+            OCR_STARTS.with(|s| *s.borrow_mut() = Some(Vec::new()));
+
+            let main_grid = navigation(cx)
+                .into_iter()
+                .find_map(|s| match s.action {
+                    NavAction::Grid(source) => Some(source),
+                    _ => None,
+                })
+                .expect("the navigation has the Tools grid");
+            run_ocr_tool(&main_grid, cx);
+            let tray_grid = tray_menu(cx)
+                .into_iter()
+                .find_map(|e| match e {
+                    FlyoutEntry::Item(i) => match i.children {
+                        Some(sharex_ui::flyout::SubmenuSource::Grid(source)) => Some(source),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .expect("the tray menu has the Tools grid");
+            run_ocr_tool(&tray_grid, cx);
+
+            let starts = OCR_STARTS.with(|s| s.borrow_mut().take());
+            assert_eq!(starts, Some(vec![true, false]));
+        });
+    }
+
+    #[test]
+    fn destination_headers_keep_the_accent_in_the_tray_and_are_plain_on_the_task_page() {
+        // The tray's Destinations menu draws each category's selected destination in the accent color; the
+        // Task page's `Destinations...` menu shows the same headers as plain text.
+        let state = test_state(false);
+        let (platform, _) = crate::sys::test_platform::SilentStartupPlatform::new();
+        sharex_ui::launch::run_on(gpui::Application::with_platform(platform), move |cx| {
+            cx.set_global(state);
+            crate::theme::apply(cx);
+            sharex_l10n::set_language("en");
+            let binding = DestinationBinding::defaults();
+
+            let categories = |items: Vec<FlyoutEntry>| -> Vec<sharex_ui::flyout::FlyoutItem> {
+                items
+                    .into_iter()
+                    .filter_map(|e| match e {
+                        FlyoutEntry::Item(i) if i.children.is_some() => Some(i),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let tray = destination_entries(cx, &binding, true, true);
+            let task = destination_entries(cx, &binding, false, false);
+            // The settings row is the only entry with its icon and no children, so the icon identifies it.
+            let is_settings_row = |e: &FlyoutEntry| {
+                matches!(e, FlyoutEntry::Item(item) if item.children.is_none()
+                    && matches!(&item.icon, sharex_ui::flyout::EntryIcon::Key(k) if *k == i::DESTINATION_SETTINGS))
+            };
+            let tray_has_settings = tray.iter().any(is_settings_row);
+            let task_has_settings = task.iter().any(is_settings_row);
+            let tray = categories(tray);
+            let task = categories(task);
+
+            assert!(!tray.is_empty(), "the tray's Destinations menu has category submenus");
+            assert_eq!(tray.len(), task.len(), "both menus list the same categories");
+            assert!(tray_has_settings, "the tray's menu keeps Destination settings...");
+            assert!(!task_has_settings, "the Task page's menu has no Destination settings item");
+            for (t, k) in tray.iter().zip(&task) {
+                assert_eq!(t.label, k.label, "the header text is the same in both menus");
+                let accent = t.accent_text.as_ref().map(|a| a.to_string()).unwrap_or_default();
+                assert!(!accent.is_empty(), "tray header {:?} has accent text", t.label.to_string());
+                assert!(k.accent_text.is_none(), "Task page header {:?} is plain text", k.label.to_string());
+            }
+        });
+    }
 
     #[test]
     fn the_tray_lists_the_workflows_alone_and_the_main_menu_adds_hotkey_settings() {

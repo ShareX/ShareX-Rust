@@ -293,12 +293,10 @@ fn kept_rows(
         if restart_interval > 0 && done > 0 && done % restart_interval == 0 && bits.restart().is_err() {
             break;
         }
-        // libjpeg-turbo decodes an MCU into a copy of its state and keeps it only when the whole MCU decoded.
-        let saved = (bits.pos, bits.buffer, bits.left, bits.marker);
+        // libjpeg-turbo keeps an MCU only when the whole MCU decoded, so a partial one is not counted.
         for &(d, a, count) in &blocks {
             for _ in 0..count {
                 if skip_block(&mut bits, d, a).is_err() {
-                    (bits.pos, bits.buffer, bits.left, bits.marker) = saved;
                     break 'mcus;
                 }
             }

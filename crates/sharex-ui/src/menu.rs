@@ -268,8 +268,14 @@ impl RenderOnce for Menu {
         let gesture_font = gpui::Font { weight: gesture_weight, ..crate::fonts::font(theme.font_family) };
         let columns = Columns::of(&self.entries, window.scale_factor(), |g| crate::fonts::line_width(window.text_system(), g, &gesture_font, 13.0));
         let with_icons = columns.icons;
-        let chevron_column = |chevron: Option<Rgba8>| {
-            div().ml(px(CHEVRON_MARGIN)).w(px(CHEVRON_WIDTH)).flex().items_center().children(chevron.map(crate::flyout::submenu_chevron))
+        let chevron_column = |chevron: Option<(crate::flyout::ChevronState, SharedString)>| {
+            div()
+                .ml(px(CHEVRON_MARGIN))
+                .w(px(CHEVRON_WIDTH))
+                .flex()
+                .items_center()
+                .justify_center()
+                .children(chevron.map(|(state, group)| crate::flyout::submenu_chevron(&p, state, Some(group))))
         };
         let icon_column = |key: Option<&'static str>, color: Rgba8, hover: Option<(SharedString, Rgba8)>, open: bool| {
             div().w(px(16.0)).mr(px(icon_gap)).flex().items_center().justify_center().when(!with_icons, |d| d.hidden()).children(key.map(|k| {
@@ -362,7 +368,7 @@ impl RenderOnce for Menu {
                         .child(icon_column(icon_key, text, Some((group.clone(), p.accent_foreground)), is_open))
                         .child(div().flex_1().child(label))
                         .when_some(columns.gesture, |d, width| d.child(div().ml(px(GESTURE_MARGIN)).min_w(px(width))))
-                        .child(chevron_column(Some(if is_open { p.accent_foreground } else { text })));
+                        .child(chevron_column(Some((crate::flyout::ChevronState::of(true, is_open), group.clone()))));
                     let mut wrapper = div().relative().child(row);
                     if is_open {
                         // The submenu is a layer of its own (it places itself, [`Menu`]'s render): its top-left at the

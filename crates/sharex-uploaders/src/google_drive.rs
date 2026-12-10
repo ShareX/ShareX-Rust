@@ -263,11 +263,6 @@ pub fn get_folders_at(
     Some(folders)
 }
 
-/// Lists all Shared Drives available to the authenticated user (`GoogleDrive.GetDrivesAsync`).
-pub fn get_drives(job: &Job, errors: &mut Vec<String>, auth: &mut OAuth2Info) -> Option<Vec<GoogleDriveSharedDrive>> {
-    get_drives_at(job, errors, auth, API_BASE)
-}
-
 /// Lists Shared Drives against a configurable API base URL, for tests.
 pub fn get_drives_at(
     job: &Job,
@@ -379,7 +374,7 @@ pub fn upload_with_oauth_at(
         && !upload.id.is_empty()
         && let Some(oauth) = auth
     {
-        let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None };
+        let meta_job = job.without_progress();
         let _ = set_permissions_at(
             &meta_job,
             &mut result.errors,

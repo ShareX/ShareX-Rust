@@ -178,7 +178,7 @@ impl ToolManager {
     }
 
     /// A manager over these tools. The default groups keep only the tools given, so a group with none of them is
-    /// left out. The Move tool is active, or the first tool of the layout until Move is ported.
+    /// left out. The Move tool is active, or the first tool of the layout when the list has no Move tool.
     pub fn with_tools(list: Vec<Box<dyn Tool>>) -> Self {
         let tools: BTreeMap<ToolId, Box<dyn Tool>> = list.into_iter().map(|t| (t.id(), t)).collect();
         let default_groups: Vec<ToolGroup> = default_layout()

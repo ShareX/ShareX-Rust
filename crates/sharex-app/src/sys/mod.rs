@@ -37,6 +37,10 @@ pub use macos_passive::keep_keyboard_off;
 #[cfg(not(target_os = "macos"))]
 pub fn keep_keyboard_off(_window: &gpui::Window) {}
 
+/// Keeps a window out of screen captures and recordings: Windows only (`windows`), as in the C# app.
+#[cfg(not(windows))]
+pub fn exclude_from_capture(_window: &gpui::Window) {}
+
 #[cfg(target_os = "macos")]
 mod macos_pointer;
 #[cfg(target_os = "macos")]
@@ -187,6 +191,8 @@ pub mod print;
 #[path = "print_other.rs"]
 pub mod print;
 
+// Plain logic, built and tested everywhere; only the Linux worker uses it.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
 pub mod hotkeys_protocol;
 #[cfg(all(unix, not(target_os = "macos")))]
 #[path = "hotkeys_linux.rs"]

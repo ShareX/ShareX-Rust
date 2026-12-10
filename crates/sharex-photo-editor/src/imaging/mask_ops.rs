@@ -79,11 +79,6 @@ pub fn from_path(path: Option<&Path>, fill: FillType, width: i32, height: i32, a
     Mask::from_data(w as i32, h as i32, data)
 }
 
-/// [`from_path`] for an editable path (`MaskOps.FromPath(path.ToSKPath(), ...)`), with the path's own fill type.
-pub fn from_vector_path(path: &VectorPath, width: i32, height: i32, anti_alias: bool) -> Mask {
-    from_path(path.to_path().as_ref(), path.fill_type, width, height, anti_alias)
-}
-
 /// `MaskOps.Transform` by a whole-pixel translation: the values moved by `(dx, dy)` into a mask of the given size,
 /// 0 where nothing lands. At whole pixels Skia copies the values unchanged, filtered or not.
 pub fn translate(mask: &Mask, dx: i32, dy: i32, width: i32, height: i32) -> Mask {

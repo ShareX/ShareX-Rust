@@ -375,7 +375,7 @@ impl ScrollTarget for ScreenTarget {
         match crate::capture_rect(self.rect) {
             Ok(image) => Some(image),
             Err(e) => {
-                eprintln!("scrolling capture: {e:#}");
+                log::warn!("scrolling capture: {e:#}");
                 None
             }
         }

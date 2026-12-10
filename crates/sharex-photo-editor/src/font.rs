@@ -505,7 +505,7 @@ impl Font {
 
     /// A character's glyph as Skia finds it: through the system font manager where it maps characters (DirectWrite on
     /// Windows, which maps a symbol font's characters onto its symbol range), else from the font's `cmap`.
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn glyph_of(&self, face: &Face, c: char) -> GlyphId {
         match self.glyphs.and_then(|f| crate::glyphs::glyph_index(f, c)) {
             Some(glyph) => GlyphId(glyph),
@@ -625,7 +625,7 @@ impl Font {
 
     /// A glyph's advance as Skia positions glyphs (`getPos`): the measuring strike's advance times its scale back to
     /// the size, or the font's own as above.
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn advance_in(&self, measurer: Option<&MeasureStrike>, face: &Face, glyph: GlyphId, scale: f32) -> f32 {
         match measurer {
             Some(m) => m.advance(glyph.0) * m.scale,

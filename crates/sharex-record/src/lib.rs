@@ -112,6 +112,9 @@ pub struct RecordingOptions {
     pub require_hardware_encoder: bool,
     /// Fixed duration limit; `Duration::ZERO` records until stopped.
     pub duration: Duration,
+    /// The FFmpeg executable a native backend that encodes through FFmpeg runs (Linux MP4): the FFmpeg options'
+    /// path ([`ffmpeg::default_ffmpeg_path`]), as the FFmpeg backend uses.
+    pub ffmpeg_path: PathBuf,
 }
 
 impl Default for RecordingOptions {
@@ -140,6 +143,7 @@ impl Default for RecordingOptions {
             microphone_gain: 1.0,
             require_hardware_encoder: true,
             duration: Duration::ZERO,
+            ffmpeg_path: PathBuf::from(ffmpeg::ffmpeg_binary_name(sharex_session::Os::current())),
         }
     }
 }
@@ -188,6 +192,7 @@ impl RecordingOptions {
             microphone_gain: capture.screen_record_microphone_gain,
             require_hardware_encoder: capture.screen_record_require_hardware_encoder,
             duration,
+            ffmpeg_path: ffmpeg::default_ffmpeg_path(&capture.ffmpeg_options),
         }
     }
 
@@ -532,10 +537,6 @@ impl FakeRecorder {
         &self.options
     }
 
-    pub fn is_prepared(&self) -> bool {
-        self.prepared
-    }
-
     pub fn stop_requested(&self) -> bool {
         self.stop_requested.load(Ordering::Acquire)
     }
@@ -836,6 +837,16 @@ mod tests {
             RecordingTarget::Region(PixelRect::new(0, 0, 320, 240)),
         );
         assert_eq!(inf_opts.duration, Duration::ZERO);
+    }
+
+    #[test]
+    fn from_task_settings_carries_the_configured_ffmpeg_path() {
+        let custom = std::env::temp_dir().join("custom-ffmpeg").join(ffmpeg::ffmpeg_binary_name(sharex_session::Os::current()));
+        let mut capture = TaskSettingsCapture::default();
+        capture.ffmpeg_options.override_cli_path = true;
+        capture.ffmpeg_options.cli_path = custom.to_string_lossy().into_owned();
+        let opts = RecordingOptions::from_task_settings(&capture, "clip.mp4", RecordingTarget::Region(PixelRect::new(0, 0, 320, 240)));
+        assert_eq!(opts.ffmpeg_path, custom);
     }
 
     #[test]

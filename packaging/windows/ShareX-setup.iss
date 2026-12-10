@@ -24,11 +24,13 @@
 #define MyAppPublisher "ShareX Team"
 #define MyAppURL "https://getsharex.com"
 #define MyAppId "82E6AC09-0FEF-4390-AD9F-0DD3F5561EFC"
+; The Rust app's mutex (sharex-ipc `APP_MUTEX_NAME`). MyAppId is also the C# app's mutex, so setup and uninstall find either.
+#define MyAppMutex "7BCB0962-F856-4D12-9CBA-C6844B669DD2"
 
 [Setup]
 AppCopyright=Copyright (c) 2007-2026 ShareX Team
 AppId={#MyAppId}
-AppMutex={#MyAppId}
+AppMutex={#MyAppMutex},{#MyAppId}
 AppName={#MyAppName}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
@@ -113,7 +115,7 @@ function InitializeUninstall(): Boolean;
 var
   ErrorCode: Integer;
 begin
-  if CheckForMutexes('{#MyAppId}') then
+  if CheckForMutexes('{#MyAppMutex},{#MyAppId}') then
   begin
     if MsgBox('Uninstall has detected that {#MyAppName} is currently running.' + #13#10#13#10 + 'Would you like to close it?', mbError, MB_YESNO) = IDYES then
     begin

@@ -65,6 +65,7 @@ impl HistoryView {
 
     fn show_modal(&mut self, modal: Modal, cx: &mut Context<Self>) {
         self.popup = None;
+        self.cancel_marquee(cx);
         self.modal = Some(modal);
         cx.notify();
     }
@@ -191,13 +192,18 @@ impl HistoryView {
                             name = format!("{name}.{}", ext.to_string_lossy());
                         }
                         let new_path = Path::new(&item.file_path).with_file_name(&name);
-                        match std::fs::rename(&item.file_path, &new_path) {
+                        // `FileHelpers.RenameFile`: `File.Move`, which fails instead of replacing a file of that name,
+                        // and the error box when it fails.
+                        match sharex_core::sys::rename_no_replace(Path::new(&item.file_path), &new_path) {
                             Ok(()) => {
                                 item.file_name = name;
                                 item.file_path = new_path.to_string_lossy().into_owned();
                                 self.save_item(item, cx);
                             }
-                            Err(e) => log::error!("cannot rename {}: {e}", item.file_path),
+                            Err(e) => {
+                                log::error!("cannot rename {}: {e}", item.file_path);
+                                sharex_ui::message_box::show_over_active(rename_error_box(&e), |_, _, _| {}, cx);
+                            }
                         }
                     }
                 }
@@ -504,8 +510,13 @@ fn import_folder(db: &Path, folder: &Path, images_only: bool, existing: &HashSet
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir)?.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            let Ok(kind) = entry.file_type() else { continue };
+            // `Directory.EnumerateFiles` doesn't descend into linked folders (symbolic links, junctions): one that
+            // points at a parent would walk forever.
+            if kind.is_dir() {
                 stack.push(path);
+            } else if kind.is_symlink() && path.is_dir() {
+                continue;
             } else if !images_only || is_image(&path.to_string_lossy()) {
                 files.push(path);
             }
@@ -537,6 +548,15 @@ fn import_folder(db: &Path, folder: &Path, images_only: bool, existing: &HashSet
         History::open(db)?.append(&mut items)?;
     }
     Ok(items.len())
+}
+
+
+/// `FileHelpers.RenameFile`'s box when the file cannot be renamed.
+fn rename_error_box(e: &std::io::Error) -> sharex_ui::message_box::MessageBox {
+    use sharex_l10n::helpers as h;
+    use sharex_ui::message_box::{Buttons, Icon, MessageBox};
+    let caption = format!("ShareX - {}", sharex_l10n::tr(h::Error));
+    MessageBox::new(format!("{}\n{e}", sharex_l10n::tr(h::FileHelpers_Rename_file_error)), caption, Buttons::Ok).icon(Icon::Error)
 }
 
 #[cfg(test)]

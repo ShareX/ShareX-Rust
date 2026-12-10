@@ -258,7 +258,8 @@ impl JobWait {
 /// awaiting it. Only the jobs C# awaits hold it: the Text upload, URL upload and Shorten URL dialogs until they close,
 /// and Pin to screen (from screen) until the region is picked or the capture cancelled. Every other job starts its
 /// capture, tool or window without being awaited, so `done` is dropped before this returns. (C# also awaits Scrolling
-/// capture, whose `StartStopAsync` returns once the window is posted, and OCR, which is not ported yet.)
+/// capture, whose `StartStopAsync` returns once the window is posted, and OCR until its window closes; here the OCR
+/// window opens without being awaited.)
 pub fn execute_job_awaited(job: HotkeyType, done: JobDone, cx: &mut App) {
     let mut task = AppState::get(cx).default_task_settings();
     task.job = job;
@@ -486,11 +487,11 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, restore_main_window: b
     };
     match kind {
         CaptureKind::Fullscreen => {
-            let image = screenshot.image.clone();
             // `CreateMetadata(CaptureHelpers.GetScreenWorkingArea())`: every monitor's work area.
             let monitors: Vec<PixelRect> = screenshot.monitors.iter().map(|m| m.bounds).collect();
             let meta = screen_work_area(&monitors).map(foreground_metadata).unwrap_or_default();
-            finish(Some(image), meta, task, cx);
+            // Moved, not copied: the whole desktop, and the screenshot isn't used after this.
+            finish(Some(screenshot.image), meta, task, cx);
         }
         CaptureKind::ActiveMonitor => {
             let (x, y) = cursor.unwrap_or(screenshot.origin);
@@ -1071,13 +1072,14 @@ fn editor_save_image_dialog(image: image::RgbaImage, path: std::path::PathBuf, d
     let receiver = sharex_ui::save_dialog::prompt_for_new_path(&folder, name.as_deref(), &sharex_ui::save_dialog::image_types(), cx);
     cx.spawn(async move |cx| {
         let chosen = receiver.await.ok().and_then(Result::ok).flatten();
-        let saved = chosen.filter(|path| match save_image_creating_folder(&image, path) {
-            Ok(()) => true,
-            Err(e) => {
-                log::error!("saving the image failed: {e:#}");
-                false
+        // Encoded and written off the UI thread: a 4K JPEG takes about 290 ms to encode (measured, dev profile).
+        let saved = match chosen {
+            Some(path) => {
+                let work = cx.background_executor().spawn(async move { save_image_creating_folder(&image, &path).map(|()| path) });
+                work.await.map_err(|e| log::error!("saving the image failed: {e:#}")).ok()
             }
-        });
+            None => None,
+        };
         if let Some(folder) = saved.as_deref().and_then(std::path::Path::parent) {
             sharex_core::paths::set_last_save_directory(folder);
         }

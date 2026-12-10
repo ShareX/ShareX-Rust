@@ -65,10 +65,6 @@ pub fn uguu(job: &Job, data: Arc<[u8]>, file_name: &str) -> UploadResult {
     result
 }
 
-fn without_progress(job: &Job) -> Job {
-    Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None }
-}
-
 fn basic_auth_header(username: &str, password: &str) -> (String, String) {
     let token = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
     ("Authorization".to_string(), format!("Basic {token}"))
@@ -149,7 +145,7 @@ pub fn owncloud(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name:
         args.push(("expireDate".to_string(), format!("{year}-{month}-{day}")));
     }
     let share_url = url::fix_prefix(&url::combine(&config.own_cloud_host, "ocs/v1.php/apps/files_sharing/api/v1/shares?format=json"));
-    let share_job = without_progress(job);
+    let share_job = job.without_progress();
     let Some(sr) = http::request(&share_job, &mut result.errors, Method::Post, &share_url, &headers, Body::Multipart(Multipart::new(args))) else {
         result.is_success = false;
         return result;
@@ -210,7 +206,7 @@ pub fn seafile(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: 
     let api_base = url::fix_prefix(&config.seafile_api_url);
     let headers = vec![("Authorization".to_string(), format!("Token {}", config.seafile_auth_token))];
     let link_url = url::combine(&api_base, &format!("repos/{}/upload-link/?format=json", config.seafile_repo_id));
-    let meta_job = without_progress(job);
+    let meta_job = job.without_progress();
     let Some(link_resp) = http::request(&meta_job, &mut result.errors, Method::Get, &link_url, &headers, Body::None) else {
         return result;
     };
@@ -330,7 +326,7 @@ pub fn immich(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: &
             "showMetadata": config.immich_show_metadata,
         })
         .to_string();
-        let share_job = without_progress(job);
+        let share_job = job.without_progress();
         if let Some(sr) = http::request(&share_job, &mut result.errors, Method::Post, &share_url, &headers, Body::Bytes(body.into_bytes(), Some("application/json".into()))) {
             let key = json(&sr.text).and_then(|v| str_at(&v, "key").or_else(|| str_at(&v, "Key")).map(str::to_string));
             if let Some(key) = key.filter(|k| !k.trim().is_empty()) {
@@ -362,7 +358,7 @@ pub fn hastebin(job: &Job, config: &UploadersConfig, text: &str, file_name: &str
         let mut url = url::combine(&domain, &key);
         let mut syntax = config.hastebin_syntax_highlighting.clone();
         if config.hastebin_use_file_extension {
-            let ext = sharex_history::stats::file_name_extension(file_name);
+            let ext = sharex_core::files::file_name_extension(file_name);
             if !ext.is_empty() && !ext.eq_ignore_ascii_case("txt") {
                 syntax = ext.to_lowercase();
             }

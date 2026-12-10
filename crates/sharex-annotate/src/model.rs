@@ -394,11 +394,6 @@ impl Annotation {
         )
     }
 
-    /// Whether the annotation is drawn as a segment with start and end handles (line, arrow).
-    pub fn is_segment(&self) -> bool {
-        matches!(self.kind, Kind::Line { .. } | Kind::Arrow { .. })
-    }
-
     pub fn curve(&self) -> Option<&Curve> {
         match &self.kind {
             Kind::Line { curve, .. } => Some(curve),

@@ -131,11 +131,6 @@ pub fn get_direct_shareable_url(share_url: &str) -> Option<String> {
     (!tail.is_empty()).then(|| url::combine(DIRECT_SHARE_PREFIX, tail))
 }
 
-/// Fetches the current Dropbox account (`Dropbox.GetCurrentAccountAsync`).
-pub fn get_current_account(job: &Job, errors: &mut Vec<String>, auth: &OAuth2Info) -> Option<DropboxAccount> {
-    get_current_account_at(job, errors, auth, API_BASE)
-}
-
 pub fn get_current_account_at(job: &Job, errors: &mut Vec<String>, auth: &OAuth2Info, api_base: &str) -> Option<DropboxAccount> {
     let bearer = auth.bearer_header()?;
     let endpoint = format!("{}/2/users/get_current_account", api_base.trim_end_matches('/'));
@@ -296,7 +291,7 @@ pub fn upload_at(
     result.is_success = true;
 
     if config.dropbox_auto_create_shareable_link {
-        let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None };
+        let meta_job = job.without_progress();
         let share_path = if metadata.path_display.is_empty() { full_path.as_str() } else { metadata.path_display.as_str() };
         if let Some(link) = create_shareable_link_at(&meta_job, &mut result.errors, auth, share_path, config.dropbox_use_direct_link, api_base) {
             result.url = link;

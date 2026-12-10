@@ -186,12 +186,21 @@ impl History {
     }
 
     pub fn edit(&mut self, item: &HistoryItem) -> Result<()> {
-        let v = Self::values(item);
-        self.connection.execute(
-            "UPDATE History SET FileName = ?1, FilePath = ?2, DateTime = ?3, Type = ?4, Host = ?5, URL = ?6, ThumbnailURL = ?7,
-             DeletionURL = ?8, ShortenedURL = ?9, Tags = ?10 WHERE Id = ?11;",
-            params![v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], item.id],
-        )?;
+        self.edit_many(std::slice::from_ref(item))
+    }
+
+    /// Saves several edited items in one transaction (Favorite on a selection).
+    pub fn edit_many(&mut self, items: &[HistoryItem]) -> Result<()> {
+        let tx = self.connection.transaction()?;
+        for item in items {
+            let v = Self::values(item);
+            tx.execute(
+                "UPDATE History SET FileName = ?1, FilePath = ?2, DateTime = ?3, Type = ?4, Host = ?5, URL = ?6, ThumbnailURL = ?7,
+                 DeletionURL = ?8, ShortenedURL = ?9, Tags = ?10 WHERE Id = ?11;",
+                params![v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], item.id],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

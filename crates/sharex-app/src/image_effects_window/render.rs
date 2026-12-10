@@ -388,6 +388,7 @@ impl ImageEffectsWindow {
         if self.mode == Mode::Editor {
             bar = bar.child(
                 sharex_ui::a11y::name(dialog::button("effects-continue", p), tr(s::ImageEffectsWindow_Continue))
+                    .track_focus(&self.continue_focus)
                     .child(tr(s::ImageEffectsWindow_Continue))
                     .on_click(cx.listener(|this, _, window, cx| this.close(true, window, cx))),
             );

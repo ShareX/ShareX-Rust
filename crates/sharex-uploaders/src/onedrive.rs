@@ -170,10 +170,6 @@ fn folder_path(folder_id: &str) -> String {
     }
 }
 
-fn without_progress(job: &Job) -> Job {
-    Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None }
-}
-
 /// Lists child folders inside `folder_id` (or root when empty) (`OneDrive.GetPathInfoAsync`).
 pub fn get_path_info(
     job: &Job,
@@ -204,17 +200,6 @@ pub fn get_path_info_at(
         return None;
     }
     serde_json::from_str(&resp.text).ok()
-}
-
-/// Creates a shareable link for a OneDrive item (`OneDrive.CreateShareableLinkAsync`).
-pub fn create_shareable_link(
-    job: &Job,
-    errors: &mut Vec<String>,
-    auth: &OAuth2Info,
-    item_id: &str,
-    link_type: OneDriveLinkType,
-) -> Option<String> {
-    create_shareable_link_at(job, errors, auth, item_id, link_type, GRAPH_API_BASE)
 }
 
 /// Creates a shareable link against a configurable Graph API base URL, for tests.
@@ -336,7 +321,7 @@ pub fn upload_with_segment_size_at(
         return result;
     };
 
-    let meta_job = without_progress(job);
+    let meta_job = job.without_progress();
     let Some(session_url) = create_session(
         &meta_job,
         &mut result.errors,

@@ -40,7 +40,7 @@ is built are our calls to make, not things to wait for permission on.
 | Why we build it, and what it must do | `ShareX/sharex-planning` (private): specs R001 to R008, research, the decision log |
 | The Rust code | this repo, branch **`rust`** (the integration branch) |
 | The C# Avalonia app, kept as the visual and behavioural reference | `legacy/`. Not built by CI. Do not add features there |
-| GPUI Kit's source, for debugging and preparing patches | `ShareX/gpui-kit` (private), branch `sharex`, cloned as `../gpui-kit`; GPUI itself (GPUI Fast, `gpui-fast`) is in Cargo's registry. How to read it and build against it: `docs/rust/DEVELOPMENT.md`, "GPUI Kit source". ShareX builds GPUI Kit from crates.io, so a fix on `sharex` reaches ShareX only after a PR of its own points the dependency at the fork |
+| GPUI Kit's source, for debugging and patches | `ShareX/gpui-kit`, branch `sharex`, cloned as `../gpui-kit`. ShareX builds GPUI Kit from it, pinned by `rev` in `Cargo.toml`; GPUI itself (GPUI Fast, `gpui-fast`) comes from Cargo's registry, apart from the two crates patched from `ShareX/gpui-fast`. How to read it, build against it and change it: `docs/rust/DEVELOPMENT.md`, "GPUI Kit source" |
 | GPUI Fast's Linux crate and core crate, patched | `ShareX/gpui-fast` (public), branch `sharex`, packages `gpui-fast-linux` in `sharex/gpui-fast-linux` and `gpui-fast` in `sharex/gpui-fast` (the core crate: one change, built on every platform), both pinned by the same `rev` in the root `Cargo.toml` `[patch.crates-io]`. Cargo fetches it itself: no clone, no sign-in. Why it exists, when to drop it, and how to change it: `docs/rust/DEPENDENCIES.md` and `docs/rust/DEVELOPMENT.md`, "GPUI Kit source" |
 | How the Rust code is organised | `docs/rust/` (architecture, platforms, features, dependencies, development, status) |
 
@@ -53,8 +53,8 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
    `spec-gap` and say what you assumed. Anyone may settle a `spec-gap` (team decision, 3 Dec 2026): take what the C#
    app does (like for like), or the safe default where it has no answer, record the decision in the planning repo's
    decision log, link it from the issue and close it. Anyone can change a decision later the same way.
-2. **`rust` is always green.** It builds and tests on Linux, Windows and macOS (`.github/workflows/rust.yml`: Linux on
-   every pull request and push, all three nightly). Never push a commit that breaks it. If it breaks, fixing it comes
+2. **`rust` is always green.** It builds and tests on Linux, Windows and macOS (`.github/workflows/rust.yml`: all three on
+   every pull request and push, the whole workspace nightly). Never push a commit that breaks it. If it breaks, fixing it comes
    before anything else.
 3. **One task, one branch, one PR.** Branch off `rust` as `<who>/<area>-<topic>`, where `<who>` is your GitHub
    username in lower case (`jaex/region-layer-shell`). Keep it
@@ -142,9 +142,18 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
     - **GPUI Fast** (`ShareX/gpui-fast`, branch `sharex`) is built by ShareX now: one commit per patch, a row in its
       `PATCHES.md`, raise N, its own tests, then a ShareX-Rust PR that moves the `rev`, `startup_log.rs` and
       `Cargo.lock` (`docs/rust/DEVELOPMENT.md`, "GPUI Kit source").
-    - **GPUI Kit** (`ShareX/gpui-kit`, branch `sharex`) is for debugging and preparing patches. ShareX builds it from
-      crates.io, so a fix there reaches ShareX only after a PR of its own points the dependency at the fork; say so
-      in the PR.
+    - **GPUI Kit** (`ShareX/gpui-kit`, branch `sharex`) is built by ShareX too: one commit per patch, a row in its
+      `PATCHES.md`, raise N, its own tests, then a ShareX-Rust PR that moves the five `rev`s,
+      `GPUI_KIT_VERSION` in `display_diagnostics.rs` and `Cargo.lock` (`docs/rust/DEVELOPMENT.md`, "GPUI Kit
+      source").
+    - **Their dependencies go in the same forks, not new ones.** When the cause is in a crate that GPUI Fast or GPUI
+      Kit pulls in (for example `accesskit_atspi_common` through GPUI Fast's `accesskit_unix`), carry the patched crate
+      inside that fork: the published version copied to `sharex/<crate>/` on the `sharex` branch, versioned
+      `<version>+sharex.N`, a row in the fork's `PATCHES.md`, and a `[patch.crates-io]` entry in ShareX-Rust pointing
+      at the same fork and `rev`. Do not create a new fork repository; that needs Michael's OK.
+    - **Upstream:** a patch to Zed's own GPUI code (most `gpui_linux`, `gpui_apple` and core fixes) goes to
+      `zed-industries/zed`; Longbridge's `longbridge/gpui-fast` takes only Retained Mode (`fast/`) changes, and
+      `longbridge/gpui-kit` takes GPUI Kit fixes.
     - A speed fix carries a measurement before and after (rule 9).
     - Mark in the fork's `PATCHES.md` whether a patch can go upstream. A maintainer opens upstream PRs.
     - Never push `main` or a `v*` tag of either fork.
@@ -170,12 +179,11 @@ breaks a tie, and speed (P1) comes first (R001 §8 question 1 is still open).
 
 ## 4. A pull request is done when
 
-- `rust.yml` is green. CI minutes are billed (Windows 2x, macOS 10x), so a pull request runs on Linux only and tests
-  just the packages its change can reach. Add the `ci:full` label when it touches Windows or macOS code (`src/sys/`,
-  build scripts, a platform dependency) to run all three systems. Everything else gets Windows and macOS in the nightly
-  run on `rust`: check it the next day and fix `rust` first if it is red. Run `cargo test` locally before you push,
-  and `cargo check --target x86_64-pc-windows-msvc` (installed on Linux here) for Windows. While GitHub Actions does
-  not start jobs (#271), these local checks stand in for a green `rust.yml`.
+- `rust.yml` is green. The repo is public, so CI costs nothing: every pull request runs on Linux, Windows and macOS
+  and tests just the packages its change can reach. Add the `ci:full` label to test the whole workspace instead (a
+  change to a shared crate, a dependency, build scripts or CI). The nightly run tests the whole workspace on `rust`:
+  check it the next day and fix `rust` first if it is red. Run `cargo test` locally before you push, and
+  `cargo check --target x86_64-pc-windows-msvc` (installed on Linux here) for Windows.
 - Tests cover the behaviour. Pure logic is tested without a window.
 - UI work was compared with the C# app at the same size and scaling (`docs/rust/DEVELOPMENT.md`, `parity compare`), and the
   result is in the PR, or the PR says why it could not be compared.
@@ -252,5 +260,5 @@ needs a product decision (open a `spec-gap` issue and merge the safe default, as
 - Never force-push `rust`. Never store agent prompts in this repo or the planning repo.
 - Do not name competitor products in committed files.
 - `.agents/skills/commit` and `.agents/skills/publish-release` follow Conventional Commits 1.0.0 for Rust work; C#-only
-  skills (`merge-pr`, `resx`) describe the legacy repository's flow. Where any skill disagrees with this file for Rust
+  skills (`merge-pr`, `sharex-resx`) describe the legacy repository's flow. Where any skill disagrees with this file for Rust
   work, this file wins.

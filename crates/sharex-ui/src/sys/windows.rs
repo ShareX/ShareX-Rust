@@ -67,7 +67,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_GETMINMAXINFO, WM_ENTERSIZEMOVE, WM_MOUSEMOVE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_SETCURSOR, WM_SETTINGCHANGE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    HICON, ICON_BIG, ICON_SMALL, SM_CXICON, SM_CXSMICON, SendMessageW, WM_DPICHANGED, WM_SETICON,
+    DestroyWindow, EnumThreadWindows, GetClassNameW, HICON, ICON_BIG, ICON_SMALL, SM_CXICON, SM_CXSMICON, SendMessageW,
+    WM_DPICHANGED, WM_SETICON,
 };
 
 pub fn application() -> gpui::Application {
@@ -133,6 +134,14 @@ struct State {
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
+}
+
+/// Whether [`STATE`] can still be used. The window procedure and the hook also run while the process exits, after `main`
+/// returned: thread-local destructors (GPUI's popup host keeps its panels in one) destroy windows, which sends messages
+/// to the windows still open, once `STATE` may be gone. Reading it then would panic inside an `extern "system"`
+/// function, which aborts the process and holds it for seconds while it crashes; the messages go on to GPUI instead.
+fn state_alive() -> bool {
+    STATE.try_with(|_| ()).is_ok()
 }
 
 /// The cursor to show now.
@@ -338,6 +347,12 @@ pub(crate) fn refresh_icons() {
 }
 
 unsafe extern "system" fn subclass_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    if !state_alive() {
+        if msg == WM_NCDESTROY {
+            unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) };
+        }
+        return unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+    }
     match msg {
         WM_SETCURSOR => {
             STATE.with_borrow_mut(|s| s.hwnd = hwnd as usize);
@@ -521,7 +536,7 @@ pub(crate) fn own_title_bar_top_border(dpi: u32) -> i32 {
 /// Subclasses the window a hook in [`CursorPlatform::open_window`] sees created, and gives it the top border of a
 /// window with its own title bar ([`own_title_bar_top_border`]).
 unsafe extern "system" fn cbt_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 && code as u32 == HCBT_CREATEWND {
+    if code >= 0 && code as u32 == HCBT_CREATEWND && state_alive() {
         let hwnd = wparam as HWND;
         // GPUI's normal window: top-level, no parent or owner, `WS_EX_APPWINDOW` (`WindowsWindow::new`). Anything else
         // created on the thread meanwhile (a child, a pop-up, a message-only window) isn't it.
@@ -538,6 +553,39 @@ unsafe extern "system" fn cbt_proc(code: i32, wparam: WPARAM, lparam: LPARAM) ->
         }
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+}
+
+/// GPUI Fast's popup panels, by window class (`gpui_windows::fast::popup_host::panel`): the window over a popup that
+/// takes its input, and the window that shows it.
+const POPUP_PANEL_CLASSES: [&str; 2] = ["GpuiFast::PopupInput", "GpuiFast::Popup"];
+
+/// Destroys the popup panels still open once GPUI's message loop has ended. GPUI Fast keeps the panels of every window
+/// that showed a popup (a menu, a tooltip) in a thread-local until that window is destroyed, and the main window never
+/// is before ShareX exits. Their `Drop` ran during the process exit, after `main` returned: their window procedure then
+/// read a thread-local already gone and panicked in an `extern "system"` function, which aborted ShareX and froze its
+/// main window for seconds. Destroyed here, while every thread-local is alive, their `Drop` later finds the windows
+/// gone and does nothing. The input windows first, as `Panel::drop` does.
+fn destroy_popup_panels() {
+    for class in POPUP_PANEL_CLASSES {
+        let mut found: Vec<HWND> = Vec::new();
+        unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(collect_class), (&raw mut found) as LPARAM) };
+        found.retain(|&h| window_class(h).as_deref() == Some(class));
+        for h in found {
+            unsafe { DestroyWindow(h) };
+        }
+    }
+}
+
+unsafe extern "system" fn collect_class(h: HWND, found: LPARAM) -> windows_sys::core::BOOL {
+    // SAFETY: `destroy_popup_panels` passes its vector, which outlives the enumeration.
+    unsafe { (*(found as *mut Vec<HWND>)).push(h) };
+    1
+}
+
+fn window_class(h: HWND) -> Option<String> {
+    let mut name = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, name.as_mut_ptr(), name.len() as i32) };
+    (n > 0).then(|| String::from_utf16_lossy(&name[..n as usize]))
 }
 
 /// The frame's look for the appearance ShareX asked for, or for the system's while it follows that.
@@ -622,7 +670,8 @@ impl Platform for CursorPlatform {
         self.inner.text_system()
     }
     fn run(&self, on_finish_launching: Box<dyn 'static + FnOnce()>) {
-        self.inner.run(on_finish_launching)
+        self.inner.run(on_finish_launching);
+        destroy_popup_panels();
     }
     fn quit(&self) {
         self.inner.quit()

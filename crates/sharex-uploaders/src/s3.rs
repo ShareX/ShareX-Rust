@@ -17,7 +17,6 @@ const DEFAULT_REGION: &str = "us-east-1";
 const SIGNATURE_ALGORITHM: &str = "AWS4-HMAC-SHA256";
 const UNSIGNED_PAYLOAD: &str = "UNSIGNED-PAYLOAD";
 const DEFAULT_PART_SIZE: usize = 100 * 1024 * 1024;
-const MINIMUM_PART_SIZE: usize = 5 * 1024 * 1024;
 const MAXIMUM_PART_COUNT: usize = 10_000;
 const LAMBDA_UPLOAD_ENDPOINT: &str = "https://lbda.net/api/upload";
 
@@ -229,24 +228,6 @@ fn url_parts(url: &str) -> Option<(String, String, Option<u16>, String)> {
     Some((scheme, host.to_ascii_lowercase(), port, path.to_string()))
 }
 
-/// `Uri.UnescapeDataString`: `%XX` escapes decoded as UTF-8; `+` stays as it is.
-fn unescape_data_string(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && let Some(b) = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok())
-        {
-            out.push(b);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
 
 /// `AmazonS3.TryGetObjectKey`: the object key of an uploaded file's `url`, when the URL is under the object base URL
 /// these settings make (same scheme, host and port, and a path below the base path). `None` otherwise.
@@ -258,7 +239,7 @@ pub fn try_get_object_key(settings: &AmazonS3Settings, url: &str) -> Option<Stri
     }
     let base_path = base_path.trim_end_matches('/');
     let escaped = object_path.strip_prefix(base_path)?.strip_prefix('/')?;
-    let key = unescape_data_string(escaped);
+    let key = url::unescape_data_string(escaped);
     (!key.is_empty()).then_some(key)
 }
 
@@ -480,7 +461,7 @@ fn upload_multipart(
 ) -> bool {
     let min_for_count = data.len().div_ceil(MAXIMUM_PART_COUNT);
     let part_size = default_part_size.max(min_for_count).max(1);
-    let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None };
+    let meta_job = job.without_progress();
 
     // 1. Initiate multipart upload (`POST ?uploads=`).
     let empty_hash = payload_hash(settings, b"");
@@ -842,9 +823,6 @@ pub fn lambda_upload_to(job: &Job, settings: &LambdaSettings, data: Arc<[u8]>, f
     }
     result
 }
-
-/// Ensures `MINIMUM_PART_SIZE` constant matches S3's 5 MiB minimum.
-pub const S3_MIN_PART_SIZE: usize = MINIMUM_PART_SIZE;
 
 #[cfg(test)]
 mod tests {

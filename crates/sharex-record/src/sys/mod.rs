@@ -16,6 +16,20 @@ pub mod macos;
 use crate::{AudioDevice, CameraDevice, RecorderBackend, RecorderCallbacks, RecordingOptions};
 use anyhow::Result;
 
+/// A command for FFmpeg, a console program. On Windows it opens no console window (`CreateNoWindow = true`):
+/// ShareX is a GUI program, so without the flag every launch flashes a console, redirected pipes or not.
+pub(crate) fn console_command(program: &std::path::Path) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut command = std::process::Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 pub(crate) fn create_native_recorder(
     options: RecordingOptions,
     callbacks: RecorderCallbacks,

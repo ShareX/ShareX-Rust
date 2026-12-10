@@ -396,18 +396,6 @@ impl ListItemBrushes {
 }
 
 impl Palette {
-    /// The chevron of a menu item with a submenu at rest. Fluent fills the `MenuItem` template's `PART_ChevronPath`
-    /// with `MenuFlyoutSubItemChevron` (`SystemControlForegroundBaseMediumHighBrush`, the base colour at 0xCC), which
-    /// ShareX doesn't override. Light, that is black at 0xCC over the menu (measured on the C# Capture menu, #1112:
-    /// #3C3C3C at the darkest over #F2F2F2, where the header's `Text` gave #585858). Dark, it comes out within 3 grey
-    /// levels of `Text` over #2B2B2B (measured 203 against our 206), so the dark menus keep `Text`.
-    pub fn submenu_chevron(&self) -> Rgba8 {
-        match self.kind {
-            ThemeKind::Light => Rgba8 { a: 0xCC, ..self.text_strong },
-            ThemeKind::Dark => self.text,
-        }
-    }
-
     /// A `TextBox`'s placeholder: Fluent's `PART_Watermark` draws `TextControlPlaceholderForeground` (the base colour at
     /// 0x99) under its 0.5 opacity, so the base colour at 0x4C. Measured on the C# Hash checker (#1123): #ACACAD at the
     /// darkest over the light #F5F5F7 and #6C6C6C over the dark #2E2E2E.
@@ -458,11 +446,8 @@ pub fn approach(from: Rgba8, to: Rgba8, amount: f32) -> Rgba8 {
     Rgba8 { r: mix(from.r, to.r), g: mix(from.g, to.g), b: mix(from.b, to.b), a: from.a }
 }
 
-/// Font families. `Segoe UI` is used where installed (Windows); elsewhere the bundled Inter, as Avalonia does.
+/// Font sizes. The families are chosen in `sharex_ui` (`default_font_family`).
 pub mod fonts {
-    pub const DEFAULT_FAMILY: &str = "Segoe UI";
-    pub const FALLBACK_FAMILY: &str = "Inter";
-    pub const MONOSPACE_FAMILIES: &[&str] = &["Cascadia Mono", "Consolas", "Courier New", "Monospace"];
     /// `ShareX.FontSize.Default`.
     pub const DEFAULT_SIZE: f32 = 13.0;
 }
@@ -523,14 +508,11 @@ mod tests {
     }
 
     #[test]
-    fn spinner_and_submenu_brushes_match_the_reference() {
+    fn spinner_and_placeholder_brushes_match_the_reference() {
         // The QR code window's size box at 0 (#1112): its disabled down button over the box's control background.
         let (dark, light) = (Palette::dark(), Palette::light());
         assert_eq!(dark.repeat_button_disabled_over(dark.control_background), Rgba8::rgb(0x585858));
         assert_eq!(light.repeat_button_disabled_over(light.control_background), Rgba8::rgb(0xC4C4C6));
-        // The Capture menu's submenu chevrons: black at 0xCC over the light menu, `Text` on the dark one.
-        assert_eq!(over(light.submenu_chevron(), 0xF2), 0x30);
-        assert_eq!(dark.submenu_chevron(), dark.text);
         // The Hash checker's placeholders over each theme's control background.
         assert_eq!(over(light.placeholder(), 0xF5), 0xAC);
         assert_eq!(over(dark.placeholder(), 0x2E), 0x6C);

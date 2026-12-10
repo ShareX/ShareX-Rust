@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -213,7 +213,7 @@ where
 
 /// Runs `<ffmpeg_path> -version` and returns the first output line (e.g. `ffmpeg version 7.0 ...`).
 pub fn probe_ffmpeg_version(ffmpeg_path: &Path) -> Result<String> {
-    let output = Command::new(ffmpeg_path)
+    let output = crate::sys::console_command(ffmpeg_path)
         .arg("-version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -270,7 +270,7 @@ fn rejects_input_thread_queue_size(ffmpeg_path: &Path) -> bool {
 
 /// Only option parsing is needed, so the input is a path that cannot exist.
 fn probe_input_thread_queue_size(ffmpeg_path: &Path, timeout: Duration) -> Option<bool> {
-    let mut child = Command::new(ffmpeg_path)
+    let mut child = crate::sys::console_command(ffmpeg_path)
         .args(["-hide_banner", "-thread_queue_size", "1024", "-i", "sharex-probe/missing"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -420,7 +420,7 @@ pub fn list_ffmpeg_devices(ffmpeg_path: &Path, platform: CapturePlatform) -> Res
         CapturePlatform::Windows => {
             let args = ["-list_devices", "true", "-f", "dshow", "-i", "dummy"];
             log::info!("{}", cli_log_line(ffmpeg_path, &args));
-            let output = Command::new(ffmpeg_path)
+            let output = crate::sys::console_command(ffmpeg_path)
                 .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -447,7 +447,7 @@ pub fn list_ffmpeg_devices(ffmpeg_path: &Path, platform: CapturePlatform) -> Res
         CapturePlatform::MacOs => {
             let args = ["-f", "avfoundation", "-list_devices", "true", "-i", ""];
             log::info!("{}", cli_log_line(ffmpeg_path, &args));
-            let output = Command::new(ffmpeg_path)
+            let output = crate::sys::console_command(ffmpeg_path)
                 .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -685,68 +685,57 @@ fn replace_ignore_case(text: &str, needle: &str, replacement: &str) -> String {
     result
 }
 
-/// Splits a custom FFmpeg argument string into an argument vector without invoking a shell.
-///
-/// Honors double quotes, single quotes, and backslash escaping outside single quotes.
+/// Splits a custom FFmpeg argument string into arguments the way the C# app's `Process.Start` hands them to FFmpeg:
+/// the Windows command line rules (`CommandLineToArgvW`), which .NET also follows on Linux and macOS. Whitespace
+/// separates arguments outside double quotes; a backslash is an ordinary character unless backslashes come before a
+/// `"`, where each pair gives one backslash and an odd one makes the quote literal; `""` inside quotes is a literal
+/// quote. Single quotes are ordinary characters, so `C:\Videos\out.mp4` keeps its backslashes.
 pub fn split_cli_args(input: &str) -> Vec<String> {
+    let chars: Vec<char> = input.chars().collect();
     let mut args = Vec::new();
     let mut current = String::new();
-    let mut in_single = false;
-    let mut in_double = false;
+    let mut in_quotes = false;
     let mut token_started = false;
-    let mut chars = input.chars().peekable();
-
-    while let Some(c) = chars.next() {
-        if in_single {
-            if c == '\'' {
-                in_single = false;
-            } else {
-                current.push(c);
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' {
+            let start = i;
+            while chars.get(i) == Some(&'\\') {
+                i += 1;
             }
-        } else if in_double {
-            if c == '"' {
-                in_double = false;
-            } else if c == '\\' {
-                if let Some(&next) = chars.peek()
-                    && (next == '"' || next == '\\')
-                {
-                    current.push(chars.next().unwrap());
-                } else {
-                    current.push('\\');
+            let count = i - start;
+            token_started = true;
+            if chars.get(i) == Some(&'"') {
+                current.extend(std::iter::repeat_n('\\', count / 2));
+                if count % 2 == 1 {
+                    current.push('"');
+                    i += 1;
                 }
             } else {
-                current.push(c);
+                current.extend(std::iter::repeat_n('\\', count));
             }
+        } else if c == '"' {
+            token_started = true;
+            if in_quotes && chars.get(i + 1) == Some(&'"') {
+                current.push('"');
+                i += 2;
+            } else {
+                in_quotes = !in_quotes;
+                i += 1;
+            }
+        } else if c.is_whitespace() && !in_quotes {
+            if token_started {
+                args.push(std::mem::take(&mut current));
+                token_started = false;
+            }
+            i += 1;
         } else {
-            match c {
-                '\'' => {
-                    in_single = true;
-                    token_started = true;
-                }
-                '"' => {
-                    in_double = true;
-                    token_started = true;
-                }
-                '\\' => {
-                    token_started = true;
-                    if let Some(next) = chars.next() {
-                        current.push(next);
-                    }
-                }
-                ch if ch.is_whitespace() => {
-                    if token_started {
-                        args.push(std::mem::take(&mut current));
-                        token_started = false;
-                    }
-                }
-                ch => {
-                    token_started = true;
-                    current.push(ch);
-                }
-            }
+            token_started = true;
+            current.push(c);
+            i += 1;
         }
     }
-
     if token_started {
         args.push(current);
     }
@@ -769,8 +758,28 @@ fn format_cli_token(token: &str) -> String {
     if !needs_quotes {
         return token.to_string();
     }
-    let escaped = token.replace('"', "\\\"");
-    format!("\"{escaped}\"")
+    // The quoting [`split_cli_args`] reads back: backslashes before a quote, and at the end before the closing quote,
+    // are doubled; a quote in the argument gets one more.
+    let mut out = String::from('"');
+    let mut backslashes = 0;
+    for c in token.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            c => {
+                out.extend(std::iter::repeat_n('\\', backslashes));
+                out.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+    out
 }
 
 fn append_input_device(args: &mut Vec<String>, input_device: &str, audio_buffer: bool) {
@@ -1819,7 +1828,7 @@ impl RunningFfmpeg {
     ) -> Result<Self> {
         // `ExternalCLIManager.Open`: `DebugHelper.WriteLine($"CLI: \"{psi.FileName}\" {psi.Arguments}")`.
         log::info!("{}", cli_log_line(ffmpeg_path, args));
-        let mut child = Command::new(ffmpeg_path)
+        let mut child = crate::sys::console_command(ffmpeg_path)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -2670,6 +2679,7 @@ pub fn create_ffmpeg_recorder_with_two_pass(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
     use std::sync::atomic::AtomicU64;
 
     static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -3117,6 +3127,18 @@ mod tests {
         );
     }
 
+    /// Custom arguments split as the C# app's `Process.Start` passes them (`CommandLineToArgvW` rules).
+    #[test]
+    fn custom_arguments_split_as_windows_command_lines_do() {
+        assert_eq!(split_cli_args(r#"-i C:\Videos\in.mp4 -vf "drawtext=text='a b'""#), ["-i", r"C:\Videos\in.mp4", "-vf", "drawtext=text='a b'"]);
+        assert_eq!(split_cli_args(r#""C:\My Videos\" -y"#), [r#"C:\My Videos" -y"#]);
+        assert_eq!(split_cli_args(r#""C:\My Videos\\" -y"#), [r"C:\My Videos\", "-y"]);
+        assert_eq!(split_cli_args(r#"a\\\"b "x""y" """#), [r#"a\"b"#, r#"x"y"#, ""]);
+        for arg in ["plain", r"C:\My Videos\", r#"say "hi""#, r#"\\server\share\a b\"#, "", "it's"] {
+            assert_eq!(split_cli_args(&format_cli_args(&[arg.to_string()])), [arg], "{arg}");
+        }
+    }
+
     /// `GetFFmpegArgs` quotes the output whatever it holds: `-y "output.mp4"` in the preview and `-y "$output$"` in
     /// the template, which still runs with the bare path once the quotes are split off.
     #[test]
@@ -3137,7 +3159,7 @@ mod tests {
     }
 
     /// The preview is the command itself, to copy or to start custom commands from: its switches keep plain hyphens
-    /// (no non-breaking hyphen to steer where the box wraps, D243).
+    /// (no non-breaking hyphen to steer where the box wraps: GPUI Kit keeps a switch whole, #1672).
     #[test]
     fn the_preview_keeps_plain_hyphens() {
         let mut win = base_cmd(CapturePlatform::Windows);

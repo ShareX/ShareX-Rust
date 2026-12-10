@@ -89,9 +89,10 @@ pub fn absolutize_paths(args: &[String], cwd: &Path) -> Vec<String> {
         .map(|arg| {
             let is_name = std::mem::take(&mut name_follows);
             let option = arg.starts_with('-');
-            if option {
-                let name = arg.trim_start_matches('-');
-                name_follows = name.eq_ignore_ascii_case("task") || name.eq_ignore_ascii_case("workflow");
+            // `-task` or `/task`, as the command line reads them (`CLIManager`, `sharex-trigger`).
+            let flag = arg.trim_start_matches(['-', '/']);
+            if flag.len() < arg.len() {
+                name_follows = flag.eq_ignore_ascii_case("task") || flag.eq_ignore_ascii_case("workflow");
             }
             let path = Path::new(arg);
             if is_name || option || arg.is_empty() || arg.contains("://") || path.is_absolute() {
@@ -541,6 +542,9 @@ mod tests {
         // A parameter of a job is a path too (`-NativeMessagingInput file.json` deletes the file it reads).
         let sent = absolutize_paths(&args(&["-NativeMessagingInput", "shot.png"]), &cwd);
         assert_eq!(sent[1], shot);
+        // `/task` names a task as `-task` does, even when a file of that name is here.
+        let sent = absolutize_paths(&args(&["/task", "My task", "/WORKFLOW", "My task", "shot.png"]), &cwd);
+        assert_eq!(sent, vec!["/task", "My task", "/WORKFLOW", "My task", &shot]);
     }
 
     /// `C:shot.png` is relative to the folder this process has on drive C:, which `std::path::absolute` knows.
@@ -787,13 +791,13 @@ mod tests {
         serve(listener, handler);
         // MAX_HANDLERS connections that say nothing hold every slot; the next one is closed at once.
         // On Windows only one pipe instance listens at a time, so a connect that lands before the server has made the next
-        // one gets "busy" (ConnectionRefused), as `acquire` retries it: do the same here.
+        // one gets "busy" (WouldBlock), as `acquire` retries it: do the same here.
         let silent: Vec<_> = (0..MAX_HANDLERS)
             .map(|_| {
                 let deadline = Instant::now() + TIMEOUT;
                 loop {
                     match sys::connect(&loc) {
-                        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::ConnectionRefused) && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
                         other => break other.unwrap(),
                     }
                 }

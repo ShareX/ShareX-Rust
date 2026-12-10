@@ -1271,24 +1271,6 @@ impl Canvas {
         }
     }
 
-    /// `shader` blended with `blend` through an A8 coverage mask of `mask_w` columns whose top-left pixel is at
-    /// (`left`, `top`), through the clip (`blitMask`), as [`Canvas::fill_mask`] draws a colour.
-    #[allow(clippy::too_many_arguments)]
-    pub fn fill_mask_shader(&mut self, left: i32, top: i32, mask_w: u32, mask: &[u8], shader: &Shader, blend: BlendMode) {
-        if mask_w == 0 || self.clipped_out() {
-            return;
-        }
-        let through_aa_clip = matches!(self.clip, Clip::Aa { .. });
-        let (w, h) = (self.width as i32, self.height as i32);
-        let writes: Vec<Write> = mask
-            .iter()
-            .enumerate()
-            .filter(|&(_, &a)| a != 0)
-            .map(|(i, &alpha)| Write { x: left + (i as u32 % mask_w) as i32, y: top + (i as u32 / mask_w) as i32, alpha, op: Op::Mask })
-            .filter(|wr| wr.x >= 0 && wr.y >= 0 && wr.x < w && wr.y < h)
-            .collect();
-        self.apply_shader(&writes, through_aa_clip, shader, blend, 255);
-    }
 }
 
 #[cfg(test)]

@@ -484,10 +484,6 @@ impl PhotoDocument {
         self.selection = selection;
     }
 
-    pub fn selection_mut(&mut self) -> Option<&mut Mask> {
-        self.selection.as_mut()
-    }
-
     pub fn has_selection(&self) -> bool {
         self.selection.is_some()
     }

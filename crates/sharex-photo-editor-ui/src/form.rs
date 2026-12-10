@@ -383,11 +383,6 @@ impl FormView {
         self.rows.len() - 1
     }
 
-    /// The rows made so far; the next row's index.
-    pub fn row_count(&self) -> usize {
-        self.rows.len()
-    }
-
     /// The label column the next rows' labels go in: 0 is the form's own, another a `Form()` of its own beside it (in a
     /// `StackPanel` with it), its column as wide as its own widest label.
     pub fn section(&mut self, section: usize) {
@@ -547,11 +542,6 @@ impl FormView {
         }
         // `Form.Number`'s `(int)(box.Value ?? value)` truncates a fraction; `Form.Slider` rounds it (`Math.Round`).
         Some(if number.rounds { n.round_ties_even() } else { n.trunc() })
-    }
-
-    /// A number row's value; a decimal one's whole part, as `(int)box.Value` takes it.
-    pub fn number_value(&self, row: usize) -> i32 {
-        self.number_at(row).map_or(0, |n| n.value.get() as i32)
     }
 
     /// A number row's value as the box holds it.

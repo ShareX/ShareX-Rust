@@ -104,9 +104,6 @@ pub mod metrics {
     /// `Math.Clamp(Settings.RightDockWidth, 220, 600)`, `MinWidth = 200`.
     pub const DOCK_MIN_WIDTH: f32 = 220.0;
     pub const DOCK_MAX_WIDTH: f32 = 600.0;
-    pub const DOCK_COLUMN_MIN_WIDTH: f32 = 200.0;
-    /// The rulers' thickness (`_rulerCorner` is 18 square).
-    pub const RULER_SIZE: f32 = 18.0;
     /// The window: 1500 by 920, at least 900 by 600.
     pub const WINDOW_WIDTH: f32 = 1500.0;
     pub const WINDOW_HEIGHT: f32 = 920.0;

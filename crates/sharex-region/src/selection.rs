@@ -157,7 +157,8 @@ impl CaptureRegion {
         CaptureRegion { shape: self.shape, bounds: self.bounds.offset(dx, dy), points: self.points.iter().map(|(x, y)| (x + dx, y + dy)).collect() }
     }
 
-    /// The region with new bounds, clipped to the image (`SetSelection`).
+    /// The region with `bounds` in place of its own. It does not clip: `RegionCapture::set_selection` does
+    /// (`SetSelection`).
     pub fn with_bounds(&self, bounds: RectD) -> CaptureRegion {
         CaptureRegion { shape: self.shape, bounds, points: self.points.clone() }
     }

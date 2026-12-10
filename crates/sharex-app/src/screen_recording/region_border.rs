@@ -389,12 +389,6 @@ impl RegionOutlineWindow {
         })
     }
 
-    pub fn set_accent(&mut self, accent: BorderAccent, cx: &mut Context<Self>) {
-        if self.accent != accent {
-            self.accent = accent;
-            cx.notify();
-        }
-    }
 }
 
 impl Render for RegionOutlineWindow {

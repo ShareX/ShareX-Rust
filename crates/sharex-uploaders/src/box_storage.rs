@@ -144,10 +144,6 @@ fn check_auth(
     info.bearer_header()
 }
 
-fn without_progress(job: &Job) -> Job {
-    Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None }
-}
-
 /// Lists items inside a Box folder (`Box.GetFilesAsync`).
 pub fn get_files(
     job: &Job,
@@ -175,17 +171,6 @@ pub fn get_files_at(
         return None;
     }
     serde_json::from_str(&resp.text).ok()
-}
-
-/// Creates a shared link on a Box file (`Box.CreateSharedLinkAsync`).
-pub fn create_shared_link(
-    job: &Job,
-    errors: &mut Vec<String>,
-    auth: &OAuth2Info,
-    file_id: &str,
-    access_level: BoxShareAccessLevel,
-) -> Option<String> {
-    create_shared_link_at(job, errors, auth, file_id, access_level, API_BASE)
 }
 
 /// Creates a shared link against a configurable API base URL, for tests.
@@ -284,7 +269,7 @@ pub fn upload_at(
 
     if config.box_share {
         if let Some(oauth) = auth.as_deref() {
-            let meta_job = without_progress(job);
+            let meta_job = job.without_progress();
             if let Some(url) = create_shared_link_at(
                 &meta_job,
                 &mut result.errors,

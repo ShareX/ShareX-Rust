@@ -15,13 +15,15 @@ impl Wildcard {
         Self { pattern: pattern.to_lowercase().chars().collect() }
     }
 
+    /// Runs for every item on each search keystroke, so it lowercases the text a character at a time and reuses two
+    /// rows instead of allocating per character.
     pub fn is_match(&self, text: &str) -> bool {
-        let text: Vec<char> = text.to_lowercase().chars().collect();
         // The pattern may start at any position: match `*pattern` against every suffix's prefix, which is
         // `*pattern*` against the whole text.
         let p = &self.pattern;
         // dp[j]: the pattern's first j characters match a substring ending at the current text position.
         let mut dp = vec![false; p.len() + 1];
+        let mut next = vec![false; p.len() + 1];
         dp[0] = true;
         for j in 1..=p.len() {
             dp[j] = dp[j - 1] && p[j - 1] == '*';
@@ -29,8 +31,7 @@ impl Wildcard {
         if dp[p.len()] {
             return true;
         }
-        for &c in &text {
-            let mut next = vec![false; p.len() + 1];
+        for c in text.chars().flat_map(char::to_lowercase) {
             next[0] = true;
             for j in 1..=p.len() {
                 next[j] = match p[j - 1] {
@@ -42,7 +43,7 @@ impl Wildcard {
             if next[p.len()] {
                 return true;
             }
-            dp = next;
+            std::mem::swap(&mut dp, &mut next);
         }
         false
     }
@@ -60,8 +61,6 @@ pub struct HistoryFilter {
     pub filter_host: bool,
     pub host: String,
     pub filter_favorites: bool,
-    /// 0 for no limit.
-    pub max_item_count: usize,
     pub search_in_tags: bool,
 }
 
@@ -103,8 +102,7 @@ impl HistoryFilter {
             }
             true
         };
-        let iter = items.iter().enumerate().filter(|(_, item)| matches(item)).map(|(i, _)| i);
-        if self.max_item_count > 0 { iter.take(self.max_item_count).collect() } else { iter.collect() }
+        items.iter().enumerate().filter(|(_, item)| matches(item)).map(|(i, _)| i).collect()
     }
 }
 

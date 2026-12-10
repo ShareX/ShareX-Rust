@@ -96,7 +96,32 @@ pub fn with_query(url: &str, args: &[(String, String)]) -> String {
 }
 
 pub fn has_prefix(url: &str) -> bool {
-    PREFIXES.iter().any(|p| url.len() >= p.len() && url[..p.len()].eq_ignore_ascii_case(p))
+    PREFIXES.iter().any(|p| strip_prefix_ignore_ascii_case(url, p).is_some())
+}
+
+/// `s` without `prefix`, compared ignoring ASCII case. It compares bytes, so a URL with a character across the
+/// prefix's length does not panic; the prefixes are ASCII, so a match ends on a character boundary.
+pub(crate) fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    s.as_bytes().get(..prefix.len()).filter(|b| b.eq_ignore_ascii_case(prefix.as_bytes())).map(|_| &s[prefix.len()..])
+}
+
+/// `Uri.UnescapeDataString`: `%XX` escapes decoded as UTF-8; `+` stays as it is.
+pub(crate) fn unescape_data_string(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let Some(b) = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// `FixPrefix`: adds `https://` when the URL has no scheme.
@@ -116,7 +141,7 @@ pub fn combine(a: &str, b: &str) -> String {
 
 /// `GetHostName`: the host without `www.`.
 pub fn host_name(url: &str) -> String {
-    let rest = PREFIXES.iter().find_map(|p| (url.len() >= p.len() && url[..p.len()].eq_ignore_ascii_case(p)).then(|| &url[p.len()..]));
+    let rest = PREFIXES.iter().find_map(|p| strip_prefix_ignore_ascii_case(url, p));
     let Some(rest) = rest else { return String::new() };
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host = host.rsplit('@').next().unwrap_or(host);
@@ -180,6 +205,21 @@ pub fn xml_encode(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_character_across_the_prefix_length_does_not_panic() {
+        assert_eq!(host_name("例え.jp/up"), "");
+        assert!(!has_prefix("例え"));
+        assert_eq!(fix_prefix("例え.jp"), "https://例え.jp");
+        assert_eq!(host_name("HTTPS://www.例え.jp/up"), "例え.jp");
+        assert_eq!(strip_prefix_ignore_ascii_case("htt€", "http://"), None);
+    }
+
+    #[test]
+    fn unescape_data_string_keeps_a_cut_escape_before_a_character() {
+        assert_eq!(unescape_data_string("%aé"), "%aé");
+        assert_eq!(unescape_data_string("a%40b+c%"), "a@b+c%");
+    }
 
     #[test]
     fn emoji_stay_whole_and_the_rest_is_encoded_as_url_encode_does() {
