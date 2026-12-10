@@ -128,7 +128,7 @@ impl Stitcher {
         ignore_bottom_offset = ignore_bottom_offset.min(ignore_bottom_offset_max);
 
         // The last result row compared, `rect.Bottom - ignoreBottomOffset - 1` with the rectangle ending at the
-        // result's bottom. A frame that kept fewer rows of the last one than are left out here (a page-sized scroll,
+        // result's bottom. A frame that kept no more rows of the last one than are left out here (a page-sized scroll,
         // as Page down gives) has nothing to match and ends the capture, in C# too (#1793).
         let rect_bottom = result_height as isize - ignore_bottom_offset as isize - 1;
 
@@ -744,11 +744,11 @@ mod tests {
 
     /// Page down keeps only a line or two of the last page (#1793). The match is looked for above the bottom edge that
     /// `combine` leaves out (the larger of 50 rows and a tenth of the frame, 84 here, and 98 once the 14 rows that end
-    /// every frame alike are added), so a page that keeps fewer rows of the last one than that has nothing to match and
-    /// the capture fails after its first frame. C#'s `CombineImages` does the same: run
-    /// on the same frames of a Windows Edit control paged by 29 and by 28 of 30 lines, it also failed after the first
-    /// frame, and both stitched the whole document from a page step of 26 lines (10 Dec 2026). Nearly identical lines
-    /// don't change that, nor does a document of distinct lines.
+    /// every frame alike are added), so a page that keeps no more rows of the last one than that has nothing to match
+    /// and the capture fails after its first frame. C#'s `CombineImages` does the same: run on the same frames of a
+    /// Windows Edit control paged by 29 and by 28 of 30 lines, it also failed after the first frame, and both stitched
+    /// the whole document from a page step of 26 lines (10 Dec 2026). Nearly identical lines don't change that, nor
+    /// does a document of distinct lines.
     #[test]
     fn page_down_needs_more_overlap_than_the_left_out_bottom_edge_as_in_csharp() {
         let document = text_document(900, 300);
