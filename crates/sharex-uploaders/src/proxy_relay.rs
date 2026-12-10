@@ -106,8 +106,9 @@ impl ProxyRelay {
         format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("sharex:{}", self.token)))
     }
 
-    pub(crate) fn failure(&self) -> Option<String> {
-        lock(&self.failure).clone()
+    /// Why the last connection to the proxy failed, taken: a relay serves many requests, and each reports only its own.
+    pub(crate) fn take_failure(&self) -> Option<String> {
+        lock(&self.failure).take()
     }
 }
 
@@ -417,7 +418,11 @@ fn keeps_alive(response: &Head) -> bool {
 
 /// Reads the rest of a response's body so the next request can go on the same connection
 /// (`DrainResponseAsync`): `false` when that cannot be done (no length, too long, or the connection broke).
-fn drain(conn: &mut Conn, response: &Head) -> bool {
+fn drain(conn: &mut Conn, response: &Head, head_request: bool) -> bool {
+    if head_request {
+        // A response to HEAD has no body, whatever its length says.
+        return true;
+    }
     let mut body = response.after.clone();
     let mut chunk = [0u8; 8192];
     if response.has_token("Transfer-Encoding", "chunked") {
@@ -513,11 +518,12 @@ fn serve(local: &TcpStream, shared: &Shared) -> Result<(), String> {
     let mut sign_in = SignIn::new(&shared.upstream);
     let mut authorization = sign_in.first_header();
 
-    // A body of unknown length (chunked) cannot be sent again: it goes once, then bytes pass both ways.
+    // A body of unknown length (chunked) could not be sent again after a 407. ShareX never sends one: every body has
+    // its length.
     if !connect_tunnel && request.header("Transfer-Encoding").is_some() {
-        let mut conn = connect(shared)?;
-        conn.write_all(&head_with(authorization.as_deref())).and_then(|_| conn.write_all(&request.after)).map_err(|e| format!("sending to {}: {e}", proxy_word(shared)))?;
-        return tunnel(conn, local, Vec::new());
+        let mut local = local;
+        let _ = local.write_all(b"HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return Err("a request body without a length cannot go through the proxy sign-in".into());
     }
     let length = if connect_tunnel { 0 } else { request.header("Content-Length").and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0) };
     // The body is kept to send again after a 407; the first send streams it from ureq as it arrives.
@@ -558,7 +564,7 @@ fn serve(local: &TcpStream, shared: &Shared) -> Result<(), String> {
             let challenges = proxy_auth::challenges(response.values("Proxy-Authenticate"));
             if let Some(answer) = sign_in.answer(&challenges, &method, &uri) {
                 // A connection the request could not be written to whole is done, whatever the proxy says.
-                if !(sent.is_ok() && keeps_alive(&response) && drain(&mut conn, &response)) {
+                if !(sent.is_ok() && keeps_alive(&response) && drain(&mut conn, &response, method.eq_ignore_ascii_case("HEAD"))) {
                     if answer.same_connection {
                         // The handshake belongs to the connection the proxy just closed.
                         return forward(conn, local, response, connect_tunnel);
@@ -965,6 +971,20 @@ pub(crate) mod tests {
             Some(_) => (ok("in"), false),
         });
         assert_eq!(send(&job(port, "chunk", "p"), Method::Get, "http://192.0.2.1:9/x", &[], Body::None).unwrap().text, "in");
+        assert_eq!(lock(&seen).iter().map(|s| s.connection).collect::<Vec<_>>(), [0, 0]);
+    }
+
+    #[test]
+    fn a_407_to_head_has_no_body_to_wait_for() {
+        // The 407 says how long its page is, but a response to HEAD carries none: the relay must not wait for it.
+        let (port, seen) = fake_proxy(|seen: &Seen, _: &mut ()| match seen.authorization() {
+            None => ("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"rig\"\r\nContent-Length: 13\r\n\r\n".to_string(), false),
+            Some(_) => ("HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=\"a.png\"\r\nContent-Length: 5\r\n\r\n".to_string(), false),
+        });
+        let started = std::time::Instant::now();
+        let name = crate::http::file_name_from_server(&job(port, "head", "p"), "http://192.0.2.1:9/a");
+        assert_eq!(name.as_deref(), Some("a.png"));
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
         assert_eq!(lock(&seen).iter().map(|s| s.connection).collect::<Vec<_>>(), [0, 0]);
     }
 }

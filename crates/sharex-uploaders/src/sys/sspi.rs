@@ -155,7 +155,7 @@ impl NtAuth {
                 &mut expiry,
             )
         };
-        let token = if output_buffer.data.is_null() {
+        let mut token = if output_buffer.data.is_null() {
             Vec::new()
         } else {
             let token = unsafe { std::slice::from_raw_parts(output_buffer.data as *const u8, output_buffer.size as usize) }.to_vec();
@@ -167,7 +167,7 @@ impl NtAuth {
         }
         self.context = Some(new_context);
         if matches!(status, SEC_I_COMPLETE_NEEDED | SEC_I_COMPLETE_AND_CONTINUE) {
-            let mut complete_buffer = SecBuffer { size: token.len() as u32, kind: SECBUFFER_TOKEN, data: token.as_ptr() as *mut c_void };
+            let mut complete_buffer = SecBuffer { size: token.len() as u32, kind: SECBUFFER_TOKEN, data: token.as_mut_ptr() as *mut c_void };
             let mut complete = SecBufferDesc { version: SECBUFFER_VERSION, count: 1, buffers: &mut complete_buffer };
             let status = unsafe { CompleteAuthToken(&mut new_context, &mut complete) };
             if status != SEC_E_OK {

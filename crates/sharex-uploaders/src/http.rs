@@ -1008,6 +1008,10 @@ pub fn send_with_timeout(job: &Job, method: Method, url: &str, headers: &[(Strin
 fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)], body: Body, follow: bool, timeout: Option<Duration>) -> anyhow::Result<ResponseInfo> {
     let proxy_url = job.proxy.as_ref().and_then(|p| p.url_for(url));
     let client = agent(proxy_url.as_deref(), follow, timeout)?;
+    if let Some(relay) = &client.relay {
+        // An earlier request's failure is not this one's.
+        relay.take_failure();
+    }
     let mut request = client.agent.request(method.as_str(), url);
     let mut cookie_header = None;
     for (k, v) in headers {
@@ -1077,7 +1081,7 @@ fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)],
                 anyhow::bail!("cancelled");
             }
             // ureq only saw the relay close the connection; the relay knows why.
-            if let Some(failure) = client.relay.as_ref().and_then(|relay| relay.failure()) {
+            if let Some(failure) = client.relay.as_ref().and_then(|relay| relay.take_failure()) {
                 anyhow::bail!(failure);
             }
             return Err(e.into());
@@ -1104,8 +1108,8 @@ fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)],
 
 /// A request of the download helpers, through the job's proxy for this URL. ureq follows redirects here, through the
 /// same proxy. A plain http download carries the relay's token as `send` does; ureq's redirect loop keeps it on
-/// later hops, where it means nothing to anyone but the relay on this computer, and the proxy's real credentials
-/// are added by the relay only.
+/// later hops, so an https hop sends it inside its tunnel to that server. It opens nothing there: the relay listens
+/// on this computer's loopback only, and the proxy's real credentials are added by the relay alone.
 fn download_request(job: &Job, method: &str, url: &str) -> anyhow::Result<ureq::Request> {
     let proxy_url = job.proxy.as_ref().and_then(|p| p.url_for(url));
     let client = agent(proxy_url.as_deref(), true, None)?;
