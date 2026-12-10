@@ -610,8 +610,8 @@ impl Render for HotkeySettingsWindow {
             let hotkey_text = hotkey_texts[index].clone();
             let status = crate::hotkeys::status(index, &hk.hotkey_info, job, cx);
             let (status_icon, status_color, status_text) = match status {
-                crate::hotkeys::HotkeyStatus::Registered => (i::CIRCLE_CHECK, Rgba8::rgb(0x13DD9A), tr(m::HotkeySettingsWindow_Registered)),
-                crate::hotkeys::HotkeyStatus::Failed => (i::CIRCLE_X, Rgba8::rgb(0xEF4444), tr(m::HotkeySettingsWindow_RegistrationFailed)),
+                crate::hotkeys::HotkeyStatus::Registered => (i::CIRCLE_CHECK, p.task_continue_border, tr(m::HotkeySettingsWindow_Registered)),
+                crate::hotkeys::HotkeyStatus::Failed => (i::CIRCLE_X, p.task_cancel_border, tr(m::HotkeySettingsWindow_RegistrationFailed)),
                 crate::hotkeys::HotkeyStatus::NotConfigured => (i::CIRCLE_DASHED, p.text_secondary, tr(m::HotkeySettingsWindow_NotConfigured)),
             };
             let task_selector = sharex_ui::a11y::name(button_frame(("task", index), &p, false, false), sharex_core::text::hotkey_type_description(job))
@@ -854,12 +854,12 @@ impl Render for HotkeySettingsWindow {
                                 .py(px(round(6.0)))
                                 .bg(hsla(p.control_background))
                                 .scaled_border(1.0)
-                                .border_color(hsla(Rgba8::rgb(0xEF4444)))
+                                .border_color(hsla(p.task_cancel_border))
                                 .rounded(px(4.0))
                                 .flex()
                                 .items_center()
                                 .gap(px(9.0))
-                                .child(icon(i::WARNING, 18.0, Rgba8::rgb(0xEF4444)))
+                                .child(icon(i::WARNING, 18.0, p.task_cancel_border))
                                 .child(div().flex_1().child(tr(m::HotkeySettingsWindow_GlobalHotkeysAreCurrentlyDisabled)))
                                 // This window's `Button.compact` is 34 tall with padding 9,4 (the settings windows' is 32, 10,4).
                                 .child(
@@ -964,11 +964,11 @@ impl Render for HotkeySettingsWindow {
                                             .flex()
                                             .items_center()
                                             .rounded(px(4.0))
-                                            .bg(hsla(Rgba8::rgb(0xDC2626)))
+                                            .bg(hsla(p.task_cancel_background))
                                             .scaled_border(1.0)
-                                            .border_color(hsla(Rgba8::rgb(0xEF4444)))
-                                            .text_color(hsla(Rgba8::WHITE))
-                                            .hover(|s| s.bg(hsla(Rgba8::rgb(0xEF4444))))
+                                            .border_color(hsla(p.task_cancel_border))
+                                            .text_color(hsla(p.task_foreground))
+                                            .hover(|s| s.bg(hsla(p.task_cancel_border)))
                                             .map(|d| sharex_ui::focus::tab_stop(d, true, &p))
                                             .child(tr(m::HotkeySettingsWindow_Reset))
                                             .on_click(move |_, _, cx| {
