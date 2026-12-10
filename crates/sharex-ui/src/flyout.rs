@@ -1338,8 +1338,9 @@ impl Render for FlyoutMenu {
                                 .children(item.gesture.clone()),
                         )
                         .when(any_children, |d| {
+                            // The accent arrow; on the full style's accent fill under the pointer, the accent foreground.
                             d.child(div().ml(px(12.0)).w(px(8.0)).flex().justify_center().children(item.children.is_some().then(|| {
-                                submenu_chevron(if is_selected { lit.foreground } else if item.enabled { p.submenu_chevron() } else { fg })
+                                submenu_chevron(&p, ChevronState::of(item.enabled, false), full.then(|| group_name.clone()))
                             })))
                         });
                     if item.enabled {
@@ -2021,27 +2022,60 @@ fn measure_look(entries: &[FlyoutEntry], look: &MenuLook, window: Option<&Window
     gpui::size(px(crate::layout_round::round_up(width.max(look.min_width), scale)), px(2.0 + 2.0 * look.padding_y + 8.0 + rows))
 }
 
-/// Fluent's `MenuItem` `PART_ChevronPath` (`M 1,0 10,10 l -9,10 -1,-1 L 8,10 -0,1 Z`), 10x20, which its
-/// `Stretch="Uniform"` 8x16 box draws at 80%.
-const SUBMENU_CHEVRON_PATH: [(f32, f32); 6] = [(1.0, 0.0), (10.0, 10.0), (1.0, 20.0), (0.0, 19.0), (8.0, 10.0), (0.0, 1.0)];
+/// The submenu arrow's size: the main window's menu buttons' chevron.
+const SUBMENU_CHEVRON_SIZE: f32 = 14.0;
+/// The submenu arrow's opacity at rest, as on the main window's menu buttons.
+const SUBMENU_CHEVRON_OPACITY: f32 = 0.7;
 
-/// The chevron of a menu item with a submenu: Fluent's path filled in `color`, 8x16, as a path rather than an icon
-/// image so its strokes come out as Avalonia's (#1123: the icon's ink was 6x11 where the reference's is 8x16).
-pub(crate) fn submenu_chevron(color: Rgba8) -> impl IntoElement {
-    gpui::canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-            let points = SUBMENU_CHEVRON_PATH.map(|(px_, py_)| gpui::point(px(x + px_ * 0.8), px(y + py_ * 0.8)));
-            let mut path = gpui::PathBuilder::fill();
-            path.add_polygon(&points, true);
-            if let Ok(path) = path.build() {
-                window.paint_path(path, hsla(color));
-            }
-        },
-    )
-    .w(px(8.0))
-    .h(px(16.0))
+/// How a submenu arrow is drawn ([`submenu_chevron`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum ChevronState {
+    /// The accent icon colour at 70%, as the main window's menu buttons draw theirs.
+    Rest,
+    /// On the accent fill (its submenu open): the accent foreground.
+    Lit,
+    /// A disabled item's: its dimmed foreground.
+    Disabled,
+}
+
+impl ChevronState {
+    pub(crate) fn of(enabled: bool, lit: bool) -> Self {
+        if !enabled {
+            ChevronState::Disabled
+        } else if lit {
+            ChevronState::Lit
+        } else {
+            ChevronState::Rest
+        }
+    }
+
+    /// The arrow's colour and opacity.
+    pub(crate) fn paint(self, p: &Palette) -> (Rgba8, f32) {
+        match self {
+            ChevronState::Rest => (p.accent_icon, SUBMENU_CHEVRON_OPACITY),
+            ChevronState::Lit => (p.accent_foreground, 1.0),
+            ChevronState::Disabled => (disabled_foreground(p), 1.0),
+        }
+    }
+}
+
+/// The arrow of a menu item with a submenu, in every menu (the main window's menus and their submenus, the tray menu,
+/// context menus): the main window's menu buttons' accent chevron, so they all match (a chosen difference from the
+/// C# app's Fluent path in the base colour, `docs/rust/DIFFERENCES.md`). At rest it takes the accent fill's foreground
+/// while `hover_group` is hovered, when the row turns to the accent fill under the pointer. It is centred in its
+/// column and may reach past it.
+pub(crate) fn submenu_chevron(p: &Palette, state: ChevronState, hover_group: Option<SharedString>) -> AnyElement {
+    let (color, opacity) = state.paint(p);
+    let arrow = |color| icon(sharex_icons::app::CHEVRON_RIGHT, SUBMENU_CHEVRON_SIZE, color);
+    let hover_group = hover_group.filter(|_| state == ChevronState::Rest);
+    let rest = div().absolute().inset_0().opacity(opacity).when_some(hover_group.clone(), |d, g| d.group_hover(g, |s| s.invisible())).child(arrow(color));
+    div()
+        .flex_none()
+        .relative()
+        .size(px(SUBMENU_CHEVRON_SIZE))
+        .child(rest)
+        .when_some(hover_group, |d, g| d.child(div().absolute().inset_0().invisible().group_hover(g, |s| s.visible()).child(arrow(ChevronState::Lit.paint(p).0))))
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -2351,6 +2385,18 @@ mod tests {
             assert_eq!(dot_colors(&p, false, false), (p.text, None));
             assert_eq!(dot_colors(&p, true, true), (p.text, Some(p.accent_foreground)));
             assert_eq!(dot_colors(&p, true, false), (p.text, None));
+        }
+    }
+
+    #[test]
+    fn a_submenu_arrow_is_the_main_windows_accent_chevron() {
+        use crate::flyout::ChevronState;
+        for p in [Palette::dark(), Palette::light()] {
+            // At rest as the main window's menu buttons draw theirs: the accent icon colour at 70%.
+            assert_eq!(ChevronState::of(true, false).paint(&p), (p.accent_icon, 0.7));
+            // On the accent fill, the accent foreground; disabled, the disabled foreground.
+            assert_eq!(ChevronState::of(true, true).paint(&p), (p.accent_foreground, 1.0));
+            assert_eq!(ChevronState::of(false, true).paint(&p), (crate::controls::disabled_foreground(&p), 1.0));
         }
     }
 }
