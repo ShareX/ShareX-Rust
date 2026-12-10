@@ -77,13 +77,14 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 
-# GPUI Fast's Linux crate (`gpui-fast-linux` 0.1.22) with nine ShareX changes (docs/rust/DEPENDENCIES.md): it stays on the
+# GPUI Fast's Linux crate (`gpui-fast-linux` 0.1.22) with eleven ShareX changes (docs/rust/DEPENDENCIES.md): it stays on the
 # first Wayland seat (with a second one, ShareX ignored the keyboard and mouse, #951), it hands drags with no files to
 # ShareX, for dropped text (#436) and the image dragged with it (#1255), it reads dropped file lists whole, also when the
 # drop comes before the list (#254), it lets ShareX drag files out of a window (#422), it gives X11 windows a restore
 # rectangle (#803), it opens override-redirect X11 windows where they are asked (#1438), on Wayland it brings a window
-# forward with the activation token of a second launch (#1427), and on X11 a window opened with `focus: false` (the After
-# upload, Scrolling capture and update-check windows) does not take the keyboard focus (#1338). The fork is
+# forward with the activation token of a second launch (#1427), on X11 a window opened with `focus: false` (the After
+# upload, Scrolling capture and update-check windows) does not take the keyboard focus (#1338), a pinch zooms by
+# how far the fingers moved (#1592), and a drop whose data comes after the next drag starts is kept (#1384). The fork is
 # `ShareX/gpui-fast`, branch `sharex`; `sharex/gpui-fast-linux/Cargo.toml` there is the package, versioned
 # `0.1.22+sharex.N`.
 # GPUI Fast's core crate (`gpui-fast` 0.1.22) with one ShareX change, `sharex/gpui-fast/Cargo.toml` in the same
@@ -152,7 +153,7 @@ opt-level = 0
 [profile.ci.package.sharex-photo-editor]
 opt-level = 0
 
-# Fast optimized build without cross-crate LTO, for day-to-day local deploys (`redeploy.sh`) and perf testing.
+# Fast optimized build without cross-crate LTO, for day-to-day local deploys (AGENTS.md rule 11) and perf testing.
 [profile.release-fast]
 inherits = "release"
 lto = false

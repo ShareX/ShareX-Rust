@@ -131,11 +131,6 @@ pub fn get_direct_shareable_url(share_url: &str) -> Option<String> {
     (!tail.is_empty()).then(|| url::combine(DIRECT_SHARE_PREFIX, tail))
 }
 
-/// Fetches the current Dropbox account (`Dropbox.GetCurrentAccountAsync`).
-pub fn get_current_account(job: &Job, errors: &mut Vec<String>, auth: &OAuth2Info) -> Option<DropboxAccount> {
-    get_current_account_at(job, errors, auth, API_BASE)
-}
-
 pub fn get_current_account_at(job: &Job, errors: &mut Vec<String>, auth: &OAuth2Info, api_base: &str) -> Option<DropboxAccount> {
     let bearer = auth.bearer_header()?;
     let endpoint = format!("{}/2/users/get_current_account", api_base.trim_end_matches('/'));

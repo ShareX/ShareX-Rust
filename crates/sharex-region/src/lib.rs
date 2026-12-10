@@ -526,8 +526,10 @@ impl RegionCapture {
         let Some(bounds) = rects.iter().copied().reduce(|a, b| a.union(&b)) else { return };
 
         let editor = &self.editor;
-        let full = if editor.document.annotations.is_empty() { (*editor.document.image).clone() } else { self.renderer.flatten(&editor.document, &|a| editor.step_radius(a)) };
-        let mut image = image::imageops::crop_imm(&full, bounds.x as u32, bounds.y as u32, bounds.width, bounds.height).to_image();
+        // Without annotations, crop the screenshot itself rather than a copy of the whole virtual screen.
+        let flattened = (!editor.document.annotations.is_empty()).then(|| self.renderer.flatten(&editor.document, &|a| editor.step_radius(a)));
+        let full = flattened.as_ref().unwrap_or(&*editor.document.image);
+        let mut image = image::imageops::crop_imm(full, bounds.x as u32, bounds.y as u32, bounds.width, bounds.height).to_image();
         let origin = (bounds.x as f64, bounds.y as f64);
         if shapes.iter().any(|s| !s.is_rectangle()) {
             image = paint::apply_region_mask(&image, &shapes, origin);

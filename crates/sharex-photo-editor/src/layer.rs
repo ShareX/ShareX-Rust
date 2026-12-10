@@ -242,13 +242,6 @@ impl Layer {
         }
     }
 
-    pub fn as_shape_mut(&mut self) -> Option<&mut ShapeContent> {
-        match &mut self.content {
-            LayerContent::Shape(s) => Some(s),
-            _ => None,
-        }
-    }
-
     pub fn as_text(&self) -> Option<&TextContent> {
         match &self.content {
             LayerContent::Text(t) => Some(t),

@@ -13,7 +13,7 @@ use uuid::Uuid;
 mod commands;
 mod image_ops;
 
-pub use commands::{cut_out_rect, has_clipboard_annotation, PASTE_OFFSET};
+pub use commands::{cut_out_rect, PASTE_OFFSET};
 pub use image_ops::ImageTransform;
 
 /// Shapes smaller than this in both directions are discarded when released (`MinShapeSize`).

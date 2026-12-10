@@ -107,7 +107,6 @@ fn to_image(frame: Frame) -> Option<(Arc<RenderImage>, (u32, u32))> {
 
 #[derive(Clone)]
 struct Thumbnail {
-    position: f64,
     image: Arc<RenderImage>,
     size: (u32, u32),
 }
@@ -397,10 +396,7 @@ impl VideoTrimmerWindow {
                     Ok(frames) => {
                         this.thumbnails = frames
                             .into_iter()
-                            .filter_map(|f| {
-                                let position = f.position;
-                                to_image(f).map(|(image, size)| Thumbnail { position, image, size })
-                            })
+                            .filter_map(|f| to_image(f).map(|(image, size)| Thumbnail { image, size }))
                             .collect()
                     }
                     Err(e) => log::debug!("the Video trimmer's filmstrip failed: {e:#}"),

@@ -10985,7 +10985,6 @@ fn crop_rect_signed(src: &RgbaImage, x: i32, y: i32, w: u32, h: u32) -> RgbaImag
 
     /// The source pixel as C# reads it from `SKBitmap.Pixels`: no color under zero alpha.
     #[inline]
-    #[allow(dead_code)]
     fn px_at(s: &Src, x: usize, y: usize) -> Px {
         skia_px(s.at(x, y))
     }

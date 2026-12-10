@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -213,7 +213,7 @@ where
 
 /// Runs `<ffmpeg_path> -version` and returns the first output line (e.g. `ffmpeg version 7.0 ...`).
 pub fn probe_ffmpeg_version(ffmpeg_path: &Path) -> Result<String> {
-    let output = Command::new(ffmpeg_path)
+    let output = crate::sys::console_command(ffmpeg_path)
         .arg("-version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -270,7 +270,7 @@ fn rejects_input_thread_queue_size(ffmpeg_path: &Path) -> bool {
 
 /// Only option parsing is needed, so the input is a path that cannot exist.
 fn probe_input_thread_queue_size(ffmpeg_path: &Path, timeout: Duration) -> Option<bool> {
-    let mut child = Command::new(ffmpeg_path)
+    let mut child = crate::sys::console_command(ffmpeg_path)
         .args(["-hide_banner", "-thread_queue_size", "1024", "-i", "sharex-probe/missing"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -420,7 +420,7 @@ pub fn list_ffmpeg_devices(ffmpeg_path: &Path, platform: CapturePlatform) -> Res
         CapturePlatform::Windows => {
             let args = ["-list_devices", "true", "-f", "dshow", "-i", "dummy"];
             log::info!("{}", cli_log_line(ffmpeg_path, &args));
-            let output = Command::new(ffmpeg_path)
+            let output = crate::sys::console_command(ffmpeg_path)
                 .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -447,7 +447,7 @@ pub fn list_ffmpeg_devices(ffmpeg_path: &Path, platform: CapturePlatform) -> Res
         CapturePlatform::MacOs => {
             let args = ["-f", "avfoundation", "-list_devices", "true", "-i", ""];
             log::info!("{}", cli_log_line(ffmpeg_path, &args));
-            let output = Command::new(ffmpeg_path)
+            let output = crate::sys::console_command(ffmpeg_path)
                 .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -1819,7 +1819,7 @@ impl RunningFfmpeg {
     ) -> Result<Self> {
         // `ExternalCLIManager.Open`: `DebugHelper.WriteLine($"CLI: \"{psi.FileName}\" {psi.Arguments}")`.
         log::info!("{}", cli_log_line(ffmpeg_path, args));
-        let mut child = Command::new(ffmpeg_path)
+        let mut child = crate::sys::console_command(ffmpeg_path)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -2670,6 +2670,7 @@ pub fn create_ffmpeg_recorder_with_two_pass(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
     use std::sync::atomic::AtomicU64;
 
     static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);

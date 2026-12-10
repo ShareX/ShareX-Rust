@@ -17,6 +17,7 @@ rows() {
   if [ $ENGINE = py ]; then
     python3 -I -c '
 import json,sys
+sys.stdout.reconfigure(newline="\n")  # Windows Python would end each row in CR.
 for a in json.load(open(sys.argv[1]))["areas"]:
     print("\t".join([a["id"],a["name"],a["hash"],a["compared"],"\x1f".join(a["legacy"])]))' "$JSON"
   else

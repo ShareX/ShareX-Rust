@@ -6,11 +6,11 @@ name: Rust
 on:
   push:
     branches: [rust]
-    paths: ["crates/**", "benchmarking/**", "Cargo.toml", "Cargo.lock", ".github/workflows/rust.yml", ".github/scripts/**", "scripts/third-party-notices.py", "packaging/ThirdPartyNotices.txt", "packaging/licenses/**", "legacy/Licenses/**"]
+    paths: ["crates/**", "benchmarking/**", "Cargo.toml", "Cargo.lock", ".github/workflows/rust.yml", ".github/scripts/**", "scripts/third-party-notices.py", "packaging/ThirdPartyNotices.txt", "packaging/licenses/**", "legacy/Licenses/**", "docs/rust/DIFFERENCES.md", "scripts/check-differences.sh"]
   pull_request:
     branches: [rust]
     types: [opened, synchronize, reopened, labeled]
-    paths: ["crates/**", "benchmarking/**", "Cargo.toml", "Cargo.lock", ".github/workflows/rust.yml", ".github/scripts/**", "scripts/third-party-notices.py", "packaging/ThirdPartyNotices.txt", "packaging/licenses/**", "legacy/Licenses/**"]
+    paths: ["crates/**", "benchmarking/**", "Cargo.toml", "Cargo.lock", ".github/workflows/rust.yml", ".github/scripts/**", "scripts/third-party-notices.py", "packaging/ThirdPartyNotices.txt", "packaging/licenses/**", "legacy/Licenses/**", "docs/rust/DIFFERENCES.md", "scripts/check-differences.sh"]
   schedule:
     # 15:00 UTC is 01:00 in Brisbane. Skipped when nothing Rust changed in the last day.
     - cron: "0 15 * * *"
@@ -119,6 +119,11 @@ jobs:
       - name: Check third-party notices are current
         if: runner.os == 'Linux'
         run: python3 scripts/third-party-notices.py --check
+
+      # AGENTS.md §4: every chosen difference from the C# app has a complete row whose test exists.
+      - name: Check DIFFERENCES.md
+        if: runner.os == 'Linux'
+        run: bash scripts/check-differences.sh
 
       # `cargo test` builds libs, test binaries and binaries; `--lib --tests --bins` skips compiling examples that have no tests.
       - name: Test

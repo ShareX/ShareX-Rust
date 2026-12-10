@@ -187,6 +187,8 @@ pub mod print;
 #[path = "print_other.rs"]
 pub mod print;
 
+// Plain logic, built and tested everywhere; only the Linux worker uses it.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
 pub mod hotkeys_protocol;
 #[cfg(all(unix, not(target_os = "macos")))]
 #[path = "hotkeys_linux.rs"]

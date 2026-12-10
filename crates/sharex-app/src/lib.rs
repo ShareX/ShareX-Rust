@@ -889,7 +889,6 @@ fn handle_forwarded_args(args: Vec<String>, activation_token: Option<&str>, cx: 
     use_command_line_args(&StartOptions::parse(args), cx);
 }
 
-/// Saves the settings and quits (`ApplicationLifecycle.ForceClose`).
 /// What [`restart`] asked for: 0 nothing, 1 a restart, 2 a restart as administrator.
 static RESTART: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
@@ -1095,13 +1094,6 @@ fn bind_dev_mode_title(cx: &mut App) {
         }
     })
     .detach();
-}
-
-/// Shares `ApplicationConfig.RecentColors` with the color pickers, and lets their screen color picker button pick
-/// from the frozen screen.
-pub fn init_color_pickers(cx: &mut App) {
-    init_screen_color_picker(cx);
-    bind_recent_colors(cx);
 }
 
 /// Applies the language setting to the UI strings.

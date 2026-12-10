@@ -335,11 +335,6 @@ pub fn fill_path_coverage(path: &Path, rule: FillRule, anti_alias: bool, width: 
     coverage(path, Facts::of(path), rule, anti_alias, width, height)
 }
 
-/// [`fill_path_coverage`] for a path built as Skia builds it, conics included.
-pub fn fill_sk_path_coverage(path: &SkPath, rule: FillRule, anti_alias: bool, width: u32, height: u32) -> Option<PathCoverage> {
-    coverage(&path.to_path()?, Facts::of_sk(path)?, rule, anti_alias, width, height)
-}
-
 fn coverage(path: &Path, facts: Facts, rule: FillRule, anti_alias: bool, width: u32, height: u32) -> Option<PathCoverage> {
     let (w, h) = (width.min(i32::MAX as u32) as i32, height.min(i32::MAX as u32) as i32);
     let clip = IntRect::from_xywh(0, 0, width.max(1), height.max(1))?;

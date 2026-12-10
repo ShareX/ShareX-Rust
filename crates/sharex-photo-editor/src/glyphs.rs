@@ -556,6 +556,7 @@ fn outline_path(outline: &Outline, m: [f32; 4], offset: (f32, f32)) -> Option<ti
 
 /// A character's glyph as the system font manager maps it (`SkTypeface::unicharsToGlyphs`), cached; `None` where the
 /// core reads the font's `cmap` itself.
+#[cfg(test)]
 pub(crate) fn glyph_index(face: GlyphFace, c: char) -> Option<u16> {
     let cache = glyph_cache();
     if let Some(&found) = cache.lock().unwrap().get(&(face, c)) {
@@ -743,6 +744,7 @@ impl MeasureStrike {
     }
 
     /// A glyph's advance in the strike, unscaled; 0 for a glyph the font doesn't have.
+    #[cfg(test)]
     pub(crate) fn advance(&self, glyph: u16) -> f32 {
         if let Some(&found) = self.cached.advances.lock().unwrap().get(&glyph) {
             return found;
@@ -987,33 +989,6 @@ impl Strike {
             );
         }
         out
-    }
-
-    /// A glyph's mask at a subpixel step, from the strike's cache or made now: from the outline with fake bold
-    /// (Skia's frame width makes the scaler context draw from paths), otherwise the system scaler context's.
-    #[allow(dead_code)]
-    fn image(&self, face: &Face, glyph: GlyphId, sub: (u8, u8)) -> Option<Arc<GlyphMask>> {
-        let key = (glyph.0, sub.0, sub.1, self.frame.map(|w| (w.to_bits(), self.post.map(f32::to_bits))));
-        if let Some(found) = self.cached.glyphs.lock().unwrap().get(&key) {
-            return found.clone();
-        }
-        let (sx, sy) = (sub.0 as f32 / 4.0, sub.1 as f32 / 4.0);
-        let made = if self.frame.is_some() {
-            self.outline_mask(face, glyph, (sx, sy))
-        } else {
-            match self.cached.system.image(glyph.0, sx, sy) {
-                GlyphImage::Mask { left, top, width, height, bw, coverage } => Some(GlyphMask { left, top, width, height, bw, coverage }),
-                GlyphImage::Outline | GlyphImage::Color => self.outline_mask(face, glyph, (sx, sy)),
-                GlyphImage::Bitmap { .. } | GlyphImage::Empty => None,
-            }
-        };
-        let made = made.map(Arc::new);
-        let mut glyphs = self.cached.glyphs.lock().unwrap();
-        if glyphs.len() >= MAX_GLYPHS_PER_STRIKE {
-            glyphs.clear();
-        }
-        glyphs.insert(key, made.clone());
-        made
     }
 
     /// `internalGetPath` and `GenerateImageFromPath`: the outline at the render size (the system scaler context's,

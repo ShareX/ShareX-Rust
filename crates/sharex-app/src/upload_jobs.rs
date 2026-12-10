@@ -684,7 +684,8 @@ pub fn upload_data_url_or_download_image(url: String, task: TaskSettings, cx: &m
 
 fn decode_data_url_image(url: &str) -> Option<image::RgbaImage> {
     let trimmed = url.trim();
-    if trimmed.len() < 5 || !trimmed[..5].eq_ignore_ascii_case("data:") {
+    // `get`, not `[..5]`: the URL comes from the browser and byte 5 can fall inside a character.
+    if !trimmed.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:")) {
         return None;
     }
     let (meta, payload) = trimmed[5..].split_once(',')?;
@@ -860,6 +861,8 @@ mod tests {
         let img = decode_data_url_image(data_url).expect("should decode data URL PNG");
         assert_eq!(img.dimensions(), (1, 1));
         assert!(decode_data_url_image("https://example.com/a.png").is_none());
+        // Byte 5 inside a character must not panic.
+        assert!(decode_data_url_image("abc\u{20ac}def").is_none());
     }
 
     #[test]

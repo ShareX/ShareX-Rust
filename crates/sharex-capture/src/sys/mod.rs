@@ -52,7 +52,8 @@ pub(crate) fn app_window_ids() -> Option<std::collections::HashSet<u32>> {
     macos_windows::on_screen_app_window_ids()
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Windows lists windows through its own code, which never asks.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(crate) fn app_window_ids() -> Option<std::collections::HashSet<u32>> {
     None
 }

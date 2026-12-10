@@ -261,5 +261,5 @@ needs a product decision (open a `spec-gap` issue and merge the safe default, as
 - Never force-push `rust`. Never store agent prompts in this repo or the planning repo.
 - Do not name competitor products in committed files.
 - `.agents/skills/commit` and `.agents/skills/publish-release` follow Conventional Commits 1.0.0 for Rust work; C#-only
-  skills (`merge-pr`, `resx`) describe the legacy repository's flow. Where any skill disagrees with this file for Rust
+  skills (`merge-pr`, `sharex-resx`) describe the legacy repository's flow. Where any skill disagrees with this file for Rust
   work, this file wins.

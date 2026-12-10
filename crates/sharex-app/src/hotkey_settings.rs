@@ -483,6 +483,8 @@ impl Render for HotkeySettingsWindow {
                         cx.notify();
                     }).into_any_element(),
                     self.toolbar_button("remove", i::TRASH, tr(m::HotkeySettingsWindow_Remove), has_selection, cx, |v, cx| {
+                        // A capture follows its row by index, so end it before the rows move (`RemoveSelected`).
+                        v.stop_capture(None, cx);
                         if let Some(s) = v.selected.take() {
                             let list = &mut AppState::get_mut(cx).hotkeys.hotkeys;
                             if s < list.len() {
@@ -501,6 +503,7 @@ impl Render for HotkeySettingsWindow {
                         }
                     }).into_any_element(),
                     self.toolbar_button("duplicate", i::DUPLICATE, tr(m::HotkeySettingsWindow_Duplicate), has_selection, cx, |v, cx| {
+                        v.stop_capture(None, cx);
                         if let Some(s) = v.selected {
                             let list = &mut AppState::get_mut(cx).hotkeys.hotkeys;
                             if let Some(h) = list.get(s).cloned() {
@@ -515,6 +518,7 @@ impl Render for HotkeySettingsWindow {
                             let e = cx.entity();
                             move |_, _, cx| {
                                 e.update(cx, |v, cx| {
+                                    v.stop_capture(None, cx);
                                     if let Some(s) = v.selected.filter(|s| *s > 0) {
                                         AppState::get_mut(cx).hotkeys.hotkeys.swap(s, s - 1);
                                         v.selected = Some(s - 1);
@@ -527,6 +531,7 @@ impl Render for HotkeySettingsWindow {
                             let e = cx.entity();
                             move |_, _, cx| {
                                 e.update(cx, |v, cx| {
+                                    v.stop_capture(None, cx);
                                     let len = AppState::get(cx).hotkeys.hotkeys.len();
                                     if let Some(s) = v.selected.filter(|s| s + 1 < len) {
                                         AppState::get_mut(cx).hotkeys.hotkeys.swap(s, s + 1);
@@ -962,6 +967,7 @@ impl Render for HotkeySettingsWindow {
                                             .map(|d| sharex_ui::focus::tab_stop(d, true, &p))
                                             .child(tr(m::HotkeySettingsWindow_Reset))
                                             .on_click(move |_, _, cx| {
+                                                e2.update(cx, |v, cx| v.stop_capture(None, cx));
                                                 AppState::get_mut(cx).hotkeys.hotkeys = default_hotkeys();
                                                 hotkeys_changed(cx);
                                                 e2.update(cx, |v, cx| {

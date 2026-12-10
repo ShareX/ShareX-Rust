@@ -26,11 +26,6 @@ pub fn authorization_url_at(client_id: &str, api_base: &str) -> String {
     )
 }
 
-/// Exchanges an Imgur PIN for an [`OAuth2Token`] (`Imgur.GetAccessTokenAsync`).
-pub fn exchange_pin(job: &Job, errors: &mut Vec<String>, info: &mut OAuth2Info, pin: &str) -> bool {
-    exchange_pin_at(job, errors, info, pin, IMGUR_API_BASE)
-}
-
 pub fn exchange_pin_at(job: &Job, errors: &mut Vec<String>, info: &mut OAuth2Info, pin: &str, api_base: &str) -> bool {
     let base = api_base.trim_end_matches('/');
     let form = Multipart::new(vec![
@@ -151,11 +146,6 @@ pub fn get_albums_at(
         }
     }
     albums
-}
-
-/// Fetches all images inside an Imgur album (`Imgur.GetAlbumImagesAsync`).
-pub fn get_album_images(job: &Job, errors: &mut Vec<String>, info: &mut OAuth2Info, album_id: &str) -> Vec<ImgurImageData> {
-    get_album_images_at(job, errors, info, album_id, IMGUR_API_BASE)
 }
 
 pub fn get_album_images_at(

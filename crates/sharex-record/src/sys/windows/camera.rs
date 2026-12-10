@@ -12,7 +12,7 @@ use sharex_core::enums::CameraOverlayShape;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex};
-use windows::Win32::Foundation::{E_FAIL, RECT};
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV,
     D3D11_TEXTURE2D_DESC, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_ALPHA_FILL_MODE_OPAQUE,
@@ -835,6 +835,3 @@ impl CameraOverlay {
         Ok(())
     }
 }
-
-#[allow(dead_code)]
-const _ASSERT_E_FAIL: HRESULT = E_FAIL;

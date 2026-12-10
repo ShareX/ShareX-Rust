@@ -85,8 +85,10 @@ pub(crate) fn direct_capture_required(monitors: &[MonitorInfo], include_cursor: 
 }
 
 fn try_direct_capture(monitors: &[MonitorInfo], include_cursor: bool, deadline: Duration) -> anyhow::Result<DirectCapture> {
-    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
-        anyhow::bail!("this is not a Wayland session (no WAYLAND_DISPLAY)");
+    // The same test that chose the Wayland outputs as the monitors, so a session with only `WAYLAND_SOCKET` is not
+    // told it is not a Wayland session.
+    if !wayland_display() {
+        anyhow::bail!("this is not a Wayland session (no WAYLAND_DISPLAY or WAYLAND_SOCKET)");
     }
     if std::env::var("SHAREX_CAPTURE_DIRECT").is_ok_and(|v| v == "0") {
         anyhow::bail!("direct capture is turned off by SHAREX_CAPTURE_DIRECT=0");

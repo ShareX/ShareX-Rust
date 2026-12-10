@@ -1,7 +1,7 @@
 name: Build ShareX (legacy C#, PR)
 
-# The C# sources moved to legacy/, and the paths below still point at the old root. Run by hand only until they
-# are updated. The Rust build and tests are in rust.yml.
+# The C# Avalonia app in legacy/, kept as the reference. Run by hand only (AGENTS.md: legacy/ is not built by CI).
+# The Rust build and tests are in rust.yml.
 on:
   workflow_dispatch:
 
@@ -32,6 +32,10 @@ jobs:
 
     env:
       SOLUTION_FILE_PATH: ShareX.sln
+
+    defaults:
+      run:
+        working-directory: legacy
 
     steps:
       - name: Checkout

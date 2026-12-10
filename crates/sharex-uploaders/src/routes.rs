@@ -376,7 +376,7 @@ fn is_video_ext(ext: &str) -> bool {
 }
 
 fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    (s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix)).then(|| &s[prefix.len()..])
+    url::strip_prefix_ignore_ascii_case(s, prefix)
 }
 
 fn base_file_name(file_name: &str) -> &str {

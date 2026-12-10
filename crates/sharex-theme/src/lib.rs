@@ -446,11 +446,8 @@ pub fn approach(from: Rgba8, to: Rgba8, amount: f32) -> Rgba8 {
     Rgba8 { r: mix(from.r, to.r), g: mix(from.g, to.g), b: mix(from.b, to.b), a: from.a }
 }
 
-/// Font families. `Segoe UI` is used where installed (Windows); elsewhere the bundled Inter, as Avalonia does.
+/// Font sizes. The families are chosen in `sharex_ui` (`default_font_family`).
 pub mod fonts {
-    pub const DEFAULT_FAMILY: &str = "Segoe UI";
-    pub const FALLBACK_FAMILY: &str = "Inter";
-    pub const MONOSPACE_FAMILIES: &[&str] = &["Cascadia Mono", "Consolas", "Courier New", "Monospace"];
     /// `ShareX.FontSize.Default`.
     pub const DEFAULT_SIZE: f32 = 13.0;
 }

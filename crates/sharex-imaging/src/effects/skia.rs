@@ -429,19 +429,9 @@ pub fn convolve_3x3(src: &RgbaImage, kernel: &[f32; 9], gain: f32, bias: f32, co
 /// `SKImageFilter.CreateDilate(rx, ry)`: each channel the maximum over a (2 rx + 1) x (2 ry + 1) box, on premultiplied
 /// values, transparent outside.
 pub fn dilate(src: &RgbaImage, rx: u32, ry: u32) -> RgbaImage {
-    morphology(src, rx, ry, true)
-}
-
-/// `SKImageFilter.CreateErode(rx, ry)`: the minimum instead.
-pub fn erode(src: &RgbaImage, rx: u32, ry: u32) -> RgbaImage {
-    morphology(src, rx, ry, false)
-}
-
-fn morphology(src: &RgbaImage, rx: u32, ry: u32, max: bool) -> RgbaImage {
     let pixmap = to_pixmap(src);
     let (w, h) = (pixmap.width() as usize, pixmap.height() as usize);
     let data: Vec<[u8; 4]> = pixmap.pixels().iter().map(|p| [p.red(), p.green(), p.blue(), p.alpha()]).collect();
-    let pick = |a: u8, b: u8| if max { a.max(b) } else { a.min(b) };
     let pass = |data: &[[u8; 4]], w: usize, h: usize, r: usize| -> Vec<[u8; 4]> {
         let mut out = vec![[0u8; 4]; w * h];
         par_bands(data, &mut out, w, h, |s, d| {
@@ -450,11 +440,7 @@ fn morphology(src: &RgbaImage, rx: u32, ry: u32, max: bool) -> RgbaImage {
                 let hi = (x + r).min(w - 1);
                 let mut v = s[lo];
                 for p in &s[lo + 1..=hi] {
-                    v = std::array::from_fn(|c| pick(v[c], p[c]));
-                }
-                if !max && (x < r || x + r >= w) {
-                    // Outside is transparent, so an erode near the edge reaches it.
-                    v = [0; 4];
+                    v = std::array::from_fn(|c| v[c].max(p[c]));
                 }
                 d[x] = v;
             }
@@ -798,20 +784,6 @@ pub fn from_hsv(h: f32, s: f32, v: f32, a: u8) -> Px {
     [trunc_byte(r * 255.0), trunc_byte(g * 255.0), trunc_byte(b * 255.0), a]
 }
 
-/// `SKColor.ToHsv`: (hue in degrees, saturation and value in percent).
-pub fn to_hsv(c: Px) -> (f32, f32, f32) {
-    let (r, g, b) = (c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0);
-    let min = r.min(g).min(b);
-    let max = r.max(g).max(b);
-    let delta = max - min;
-    let (mut h, mut s) = (0.0, 0.0);
-    if delta.abs() > EPSILON {
-        s = delta / max;
-        h = hue_of(r, g, b, max, delta);
-    }
-    (h * 360.0, s * 100.0, max * 100.0)
-}
-
 fn hue_of(r: f32, g: f32, b: f32, max: f32, delta: f32) -> f32 {
     let dr = (((max - r) / 6.0) + (delta / 2.0)) / delta;
     let dg = (((max - g) / 6.0) + (delta / 2.0)) / delta;
@@ -969,12 +941,6 @@ impl DotNetRandom {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Drawing on a canvas (`SKCanvas.DrawBitmap`, `DrawPath` with a stroke)
-
-/// `SKCanvas.DrawPath` with a stroke paint of `width` (butt caps, miter joins: Skia's defaults).
-pub fn stroke_path_color(pixmap: &mut tiny_skia::Pixmap, path: &tiny_skia::Path, color: Px, width: f32) {
-    let s = tiny_skia::Stroke { width, ..Default::default() };
-    pixmap.stroke_path(path, &paint(color), &s, tiny_skia::Transform::identity(), None);
-}
 
 /// `SKCanvas.DrawBitmap(source, x, y)`: the source drawn source-over at a whole-pixel offset.
 pub fn draw_bitmap(pixmap: &mut tiny_skia::Pixmap, source: &RgbaImage, x: i32, y: i32) {

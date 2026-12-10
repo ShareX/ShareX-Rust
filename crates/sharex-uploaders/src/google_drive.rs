@@ -263,11 +263,6 @@ pub fn get_folders_at(
     Some(folders)
 }
 
-/// Lists all Shared Drives available to the authenticated user (`GoogleDrive.GetDrivesAsync`).
-pub fn get_drives(job: &Job, errors: &mut Vec<String>, auth: &mut OAuth2Info) -> Option<Vec<GoogleDriveSharedDrive>> {
-    get_drives_at(job, errors, auth, API_BASE)
-}
-
 /// Lists Shared Drives against a configurable API base URL, for tests.
 pub fn get_drives_at(
     job: &Job,

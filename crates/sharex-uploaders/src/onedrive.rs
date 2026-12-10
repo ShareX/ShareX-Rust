@@ -206,17 +206,6 @@ pub fn get_path_info_at(
     serde_json::from_str(&resp.text).ok()
 }
 
-/// Creates a shareable link for a OneDrive item (`OneDrive.CreateShareableLinkAsync`).
-pub fn create_shareable_link(
-    job: &Job,
-    errors: &mut Vec<String>,
-    auth: &OAuth2Info,
-    item_id: &str,
-    link_type: OneDriveLinkType,
-) -> Option<String> {
-    create_shareable_link_at(job, errors, auth, item_id, link_type, GRAPH_API_BASE)
-}
-
 /// Creates a shareable link against a configurable Graph API base URL, for tests.
 pub fn create_shareable_link_at(
     job: &Job,

@@ -208,8 +208,8 @@ pub fn firebase_shorten_at(job: &Job, config: &UploadersConfig, long_url: &str, 
 
 fn strip_scheme(raw: &str) -> &str {
     for prefix in ["https://", "http://", "ftp://", "ftps://", "file://", "//"] {
-        if raw.len() >= prefix.len() && raw[..prefix.len()].eq_ignore_ascii_case(prefix) {
-            return &raw[prefix.len()..];
+        if let Some(rest) = url::strip_prefix_ignore_ascii_case(raw, prefix) {
+            return rest;
         }
     }
     raw

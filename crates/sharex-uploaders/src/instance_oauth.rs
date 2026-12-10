@@ -556,8 +556,3 @@ pub fn restore_entry(store: &dyn SecretStore, snapshot: &EntrySnapshot) {
         log::warn!("The secret entry {} could not be restored: {e}", snapshot.key);
     }
 }
-
-/// The secret-store key a sealed instance of `uploader` with `id` is stored under (re-exported for callers and tests).
-pub fn entry_key(uploader: &str, id: &str) -> String {
-    instance_secret_key(uploader, id)
-}
