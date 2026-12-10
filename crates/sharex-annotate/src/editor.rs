@@ -1245,7 +1245,7 @@ fn apply_handle(a: &mut Annotation, original: &Annotation, handle: Handle, origi
             }
             let balloon = matches!(original.kind, Kind::SpeechBalloon { .. });
             let min = if balloon { crate::balloon::MIN_BODY_SIZE } else { 1.0 };
-            let new_rect = if mods.shift && hx != 0 && hy != 0 && !matches!(original.kind, Kind::Step { .. }) {
+            let new_rect = if mods.shift && hx != 0 && hy != 0 {
                 // `TryGetProportionalResizeRect`: Shift on a corner keeps the proportions the shape had when Shift
                 // resizing started, the opposite corner staying in place; an image keeps its bitmap's proportions.
                 let base = free_resize(r, original.rotation, (hx, hy), to_local(free - origin), min);

@@ -264,6 +264,7 @@ impl EditorView {
             return;
         }
         self.modal = None;
+        cx.notify();
         match answer {
             ExitAnswer::Yes => self.save_then_close(window, cx),
             ExitAnswer::No => self.close_now(window, cx),
