@@ -1310,7 +1310,16 @@ mod tests {
                 by_source.entry(key).or_default().push((face.id, index));
             }
         }
-        if let Some(faces) = by_source.values().find(|faces| faces.len() >= 2 && faces[0].1 != faces[1].1) {
+        // The smallest collection, so the choice is the same on every run and fits in the cache: one over its
+        // single-entry limit (Windows' 37 MB mingliub.ttc) is never cached, so its faces never share bytes (#1804).
+        let collection = by_source
+            .values()
+            .filter(|faces| faces.len() >= 2 && faces[0].1 != faces[1].1)
+            .filter_map(|faces| Some((database().with_face_data(faces[0].0, |data, _| data.len())?, faces)))
+            .filter(|(len, _)| *len <= MAX_FACE_CACHE_SINGLE_BYTES)
+            .min_by_key(|(len, _)| *len)
+            .map(|(_, faces)| faces);
+        if let Some(faces) = collection {
             let (first_bytes, first_index) = face_bytes(faces[0].0).expect("first collection face bytes");
             let (second_bytes, second_index) = face_bytes(faces[1].0).expect("second collection face bytes");
             assert_ne!(first_index, second_index);
