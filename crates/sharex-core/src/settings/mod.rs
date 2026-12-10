@@ -94,13 +94,42 @@ pub fn null_members(value: &serde_json::Value) -> Vec<Vec<NullStep>> {
 }
 
 /// One step of a [`null_members`] path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NullStep {
     Key(String),
     Index(usize),
 }
 
-/// `value` without the members at `paths` (each a [`null_members`] path of `value`).
+/// The paths of every text value in `value` that is one of `names`, at any depth: object members and array items.
+fn text_values(value: &serde_json::Value, names: &[String]) -> Vec<Vec<NullStep>> {
+    fn walk(value: &serde_json::Value, names: &[String], path: &mut Vec<NullStep>, out: &mut Vec<Vec<NullStep>>) {
+        match value {
+            serde_json::Value::String(s) if names.contains(s) => out.push(path.clone()),
+            serde_json::Value::Object(map) => {
+                for (k, v) in map {
+                    path.push(NullStep::Key(k.clone()));
+                    walk(v, names, path, out);
+                    path.pop();
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for (i, v) in items.iter().enumerate() {
+                    path.push(NullStep::Index(i));
+                    walk(v, names, path, out);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(value, names, &mut Vec::new(), &mut out);
+    out
+}
+
+/// `value` without the members at `paths` (each a [`null_members`] or [`text_values`] path of `value`). An array item
+/// is removed too, and the items after it move up; the paths are applied last first, so each still points at its
+/// item.
 fn without_members(value: &serde_json::Value, paths: &[&Vec<NullStep>]) -> serde_json::Value {
     fn parent<'a>(node: &'a mut serde_json::Value, steps: &[NullStep]) -> Option<&'a mut serde_json::Value> {
         let Some((step, rest)) = steps.split_first() else { return Some(node) };
@@ -112,11 +141,17 @@ fn without_members(value: &serde_json::Value, paths: &[&Vec<NullStep>]) -> serde
         parent(child, rest)
     }
     let mut out = value.clone();
+    let mut paths = paths.to_vec();
+    paths.sort_unstable_by(|a, b| b.cmp(a));
     for path in paths {
-        if let Some((NullStep::Key(last), parents)) = path.split_last()
-            && let Some(serde_json::Value::Object(m)) = parent(&mut out, parents)
-        {
-            m.remove(last);
+        match (path.split_last(), path.split_last().and_then(|(_, parents)| parent(&mut out, parents))) {
+            (Some((NullStep::Key(last), _)), Some(serde_json::Value::Object(m))) => {
+                m.remove(last);
+            }
+            (Some((NullStep::Index(i), _)), Some(serde_json::Value::Array(a))) if *i < a.len() => {
+                a.remove(*i);
+            }
+            _ => {}
         }
     }
     out
@@ -189,14 +224,63 @@ fn refused_nulls<'a, T>(
 /// file. A `null` that cannot be judged that way (its object does not parse alone), or a result the whole file does
 /// not confirm, is settled by putting `null`s back a group at a time ([`refused_nulls`]). The first error is returned
 /// when no removal helps.
+///
+/// The same handler keeps a member's default when its enum name is one this version does not know (a file from a
+/// later ShareX), and leaves such an item out of a list. The enums read an unknown name as their first value and note
+/// it ([`crate::serde_enum::recording`]); when a read noted one, the text values with that name which the enums refuse
+/// ([`crate::serde_enum::strict`]) are found as the refused `null`s are, and removed, so each member takes its default
+/// ([`without_unknown_names`]).
 pub fn parse_value<T>(
     value: serde_json::Value,
     parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
-    let strict = match parse(value.clone()) {
-        Ok(v) => return Ok(v),
-        Err(e) => e,
-    };
+    let (first, unknown) = crate::serde_enum::recording(|| parse(value.clone()));
+    if !unknown.is_empty()
+        && let Some(value) = without_unknown_names(&value, &unknown, parse)
+    {
+        return without_refused_nulls(value, parse);
+    }
+    match first {
+        Ok(v) => Ok(v),
+        Err(strict) => without_refused_nulls_after(value, strict, parse),
+    }
+}
+
+/// `value` without the text values the enums refuse as unknown names (`unknown`, noted while reading it), so each of
+/// those members takes its default and each such list item is left out. `None` when none is refused, or when the file
+/// does not read without them.
+fn without_unknown_names<T>(
+    value: &serde_json::Value,
+    unknown: &[String],
+    parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>,
+) -> Option<serde_json::Value> {
+    let candidates = text_values(value, unknown);
+    let mut read = |v: serde_json::Value| without_refused_nulls(v, parse);
+    let found = crate::serde_enum::strict(|| refused_nulls(value, Vec::new(), candidates.iter().collect(), &mut read))?;
+    if found.is_empty() {
+        return None;
+    }
+    log::warn!("settings read with {} unknown enum value(s) as their member's default: {unknown:?}", found.len());
+    Some(without_members(value, &found))
+}
+
+/// [`parse_value`] of `value` for its `null`s alone: as it is, else without the `null`s the settings refuse.
+fn without_refused_nulls<T>(
+    value: serde_json::Value,
+    parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    match parse(value.clone()) {
+        Ok(v) => Ok(v),
+        Err(strict) => without_refused_nulls_after(value, strict, parse),
+    }
+}
+
+/// [`without_refused_nulls`] once reading `value` as it is failed with `strict`.
+fn without_refused_nulls_after<T>(
+    value: serde_json::Value,
+    strict: anyhow::Error,
+    parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
     let nulls = null_members(&value);
     if nulls.is_empty() {
         return Err(strict);
@@ -616,6 +700,50 @@ mod tests {
         let mut defaults = TaskSettings::default();
         defaults.image_settings.get_or_insert_with(Default::default).image_jpeg_quality = 42;
         assert_eq!(task.resolved(&defaults).image().image_jpeg_quality, 42);
+    }
+
+    /// An enum name this version does not know keeps the member's own default, not the enum's first value, and an
+    /// item with one is left out of a list (`SettingsBase`'s `Error converting value` handler). A text member that
+    /// happens to hold the same name keeps it.
+    #[test]
+    #[allow(dead_code)]
+    fn an_unknown_enum_name_keeps_the_members_default() {
+        crate::named_enum! {
+            enum Shape { Square, Circle, Star }
+        }
+        #[derive(serde::Deserialize, Debug)]
+        #[serde(default)]
+        struct S {
+            shape: Shape,
+            other_shape: Shape,
+            shapes: Vec<Shape>,
+            text: String,
+            inner: Option<Box<S>>,
+        }
+        impl Default for S {
+            fn default() -> Self {
+                S { shape: Shape::Circle, other_shape: Shape::Star, shapes: vec![Shape::Star], text: String::new(), inner: None }
+            }
+        }
+        let json = serde_json::json!({"shape": "Hexagon", "other_shape": "square", "shapes": ["Circle", "Hexagon", "Star"],
+            "text": "Hexagon", "inner": {"shape": "Hexagon", "text": null}});
+        let plain = serde_json::json!({"shape": "Hexagon"});
+        assert_eq!(serde_json::from_value::<S>(plain).unwrap().shape, Shape::Square, "a plain read takes the first value");
+        let s: S = parse_value(json, &mut |v| Ok(serde_json::from_value(v)?)).unwrap();
+        assert_eq!(s.shape, Shape::Circle);
+        assert_eq!(s.other_shape, Shape::Square);
+        assert_eq!(s.shapes, [Shape::Circle, Shape::Star]);
+        assert_eq!(s.text, "Hexagon");
+        let inner = s.inner.unwrap();
+        assert_eq!((inner.shape, inner.text.as_str()), (Shape::Circle, ""), "beside a refused null too");
+
+        // A `[Flags]` member with an unknown flag keeps its default too: a hotkey's after capture tasks.
+        let json = serde_json::json!({"Hotkeys": [{"TaskSettings": {"Description": "Mine",
+            "UseDefaultAfterCaptureJob": false, "AfterCaptureJob": "SaveImageToFile, UploadToTheFuture"}}]});
+        let hotkeys: HotkeysConfig = parse_value(json, &mut |v| Ok(serde_json::from_value(v)?)).unwrap();
+        let task = &hotkeys.hotkeys[0].task_settings;
+        assert_eq!(task.after_capture_job, TaskSettings::default().after_capture_job);
+        assert_eq!((task.description.as_str(), task.use_default_after_capture_job), ("Mine", false));
     }
 
     /// Hundreds of refused `null`s cost two parses of the whole file, not one per `null`.

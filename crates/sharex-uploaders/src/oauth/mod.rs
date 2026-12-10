@@ -572,8 +572,44 @@ fn format_iso8601_utc(unix_secs: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
 }
 
-/// Parses ISO 8601 UTC timestamps (`YYYY-MM-DDTHH:MM:SS[.fff][Z]`) into Unix seconds.
+/// Parses ISO 8601 timestamps (`YYYY-MM-DDTHH:MM:SS[.fff][Z|±HH:MM|±HHMM|±HH]`) into Unix seconds. An offset is
+/// honoured, as Json.NET reads a `DateTime` written with one; a time without one is taken as UTC, and so is one whose
+/// ending is not an offset.
 pub(crate) fn parse_iso8601_utc(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let utc = parse_iso8601_fields(s)?;
+    let rest = s.get(19..).unwrap_or_default();
+    let rest = rest.strip_prefix('.').map_or(rest, |r| r.trim_start_matches(|c: char| c.is_ascii_digit()));
+    Some(utc - iso8601_offset_secs(rest).unwrap_or(0))
+}
+
+/// The offset ending a timestamp, in seconds east of UTC: `Z`, `±HH:MM`, `±HHMM` or `±HH`.
+fn iso8601_offset_secs(rest: &str) -> Option<i64> {
+    if rest.eq_ignore_ascii_case("z") {
+        return Some(0);
+    }
+    let sign = match rest.as_bytes().first()? {
+        b'+' => 1,
+        b'-' => -1,
+        _ => return None,
+    };
+    let body = &rest[1..];
+    if !body.is_ascii() {
+        return None;
+    }
+    let (hours, minutes) = match (body.len(), body.as_bytes().get(2)) {
+        (2, _) => (body, "00"),
+        (4, _) => (&body[..2], &body[2..]),
+        (5, Some(b':')) => (&body[..2], &body[3..]),
+        _ => return None,
+    };
+    let number = |t: &str| t.bytes().all(|b| b.is_ascii_digit()).then(|| t.parse::<i64>().ok()).flatten();
+    let (hours, minutes) = (number(hours)?, number(minutes)?);
+    (hours <= 23 && minutes <= 59).then_some(sign * (hours * 3600 + minutes * 60))
+}
+
+/// The date and time fields of a timestamp (its first 19 characters) as Unix seconds, ignoring what follows.
+fn parse_iso8601_fields(s: &str) -> Option<i64> {
     let s = s.trim();
     if s.len() < 19 {
         return None;
@@ -642,5 +678,31 @@ mod tests {
         for s in ["CLIENT-SECRET-2", "ACCESS-TOKEN-2", "REFRESH-TOKEN-2", "PKCE-VERIFIER-2", "LEGACY-VERIFIER-2"] {
             assert!(!dbg2.contains(s), "leaked {s} in {dbg2}");
         }
+    }
+
+    #[test]
+    fn an_expire_date_with_an_offset_is_read_at_that_offset() {
+        // 2026-12-10T12:00:00Z.
+        let utc = 1_796_904_000;
+        assert_eq!(parse_iso8601_utc("2026-12-10T12:00:00Z"), Some(utc));
+        assert_eq!(parse_iso8601_utc("2026-12-10T12:00:00.1234567Z"), Some(utc));
+        assert_eq!(parse_iso8601_utc("2026-12-10T12:00:00"), Some(utc));
+        assert_eq!(parse_iso8601_utc("2026-12-10T13:00:00+01:00"), Some(utc));
+        assert_eq!(parse_iso8601_utc("2026-12-10T13:30:00.5+0130"), Some(utc));
+        assert_eq!(parse_iso8601_utc("2026-12-10T07:00:00.1234567-05:00"), Some(utc));
+        assert_eq!(parse_iso8601_utc("2026-12-10T14:00:00+02"), Some(utc));
+        // An ending that is not an offset is ignored, as before.
+        assert_eq!(parse_iso8601_utc("2026-12-10T12:00:00+1:00"), Some(utc));
+        assert_eq!(parse_iso8601_utc("2026-12-10T12:00:00 UTC"), Some(utc));
+        assert_eq!(parse_iso8601_utc("2026-12-10T12:00:00+é1"), Some(utc));
+
+        // A token C# saved in another zone's local time expires at the right moment.
+        let token = OAuth2Token { expire_date: Some("2026-12-10T13:00:00+01:00".into()), ..OAuth2Token::default() };
+        assert_eq!(token.expire_date_unix(), Some(utc));
+        assert!(!token.is_expired_at(utc));
+        assert!(token.is_expired_at(utc + 1));
+        // `DateTime.MinValue` with an offset is still unset.
+        let min = OAuth2Token { expire_date: Some("0001-01-01T00:00:00+01:00".into()), ..OAuth2Token::default() };
+        assert_eq!(min.expire_date_unix(), None);
     }
 }

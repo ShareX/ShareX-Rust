@@ -45,12 +45,17 @@ impl RecentTask {
     }
 
     /// `TrayMenuText`: `[HH:mm:ss] ` and the text, cut to its last 47 characters after `...` when it is longer than 50
-    /// (`Truncate(50, "...", false)`).
+    /// (`Truncate(50, "...", false)`). The time is local, as `SettingsBase` reads it.
     pub fn tray_menu_text(&self) -> String {
+        self.tray_menu_text_in(&chrono::Local)
+    }
+
+    /// [`Self::tray_menu_text`] with the time in the zone `tz`.
+    fn tray_menu_text_in<Tz: chrono::TimeZone>(&self, tz: &Tz) -> String {
         let text = self.text();
         let count = text.chars().count();
         let text = if count > 50 { format!("...{}", text.chars().skip(count - 47).collect::<String>()) } else { text.to_string() };
-        let time = chrono::DateTime::parse_from_rfc3339(&self.time).map(|t| t.format("%H:%M:%S").to_string()).unwrap_or_default();
+        let time = time_in(&self.time, tz).map(|t| t.format("%H:%M:%S").to_string()).unwrap_or_default();
         format!("[{time}] {text}")
     }
 
@@ -90,6 +95,15 @@ impl RecentTask {
         } else if !self.file_path.is_empty() {
             crate::tasks::open_file(std::path::Path::new(&self.file_path), cx);
         }
+    }
+}
+
+/// `Time` as `SettingsBase` reads it (`DateTimeZoneHandling.Local`), in the zone `tz`: a time with an offset (C# writes
+/// UTC, `...Z`) is moved into `tz`, and one without is taken as it is.
+fn time_in<Tz: chrono::TimeZone>(time: &str, tz: &Tz) -> Option<chrono::NaiveDateTime> {
+    match chrono::DateTime::parse_from_rfc3339(time) {
+        Ok(t) => Some(t.with_timezone(tz).naive_local()),
+        Err(_) => chrono::NaiveDateTime::parse_from_str(time, "%Y-%m-%dT%H:%M:%S%.f").ok(),
     }
 }
 
@@ -263,18 +277,38 @@ mod tests {
         RecentTask { file_path: path.into(), url: url.into(), time: "2026-12-02T14:05:06.1234567+01:00".into(), ..Default::default() }
     }
 
+    fn plus_one() -> chrono::FixedOffset {
+        chrono::FixedOffset::east_opt(3600).unwrap()
+    }
+
     #[test]
     fn a_recent_task_reads_as_csharp_shows_it() {
         let t = task(r"C:\Shots\a.png", "https://i.example/a.png");
         assert_eq!(t.text(), "https://i.example/a.png");
         assert_eq!(t.file_name(), "a.png");
-        assert_eq!(t.tray_menu_text(), "[14:05:06] https://i.example/a.png");
+        assert_eq!(t.tray_menu_text_in(&plus_one()), "[14:05:06] https://i.example/a.png");
         let t = RecentTask { shortened_url: "https://s.example/x".into(), ..t };
         assert_eq!(t.text(), "https://s.example/x");
         // Over 50 characters: `...` and the last 47.
         let long = task(&format!("C:/Shots/{}", "x".repeat(60)), "");
-        assert_eq!(long.tray_menu_text(), format!("[14:05:06] ...{}", &long.file_path[long.file_path.len() - 47..]));
+        assert_eq!(long.tray_menu_text_in(&plus_one()), format!("[14:05:06] ...{}", &long.file_path[long.file_path.len() - 47..]));
         assert_eq!(task("", "https://e.example/dir/file.txt").file_name(), "file.txt");
+    }
+
+    #[test]
+    fn the_tray_menu_shows_the_time_in_the_local_zone() {
+        // C# saves the time in UTC and reads it back as local time (`DateTimeZoneHandling.Local`).
+        let t = RecentTask { url: "https://i.example/a.png".into(), time: "2025-03-04T13:00:07Z".into(), ..Default::default() };
+        let plus_two = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
+        assert_eq!(t.tray_menu_text_in(&plus_two), "[15:00:07] https://i.example/a.png");
+        assert_eq!(t.tray_menu_text_in(&chrono::Utc), "[13:00:07] https://i.example/a.png");
+        let local = chrono::DateTime::parse_from_rfc3339(&t.time).unwrap().with_timezone(&chrono::Local);
+        assert_eq!(t.tray_menu_text(), format!("[{}] https://i.example/a.png", local.format("%H:%M:%S")));
+        // A time this port wrote, with the local offset, and one without an offset, which is local already.
+        let t = RecentTask { time: "2026-12-02T14:05:06.1234567+01:00".into(), ..t };
+        assert_eq!(t.tray_menu_text_in(&chrono::Utc), "[13:05:06] https://i.example/a.png");
+        let t = RecentTask { time: "2026-12-02T14:05:06.1234567".into(), ..t };
+        assert_eq!(t.tray_menu_text_in(&plus_two), "[14:05:06] https://i.example/a.png");
     }
 
     #[test]

@@ -97,10 +97,57 @@ impl DColor {
             "blue" => Rgba8::rgb(0x0000FF),
             "yellow" => Rgba8::rgb(0xFFFF00),
             "cornflowerblue" => Rgba8::rgb(0x6495ED),
-            _ => return Rgba8::from_known_name(t).or_else(|| Rgba8::parse(t)).map(DColor),
+            _ => return Rgba8::from_known_name(t).or_else(|| system_color(t)).or_else(|| Rgba8::parse(t)).map(DColor),
         };
         Some(DColor(named))
     }
+}
+
+/// .NET's system colours (`KnownColor`, `KnownColorTable`): the name, its `GetSysColor` index, and the colour .NET
+/// uses for it on Linux and macOS (`KnownColorTable.ColorValueTable` outside Windows, .NET 10).
+const SYSTEM_COLORS: [(&str, i32, u32); 33] = [
+    ("ActiveBorder", 10, 0xFFD4D0C8),
+    ("ActiveCaption", 2, 0xFF0054E3),
+    ("ActiveCaptionText", 9, 0xFFFFFFFF),
+    ("AppWorkspace", 12, 0xFF808080),
+    ("Control", 15, 0xFFECE9D8),
+    ("ControlDark", 16, 0xFFACA899),
+    ("ControlDarkDark", 21, 0xFF716F64),
+    ("ControlLight", 22, 0xFFF1EFE2),
+    ("ControlLightLight", 20, 0xFFFFFFFF),
+    ("ControlText", 18, 0xFF000000),
+    ("Desktop", 1, 0xFF004E98),
+    ("GrayText", 17, 0xFFACA899),
+    ("Highlight", 13, 0xFF316AC5),
+    ("HighlightText", 14, 0xFFFFFFFF),
+    ("HotTrack", 26, 0xFF000080),
+    ("InactiveBorder", 11, 0xFFD4D0C8),
+    ("InactiveCaption", 3, 0xFF7A96DF),
+    ("InactiveCaptionText", 19, 0xFFD8E4F8),
+    ("Info", 24, 0xFFFFFFE1),
+    ("InfoText", 23, 0xFF000000),
+    ("Menu", 4, 0xFFFFFFFF),
+    ("MenuText", 7, 0xFF000000),
+    ("ScrollBar", 0, 0xFFD4D0C8),
+    ("Window", 5, 0xFFFFFFFF),
+    ("WindowFrame", 6, 0xFF000000),
+    ("WindowText", 8, 0xFF000000),
+    ("ButtonFace", 15, 0xFFF0F0F0),
+    ("ButtonHighlight", 20, 0xFFFFFFFF),
+    ("ButtonShadow", 16, 0xFFA0A0A0),
+    ("GradientActiveCaption", 27, 0xFFB9D1EA),
+    ("GradientInactiveCaption", 28, 0xFFD7E4F2),
+    ("MenuBar", 30, 0xFFF0F0F0),
+    ("MenuHighlight", 29, 0xFF3399FF),
+];
+
+/// A system colour name, such as `Highlight`, read as `ColorConverter` reads it (`Color.FromKnownColor`): the
+/// system's colour on Windows, .NET's fixed one elsewhere. Any case, like the converter.
+fn system_color(name: &str) -> Option<sharex_annotate::Rgba8> {
+    let &(_, index, fallback) = SYSTEM_COLORS.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(name))?;
+    let argb = crate::sys::system_color(index).unwrap_or(fallback);
+    let [a, r, g, b] = argb.to_be_bytes();
+    Some(sharex_annotate::Rgba8 { r, g, b, a })
 }
 
 impl Serialize for DColor {
@@ -136,5 +183,23 @@ mod color_tests {
         // Any `KnownColor` web color name.
         assert_eq!(DColor::parse("LightGray").map(|c| c.0), Some(Rgba8::rgb(0xD3D3D3)));
         assert_eq!(serde_json::to_string(&c[..2]).unwrap(), r#"["255, 0, 0","128, 1, 2, 3"]"#);
+    }
+
+    #[test]
+    fn system_color_names_read_as_dotnet_reads_them() {
+        let c: Vec<DColor> = serde_json::from_str(r#"["Highlight", "buttonface", " WindowText "]"#).unwrap();
+        // .NET's fixed colours outside Windows; the system's (`GetSysColor`) on Windows.
+        let expected = |index: i32, fallback: u32| {
+            let [a, r, g, b] = crate::sys::system_color(index).unwrap_or(fallback).to_be_bytes();
+            Rgba8 { r, g, b, a }
+        };
+        assert_eq!(c[0].0, expected(13, 0xFF316AC5));
+        assert_eq!(c[1].0, expected(15, 0xFFF0F0F0));
+        assert_eq!(c[2].0, expected(8, 0xFF000000));
+        assert!(c.iter().all(|c| c.0.a == 255));
+        #[cfg(not(windows))]
+        assert_eq!(c[0].0, Rgba8::rgb(0x316AC5));
+        // An unknown name is still black.
+        assert_eq!(DColor::parse("NotAColour"), None);
     }
 }
