@@ -1136,8 +1136,14 @@ mod tests {
                         let channels = |p: &tiny_skia::PremultipliedColorU8| [p.red(), p.green(), p.blue(), p.alpha()];
                         let diffs: Vec<u8> = whole.pixels().iter().zip(banded.pixels()).map(|(x, y)| channels(x).iter().zip(channels(y)).map(|(a, b)| a.abs_diff(b)).max().unwrap_or(0)).collect();
                         let (apart, differ) = (diffs.iter().max().copied().unwrap_or(0), diffs.iter().filter(|&&d| d > 0).count());
-                        // Measured: at most 128 of 500K pixels, one level apart, and none at 100% with a 2x zoom.
-                        assert!(apart <= 1 && differ <= 200, "zoom {zoom}, view {view:?}, ellipse {ellipse}, {quality:?}: {differ} pixels up to {apart} levels apart");
+                        // Which pixels come out a level apart depends on where the bands start, and so on the machine:
+                        // `par_bands` makes up to two bands for each of the pool's min(cores, 6) threads, fewer for a
+                        // small fill. Measured on x86 with 1 to 6 threads: at most 1,070 of the target's 990K pixels,
+                        // never more than one level apart, and none at 100% with a 2x zoom, where the pattern's
+                        // transform is exact; arm64 with 3 threads gave the same 1,070. A band's pattern 1/256 pixel off
+                        // still stays within a level but makes 229K pixels differ, so the count is what catches it.
+                        let limit = if view == Transform::identity() && zoom == 2.0 { 0 } else { 5_000 };
+                        assert!(apart <= 1 && differ <= limit, "zoom {zoom}, view {view:?}, ellipse {ellipse}, {quality:?}: {differ} pixels up to {apart} levels apart");
                     }
                 }
             }
