@@ -148,7 +148,7 @@ pub fn set_topmost(window: &mut Window, topmost: bool) {
 /// the `open_window` builder, before the window is first drawn: the frame takes the style as it is painted, so no
 /// `SetWindowPos` (which GPUI can't take inside an update, #1039) is needed. Returns whether it was handled (Windows
 /// only; elsewhere the window manager decides, and a maximum size ([`crate::set_max_size`]) still holds the window to
-/// it on X11).
+/// it on X11, Wayland and macOS).
 pub fn disable_maximize(window: &Window) -> bool {
     #[cfg(windows)]
     {

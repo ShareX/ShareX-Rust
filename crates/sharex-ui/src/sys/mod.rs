@@ -333,7 +333,9 @@ pub fn set_min_size(window: &gpui::Window, width: f32, height: f32) -> bool {
 
 /// Sets the maximum size (logical pixels) of an open window, as Avalonia's `MaxWidth` and `MaxHeight` do (GPUI has no
 /// maximum). Returns whether the platform took it: Windows does (the window's `WM_GETMINMAXINFO`), X11 does (the
-/// window's size hints, which the window manager reads); Wayland and macOS leave the window free to grow.
+/// window's size hints, which the window manager reads), Wayland does (`xdg_toplevel.set_max_size`, through ShareX's
+/// copy of GPUI Fast's Linux platform, `gpui_linux::window_size`, #1705) and macOS does (`contentMaxSize`, which the
+/// zoom button keeps to as well). A maximum under the window's minimum is raised to it, as in Avalonia.
 pub fn set_max_size(window: &gpui::Window, width: f32, height: f32) -> bool {
     #[cfg(windows)]
     {
@@ -341,10 +343,17 @@ pub fn set_max_size(window: &gpui::Window, width: f32, height: f32) -> bool {
     }
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
+        if let Some(target @ gpui_linux::external_drop::DropWindow::Wayland(_)) = linux_drop::drop_window(window) {
+            return gpui_linux::window_size::set_max_size(target, Some(gpui::size(gpui::px(width), gpui::px(height))));
+        }
         let scale = window.scale_factor();
         x11::set_max_size(window, ((width * scale) as i32, (height * scale) as i32))
     }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_window::set_max_size(window, width, height)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd", target_os = "macos")))]
     {
         let _ = (window, width, height);
         false
