@@ -83,19 +83,23 @@ fn shrunk(value: f32, scale: f32) -> f32 {
 }
 
 /// A spacer's edge being dragged (`TryStartResize` until `EndResize`): the spacer (by the item after it), the width it
-/// had when the drag started, and where the pointer was.
+/// had when the drag started, where the pointer was, and how much the row was shrunk when the drag started.
 #[derive(Clone, Debug, PartialEq)]
 struct SpacerResize {
     id: String,
     start_width: i32,
     start_x: f32,
+    scale: f32,
 }
 
 impl SpacerResize {
-    /// The width with the pointer at `x`: the start width moved by as many pixels as the pointer moved, rounded as
-    /// `Math.Round` does and kept within 0 to 96 (`ClampSpacerWidth`).
+    /// The width with the pointer at `x`: the start width moved by the pointer's movement divided by the scale the
+    /// row was shrunk by, rounded as `Math.Round` does and kept within 0 to 96 (`ClampSpacerWidth`). The scale is the
+    /// one at the start of the drag, because the row shrinks further as the spacer widens and following the live scale
+    /// would make the spacer grow on its own (`TryStartResize`).
     fn width_at(&self, x: f32) -> i32 {
-        let width = (f64::from(self.start_width) + f64::from(x - self.start_x)).round_ties_even();
+        let scale = if self.scale > 0.0 { f64::from(self.scale) } else { 1.0 };
+        let width = (f64::from(self.start_width) + f64::from(x - self.start_x) / scale).round_ties_even();
         width.clamp(0.0, f64::from(MAX_SPACER_WIDTH)) as i32
     }
 
@@ -174,6 +178,8 @@ pub struct ToolbarCustomizationDialog {
     resizing: Option<SpacerResize>,
     /// The width the toolbar row has to fit in, as last measured; 0 until the first frame has been laid out.
     row_available: f32,
+    /// How much the toolbar row is shrunk to fit (`row_scale`), as last drawn.
+    row_scale: f32,
     width_box: Option<WidthBox>,
     focus: FocusHandle,
     on_save: SaveCallback,
@@ -191,6 +197,7 @@ impl ToolbarCustomizationDialog {
             capturing: None,
             resizing: None,
             row_available: 0.0,
+            row_scale: 1.0,
             width_box: None,
             focus: cx.focus_handle(),
             on_save,
@@ -206,10 +213,11 @@ impl ToolbarCustomizationDialog {
         self.model.item(id).map_or(0, |i| i.spacer_width)
     }
 
-    /// A press on a spacer's grip (`TryStartResize`): selects the spacer and starts following the pointer. The press
-    /// goes no further, so the slot neither starts a move nor takes it as a click.
+    /// A press on a spacer's grip (`TryStartResize`): selects the spacer and starts following the pointer, with the
+    /// scale the row is shrunk by now. The press goes no further, so the slot neither starts a move nor takes it as a
+    /// click.
     fn start_resize(&mut self, id: String, x: f32, window: &mut Window, cx: &mut Context<Self>) {
-        self.resizing = Some(SpacerResize { start_width: self.spacer_width(&id), id: id.clone(), start_x: x });
+        self.resizing = Some(SpacerResize { start_width: self.spacer_width(&id), id: id.clone(), start_x: x, scale: self.row_scale });
         self.selected = Selected::Spacer(id);
         self.capturing = None;
         window.focus(&self.focus, cx);
@@ -579,6 +587,7 @@ impl Render for ToolbarCustomizationDialog {
         let toolbar_slots = self.model.toolbar_slots();
         // The row is shrunk to fit the strip when it is wider than the space, and never scaled up (C#'s `Viewbox`).
         let scale = row_scale(row_width(&toolbar_slots), self.row_available);
+        self.row_scale = scale;
         let mut row = div().flex().items_center().gap(px(shrunk(SLOT_GAP, scale)));
         for (i, slot) in toolbar_slots.iter().enumerate() {
             row = row.child(self.toolbar_slot(i, slot, scale, &p, cx));
@@ -927,7 +936,7 @@ mod tests {
 
     #[test]
     fn a_drag_moves_the_width_by_the_pointer_rounded_and_clamped() {
-        let r = SpacerResize { id: "Ellipse".into(), start_width: 20, start_x: 100.0 };
+        let r = SpacerResize { id: "Ellipse".into(), start_width: 20, start_x: 100.0, scale: 1.0 };
         assert_eq!(r.width_at(100.0), 20);
         assert_eq!(r.width_at(113.0), 33);
         assert_eq!(r.width_at(90.0), 10);
@@ -945,7 +954,7 @@ mod tests {
         let model = CustomizeModel::new(&layout, &layout);
         let id = model.items.iter().find(|i| i.visible && i.begin_group).map(|i| i.id.clone()).expect("a grouped item");
         let start = model.item(&id).map(|i| i.spacer_width).unwrap_or_default();
-        let r = SpacerResize { id: id.clone(), start_width: start, start_x: 50.0 };
+        let r = SpacerResize { id: id.clone(), start_width: start, start_x: 50.0, scale: 1.0 };
 
         let dragged = (start + 30).min(MAX_SPACER_WIDTH);
         assert_ne!(dragged, start);
