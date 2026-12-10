@@ -953,10 +953,13 @@ fn entries_with_args(text: &str, entry: &str) -> Vec<(String, Vec<String>)> {
     out
 }
 
+/// Every value is a count, a width or a radix, so it is kept to `0..=MAX_VALUE`: `%i{-1}` made a width of
+/// `usize::MAX` and panicked, and a huge count allocated gigabytes while the pattern preview parsed it.
 fn entries_with_values(text: &str, entry: &str) -> Vec<(String, Vec<i64>)> {
+    const MAX_VALUE: i64 = 4096;
     entries_with_args(text, entry)
         .into_iter()
-        .map(|(t, a)| (t, a.iter().map(|v| v.trim().parse().unwrap_or(0)).collect()))
+        .map(|(t, a)| (t, a.iter().map(|v| v.trim().parse::<i64>().unwrap_or(0).clamp(0, MAX_VALUE)).collect()))
         .collect()
 }
 
@@ -1274,6 +1277,15 @@ mod tests {
         p.auto_increment_number = 9;
         assert_eq!(p.parse("img_%i{3}_%ix"), "img_010_a");
         assert_eq!(p.auto_increment_number, 10);
+    }
+
+    #[test]
+    fn negative_and_huge_counts_are_clamped_instead_of_panicking() {
+        let mut p = NameParser::new(NameParserType::FileName);
+        p.auto_increment_number = 9;
+        assert_eq!(p.parse("%i{-1}"), "10");
+        assert_eq!(p.parse("%iAa{-1}_%ib{16,-1}_%ix{-5}"), "B_b_b");
+        assert_eq!(p.parse("%rn{2000000000}").len(), 4096);
     }
 
     #[test]
