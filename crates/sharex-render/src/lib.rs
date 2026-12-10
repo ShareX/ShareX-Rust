@@ -43,12 +43,12 @@ pub struct EngineMeasure;
 
 impl TextMeasure for EngineMeasure {
     fn measure(&self, text: &str, font_size: f32, bold: bool) -> (f32, f32) {
-        let mut engine = text::engine().lock().unwrap();
+        let mut engine = text::engine().lock().unwrap_or_else(|e| e.into_inner());
         engine.measure(&text::TextSpec { text, family: text::DEFAULT_FAMILY, size: font_size, bold, italic: false })
     }
 
     fn measure_styled(&self, text: &str, style: &sharex_annotate::TextStyle) -> (f32, f32) {
-        text::engine().lock().unwrap().measure(&text_spec(text, style))
+        text::engine().lock().unwrap_or_else(|e| e.into_inner()).measure(&text_spec(text, style))
     }
 }
 
@@ -236,7 +236,7 @@ impl Renderer {
             self.outlines.push(entry);
             return outline;
         }
-        let outline = Arc::new(text::engine().lock().unwrap().outline(&text_spec(text, style), max_width, align));
+        let outline = Arc::new(text::engine().lock().unwrap_or_else(|e| e.into_inner()).outline(&text_spec(text, style), max_width, align));
         if self.outlines.len() >= OUTLINES {
             self.outlines.remove(0);
         }
@@ -535,7 +535,7 @@ impl Renderer {
                 draw_body(target, view.transform, None);
                 let label = step_type.format(*number);
                 let spec = text::TextSpec { text: &label, family: text::DEFAULT_FAMILY, size: text.font_size * 0.6, bold: text.bold, italic: false };
-                let mut engine = text::engine().lock().unwrap();
+                let mut engine = text::engine().lock().unwrap_or_else(|e| e.into_inner());
                 let (w, h) = engine.measure(&spec);
                 let top_left = Point::new(a.start.x - w / 2.0, a.start.y - h / 2.0);
                 let p = view.transform.apply(top_left);
@@ -1169,7 +1169,7 @@ mod tests {
                         let mut expected = Pixmap::new(800, 640).unwrap();
                         let c = a.rect().center();
                         let transform = view.transform.pre_concat(if rotation != 0.0 { Transform::from_rotate_at(rotation, c.x, c.y) } else { Transform::identity() });
-                        let (path, clip) = text_layout_with(&a, |max_width| Arc::new(text::engine().lock().unwrap().outline(&text_spec(text, &style), max_width, line_align(style.alignment)))).unwrap();
+                        let (path, clip) = text_layout_with(&a, |max_width| Arc::new(text::engine().lock().unwrap_or_else(|e| e.into_inner()).outline(&text_spec(text, &style), max_width, line_align(style.alignment)))).unwrap();
                         let mask = clip_mask(&expected, &clip, transform);
                         if stroke_width > 0.0 {
                             let stroke = tiny_skia::Stroke { width: stroke_width, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
@@ -1510,7 +1510,7 @@ pub fn text_natural_size(text: &str, style: &sharex_annotate::TextStyle, stroke_
     if text.is_empty() {
         return (0.0, 0.0);
     }
-    let (w, h) = text::engine().lock().unwrap().measure_wrapped(&text_spec(text, style), None);
+    let (w, h) = text::engine().lock().unwrap_or_else(|e| e.into_inner()).measure_wrapped(&text_spec(text, style), None);
     let pad = TEXT_PADDING * 2.0 + stroke_width * 2.0;
     (w + pad, h + pad)
 }
@@ -1697,7 +1697,7 @@ mod caret_tests {
         assert_eq!(caret.layout.caret(6).1, lines[1].top);
         // The drawn glyphs are in the caret layout's box.
         let Kind::Text { text: s, style } = &a.kind else { unreachable!() };
-        let (path, _) = text_layout_with(&a, |w| Arc::new(text::engine().lock().unwrap().outline(&text_spec(s, style), w, line_align(style.alignment)))).unwrap();
+        let (path, _) = text_layout_with(&a, |w| Arc::new(text::engine().lock().unwrap_or_else(|e| e.into_inner()).outline(&text_spec(s, style), w, line_align(style.alignment)))).unwrap();
         let b = path.bounds();
         assert!(b.left() >= caret.origin.x - 1.0 && b.left() < caret.origin.x + 10.0, "{b:?} {:?}", caret.origin);
         assert!(b.top() >= caret.origin.y && b.bottom() <= caret.origin.y + caret.layout.height, "{b:?} {:?}", caret.origin);
