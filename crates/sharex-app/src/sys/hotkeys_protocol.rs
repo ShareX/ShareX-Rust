@@ -11,7 +11,7 @@ pub struct PortalShortcut {
     pub id: String,
     /// Index in `AppState::hotkeys.hotkeys`.
     pub index: usize,
-    /// Original ShareX hotkey definition (used for status lookup and Hyprland binding).
+    /// Original ShareX hotkey definition (used for Hyprland binding).
     pub info: HotkeyInfo,
     /// Human-readable description shown by the desktop or compositor.
     pub description: String,
@@ -24,8 +24,8 @@ pub struct PortalShortcut {
 pub enum PortalEvent {
     /// A bound portal shortcut was triggered by the user.
     Activated { id: String },
-    /// Registration status changed; contains the hotkeys currently active.
-    StatusUpdated { registered: Vec<HotkeyInfo> },
+    /// Registration status changed; contains the IDs of the shortcuts currently active.
+    StatusUpdated { registered: Vec<String> },
     /// The portal is unavailable on this desktop (fall back to trigger-client / CLI).
     Unavailable(String),
 }
