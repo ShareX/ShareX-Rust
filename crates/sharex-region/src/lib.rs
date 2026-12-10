@@ -1326,7 +1326,7 @@ impl RegionCapture {
     }
 
     /// `RegionSelectionOverlay.Render` for one monitor, in image pixels mapped to the window.
-    fn overlay(&mut self, id: WindowId, surface: RectD, map: Mapping, accent: Rgba8) -> Overlay {
+    fn overlay(&mut self, id: WindowId, surface: RectD, map: Mapping) -> Overlay {
         let dim_alpha = if self.options.background_dim_strength == 0 { 0 } else { ((self.options.background_dim_strength as f64 / 100.0) * 255.0).round().clamp(0.0, 255.0) as u8 };
         let dim_color = Rgba8::BLACK.with_alpha(dim_alpha);
         let valid_selection = self.selection.bounds.is_valid();
@@ -1412,7 +1412,6 @@ impl RegionCapture {
         let screen_crosshair = (self.region_tool && self.options.show_screen_crosshair).then_some(()).and(self.cursor).map(|c| map.point(c));
         let nodes = if self.resize_nodes_visible() { ResizeNode::ALL.iter().map(|n| map.point(n.position(&self.selection.bounds))).collect() } else { Vec::new() };
         let ticks = if self.ruler && valid_selection { selection::ruler_ticks(self.selection.bounds).iter().map(|r| map.rect(r)).collect() } else { Vec::new() };
-        let _ = accent;
         Overlay { dim_color, dim_rects, dim_path, dim_image, outlines, ticks, center_crosshair, screen_crosshair, nodes }
     }
 
@@ -1424,7 +1423,7 @@ impl RegionCapture {
         let map = Mapping { origin: (monitor.x as f64, monitor.y as f64), scale: s };
         let surface = RectD::from_pixel(monitor);
 
-        let overlay = self.overlay_visible().then(|| self.overlay(id, surface, map, palette.accent_start));
+        let overlay = self.overlay_visible().then(|| self.overlay(id, surface, map));
 
         let slot = self.slots.get_mut(&id)?;
         let stale = std::mem::take(&mut slot.stale);
