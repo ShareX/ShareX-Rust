@@ -588,8 +588,12 @@ pub enum HotkeyStatus {
 /// The status of the hotkey `info` of `job` at `index` of the hotkey settings: one left unregistered because hotkeys are disabled is "Not configured", as
 /// C# leaves it (`UnregisterHotkey` sets it, and `RegisterHotkey` skips it).
 pub fn status(index: usize, info: &HotkeyInfo, job: sharex_core::HotkeyType, cx: &App) -> HotkeyStatus {
-    let registered = is_registered(index, cx);
-    if !info.is_valid() || !registers(job, AppState::get(cx).config.disable_hotkeys) && !registered {
+    status_of(is_registered(index, cx), info, job, AppState::get(cx).config.disable_hotkeys)
+}
+
+/// [`status`] for a hotkey that is or is not `registered`.
+fn status_of(registered: bool, info: &HotkeyInfo, job: sharex_core::HotkeyType, disabled: bool) -> HotkeyStatus {
+    if !info.is_valid() || !registers(job, disabled) && !registered {
         HotkeyStatus::NotConfigured
     } else if registered {
         HotkeyStatus::Registered
@@ -687,6 +691,49 @@ mod tests {
         let many = super::failed_hotkeys_text(&["[A] a".into(), "[B] b".into()]);
         assert!(many.starts_with("Unable to register hotkeys:"), "{many}");
         assert!(many.contains("[A] a\n[B] b"));
+    }
+
+    /// Of two hotkeys sharing keys, the first registers; the warning and the status name the second (#1599).
+    #[test]
+    fn the_second_of_two_hotkeys_with_the_same_keys_is_the_one_that_failed() {
+        let key = InputKey::new(122, true, false, false); // Ctrl+F11
+        let hotkeys = [
+            HotkeySettings::new(HotkeyType::RectangleRegion, key),
+            HotkeySettings::new(HotkeyType::ActiveWindow, key),
+        ];
+        let mut asked = 0;
+        let result = register_each(&hotkeys, |_| {
+            asked += 1;
+            Ok(())
+        });
+        assert_eq!(asked, 1, "the system is not asked for keys an earlier hotkey holds");
+        assert_eq!(result.registered.values().copied().collect::<Vec<_>>(), [0]);
+        assert_eq!(result.failed, [1]);
+
+        let lines = failed_lines(&hotkeys, &result.failed);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains(&hotkeys[1].task_settings.display_name()), "{lines:?}");
+        assert!(!lines[0].contains(&hotkeys[0].task_settings.display_name()), "{lines:?}");
+
+        let status = |index: usize| {
+            let hk = &hotkeys[index];
+            status_of(result.registered.values().any(|&i| i == index), &hk.hotkey_info, HotkeyType::RectangleRegion, false)
+        };
+        assert!(matches!(status(0), HotkeyStatus::Registered));
+        assert!(matches!(status(1), HotkeyStatus::Failed));
+    }
+
+    /// A hotkey the system refuses fails alone, and a later one with the same keys is asked for again.
+    #[test]
+    fn a_refused_hotkey_does_not_hold_its_keys() {
+        let key = InputKey::new(122, true, false, false); // Ctrl+F11
+        let hotkeys = [
+            HotkeySettings::new(HotkeyType::RectangleRegion, key),
+            HotkeySettings::new(HotkeyType::ActiveWindow, key),
+        ];
+        let result = register_each(&hotkeys, |_| Err(global_hotkey::Error::FailedToRegister("taken".into())));
+        assert_eq!(result.failed, [0, 1]);
+        assert!(result.registered.is_empty() && !result.needs_permission);
     }
 
     /// Only a media key's event tap asks for a permission (#17); a key another app holds does not.
