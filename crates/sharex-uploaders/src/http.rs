@@ -1316,8 +1316,13 @@ fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)],
         text: String::new(),
         bytes: Vec::new(),
     };
+    // One byte past the limit tells a longer response from one that fits, which would otherwise be parsed cut short.
+    const MAX_RESPONSE: u64 = 64 * 1024 * 1024;
     let mut bytes = Vec::new();
-    response.into_reader().take(64 * 1024 * 1024).read_to_end(&mut bytes)?;
+    response.into_reader().take(MAX_RESPONSE + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_RESPONSE {
+        anyhow::bail!("Response exceeds maximum allowed size of {MAX_RESPONSE} bytes.");
+    }
     let text = String::from_utf8_lossy(&bytes).into_owned();
     Ok(ResponseInfo { text, bytes, ..info })
 }
