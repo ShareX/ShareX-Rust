@@ -410,6 +410,7 @@ pub fn resize_image(source: &RgbaImage, width: u32, height: u32) -> RgbaImage {
     if (width, height) == source.dimensions() {
         return source.clone();
     }
+    super::helpers::check_size(width as i64, height as i64);
     let (sw, sh) = (source.width() as usize, source.height() as usize);
     if super::helpers::straight_store() {
         // From one unpremultiplied bitmap to another, Skia resamples the bytes as they are (measured), colours not
@@ -1632,6 +1633,18 @@ mod tests {
         assert_eq!(d.apply(&src, &v).dimensions(), (100, 50));
         v.set_key("height", Value::Number(40.0));
         assert_eq!(d.apply(&src, &v).dimensions(), (80, 40));
+    }
+
+    /// A tall scrolling capture resized to 10000 wide with the aspect ratio kept would be 10000 x 300000 (12 GB): the
+    /// effect leaves the image as it is instead of aborting the app on the allocation.
+    #[test]
+    fn a_resize_too_large_to_make_leaves_the_image() {
+        let src = gradient(1, 30);
+        let d = find("resize_image").unwrap();
+        let mut v = d.defaults();
+        v.set_key("maintain_aspect_ratio", Value::Bool(true));
+        v.set_key("width", Value::Number(10_000.0));
+        assert_eq!(d.apply(&src, &v), src);
     }
 
     #[test]

@@ -17,6 +17,7 @@ use gpui::{
 use sharex_capture::MonitorInfo;
 use sharex_region::overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_monitors, monitors_in_gpui_units, overlay_bounds, overlay_open_order, overlay_style, overlay_takes_keys, overlay_window_options, session_is_wayland, OverlayStyle};
 use sharex_l10n::{tools as t, tr};
+use sharex_theme::accent::{self, contrast_ratio};
 use sharex_theme::Rgba8;
 use sharex_tools::ruler::layout::{self, RectF};
 use sharex_tools::ruler::{Axis, Measurement, MeasurementKind, Point, Rect, Ruler, ScreenPixels};
@@ -62,26 +63,10 @@ impl Colors {
     fn new(accent: Rgba8) -> Self {
         let accent = Rgba8 { a: 255, ..accent };
         let halo = if contrast_ratio(accent, Rgba8::BLACK) >= contrast_ratio(accent, Rgba8::WHITE) { Rgba8::BLACK } else { Rgba8::WHITE };
-        let light = Rgba8 { r: 0xFF, g: 0xFF, b: 0xFF, a: 255 };
-        let dark = Rgba8 { r: 0x11, g: 0x11, b: 0x11, a: 255 };
+        let (light, dark) = (accent::LIGHT_TEXT, accent::DARK_TEXT);
         let text = if contrast_ratio(light, accent) >= contrast_ratio(dark, accent) { light } else { dark };
         Self { accent, shadow: Rgba8 { a: 125, ..halo }, text }
     }
-}
-
-/// `AccentPalette.GetRelativeLuminance` (WCAG).
-fn relative_luminance(c: Rgba8) -> f64 {
-    let linear = |v: u8| {
-        let v = v as f64 / 255.0;
-        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-    };
-    0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
-}
-
-/// `AccentPalette.GetContrastRatio`.
-fn contrast_ratio(a: Rgba8, b: Rgba8) -> f64 {
-    let (la, lb) = (relative_luminance(a), relative_luminance(b));
-    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 /// Captured pixels per window point on a monitor ([`MonitorInfo::pixels_per_point`]): the monitor's scale when

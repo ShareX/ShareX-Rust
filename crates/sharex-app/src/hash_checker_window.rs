@@ -369,6 +369,14 @@ fn tool_panel(p: &Palette) -> gpui::Div {
     div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
 }
 
+impl Drop for HashCheckerWindow {
+    /// `Closed += Dispose`: closing the window cancels a hash that is still running, which otherwise reads both files
+    /// to the end on its own thread.
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 impl Render for HashCheckerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);

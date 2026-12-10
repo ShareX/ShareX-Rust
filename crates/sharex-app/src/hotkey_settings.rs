@@ -144,6 +144,7 @@ pub fn open(cx: &mut App) {
 /// Closing the window, by its caption's close button or Escape: the hotkeys are registered again and saved.
 fn closing(_: &mut Window, cx: &mut App) -> bool {
     crate::hotkeys::register_all(cx);
+    crate::watch_folders::sync(cx);
     AppState::get_mut(cx).save();
     crate::main_window::refresh(cx);
     true
@@ -182,6 +183,8 @@ pub(crate) fn category_name(c: HotkeyCategory) -> &'static str {
 
 fn hotkeys_changed(cx: &mut App) {
     crate::hotkeys::register_all(cx);
+    // A hotkey's watch folders belong to it by its place in the list, which Remove, Duplicate and Move change.
+    crate::watch_folders::sync(cx);
     crate::main_window::refresh(cx);
 }
 

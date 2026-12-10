@@ -17,6 +17,9 @@ pub struct UploadResult {
     /// The title of the errors (`UploaderErrorInfo.Title`, from `UploaderErrorManager.DefaultTitle`): "{0} error" with
     /// the uploader's name. Kept beside the errors, so `errors_text` is `ErrorsToString`, which joins only the texts.
     pub error_title: String,
+    /// A built-in account's token the upload refreshed, for the caller to store and save (#1799). Only the built-in
+    /// uploaders set it; a destination instance stores its own token in the secret store before the upload.
+    pub refreshed_oauth: Option<crate::oauth::RefreshedOAuth>,
 }
 
 impl Default for UploadResult {
@@ -32,6 +35,7 @@ impl Default for UploadResult {
             is_url_expected: true,
             errors: Vec::new(),
             error_title: String::new(),
+            refreshed_oauth: None,
         }
     }
 }

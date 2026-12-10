@@ -328,6 +328,8 @@ fn reload(cx: &mut App) {
     crate::apply_language(cx);
     crate::apply_theme(cx);
     crate::hotkeys::register_all(cx);
+    // `ReloadCoreAsync` runs `UpdateWatchFolders` too.
+    crate::watch_folders::sync(cx);
     // `ReloadCoreAsync` runs `UpdateHotkeysAsync`, which warns about the hotkeys that failed again.
     crate::hotkeys::show_failed(cx);
     crate::main_window::refresh(cx);

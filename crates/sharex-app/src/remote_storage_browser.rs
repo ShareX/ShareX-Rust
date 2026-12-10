@@ -527,19 +527,25 @@ impl RemoteStorageBrowserWindow {
         self.run(
             window,
             cx,
+            // Decoded on the operation's thread too: a large photo takes a while.
             move |p, job| {
                 let mut data = Vec::new();
                 p.download(job, &item, &mut data)?;
-                Ok(data)
+                if data.is_empty() {
+                    return Ok(None);
+                }
+                Ok(match image::load_from_memory(&data) {
+                    Ok(image) => Some(Arc::new(image.into_rgba8())),
+                    Err(e) => {
+                        log::warn!("the remote image {} could not be decoded: {e}", item.name);
+                        None
+                    }
+                })
             },
             Some(status),
-            move |_, data, _, cx| {
-                if data.is_empty() {
-                    return;
-                }
-                match image::load_from_memory(&data) {
-                    Ok(image) => crate::image_viewer::show_image(Arc::new(image.into_rgba8()), Some(name), cx),
-                    Err(e) => log::warn!("the remote image {name} could not be decoded: {e}"),
+            move |_, image, _, cx| {
+                if let Some(image) = image {
+                    crate::image_viewer::show_image(image, Some(name), cx);
                 }
             },
         );

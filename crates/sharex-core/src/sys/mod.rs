@@ -57,13 +57,17 @@ pub fn set_owner_only_permissions(path: &Path) -> std::io::Result<()> {
 }
 
 /// Writes `bytes` to `path`, which is created with owner-only permissions (`0600`) on Unix: the file holds a secret
-/// from the moment it is written.
+/// from the moment it is written. The bytes reach the disk before it returns (`FileOptions.WriteThrough`), as the
+/// settings rename the file over the old one next: a power cut after an unflushed rename leaves an empty file.
 pub fn write_owner_only(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     return unix::write_owner_only(path, bytes);
     #[cfg(not(unix))]
     {
-        std::fs::write(path, bytes)
+        use std::io::Write;
+        let mut file = std::fs::File::create(path)?;
+        file.write_all(bytes)?;
+        file.sync_all()
     }
 }
 

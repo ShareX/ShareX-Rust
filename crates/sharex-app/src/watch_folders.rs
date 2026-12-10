@@ -120,6 +120,8 @@ fn created(generation: u64, index: usize, path: PathBuf, cx: &mut App) {
     if !folder.takes(&name) || !state.duplicates.is_new(&path, Instant::now()) {
         return;
     }
+    // The owner's settings now: a hotkey moved while the file settles is another index by then.
+    let Some(task) = task_settings(owner, cx) else { return };
     let (sender, receiver) = async_channel::bounded(1);
     let file = path.clone();
     std::thread::spawn(move || {
@@ -128,7 +130,7 @@ fn created(generation: u64, index: usize, path: PathBuf, cx: &mut App) {
     });
     cx.spawn(async move |cx| {
         if let Ok(true) = receiver.recv().await {
-            cx.update(|cx| ready(owner, folder, path, cx));
+            cx.update(|cx| ready(task, folder, path, cx));
         }
     })
     .detach();
@@ -150,8 +152,7 @@ fn should_move_to_screenshots_folder(folder: &WatchFolderSettings, sandbox: bool
 }
 
 /// The trigger: moved to the screenshots folder when the folder asks for it, then uploaded.
-fn ready(owner: Owner, folder: WatchFolderSettings, path: PathBuf, cx: &mut App) {
-    let Some(task) = task_settings(owner, cx) else { return };
+fn ready(task: TaskSettings, folder: WatchFolderSettings, path: PathBuf, cx: &mut App) {
     if !should_move_to_screenshots_folder(&folder, AppState::get(cx).paths.sandbox) {
         return crate::upload_jobs::upload_file(path, task, cx);
     }
@@ -176,16 +177,25 @@ fn ready(owner: Owner, folder: WatchFolderSettings, path: PathBuf, cx: &mut App)
     }
 }
 
-/// `File.Move` (a copy and a delete across volumes), then the upload of the moved file.
+/// `File.Move` (a copy and a delete across volumes), then the upload of the moved file. The move runs off the UI
+/// thread: across volumes it copies the whole file, which can be a video of gigabytes.
 fn move_and_upload(from: PathBuf, to: PathBuf, task: TaskSettings, cx: &mut App) {
-    if let Some(dir) = to.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let moved = std::fs::rename(&from, &to).or_else(|_| std::fs::copy(&from, &to).and_then(|_| std::fs::remove_file(&from)));
-    match moved {
-        Ok(()) => crate::upload_jobs::upload_file(to, task, cx),
-        Err(e) => log::warn!("moving {} to the screenshots folder failed: {e}", from.display()),
-    }
+    let target = to.clone();
+    let moving = cx.background_executor().spawn(async move {
+        if let Some(dir) = target.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let moved = std::fs::rename(&from, &target).or_else(|_| std::fs::copy(&from, &target).and_then(|_| std::fs::remove_file(&from)));
+        moved.map_err(|e| (from, e))
+    });
+    cx.spawn(async move |cx| {
+        let moved = moving.await;
+        cx.update(|cx| match moved {
+            Ok(()) => crate::upload_jobs::upload_file(to, task, cx),
+            Err((from, e)) => log::warn!("moving {} to the screenshots folder failed: {e}", from.display()),
+        });
+    })
+    .detach();
 }
 
 #[cfg(test)]

@@ -79,8 +79,9 @@ turn of the main thread and returns a task, which cancels the window when droppe
 in a global stores its handle from the build closure (`window.window_handle().downcast()`), so a second request that
 comes before the task has finished finds it.
 
-ShareX also builds `gpui-fast-linux` and `gpui-fast`, patched, from the public
-[ShareX/gpui-fast](https://github.com/ShareX/gpui-fast) (see [DEPENDENCIES.md](DEPENDENCIES.md)). Cargo fetches it
+ShareX also builds four packages patched in the public
+[ShareX/gpui-fast](https://github.com/ShareX/gpui-fast) (see [DEPENDENCIES.md](DEPENDENCIES.md)): `gpui-fast-linux`,
+`gpui-fast`, `gpui-fast-windows` and `accesskit_atspi_common`. Cargo fetches it
 itself, with no clone or sign-in, and its source is under `~/.cargo/git/checkouts/`. The branch `sharex` is GPUI Fast at
 the tag that `gpui-fast-linux` was published from, plus one commit per patch in `crates/gpui_linux`, a row for each in its
 `PATCHES.md`, and `sharex/gpui-fast-linux/Cargo.toml`, the package ShareX builds (version `0.1.22+sharex.N`). To change it,
@@ -89,7 +90,7 @@ then move `rev` in the root `Cargo.toml`, `GPUI_LINUX_VERSION` in `startup_log.r
 The core crate works the same way: its patches are commits in `crates/gpui`, the package ShareX builds is
 `sharex/gpui-fast/Cargo.toml` (also `0.1.22+sharex.N`, its own N), its tests run with
 `cargo test --manifest-path sharex/gpui-fast/Cargo.toml --lib`, and its version is `GPUI_CORE_VERSION` in
-`startup_log.rs`. Both crates come from the same `rev`.
+`startup_log.rs`. All four packages (these two and the two below) come from the same `rev`.
 The Windows platform is a third such package, `sharex/gpui-fast-windows/Cargo.toml` (also `0.1.22+sharex.N`, its own N),
 with its patches in `crates/gpui_windows`; its tests need Windows
 (`cargo test --manifest-path sharex/gpui-fast-windows/Cargo.toml --lib`).

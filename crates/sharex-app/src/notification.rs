@@ -1648,9 +1648,17 @@ pub struct NotificationWindow {
     /// The last press on the card came before the first frame, so its release runs nothing.
     press_ignored: bool,
     closed: bool,
+    /// The title and text as [`clamp_text`] wrapped them, by place and font family: the toast's text and width don't
+    /// change, and it renders on every fade and hover tick.
+    clamped: std::cell::RefCell<std::collections::HashMap<(&'static str, gpui::SharedString), String>>,
 }
 
 impl NotificationWindow {
+    /// The text `clamp` makes for `slot` in `font`, made once.
+    fn clamped(&self, slot: &'static str, font: &gpui::Font, clamp: impl FnOnce() -> String) -> String {
+        self.clamped.borrow_mut().entry((slot, font.family.clone())).or_insert_with(clamp).clone()
+    }
+
     fn new(config: Arc<NotificationConfig>, layout: CardLayout, preview: Option<Arc<RenderImage>>, card_rect: (i32, i32, i32, i32), layout_scale: f32, desktop_scale: f32) -> Self {
         let clock = ToastClock::new(config.duration, config.fade_duration, Instant::now());
         Self {
@@ -1675,6 +1683,7 @@ impl NotificationWindow {
             first_frame: FirstFrame::default(),
             press_ignored: false,
             closed: false,
+            clamped: Default::default(),
         }
     }
 
@@ -1986,7 +1995,7 @@ impl NotificationWindow {
         let font = sharex_ui::Theme::get(cx).font_family;
         let semibold = gpui::Font { weight: FontWeight::SEMIBOLD, ..sharex_ui::fonts::font(font) };
         // `TextTrimming="WordEllipsis"`, `MaxLines="6"`.
-        let body = clamp_text(&c.text, semibold, 13.0, body_wrap_width(self.layout.width), BODY_MAX_LINES, true, cx);
+        let body = self.clamped("body", &semibold, || clamp_text(&c.text, semibold.clone(), 13.0, body_wrap_width(self.layout.width), BODY_MAX_LINES, true, cx));
         let has_title = !c.title.trim().is_empty();
         let has_text = !c.text.trim().is_empty();
         let has_buttons = !c.visible_buttons().is_empty();
@@ -2070,8 +2079,8 @@ impl NotificationWindow {
         // `TextTrimming="CharacterEllipsis"`, `MaxLines="2"`, inside the 10 px padding.
         let semibold = gpui::Font { weight: FontWeight::SEMIBOLD, ..sharex_ui::fonts::font(theme.font_family) };
         let width = self.layout.width - 2.0 - 20.0;
-        let title = clamp_text(&c.title, semibold.clone(), 13.0, width, 2, false, cx);
-        let body = clamp_text(&c.text, semibold, 12.0, width, 2, false, cx);
+        let title = self.clamped("caption-title", &semibold, || clamp_text(&c.title, semibold.clone(), 13.0, width, 2, false, cx));
+        let body = self.clamped("caption-text", &semibold, || clamp_text(&c.text, semibold.clone(), 12.0, width, 2, false, cx));
         Some(
             div()
                 .absolute()

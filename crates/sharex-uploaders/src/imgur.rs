@@ -175,8 +175,8 @@ pub fn get_album_images_at(
 
 /// Uploads an image or video to Imgur using anonymous or authenticated account mode (`Imgur.UploadCoreAsync`).
 pub fn upload(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: &str) -> UploadResult {
-    let mut auth_copy = config.imgur_oauth2_info.clone();
-    upload_with_auth(job, config, auth_copy.as_mut(), data, file_name, IMGUR_API_BASE)
+    // The refreshed token goes back to the caller to store (#1799).
+    crate::oauth::refreshed::upload_refreshing(crate::oauth::OAuthAccount::Imgur, config, |auth| upload_with_auth(job, config, auth, data, file_name, IMGUR_API_BASE))
 }
 
 /// Uploads to Imgur with an explicit mutable [`OAuth2Info`] (so refreshed tokens can be persisted to a

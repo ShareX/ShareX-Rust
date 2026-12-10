@@ -30,13 +30,7 @@ fn oauth2_config_for(api_base: &str) -> OAuth2ClientConfig {
     cfg
 }
 
-fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Default + serde::Deserialize<'de>,
-{
-    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
-}
+use crate::config::de_null_default;
 
 fn serialize_privacy_lowercase<S>(privacy: &YouTubeVideoPrivacy, serializer: S) -> Result<S::Ok, S::Error>
 where
@@ -152,8 +146,8 @@ pub fn build_metadata_for(options: &YouTubeVideoOptions) -> String {
 ///
 /// With `YouTubeShowDialog` on, `interaction` asks for the title, description and visibility first.
 pub fn upload(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: &str, interaction: &dyn Interaction) -> UploadResult {
-    let mut auth = config.youtube_oauth2_info.clone();
-    upload_with_auth(job, config, auth.as_mut(), data, file_name, interaction)
+    // The refreshed token goes back to the caller to store (#1799).
+    crate::oauth::refreshed::upload_refreshing(crate::oauth::OAuthAccount::YouTube, config, |auth| upload_with_auth(job, config, auth, data, file_name, interaction))
 }
 
 /// Uploads to YouTube with an explicit mutable [`OAuth2Info`] so refreshed tokens can be persisted.

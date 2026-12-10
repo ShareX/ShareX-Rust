@@ -368,7 +368,7 @@ type TestSample = (Option<Arc<[u8]>>, &'static str, String);
 /// The data, file name and input of a test upload (`RunTestAsync`): the ShareX logo, the `text` of the Text upload
 /// dialog, or the ShareX website to shorten or share. `None` for an empty text, which cancels the test.
 fn test_sample(kind: Dest, text: Option<String>) -> Option<TestSample> {
-    const LOGO: &[u8] = include_bytes!("../../../legacy/ShareX.HelpersLib/Resources/ShareX_Logo.png");
+    const LOGO: &[u8] = crate::about_window::LOGO_PNG;
     Some(match kind {
         k if k == Dest::TextUploader => {
             let text = text.filter(|t| !t.is_empty())?;
@@ -384,6 +384,18 @@ fn uploaders(cx: &App) -> &Vec<CustomUploaderItem> {
 }
 
 /// `OnClearClick`'s question.
+/// `FixSelection`: a kind's selected uploader after the one at `removed` went. The removed one itself moves to
+/// `reset`, the last uploader; one after it moves up.
+fn fix_selection(selection: i32, removed: i32, reset: i32) -> i32 {
+    if selection == removed {
+        reset
+    } else if selection > removed {
+        selection - 1
+    } else {
+        selection
+    }
+}
+
 fn clear_box() -> crate::message_box::MessageBox {
     use crate::message_box::{Buttons, Icon, MessageBox};
     MessageBox::new(tr(m::CustomUploaderSettingsWindow_ClearConfirmation), tr(m::CustomUploaderSettingsWindow_ConfirmationTitle), Buttons::YesNo).icon(Icon::Question)
@@ -561,12 +573,12 @@ impl CustomUploaderSettings {
             &mut config.custom_url_shortener_selected,
             &mut config.custom_url_sharing_service_selected,
         ] {
-            if *s > index as i32 {
-                *s -= 1;
-            }
-            *s = (*s).clamp(0, (len - 1).max(0));
+            *s = fix_selection(*s, index as i32, (len - 1).max(0));
         }
+        // The one at the removed place, or the first one the search shows when the search hides it.
         let next = if len == 0 { None } else { Some(index.min(len as usize - 1)) };
+        let filtered = self.filtered(cx);
+        let next = next.filter(|n| filtered.iter().any(|(i, _, _)| i == n)).or_else(|| filtered.first().map(|(i, _, _)| *i));
         self.select(next, window, cx);
         self.status = tr(m::CustomUploaderSettingsWindow_Removed).into();
     }
@@ -1843,6 +1855,14 @@ fn update_folder(dir: &Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [A, B, C] with A removed: a kind that used A uses the last one (C), as in C#; one that used C still does.
+    #[test]
+    fn removing_a_selected_uploader_selects_the_last_one() {
+        assert_eq!(fix_selection(0, 0, 1), 1);
+        assert_eq!(fix_selection(2, 0, 1), 1);
+        assert_eq!(fix_selection(0, 1, 1), 0);
+    }
 
     #[test]
     fn update_folder_rewrites_only_the_readable_sxcu_files() {

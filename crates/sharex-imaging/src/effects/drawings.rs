@@ -380,6 +380,8 @@ fn border(source: &RgbaImage, v: &Values) -> RgbaImage {
     }
     let outside = v.choice("type") == 0;
     let (sw, sh) = (source.width() as i32, source.height() as i32);
+    let grow = if outside { size as i64 * 2 } else { 0 };
+    super::helpers::check_size(sw as i64 + grow, sh as i64 + grow);
     let (nw, nh) = if outside { (sw + size * 2, sh + size * 2) } else { (sw, sh) };
     let mut canvas = Pixmap::new(nw as u32, nh as u32).expect("non-empty size");
     let offset = if outside { size } else { 0 };

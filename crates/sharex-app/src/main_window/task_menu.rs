@@ -682,6 +682,11 @@ fn remove_tasks(ids: &[u64], cx: &mut App) {
     crate::upload::stop(ids, cx);
     AppState::get_mut(cx).tasks.retain(|t| !ids.contains(&t.id));
     cx.defer(super::refresh);
+    // A task waiting in a dialog (File exists, Save with dialog, actions, OCR) has no upload to stop, and its
+    // continuation finds it gone: its slot is freed here, as `Stop` raises `TaskCompleted` in C#.
+    if removed.iter().any(|t| crate::tasks::is_busy(t.status)) {
+        cx.defer(crate::tasks::task_completed);
+    }
 }
 
 impl MainWindow {
