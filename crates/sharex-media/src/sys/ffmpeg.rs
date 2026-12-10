@@ -733,20 +733,23 @@ fn play_sound(source: &Source, at: f64, mut out: Output, stop: &AtomicBool, pict
         // Let the last of the sound play out before the stream goes, checking for a pause meanwhile. The clock goes on
         // following what is heard: when less sound was left than the output's latency (a short clip, a seek near the
         // end), none of it was heard before the last write.
-        let until = Instant::now() + drain_time(out.latency());
-        loop {
+        let latency = believed_latency(out.latency());
+        clock.set_latency(latency);
+        let until = Instant::now() + drain_time(latency);
+        while !stop.load(Ordering::Relaxed) {
             let left = until.saturating_duration_since(Instant::now());
             let played = heard(written as f64 / RATE as f64, left.as_secs_f64());
             if played > 0.0 {
                 clock.follow(at + played);
             }
-            if left.is_zero() || stop.load(Ordering::Relaxed) {
+            if left.is_zero() {
                 break;
             }
             std::thread::sleep(left.min(Duration::from_millis(10)));
         }
     }
-    if written == 0 && clock.now().is_none() {
+    // Nothing was heard (no sound, or the output broke first): the pictures needn't wait for it any longer.
+    if !stop.load(Ordering::Relaxed) && clock.now().is_none() {
         clock.run_from(at);
     }
 }
