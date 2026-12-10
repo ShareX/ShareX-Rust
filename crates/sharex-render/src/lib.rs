@@ -1137,11 +1137,13 @@ mod tests {
                         let diffs: Vec<u8> = whole.pixels().iter().zip(banded.pixels()).map(|(x, y)| channels(x).iter().zip(channels(y)).map(|(a, b)| a.abs_diff(b)).max().unwrap_or(0)).collect();
                         let (apart, differ) = (diffs.iter().max().copied().unwrap_or(0), diffs.iter().filter(|&&d| d > 0).count());
                         // Which pixels come out a level apart depends on where the bands start, and so on the machine:
-                        // the pool runs min(cores, 6) threads, two bands each. Measured over every layout (1 to 6
-                        // threads, the same on x86 and arm64): at most 1,070 of the target's 990K pixels, never more than
-                        // one level apart, and none at 100% with a 2x zoom. A band's pattern 1/256 pixel off still stays
-                        // within a level but makes 229K pixels differ, so the count is what catches it.
-                        assert!(apart <= 1 && differ <= 5_000,"zoom {zoom}, view {view:?}, ellipse {ellipse}, {quality:?}: {differ} pixels up to {apart} levels apart");
+                        // `par_bands` makes up to two bands for each of the pool's min(cores, 6) threads, fewer for a
+                        // small fill. Measured on x86 with 1 to 6 threads: at most 1,070 of the target's 990K pixels,
+                        // never more than one level apart, and none at 100% with a 2x zoom, where the pattern's
+                        // transform is exact; arm64 with 3 threads gave the same 1,070. A band's pattern 1/256 pixel off
+                        // still stays within a level but makes 229K pixels differ, so the count is what catches it.
+                        let limit = if view == Transform::identity() && zoom == 2.0 { 0 } else { 5_000 };
+                        assert!(apart <= 1 && differ <= limit, "zoom {zoom}, view {view:?}, ellipse {ellipse}, {quality:?}: {differ} pixels up to {apart} levels apart");
                     }
                 }
             }
