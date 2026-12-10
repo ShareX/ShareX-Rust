@@ -971,7 +971,7 @@ mod tests {
         // A texture finished for an image that was replaced meanwhile is dropped.
         let (mut r, mut textures) = (Renderer::new(), EffectTextures::default());
         textures.prepare(&mut r, &e, key);
-        e.replace_image(image::RgbaImage::from_pixel(400, 300, image::Rgba([0, 0, 0, 255])));
+        e.apply_image_operation(image::RgbaImage::from_pixel(400, 300, image::Rgba([0, 0, 0, 255])), sharex_annotate::ImageTransform::None);
         textures.finish();
         textures.collect(&mut r, &e);
         assert!(textures.entries.is_empty() && textures.pending.is_empty() && !r.has_effect_copy(key));

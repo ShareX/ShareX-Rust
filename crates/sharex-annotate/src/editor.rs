@@ -616,14 +616,6 @@ impl Editor {
         Changes::CONTENT
     }
 
-    /// Replaces the image, keeping annotations (used after effects and resizes), as one undo step.
-    pub fn replace_image(&mut self, image: RgbaImage) -> Changes {
-        let before = self.snapshot();
-        self.document.image = Arc::new(image);
-        self.push_undo(before);
-        Changes::ALL
-    }
-
     /// Bakes `flattened` (the rendered image with annotations) in and removes the annotations.
     pub fn flatten(&mut self, flattened: RgbaImage) -> Changes {
         let before = self.snapshot();
@@ -803,10 +795,10 @@ impl Editor {
                 self.pending_crop = Some(crate::crop::resize_bounds(handle, start, p, original, image_rect.width(), image_rect.height()));
                 Changes::CONTENT
             }
-            Interaction::Region { tool, origin, vertical, .. } => {
+            Interaction::Region { tool, origin, .. } => {
                 let p = clamp_to(p, image_rect);
                 let (rect, vertical) = match tool {
-                    EditorTool::CutOut => cut_out_rect(origin, p, vertical, image_rect),
+                    EditorTool::CutOut => cut_out_rect(origin, p, image_rect),
                     EditorTool::Crop => (shift_square(origin, p, mods.shift), None),
                     _ => (Rect::from_points(origin, p), None),
                 };
