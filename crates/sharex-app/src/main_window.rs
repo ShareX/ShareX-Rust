@@ -355,6 +355,13 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
         // The system's light or dark preference, on every system; it changes while the window is hidden too.
         let view = cx.new(|cx| {
             cx.observe_window_appearance(window, |_, _, cx| crate::theme::system_colors_changed(cx)).detach();
+            // Back from the tray or a capture (or the taskbar): the icon pack prompt goes back on it (#1618).
+            cx.observe_window_activation(window, |_, window, _| {
+                if window.is_window_active() {
+                    sharex_ui::native::restore_modeless_dialogs(window);
+                }
+            })
+            .detach();
             // `ThumbnailPanel` is `Focusable`: a tab stop, and Tab into it puts the keyboard on a task.
             let focus = cx.focus_handle().tab_stop(true);
             cx.on_focus(&focus, window, |this: &mut MainWindow, window, cx| this.task_panel_got_focus(window, cx)).detach();

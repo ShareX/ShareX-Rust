@@ -728,7 +728,10 @@ pub fn run_detected(options: StartOptions, startup: sharex_core::paths::Personal
     if !paths.sandbox {
         sharex_uploaders::legacy_secrets::enable_os_secret_store();
     }
-    let state = AppState::load(paths);
+    let mut state = AppState::load(paths);
+    // The settings files that could not be read are shown with the personal folder errors, before any window.
+    let mut startup_errors = startup.errors;
+    startup_errors.extend(state.take_unreadable_settings());
     // `CleanupManager.CleanupAsync`: the oldest settings backups and log files, off the start's path.
     let (cleanup_paths, cleanup_config) = (state.paths.clone(), state.config.clone());
     sharex_ui::large_stack::spawn("startup-cleanup", move || {
@@ -763,7 +766,7 @@ pub fn run_detected(options: StartOptions, startup: sharex_core::paths::Personal
     // The personal folder errors come before any other window (`PersonalPathManager.Initialize`). Then the start
     // screen, and ShareX starts when it closes (`Program.cs`).
     message_box::show_startup_errors(
-        startup.errors,
+        startup_errors,
         move |cx| {
             if start_screen {
                 start_screen::show(move |cx| start(options, silent, cx), cx);

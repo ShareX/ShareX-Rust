@@ -93,6 +93,13 @@
   <data name="SettingsTransfer_SettingsBackedUpTo" xml:space="preserve">
     <value>The previous settings were copied to {0}</value>
   </data>
+  <!-- A settings file the Rust app could not read; the C# app keeps every value it can convert and only logs it. -->
+  <data name="Settings_UnreadableSettingsFile" xml:space="preserve">
+    <value>ShareX could not read the settings file {0}, so it used its backup or the default settings instead.</value>
+  </data>
+  <data name="Settings_UnreadableSettingsFileKept" xml:space="preserve">
+    <value>A copy of the file was kept as {0}.</value>
+  </data>
   <data name="SettingsTransfer_ResetKeepsDestinations" xml:space="preserve">
     <value>Destinations are kept, and so are the credentials stored for each destination. A destination that uses the default account loses its sign-in, because UploadersConfig.json is reset (it is backed up first).</value>
   </data>
