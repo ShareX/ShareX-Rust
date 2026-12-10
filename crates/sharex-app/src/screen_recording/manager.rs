@@ -670,7 +670,10 @@ pub fn abort_recording(cx: &mut App) {
             };
             let _ = window.update(cx, |view, win, cx| view.abort_immediately(win, cx));
         }
-        ActivePhase::SelectingRegion | ActivePhase::Idle => {}
+        // Nothing is recording yet (C# returns unless `IsRecording`): keep the phase, so a second record hotkey
+        // still sees the open selection.
+        ActivePhase::SelectingRegion => cx.default_global::<ScreenRecordGlobal>().phase = ActivePhase::SelectingRegion,
+        ActivePhase::Idle => {}
     }
 }
 
