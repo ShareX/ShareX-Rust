@@ -1960,7 +1960,9 @@ impl RegionCapture {
     /// `PositionCaptureToolbar`: the anchor, moved so the whole toolbar stays on its monitor.
     fn clamped_toolbar_anchor(&self) -> (f64, f64) {
         let m = &self.monitors[self.toolbar_monitor()];
-        let s = m.scale_factor as f64;
+        // Image pixels per logical pixel, as the overlay draws with: not the reported scale factor, which differs on
+        // a 1x monitor beside a Retina one (macOS) and at fractional X11 scales.
+        let s = m.pixels_per_point() as f64;
         let (w, h) = self.toolbar_size();
         let (w, h) = (w * s, h * s);
         let b = m.bounds;
