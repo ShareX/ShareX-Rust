@@ -39,9 +39,11 @@ pub fn destinations(task: &TaskSettings) -> Destinations {
     }
 }
 
-/// The uploader settings for a task: a task can override the custom uploader (`OverrideCustomUploader`) and the FTP account (`OverrideFTP`) to use.
+/// The uploader settings for a task: a task can override the custom uploader (`OverrideCustomUploader`) and the FTP account (`OverrideFTP`) to use,
+/// and hands its text format to the text uploaders (`WorkerTask.CreateTaskReferenceHelper`).
 fn config_for(task: &TaskSettings, config: &UploadersConfig) -> UploadersConfig {
     let mut config = config.clone();
+    config.task_text_format = task.advanced().text_format;
     if task.override_custom_uploader && !config.custom_uploaders_list.is_empty() {
         // `CustomFileUploaderService.CreateUploader`: `BetweenOrDefault(0, Count - 1)` takes uploader 0 for an index out of range.
         let index = if (0..config.custom_uploaders_list.len() as i32).contains(&task.custom_uploader_index) { task.custom_uploader_index } else { 0 };
@@ -1292,6 +1294,18 @@ mod tests {
         assert_eq!((c.ftp_selected_image, c.ftp_selected_text, c.ftp_selected_file), (0, 0, 0));
         // No accounts: nothing to select.
         assert_eq!(config_for(&task, &UploadersConfig::default()).ftp_selected_image, 0);
+    }
+
+    /// #1761: `WorkerTask.CreateTaskReferenceHelper` hands the task's `AdvancedSettings.TextFormat` to the text uploaders.
+    #[test]
+    fn config_for_hands_over_the_task_text_format() {
+        let config = UploadersConfig::default();
+        assert_eq!(config_for(&TaskSettings::default(), &config).task_text_format, "text");
+        let mut task = TaskSettings::default();
+        let mut advanced = task.advanced();
+        advanced.text_format = "csharp".into();
+        task.advanced_settings = Some(advanced);
+        assert_eq!(config_for(&task, &config).task_text_format, "csharp");
     }
 
     #[test]

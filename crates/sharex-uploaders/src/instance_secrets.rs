@@ -680,7 +680,9 @@ fn blank_flat_credentials(base: &UploadersConfig) -> UploadersConfig {
                 *v = Value::String(String::new());
             }
         }
-        if let Ok(cfg) = serde_json::from_value::<UploadersConfig>(Value::Object(map)) {
+        if let Ok(mut cfg) = serde_json::from_value::<UploadersConfig>(Value::Object(map)) {
+            // The task's text format never serializes: keep the one this upload was given.
+            cfg.task_text_format = base.task_text_format.clone();
             return cfg;
         }
     }

@@ -491,6 +491,8 @@ fn run_upload(args: &[String], paths: &AppPaths, app_config: &ApplicationConfig,
     let kind = data_kind_for(path, app_config, as_file);
     let job = Job { proxy: sharex_app::upload::job_proxy(app_config), known_hosts: paths.sftp_known_hosts_file(), ..Job::default() };
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(NoInteraction);
+    // The text uploaders take the task's text format (`TaskReferenceHelper.TextFormat`), here the default task's.
+    let uploaders = &UploadersConfig { task_text_format: app_config.default_task_settings.advanced().text_format, ..uploaders.clone() };
 
     let result = routes::upload_with_routes_for_task_with_secrets(
         &job,
