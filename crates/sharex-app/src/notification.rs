@@ -454,7 +454,7 @@ impl TooltipClock {
     }
 }
 
-/// Whether the toast has reached the screen, so that a press on it counts (#1498). Its window takes clicks from the
+/// Whether GPUI has presented a frame of the toast, so that a press on it counts (#1498). Its window takes clicks from the
 /// moment it is shown, but a window that has drawn nothing yet looks like the desktop or whatever is under it (on macOS
 /// a toast once stayed blank over the Actions toolbar, and the next click meant for the toolbar ran the toast's click
 /// action). The first render happens as the window opens, without presenting it; GPUI presents a frame only from a
