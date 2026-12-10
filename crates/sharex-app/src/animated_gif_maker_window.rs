@@ -242,13 +242,22 @@ impl AnimatedGifMakerWindow {
         self.images_changed(window, cx);
     }
 
+    /// Shows `preview`, freeing the old frames' textures, as the other tool windows free theirs.
+    fn set_preview(&mut self, preview: Option<Preview>, window: &mut Window) {
+        if let Some(old) = std::mem::replace(&mut self.preview, preview) {
+            for frame in old.frames {
+                let _ = window.drop_image(frame);
+            }
+        }
+    }
+
     /// `RefreshPreviewAsync`: after 100 ms, the frames are made off the UI thread; an older build is dropped.
     fn refresh_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.version += 1;
         let version = self.version;
         self._player = None;
         if self.list.images.len() < 2 {
-            self.preview = None;
+            self.set_preview(None, window);
             self.preview_loading = false;
             return;
         }
@@ -269,12 +278,12 @@ impl AnimatedGifMakerWindow {
                     Ok(frames) => {
                         let size = frames.first().map(|f| f.dimensions()).unwrap_or((1, 1));
                         let frames = frames.into_iter().map(crate::main_window::thumbnails::to_render_image).collect();
-                        this.preview = Some(Preview { frames, size });
+                        this.set_preview(Some(Preview { frames, size }), window);
                         this.restart_preview(window, cx);
                     }
                     Err(e) => {
                         log::warn!("failed to create the animated GIF preview: {e:#}");
-                        this.preview = None;
+                        this.set_preview(None, window);
                         this.message = tr(s::AnimatedGifMakerViewModel_Preview_failed).replace("{0}", &format!("{e:#}"));
                     }
                 }
