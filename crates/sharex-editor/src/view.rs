@@ -214,6 +214,10 @@ pub struct EditorView {
     bottom_toolbar_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
 }
 
+/// The frames `QueueAutoSize` tries on before it sizes the window anyway: the reference retries 10 times while the
+/// editor can't be measured, and this also waits for the system to show the window maximized (a few frames on Windows).
+const AUTO_SIZE_TRIES: u32 = 120;
+
 /// What the editor window keeps of its own state while it is open (`SaveNormalWindowSize`, `QueueAutoSize`).
 #[derive(Default)]
 struct WindowStateTracking {
@@ -1435,7 +1439,7 @@ impl EditorView {
         self.layer_dirty = true;
         window.set_window_title(&self.title());
         // A window still waiting to size itself does it for the image it now shows (`HasPreviewImage` -> `QueueAutoSize`).
-        self.queue_auto_size(10, window, cx);
+        self.queue_auto_size(AUTO_SIZE_TRIES, window, cx);
         cx.notify();
     }
 
@@ -2482,7 +2486,7 @@ impl EditorView {
             // Each on the next frame, as a maximize can move the window before its state says so (X11).
             cx.observe_window_bounds(window, |_, window, cx| cx.on_next_frame(window, |v: &mut Self, window, _| v.sample_window(window))).detach();
             if v.window_state.auto_size_pending {
-                v.queue_auto_size(10, window, cx);
+                v.queue_auto_size(AUTO_SIZE_TRIES, window, cx);
             }
         });
     }
@@ -2518,6 +2522,12 @@ impl EditorView {
         crate::window_state::save_window_state(&mut self.editor.options, normal, maximized);
     }
 
+    /// Whether the window is shown maximized, as it opens with `AutoSizeWindow`: as the system has it where that is
+    /// known (Windows), else as GPUI says.
+    fn shown_maximized(window: &Window) -> bool {
+        sharex_ui::native::shown_maximized(window).unwrap_or_else(|| sharex_ui::window_place::is_maximized(window))
+    }
+
     /// `QueueAutoSize`: tries to size the window to the image on the next frames, `retries` more times while it can't
     /// be measured yet.
     fn queue_auto_size(&mut self, retries: u32, window: &mut Window, cx: &mut Context<Self>) {
@@ -2525,7 +2535,7 @@ impl EditorView {
             return;
         }
         cx.on_next_frame(window, move |v: &mut Self, window, cx| {
-            if !v.try_auto_size(window, cx) && retries > 0 {
+            if !v.try_auto_size(retries == 0, window, cx) && retries > 0 {
                 v.queue_auto_size(retries - 1, window, cx);
             }
         });
@@ -2534,15 +2544,19 @@ impl EditorView {
 
     /// `TryAutoSize`: once the editor shows an image (no start screen) and its toolbars are laid out, the window takes
     /// the size of the image with the toolbars above and below it, or is maximized when that doesn't fit its screen.
-    /// Returns whether there is nothing left to do.
-    fn try_auto_size(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// The window opens maximized, and is sized once it is (`Opened`): GPUI shows it maximized after its first frames,
+    /// which would undo a size given before that; the last try goes ahead anyway. Returns whether there is nothing left
+    /// to do.
+    fn try_auto_size(&mut self, last_try: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.window_state.auto_size_pending || matches!(self.modal, Some(Modal::StartScreen(_))) {
             return !self.window_state.auto_size_pending;
         }
         let viewport = window.viewport_size();
         let host = self.placement.host;
         let Some(top) = self.top_toolbar.bounds.get() else { return false };
-        if host.size.width <= px(0.0) || viewport.width <= px(0.0) {
+        // The canvas and the toolbars were laid out at this viewport (the last frame may predate a resize).
+        let laid_out = (f32::from(host.size.height) + 2.0 * CANVAS_MARGIN - f32::from(viewport.height)).abs() < 0.5;
+        if host.size.width <= px(0.0) || viewport.width <= px(0.0) || !(last_try || (laid_out && Self::shown_maximized(window))) {
             return false;
         }
         self.window_state.auto_size_pending = false;

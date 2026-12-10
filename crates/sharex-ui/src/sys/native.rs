@@ -419,6 +419,31 @@ pub fn is_minimized(window: &Window) -> bool {
     }
 }
 
+/// Whether the system shows the window maximized now and GPUI has laid it out at that size, where it is known
+/// (Windows: visible, zoomed, and the client area the size of GPUI's viewport). GPUI there reports a window that opens
+/// maximized as maximized from its first frame, before it has drawn at the maximized size; a placement made before
+/// then is undone as the window settles. `None` elsewhere.
+pub fn shown_maximized(window: &Window) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, IsWindowVisible, IsZoomed};
+        let h = hwnd(window)?;
+        let mut r = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: the handle is this window's own.
+        let shown = unsafe { IsWindowVisible(h) != 0 && IsZoomed(h) != 0 && GetClientRect(h, &mut r) != 0 };
+        let viewport = window.viewport_size();
+        let scale = window.scale_factor();
+        let laid_out = (f32::from(viewport.width) * scale - r.right as f32).abs() <= 1.0
+            && (f32::from(viewport.height) * scale - r.bottom as f32).abs() <= 1.0;
+        Some(shown && laid_out)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        None
+    }
+}
+
 /// [`set_window_rect`] for a window that may be maximized: it is made normal first (`WindowState.Normal`), then moved
 /// and sized, both right after the current event. Windows only (GPUI's zoom only maximizes there); elsewhere nothing
 /// happens, see [`restore_and_resize`].
