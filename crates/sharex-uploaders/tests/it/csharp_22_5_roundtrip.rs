@@ -40,28 +40,38 @@ fn decrypt(v: &mut Value) {
     }
 }
 
-/// The differences between what 22.5 wrote and what Rust saved: a member that is gone or has another value. A `null`
-/// in the input may come back as `null`, missing, or the member's own default value or list, which the read gives a
-/// `null` the type refuses, as `SettingsBase` gives a member it cannot convert. A `null` that comes back as a
-/// non-empty object is a difference: that is a section that meant "follow the defaults" (a hotkey's `ImageSettings`)
-/// turned into a section of its own, which the read must not do. List items are compared by
-/// position, so a removed item shows. Members Rust adds are checked by `legacy_fields`. A dictionary whose values are
-/// all `null` (the `nullstr` custom uploader headers and parameters, which the 22.5 UI writes as `""`) may come back
-/// empty: `Dictionary<string, string>` values are plain `String`s here, which refuse a `null`.
-fn differences(path: &str, input: &Value, output: Option<&Value>, out: &mut Vec<String>) {
+/// The differences between what 22.5 wrote and what Rust saved: a member that is gone or has another value. List
+/// items are compared by position, so a removed item shows. Members Rust adds are checked by `legacy_fields`.
+///
+/// A `null` in the input may come back as `null`, missing or empty, or as the member's own default (`default`, the
+/// same place in the Rust defaults), which the read gives a `null` the type refuses, as `SettingsBase` gives a member
+/// it cannot convert. Anything else is a difference: a `null` in a member Rust keeps as raw JSON must come back as
+/// `null`, and a `null` section that meant "follow the defaults" (a hotkey's `ImageSettings`) must not come back as a
+/// section of its own. The one section whose default is an object is `WindowState` (no saved bounds, C#'s
+/// initialiser too). A custom uploader's `Headers`, `Parameters` or `Arguments` whose values are all `null` (`nullstr`;
+/// the 22.5 UI writes `""`) may come back empty: their values are plain `String`s here, which refuse a `null`.
+fn differences(path: &str, input: &Value, output: Option<&Value>, default: Option<&Value>, out: &mut Vec<String>) {
     let Some(output) = output else {
-        if !all_null(input) {
+        if !input.is_null() && !null_dictionary(path, input) {
             out.push(format!("{path}: dropped ({input})"));
         }
         return;
     };
-    let no_section = |v: &Value| !matches!(v, Value::Object(m) if !m.is_empty());
+    let empty = |v: &Value| match v {
+        Value::Null => true,
+        Value::String(s) => s.is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::Object(m) => m.is_empty(),
+        _ => false,
+    };
+    let section = |v: &Value| matches!(v, Value::Object(m) if !m.is_empty());
     match (input, output) {
-        (Value::Null, w) if no_section(w) => {}
-        (Value::Object(_), Value::Object(b)) if b.is_empty() && all_null(input) => {}
+        (Value::Null, w) if empty(w) => {}
+        (Value::Null, w) if default == Some(w) && (!section(w) || path.ends_with(".WindowState")) => {}
+        (Value::Object(_), Value::Object(b)) if b.is_empty() && null_dictionary(path, input) => {}
         (Value::Object(a), Value::Object(b)) => {
             for (k, v) in a {
-                differences(&format!("{path}.{k}"), v, b.get(k), out);
+                differences(&format!("{path}.{k}"), v, b.get(k), default.and_then(|d| d.get(k)), out);
             }
         }
         (Value::Array(a), Value::Array(b)) => {
@@ -69,8 +79,10 @@ fn differences(path: &str, input: &Value, output: Option<&Value>, out: &mut Vec<
                 out.push(format!("{path}: {} items -> {}", a.len(), b.len()));
                 return;
             }
+            // Items have no default of their own here, so the first default item stands for every item.
+            let item = default.and_then(|d| d.get(0));
             for (i, (v, w)) in a.iter().zip(b).enumerate() {
-                differences(&format!("{path}[{i}]"), v, Some(w), out);
+                differences(&format!("{path}[{i}]"), v, Some(w), item, out);
             }
         }
         (Value::Number(x), Value::Number(y)) if x.as_f64() == y.as_f64() => {}
@@ -79,12 +91,29 @@ fn differences(path: &str, input: &Value, output: Option<&Value>, out: &mut Vec<
     }
 }
 
-/// `null`, or an object whose values are all `null`.
-fn all_null(v: &Value) -> bool {
-    match v {
-        Value::Null => true,
-        Value::Object(m) => !m.is_empty() && m.values().all(Value::is_null),
-        _ => false,
+/// A custom uploader's string dictionary (`Headers`, `Parameters`, `Arguments`) whose values are all `null`.
+fn null_dictionary(path: &str, v: &Value) -> bool {
+    path.starts_with(".CustomUploadersList[")
+        && [".Headers", ".Parameters", ".Arguments"].iter().any(|d| path.ends_with(d))
+        && matches!(v, Value::Object(m) if !m.is_empty() && m.values().all(Value::is_null))
+}
+
+/// The Rust defaults laid out like `file`, for [`differences`]: a hotkey's task settings stand against the default
+/// task settings, and the uploader sections that are `None` by default against their own type's default.
+fn defaults_for(file: &str) -> Value {
+    let app = serde_json::to_value(ApplicationConfig::default()).unwrap();
+    match file {
+        "ApplicationConfig.json" => app,
+        "HotkeysConfig.json" => serde_json::json!({"Hotkeys": [{"TaskSettings": app["DefaultTaskSettings"]}]}),
+        _ => {
+            let mut up = serde_json::to_value(UploadersConfig::default()).unwrap();
+            let oauth = serde_json::to_value(sharex_uploaders::oauth::OAuthInfo::default()).unwrap();
+            up["FlickrOAuthInfo"] = oauth.clone();
+            up["PhotobucketOAuthInfo"] = oauth;
+            let folder = serde_json::to_value(sharex_uploaders::config::BoxFileEntry::default()).unwrap();
+            up["BoxSelectedFolder"]["parent"] = folder;
+            up
+        }
     }
 }
 
@@ -94,15 +123,16 @@ fn expected(difference: &str) -> bool {
     difference.starts_with(".ApplicationVersion:")
         // `InputKey.Enter` and `InputKey.Return` are the same value (13); Json.NET reads both names.
         || (difference.contains(".HotkeyInfo.Hotkey:") && difference.contains("Enter") && difference.contains("Return"))
-        // A `null` window state reads as `WindowState`'s default (no saved bounds), which is C#'s initialiser too.
-        || (difference.ends_with(".WindowState: null -> {\"IsMaximized\":false,\"Location\":\"0, 0\",\"Size\":\"0, 0\"}"))
+        // A `null` hotkey list (C#'s initialiser is the default list, and 22.5 never writes one) reads as the default
+        // hotkeys, the member's own default.
+        || difference == format!(".Hotkeys: null -> {}", serde_json::to_value(HotkeysConfig::default()).unwrap()["Hotkeys"])
         // A combination of PNG filter flags becomes `AllFilters` (#1762); the C# UI offers single values only.
         || (difference.contains(".ImagePNGFilter:") && difference.contains(", ") && difference.ends_with("-> \"AllFilters\""))
 }
 
 fn assert_round_trips(variant: &str, file: &str, input: &Value, output: &Value) {
     let mut found = Vec::new();
-    differences("", input, Some(output), &mut found);
+    differences("", input, Some(output), Some(&defaults_for(file)), &mut found);
     found.retain(|d| !expected(d));
     assert!(found.is_empty(), "{variant}/{file}: values 22.5 wrote did not survive a Rust load and save:\n{}", found.join("\n"));
 }

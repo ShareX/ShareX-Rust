@@ -122,39 +122,43 @@ fn without_members(value: &serde_json::Value, paths: &[&Vec<NullStep>]) -> serde
     out
 }
 
-/// Builds the settings from `value`: as it is first, so a file the structs read keeps every value exactly. If that
-/// fails, without the `null` members the settings types refuse, so each of those takes its default.
-///
-/// Json.NET writes `null` for every reference-type member that has no value, and `SettingsBase` reads a value it
-/// cannot convert by keeping that member's default (`SettingsBase.cs`, the `Error converting value` handler). Most
-/// text and list members are plain `String` and `Vec` here, which refuse a `null`, and one refused value refused the
-/// whole file. Real 22.5 files have them: a GitHub token's `refresh_token`, a Flickr account's `ConsumerPrivateKey`,
-/// and every `[JsonEncrypt]` value that could not be decrypted on this computer.
-///
-/// Only the refused `null`s go: a `null` a member reads as "none" (`Option`, such as a hotkey's `ImageSettings`, which
-/// then follows the defaults) and one in a member kept as raw JSON stay. They are found by putting the `null`s back a
-/// group at a time and halving a group the parse refuses, so a file with `k` refused `null`s among `n` takes about
-/// `k log n` parses. Array items are never removed ([`null_members`]). The first error is returned when no removal
-/// helps.
-pub fn parse_value<T>(
-    value: serde_json::Value,
-    parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>,
-) -> anyhow::Result<T> {
-    let strict = match parse(value.clone()) {
-        Ok(v) => return Ok(v),
-        Err(e) => e,
-    };
-    let nulls = null_members(&value);
-    let all: Vec<&Vec<NullStep>> = nulls.iter().collect();
-    if all.is_empty() || parse(without_members(&value, &all)).is_err() {
-        return Err(strict);
+/// The smallest document that holds the member at `path` (a [`null_members`] path): each object on the way keeps
+/// only the key on the path, each array only the item on it. With `with_null` the member is there as `null`, else its
+/// object is left without it. The settings structs fill everything else with their defaults.
+fn skeleton(path: &[NullStep], with_null: bool) -> serde_json::Value {
+    use serde_json::Value;
+    let Some((NullStep::Key(last), parents)) = path.split_last() else { return Value::Null };
+    let mut node = serde_json::Map::new();
+    if with_null {
+        node.insert(last.clone(), Value::Null);
     }
+    let mut node = Value::Object(node);
+    for step in parents.iter().rev() {
+        node = match step {
+            NullStep::Key(k) => Value::Object(serde_json::Map::from_iter([(k.clone(), node)])),
+            NullStep::Index(_) => Value::Array(vec![node]),
+        };
+    }
+    node
+}
+
+/// The `null`s to remove from `value`: all of `fixed`, and of `candidates` those the parse refuses, found by putting
+/// `candidates` back a group at a time and halving a group the parse refuses. `None` when removing all of them does
+/// not parse either. A group goes back only when the parse then succeeds, so the set returned parses.
+fn refused_nulls<'a, T>(
+    value: &serde_json::Value,
+    fixed: Vec<&'a Vec<NullStep>>,
+    candidates: Vec<&'a Vec<NullStep>>,
+    parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>,
+) -> Option<Vec<&'a Vec<NullStep>>> {
+    let all: Vec<&Vec<NullStep>> = fixed.iter().chain(&candidates).copied().collect();
+    parse(without_members(value, &all)).ok()?;
+    let mut refused = fixed;
+    let mut pending = if candidates.is_empty() { Vec::new() } else { vec![candidates] };
     // Invariant: removing `refused` and every pending group parses.
-    let mut refused: Vec<&Vec<NullStep>> = Vec::new();
-    let mut pending: Vec<Vec<&Vec<NullStep>>> = vec![all];
     while let Some(group) = pending.pop() {
         let others: Vec<&Vec<NullStep>> = refused.iter().copied().chain(pending.iter().flatten().copied()).collect();
-        if parse(without_members(&value, &others)).is_ok() {
+        if parse(without_members(value, &others)).is_ok() {
             continue;
         }
         if group.len() == 1 {
@@ -166,9 +170,51 @@ pub fn parse_value<T>(
             pending.push(second);
         }
     }
-    let result = parse(without_members(&value, &refused));
+    Some(refused)
+}
+
+/// Builds the settings from `value`: as it is first, so a file the structs read keeps every value exactly. If that
+/// fails, without the `null` members the settings types refuse, so each of those takes its default.
+///
+/// Json.NET writes `null` for every reference-type member that has no value, and `SettingsBase` reads a value it
+/// cannot convert by keeping that member's default (`SettingsBase.cs`, the `Error converting value` handler). Most
+/// text and list members are plain `String` and `Vec` here, which refuse a `null`, and one refused value refused the
+/// whole file. Real 22.5 files have them: a GitHub token's `refresh_token`, a Flickr account's `ConsumerPrivateKey`,
+/// and every `[JsonEncrypt]` value that could not be decrypted on this computer.
+///
+/// Only the refused `null`s go: a `null` a member reads as "none" (`Option`, such as a hotkey's `ImageSettings`, which
+/// then follows the defaults) and one in a member kept as raw JSON stay. Array items are never removed
+/// ([`null_members`]). Each `null` is first tried on its own in the smallest document that holds it ([`skeleton`]):
+/// cheap, and without the file's encrypted values, so a file with hundreds of `null`s costs two parses of the whole
+/// file. A `null` that cannot be judged that way (its object does not parse alone), or a result the whole file does
+/// not confirm, is settled by putting `null`s back a group at a time ([`refused_nulls`]). The first error is returned
+/// when no removal helps.
+pub fn parse_value<T>(
+    value: serde_json::Value,
+    parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let strict = match parse(value.clone()) {
+        Ok(v) => return Ok(v),
+        Err(e) => e,
+    };
+    let nulls = null_members(&value);
+    if nulls.is_empty() {
+        return Err(strict);
+    }
+    let (mut refused, mut unknown) = (Vec::new(), Vec::new());
+    for path in &nulls {
+        if parse(skeleton(path, false)).is_err() {
+            unknown.push(path);
+        } else if parse(skeleton(path, true)).is_err() {
+            refused.push(path);
+        }
+    }
+    let found = refused_nulls(&value, refused, unknown, parse)
+        .or_else(|| refused_nulls(&value, Vec::new(), nulls.iter().collect(), parse));
+    let Some(found) = found else { return Err(strict) };
+    let result = parse(without_members(&value, &found));
     if result.is_ok() {
-        log::warn!("settings read without {} null value(s) the settings refuse: {strict:#}", refused.len());
+        log::warn!("settings read without {} null value(s) the settings refuse: {strict:#}", found.len());
     }
     result.map_err(|_| strict)
 }
@@ -530,7 +576,7 @@ mod tests {
         assert_eq!(parsed.list.len(), 2, "no item removed");
         assert!(parsed.list[0].maybe.is_none() && parsed.list[1].maybe == Some(vec![1]));
         assert_eq!(parsed.list[1].other.get("keep2"), Some(&serde_json::Value::Null));
-        assert!(parses < 20, "{parses} parses");
+        assert_eq!(parses, 1 + 2 * 6 + 2, "the strict parse, six nulls each tried alone with and without, the check and the result");
         // A null array item the type refuses is not removed, so the file is refused, not shifted.
         let items = serde_json::json!({"list": [null, {"text": "a"}]});
         assert!(parse_value(items, &mut |v| Ok(serde_json::from_value::<S>(v)?)).is_err());
@@ -570,6 +616,29 @@ mod tests {
         let mut defaults = TaskSettings::default();
         defaults.image_settings.get_or_insert_with(Default::default).image_jpeg_quality = 42;
         assert_eq!(task.resolved(&defaults).image().image_jpeg_quality, 42);
+    }
+
+    /// Hundreds of refused `null`s cost two parses of the whole file, not one per `null`.
+    #[test]
+    fn many_refused_nulls_cost_two_whole_parses() {
+        let hotkey = serde_json::json!({"HotkeyInfo": {"Hotkey": "PrintScreen, Control", "Win": false},
+            "TaskSettings": {"Description": null, "Job": "RectangleRegion", "ImageSettings": null}});
+        let json = serde_json::json!({"Hotkeys": vec![hotkey; 500]});
+        let size = json.to_string().len();
+        let (mut whole, mut small) = (0, 0);
+        let hotkeys: HotkeysConfig = parse_value(json, &mut |v| {
+            if v.to_string().len() * 10 > size {
+                whole += 1;
+            } else {
+                small += 1;
+            }
+            Ok(serde_json::from_value(v)?)
+        })
+        .unwrap();
+        assert_eq!(hotkeys.hotkeys.len(), 500);
+        assert!(hotkeys.hotkeys.iter().all(|h| h.task_settings.image_settings.is_none()));
+        assert_eq!(whole, 3, "the strict parse, the check and the result");
+        assert_eq!(small, 2 * 1000);
     }
 
     #[test]
