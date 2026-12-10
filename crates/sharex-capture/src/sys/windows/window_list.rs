@@ -108,10 +108,10 @@ unsafe extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
     }
     if let Some(client) = client_rect(hwnd) {
         if !same_as_window(&client, &bounds) {
-            state.out.push(WindowInfo { title: title.clone(), app_name: String::new(), pid: window_pid, bounds: client, handle: hwnd as u64 });
+            state.out.push(WindowInfo { title: title.clone(), app_name: String::new(), pid: window_pid, bounds: client, handle: hwnd as u64, control: false });
         }
     }
-    state.out.push(WindowInfo { title, app_name: String::new(), pid: window_pid, bounds, handle: hwnd as u64 });
+    state.out.push(WindowInfo { title, app_name: String::new(), pid: window_pid, bounds, handle: hwnd as u64, control: false });
     1
 }
 
@@ -129,7 +129,7 @@ unsafe extern "system" fn enum_control(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     unsafe { GetWindowRect(hwnd, &mut r) };
     if let Some(bounds) = rect(r).intersect(&state.clip) {
-        state.out.push(WindowInfo { title: text(hwnd), app_name: String::new(), pid: state.pid, bounds, handle: hwnd as u64 });
+        state.out.push(WindowInfo { title: text(hwnd), app_name: String::new(), pid: state.pid, bounds, handle: hwnd as u64, control: true });
     }
     1
 }
@@ -172,7 +172,7 @@ pub fn foreground_window() -> Option<(WindowInfo, PixelRect)> {
     let bounds = window_rect(hwnd);
     let client = client_rect(hwnd).unwrap_or(bounds);
     let window_pid = pid(hwnd);
-    Some((WindowInfo { title: text(hwnd), app_name: process_name(window_pid), pid: window_pid, bounds, handle: hwnd as u64 }, client))
+    Some((WindowInfo { title: text(hwnd), app_name: process_name(window_pid), pid: window_pid, bounds, handle: hwnd as u64, control: false }, client))
 }
 
 /// The pointer position in desktop pixels.
@@ -198,7 +198,7 @@ pub fn window_info(handle: u64) -> Option<(WindowInfo, PixelRect)> {
     let bounds = window_rect(hwnd);
     let client = client_rect(hwnd).unwrap_or(bounds);
     let window_pid = pid(hwnd);
-    Some((WindowInfo { title: text(hwnd), app_name: process_name(window_pid), pid: window_pid, bounds, handle }, client))
+    Some((WindowInfo { title: text(hwnd), app_name: process_name(window_pid), pid: window_pid, bounds, handle, control: false }, client))
 }
 
 /// `NativeMethods.SetTaskbarVisibilityIfIntersect(false, rect)`: hides the taskbar (`Shell_TrayWnd`) when it overlaps
@@ -294,7 +294,7 @@ unsafe extern "system" fn enum_visible(hwnd: HWND, lparam: LPARAM) -> BOOL {
     if cloaked != 0 || title.is_empty() || class.eq_ignore_ascii_case("Progman") || class.eq_ignore_ascii_case("Button") || bounds.width == 0 || bounds.height == 0 {
         return 1;
     }
-    out.push(WindowInfo { title, app_name: String::new(), pid: pid(hwnd), bounds, handle: hwnd as u64 });
+    out.push(WindowInfo { title, app_name: String::new(), pid: pid(hwnd), bounds, handle: hwnd as u64, control: false });
     1
 }
 
