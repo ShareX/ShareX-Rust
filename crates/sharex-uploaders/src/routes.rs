@@ -1173,9 +1173,13 @@ pub fn upload_resolved_with_secrets(
             }
             if let Some(svc) = UploaderService::from_identifier(uploader) {
                 let mut result = crate::upload_to_service(job, &instance_cfg, svc, data, file_name, interaction);
-                // The instance's account is not the built-in one in `config`: its token lives in the secret store and
-                // `refresh_before_upload` stored it already, so nothing goes back for the caller to store (#1799).
-                result.refreshed_oauth = None;
+                // A sealed instance's account is its own: its token lives in the secret store, where
+                // `refresh_before_upload` stored it, so nothing goes back to the built-in account (D267). An unsealed
+                // instance uploads with the built-in account's token, which the caller stores as for a built-in
+                // upload (#1799).
+                if inst.secret_ref.is_some() {
+                    result.refreshed_oauth = None;
+                }
                 if let Some(w) = refresh_warning {
                     // A successful upload must stay a success (the CLI treats any error text as a failure and would
                     // lose the URL), so the warning is only shown with an upload that failed anyway.
