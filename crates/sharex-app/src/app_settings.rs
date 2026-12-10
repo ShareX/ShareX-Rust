@@ -675,7 +675,7 @@ pub fn pages(cx: &App) -> Vec<Page> {
                     tr(m::ApplicationSettingsWindow_AdvancedImage),
                     vec![
                         other_check(m::ApplicationSettingsWindow_RotateImageByExifOrientationData, "RotateImageByExifOrientationData", true),
-                        // Nothing to strip (#1765, D255): our PNG encoder writes no gAMA, cHRM, sRGB or iCCP chunk,
+                        // Nothing to strip (#1765, D259): our PNG encoder writes no gAMA, cHRM, sRGB or iCCP chunk,
                         // so every PNG is what C# saves with this on.
                         other_check(m::ApplicationSettingsWindow_PNGStripColorSpaceInformation, "PNGStripColorSpaceInformation", false),
                     ],
