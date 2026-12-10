@@ -2520,6 +2520,27 @@ fn index_or_first(index: i32, count: usize) -> usize {
 mod tests {
     use super::*;
 
+    /// D251: both Customize toolbar... buttons open the dialog in a window of its own, not over Task settings.
+    #[test]
+    fn customize_toolbar_opens_the_dialog_in_its_own_window() {
+        let dir = std::env::temp_dir().join(format!(
+            "sharex-toolbar-window-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+        ));
+        let state = AppState::load(sharex_core::paths::AppPaths { personal_folder: dir, portable: false, sandbox: true });
+        let (platform, opened_titles) = crate::sys::test_platform::SilentStartupPlatform::new();
+        sharex_ui::launch::run_on(gpui::Application::with_platform(platform), move |cx| {
+            cx.set_global(state);
+            crate::theme::apply(cx);
+            sharex_l10n::set_language("en");
+            open_region_toolbar_editor(Target::Default, cx);
+            open_editor_toolbar_editor(Target::Default, cx);
+        });
+        let title = tr(sharex_l10n::image_editor::ToolbarCustomizationDialogView_CustomizeToolbar);
+        assert_eq!(opened_titles.borrow().iter().filter(|t| t.as_str() == title).count(), 2, "{:?}", opened_titles.borrow());
+    }
+
     /// D172: the picker's Ctrl+click format row names Cmd where the picker takes Cmd+click, and only in English.
     #[test]
     fn the_picker_format_row_names_cmd_on_macos() {

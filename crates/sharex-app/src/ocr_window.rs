@@ -53,10 +53,36 @@ pub type OnClosed = Box<dyn FnOnce(String, &mut App)>;
 
 /// `TaskHelpers.OCRImage()`: Region Capture with the task's settings, then OCR on the selection.
 pub fn ocr_region(task: TaskSettings, cx: &mut App) {
+    ocr_region_in(task, false, cx);
+}
+
+/// `OCRImage(autoHideMainWindow: !_trayMenu)` from Tools > OCR: with `hide` (the main window's menu) the main window is
+/// hidden, given 250 ms to leave the screen, and shown and activated again once the region is picked or cancelled,
+/// before the OCR window opens. The tray's menu leaves it as it is.
+pub fn ocr_region_from_menu(task: TaskSettings, hide: bool, cx: &mut App) {
+    if !hide {
+        return ocr_region(task, cx);
+    }
+    cx.spawn(async move |cx| {
+        // Hidden from the task, not the click: the main window cannot be updated inside its own menu's click.
+        let hidden = crate::main_window::hide_for_capture_after_frame(cx).await;
+        if hidden {
+            cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+        }
+        cx.update(|cx| ocr_region_in(task, hidden, cx));
+    })
+    .detach();
+}
+
+fn ocr_region_in(task: TaskSettings, restore_main_window: bool, cx: &mut App) {
     let capture_task = task.clone();
     crate::jobs::capture_region_image(
         &capture_task,
         Box::new(move |image, cx| {
+            // `finally { MainWindowIntegration.Activate(); }`: picked, cancelled or failed.
+            if restore_main_window {
+                crate::main_window::restore_after_capture(true, cx);
+            }
             if let Some(image) = image {
                 ocr_image(image, None, task, None, cx);
             }
