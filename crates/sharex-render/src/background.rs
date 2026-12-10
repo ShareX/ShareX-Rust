@@ -589,7 +589,7 @@ mod tests {
     #[test]
     fn the_shadow_falls_ten_image_pixels() {
         // `CanvasShadowOffsetY`, in the output's pixels as C#'s export draws it; the editor draws the same geometry
-        // scaled with the zoom (D255).
+        // scaled with the zoom (D258).
         let s = settings();
         let l = layout(100, 50, (0, 0, 0, 0), &s);
         let sh = shadow(&l, &s).unwrap();
