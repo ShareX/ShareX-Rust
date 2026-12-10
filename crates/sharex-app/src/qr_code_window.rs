@@ -8,7 +8,7 @@ use crate::state::AppState;
 use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, Context, Corners, Entity, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, RenderImage, SharedString, StatefulInteractiveElement,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, RenderImage, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Window,
 };
 use image::RgbaImage;
@@ -16,6 +16,7 @@ use sharex_icons::app as i;
 use sharex_l10n::{tools as t, tr};
 use sharex_theme::{Palette, Rgba8};
 use sharex_tools::qr_code as qr;
+use sharex_ui::escape::{self, Escape};
 use sharex_ui::{fields, hsla, icon, Theme};
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -353,6 +354,25 @@ fn tool_panel(p: &Palette) -> gpui::Div {
     div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(16.0))
 }
 
+/// `OnKeyDown`: a plain Escape that no control used (86dbdb889) closes the window. The window shows nothing over its
+/// content, and a menu or a dialog with the keyboard (`blocked`) keeps the key; the text boxes let it through unless
+/// they use it themselves.
+fn route_key(key: &str, modified: bool, blocked: bool) -> Escape {
+    if modified { Escape::Ignore } else { escape::route(key, blocked, false, false) }
+}
+
+impl QrCodeWindow {
+    fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if window.default_prevented() {
+            return;
+        }
+        if route_key(&e.keystroke.key, e.keystroke.modifiers.modified(), escape::blocked(window, cx)) == Escape::CloseWindow {
+            escape::close_window(window, cx, |_, _| true);
+            cx.stop_propagation();
+        }
+    }
+}
+
 impl Render for QrCodeWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
@@ -476,6 +496,7 @@ impl Render for QrCodeWindow {
             .id("qr-code-window")
             .track_focus(&self.focus)
             .map(sharex_ui::focus::tab_navigation)
+            .on_key_down(cx.listener(Self::on_key_down))
             // Ctrl down or up redraws, so the content box's links show the hand wherever the focus is.
             .on_modifiers_changed(|_, window, _| window.refresh())
             .size_full()
@@ -498,6 +519,17 @@ impl Render for QrCodeWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_escape_closes_the_window_unless_a_menu_or_dialog_has_it() {
+        assert_eq!(route_key("escape", false, false), Escape::CloseWindow);
+        // `e.KeyModifiers == KeyModifiers.None`.
+        assert_eq!(route_key("escape", true, false), Escape::Ignore);
+        assert_eq!(route_key("escape", false, true), Escape::Ignore);
+        for key in ["enter", "space", "a", "f4"] {
+            assert_eq!(route_key(key, false, false), Escape::Ignore, "{key}");
+        }
+    }
 
     #[test]
     fn file_names_come_from_the_text() {
