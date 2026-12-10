@@ -144,10 +144,6 @@ fn check_auth(
     info.bearer_header()
 }
 
-fn without_progress(job: &Job) -> Job {
-    Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None }
-}
-
 /// Lists items inside a Box folder (`Box.GetFilesAsync`).
 pub fn get_files(
     job: &Job,
@@ -273,7 +269,7 @@ pub fn upload_at(
 
     if config.box_share {
         if let Some(oauth) = auth.as_deref() {
-            let meta_job = without_progress(job);
+            let meta_job = job.without_progress();
             if let Some(url) = create_shared_link_at(
                 &meta_job,
                 &mut result.errors,

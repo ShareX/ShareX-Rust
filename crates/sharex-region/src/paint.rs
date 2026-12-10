@@ -94,7 +94,7 @@ pub struct Overlay {
     /// The classic ruler's ticks along the selection's edges.
     pub ticks: Vec<Bounds<Pixels>>,
     pub center_crosshair: Option<Bounds<Pixels>>,
-    /// The pointer for the screen crosshair, and the surface it spans.
+    /// The pointer for the screen crosshair, which spans the whole surface.
     pub screen_crosshair: Option<Point<Pixels>>,
     pub nodes: Vec<Point<Pixels>>,
 }
@@ -276,7 +276,6 @@ impl Frame {
     }
 }
 
-/// `SelectionResizeNode`: a white 15px circle with a soft shadow.
 /// `AccentPalette.GetHaloColor`: black for light accents, white for dark ones.
 pub fn halo_color(accent: Rgba8) -> Rgba8 {
     if accent.luminance() > 0.5 {

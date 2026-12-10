@@ -165,7 +165,7 @@ pub struct EditorView {
     /// Scroll offset into the zoomed content, in logical pixels.
     pub(crate) scroll: Point<f32>,
     tiles: Vec<ImageTile>,
-    tiles_key: usize,
+    tiles_key: sharex_render::ImageKey,
     layers: AnnotationLayers,
     effect_textures: EffectTextures,
     pub(crate) layer_dirty: bool,
@@ -286,7 +286,7 @@ impl EditorView {
             zoom_to_fit_pending,
             scroll: Point::default(),
             tiles: Vec::new(),
-            tiles_key: 0,
+            tiles_key: Default::default(),
             layers: AnnotationLayers::default(),
             effect_textures: EffectTextures::default(),
             layer_dirty: true,
@@ -1418,7 +1418,7 @@ impl EditorView {
     // ----- rendering -----
 
     fn ensure_tiles(&mut self) {
-        let key = Arc::as_ptr(&self.editor.document.image) as usize;
+        let key = sharex_render::ImageKey::of(&self.editor.document.image);
         if key != self.tiles_key {
             self.stale.extend(self.tiles.drain(..).map(|t| t.image));
             self.tiles = surface::tiles(&self.editor.document.image);

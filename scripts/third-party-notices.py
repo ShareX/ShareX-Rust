@@ -163,6 +163,11 @@ def read(path):
         # Older licence files are in Windows-1252, where a copyright holder's accented name is one byte.
         text = data.decode("cp1252", errors="replace")
     text = text.replace("\r\n", "\n").replace("\r", "\n")
+    # A symbolic link that git checked out as a file (Windows without symlink support) holds only its target's
+    # relative path; the notice is the file it points to.
+    target = text.strip()
+    if "\n" not in target and target.startswith("..") and (path.parent / target).is_file():
+        return read(path.parent / target)
     return "\n".join(line.rstrip() for line in text.split("\n")).strip("\n")
 
 

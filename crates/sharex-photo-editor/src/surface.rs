@@ -247,12 +247,32 @@ impl Mask {
 
     /// The mask as an alpha-only pixmap (`(0, 0, 0, value)`), which is how Skia draws an `Alpha8` bitmap with a
     /// default paint.
+    #[cfg(test)]
     pub(crate) fn to_alpha_pixmap(&self) -> Pixmap {
         let mut pixmap = new_pixmap(self.width(), self.height());
         for (px, &v) in pixmap.data_mut().chunks_exact_mut(4).zip(self.0.data.iter()) {
             px[3] = v;
         }
         pixmap
+    }
+
+    /// The part of [`Mask::to_alpha_pixmap`] inside `area`, and where it lands in an `area`-sized pixmap: drawing it
+    /// there is drawing the whole mask at `(-area.left, -area.top)`, without making a document-sized pixmap for it.
+    pub(crate) fn to_alpha_pixmap_in(&self, area: RectI) -> Option<(Pixmap, i32, i32)> {
+        let mut r = area;
+        r.intersect(RectI::new(0, 0, self.width(), self.height()));
+        if r.width() <= 0 || r.height() <= 0 {
+            return None;
+        }
+        let mut pixmap = new_pixmap(r.width(), r.height());
+        let (w, row_len) = (self.width() as usize, r.width() as usize);
+        for (y, dst) in pixmap.data_mut().chunks_exact_mut(row_len * 4).enumerate() {
+            let start = (r.top as usize + y) * w + r.left as usize;
+            for (px, &v) in dst.chunks_exact_mut(4).zip(&self.0.data[start..start + row_len]) {
+                px[3] = v;
+            }
+        }
+        Some((pixmap, r.left - area.left, r.top - area.top))
     }
 
     /// `ImageOps.ToMask`: alpha, or straight luminance times alpha, of every pixel.
@@ -357,5 +377,30 @@ pub(crate) fn copy_into(target: &mut Pixmap, source: &Pixmap, dx: i32, dy: i32) 
         let s = (sy * sw + (x0 - dx)) as usize * 4;
         let n = (x1 - x0) as usize * 4;
         target.data_mut()[t..t + n].copy_from_slice(&source.data()[s..s + n]);
+    }
+}
+
+#[cfg(test)]
+mod alpha_tests {
+    use super::*;
+    use crate::skia::{draw, SkBlend};
+
+    #[test]
+    fn masking_an_area_matches_masking_with_the_whole_mask() {
+        let mask = Mask::from_data(6, 5, (0..30).map(|i| (i * 37 % 256) as u8).collect());
+        let fill = |w: i32, h: i32| {
+            let mut p = new_pixmap(w, h);
+            p.data_mut().fill(200);
+            p
+        };
+        for area in [RectI::new(1, 1, 4, 3), RectI::new(-2, 3, 3, 8), RectI::new(0, 0, 6, 5)] {
+            let mut whole = fill(area.width(), area.height());
+            draw(&mut whole, &mask.to_alpha_pixmap(), -area.left, -area.top, SkBlend::DstIn, 255);
+            let mut part = fill(area.width(), area.height());
+            if let Some((alpha, x, y)) = mask.to_alpha_pixmap_in(area) {
+                draw(&mut part, &alpha, x, y, SkBlend::DstIn, 255);
+            }
+            assert_eq!(whole.data(), part.data(), "{area:?}");
+        }
     }
 }

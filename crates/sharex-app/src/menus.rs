@@ -702,14 +702,16 @@ fn with_target_settings(
 /// The pure model in `destination_menu_model` is built from the default task settings and mapped onto
 /// flyout entries here.
 fn destinations_menu(cx: &App) -> Vec<FlyoutEntry> {
-    destination_entries(cx, &DestinationBinding::defaults(), true)
+    destination_entries(cx, &DestinationBinding::defaults(), true, true)
 }
 
 /// The Destinations menu bound to `binding`'s task settings. `with_settings_item` appends the separator and
 /// "Destination settings..." (the tray's menu has it; the Task page's `Destinations...` menu does not).
-pub fn destination_entries(cx: &App, binding: &DestinationBinding, with_settings_item: bool) -> Vec<FlyoutEntry> {
+/// `accent_text` draws each category's selected destination in the accent color (the tray's menu does; the
+/// Task page's `Destinations...` menu shows the category headers as plain menu text).
+pub fn destination_entries(cx: &App, binding: &DestinationBinding, with_settings_item: bool, accent_text: bool) -> Vec<FlyoutEntry> {
     let model = destinations_menu_model(&(binding.read)(cx));
-    let mut items: Vec<FlyoutEntry> = model.sections.iter().map(|s| section_entry(binding, s)).collect();
+    let mut items: Vec<FlyoutEntry> = model.sections.iter().map(|s| section_entry(binding, s, accent_text)).collect();
     if with_settings_item {
         items.push(FlyoutEntry::Separator);
         items.push(FlyoutEntry::item(model.settings_item, i::DESTINATION_SETTINGS, |cx| crate::destination_settings::open(cx)));
@@ -720,15 +722,19 @@ pub fn destination_entries(cx: &App, binding: &DestinationBinding, with_settings
 /// One category submenu. The header and accent text are fixed when the Destinations menu is built; the
 /// submenu's items are re-read from the state when it opens, and the nested "File uploader" children from
 /// that same moment, matching the menu's behaviour before the model existed.
-fn section_entry(binding: &DestinationBinding, section: &DestinationSection) -> FlyoutEntry {
+fn section_entry(binding: &DestinationBinding, section: &DestinationSection, accent_text: bool) -> FlyoutEntry {
     let kind = section.kind;
     let binding = binding.clone();
-    FlyoutEntry::parent(section.header.clone(), section_icon(kind), move |cx| {
+    let entry = FlyoutEntry::parent(section.header.clone(), section_icon(kind), move |cx| {
         let model = destinations_menu_model(&(binding.read)(cx));
         let Some(current) = model.sections.iter().find(|s| s.kind == kind) else { return Vec::new() };
         current.items.iter().map(|item| item_entry(&binding, kind, item)).collect()
-    })
-    .accent_text(section.accent.clone())
+    });
+    if accent_text {
+        entry.accent_text(section.accent.clone())
+    } else {
+        entry
+    }
 }
 
 /// One destination: a radio item that writes its value back to the bound task settings. "File uploader"
@@ -953,6 +959,52 @@ mod tests {
 
             let starts = OCR_STARTS.with(|s| s.borrow_mut().take());
             assert_eq!(starts, Some(vec![true, false]));
+        });
+    }
+
+    #[test]
+    fn destination_headers_keep_the_accent_in_the_tray_and_are_plain_on_the_task_page() {
+        // The tray's Destinations menu draws each category's selected destination in the accent color; the
+        // Task page's `Destinations...` menu shows the same headers as plain text.
+        let state = test_state(false);
+        let (platform, _) = crate::sys::test_platform::SilentStartupPlatform::new();
+        sharex_ui::launch::run_on(gpui::Application::with_platform(platform), move |cx| {
+            cx.set_global(state);
+            crate::theme::apply(cx);
+            sharex_l10n::set_language("en");
+            let binding = DestinationBinding::defaults();
+
+            let categories = |items: Vec<FlyoutEntry>| -> Vec<sharex_ui::flyout::FlyoutItem> {
+                items
+                    .into_iter()
+                    .filter_map(|e| match e {
+                        FlyoutEntry::Item(i) if i.children.is_some() => Some(i),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let tray = destination_entries(cx, &binding, true, true);
+            let task = destination_entries(cx, &binding, false, false);
+            // The settings row is the only entry with its icon and no children, so the icon identifies it.
+            let is_settings_row = |e: &FlyoutEntry| {
+                matches!(e, FlyoutEntry::Item(item) if item.children.is_none()
+                    && matches!(&item.icon, sharex_ui::flyout::EntryIcon::Key(k) if *k == i::DESTINATION_SETTINGS))
+            };
+            let tray_has_settings = tray.iter().any(is_settings_row);
+            let task_has_settings = task.iter().any(is_settings_row);
+            let tray = categories(tray);
+            let task = categories(task);
+
+            assert!(!tray.is_empty(), "the tray's Destinations menu has category submenus");
+            assert_eq!(tray.len(), task.len(), "both menus list the same categories");
+            assert!(tray_has_settings, "the tray's menu keeps Destination settings...");
+            assert!(!task_has_settings, "the Task page's menu has no Destination settings item");
+            for (t, k) in tray.iter().zip(&task) {
+                assert_eq!(t.label, k.label, "the header text is the same in both menus");
+                let accent = t.accent_text.as_ref().map(|a| a.to_string()).unwrap_or_default();
+                assert!(!accent.is_empty(), "tray header {:?} has accent text", t.label.to_string());
+                assert!(k.accent_text.is_none(), "Task page header {:?} is plain text", k.label.to_string());
+            }
         });
     }
 

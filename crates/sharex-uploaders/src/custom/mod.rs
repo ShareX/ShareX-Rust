@@ -615,20 +615,23 @@ impl CustomUploaderItem {
     }
 }
 
+/// `Replace(from, to, StringComparison.OrdinalIgnoreCase)` for the ASCII placeholders it is used with. ASCII
+/// lowercasing keeps every byte where it was, so the positions found in the lowered text hold in `text` whatever
+/// else the body holds (a full lowercase changes `İ`'s length, which made this skip the placeholders).
 fn replace_ignore_case(text: &str, from: &str, to: &str) -> String {
-    let lower = text.to_lowercase();
-    let from_lower = from.to_lowercase();
-    if from.is_empty() || lower.len() != text.len() {
-        return text.replace(from, to);
+    if from.is_empty() {
+        return text.to_string();
     }
-    let mut out = String::new();
-    let mut i = 0;
-    while let Some(p) = lower[i..].find(&from_lower) {
-        out.push_str(&text[i..i + p]);
+    let lower = text.to_ascii_lowercase();
+    let from_lower = from.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for (at, _) in lower.match_indices(&from_lower) {
+        out.push_str(&text[last..at]);
         out.push_str(to);
-        i += p + from.len();
+        last = at + from_lower.len();
     }
-    out.push_str(&text[i..]);
+    out.push_str(&text[last..]);
     out
 }
 
@@ -659,6 +662,13 @@ fn migrate_old_syntax(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn placeholders_are_replaced_in_any_case_beside_any_text() {
+        assert_eq!(replace_ignore_case("İstanbul {Input} {INPUT}", "{input}", "x"), "İstanbul x x");
+        assert_eq!(replace_ignore_case("ß{input}ß", "{input}", "y"), "ßyß");
+        assert_eq!(replace_ignore_case("none", "", "z"), "none");
+    }
 
     #[test]
     fn sxcu() {

@@ -125,10 +125,10 @@ pub enum Outcome {
     Cancelled,
 }
 
+/// `TrimAsync`'s same-file guard: `Path.GetFullPath` of both compared ignoring case on every system, or the same
+/// file reached another way. A trim over its own source would delete the source when the result replaces it.
 fn same_file(a: &Path, b: &Path) -> bool {
-    let full = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    let (a, b) = (full(a), full(b));
-    if cfg!(windows) { a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase() } else { a == b }
+    crate::animated_gif_trimmer::same_path(a, b)
 }
 
 /// Checks a trim before FFmpeg runs (`TrimAsync`'s guards).
@@ -267,6 +267,15 @@ fn run(ffmpeg: &Path, args: &[String], length: f64, cancel: &AtomicBool, progres
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_source_reached_through_a_parent_folder_or_another_case_is_refused() {
+        let dir = std::env::temp_dir().join(format!("sharex-trim-same-{}", std::process::id()));
+        let source = dir.join("a.mp4");
+        for output in [dir.join("x").join("..").join("a.mp4"), dir.join("A.MP4"), dir.join(".").join("a.mp4")] {
+            assert_eq!(check(&source, &output, 0.0, 1.0, 2.0, false), Err(TrimError::SourceOverwrite), "{}", output.display());
+        }
+    }
 
     #[test]
     fn timestamps_drop_trailing_zeros() {

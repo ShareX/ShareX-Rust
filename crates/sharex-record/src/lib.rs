@@ -537,10 +537,6 @@ impl FakeRecorder {
         &self.options
     }
 
-    pub fn is_prepared(&self) -> bool {
-        self.prepared
-    }
-
     pub fn stop_requested(&self) -> bool {
         self.stop_requested.load(Ordering::Acquire)
     }

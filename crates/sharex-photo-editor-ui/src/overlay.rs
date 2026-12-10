@@ -202,7 +202,7 @@ pub fn paint(items: &[OverlayItem], origin: Point<Pixels>, accent: Rgba8, window
                 let pen = pen(p, accent);
                 let outer = circle_points(*center, radius + 1.0);
                 if let Some(f) = fill {
-                    fill_polygons(&[outer.clone()], origin, fill_color(f, accent), window);
+                    fill_polygons(std::slice::from_ref(&outer), origin, fill_color(f, accent), window);
                 }
                 stroke(&outer, origin, 1.0, halo(pen.color), window);
                 stroke_pen(&circle_points(*center, *radius), origin, pen, window);

@@ -461,7 +461,7 @@ fn upload_multipart(
 ) -> bool {
     let min_for_count = data.len().div_ceil(MAXIMUM_PART_COUNT);
     let part_size = default_part_size.max(min_for_count).max(1);
-    let meta_job = Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None };
+    let meta_job = job.without_progress();
 
     // 1. Initiate multipart upload (`POST ?uploads=`).
     let empty_hash = payload_hash(settings, b"");
