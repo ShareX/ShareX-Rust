@@ -5,7 +5,7 @@
 //!
 //! The version each fixture carries: `ApplicationConfig.json`, `HotkeysConfig.json` and
 //! `UploadersConfig.accounts.json` carry `ApplicationVersion` 18.0.1, `UploadersConfig.json`
-//! carries 22.4.0 (the port's own `SHAREX_VERSION`, and the one fixture without a BOM), and
+//! carries 22.5.0 (the port's own `SHAREX_VERSION`, and the one fixture without a BOM), and
 //! `Hosted.sxcu` has no `ApplicationVersion` field at all — its `Version` field says 18.0.0.
 //!
 //! Each fixture is saved through the writer that produces its file, called directly:
@@ -14,7 +14,7 @@
 //! `SettingsBase.Save` stamps the saving app's version), and `CustomUploaderItem::to_json` for
 //! the `.sxcu` file. For the first two that is one layer below the app's own save:
 //! `AppState::save` (crates/sharex-app/src/state.rs) calls `settings::save` only after stamping
-//! `ApplicationVersion` to 22.4.0 on both configs and running `task_settings.cleanup()` on every
+//! `ApplicationVersion` to 22.5.0 on both configs and running `task_settings.cleanup()` on every
 //! hotkey — the app stamps the version on save as C# `SettingsBase.Save` does
 //! (legacy/ShareX.HelpersLib/Settings/SettingsBase.cs, line 88). So what these tests pin is the
 //! writer's output, not the bytes a full app save would leave in the folder.
@@ -53,7 +53,7 @@ use sharex_uploaders::UploadersConfig;
 use super::config_roundtrip::{APPLICATION_CONFIG, HOTKEYS_CONFIG, SXCU, UPLOADERS_ACCOUNTS};
 
 /// The one fixture `config_roundtrip` holds no constant for (its test there reads the file
-/// inline): BOM-less, and already carrying 22.4.0.
+/// inline): BOM-less, and already carrying 22.5.0.
 const UPLOADERS_CONFIG: &str = include_str!("../fixtures/UploadersConfig.json");
 
 /// Stands in a first-difference report for the side that has no line there.
@@ -70,7 +70,7 @@ fn fixture_bytes(text: &str) -> Vec<u8> {
 
 /// Saves `value` through `settings::save`, the writer `AppState::save` calls for
 /// `ApplicationConfig` and `HotkeysConfig`, and returns the bytes it wrote to disk. What
-/// `AppState::save` does before that call — stamping `ApplicationVersion` to 22.4.0 on the config
+/// `AppState::save` does before that call — stamping `ApplicationVersion` to 22.5.0 on the config
 /// and running `task_settings.cleanup()` on the hotkeys — is skipped here, so the bytes are the
 /// writer's alone.
 fn settings_save_bytes<T: serde::Serialize>(name: &str, value: &T) -> Vec<u8> {
@@ -87,7 +87,7 @@ fn settings_save_bytes<T: serde::Serialize>(name: &str, value: &T) -> Vec<u8> {
 /// Saves `config` through `UploadersConfig::save`, the writer `AppState::save` calls for the
 /// uploaders files, and returns the bytes it wrote to disk. The writer stamps `ApplicationVersion`
 /// with the port's version itself (as C# `SettingsBase.Save` does), so the saved bytes carry
-/// 22.4.0 whatever the fixture said.
+/// 22.5.0 whatever the fixture said.
 fn uploaders_save_bytes(name: &str, config: &mut UploadersConfig) -> Vec<u8> {
     let path = std::env::temp_dir().join(format!(
         "sharex-uploaders-byte-{}-{name}",
@@ -265,7 +265,7 @@ fn byte_roundtrip_hotkeys_config() {
     let actual = settings_save_bytes("hotkeys-config", &config);
     // Byte-identical after the BOM strip: field order, 2-space indent, nulls, numbers and no
     // trailing newline all match what C# Newtonsoft wrote — for `settings::save` on the loaded
-    // struct only. The app's save (`AppState::save`) stamps `ApplicationVersion` to 22.4.0 on the
+    // struct only. The app's save (`AppState::save`) stamps `ApplicationVersion` to 22.5.0 on the
     // config and runs `task_settings.cleanup()` on every hotkey before calling `settings::save`,
     // as C# `SettingsBase.Save` stamps the version, so the file the app writes differs in at
     // least the version line.
@@ -305,7 +305,7 @@ fn byte_roundtrip_uploaders_config_accounts() {
     let actual = uploaders_save_bytes("uploaders-accounts", &mut config);
     // Not byte-identical: the same whole-file key order difference as `UploadersConfig.json`
     // (277 of 350 lines), plus one value change: `UploadersConfig::save` rewrites
-    // `ApplicationVersion` from the fixture's `18.0.1` to this port's `22.4.0`, exactly as C#
+    // `ApplicationVersion` from the fixture's `18.0.1` to this port's `22.5.0`, exactly as C#
     // `SettingsBase.Save` stamps the saving app's version, so that line is churn C# itself
     // produces on save. The OAuth secrets and tokens stay inline (the legacy-file guard). That
     // one line is pinned exactly on both sides and dropped from the line comparison, which then
@@ -328,7 +328,7 @@ fn byte_roundtrip_uploaders_config_accounts() {
     );
     assert_eq!(
         take_application_version_line(&mut written),
-        r#"  "ApplicationVersion": "22.4.0","#,
+        format!(r#"  "ApplicationVersion": "{}","#, sharex_core::settings::SHAREX_VERSION),
         "the written file's ApplicationVersion line"
     );
     assert_same_lines_reordered("UploadersConfig.accounts.json", fixture, written);

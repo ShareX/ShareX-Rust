@@ -658,7 +658,7 @@ impl Pages {
                     Row::combo(
                         tr(m::TaskSettingsWindow_PNGFilter),
                         filter_options,
-                        move |cx| png_filter_index(t.shown(cx).image().image_png_filter.name()),
+                        move |cx| png_filter_index(&t.shown(cx).image().image_png_filter.name().unwrap_or_default()),
                         move |idx, cx| {
                             if let Some((name, _)) = PNG_FILTER_ENTRIES.get(idx) {
                                 t.set("ImageSettings.ImagePNGFilter", Value::String((*name).to_string()), cx);
@@ -3024,6 +3024,10 @@ mod tests {
         assert_eq!(png_filter_index("Avg"), 4);
         assert_eq!(png_filter_index("Paeth"), 5);
         assert_eq!(png_filter_index("Unknown"), 0);
+        // As C#'s `ObjectCombo`: a value none of the entries equals (a hand-edited combination, `NoFilters`) shows the
+        // first one, Automatic, without being written back.
+        assert_eq!(png_filter_index(&sharex_core::SKPngEncoderFilterFlags::from_bits(192).name().unwrap()), 0);
+        assert_eq!(png_filter_index(&sharex_core::SKPngEncoderFilterFlags::NoFilters.name().unwrap()), 0);
 
         assert_eq!(JPEG_SUBSAMPLING_ENTRIES.len(), 3);
         assert_eq!(jpeg_subsampling_index("Downsample420"), 0);
