@@ -59,7 +59,7 @@ pub struct Renderer {
     blurred: HashMap<u32, Arc<Pixmap>>,
     regions: HashMap<(Uuid, u64), Arc<(Pixmap, IntRect)>>,
     /// Pixmaps of image annotations, by image identity.
-    images: HashMap<usize, Arc<Pixmap>>,
+    images: HashMap<ImageKey, Arc<Pixmap>>,
     /// Emoji stickers, by code points and drawn size in device pixels.
     emoji: HashMap<(String, u32), Arc<Pixmap>>,
     /// The annotation being drawn, moved or resized: its effect is drawn from a whole-image copy.
@@ -621,7 +621,7 @@ impl Renderer {
                 draw_text(target, transform, a.stroke_color, style.color);
             }
             Kind::Image { image, .. } => {
-                let key = Arc::as_ptr(&image.0) as usize;
+                let key = ImageKey::of(&image.0);
                 let pixmap = self
                     .images
                     .entry(key)
@@ -673,11 +673,11 @@ impl Renderer {
     pub fn retain(&mut self, document: &Document) {
         let ids: std::collections::HashSet<Uuid> = document.annotations.iter().map(|a| a.id).collect();
         self.regions.retain(|(id, _), _| ids.contains(id));
-        let images: std::collections::HashSet<usize> = document
+        let images: std::collections::HashSet<ImageKey> = document
             .annotations
             .iter()
             .filter_map(|a| match &a.kind {
-                Kind::Image { image, .. } => Some(Arc::as_ptr(&image.0) as usize),
+                Kind::Image { image, .. } => Some(ImageKey::of(&image.0)),
                 _ => None,
             })
             .collect();
