@@ -15,11 +15,6 @@ pub const PASTE_OFFSET: f32 = 20.0;
 /// The annotation clipboard, shared by every editor of the process (`EditorView._clipboardAnnotation`).
 static CLIPBOARD: Mutex<Option<Annotation>> = Mutex::new(None);
 
-/// Whether an annotation was copied or cut.
-pub fn has_clipboard_annotation() -> bool {
-    CLIPBOARD.lock().map(|c| c.is_some()).unwrap_or(false)
-}
-
 /// Drags shorter than this in both directions do not pick a Cut out direction yet.
 const CUT_OUT_DIRECTION_THRESHOLD: f32 = 15.0;
 /// The square shown at the start point before a direction is picked.

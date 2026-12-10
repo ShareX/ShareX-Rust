@@ -23,7 +23,7 @@ use shapes::{outline, region_path, step_path, Figure};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tiny_skia::{
-    Color, FillRule, FilterQuality, Mask, Paint, Path, Pattern, Pixmap, Shader, SpreadMode, Transform,
+    Color, FillRule, FilterQuality, Mask, Paint, Path, Pattern, Pixmap, SpreadMode, Transform,
 };
 use uuid::Uuid;
 
@@ -950,9 +950,6 @@ fn figures_bounds(figures: &[Figure]) -> Option<tiny_skia::Rect> {
         tiny_skia::Rect::from_ltrb(a.left().min(b.left()), a.top().min(b.top()), a.right().max(b.right()), a.bottom().max(b.bottom())).unwrap_or(a)
     })
 }
-
-#[allow(dead_code)]
-fn unused(_: Mask, _: Shader, _: Rect) {}
 
 #[cfg(test)]
 mod tests {
