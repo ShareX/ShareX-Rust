@@ -110,7 +110,7 @@ impl S3Storage {
         let job = Job::default();
         for key in keys {
             if let Err(e) = s3::delete_object(&job, &self.settings, key) {
-                log::warn!("S3 rename: the copy {key} could not be removed: {}", e.lines().next().unwrap_or(""));
+                log::warn!("S3 rename: the copy {key} could not be removed: {}", crate::http::log_line(&e));
             }
         }
     }
