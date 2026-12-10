@@ -408,7 +408,15 @@ fn face_fingerprint(mut tables: Vec<(u32, Option<&[u8]>)>) -> Option<u64> {
 
 fn face_bytes(id: fontdb::ID) -> Option<FaceBytes> {
     static CACHE: OnceLock<Mutex<FaceByteCache<FaceSourceKey>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(FaceByteCache::new(MAX_FACE_CACHE_ENTRIES, MAX_FACE_CACHE_BYTES, MAX_FACE_CACHE_SINGLE_BYTES)));
+    face_bytes_in(CACHE.get_or_init(|| Mutex::new(new_face_byte_cache())), id)
+}
+
+fn new_face_byte_cache() -> FaceByteCache<FaceSourceKey> {
+    FaceByteCache::new(MAX_FACE_CACHE_ENTRIES, MAX_FACE_CACHE_BYTES, MAX_FACE_CACHE_SINGLE_BYTES)
+}
+
+/// [`face_bytes`] through the given cache.
+fn face_bytes_in(cache: &Mutex<FaceByteCache<FaceSourceKey>>, id: fontdb::ID) -> Option<FaceBytes> {
     let (source_key, index) = face_source_info(id)?;
     if let Some(bytes) = cache.lock().unwrap().get(&source_key) {
         return Some((bytes, index));
@@ -1319,9 +1327,11 @@ mod tests {
             .filter(|(len, _)| *len <= MAX_FACE_CACHE_SINGLE_BYTES)
             .min_by_key(|(len, _)| *len)
             .map(|(_, faces)| faces);
+        // A cache of its own: other tests share the static one and could evict the file between the two calls (#1800).
+        let cache = Mutex::new(new_face_byte_cache());
         if let Some(faces) = collection {
-            let (first_bytes, first_index) = face_bytes(faces[0].0).expect("first collection face bytes");
-            let (second_bytes, second_index) = face_bytes(faces[1].0).expect("second collection face bytes");
+            let (first_bytes, first_index) = face_bytes_in(&cache, faces[0].0).expect("first collection face bytes");
+            let (second_bytes, second_index) = face_bytes_in(&cache, faces[1].0).expect("second collection face bytes");
             assert_ne!(first_index, second_index);
             assert!(Arc::ptr_eq(&first_bytes, &second_bytes));
         }
