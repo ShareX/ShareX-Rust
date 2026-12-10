@@ -624,13 +624,20 @@ impl HistoryView {
         self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
     }
 
+    /// Selects every item, or in Image history every card loaded so far (`_loadedEntries`), so Delete and the copy
+    /// actions never reach cards that are not shown yet.
     fn select_all(&mut self, cx: &mut Context<Self>) {
-        self.selection = self.filtered.iter().map(|&i| self.items[i].id).collect();
+        let shown = self.grid.as_ref().map_or(self.filtered.len(), |g| g.loaded_count.min(self.filtered.len()));
+        self.selection = self.filtered[..shown].iter().map(|&i| self.items[i].id).collect();
         cx.notify();
     }
 
-    /// Shows the primary item's image: the local file, or a remote image URL (`UpdatePreviewAsync`).
+    /// Shows the primary item's image: the local file, or a remote image URL (`UpdatePreviewAsync`). Image history
+    /// has no preview pane, so it decodes nothing.
     fn update_preview(&mut self, cx: &mut Context<Self>) {
+        if self.grid.is_some() {
+            return;
+        }
         let item = self.primary_item().cloned();
         let id = item.as_ref().map(|i| i.id);
         if id == self.preview.id && (self.preview.image.is_some() || self.preview.loading.is_some()) {
@@ -690,8 +697,9 @@ impl HistoryView {
     }
 
     pub(crate) fn delete_items(&mut self, ids: Vec<i64>, delete_files: bool, cx: &mut Context<Self>) {
+        let set: std::collections::HashSet<i64> = ids.iter().copied().collect();
         if delete_files {
-            for item in self.items.iter().filter(|i| ids.contains(&i.id)) {
+            for item in self.items.iter().filter(|i| set.contains(&i.id)) {
                 if file_exists(&item.file_path) {
                     if let Err(e) = std::fs::remove_file(&item.file_path) {
                         log::error!("cannot delete {}: {e}", item.file_path);
@@ -702,7 +710,7 @@ impl HistoryView {
         if let Err(e) = History::open(&self.db_path).and_then(|mut h| h.delete(&ids)) {
             log::error!("deleting from the history failed: {e:#}");
         }
-        self.items.retain(|i| !ids.contains(&i.id));
+        self.items.retain(|i| !set.contains(&i.id));
         self.process_names = sharex_history::filter::process_names(&self.items);
         self.apply_filter(cx);
     }
@@ -1037,11 +1045,11 @@ impl HistoryView {
                 self.move_cursor(if self.cursor.is_some() { row + 1 } else { 0 }, m.shift, cx);
                 true
             }
-            "pageup" => {
+            "pageup" if self.grid.is_none() => {
                 self.move_cursor(row.saturating_sub(page), m.shift, cx);
                 true
             }
-            "pagedown" => {
+            "pagedown" if self.grid.is_none() => {
                 self.move_cursor(row + page, m.shift, cx);
                 true
             }
