@@ -935,6 +935,45 @@ mod tests {
     }
 
     #[test]
+    fn the_row_is_measured_as_its_slots_and_the_gaps_between_them() {
+        // File (54), a spacer of 0 (17), Select (40) and Rectangle (40), with 1px between neighbours.
+        let slots = [Slot::Item("File".into()), Slot::Spacer { width: 0, line: true }, Slot::Item("Select".into()), Slot::Item("Rectangle".into())];
+        assert_eq!(row_width(&slots), 54.0 + 17.0 + 40.0 + 40.0 + 3.0);
+        // The default editor toolbar: 25 items, with a spacer before Select and before Crop.
+        let layout = ToolbarLayout::editor(&[]);
+        let model = CustomizeModel::new(&layout, &layout);
+        assert_eq!(row_width(&model.toolbar_slots()), 54.0 + 24.0 * 40.0 + 2.0 * 17.0 + 26.0);
+    }
+
+    #[test]
+    fn a_row_that_fits_is_not_scaled_and_a_wider_one_is_scaled_to_the_ratio() {
+        // Fits: drawn at full size, and never scaled up (`StretchDirection="DownOnly"`).
+        assert_eq!(row_scale(600.0, 680.0), 1.0);
+        assert_eq!(row_scale(680.0, 680.0), 1.0);
+        assert_eq!(row_scale(100.0, 5000.0), 1.0);
+        // Too wide: the space over the row.
+        assert!((row_scale(1074.0, 680.0) - 680.0 / 1074.0).abs() < 1e-6);
+        assert!((row_scale(1000.0, 820.0) - 0.82).abs() < 1e-6);
+        // No row or no measured space yet: drawn at full size.
+        assert_eq!(row_scale(0.0, 680.0), 1.0);
+        assert_eq!(row_scale(1074.0, 0.0), 1.0);
+    }
+
+    #[test]
+    fn a_drag_on_a_shrunk_row_is_divided_by_its_scale() {
+        // 30px at the scale of 0.82: 30 / 0.82 is 36.6, which rounds to 37.
+        let r = SpacerResize { id: "Ellipse".into(), start_width: 0, start_x: 100.0, scale: 0.82 };
+        assert_eq!(r.width_at(130.0), 37);
+        // From a width of 20 the same drag gives 56.6, which rounds to 57; the other way it is clamped at 0.
+        let r = SpacerResize { id: "Ellipse".into(), start_width: 20, start_x: 100.0, scale: 0.82 };
+        assert_eq!(r.width_at(130.0), 57);
+        assert_eq!(r.width_at(70.0), 0);
+        // A row that fits is not scaled: a pixel of movement is a pixel of width.
+        let r = SpacerResize { id: "Ellipse".into(), start_width: 20, start_x: 100.0, scale: 1.0 };
+        assert_eq!(r.width_at(113.0), 33);
+    }
+
+    #[test]
     fn a_drag_moves_the_width_by_the_pointer_rounded_and_clamped() {
         let r = SpacerResize { id: "Ellipse".into(), start_width: 20, start_x: 100.0, scale: 1.0 };
         assert_eq!(r.width_at(100.0), 20);
