@@ -514,6 +514,9 @@ fn run_upload(args: &[String], paths: &AppPaths, app_config: &ApplicationConfig,
         &file_name,
         &interaction,
     );
+    if let Some(refreshed) = &result.refreshed_oauth {
+        store_refreshed_oauth(paths, app_config, refreshed);
+    }
     if !result.errors.is_empty() {
         if !result.error_title.is_empty() {
             eprintln!("{}\n", result.error_title);
@@ -526,6 +529,24 @@ fn run_upload(args: &[String], paths: &AppPaths, app_config: &ApplicationConfig,
         println!("{out}");
     }
     0
+}
+
+/// Saves a token a built-in uploader refreshed (#1799): the settings are read again, so whatever changed on disk
+/// during the upload stays, and the token goes in only while the account still holds the one the upload started from.
+fn store_refreshed_oauth(paths: &AppPaths, app_config: &ApplicationConfig, refreshed: &sharex_uploaders::oauth::RefreshedOAuth) {
+    if paths.sandbox {
+        return;
+    }
+    let backup = paths.backup_folder();
+    let path = paths.uploaders_config_file_for(app_config);
+    let (mut current, report) = UploadersConfig::load_reported(&path, Some(&backup));
+    // Settings that came from a backup or the defaults are not written over a file that could not be read.
+    if report.unreadable.is_none()
+        && refreshed.store_into(&mut current)
+        && let Err(e) = current.save(&path, Some(&backup))
+    {
+        eprintln!("Warning: saving the refreshed sign-in failed: {e:#}");
+    }
 }
 
 fn explain_file(

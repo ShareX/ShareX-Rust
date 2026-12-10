@@ -38,14 +38,7 @@ pub(crate) fn persist_refreshed_oauth(
     initial_token: &Option<OAuth2Token>,
     updated_token: Option<OAuth2Token>,
 ) -> bool {
-    let Some(current) = stored.as_mut() else {
-        return false;
-    };
-    if updated_token.is_none() || updated_token == *initial_token || current.token != *initial_token {
-        return false;
-    }
-    current.token = updated_token;
-    true
+    sharex_uploaders::oauth::store_refreshed_token(stored, initial_token, updated_token)
 }
 
 /// Runs `work` off the UI thread with a request slot key distinct from `accounts::card`.

@@ -7,6 +7,7 @@ pub mod listener;
 pub mod oauth1;
 pub mod oauth2;
 pub mod pasted;
+pub mod refreshed;
 pub mod secrets;
 
 use crate::crypto;
@@ -17,6 +18,7 @@ use sharex_l10n::{tr, uploaders as s};
 
 pub use listener::{LoopbackListener, OAuthCallback, OAuthListenerError, authorize_in_browser};
 pub use oauth2::{OAuth2ClientConfig, google_oauth2_config};
+pub use refreshed::{OAuthAccount, RefreshedOAuth, store_refreshed_token};
 pub use secrets::{FileSecretStore, MemorySecretStore, PlatformSecretStore};
 
 named_enum! {
