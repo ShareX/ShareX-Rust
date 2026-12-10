@@ -533,7 +533,8 @@ pub fn native_handle(cx: &mut App) -> Option<isize> {
 /// Shows a short message in the main window.
 pub fn show_message(text: &str, cx: &mut App) {
     let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) else {
-        log::info!("{text}");
+        // An upload error's whole report can land here: log its first line with URLs cut to their host.
+        log::info!("{}", sharex_uploaders::http::log_line(text));
         return;
     };
     let text = SharedString::from(text.to_string());
