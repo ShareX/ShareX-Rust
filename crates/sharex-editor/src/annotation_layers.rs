@@ -24,7 +24,7 @@ use crate::annotation_canvas::{layer_device_area, render_annotations, render_ann
 use crate::surface::{self, Layer, PixelRect, TILE};
 use gpui::{point, px, size, Bounds, Corners, Pixels, Point, RenderImage, Window};
 use sharex_annotate::{Annotation, Editor, Kind, Point as ImagePoint, Rect};
-use sharex_render::{EffectKey, Renderer, View};
+use sharex_render::{EffectKey, ImageKey, Renderer, View};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -54,7 +54,7 @@ type EffectTiles = Arc<Vec<(Rect, Arc<RenderImage>)>>;
 /// again starts at once.
 #[derive(Default)]
 pub struct EffectTextures {
-    entries: Vec<((usize, EffectKey), EffectTiles)>,
+    entries: Vec<((ImageKey, EffectKey), EffectTiles)>,
     pending: Vec<PendingTexture>,
     evicted: Vec<Arc<RenderImage>>,
     /// Made on the calling thread, for tests that check what is painted once the texture is ready.
@@ -64,7 +64,7 @@ pub struct EffectTextures {
 
 /// A whole-image effect copy and its texture being made on a background thread, from the image pixmap `source`.
 struct PendingTexture {
-    key: (usize, EffectKey),
+    key: (ImageKey, EffectKey),
     source: Arc<tiny_skia::Pixmap>,
     job: std::thread::JoinHandle<(Arc<tiny_skia::Pixmap>, EffectTiles)>,
 }
@@ -85,8 +85,8 @@ fn make_texture(source: &tiny_skia::Pixmap, key: EffectKey, blurred: Option<&tin
 }
 
 impl EffectTextures {
-    fn key(editor: &Editor, key: EffectKey) -> (usize, EffectKey) {
-        (Arc::as_ptr(&editor.document.image) as usize, key)
+    fn key(editor: &Editor, key: EffectKey) -> (ImageKey, EffectKey) {
+        (ImageKey::of(&editor.document.image), key)
     }
 
     /// Starts making the copy and texture for `key` on a background thread, unless they are made or being made.
@@ -121,7 +121,7 @@ impl EffectTextures {
     /// Takes in the textures finished on their threads, and hands their copies to `renderer`. Those of an image that
     /// was replaced since are dropped.
     fn collect(&mut self, renderer: &mut Renderer, editor: &Editor) {
-        let image = Arc::as_ptr(&editor.document.image) as usize;
+        let image = ImageKey::of(&editor.document.image);
         let (done, pending): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending).into_iter().partition(|p| p.job.is_finished());
         self.pending = pending;
         for p in done {
@@ -143,7 +143,7 @@ impl EffectTextures {
         Some(tiles)
     }
 
-    fn insert(&mut self, key: (usize, EffectKey), tiles: EffectTiles) {
+    fn insert(&mut self, key: (ImageKey, EffectKey), tiles: EffectTiles) {
         // Each texture is as large as the image.
         if self.entries.len() >= 3 {
             let (_, old) = self.entries.remove(0);
@@ -188,7 +188,7 @@ struct SpotlightPatch {
 struct PatchKey {
     area: [u32; 4],
     transform: [u32; 6],
-    image: usize,
+    image: ImageKey,
     spots: Vec<Annotation>,
 }
 
@@ -200,11 +200,11 @@ enum Plan {
     Spotlight { key: EffectKey, holes: Vec<Rect>, patches: Vec<Rect> },
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct StaticKey {
     id: Uuid,
     edits: u64,
-    image: usize,
+    image: ImageKey,
     editing: Option<Uuid>,
     transform: [u32; 6],
     size: (u32, u32),
@@ -215,7 +215,7 @@ fn static_key(editor: &Editor, id: Uuid, target: &LayerTarget) -> StaticKey {
     StaticKey {
         id,
         edits: editor.edit_count(),
-        image: Arc::as_ptr(&editor.document.image) as usize,
+        image: ImageKey::of(&editor.document.image),
         editing: editor.editing_text(),
         transform: [t.sx, t.kx, t.ky, t.sy, t.tx, t.ty].map(f32::to_bits),
         size: (target.width, target.height),
@@ -225,7 +225,7 @@ fn static_key(editor: &Editor, id: Uuid, target: &LayerTarget) -> StaticKey {
 /// The layer of all annotations at rest as it was drawn, so a scroll can move it instead of drawing it again.
 struct RestSource {
     annotations: Vec<Annotation>,
-    image: usize,
+    image: ImageKey,
     editing: Option<Uuid>,
     /// The view's scale and rotation, and the target's display scale.
     linear: [u32; 5],
@@ -442,7 +442,7 @@ impl AnnotationLayers {
                 let inside = x0 >= 0.0 && y0 >= 0.0 && x1 <= target.width as f32 && y1 <= target.height as f32;
                 inside.then(|| RestSource {
                     annotations: editor.document.annotations.clone(),
-                    image: Arc::as_ptr(&editor.document.image) as usize,
+                    image: ImageKey::of(&editor.document.image),
                     editing: editor.editing_text(),
                     linear: linear_key(target),
                     origin: device_origin(target),
@@ -454,12 +454,12 @@ impl AnnotationLayers {
         self.rest_source = None;
 
         let key = static_key(editor, id, target);
-        if self.static_key != Some(key) {
+        if self.static_key.as_ref() != Some(&key) {
             drop(&mut self.below, stale);
             drop(&mut self.above, stale);
             self.below = render(renderer, Part::Below(id));
             self.above = render(renderer, Part::Above(id));
-            self.static_key = Some(key);
+            self.static_key = Some(key.clone());
         }
 
         // Until the whole-image copy is made, the dragged effect (all spotlights, for one) is drawn exactly by the CPU,
@@ -518,7 +518,7 @@ impl AnnotationLayers {
         let key = PatchKey {
             area: [x0, y0, x1, y1],
             transform: [t.sx, t.kx, t.ky, t.sy, t.tx, t.ty].map(f32::to_bits),
-            image: Arc::as_ptr(&editor.document.image) as usize,
+            image: ImageKey::of(&editor.document.image),
             spots: spots.iter().filter(|s| reaches(s)).map(|s| (*s).clone()).collect(),
         };
         if let Some(i) = old.iter().position(|(k, _)| *k == key) {
@@ -551,7 +551,7 @@ impl AnnotationLayers {
     /// pixels (a scroll): every annotation, the image and the zoom are as they were.
     fn scrolled_rest(&self, editor: &Editor, target: &LayerTarget) -> Option<Bounds<Pixels>> {
         let rest = self.rest_source.as_ref()?;
-        let same = rest.image == Arc::as_ptr(&editor.document.image) as usize
+        let same = rest.image == ImageKey::of(&editor.document.image)
             && rest.editing == editor.editing_text()
             && rest.linear == linear_key(target)
             && rest.annotations == editor.document.annotations;

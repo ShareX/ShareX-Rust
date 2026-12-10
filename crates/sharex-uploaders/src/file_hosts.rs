@@ -27,10 +27,6 @@ pub const PUSHBULLET_API_URL: &str = "https://api.pushbullet.com/v2";
 pub const PUSHBULLET_WWW_PUSHES_URL: &str = "https://www.pushbullet.com/pushes";
 pub const HOSTR_UPLOAD_URL: &str = "https://api.hostr.co/file";
 
-fn without_progress(job: &Job) -> Job {
-    Job { progress: None, cancel: job.cancel.clone(), proxy: job.proxy.clone(), known_hosts: None, early_url: None }
-}
-
 fn basic_auth_header(username: &str, password: &str) -> (String, String) {
     let token = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
     ("Authorization".to_string(), format!("Basic {token}"))
@@ -147,7 +143,7 @@ pub fn puush_login_at(job: &Job, email: &str, password: &str, api_base: &str) ->
         ("z".to_string(), share_x_user_agent()),
     ];
     let mut errors = Vec::new();
-    let resp = http::request(&without_progress(job), &mut errors, Method::Post, &url::combine(api_base, "auth"), &[], Body::Multipart(Multipart::new(args)))?;
+    let resp = http::request(&job.without_progress(), &mut errors, Method::Post, &url::combine(api_base, "auth"), &[], Body::Multipart(Multipart::new(args)))?;
     if !resp.is_success() {
         return None;
     }
@@ -169,7 +165,7 @@ pub fn puush_delete_at(job: &Job, api_key: &str, id: &str, api_base: &str) -> bo
         ("z".to_string(), share_x_user_agent()),
     ];
     let mut errors = Vec::new();
-    let Some(resp) = http::request(&without_progress(job), &mut errors, Method::Post, &url::combine(api_base, "del"), &[], Body::Multipart(Multipart::new(args))) else {
+    let Some(resp) = http::request(&job.without_progress(), &mut errors, Method::Post, &url::combine(api_base, "del"), &[], Body::Multipart(Multipart::new(args))) else {
         return false;
     };
     resp.is_success()
@@ -216,7 +212,7 @@ pub fn mediafire_at(
     }
 
     let api_base = if api_url.ends_with('/') { api_url.to_string() } else { format!("{api_url}/") };
-    let meta_job = without_progress(job);
+    let meta_job = job.without_progress();
 
     // Step 1: get_session_token.php
     let init_sig = crypto::sha1_hex(
@@ -434,7 +430,7 @@ pub fn sendspace_at(
         return result;
     }
 
-    let meta_job = without_progress(job);
+    let meta_job = job.without_progress();
     let upload_info = if config.send_space_account_type == AccountType::User {
         // 1. auth.createToken
         let token_args = vec![
@@ -681,7 +677,7 @@ pub fn streamable_at(
         return result;
     };
 
-    let meta_job = without_progress(job);
+    let meta_job = job.without_progress();
     let started = Instant::now();
     if let Some(progress_fn) = &job.progress {
         progress_fn(Progress { position: 0, length: 100, speed: 0.0, elapsed: Duration::ZERO });
@@ -830,7 +826,7 @@ pub fn lobfile_fetch_api_key_at(job: &Job, email: &str, password: &str, api_base
         ("password".to_string(), password.to_string()),
     ];
     let mut errors = Vec::new();
-    let resp = http::request(&without_progress(job), &mut errors, Method::Post, &url::combine(api_base, "fetch-api-key"), &[], Body::Multipart(Multipart::new(args)))
+    let resp = http::request(&job.without_progress(), &mut errors, Method::Post, &url::combine(api_base, "fetch-api-key"), &[], Body::Multipart(Multipart::new(args)))
         .ok_or_else(|| errors.join("\n"))?;
     let v: Value = serde_json::from_str(&resp.text).map_err(|e| e.to_string())?;
     if json_bool_ci(&v, &["success", "Success"]).unwrap_or(false) {
@@ -909,7 +905,7 @@ pub fn plik_at(job: &Job, settings: &PlikSettings, data: Arc<[u8]>, file_name: &
         meta_req["password"] = Value::String(settings.password.clone());
     }
 
-    let meta_job = without_progress(job);
+    let meta_job = job.without_progress();
     let Some(meta_resp) = http::request(
         &meta_job,
         &mut result.errors,
@@ -986,7 +982,7 @@ pub fn pushbullet_at(
     }
 
     let headers = vec![basic_auth_header(&settings.user_api_key, "")];
-    let meta_job = without_progress(job);
+    let meta_job = job.without_progress();
 
     // Step 1: /upload-request
     let req_args = vec![("file_name".to_string(), file_name.to_string())];
@@ -1071,7 +1067,7 @@ pub fn pushbullet_get_devices_at(job: &Job, user_api_key: &str, api_base: &str) 
     }
     let headers = vec![basic_auth_header(user_api_key, "")];
     let mut errors = Vec::new();
-    let resp = http::request(&without_progress(job), &mut errors, Method::Get, &url::combine(api_base, "devices"), &headers, Body::None)
+    let resp = http::request(&job.without_progress(), &mut errors, Method::Get, &url::combine(api_base, "devices"), &headers, Body::None)
         .ok_or_else(|| errors.join("\n"))?;
     if !resp.is_success() {
         return Err(errors.join("\n"));

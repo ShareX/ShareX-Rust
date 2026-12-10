@@ -534,7 +534,10 @@ fn after_image_saved(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded
         // The task is listed as working while the dialog is open.
         list_task(&item, cx);
         cx.spawn(async move |cx| {
-            let mut encoded = encoded;
+            // The image's data, re-encoded when another format is picked: moved to the background executor for each
+            // write and back.
+            let encoded = std::rc::Rc::new(std::cell::RefCell::new(encoded));
+            let background = cx.background_executor().clone();
             let ask = || {
                 // Every image format, then All files, starting on the image's own (`SaveImageFilter` and
                 // `GetSaveImageFilterIndex`).
@@ -551,16 +554,30 @@ fn after_image_saved(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded
                 cx.update(|cx| crate::notification::show_tip(&message, &crate::notification::sharex_title(tr(m::Error)), Some(5000), cx));
             };
             // Another format picked in the dialog: the image is encoded in it, and the later steps (the upload) use
-            // the same data as the saved file.
-            let write = |path: &Path| -> anyhow::Result<()> {
-                if let (Some(image), Some(format)) = (&image, saved_image_format(path))
-                    && encoded.as_ref().is_some_and(|e| e.format != image_format(format))
-                {
-                    encoded = Some(encode_as(image, &image_settings, format)?);
+            // the same data as the saved file. Encoding and writing run off the UI thread.
+            let write = |path: &Path| {
+                let (path, cell, image, image_settings) = (path.to_path_buf(), encoded.clone(), image.clone(), image_settings.clone());
+                let current = cell.borrow_mut().take();
+                let work = background.spawn(async move {
+                    let mut current = current;
+                    let result = (|| -> anyhow::Result<()> {
+                        if let (Some(image), Some(format)) = (&image, saved_image_format(&path))
+                            && current.as_ref().is_some_and(|e| e.format != image_format(format))
+                        {
+                            current = Some(encode_as(image, &image_settings, format)?);
+                        }
+                        write_file(&path, current.as_ref().map(|e| e.bytes.as_slice()).unwrap_or_default())
+                    })();
+                    (current, result)
+                });
+                async move {
+                    let (current, result) = work.await;
+                    *cell.borrow_mut() = current;
+                    result
                 }
-                write_file(path, encoded.as_ref().map(|e| e.bytes.as_slice()).unwrap_or_default())
             };
             let chosen = save_with_dialog(ask, report, write).await;
+            let encoded = encoded.borrow_mut().take();
             if let Some(folder) = chosen.as_deref().and_then(Path::parent) {
                 sharex_core::paths::set_last_save_directory(folder);
             }
@@ -582,14 +599,14 @@ fn after_image_saved(mut item: TaskItem, encoded: Option<sharex_imaging::Encoded
 /// `SaveImageToFileWithDialog`: asks for a path until the image is written there, or the dialog is cancelled
 /// (`None`). A failed write is reported and the dialog asked again, as the legacy's `do ... while (!imageSaved)`.
 /// Cancelling after a failed write keeps the task's earlier path, where the legacy keeps the path that failed.
-async fn save_with_dialog<F: Future<Output = Option<PathBuf>>>(
+async fn save_with_dialog<F: Future<Output = Option<PathBuf>>, W: Future<Output = anyhow::Result<()>>>(
     mut ask: impl FnMut() -> F,
     mut report: impl FnMut(&Path, &anyhow::Error),
-    mut write: impl FnMut(&Path) -> anyhow::Result<()>,
+    mut write: impl FnMut(&Path) -> W,
 ) -> Option<PathBuf> {
     loop {
         let path = ask().await?;
-        match write(&path) {
+        match write(&path).await {
             Ok(()) => {
                 log::info!("Image saved to file with dialog: {}", path.display());
                 return Some(path);
@@ -1495,7 +1512,7 @@ mod tests {
                 async move { rx.recv().await.ok().flatten() }
             },
             |_, e| panic!("unexpected write error: {e:#}"),
-            |path: &Path| write_file(path, b"image"),
+            |path: &Path| std::future::ready(write_file(path, b"image")),
         ));
         assert!(poll(save.as_mut()).is_pending());
         assert!(!picked.exists(), "nothing is written while the dialog is open");
@@ -1531,7 +1548,7 @@ mod tests {
                 async { None }
             },
             |_, e| panic!("unexpected write error: {e:#}"),
-            |path: &Path| write_file(path, b"image"),
+            |path: &Path| std::future::ready(write_file(path, b"image")),
         ));
         assert_eq!(poll(save), Poll::Ready(None));
         assert_eq!(asked.get(), 1);
@@ -1552,7 +1569,7 @@ mod tests {
                 async move { answer }
             },
             |path, _| reported.borrow_mut().push(path.to_path_buf()),
-            |path: &Path| write_file(path, b"image"),
+            |path: &Path| std::future::ready(write_file(path, b"image")),
         ));
         assert_eq!(poll(save), Poll::Ready(Some(dir.join("ok.png"))));
         assert_eq!(*reported.borrow(), vec![blocker.join("bad.png")]);

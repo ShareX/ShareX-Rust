@@ -1,9 +1,9 @@
 # Status
 
-One line per area. Each owner edits their own rows in the PR that changes them. Dates are when the row was last
+One line per area. Whoever changes an area updates its row in that PR. Dates are when the row was last
 touched. States: `not started`, `in progress`, `working`, `checked` (compared against the C# app or measured).
 
-| Area | Owner | State | Next | Updated |
+| Area | Specialist | State | Next | Updated |
 |---|---|---|---|---|
 | UI framework (GPUI Kit 0.13.0 on GPUI Fast 0.1.22) | Jaex | working: builds and tests pass on Windows; GPUI Fast opens windows asynchronously, so every window opens through a task (`sharex_ui::when_open`) and Region Capture opens its overlays one after another in a task, with the open animation off until the last. Every in-window popup opens past the window's edge where it doesn't fit (GPUI Fast's `Deferred::beyond_window`, through `sharex_ui::dismiss::popup`), as Avalonia's popups do, and closes on a press the window doesn't see: menus and context menus, combo box drop-downs placed in the screen's work area (D071), code menus right of their box (D061), the date picker, color pickers and flyouts of the settings pages, tool windows, Image Editor, History, Photo and Pixel editors; macOS keeps them in the window; GPUI's own tooltips and the start screen's popups, sized by the window, still stay in it. ShareX's Linux patches (first seat #951, text and image drops #436 and #1255, whole X11 file lists #254, dragging files out #422, X11 restore bounds #803, exact override-redirect placement #1438) were dropped with `gpui-pre-linux` and are back on GPUI Fast as `gpui-fast-linux` 0.1.22+sharex.7 (`ShareX/gpui-fast`, branch `sharex`), which also activates a window with another process's xdg-activation token on Wayland (#1427) and, on X11, keeps the windows opened with focus false (After upload, Scrolling capture, update check) unfocused, until ShareX activates them itself (#1338). GPUI Fast's core crate is patched too, as `gpui-fast` 0.1.22+sharex.1 on every platform: a file drop counts as pointer input, so a drop after a key press is no longer lost (#1441) | run on X11 and Wayland on a real session (the restored patches were checked headless only; the token and the key press drop on sway: rig 1 re-test); the core patch on Windows and macOS builds; measure Region Capture startup against GPUI (P1) | 2026-12-09 |
 | Linux builds and tray | Jaex | working: builds, tests pass, tray registers and opens windows on Hyprland; the tray icon, menu, clicks, progress icon and the recording and Auto capture icons run on X11 with a waybar host (#9); start-up commands that open a window (`-silent <folder>`, `-PhotoEditor`) no longer crash on X11 (#1277); Region capture's overlays take the keyboard on X11, so Escape cancels and the window that had the focus gets it back (#1425), and with two X11 monitors each overlay covers only its own monitor (#1432), also where only GPUI knows the scale (no `Xft.dpi`: a RandR scale from the monitors' millimetres, or `GPUI_X11_SCALE_FACTOR`), where the overlays came out twice too big (#1442), and so do the windows placed from the monitors: the Actions toolbar, the in-app toast (now on the pointer's monitor with several monitors and no panel), the tray and context menu window, pins and the recording bar and border (#1490); on Wayland with two outputs of the same size (sway) each overlay opens on its own output, where it paired them in GPUI's hash order before; a second launch of `sharex` on Wayland sends the compositor's `XDG_ACTIVATION_TOKEN` to the running copy over `sharex-ipc` (optional field, 1 to 512 bytes of printable ASCII, else dropped), which activates the main window with it, where sway refused an activation with no input serial (#1427; built, headless only) | check on GNOME, KDE; Wayland overlays with several outputs take the keyboard only on a click (#1475) | 2026-12-09 |
@@ -30,22 +30,25 @@ touched. States: `not started`, `in progress`, `working`, `checked` (compared ag
 
 ## Completion by platform
 
-From the Windows, Linux and macOS columns of [FEATURES.md](FEATURES.md), up to 247 rows per platform (n/a and Not planned left out).
+From the Windows, Linux and macOS columns of [FEATURES.md](FEATURES.md), up to 228 rows per platform (n/a, Not planned and Deferred left out).
 **Verified** counts Done as 1 and Partial as a half: a platform only says Done after the feature was run and works on
 it (AGENTS.md §5). **Built** also counts Not checked, which is code that exists but has not been run on that
-platform yet. Regenerate the rows with `scripts/feature-completion.py` and update the date when you change FEATURES.md.
+platform yet. **Deferred** cells are the uploader checks, which need live accounts and outside services: they are not
+run during development and get picked up outside of it (10 Dec 2026), so they are counted on their own and left out of
+the percentages. Regenerate the rows with `scripts/feature-completion.py` and update the date when you change FEATURES.md.
 
-| Platform | Verified | Built | Done | Partial | Not checked | Not started | Rows |
-|---|---|---|---|---|---|---|---|
-| Windows | 91% | 100% | 222 | 5 | 20 | 0 | 247 |
-| Linux | 70% | 100% | 133 | 75 | 35 | 1 | 244 |
-| macOS | 87% | 99% | 203 | 18 | 19 | 3 | 243 |
+| Platform | Verified | Built | Done | Partial | Not checked | Not started | Deferred | Rows |
+|---|---|---|---|---|---|---|---|---|
+| Windows | 98% | 100% | 222 | 5 | 1 | 0 | 19 | 228 |
+| Linux | 78% | 100% | 133 | 71 | 10 | 1 | 29 | 215 |
+| macOS | 95% | 99% | 203 | 15 | 0 | 3 | 22 | 221 |
 
-Counted on 2026-12-07. Linux rows are now compared with the C# app's cross-platform build (ShareX/ShareX `cross-platform`)
+Counted on 2026-12-10. Linux rows are now compared with the C# app's cross-platform build (ShareX/ShareX `cross-platform`)
 running on Linux, so far only on Hyprland (Wayland, 125%); X11, GNOME and KDE are not checked. The Image Editor is the
 first section compared. The layer-shell overlays, toast, screen recording and S3 upload were also checked by hand on
 Hyprland, and FEATURES.md notes which rows were compared with the reference. Linux rows marked "works on headless sway,
 3 Dec 2026; not compared with C#" were run end to end in an isolated headless sway session (Wayland, XWayland on); they
 count as Done, and the note stays until they are compared on screen with the C# cross-platform app.
 
-The owners here are the proposal in `AGENTS.md` §3. Change them when the team does.
+The specialists here are those of `AGENTS.md` §3: areas are specialties, not gates (rule 5), so anyone may work in any
+area.

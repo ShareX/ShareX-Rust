@@ -490,10 +490,13 @@ impl Render for RulerOverlay {
 
 /// Opens the ruler over every monitor (`ToolsIntegration.ShowRulerWindow`), measuring the screen as it is now.
 pub fn open(cx: &mut App) {
-    if let Err(e) = try_open(cx) {
-        log::error!("ruler: {e:#}");
-        crate::main_window::show_message(&format!("{}: {e:#}", tr(t::RulerWindow_ShareX_Ruler)), cx);
-    }
+    // Picked in the tray menu, the screen it measures is read without the menu.
+    crate::tray_menu::after_menu_gone(cx, |cx| {
+        if let Err(e) = try_open(cx) {
+            log::error!("ruler: {e:#}");
+            crate::main_window::show_message(&format!("{}: {e:#}", tr(t::RulerWindow_ShareX_Ruler)), cx);
+        }
+    });
 }
 
 fn try_open(cx: &mut App) -> anyhow::Result<()> {

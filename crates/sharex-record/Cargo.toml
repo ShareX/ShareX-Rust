@@ -151,7 +151,6 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 ashpd = { version = "0.14", default-features = false, features = ["async-io", "pipewire", "screencast"] }
 futures-lite = "2"
 libc = "0.2"
-libspa = "0.10.1"
 memmap2 = "0.9"
 pipewire = "0.10.1"
 wayland-client = "0.31"

@@ -766,12 +766,15 @@ fn read_reply(stream: &mut SmtpStream) -> Result<SmtpReply, String> {
             line.pop();
         }
         let text = String::from_utf8_lossy(&line).into_owned();
-        if text.len() < 3 {
+        if line.len() < 3 {
             return Err(format!("Malformed SMTP reply: '{text}'"));
         }
-        let line_code: u16 = text[..3]
-            .parse()
-            .map_err(|_| format!("Malformed SMTP reply code in '{text}'"))?;
+        // From the bytes: the server's text need not be UTF-8, and a replacement character in the lossy text would
+        // move every byte position after it.
+        let line_code: u16 = std::str::from_utf8(&line[..3])
+            .ok()
+            .and_then(|c| c.parse().ok())
+            .ok_or_else(|| format!("Malformed SMTP reply code in '{text}'"))?;
         if let Some(prev) = code {
             if prev != line_code {
                 return Err(format!("Inconsistent SMTP multi-line code: expected {prev}, got {line_code}"));
@@ -779,8 +782,8 @@ fn read_reply(stream: &mut SmtpStream) -> Result<SmtpReply, String> {
         } else {
             code = Some(line_code);
         }
-        let sep = text.as_bytes().get(3).copied();
-        let rest = if text.len() > 4 { text[4..].to_string() } else { String::new() };
+        let sep = line.get(3).copied();
+        let rest = String::from_utf8_lossy(line.get(4..).unwrap_or_default()).into_owned();
         lines.push(rest);
         match sep {
             Some(b'-') => continue,

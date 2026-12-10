@@ -859,16 +859,16 @@ mod preview_tests {
         let mut config = sharex_core::settings::ApplicationConfig::default();
         config.save_image_sub_folder_pattern = "fixed".into();
         let preview = std::path::PathBuf::from(screenshots_folder_preview(&paths(), &config, "Error:"));
-        // The folder is a full path (`Path.GetFullPath`): on Windows `/personal` is on the current drive.
-        let full = |p: &str| std::path::absolute(p).unwrap();
-        assert_eq!(preview, full("/personal/ShareX/Screenshots/fixed"));
+        // The folder is a full path (`Path.GetFullPath`): on Windows `/personal` is on a drive, the application
+        // folder's, which is not the current directory's when the build folder is on another drive.
+        assert_eq!(preview, sharex_core::paths::absolute_path("/personal/ShareX/Screenshots/fixed"));
         // The default pattern names a year and a month: `2026-11`.
         config.save_image_sub_folder_pattern = "%y-%mo".into();
         let preview = std::path::PathBuf::from(screenshots_folder_preview(&paths(), &config, "Error:"));
         let last = preview.file_name().unwrap().to_string_lossy().into_owned();
         assert_eq!(last.len(), 7, "{last}");
         assert_eq!(last.as_bytes()[4], b'-');
-        assert_eq!(preview.parent().unwrap(), full("/personal/ShareX/Screenshots"));
+        assert_eq!(preview.parent().unwrap(), sharex_core::paths::absolute_path("/personal/ShareX/Screenshots"));
     }
 
     #[test]
