@@ -433,6 +433,9 @@ pub struct SelectionBrushTool {
     stroke: Option<BrushStroke>,
     /// The selection being painted; the document holds a copy between events.
     target: Option<Mask>,
+    /// The document's state generation when the stroke began: an undo or redo during the drag restores another
+    /// state, and the stroke, made for the old one (another size after a crop), is dropped instead of committed.
+    generation: u64,
     hover: Option<Point>,
     pub size: f32,
     pub hardness: f32,
@@ -440,7 +443,7 @@ pub struct SelectionBrushTool {
 
 impl Default for SelectionBrushTool {
     fn default() -> Self {
-        Self { base: SelectionBase::with_mode(SelectionMode::Add), stroke: None, target: None, hover: None, size: 40.0, hardness: 1.0 }
+        Self { base: SelectionBase::with_mode(SelectionMode::Add), stroke: None, target: None, generation: 0, hover: None, size: 40.0, hardness: 1.0 }
     }
 }
 
@@ -451,6 +454,18 @@ impl SelectionBrushTool {
         let Some(doc) = host.document_mut() else { return };
         doc.set_selection_live(Some(target.clone()));
         host.invalidate_canvas(Some(stroke.dirty()));
+    }
+}
+
+impl SelectionBrushTool {
+    /// Drops a stroke an undo or redo has replaced the document's state under (see `generation`). True when it did.
+    fn drop_stale_stroke(&mut self, host: &dyn EditorHost) -> bool {
+        if self.stroke.is_none() || host.document().is_some_and(|d| d.state_generation() == self.generation) {
+            return false;
+        }
+        self.stroke = None;
+        self.target = None;
+        true
     }
 }
 
@@ -486,11 +501,14 @@ impl Tool for SelectionBrushTool {
         stroke.begin(&mut StrokeTarget::Mask(target.make_mut()), input.doc, input.pressure);
         self.stroke = Some(stroke);
         self.target = Some(target);
+        self.generation = doc.state_generation();
         self.set_live_selection(host);
     }
 
+
     fn pointer_move(&mut self, host: &mut dyn EditorHost, input: &ToolInput) {
         self.hover = Some(input.doc);
+        self.drop_stale_stroke(host);
         let (Some(stroke), Some(target)) = (&mut self.stroke, &mut self.target) else {
             host.invalidate_overlay();
             return;
@@ -504,6 +522,9 @@ impl Tool for SelectionBrushTool {
     }
 
     fn pointer_up(&mut self, host: &mut dyn EditorHost, _input: &ToolInput) {
+        if self.drop_stale_stroke(host) {
+            return;
+        }
         let (Some(_), Some(target)) = (self.stroke.take(), self.target.take()) else { return };
         let Some(doc) = host.document_mut() else { return };
         doc.set_selection(Some(target));

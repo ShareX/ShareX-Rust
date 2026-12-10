@@ -6,11 +6,11 @@ name: Rust
 on:
   push:
     branches: [rust]
-    paths: ["crates/**", "benchmarking/**", "Cargo.toml", "Cargo.lock", ".github/workflows/rust.yml", ".github/scripts/**", "scripts/third-party-notices.py", "packaging/ThirdPartyNotices.txt", "packaging/licenses/**", "legacy/Licenses/**", "docs/rust/DIFFERENCES.md", "scripts/check-differences.sh"]
+    paths: ["crates/**", "benchmarking/**", "Cargo.toml", "Cargo.lock", ".github/workflows/rust.yml", ".github/scripts/**", "scripts/third-party-notices.py", "packaging/ThirdPartyNotices.txt", "packaging/licenses/**", "legacy/**", "docs/rust/DIFFERENCES.md", "scripts/check-differences.sh"]
   pull_request:
     branches: [rust]
     types: [opened, synchronize, reopened, labeled]
-    paths: ["crates/**", "benchmarking/**", "Cargo.toml", "Cargo.lock", ".github/workflows/rust.yml", ".github/scripts/**", "scripts/third-party-notices.py", "packaging/ThirdPartyNotices.txt", "packaging/licenses/**", "legacy/Licenses/**", "docs/rust/DIFFERENCES.md", "scripts/check-differences.sh"]
+    paths: ["crates/**", "benchmarking/**", "Cargo.toml", "Cargo.lock", ".github/workflows/rust.yml", ".github/scripts/**", "scripts/third-party-notices.py", "packaging/ThirdPartyNotices.txt", "packaging/licenses/**", "legacy/**", "docs/rust/DIFFERENCES.md", "scripts/check-differences.sh"]
   schedule:
     # 15:00 UTC is 01:00 in Brisbane. Skipped when nothing Rust changed in the last day.
     - cron: "0 15 * * *"
@@ -41,7 +41,7 @@ jobs:
           fetch-depth: 100
       - id: check
         run: |
-          last=$(git log -1 --format=%ct -- crates benchmarking Cargo.toml Cargo.lock .github/workflows/rust.yml .github/scripts)
+          last=$(git log -1 --format=%ct -- crates benchmarking legacy Cargo.toml Cargo.lock .github/workflows/rust.yml .github/scripts)
           age=$(( $(date +%s) - ${last:-0} ))
           echo "Last Rust change ${age}s ago"
           echo "changed=$([ "$age" -lt 90000 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
@@ -109,11 +109,13 @@ jobs:
           restore-keys: |
             onnxruntime-${{ runner.os }}-
 
-      # Only pushes to rust save the cache; pull requests restore it. A new prefix starts a cache for the updated ci profile.
+      # Only the whole-workspace runs on rust (nightly, or started by hand) save the cache; everything else restores it.
+      # A push builds only the packages it reaches, and a cache key is saved once, so a push could fill it with a few
+      # packages until the next lock change. A new prefix starts a cache for the updated ci profile.
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: v2-ci
-          save-if: ${{ github.ref == 'refs/heads/rust' }}
+          save-if: ${{ github.ref == 'refs/heads/rust' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
 
       - name: Check third-party notices are current
         if: runner.os == 'Linux'

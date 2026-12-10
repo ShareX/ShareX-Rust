@@ -684,11 +684,18 @@ impl HistoryView {
 
     /// Updates an item after an edit, in the list and in the database.
     pub(crate) fn save_item(&mut self, item: HistoryItem, cx: &mut Context<Self>) {
-        if let Err(e) = History::open(&self.db_path).and_then(|mut h| h.edit(&item)) {
+        self.save_items(vec![item], cx);
+    }
+
+    /// Saves edited items in one go: one database transaction, then the lists and the preview once.
+    pub(crate) fn save_items(&mut self, items: Vec<HistoryItem>, cx: &mut Context<Self>) {
+        if let Err(e) = History::open(&self.db_path).and_then(|mut h| h.edit_many(&items)) {
             log::error!("editing the history failed: {e:#}");
         }
-        if let Some(slot) = self.items.iter_mut().find(|i| i.id == item.id) {
-            *slot = item;
+        for item in items {
+            if let Some(slot) = self.items.iter_mut().find(|i| i.id == item.id) {
+                *slot = item;
+            }
         }
         self.process_names = sharex_history::filter::process_names(&self.items);
         self.preview.id = None;
@@ -716,11 +723,11 @@ impl HistoryView {
     }
 
     pub(crate) fn toggle_favorite(&mut self, cx: &mut Context<Self>) {
-        let items: Vec<HistoryItem> = self.selected_items().into_iter().cloned().collect();
-        for mut item in items {
+        let mut items: Vec<HistoryItem> = self.selected_items().into_iter().cloned().collect();
+        for item in &mut items {
             item.set_favorite(!item.favorite());
-            self.save_item(item, cx);
         }
+        self.save_items(items, cx);
         if self.settings.favorites && !self.advanced_visible {
             self.apply_filter(cx);
         }

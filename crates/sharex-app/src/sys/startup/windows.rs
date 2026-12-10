@@ -45,6 +45,23 @@ impl Drop for Com {
     }
 }
 
+/// Whether a shortcut to `program` starts `target`, comparing the long forms of both: the shell resolves a shortcut to
+/// the long path, while ShareX may run from a folder written in its 8.3 short form (`C:\Users\RUNNER~1\...`).
+fn starts(target: &StartupTarget, program: &Path) -> bool {
+    let long = StartupTarget { path: long_path(&target.path), case_insensitive: target.case_insensitive };
+    target.matches(program) || long.matches(&long_path(program))
+}
+
+/// The long form of `path` (`GetLongPathNameW`), or `path` itself when it can't be found.
+fn long_path(path: &Path) -> PathBuf {
+    let mut buffer = vec![0u16; 1024];
+    let n = unsafe { windows::Win32::Storage::FileSystem::GetLongPathNameW(&HSTRING::from(path.as_os_str()), Some(&mut buffer)) } as usize;
+    if n == 0 || n > buffer.len() {
+        return path.to_path_buf();
+    }
+    PathBuf::from(String::from_utf16_lossy(&buffer[..n]))
+}
+
 /// The path a shortcut points to (`IWshShortcut.TargetPath`).
 fn shortcut_target(file: &Path) -> windows::core::Result<String> {
     let _com = Com::init();
@@ -102,7 +119,7 @@ pub fn state_in(folder: &Path, target: &StartupTarget, approved: impl FnOnce() -
         return StartupState::Disabled;
     }
     match shortcut_target(&file) {
-        Ok(path) if !path.is_empty() && target.matches(Path::new(&path)) => {
+        Ok(path) if !path.is_empty() && starts(target, Path::new(&path)) => {
             if disabled_by_user(approved().as_deref()) {
                 StartupState::DisabledByUser
             } else {
@@ -187,7 +204,25 @@ mod tests {
             assert_eq!(read(&|b| link.GetArguments(b).unwrap()), "-silent");
             assert_eq!(read(&|b| link.GetWorkingDirectory(b).unwrap()), folder.display().to_string());
         }
-        assert!(sharex.matches(Path::new(&shortcut_target(&file).unwrap())));
+        assert!(starts(&sharex, Path::new(&shortcut_target(&file).unwrap())));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// The CI runners' temp folder is `C:\Users\RUNNER~1\...`; the shell gives the shortcut's target in long form.
+    #[test]
+    fn a_shortcut_made_from_a_short_path_is_still_found() {
+        let folder = temp_folder("short name folder");
+        let mut buffer = vec![0u16; 1024];
+        let n = unsafe { windows::Win32::Storage::FileSystem::GetShortPathNameW(&HSTRING::from(folder.as_os_str()), Some(&mut buffer)) } as usize;
+        let short = PathBuf::from(String::from_utf16_lossy(&buffer[..n.min(buffer.len())]));
+        if n == 0 || short == folder {
+            // No 8.3 names on this volume.
+            let _ = std::fs::remove_dir_all(&folder);
+            return;
+        }
+        let sharex = exe(&short);
+        set_in(&short, &sharex, true).unwrap();
+        assert_eq!(state_in(&short, &sharex, || None), StartupState::Enabled);
         let _ = std::fs::remove_dir_all(&folder);
     }
 

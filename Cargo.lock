@@ -9001,7 +9001,6 @@ dependencies = [
  "gif 0.14.2",
  "image",
  "libc",
- "libspa",
  "log",
  "lz4_flex",
  "memmap2",

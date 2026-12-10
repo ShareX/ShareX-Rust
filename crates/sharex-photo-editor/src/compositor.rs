@@ -37,12 +37,8 @@ pub fn render(document: &PhotoDocument, target: &mut Pixmap, mut area: RectI) {
     let mut accumulator = new_pixmap(area.width(), area.height());
     let children: Vec<&Layer> = document.root().children().iter().collect();
     render_children(&children, &mut accumulator, &context);
-    // Clear the area and copy the result in (clip, Clear, then draw with Src).
-    for y in area.top..area.bottom {
-        let w = target.width() as usize;
-        let i = (y as usize * w + area.left as usize) * 4;
-        target.data_mut()[i..i + area.width() as usize * 4].fill(0);
-    }
+    // Clip, Clear, then draw with Src: the accumulator is the area's size, so copying it in replaces every pixel the
+    // clear would have.
     copy_into(target, &accumulator, area.left, area.top);
 }
 
@@ -308,7 +304,10 @@ fn render_layer_content(layer: &Layer, context: &RenderContext, apply_mask: bool
         && layer.mask_enabled
         && let Some(mask) = &layer.mask
     {
-        draw(&mut result, &mask.to_alpha_pixmap(), -area.left, -area.top, SkBlend::DstIn, 255);
+        // Only the mask under `area`: this runs for each dirty rectangle, every brush frame included.
+        if let Some((alpha, x, y)) = mask.to_alpha_pixmap_in(area) {
+            draw(&mut result, &alpha, x, y, SkBlend::DstIn, 255);
+        }
     }
     result
 }

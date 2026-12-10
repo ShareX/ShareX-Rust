@@ -358,7 +358,8 @@ enum Hover {
 
 pub struct StatsView {
     db_path: PathBuf,
-    stats: Option<HistoryStats>,
+    /// Shared, so a render (one per hover change) copies a pointer instead of every day of the history.
+    stats: Option<std::rc::Rc<HistoryStats>>,
     error: Option<String>,
     loading: bool,
     span: i32,
@@ -431,7 +432,7 @@ impl StatsView {
                 this.loading = false;
                 match result {
                     Ok(stats) => {
-                        this.stats = Some(stats);
+                        this.stats = Some(std::rc::Rc::new(stats));
                         this.error = None;
                     }
                     Err(e) => this.error = Some(e.to_string()),
@@ -580,7 +581,7 @@ impl StatsView {
     /// `OnShareClick`: draws the whole page, without the buttons in the title, and hands the picture to the Share
     /// action. Drawing takes a moment (the fonts load on first use), so it runs in the background.
     fn share_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(share), Some(stats)) = (self.share.clone(), self.stats.clone()) else { return };
+        let (Some(share), Some(stats)) = (self.share.clone(), self.stats.as_deref().cloned()) else { return };
         if !self.can_share() {
             return;
         }
@@ -712,7 +713,7 @@ impl StatsView {
             .child(highlight("stats-busiest-note", tr(s::StatsWindow_BusiestDay), busiest, AnyNote::Text(busiest_note)))
     }
 
-    fn calendar_card(&self, stats: &HistoryStats, colors: &StatsColors, width: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn calendar_card(&self, stats: &std::rc::Rc<HistoryStats>, colors: &StatsColors, width: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         let family = Theme::get(cx).font_family;
         let spans = Self::spans(stats);
@@ -913,7 +914,7 @@ impl StatsView {
         }
     }
 
-    fn hour_card(&self, stats: &HistoryStats, colors: &StatsColors, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn hour_card(&self, stats: &std::rc::Rc<HistoryStats>, colors: &StatsColors, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = Theme::get(cx).palette.clone();
         let family = Theme::get(cx).font_family;
         let filter = self.filter;

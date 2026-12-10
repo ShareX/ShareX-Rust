@@ -304,10 +304,11 @@ enum Source {
 
 /// Where a task's thumbnail comes from: its image file on disk (`Refresh`), the shell's thumbnail of its video file,
 /// or its image in memory (`RefreshFromOwnedImage`) when there is no file yet or the file has been deleted.
-fn task_source(task: &TaskItem) -> Option<Source> {
+/// `exists` says whether the task's file is on disk.
+fn task_source(task: &TaskItem, exists: impl Fn(&Path) -> bool) -> Option<Source> {
     match (&task.file_path, &task.image) {
-        (Some(path), _) if is_image_file(path) && path.is_file() => Some(Source::File(path.clone())),
-        (Some(path), _) if is_video_file(path) && path.is_file() => Some(Source::Shell(path.clone())),
+        (Some(path), _) if is_image_file(path) && exists(path) => Some(Source::File(path.clone())),
+        (Some(path), _) if is_video_file(path) && exists(path) => Some(Source::Shell(path.clone())),
         (_, Some(_)) => Some(Source::Image),
         _ => None,
     }
@@ -350,6 +351,9 @@ pub(super) struct ThumbnailView {
     columns: usize,
     /// The card under the pointer and the card a left press is held on, by task id; set at each render (#745).
     pointer: Option<gpui::Entity<sharex_ui::list_item::ListPointer>>,
+    /// Whether each task's file was on disk, asked again only when the task's state or file changes: every card asks on
+    /// every render, and a playing GIF hover renders each frame (as the preview keeps its own answer).
+    exists: std::collections::HashMap<u64, (TaskStatus, PathBuf, bool)>,
 }
 
 impl Thumbnails {
@@ -457,9 +461,23 @@ pub(crate) fn play_animation(path: PathBuf, max_size: u32, tx: async_channel::Se
 }
 
 impl MainWindow {
+    /// Whether the task's file is on disk, from [`ThumbnailView::exists`] while the task's state and file are unchanged.
+    fn task_file_exists(&mut self, task: &TaskItem) -> bool {
+        let Some(path) = task.file_path.as_deref() else { return false };
+        match self.thumbnails.exists.get(&task.id) {
+            Some((status, known, exists)) if *status == task.status && known == path => *exists,
+            _ => {
+                let exists = path.is_file();
+                self.thumbnails.exists.insert(task.id, (task.status, path.to_path_buf(), exists));
+                exists
+            }
+        }
+    }
+
     /// The thumbnail of a task, at `pixels` device pixels, starting to decode it when there is none yet.
     fn task_thumbnail(&mut self, task: &TaskItem, pixels: (u32, u32), cx: &mut Context<Self>) -> Option<(Arc<RenderImage>, u32, u32)> {
-        let Some(source) = task_source(task) else {
+        let exists = self.task_file_exists(task);
+        let Some(source) = task_source(task, |_| exists) else {
             // A video file whose file is gone keeps the thumbnail it already decoded (`Refresh` leaves it when the
             // file is missing).
             if let Some(Entry { thumb: Thumb::Ready(image, w, h), .. }) = self.thumbnails.images.entries.get(&task.id) {
@@ -584,6 +602,7 @@ impl MainWindow {
         let ids: HashSet<u64> = AppState::get(cx).tasks.iter().map(|t| t.id).collect();
         self.selection.selection.retain(&ids);
         self.thumbnails.images.retain(&ids);
+        self.thumbnails.exists.retain(|id, _| ids.contains(id));
         // Gone from the list, or not painted in the last frame (scrolled away).
         if self.thumbnails.hover.as_ref().is_some_and(|h| !ids.contains(&h.id) || !h.painted.replace(false)) {
             self.stop_hover();
@@ -693,7 +712,8 @@ impl MainWindow {
         let hover_painted = hover.map(|h| h.painted.clone());
         let selected = self.selection.selection.is_selected(id);
         let keyboard_focused = self.selection.keyboard_focus == Some(id) && self.focus.is_focused(window);
-        let clickable = is_clickable(action, &task, Path::is_file);
+        let exists = self.task_file_exists(&task);
+        let clickable = is_clickable(action, &task, |_| exists);
         let details = details(&task);
         let title_text = title(&task);
 
@@ -1173,12 +1193,12 @@ mod tests {
         t.image = Some(Arc::new(kept));
 
         // While the file is on disk, the thumbnail decodes from the file.
-        assert_eq!(task_source(&t), Some(Source::File(saved.clone())));
+        assert_eq!(task_source(&t, Path::is_file), Some(Source::File(saved.clone())));
 
         // File deleted externally before the thumbnail was ever drawn (hidden in tray, scrolled away, or reopened):
         // falls back to the scaled copy instead of showing the placeholder.
         std::fs::remove_file(&saved).unwrap();
-        assert_eq!(task_source(&t), Some(Source::Image));
+        assert_eq!(task_source(&t, Path::is_file), Some(Source::Image));
         let image = t.image.as_ref().unwrap();
         let (w, h) = preview_size(image.width(), image.height(), configured.0, configured.1);
         assert_eq!(resized(image, w, h).dimensions(), (400, 112));
