@@ -325,10 +325,9 @@ impl<'de> serde::Deserialize<'de> for SKPngEncoderFilterFlags {
         // Where Json.NET would throw, the field takes its default.
         Ok(match v {
             serde_json::Value::String(s) => Self::parse(&s).unwrap_or_default(),
-            // Json.NET takes an integer outside `int`'s range by its low 32 bits.
-            serde_json::Value::Number(n) => {
-                n.as_i64().map(|n| n as i32).or_else(|| n.as_u64().map(|n| n as i32)).map(Self).unwrap_or_default()
-            }
+            // Json.NET takes an integer outside `int`'s range but within `long`'s by its low 32 bits; a larger one
+            // fails to convert and keeps the default.
+            serde_json::Value::Number(n) => n.as_i64().map(|n| Self(n as i32)).unwrap_or_default(),
             _ => Self::default(),
         })
     }
@@ -602,10 +601,14 @@ mod tests {
         for json in ["true", "null"] {
             assert_eq!(png_flags(json), F::AllFilters, "{json}");
         }
-        // An integer outside `int`'s range is cut to its low 32 bits, as Json.NET reads it.
+        // An integer outside `int`'s range but within `long`'s is cut to its low 32 bits, as Json.NET reads it.
         assert_eq!(png_flags("4294967296"), F::NoFilters);
         assert_eq!(png_flags("4294967304"), F::None);
         assert_eq!(png_flags("-2147483649"), F::from_bits(i32::MAX));
+        assert_eq!(png_flags("9223372036854775807"), F::from_bits(-1));
+        // Beyond `long`, Json.NET's conversion fails and the field keeps its default.
+        assert_eq!(png_flags("9223372036854775816"), F::AllFilters);
+        assert_eq!(png_flags("18446744073709551615"), F::AllFilters);
         assert_eq!(F::parse("Avg, Bogus"), None);
         assert_eq!(F::parse(""), None);
     }
