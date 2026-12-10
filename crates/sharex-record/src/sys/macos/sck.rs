@@ -376,6 +376,7 @@ pub struct CaptureStream {
     _handler: SendObj,
     _video_queue: DispatchRetained<DispatchQueue>,
     _audio_queue: Option<DispatchRetained<DispatchQueue>>,
+    microphone: bool,
     started: bool,
 }
 
@@ -430,6 +431,7 @@ impl CaptureStream {
             _handler: SendObj(handler_obj),
             _video_queue: video_queue,
             _audio_queue: audio_queue,
+            microphone: capture_microphone_via_sck,
             started: false,
         })
     }
@@ -465,10 +467,18 @@ impl CaptureStream {
         if self.started {
             return Ok(());
         }
-        run_error_completion(|block| unsafe {
+        let started = run_error_completion(|block| unsafe {
             let _: () = msg_send![self.stream.as_obj(), startCaptureWithCompletionHandler: block];
-        })
-        .context("starting ScreenCaptureKit capture")?;
+        });
+        if self.microphone {
+            // The microphone is the usual reason ScreenCaptureKit never answers (#1791).
+            started.context(
+                "ScreenCaptureKit didn't start the recording with Microphone on. Check Microphone access for \
+                 ShareX in System Settings > Privacy & Security > Microphone, or turn Microphone off",
+            )?;
+        } else {
+            started.context("starting ScreenCaptureKit capture")?;
+        }
         self.started = true;
         Ok(())
     }
