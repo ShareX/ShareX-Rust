@@ -692,8 +692,10 @@ impl HistoryView {
         if let Err(e) = History::open(&self.db_path).and_then(|mut h| h.edit_many(&items)) {
             log::error!("editing the history failed: {e:#}");
         }
-        for item in items {
-            if let Some(slot) = self.items.iter_mut().find(|i| i.id == item.id) {
+        // By id, once: a search per item is 250M comparisons for Favorite on 5k of 50k items.
+        let mut edited: std::collections::HashMap<i64, HistoryItem> = items.into_iter().map(|i| (i.id, i)).collect();
+        for slot in &mut self.items {
+            if let Some(item) = edited.remove(&slot.id) {
                 *slot = item;
             }
         }
