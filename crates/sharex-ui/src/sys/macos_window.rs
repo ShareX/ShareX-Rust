@@ -38,7 +38,7 @@ pub(super) fn set_max_size(window: &gpui::Window, width: f32, height: f32) -> bo
 /// A maximum size of `max`, never under `min`, never negative (NaN counts as 0) and at most `FLT_MAX`, the "no maximum"
 /// AppKit itself uses (an infinite size isn't one AppKit's geometry takes).
 fn max_size_at_least(max: (f64, f64), min: (f64, f64)) -> (f64, f64) {
-    let at_least = |v: f64, floor: f64| if v.is_nan() { floor.max(0.0) } else { v.max(floor).max(0.0).min(f32::MAX as f64) };
+    let at_least = |v: f64, floor: f64| (if v.is_nan() { floor } else { v.max(floor) }).max(0.0).min(f32::MAX as f64);
     (at_least(max.0, min.0), at_least(max.1, min.1))
 }
 
@@ -616,6 +616,7 @@ mod tests {
         assert_eq!(max_size_at_least((200.0, 500.0), (400.0, 300.0)), (400.0, 500.0));
         assert_eq!(max_size_at_least((-5.0, f64::NAN), (0.0, 50.0)), (0.0, 50.0));
         assert_eq!(max_size_at_least((f64::INFINITY, 120.0), (384.0, 120.0)), (f32::MAX as f64, 120.0));
+        assert_eq!(max_size_at_least((f64::NAN, 120.0), (f64::INFINITY, 0.0)), (f32::MAX as f64, 120.0));
     }
 
     #[test]

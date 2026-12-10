@@ -96,8 +96,8 @@ uuid = { version = "1", features = ["v4", "v5", "serde"] }
 # override-redirect windows exactly, activates with another process's token, counts file drops as pointer input,
 # honours `focus: false` on X11 and lets an app change a Wayland window's size limits once it is open.
 [patch.crates-io]
-gpui-fast-linux = { git = "https://github.com/ShareX/gpui-fast", rev = "c926e78dd35f63cb1e82ec24e04c25aa36eb2ead" }
-gpui-fast = { git = "https://github.com/ShareX/gpui-fast", rev = "c926e78dd35f63cb1e82ec24e04c25aa36eb2ead" }
+gpui-fast-linux = { git = "https://github.com/ShareX/gpui-fast", rev = "8c319ca5561d9abed452048f0c15fafccaf0607d" }
+gpui-fast = { git = "https://github.com/ShareX/gpui-fast", rev = "8c319ca5561d9abed452048f0c15fafccaf0607d" }
 
 [profile.dev]
 # Keep workspace crates at opt-level 0 for fast incremental UI rebuilds; hot imaging/rendering workspace crates and
