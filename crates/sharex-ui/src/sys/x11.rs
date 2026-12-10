@@ -106,14 +106,20 @@ impl ModelessDialogs {
         changed
     }
 
-    /// Marks the dialogs off `owner` as back on it and returns them.
-    fn restore(&mut self, owner: u32) -> Vec<u32> {
+    /// Marks the dialogs off `owner` that are on screen (`shown`) as back on it and returns them. One the user minimized
+    /// meanwhile stays off until the owner is next active, so it keeps its own taskbar entry.
+    fn restore(&mut self, owner: u32, shown: impl Fn(u32) -> bool) -> Vec<u32> {
         let mut changed = Vec::new();
-        for m in self.0.iter_mut().filter(|m| m.owner == owner && m.released) {
+        for m in self.0.iter_mut().filter(|m| m.owner == owner && m.released && shown(m.dialog)) {
             m.released = false;
             changed.push(m.dialog);
         }
         changed
+    }
+
+    /// Forgets the window: as a dialog, and as the owner of any. X may give a closed window's id to another one.
+    fn forget(&mut self, id: u32) {
+        self.0.retain(|m| m.dialog != id && m.owner != id);
     }
 
     /// Forgets the dialogs that are gone (`exists` false), and those of an owner that is gone.
@@ -759,6 +765,9 @@ pub(crate) fn window_closed(id: u32) {
     if let Ok(mut above) = x.above.lock() {
         above.remove(&id);
     }
+    if let Ok(mut dialogs) = x.modeless.lock() {
+        dialogs.forget(id);
+    }
 }
 
 /// Whether a `WM_STATE` property (its first value, `None` when the window has none) says a window manager has the
@@ -1146,8 +1155,12 @@ pub fn owner(window: &Window) -> Option<u32> {
 pub fn set_owner(window: &Window, owner: u32, modeless: bool) {
     let Some((x, id)) = target(window) else { return };
     let shown = viewable(x, owner);
-    if modeless && let Ok(mut dialogs) = x.modeless.lock() {
-        dialogs.add(id, owner, !shown);
+    if let Ok(mut dialogs) = x.modeless.lock() {
+        // A new window: any entry under its id is a closed window's.
+        dialogs.forget(id);
+        if modeless {
+            dialogs.add(id, owner, !shown);
+        }
     }
     if !shown {
         return;
@@ -1193,8 +1206,9 @@ pub fn release_modeless_dialogs(window: &Window) -> bool {
 }
 
 /// Puts the dialogs [`release_modeless_dialogs`] took off `window` back on it (`WM_TRANSIENT_FOR`) once it is on screen
-/// again, and brings each shown one in front of it, where the owner's activation put the owner. Call it when the window
-/// is active again, however it came back (ShareX showing it, or the taskbar). Nothing happens while it isn't on screen.
+/// again, and brings each in front of it, where the owner's activation put the owner. Call it when the window is active
+/// again, however it came back (ShareX showing it, or the taskbar). Nothing happens while it isn't on screen, and a
+/// dialog the user minimized meanwhile stays off it until a later call finds it shown.
 /// Returns whether the window is an X window.
 pub fn restore_modeless_dialogs(window: &Window) -> bool {
     let Some((x, id)) = target(window) else { return false };
@@ -1204,7 +1218,7 @@ pub fn restore_modeless_dialogs(window: &Window) -> bool {
     }
     let Ok(mut dialogs) = x.modeless.lock() else { return true };
     dialogs.prune(|w| exists(x, w));
-    let restored = dialogs.restore(id);
+    let restored = dialogs.restore(id, |dialog| viewable(x, dialog));
     drop(dialogs);
     if restored.is_empty() {
         return true;
@@ -1216,9 +1230,7 @@ pub fn restore_modeless_dialogs(window: &Window) -> bool {
             change_state(x, dialog, true, [x.atoms._NET_WM_STATE_ABOVE, 0]);
         }
         // A restack request, which the window manager gets (the window is in its frame) and applies to the frame.
-        if viewable(x, dialog) {
-            let _ = x.conn.configure_window(dialog, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
-        }
+        let _ = x.conn.configure_window(dialog, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
     }
     if x.conn.flush().is_err() {
         log::warn!("putting the dialogs {restored:#x?} back on X window {id:#x} failed");
@@ -1390,8 +1402,8 @@ mod modeless_tests {
         assert!(d.has(1, true) && !d.has(1, false) && !d.has(3, true));
         // Hidden again (the capture hide while it is in the tray): nothing more to take off.
         assert!(d.release(1).is_empty());
-        assert_eq!(d.restore(1), vec![10]);
-        assert!(d.restore(1).is_empty());
+        assert_eq!(d.restore(1, |_| true), vec![10]);
+        assert!(d.restore(1, |_| true).is_empty());
         assert_eq!(d.release(2), vec![11]);
     }
 
@@ -1400,7 +1412,29 @@ mod modeless_tests {
         let mut d = ModelessDialogs::default();
         d.add(10, 1, true);
         assert!(d.release(1).is_empty());
-        assert_eq!(d.restore(1), vec![10]);
+        assert_eq!(d.restore(1, |_| true), vec![10]);
+    }
+
+    #[test]
+    fn a_dialog_minimized_meanwhile_stays_off_until_it_is_shown() {
+        let mut d = ModelessDialogs::default();
+        d.add(10, 1, false);
+        d.release(1);
+        assert!(d.restore(1, |_| false).is_empty());
+        assert!(d.has(1, true));
+        assert_eq!(d.restore(1, |_| true), vec![10]);
+    }
+
+    #[test]
+    fn a_closed_window_is_forgotten_as_dialog_and_as_owner() {
+        let mut d = ModelessDialogs::default();
+        d.add(10, 1, false);
+        d.add(11, 1, false);
+        d.add(12, 2, false);
+        d.forget(10);
+        d.forget(2);
+        assert_eq!(d.release(1), vec![11]);
+        assert!(d.release(2).is_empty() && !d.has(2, true));
     }
 
     #[test]
