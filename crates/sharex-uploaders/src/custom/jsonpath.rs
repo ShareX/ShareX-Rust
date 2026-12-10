@@ -347,7 +347,10 @@ impl Parser {
     }
 
     fn unexpected(&self) -> String {
-        format!("Unexpected character while parsing path query: {}", self.chars[self.i])
+        match self.chars.get(self.i) {
+            Some(c) => format!("Unexpected character while parsing path query: {c}"),
+            None => "Path ended with open query.".into(),
+        }
     }
 
     fn parse_side(&mut self) -> Result<Side> {
@@ -721,7 +724,8 @@ fn kind(v: &Value) -> Kind {
 }
 
 /// `EqualsWithStringCoercion` (and `EqualsWithStrictMatch` when `strict`). Strings never equal numbers here; the
-/// coercion in Newtonsoft is for dates, GUIDs and URIs, which JSON text doesn't produce in this parser.
+/// coercion in Newtonsoft is for dates, GUIDs and URIs. Newtonsoft reads ISO date strings as dates; this parser keeps
+/// them as the strings they are (DIFFERENCES.md D256).
 fn equals(a: &Value, b: &Value, _strict: bool) -> bool {
     let (ka, kb) = (kind(a), kind(b));
     let numeric = |k| matches!(k, Kind::Integer | Kind::Float);
@@ -758,11 +762,18 @@ fn compare_as(kind: Kind, a: &Value, b: &Value) -> Result<Ordering> {
     match kind {
         Kind::Null => Ok(Ordering::Equal),
         Kind::Integer | Kind::Float => {
-            if let (Some(x), Some(y)) = (a.as_i64(), b.as_i64()) {
-                return Ok(x.cmp(&y));
-            }
-            if let (Some(x), Some(y)) = (a.as_u64(), b.as_u64()) {
-                return Ok(x.cmp(&y));
+            // Integers compare as integers (`Convert.ToInt64`, so `'1.5'` is an error), unless either side is a double.
+            let is_double = |v: &Value| matches!(v, Value::Number(n) if n.is_f64());
+            if kind == Kind::Integer && !is_double(a) && !is_double(b) {
+                let int = |v: &Value| -> Result<i128> {
+                    match v {
+                        Value::Number(n) => Ok(n.as_i64().map(i128::from).or_else(|| n.as_u64().map(i128::from)).unwrap_or_default()),
+                        Value::Bool(b) => Ok(i128::from(*b)),
+                        Value::String(s) => s.trim().parse::<i64>().map(i128::from).map_err(|_| format!("Input string '{s}' was not in a correct format.")),
+                        _ => err("Object must implement IConvertible."),
+                    }
+                };
+                return Ok(int(a)?.cmp(&int(b)?));
             }
             let (x, y) = (as_f64(a)?, as_f64(b)?);
             // `MathUtils.ApproxEquals`.
@@ -862,6 +873,17 @@ mod tests {
         assert_eq!(get(json, "$..g").unwrap().as_deref(), Some("deep"));
         assert_eq!(get(json, "a['b c'][-2]").unwrap().as_deref(), Some("1"));
         assert_eq!(get(json, "a.z").unwrap(), None);
+    }
+
+    #[test]
+    fn bad_numbers_at_the_end_are_errors() {
+        let json = r#"{"a":[{"n":1}]}"#;
+        for path in ["a[?(@.n == 1x", "a[?(@.n == 1.2.3", "a[?(@.n == -", "a[?(@.n == 99999999999999999999999"] {
+            assert!(get(json, path).is_err(), "{path}");
+        }
+        assert!(get(json, "a[?(@.n > '1.5')].n").is_err());
+        assert_eq!(get(json, "a[?(@.n < '2')].n").unwrap().as_deref(), Some("1"));
+        assert!(get(r#"{"a":[{"n":"5.5"}]}"#, "a[?(@.n > 5)].n").is_err());
     }
 
     #[test]

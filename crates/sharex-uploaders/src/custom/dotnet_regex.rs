@@ -7,7 +7,7 @@
 //! literally (`{` that doesn't start a quantifier, `[` `&` `~` inside a class, `\<` `\>`). What can't be rewritten,
 //! balancing groups (`(?<name-other>...)`), is an error, so the upload says why instead of returning nothing.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -23,7 +23,7 @@ pub struct Options {
 pub struct DotNetRegex {
     regex: fancy_regex::Regex,
     /// For each .NET group number, the `fancy_regex` groups that make it up (one, or several for a repeated name).
-    numbered: Vec<Vec<usize>>,
+    numbered: BTreeMap<usize, Vec<usize>>,
     /// .NET group name to its number.
     names: HashMap<String, usize>,
 }
@@ -57,7 +57,7 @@ impl DotNetRegex {
             self.names.get(group).copied()
         };
         let value = number
-            .and_then(|n| self.numbered.get(n))
+            .and_then(|n| self.numbered.get(&n))
             .and_then(|parts| parts.iter().rev().find_map(|&i| captures.get(i)))
             .map(|m| m.as_str().to_string())
             .unwrap_or_default();
@@ -67,7 +67,7 @@ impl DotNetRegex {
 
 struct Translated {
     pattern: String,
-    numbered: Vec<Vec<usize>>,
+    numbered: BTreeMap<usize, Vec<usize>>,
     names: HashMap<String, usize>,
 }
 
@@ -75,6 +75,8 @@ struct Translated {
 enum Piece {
     Text(String),
     Backref(GroupRef),
+    /// `\<name>`: a back reference when the group exists, else the text `<name>`.
+    MaybeBackref(String),
     /// `(?(name)yes|no)`.
     Condition(GroupRef),
 }
@@ -271,6 +273,16 @@ impl Translator<'_> {
                 self.i += 2;
                 self.text("\\x{8}");
             }
+            // `\<name>` is a back reference in .NET.
+            '<' if !in_class && self.chars[self.i + 2..].iter().position(|&c| c == '>').is_some_and(|n| {
+                n > 0 && self.chars[self.i + 2..self.i + 2 + n].iter().all(|c| c.is_alphanumeric() || *c == '_')
+            }) =>
+            {
+                self.i += 2;
+                let name = self.read_until('>').unwrap_or_default();
+                self.out.push(Piece::MaybeBackref(name));
+            }
+            'K' if !in_class => return Err("Regex: unrecognized escape sequence \\K".into()),
             // Word boundaries in `fancy_regex`, the characters themselves in .NET.
             '<' | '>' => {
                 self.i += 2;
@@ -313,7 +325,7 @@ impl Translator<'_> {
             if name.contains('-') {
                 return Err(format!("Regex: balancing groups such as (?<{name}>...) aren't supported"));
             }
-            if name.is_empty() {
+            if name.is_empty() || name == "0" {
                 return Err("Regex: invalid group name".into());
             }
             self.push_frame();
@@ -374,6 +386,9 @@ impl Translator<'_> {
             }
             return Ok(());
         }
+        if self.peek(2) == Some('P') {
+            return Err("Regex: unrecognized grouping construct (?P".into());
+        }
         // `(?:`, `(?=`, `(?!`, `(?<=`, `(?<!`, `(?>` and anything else `fancy_regex` reads itself.
         self.push_frame();
         self.text("(?");
@@ -390,10 +405,30 @@ impl Translator<'_> {
             self.text("^");
         }
         let mut first = true;
+        // Whether the last item was a single character that a `-` can make a range from, and whether the last item
+        // was a range's `-`. .NET takes any other `-` literally (`[\w-.]`, `[%--]`); Rust would read a range or `--`.
+        let mut can_start_range = false;
+        let mut after_dash = false;
         loop {
             let Some(c) = self.peek(0) else {
                 return Err("Regex: unterminated [] set".into());
             };
+            let single = match c {
+                '\\' => !matches!(self.peek(1), Some('w' | 'W' | 's' | 'S' | 'd' | 'D' | 'p' | 'P')),
+                ']' if !first => false,
+                '-' if !first && self.peek(1) == Some('[') => false,
+                _ => true,
+            };
+            if c == '-' && can_start_range && !after_dash && !matches!(self.peek(1), Some(']' | '[') | None) {
+                self.i += 1;
+                self.text("-");
+                can_start_range = false;
+                after_dash = true;
+                first = false;
+                continue;
+            }
+            can_start_range = single && !after_dash;
+            after_dash = false;
             match c {
                 ']' if !first => {
                     self.i += 1;
@@ -408,7 +443,7 @@ impl Translator<'_> {
                     self.class()?;
                 }
                 // Literal in a .NET class, operators or ignored in a Rust one.
-                ']' | '[' | '&' | '~' | '#' => {
+                ']' | '[' | '&' | '~' | '#' | '-' => {
                     self.i += 1;
                     self.text(&format!("\\x{{{:X}}}", c as u32));
                 }
@@ -443,31 +478,46 @@ fn translate(pattern: &str, options: Options) -> Result<Translated> {
     let mut t = Translator { chars: &chars, i: 0, out: Vec::new(), flags, stack: Vec::new(), groups: Vec::new(), quantified: 0 };
     t.run()?;
 
-    // .NET numbers the unnamed groups first, then each name in the order it first appears.
-    let mut numbered: Vec<Vec<usize>> = vec![vec![0]];
+    // .NET numbers the unnamed groups first, keeps the number of a group named with one (`(?<5>...)`), then gives
+    // each name, in the order it first appears, the lowest number still free (`AssignNameSlots`).
+    let mut numbered: BTreeMap<usize, Vec<usize>> = BTreeMap::from([(0, vec![0])]);
+    let mut unnamed = 0;
     for (k, g) in t.groups.iter().enumerate() {
-        if g.is_none() {
-            numbered.push(vec![k + 1]);
+        match g {
+            None => {
+                unnamed += 1;
+                numbered.entry(unnamed).or_default().push(k + 1);
+            }
+            Some(name) => {
+                if let Ok(n) = name.parse::<usize>() {
+                    numbered.entry(n).or_default().push(k + 1);
+                }
+            }
         }
     }
     let mut names: HashMap<String, usize> = HashMap::new();
+    let mut next = 1;
     for (k, g) in t.groups.iter().enumerate() {
-        if let Some(name) = g {
-            match names.get(name) {
-                Some(&n) => numbered[n].push(k + 1),
-                None => {
-                    names.insert(name.clone(), numbered.len());
-                    numbered.push(vec![k + 1]);
+        let Some(name) = g.as_ref().filter(|name| name.parse::<usize>().is_err()) else {
+            continue;
+        };
+        match names.get(name) {
+            Some(n) => numbered.entry(*n).or_default().push(k + 1),
+            None => {
+                while numbered.contains_key(&next) {
+                    next += 1;
                 }
+                names.insert(name.clone(), next);
+                numbered.insert(next, vec![k + 1]);
             }
         }
     }
     let resolve = |group: &GroupRef| -> Result<usize> {
         let n = match group {
             GroupRef::Number(n) => Some(*n),
-            GroupRef::Name(name) => names.get(name).copied(),
+            GroupRef::Name(name) => names.get(name).copied().or_else(|| name.parse().ok()),
         };
-        n.and_then(|n| numbered.get(n)).and_then(|parts| parts.last().copied()).ok_or_else(|| match group {
+        n.and_then(|n| numbered.get(&n)).and_then(|parts| parts.last().copied()).ok_or_else(|| match group {
             GroupRef::Number(n) => format!("Regex: reference to undefined group number {n}"),
             GroupRef::Name(name) => format!("Regex: reference to undefined group name '{name}'"),
         })
@@ -484,6 +534,10 @@ fn translate(pattern: &str, options: Options) -> Result<Translated> {
         match piece {
             Piece::Text(s) => out.push_str(s),
             Piece::Backref(g) => out.push_str(&format!("(?:\\{})", resolve(g)?)),
+            Piece::MaybeBackref(name) => match resolve(&GroupRef::Name(name.clone())) {
+                Ok(n) => out.push_str(&format!("(?:\\{n})")),
+                Err(e) => return Err(e),
+            },
             Piece::Condition(g) => match resolve(g) {
                 Ok(n) => out.push_str(&format!("(?({n})")),
                 // Not a group: .NET reads `(?(expr)yes|no)` as a look-ahead condition.
