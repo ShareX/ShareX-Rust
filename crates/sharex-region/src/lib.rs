@@ -1427,7 +1427,7 @@ impl RegionCapture {
         let overlay = self.overlay_visible().then(|| self.overlay(id, surface, map, palette.accent_start));
 
         let slot = self.slots.get_mut(&id)?;
-        let stale: Vec<_> = slot.stale.drain(..).collect();
+        let stale = std::mem::take(&mut slot.stale);
         surface::drop_images(window, stale);
         let slot = self.slots.get(&id)?;
 
