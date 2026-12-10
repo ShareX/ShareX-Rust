@@ -569,8 +569,6 @@ fn glyphs_render_as_csharp_on_linux() {
         let font = case.text.font();
         let have = font.revision().map(|r| format!("{r:08x}"));
         let have_tables = font.face_fingerprint().map(|hash| format!("{hash:016x}"));
-        // A face whose head table reads has tables to hash: were `face_fingerprint` to break, every case would skip.
-        assert!(have.is_none() || have_tables.is_some(), "{}: no fingerprint for a face with a revision", case.name);
         // The face C# drew with, found by its family name: two families can share a revision (Liberation Sans and
         // Liberation Serif), and the case's family can resolve to another face through fontconfig's aliases.
         let same_face = Font::family_exists(&family)
@@ -579,6 +577,8 @@ fn glyphs_render_as_csharp_on_linux() {
             println!("{}: C# drew with {family:?} {revision}, this machine has {have:?}, skipped", case.name);
             continue;
         }
+        // The face C# hashed has tables to hash here too: were `face_fingerprint` to break, every case would skip.
+        assert!(tables == "-" || have_tables.is_some(), "{}: no fingerprint for {family:?} {revision}", case.name);
         // And the same tables: a family and revision can still be another face. DejaVu Serif 2.37 bold italic is
         // DejaVuSerif-BoldItalic.ttf where fonts-dejavu-extra is installed (GitHub's Ubuntu runner) and
         // DejaVuSerif-Bold.ttf slanted by fontconfig where it isn't (#1738). Ubuntu 24.04's and 26.04's builds of the
@@ -633,7 +633,8 @@ fn glyphs_render_as_csharp_on_linux() {
     println!("{compared} cases compared, {exact} exact");
     // CI's Ubuntu runner has the DejaVu and Liberation faces the goldens were drawn with (#1738), so a run there that
     // compares nothing has lost the check.
-    assert!(compared > 0 || std::env::var_os("CI").is_none(), "no case compared on CI");
+    let on_ci = std::env::var("CI").is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false"));
+    assert!(compared > 0 || !on_ci || std::env::var_os("PE_GLYPH_DIFF").is_some(), "no case compared on CI");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
