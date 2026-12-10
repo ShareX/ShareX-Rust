@@ -2071,6 +2071,21 @@ mod message_box_tests {
         assert_eq!(mb.text, tr(m::CustomUploaderSettingsWindow_ClearConfirmation));
     }
 
+    /// A text uploader's test sends what the Text upload dialog gave back; an empty text cancels it (#1597).
+    #[test]
+    fn a_text_test_sends_the_text_of_the_dialog() {
+        let (data, file_name, input) = test_sample(Dest::TextUploader, Some("edited".into())).unwrap();
+        assert_eq!((data.as_deref(), file_name, input.as_str()), (Some(b"edited".as_slice()), "Test.txt", "edited"));
+        assert!(test_sample(Dest::TextUploader, Some(String::new())).is_none());
+
+        let (data, file_name, input) = test_sample(Dest::ImageUploader, None).unwrap();
+        assert!(data.is_some_and(|d| d.starts_with(b"\x89PNG")));
+        assert_eq!((file_name, input.as_str()), ("Test.png", ""));
+        let (data, _, input) = test_sample(Dest::URLShortener, None).unwrap();
+        assert!(data.is_none());
+        assert_eq!(input, "https://getsharex.com");
+    }
+
     #[test]
     fn test_button_refuses_when_disable_upload_setting_or_policy_is_on() {
         for (policy, setting, should_allow) in [(false, true, false), (true, false, false), (false, false, true)] {
