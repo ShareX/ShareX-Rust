@@ -159,11 +159,13 @@ struct Timing {
 }
 
 /// Seconds of sound heard: what the server had taken, carried forward by the time since it said so while it plays, less
-/// the output's latency. Not negative, and never more than was `written`.
-fn heard_from(t: Timing, written: f64) -> f64 {
+/// the output's latency; never more than was `written`. Negative until the first sample is heard, by how long that
+/// takes, so the time until a sample written now is heard (`written` less this) holds before the sound starts too.
+/// `None` for a report that makes no sense.
+fn heard_from(t: Timing, written: f64) -> Option<f64> {
     let age = if t.playing && t.age.is_finite() { t.age.clamp(0.0, MAX_EXTRAPOLATION) } else { 0.0 };
     let heard = t.read + age - t.sink;
-    if heard.is_finite() { heard.clamp(0.0, written.max(0.0)) } else { 0.0 }
+    (heard.is_finite() && t.sink >= 0.0).then(|| heard.min(written))
 }
 
 /// A playback stream of interleaved 32-bit float samples.
@@ -175,8 +177,8 @@ pub(crate) struct Output {
     bytes_per_second: f64,
     frame: usize,
     written: u64,
-    /// The most heard so far, so it never steps back.
-    heard: f64,
+    /// What [`heard_from`] made of the server's last report, once there is one.
+    heard: Option<f64>,
 }
 
 // SAFETY: the main loop, its context and its stream are used by one thread at a time, and only through `Output`, which
@@ -202,7 +204,7 @@ impl Output {
             bytes_per_second: rate as f64 * frame as f64,
             frame,
             written: 0,
-            heard: 0.0,
+            heard: None,
         };
         let spec = SampleSpec { format: PA_SAMPLE_FLOAT32LE, rate, channels };
         let target = ((rate as f64 * frame as f64 * buffer) as u32).max(4096);
@@ -307,7 +309,8 @@ impl Output {
         true
     }
 
-    /// Seconds between a sample written now and when it is heard: what was written and isn't heard yet.
+    /// Seconds between a sample written now and when it is heard: what was written and isn't heard yet, and before the
+    /// first sample is heard, how long that takes too.
     pub(crate) fn latency(&mut self) -> f64 {
         self.dispatch();
         let written = self.written as f64 / self.bytes_per_second;
@@ -319,9 +322,9 @@ impl Output {
             let reported = sec as f64 + usec as f64 / 1_000_000.0;
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(reported, |d| d.as_secs_f64());
             let timing = Timing { read: read.max(0) as f64 / self.bytes_per_second, sink: sink as f64 / 1_000_000.0, playing: playing != 0, age: now - reported };
-            self.heard = self.heard.max(heard_from(timing, written));
+            self.heard = heard_from(timing, written).or(self.heard);
         }
-        (written - self.heard).max(0.0)
+        (written - self.heard.unwrap_or(0.0).min(written)).max(0.0)
     }
 }
 
@@ -352,50 +355,60 @@ impl Drop for Output {
 mod tests {
     use super::*;
 
-    fn timing(read: f64, sink: f64, playing: bool, age: f64) -> Timing {
-        Timing { read, sink, playing, age }
+    fn heard(read: f64, sink: f64, playing: bool, age: f64, written: f64) -> f64 {
+        heard_from(Timing { read, sink, playing, age }, written).unwrap()
+    }
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
     }
 
     #[test]
     fn nothing_is_heard_before_the_outputs_latency() {
-        // A 2 s output (#1745): the server has taken 1.3 s, all of it still on its way.
-        assert_eq!(heard_from(timing(1.3, 2.02, true, 0.0), 1.4), 0.0);
-        // Half a second after that report the first of it is still 0.2 s away.
-        assert_eq!(heard_from(timing(1.3, 2.02, true, 0.5), 1.9), 0.0);
-        // Then it is heard from about 2.02 s after the server started taking it.
-        assert!((heard_from(timing(1.3, 2.02, true, 0.9), 2.2) - 0.18).abs() < 1e-9);
-        assert!((heard_from(timing(2.6, 2.02, true, 0.0), 2.7) - 0.58).abs() < 1e-9);
+        // A 2 s output (#1745): the server has taken 1.3 s, none of it heard yet; the first sample is 0.72 s away.
+        assert!(close(heard(1.3, 2.02, true, 0.0, 1.4), -0.72));
+        // Half a second after that report it is 0.22 s away...
+        assert!(close(heard(1.3, 2.02, true, 0.5, 1.9), -0.22));
+        // ...and from about 2.02 s after the server started taking sound, it is heard.
+        assert!(close(heard(1.3, 2.02, true, 0.9, 2.2), 0.18));
+        assert!(close(heard(2.6, 2.02, true, 0.0, 2.7), 0.58));
+    }
+
+    #[test]
+    fn before_the_server_starts_the_whole_latency_is_ahead() {
+        // The buffer is filling and the server hasn't started: a sample written now is heard after what is queued and
+        // the output's latency, however long ago the server said so.
+        assert!(close(heard(0.0, 4.02, false, 1.0, 0.1), -4.02));
+        assert!(close(0.1 - heard(0.0, 4.02, false, 1.0, 0.1), 4.12));
     }
 
     #[test]
     fn a_low_latency_output_is_heard_at_once() {
-        assert!((heard_from(timing(0.05, 0.03, true, 0.0), 0.15) - 0.02).abs() < 1e-9);
-        assert!((heard_from(timing(0.05, 0.03, true, 0.04), 0.17) - 0.06).abs() < 1e-9);
+        assert!(close(heard(0.05, 0.03, true, 0.0, 0.15), 0.02));
+        assert!(close(heard(0.05, 0.03, true, 0.04, 0.17), 0.06));
     }
 
     #[test]
     fn the_report_is_carried_forward_only_while_playing() {
-        // Before the server starts (the buffer is filling) time passing moves nothing.
-        assert_eq!(heard_from(timing(0.0, 0.03, false, 1.0), 0.1), 0.0);
-        assert!((heard_from(timing(0.5, 0.03, false, 1.0), 0.6) - 0.47).abs() < 1e-9);
+        assert!(close(heard(0.5, 0.03, false, 1.0, 0.6), 0.47));
         // A clock that went back counts as no time; a stalled server as at most a couple of seconds.
-        assert!((heard_from(timing(0.5, 0.03, true, -3.0), 0.6) - 0.47).abs() < 1e-9);
-        assert!((heard_from(timing(10.0, 0.03, true, 60.0), 100.0) - (10.0 + MAX_EXTRAPOLATION - 0.03)).abs() < 1e-9);
+        assert!(close(heard(0.5, 0.03, true, -3.0, 0.6), 0.47));
+        assert!(close(heard(10.0, 0.03, true, 60.0, 100.0), 10.0 + MAX_EXTRAPOLATION - 0.03));
     }
 
     #[test]
     fn what_was_not_written_is_not_heard() {
         // The stream ran dry: the server's clock runs on, but only what was written can be heard.
-        assert_eq!(heard_from(timing(3.0, 0.03, true, 1.0), 3.0), 3.0);
-        assert_eq!(heard_from(timing(0.1, 0.0, true, 0.0), -1.0), 0.0);
+        assert!(close(heard(3.0, 0.03, true, 1.0, 3.0), 3.0));
     }
 
     #[test]
-    fn nonsense_counts_as_nothing_heard() {
+    fn nonsense_is_no_report() {
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert_eq!(heard_from(timing(bad, 0.03, true, 0.0), 1.0), 0.0, "{bad}");
-            assert_eq!(heard_from(timing(0.5, bad, true, 0.0), 1.0), 0.0, "{bad}");
-            assert!((heard_from(timing(0.5, 0.03, true, bad), 1.0) - 0.47).abs() < 1e-9, "{bad}");
+            assert_eq!(heard_from(Timing { read: bad, sink: 0.03, playing: true, age: 0.0 }, 1.0), None, "{bad}");
+            assert_eq!(heard_from(Timing { read: 0.5, sink: bad, playing: true, age: 0.0 }, 1.0), None, "{bad}");
+            assert!(close(heard(0.5, 0.03, true, bad, 1.0), 0.47), "{bad}");
         }
+        assert_eq!(heard_from(Timing { read: 0.5, sink: -1.0, playing: true, age: 0.0 }, 1.0), None);
     }
 }
