@@ -53,8 +53,8 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
    `spec-gap` and say what you assumed. Anyone may settle a `spec-gap` (team decision, 3 Dec 2026): take what the C#
    app does (like for like), or the safe default where it has no answer, record the decision in the planning repo's
    decision log, link it from the issue and close it. Anyone can change a decision later the same way.
-2. **`rust` is always green.** It builds and tests on Linux, Windows and macOS (`.github/workflows/rust.yml`: Linux on
-   every pull request and push, all three nightly). Never push a commit that breaks it. If it breaks, fixing it comes
+2. **`rust` is always green.** It builds and tests on Linux, Windows and macOS (`.github/workflows/rust.yml`: all three on
+   every pull request and push, the whole workspace nightly). Never push a commit that breaks it. If it breaks, fixing it comes
    before anything else.
 3. **One task, one branch, one PR.** Branch off `rust` as `<who>/<area>-<topic>`, where `<who>` is your GitHub
    username in lower case (`jaex/region-layer-shell`). Keep it
@@ -179,12 +179,11 @@ breaks a tie, and speed (P1) comes first (R001 §8 question 1 is still open).
 
 ## 4. A pull request is done when
 
-- `rust.yml` is green. CI minutes are billed (Windows 2x, macOS 10x), so a pull request runs on Linux only and tests
-  just the packages its change can reach. Add the `ci:full` label when it touches Windows or macOS code (`src/sys/`,
-  build scripts, a platform dependency) to run all three systems. Everything else gets Windows and macOS in the nightly
-  run on `rust`: check it the next day and fix `rust` first if it is red. Run `cargo test` locally before you push,
-  and `cargo check --target x86_64-pc-windows-msvc` (installed on Linux here) for Windows. While GitHub Actions does
-  not start jobs (#271), these local checks stand in for a green `rust.yml`.
+- `rust.yml` is green. The repo is public, so CI costs nothing: every pull request runs on Linux, Windows and macOS
+  and tests just the packages its change can reach. Add the `ci:full` label to test the whole workspace instead (a
+  change to a shared crate, a dependency, build scripts or CI). The nightly run tests the whole workspace on `rust`:
+  check it the next day and fix `rust` first if it is red. Run `cargo test` locally before you push, and
+  `cargo check --target x86_64-pc-windows-msvc` (installed on Linux here) for Windows.
 - Tests cover the behaviour. Pure logic is tested without a window.
 - UI work was compared with the C# app at the same size and scaling (`docs/rust/DEVELOPMENT.md`, `parity compare`), and the
   result is in the PR, or the PR says why it could not be compared.

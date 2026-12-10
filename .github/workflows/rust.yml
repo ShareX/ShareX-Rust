@@ -1,8 +1,8 @@
 name: Rust
 
-# Minutes are billed (private repo; Windows costs 2x and macOS 10x), so the full three-system matrix runs only nightly,
-# by hand, or on a pull request labelled `ci:full`. Pull requests and pushes to rust run on Linux and test only the
-# packages their change can reach (.github/scripts/affected-packages.py); nightly runs the full workspace.
+# The repo is public, so standard runners cost nothing and every run covers Linux, Windows and macOS. Pull requests and
+# pushes to rust test only the packages their change can reach (.github/scripts/affected-packages.py); nightly, a run by
+# hand and a pull request labelled `ci:full` test the full workspace.
 on:
   push:
     branches: [rust]
@@ -56,8 +56,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The matrix context is not allowed in a job-level `if`, so the list itself depends on the event.
-        os: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && '["ubuntu-24.04","windows-latest","macos-latest"]' || '["ubuntu-24.04"]') }}
+        os: [ubuntu-24.04, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
