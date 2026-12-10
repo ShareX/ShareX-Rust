@@ -41,18 +41,9 @@ pub fn load_reported<T: DeserializeOwned + Default>(path: &Path, backup_folder: 
     load_candidates(path, backup_folder, &mut |value| Ok(serde_json::from_value(value)?))
 }
 
-/// [`load`], building the settings from each candidate's JSON value with `parse`, which may change the value before
-/// it is deserialized (for example to read values a legacy file stores encrypted). A candidate whose `parse` fails is
-/// skipped like one that is not valid JSON.
-pub fn load_with<T: Default>(
-    path: &Path,
-    backup_folder: Option<&Path>,
-    parse: impl FnMut(serde_json::Value) -> anyhow::Result<T>,
-) -> T {
-    load_with_reported(path, backup_folder, parse).0
-}
-
-/// [`load_with`], also saying whether the file itself could be read.
+/// [`load_reported`], building the settings from each candidate's JSON value with `parse`, which may change the value
+/// before it is deserialized (for example to read values a legacy file stores encrypted). A candidate whose `parse`
+/// fails is skipped like one that is not valid JSON.
 pub fn load_with_reported<T: Default>(
     path: &Path,
     backup_folder: Option<&Path>,
