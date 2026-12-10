@@ -408,3 +408,11 @@ pub fn light_taskbar() -> Option<bool> {
     };
     Some(result != 0 || data != 0)
 }
+
+/// Keeps `window` out of screen captures and recordings (`SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`), as the C#
+/// app does for the recording controls while recording natively (`ScreenRecordWindow.ApplyCaptureExclusion`).
+pub fn exclude_from_capture(window: &gpui::Window) {
+    if let Err(e) = sharex_record::sys::windows::exclude_window_from_capture(sharex_ui::native::native_handle(window)) {
+        log::debug!("Could not exclude the recording controls from capture: {e:#}");
+    }
+}

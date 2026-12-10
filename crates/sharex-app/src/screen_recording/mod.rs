@@ -13,8 +13,7 @@ pub use manager::{
     RecordingSessionOutcome,
 };
 pub use record_window::{
-    apply_exclude_from_capture, current_toolbar_width, displayed_toolbar_width, format_timer,
-    set_exclude_from_capture_hook, ExcludeFromCaptureHook, RecordControlAction, RecordControlState,
+    current_toolbar_width, displayed_toolbar_width, format_timer, RecordControlAction, RecordControlState,
     RecordWindowGeometry, ScreenRecordState, ScreenRecordWindow, ScreenRecordingStatus,
 };
 pub use region_border::{BorderAccent, RecordingRegionBorder, RegionOutlineWindow};
