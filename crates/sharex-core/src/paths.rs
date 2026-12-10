@@ -204,8 +204,8 @@ fn special_folder_variable(name: &str) -> Option<String> {
 /// |---|---|---|---|
 /// | Desktop | `dirs::desktop_dir` | same | same |
 /// | Programs | unexpanded | `dirs::data_dir()/applications` | `/Applications` |
-/// | MyDocuments | `dirs::document_dir` | same | same |
-/// | Personal | `dirs::document_dir` | same | same |
+/// | MyDocuments | `dirs::document_dir` | `XDG_DOCUMENTS_DIR`, `user-dirs.dirs`, else `~/Documents` (as .NET) | `dirs::document_dir` |
+/// | Personal | same as MyDocuments | same as MyDocuments | same as MyDocuments |
 /// | Favorites | unexpanded | unexpanded | unexpanded |
 /// | Startup | unexpanded | `dirs::config_dir()/autostart` | unexpanded |
 /// | Recent | unexpanded | unexpanded | unexpanded |
@@ -271,7 +271,7 @@ fn special_folder(name: &str) -> Option<PathBuf> {
     // The same `dirs` folder on every platform: the nine names that were already expanded, plus
     // `DesktopDirectory`, which is the same folder as `Desktop`.
     match name.as_str() {
-        "mydocuments" | "personal" => return dirs::document_dir(),
+        "mydocuments" | "personal" => return crate::sys::documents_dir(),
         "mypictures" => return dirs::picture_dir(),
         "myvideos" => return dirs::video_dir(),
         "mymusic" => return dirs::audio_dir(),
@@ -445,8 +445,10 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
+/// `Documents/ShareX`, with Documents where .NET finds it ([`crate::sys::documents_dir`]), so the Rust app reads the
+/// folder ShareX 22.5 wrote on every platform.
 pub fn default_personal_folder() -> PathBuf {
-    dirs::document_dir()
+    crate::sys::documents_dir()
         .unwrap_or_else(|| dirs::home_dir().unwrap_or_default())
         .join("ShareX")
 }
@@ -1504,8 +1506,8 @@ mod tests {
 
     #[test]
     fn the_real_resolvers_expand_the_dirs_folders_here() {
-        assert_real_expansion("%MyDocuments%", dirs::document_dir());
-        assert_real_expansion("%personal%", dirs::document_dir());
+        assert_real_expansion("%MyDocuments%", crate::sys::documents_dir());
+        assert_real_expansion("%personal%", crate::sys::documents_dir());
         assert_real_expansion("%Desktop%", dirs::desktop_dir());
         assert_real_expansion("%MyPictures%", dirs::picture_dir());
         assert_real_expansion("%UserProfile%", dirs::home_dir());
