@@ -425,12 +425,18 @@ mod tests {
         std::fs::write(&path, "stale").unwrap();
         std::fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
         let old_ino = std::fs::metadata(&path).unwrap().ino();
+        // A second link keeps the old inode alive: once it is freed, the file system may hand its number straight back
+        // to the new file (ext4 does), and comparing numbers would prove nothing.
+        let old_link = dir.join("old-link");
+        std::fs::hard_link(&path, &old_link).unwrap();
 
         write_owner_only(&path, b"fresh-secret").unwrap();
         let meta = std::fs::metadata(&path).unwrap();
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
         assert_ne!(meta.ino(), old_ino, "must allocate a fresh 0600 inode");
         assert_eq!(std::fs::read(&path).unwrap(), b"fresh-secret");
+        assert_eq!(std::fs::read(&old_link).unwrap(), b"stale", "the old file must not be written in place");
+        std::fs::remove_file(&old_link).unwrap();
 
         // A symlink at `path` must be unlinked, never followed to overwrite `victim`.
         let victim = dir.join("victim.txt");
