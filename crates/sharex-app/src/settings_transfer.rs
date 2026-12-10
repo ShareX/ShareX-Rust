@@ -431,7 +431,8 @@ mod tests {
         let (a, b) = (temp_dir("round-a"), temp_dir("round-b"));
         std::fs::write(
             a.join("ApplicationConfig.json"),
-            r#"{"ApplicationVersion":"22.4.0","ShowTray":false,"FutureField":{"X":[1,{"Y":null}]},"DefaultTaskSettings":{"FutureTask":7}}"#,
+            // This build's own version, which the export stamps, so the two configs compare equal.
+            r#"{"ApplicationVersion":"22.5.0","ShowTray":false,"FutureField":{"X":[1,{"Y":null}]},"DefaultTaskSettings":{"FutureTask":7}}"#,
         )
         .unwrap();
         std::fs::write(a.join("UploadersConfig.json"), r#"{"FutureUploaders":"yes","ImgurAccountType":"Account"}"#).unwrap();

@@ -598,6 +598,11 @@ pub enum StartupError {
         access_blocked: bool,
         error: String,
     },
+    /// A settings file could not be read, so its settings came from a backup or the defaults
+    /// ([`crate::settings::LoadReport::unreadable`]). Rust only: `SettingsBase` keeps every value it can convert, so
+    /// the C# app seldom gets here and then only logs it. `kept_as` is the copy of the file
+    /// ([`crate::settings::preserve_unreadable`]), `None` when it could not be made.
+    UnreadableSettings { file: PathBuf, kept_as: Option<PathBuf>, error: String },
 }
 
 impl StartupError {
@@ -605,7 +610,7 @@ impl StartupError {
     pub fn caption(&self) -> String {
         use sharex_l10n::{helpers as h, main as m, tr};
         let error = match self {
-            Self::PersonalFolder { .. } => tr(m::Error),
+            Self::PersonalFolder { .. } | Self::UnreadableSettings { .. } => tr(m::Error),
             Self::CreateDirectory { .. } | Self::Migration { .. } => tr(h::Error),
         };
         format!("ShareX - {error}")
@@ -643,6 +648,16 @@ impl StartupError {
                     ));
                     text.push_str("\n\n");
                 }
+                text.push_str(error);
+                text
+            }
+            Self::UnreadableSettings { file, kept_as, error } => {
+                let mut text = tr(m::Settings_UnreadableSettingsFile).replace("{0}", &file.to_string_lossy());
+                if let Some(copy) = kept_as {
+                    text.push_str("\n\n");
+                    text.push_str(&tr(m::Settings_UnreadableSettingsFileKept).replace("{0}", &copy.to_string_lossy()));
+                }
+                text.push_str("\n\n");
                 text.push_str(error);
                 text
             }

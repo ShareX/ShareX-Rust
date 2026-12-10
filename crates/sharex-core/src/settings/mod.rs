@@ -19,30 +19,143 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
 
 /// The ShareX version this port writes into `ApplicationVersion`, so ShareX reads the files as its own.
-pub const SHAREX_VERSION: &str = "22.4.0";
+pub const SHAREX_VERSION: &str = "22.5.0";
+
+/// What [`load_reported`] found: whether the file itself could be read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoadReport {
+    /// Why the file could not be read, when it exists but neither a strict nor a lenient read worked. The settings
+    /// then came from `.temp`, a backup or the defaults, and the next save replaces the file, so the caller keeps a
+    /// copy of it ([`preserve_unreadable`]) and tells the user.
+    pub unreadable: Option<String>,
+}
 
 /// Loads `path`, falling back to `path.temp`, `<backup>/<name>` and the latest weekly backup; the default
 /// when none can be read.
 pub fn load<T: DeserializeOwned + Default>(path: &Path, backup_folder: Option<&Path>) -> T {
-    load_candidates(path, backup_folder, &mut |text| Ok(serde_json::from_str(text)?))
+    load_reported(path, backup_folder).0
 }
 
-/// [`load`], reading each candidate as a JSON value first and building the settings with `parse`, which may change
-/// the value before it is deserialized (for example to read values a legacy file stores encrypted). A candidate
-/// whose `parse` fails is skipped like one that is not valid JSON.
+/// [`load`], also saying whether the file itself could be read.
+pub fn load_reported<T: DeserializeOwned + Default>(path: &Path, backup_folder: Option<&Path>) -> (T, LoadReport) {
+    load_candidates(path, backup_folder, &mut |value| Ok(serde_json::from_value(value)?))
+}
+
+/// [`load`], building the settings from each candidate's JSON value with `parse`, which may change the value before
+/// it is deserialized (for example to read values a legacy file stores encrypted). A candidate whose `parse` fails is
+/// skipped like one that is not valid JSON.
 pub fn load_with<T: Default>(
     path: &Path,
     backup_folder: Option<&Path>,
-    mut parse: impl FnMut(serde_json::Value) -> anyhow::Result<T>,
+    parse: impl FnMut(serde_json::Value) -> anyhow::Result<T>,
 ) -> T {
-    load_candidates(path, backup_folder, &mut |text| parse(serde_json::from_str(text)?))
+    load_with_reported(path, backup_folder, parse).0
+}
+
+/// [`load_with`], also saying whether the file itself could be read.
+pub fn load_with_reported<T: Default>(
+    path: &Path,
+    backup_folder: Option<&Path>,
+    mut parse: impl FnMut(serde_json::Value) -> anyhow::Result<T>,
+) -> (T, LoadReport) {
+    load_candidates(path, backup_folder, &mut parse)
+}
+
+/// Removes every `null` from `value`: object members whose value is `null` and `null` array items, at any depth.
+/// Returns how many it removed.
+///
+/// Json.NET writes a `null` for every reference-type member that has no value, and `SettingsBase` reads a value it
+/// cannot convert by keeping that member's default (`SettingsBase.cs`, the `Error converting value` handler). The
+/// Rust structs read most text and list members as plain `String` and `Vec`, which refuse a `null`, and one refused
+/// value refuses the whole file. Without the `null`s, each member takes its default, as the C# app does. Real 22.5
+/// files have them: a GitHub token's `refresh_token`, a Flickr account's `ConsumerPrivateKey`, and every
+/// `[JsonEncrypt]` value that could not be decrypted on this computer.
+pub fn remove_nulls(value: &mut serde_json::Value) -> usize {
+    use serde_json::Value;
+    match value {
+        Value::Object(map) => {
+            let before = map.len();
+            map.retain(|_, v| !v.is_null());
+            let mut removed = before - map.len();
+            for v in map.values_mut() {
+                removed += remove_nulls(v);
+            }
+            removed
+        }
+        Value::Array(items) => {
+            let before = items.len();
+            items.retain(|v| !v.is_null());
+            let mut removed = before - items.len();
+            for v in items.iter_mut() {
+                removed += remove_nulls(v);
+            }
+            removed
+        }
+        _ => 0,
+    }
+}
+
+/// Builds the settings from `value`: as it is first, so a file the structs read keeps every value exactly; then, if
+/// that fails, without its `null`s ([`remove_nulls`]). The first error is the one returned when both fail.
+pub(crate) fn parse_value<T>(
+    value: serde_json::Value,
+    parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let mut lenient = value.clone();
+    let strict = match parse(value) {
+        Ok(v) => return Ok(v),
+        Err(e) => e,
+    };
+    let removed = remove_nulls(&mut lenient);
+    if removed == 0 {
+        return Err(strict);
+    }
+    match parse(lenient) {
+        Ok(v) => {
+            log::warn!("settings read without their {removed} null values: {strict:#}");
+            Ok(v)
+        }
+        Err(_) => Err(strict),
+    }
+}
+
+/// Keeps a copy of a settings file that could not be read ([`LoadReport::unreadable`]) as
+/// `<folder>/<name>.unreadable-yyyy-MM-dd-HHmmss`, so the save that replaces it (and the backups that rotate after it)
+/// never loses the user's only copy. The name does not start with `<stem>-`, so it is never taken for a weekly backup
+/// nor removed by the backup clean-up. A copy with the same content already there is reused, so a file that stays
+/// unreadable is kept once. The copy is readable by its owner only, as it may hold passwords.
+pub fn preserve_unreadable(path: &Path, folder: &Path) -> anyhow::Result<PathBuf> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let prefix = format!("{name}.unreadable-");
+    if let Ok(entries) = std::fs::read_dir(folder) {
+        for entry in entries.flatten() {
+            let existing = entry.path();
+            if entry.file_name().to_string_lossy().starts_with(&prefix)
+                && entry.file_type().is_ok_and(|t| t.is_file())
+                && std::fs::read(&existing).is_ok_and(|b| b == bytes)
+            {
+                return Ok(existing);
+            }
+        }
+    }
+    crate::sys::create_dir_all_owner_only(folder).with_context(|| format!("creating {}", folder.display()))?;
+    let mut target = folder.join(format!("{prefix}{}", chrono::Local::now().format("%Y-%m-%d-%H%M%S")));
+    let mut n = 1;
+    while target.exists() {
+        n += 1;
+        target = folder.join(format!("{prefix}{}-{n}", chrono::Local::now().format("%Y-%m-%d-%H%M%S")));
+    }
+    copy_owner_only(path, &target).with_context(|| format!("writing {}", target.display()))?;
+    Ok(target)
 }
 
 fn load_candidates<T: Default>(
     path: &Path,
     backup_folder: Option<&Path>,
-    parse: &mut dyn FnMut(&str) -> anyhow::Result<T>,
-) -> T {
+    parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>,
+) -> (T, LoadReport) {
+    let mut report = LoadReport::default();
     let mut candidates = vec![path.to_path_buf(), with_suffix(path, ".temp")];
     if let (Some(folder), Some(name)) = (backup_folder, path.file_name()) {
         candidates.push(folder.join(name));
@@ -60,21 +173,27 @@ fn load_candidates<T: Default>(
             }
         }
     }
-    for candidate in candidates {
+    for (i, candidate) in candidates.into_iter().enumerate() {
         match read(&candidate, parse) {
             Ok(Some(v)) => {
                 log::info!("settings loaded: {}", candidate.display());
-                return v;
+                return (v, report);
             }
             Ok(None) => {}
-            Err(e) => log::warn!("settings load failed: {}: {e:#}", candidate.display()),
+            Err(e) => {
+                log::warn!("settings load failed: {}: {e:#}", candidate.display());
+                // An empty file (a save cut short) holds nothing to lose.
+                if i == 0 && std::fs::read_to_string(&candidate).map_or(true, |t| !t.trim_start_matches('\u{feff}').trim().is_empty()) {
+                    report.unreadable = Some(format!("{e:#}"));
+                }
+            }
         }
     }
     log::info!("settings not found, using defaults: {}", path.display());
-    T::default()
+    (T::default(), report)
 }
 
-fn read<T>(path: &Path, parse: &mut dyn FnMut(&str) -> anyhow::Result<T>) -> anyhow::Result<Option<T>> {
+fn read<T>(path: &Path, parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>) -> anyhow::Result<Option<T>> {
     if !path.exists() {
         return Ok(None);
     }
@@ -83,7 +202,8 @@ fn read<T>(path: &Path, parse: &mut dyn FnMut(&str) -> anyhow::Result<T>) -> any
     if text.trim().is_empty() {
         anyhow::bail!("file is empty");
     }
-    Ok(Some(parse(text)?))
+    let value: serde_json::Value = serde_json::from_str(text)?;
+    Ok(Some(parse_value(value, parse)?))
 }
 
 /// Saves `value` to `path` through `path.temp`, moving the previous file to `backup_folder` and making a
@@ -315,6 +435,58 @@ mod tests {
         let resolved = back.hotkeys[0].task_settings.resolved(&defaults);
         assert_eq!(resolved.job, crate::HotkeyType::RectangleRegion);
         assert!(resolved.capture_settings.is_some());
+    }
+
+    #[test]
+    fn nulls_are_removed_at_any_depth() {
+        let mut v = serde_json::json!({"A": null, "B": {"C": null, "D": [1, null, {"E": null, "F": 2}]}, "G": "x"});
+        assert_eq!(remove_nulls(&mut v), 4);
+        assert_eq!(v, serde_json::json!({"B": {"D": [1, {"F": 2}]}, "G": "x"}));
+    }
+
+    /// Json.NET writes `null` for a member with no value and `SettingsBase` reads it back; Rust's plain `String` and
+    /// `Vec` members refuse it. The file is read without its `null`s instead of being replaced by the defaults.
+    #[test]
+    fn a_file_with_nulls_is_read_and_one_without_is_read_exactly() {
+        let dir = std::env::temp_dir().join(format!("sharex-core-nulls-{}-{}", std::process::id(), fastrand::u64(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ApplicationConfig.json");
+        std::fs::write(&path, r#"{"ShowTray":false,"CustomScreenshotsPath":null,"HiddenTools":null,"FutureField":null}"#).unwrap();
+        let (config, report): (ApplicationConfig, _) = load_reported(&path, None);
+        assert_eq!(report.unreadable, None);
+        assert!(!config.show_tray, "the values beside the nulls are read");
+        assert!(serde_json::from_str::<ApplicationConfig>(&std::fs::read_to_string(&path).unwrap()).is_err(), "the strict read refuses it");
+        // Without a refused null, the strict read keeps every value, a null in an unmodelled member too.
+        std::fs::write(&path, r#"{"ShowTray":false,"FutureField":null}"#).unwrap();
+        let (config, _): (ApplicationConfig, _) = load_reported(&path, None);
+        assert_eq!(serde_json::to_value(&config).unwrap()["FutureField"], serde_json::Value::Null);
+        assert!(serde_json::to_value(&config).unwrap().as_object().unwrap().contains_key("FutureField"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_unreadable_file_is_reported_and_an_empty_or_missing_one_is_not() {
+        let dir = std::env::temp_dir().join(format!("sharex-core-unreadable-{}-{}", std::process::id(), fastrand::u64(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("HotkeysConfig.json");
+        let backup = dir.join("Backup");
+        let (_, report): (HotkeysConfig, _) = load_reported(&path, Some(&backup));
+        assert_eq!(report.unreadable, None, "missing");
+        std::fs::write(&path, "  ").unwrap();
+        let (_, report): (HotkeysConfig, _) = load_reported(&path, Some(&backup));
+        assert_eq!(report.unreadable, None, "empty");
+        std::fs::write(&path, r#"{"Hotkeys": "not a list"}"#).unwrap();
+        let (_, report): (HotkeysConfig, _) = load_reported(&path, Some(&backup));
+        assert!(report.unreadable.is_some());
+        let kept = preserve_unreadable(&path, &backup).unwrap();
+        assert!(kept.starts_with(&backup));
+        assert!(!kept.file_name().unwrap().to_string_lossy().starts_with("HotkeysConfig-"), "never a weekly backup");
+        // Another unreadable content is kept beside the first.
+        std::fs::write(&path, r#"{"Hotkeys": 7}"#).unwrap();
+        let second = preserve_unreadable(&path, &backup).unwrap();
+        assert_ne!(kept, second);
+        assert!(kept.exists() && second.exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
