@@ -59,14 +59,12 @@ pub fn to_byte(v: f32) -> u8 {
 
 /// `MathF.Round(v)`: to the nearest whole number, halves to the even one.
 pub fn round_half_even(v: f32) -> f32 {
-    let r = v.round();
-    if (v - v.trunc()).abs() == 0.5 && r % 2.0 != 0.0 { r - v.signum() } else { r }
+    v.round_ties_even()
 }
 
 /// `Math.Round(double)`: halves to even.
 pub fn round_half_even_f64(v: f64) -> f64 {
-    let r = v.round();
-    if (v - v.trunc()).abs() == 0.5 && r % 2.0 != 0.0 { r - v.signum() } else { r }
+    v.round_ties_even()
 }
 
 /// `PercentageToX` / `PercentageToY`: a percentage of the last pixel index.
