@@ -788,6 +788,14 @@ mod tests {
     use sharex_render::background::PictureLayout as P;
 
     #[test]
+    fn the_frame_shadow_is_blurred_as_the_other_c_sharp_shadows() {
+        // The export's shadow (`sharex_render`, no UI crate) and the GPU's must keep Avalonia's one formula (#1751).
+        for blur in [0.0, 1.0, 8.0, 30.0, 45.5, 200.0] {
+            assert!((sharex_render::background::box_shadow_sigma(blur) - sharex_ui::shadow::blur_to_sigma(blur)).abs() < 1e-4, "{blur}");
+        }
+    }
+
+    #[test]
     fn wallpaper_layouts_map_to_the_brush_layouts() {
         for (w, p) in [(W::Fill, P::Fill), (W::Fit, P::Fit), (W::Stretch, P::Stretch), (W::Span, P::Stretch), (W::Center, P::Center), (W::Tile, P::Tile)] {
             assert_eq!(picture_layout(w), p, "{w:?}");

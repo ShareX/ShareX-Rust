@@ -101,3 +101,8 @@ raw-window-handle = "0.6"
 [dev-dependencies]
 # GPUI's headless test windows (`tests/text_box_colour.rs`).
 gpui = { workspace = true, features = ["test-support"] }
+
+# Makes the platform on the main thread, as macOS requires.
+[[test]]
+name = "italic_text"
+harness = false

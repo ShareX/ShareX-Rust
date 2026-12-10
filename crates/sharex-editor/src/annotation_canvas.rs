@@ -3,7 +3,7 @@
 //! editing, the hover outline, the cursor, the selection handles and the Clone / Cut out drag rectangle. Each view
 //! only maps between its window pixels and image pixels.
 
-use gpui::{point, px, size, BorderStyle, BoxShadow, Bounds, Corners, CursorStyle, Edges, Pixels, Point, Window};
+use gpui::{point, px, size, BorderStyle, Bounds, Corners, CursorStyle, Edges, Pixels, Point, Window};
 use sharex_annotate::{Annotation, Editor, EditorTool, Handle, Kind, Modifiers, PressResult, Rect, Rgba8};
 use crate::surface::{self, PixelRect};
 use crate::toolbar::ToolbarHost;
@@ -196,14 +196,13 @@ pub fn canvas_cursor(editor: &Editor, over_handle: bool, over_shape: bool) -> Cu
 }
 
 /// A selection handle centred on window point `c`: a white 15px circle with a soft shadow (`SelectionResizeNode`:
-/// `BoxShadow` blur 8, #64000000). GPUI takes its blur radius as the Gaussian's sigma, and Avalonia's Skia backend
-/// makes the sigma from half the blur (as in `sharex_ui::own_frame`); blur 8 passed as it is blurred about three times
-/// as wide, and on the tip of a Line arrow it read as a filled head in the arrow's shadow (#1590).
+/// `BoxShadow` blur 8, #64000000), converted as Avalonia blurs it by `sharex_ui::shadow` (#1751); blur 8 passed as it
+/// is blurred about three times as wide, and on the tip of a Line arrow it read as a filled head in the arrow's shadow
+/// (#1590).
 pub fn paint_handle(c: Point<Pixels>, window: &mut Window) {
     let b = Bounds::new(point(c.x - px(HANDLE_SIZE / 2.0), c.y - px(HANDLE_SIZE / 2.0)), size(px(HANDLE_SIZE), px(HANDLE_SIZE)));
     let radius = Corners::all(px(HANDLE_SIZE / 2.0));
-    let sigma = sharex_render::effects::radius_to_sigma(8.0 / 2.0);
-    let shadow = BoxShadow { color: hsla(Rgba8::argb(0x64000000)), offset: point(px(0.0), px(0.0)), blur_radius: px(sigma), spread_radius: px(0.0), inset: false };
+    let shadow = sharex_ui::shadow::from_avalonia(window.scale_factor(), 0.0, 0.0, 8.0, 0.0, Rgba8::argb(0x64000000));
     window.paint_drop_shadows(b, radius, &[shadow]);
     window.paint_quad(gpui::quad(b, radius, hsla(Rgba8::WHITE), Edges::default(), gpui::transparent_black(), BorderStyle::Solid));
 }

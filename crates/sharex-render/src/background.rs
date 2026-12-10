@@ -195,7 +195,8 @@ pub fn picture_placement(layout: &Layout, picture_width: u32, picture_height: u3
 }
 
 /// The rounded box's drop shadow (`CreateCanvasShadow`): the box moved down, in the shadow color with its alpha
-/// scaled from 80, blurred by a Gaussian.
+/// scaled from 80, blurred by a Gaussian. C# draws it as an Avalonia `BoxShadow` of blur `shadow_radius`, on screen and
+/// in the export (`RenderTargetBitmap`), whose sigma is Skia's for half the blur ([`box_shadow_sigma`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shadow {
     pub rect: Rect,
@@ -214,9 +215,15 @@ pub fn shadow(layout: &Layout, s: &Settings) -> Option<Shadow> {
     Some(Shadow {
         rect: Rect::new(b.left, b.top + SHADOW_OFFSET_Y, b.right, b.bottom + SHADOW_OFFSET_Y),
         corner_radius: box_radius(layout, s),
-        sigma: radius_to_sigma(s.shadow_radius),
+        sigma: box_shadow_sigma(s.shadow_radius),
         color: s.shadow_color.with_alpha(alpha),
     })
+}
+
+/// The Gaussian sigma Avalonia's Skia backend blurs a `BoxShadow` of blur `blur` with (`SkBlurRadiusToSigma`:
+/// `0.288675 x blur + 0.5`), the same as `sharex_ui::shadow::blur_to_sigma` for the GPU's shadows (#1751).
+pub fn box_shadow_sigma(blur: f32) -> f32 {
+    radius_to_sigma(blur / 2.0)
 }
 
 impl Shadow {
@@ -568,6 +575,26 @@ mod tests {
 
     fn settings() -> Settings {
         Settings { margin: 80.0, padding: 40.0, smart_padding: true, corner_radius: 20.0, shadow_radius: 30.0, shadow_color: Rgba8::argb(0x80000000), ratio: None, fill: Fill::Color(Rgba8::rgb(0x222222)) }
+    }
+
+    #[test]
+    fn the_shadow_is_blurred_as_avalonia_blurs_a_box_shadow() {
+        // `CreateCanvasShadow` with the default radius 30: `SkBlurRadiusToSigma(30)` = 0.288675 x 30 + 0.5.
+        let s = settings();
+        let sh = shadow(&layout(100, 50, (0, 0, 0, 0), &s), &s).unwrap();
+        assert!((sh.sigma - 9.160_25).abs() < 1e-3, "{}", sh.sigma);
+        assert_eq!(box_shadow_sigma(0.0), 0.0);
+    }
+
+    #[test]
+    fn the_shadow_falls_ten_image_pixels() {
+        // `CanvasShadowOffsetY`, in the output's pixels as C#'s export draws it; the editor draws the same geometry
+        // scaled with the zoom (D259).
+        let s = settings();
+        let l = layout(100, 50, (0, 0, 0, 0), &s);
+        let sh = shadow(&l, &s).unwrap();
+        let b = l.frame_box;
+        assert_eq!(sh.rect, Rect::new(b.left, b.top + 10.0, b.right, b.bottom + 10.0));
     }
 
     #[test]
