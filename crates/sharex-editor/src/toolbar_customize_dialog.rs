@@ -32,6 +32,10 @@ const GRIP_INSET_Y: f32 = 6.0;
 /// A toolbar slot's height and border.
 const SLOT_HEIGHT: f32 = 40.0;
 const SLOT_BORDER: f32 = 1.0;
+/// The gap between two slots of the toolbar row (`StackPanel Spacing="1"`).
+const SLOT_GAP: f32 = 1.0;
+/// The padding of the strip the row sits in (`ToolbarDropArea Padding="4"`), on both sides.
+const STRIP_PADDING: f32 = 4.0;
 /// The width box (`SpacerWidthBox`): 116 wide; a plain `NumericUpDown` takes ShareX's `MinHeight` 40.
 const WIDTH_BOX_WIDTH: f32 = 116.0;
 const WIDTH_BOX_HEIGHT: f32 = 40.0;
@@ -49,6 +53,35 @@ fn grip_bounds(slot_width: f32) -> (f32, f32, f32, f32) {
     (right - GRIP_WIDTH, SLOT_BORDER + GRIP_INSET_Y, right, SLOT_HEIGHT - SLOT_BORDER - GRIP_INSET_Y)
 }
 
+/// A slot's width on the mock toolbar at full size: 40, 54 for the File menu (`Button.toolbar-slot.file`) and a
+/// spacer's content inside its border.
+fn slot_width(slot: &Slot) -> f32 {
+    match slot {
+        Slot::Item(id) if id == "File" => 54.0,
+        Slot::Item(_) => 40.0,
+        Slot::Spacer { width, .. } => spacer_slot_width(*width),
+    }
+}
+
+/// The toolbar row's width at full size: every slot plus the gap between two neighbours.
+fn row_width(slots: &[Slot]) -> f32 {
+    slots.iter().map(slot_width).sum::<f32>() + slots.len().saturating_sub(1) as f32 * SLOT_GAP
+}
+
+/// How much the row is shrunk to fit `available_width` (`Viewbox Stretch="Uniform" StretchDirection="DownOnly"`): the
+/// ratio of the space to the row when the row is wider, never more than 1, so the row is never scaled up. 1 while
+/// there is no row or no measured space to fit it in.
+fn row_scale(row_width: f32, available_width: f32) -> f32 {
+    if row_width.is_finite() && available_width.is_finite() && row_width > 0.0 && available_width > 0.0 { (available_width / row_width).min(1.0) } else { 1.0 }
+}
+
+/// A length of the row shrunk by `scale`, cut down to a whole device pixel: GPUI rounds every length it is given to a
+/// device pixel on its own, so slots rounded up would add up to more than the space the row was scaled to fit.
+fn shrunk(value: f32, scale: f32) -> f32 {
+    let device = sharex_ui::border::scale();
+    if device > 0.0 { (value * scale * device).floor() / device } else { value * scale }
+}
+
 /// A spacer's edge being dragged (`TryStartResize` until `EndResize`): the spacer (by the item after it), the width it
 /// had when the drag started, and where the pointer was.
 #[derive(Clone, Debug, PartialEq)]
@@ -60,8 +93,7 @@ struct SpacerResize {
 
 impl SpacerResize {
     /// The width with the pointer at `x`: the start width moved by as many pixels as the pointer moved, rounded as
-    /// `Math.Round` does and kept within 0 to 96 (`ClampSpacerWidth`). The toolbar row isn't scaled here (it scrolls
-    /// rather than shrinking to fit), so a pixel of movement is a pixel of width.
+    /// `Math.Round` does and kept within 0 to 96 (`ClampSpacerWidth`).
     fn width_at(&self, x: f32) -> i32 {
         let width = (f64::from(self.start_width) + f64::from(x - self.start_x)).round_ties_even();
         width.clamp(0.0, f64::from(MAX_SPACER_WIDTH)) as i32
@@ -140,6 +172,8 @@ pub struct ToolbarCustomizationDialog {
     capturing: Option<bool>,
     /// A spacer's edge being dragged.
     resizing: Option<SpacerResize>,
+    /// The width the toolbar row has to fit in, as last measured; 0 until the first frame has been laid out.
+    row_available: f32,
     width_box: Option<WidthBox>,
     focus: FocusHandle,
     on_save: SaveCallback,
@@ -151,7 +185,17 @@ impl ToolbarCustomizationDialog {
     pub fn new(layout: &ToolbarLayout, defaults: &ToolbarLayout, on_save: SaveCallback, on_cancel: CancelCallback, cx: &mut Context<Self>) -> Self {
         let model = CustomizeModel::new(layout, defaults);
         let selected = model.items.iter().find(|i| i.visible).map_or(Selected::None, |i| Selected::Item(i.id.clone()));
-        Self { model, selected, capturing: None, resizing: None, width_box: None, focus: cx.focus_handle(), on_save, on_cancel }
+        Self {
+            model,
+            selected,
+            capturing: None,
+            resizing: None,
+            row_available: 0.0,
+            width_box: None,
+            focus: cx.focus_handle(),
+            on_save,
+            on_cancel,
+        }
     }
 
     fn slot_index(&self, id: &str) -> Option<usize> {
@@ -341,7 +385,7 @@ impl ToolbarCustomizationDialog {
         }
     }
 
-    fn toolbar_slot(&self, index: usize, slot: &Slot, p: &sharex_theme::Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn toolbar_slot(&self, index: usize, slot: &Slot, scale: f32, p: &sharex_theme::Palette, cx: &mut Context<Self>) -> AnyElement {
         let hover = hsla(p.control_background_hover);
         let selected = match (slot, &self.selected) {
             (Slot::Item(id), Selected::Item(sel)) => id == sel,
@@ -355,18 +399,18 @@ impl ToolbarCustomizationDialog {
                 let content = div()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
-                    .children(item.map(|i| icon(i.icon, 20.0, p.text)))
-                    .when(is_file, |d| d.child(icon(sharex_icons::app::CHEVRON_DOWN, 10.0, p.text_secondary)))
+                    .gap(px(shrunk(4.0, scale)))
+                    .children(item.map(|i| icon(i.icon, shrunk(20.0, scale), p.text)))
+                    .when(is_file, |d| d.child(icon(sharex_icons::app::CHEVRON_DOWN, shrunk(10.0, scale), p.text_secondary)))
                     .into_any_element();
                 (if is_file { 54.0 } else { 40.0 }, content, item.map(|i| tr(i.name).to_string()).unwrap_or_default())
             }
             Slot::Spacer { width, line } => {
                 let mark = if *line {
-                    div().w(px(1.0)).h(px(26.0)).bg(hsla(p.separator))
+                    div().w(px(1.0)).h(px(shrunk(26.0, scale))).bg(hsla(p.separator))
                 } else {
                     // A blank spacer has no line on the real toolbar; a dashed one here keeps it easy to find.
-                    dashed_mark(26.0, p.text_secondary)
+                    dashed_mark(shrunk(26.0, scale), p.text_secondary)
                 };
                 (spacer_slot_width(*width), mark.into_any_element(), tr(s::ToolbarCustomizationDialogView_SpacerToolTip).to_string())
             }
@@ -384,11 +428,11 @@ impl ToolbarCustomizationDialog {
                     div()
                         .id(("spacer-grip", index))
                         .absolute()
-                        // Placed inside the slot's border.
-                        .left(px(left - SLOT_BORDER))
-                        .top(px(top - SLOT_BORDER))
-                        .w(px(right - left))
-                        .h(px(bottom - top))
+                        // Against the right of the slot's content, inside its border, shrunk with the row.
+                        .right(px(SLOT_BORDER))
+                        .top(px(SLOT_BORDER + shrunk(top - SLOT_BORDER, scale)))
+                        .w(px(shrunk(right - left, scale)))
+                        .h(px(shrunk(bottom - top, scale)))
                         .rounded(px(2.0))
                         .cursor(CursorStyle::ResizeLeftRight)
                         .when(resizing, |d| d.bg(accent))
@@ -411,12 +455,12 @@ impl ToolbarCustomizationDialog {
             .id(("toolbar-slot", index))
             .group(group)
             .flex_none()
-            .w(px(width))
-            .h(px(SLOT_HEIGHT))
+            .w(px(shrunk(width, scale)))
+            .h(px(shrunk(SLOT_HEIGHT, scale)))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(4.0))
+            .rounded(px(shrunk(4.0, scale)))
             .border_1()
             .border_color(if selected { hsla(p.accent_start) } else { gpui::transparent_black() })
             .when(selected, |d| d.bg(hover))
@@ -533,27 +577,43 @@ impl Render for ToolbarCustomizationDialog {
         };
 
         let toolbar_slots = self.model.toolbar_slots();
-        let mut row = div().flex().items_center().gap(px(1.0));
+        // The row is shrunk to fit the strip when it is wider than the space, and never scaled up (C#'s `Viewbox`).
+        let scale = row_scale(row_width(&toolbar_slots), self.row_available);
+        let mut row = div().flex().items_center().gap(px(shrunk(SLOT_GAP, scale)));
         for (i, slot) in toolbar_slots.iter().enumerate() {
-            row = row.child(self.toolbar_slot(i, slot, &p, cx));
+            row = row.child(self.toolbar_slot(i, slot, scale, &p, cx));
         }
-        // The slots' `ItemsControl` has no sideways scroller in C#; Shift and the wheel move this one 50px a notch, and
-        // the plain wheel goes on to the dialog's `LayoutScrollViewer`.
-        let strip_scroll = sharex_ui::focus::keyed_scroll("toolbar-drop", window, cx);
+        // The width of the strip's padding box, which the row has to fit in once its padding is taken off. It is
+        // measured every frame, so the row follows the window when it is resized; a change asks for another frame, so
+        // the row is drawn at the scale of the width it was measured against.
+        let measured = cx.entity().downgrade();
+        let measure = canvas(
+            move |bounds, _, cx| {
+                let width = f32::from(bounds.size.width) - 2.0 * STRIP_PADDING;
+                let _ = measured.update(cx, |this: &mut Self, cx| {
+                    if (this.row_available - width).abs() > 0.5 {
+                        this.row_available = width;
+                        cx.notify();
+                    }
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
         let body_scroll = sharex_ui::focus::keyed_scroll("toolbar-customization-body", window, cx);
         let toolbar = div()
             .id("toolbar-drop")
             .min_h(px(50.0))
-            .p(px(4.0))
+            .p(px(STRIP_PADDING))
             .rounded(px(4.0))
             .border_1()
             .border_color(hsla(p.border))
             .bg(hsla(p.background_toolbar))
-            // The row keeps its width and scrolls, rather than being stretched to the strip with its slots shrunk.
+            // The row is shrunk to fit, so the strip has nothing to scroll.
             .flex()
-            .overflow_x_scroll()
-            .track_scroll(&strip_scroll)
-            .child(sharex_ui::scroll_bar::horizontal(&strip_scroll).wheel_only())
+            .items_center()
+            .child(measure)
             .drag_over::<DragSlot>(move |s, _, _, _| s.border_color(hsla(Rgba8::rgb(0x0078D7))).bg(hover))
             .on_drop(cx.listener(|this, d: &DragSlot, _, cx| this.drop_on_toolbar(d, None, cx)))
             .child(row.flex_none());
