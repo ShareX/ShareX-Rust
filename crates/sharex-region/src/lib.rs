@@ -1431,6 +1431,8 @@ impl RegionCapture {
 
         // `RegionCaptureWindow`: the crosshair, the open hand over a resize node and the closed hand while moving or
         // resizing the selection.
+        // A hit test over every annotation: once per frame.
+        let hovered = self.annotation_hover();
         let cursor = if self.color_pick.is_some() {
             CursorStyle::Crosshair
         } else if self.region_tool {
@@ -1442,9 +1444,9 @@ impl RegionCapture {
         } else {
             let to_window = |p: sharex_annotate::Point| map.point((p.x as f64, p.y as f64));
             let over_handle = self.cursor.is_some_and(|c| annotation_canvas::handle_at(&self.editor, map.point(c), to_window).is_some());
-            annotation_canvas::canvas_cursor(&self.editor, over_handle, self.annotation_hover().is_some())
+            annotation_canvas::canvas_cursor(&self.editor, over_handle, hovered.is_some())
         };
-        let hover = self.annotation_hover().and_then(|i| HoverOutline::of(&self.editor, i, 1.0 / s, |p| map.point((p.x as f64, p.y as f64))));
+        let hover = hovered.and_then(|i| HoverOutline::of(&self.editor, i, 1.0 / s, |p| map.point((p.x as f64, p.y as f64))));
 
         let tool_region = self.editor.region_rect().map(|(tool, r)| {
             (tool, Bounds::from_corners(map.point((r.left as f64, r.top as f64)), map.point((r.right as f64, r.bottom as f64))))
