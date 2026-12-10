@@ -22,9 +22,11 @@ pub const MAX_DELAY: u32 = 655_350;
 /// The repeat count's limit (`ushort.MaxValue`).
 pub const MAX_REPEAT_COUNT: u32 = u16::MAX as u32;
 
+/// `LoadImage` (`SkiaImageHelpers.LoadImage`): the format read from the content and the image turned by its EXIF
+/// orientation, so a portrait phone photo isn't sideways and a PNG named `.jpg` loads.
 fn load(path: &Path) -> Result<RgbaImage> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    image::open(path).map(|i| i.to_rgba8()).with_context(|| format!("Unable to load image: {name}"))
+    image_resizer::load_image(path).with_context(|| format!("Unable to load image: {name}"))
 }
 
 fn validate(files: &[impl AsRef<Path>]) -> Result<()> {
@@ -39,7 +41,8 @@ pub fn preview_size(width: u32, height: u32) -> (u32, u32) {
         return (width, height);
     }
     let scale = f64::from(MAX_PREVIEW_DIMENSION) / f64::from(largest);
-    (((f64::from(width) * scale).round() as u32).max(1), ((f64::from(height) * scale).round() as u32).max(1))
+    // `Math.Round`: halves to even.
+    (((f64::from(width) * scale).round_ties_even() as u32).max(1), ((f64::from(height) * scale).round_ties_even() as u32).max(1))
 }
 
 /// A frame fitted to `canvas` (`ImageResizerService.Resize(source, width, height, ImageResizeMode.Fit)`).
@@ -132,6 +135,8 @@ mod tests {
         assert_eq!(preview_size(800, 600), (800, 600));
         assert_eq!(preview_size(2400, 1200), (1200, 600));
         assert_eq!(preview_size(100, 3000), (40, 1200));
+        // 1801 / 2 is 900.5: `Math.Round` takes the even 900.
+        assert_eq!(preview_size(2400, 1801), (1200, 900));
     }
 
     #[test]
