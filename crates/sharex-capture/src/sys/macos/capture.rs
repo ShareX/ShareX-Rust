@@ -116,7 +116,7 @@ fn cg_rect(rect: PixelRect, scale: f32) -> objc2_core_foundation::CGRect {
 }
 
 /// A Window Server image as straight-alpha RGBA. `None` unless it is the 8-bit, 32-bit-per-pixel BGRA the Window Server
-/// gives (`display_image` reads the same).
+/// gives, the format `display_image` assumes.
 #[cfg(target_os = "macos")]
 fn rgba(cg_image: &objc2_core_graphics::CGImage) -> Option<RgbaImage> {
     use objc2_core_graphics::{CGDataProvider, CGImage, CGImageAlphaInfo, CGImageByteOrderInfo};
@@ -235,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn an_image_fits_a_rectangle_at_any_scale_with_the_same_proportions() {
+    fn an_image_fits_a_rectangle_at_its_size_or_at_1x() {
         let rect = PixelRect { x: 0, y: 0, width: 1206, height: 1010 };
         // At the desktop's 2x, and at a 1x monitor's resolution.
         assert!(fits((1206, 1010), rect, 2.0));
