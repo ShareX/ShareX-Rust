@@ -217,7 +217,7 @@ impl Parser {
                     String::new()
                 } else {
                     let value: serde_json::Value = serde_json::from_str(&input).map_err(|e| format!("JSON: {e}"))?;
-                    super::jsonpath::select(&value, path).map(super::jsonpath::to_string).unwrap_or_default()
+                    super::jsonpath::select(&value, path)?.map(super::jsonpath::to_string).unwrap_or_default()
                 }
             }
             "xml" => {
@@ -235,17 +235,7 @@ impl Parser {
                 if input.is_empty() || pattern.is_empty() {
                     String::new()
                 } else {
-                    // .NET's `(?<name>...)` groups are `(?P<name>...)` here.
-                    let regex = fancy_regex::Regex::new(&pattern.replace("(?<", "(?P<").replace("(?P<=", "(?<=").replace("(?P<!", "(?<!"))
-                        .map_err(|e| format!("Regex: {e}"))?;
-                    match regex.captures(&input).map_err(|e| e.to_string())? {
-                        Some(c) if !group.is_empty() => match group.parse::<usize>() {
-                            Ok(n) => c.get(n).map(|m| m.as_str().to_string()).unwrap_or_default(),
-                            Err(_) => c.name(group).map(|m| m.as_str().to_string()).unwrap_or_default(),
-                        },
-                        Some(c) => c.get(0).map(|m| m.as_str().to_string()).unwrap_or_default(),
-                        None => String::new(),
-                    }
+                    super::dotnet_regex::DotNetRegex::new(pattern)?.match_group(&input, group)?.unwrap_or_default()
                 }
             }
             other => return Err(tr(s::CustomUploaderParser_Invalid_function_name).replace("{0}", other)),
