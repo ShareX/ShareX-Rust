@@ -14,13 +14,7 @@ pub const TOKEN_URL: &str = "https://www.box.com/api/oauth2/token";
 pub const API_BASE: &str = "https://api.box.com";
 pub const UPLOAD_BASE: &str = "https://upload.box.com";
 
-fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Default + serde::Deserialize<'de>,
-{
-    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
-}
+use crate::config::de_null_default;
 
 /// `BoxFileInfo` (`Box.cs`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

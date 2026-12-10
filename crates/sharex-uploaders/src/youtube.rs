@@ -30,13 +30,7 @@ fn oauth2_config_for(api_base: &str) -> OAuth2ClientConfig {
     cfg
 }
 
-fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Default + serde::Deserialize<'de>,
-{
-    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
-}
+use crate::config::de_null_default;
 
 fn serialize_privacy_lowercase<S>(privacy: &YouTubeVideoPrivacy, serializer: S) -> Result<S::Ok, S::Error>
 where
