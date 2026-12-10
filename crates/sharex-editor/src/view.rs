@@ -66,9 +66,10 @@ pub type ImageAction = std::rc::Rc<dyn Fn(image::RgbaImage, &mut App)>;
 /// Asks the host for a screenshot; it calls back with the image, or `None` when the capture was cancelled.
 pub type CaptureRequest = std::rc::Rc<dyn Fn(Box<dyn FnOnce(Option<image::RgbaImage>, &mut App)>, &mut App)>;
 
-/// `SaveImageRequested`: the host saves the image, to the editor's file or, without one, where it chooses, and
-/// returns where; `None` when nothing was saved.
-pub type SaveRequest = std::rc::Rc<dyn Fn(image::RgbaImage, Option<PathBuf>, &mut App) -> Option<PathBuf>>;
+/// `SaveImageRequested`: the host saves the image, to the editor's file or, without one, where it chooses, then calls
+/// back with where, or `None` when nothing was saved. It calls back later, never from inside the call, so it can encode
+/// and write off the UI thread.
+pub type SaveRequest = std::rc::Rc<dyn Fn(image::RgbaImage, Option<PathBuf>, Box<dyn FnOnce(Option<PathBuf>, &mut App)>, &mut App)>;
 
 /// `SaveImageAsRequested`: the host asks where to save (its own dialog) and saves there, then calls back with the
 /// path, or `None` when the dialog was cancelled or the save failed.
@@ -199,6 +200,8 @@ pub struct EditorView {
     bg_layout: Option<sharex_render::background::Layout>,
     /// The edit count when the image was opened or last saved, for the exit confirmation.
     saved_edits: u64,
+    /// The host is saving: another Save waits for it instead of writing the same file at the same time.
+    saving: bool,
     /// The window may close without asking again.
     close_confirmed: bool,
     /// The text box over a text annotation being edited.
@@ -340,6 +343,7 @@ impl EditorView {
             anim: PanelTransitions::default(),
             bg_layout: None,
             saved_edits: 0,
+            saving: false,
             close_confirmed: false,
             scroll_hover: None,
             scroll_press: None,
@@ -397,12 +401,7 @@ impl EditorView {
         let (hw, hh) = (f32::from(host.size.width), f32::from(host.size.height));
         let scale = window.scale_factor();
         // Avalonia's layout rounding (`Math.Round`) takes a half to the even pixel.
-        let snap = |v: f32| {
-            let d = v * scale;
-            let r = d.round();
-            let r = if (d - d.trunc()).abs() == 0.5 && r % 2.0 != 0.0 { r - d.signum() } else { r };
-            r / scale
-        };
+        let snap = |v: f32| (v * scale).round_ties_even() / scale;
         let place = |content: f32, available: f32, scroll: &mut f32| -> f32 {
             if content <= available {
                 *scroll = 0.0;
@@ -1250,27 +1249,43 @@ impl EditorView {
         // After a Save or Save as the user asked for (not the exit confirmation's, `close`), the editor closes with Auto
         // close editor on task, whether or not anything was saved (`CloseAfterTaskActionIfEnabled`).
         if !save_as && let Some(save) = self.config.services.save.clone() {
-            let saved = save(self.exported(), self.file_path.clone(), cx);
-            let was_saved = saved.is_some();
-            if let Some(path) = saved {
-                self.saved_to(path, window, cx);
+            if self.saving {
+                return;
             }
-            match close {
-                true if was_saved => self.close_now(window, cx),
-                true => {}
-                false => self.close_after_task_action(window, cx),
-            }
+            self.saving = true;
+            // The edits made while it saves are still unsaved.
+            let edits = self.editor.edit_count();
+            let this = cx.entity().downgrade();
+            let handle = window.window_handle();
+            let done = Box::new(move |saved: Option<PathBuf>, cx: &mut App| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    this.update(cx, |v, cx| {
+                        v.saving = false;
+                        let was_saved = saved.is_some();
+                        if let Some(path) = saved {
+                            v.saved_to(path, edits, window, cx);
+                        }
+                        match close {
+                            true if was_saved => v.close_now(window, cx),
+                            true => {}
+                            false => v.close_after_task_action(window, cx),
+                        }
+                    })
+                });
+            });
+            save(self.exported(), self.file_path.clone(), done, cx);
             return;
         }
         // `HasHostSaveAsHandler`: the host asks where, in its own save dialog.
         if save_as && let Some(save_as) = self.config.services.save_as.clone() {
+            let edits = self.editor.edit_count();
             let this = cx.entity().downgrade();
             let handle = window.window_handle();
             let done = Box::new(move |path: Option<PathBuf>, cx: &mut App| {
                 let _ = handle.update(cx, |_, window, cx| {
                     this.update(cx, |v, cx| {
                         if let Some(path) = path {
-                            v.saved_to(path, window, cx);
+                            v.saved_to(path, edits, window, cx);
                         }
                         v.close_after_task_action(window, cx);
                     })
@@ -1321,10 +1336,11 @@ impl EditorView {
         }
     }
 
-    /// The host saved the image to `path`: it is the editor's file now, with nothing left unsaved
-    /// (`vm.ImageFilePath = savedPath; vm.IsDirty = false`), and `ShowSaveNotification` says where.
-    fn saved_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.saved_edits = self.editor.edit_count();
+    /// The host saved the image, as it was at edit count `edits`, to `path`: it is the editor's file now, with nothing
+    /// left unsaved but later edits (`vm.ImageFilePath = savedPath; vm.IsDirty = false`), and `ShowSaveNotification`
+    /// says where.
+    fn saved_to(&mut self, path: PathBuf, edits: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.saved_edits = edits;
         self.saved_notification(&path, cx);
         self.file_path = Some(path);
         window.set_window_title(&self.title());
@@ -2917,9 +2933,9 @@ mod tests {
         };
         view.update(cx, |v, _| {
             // The host's save fails, so the editor stays open after Yes.
-            v.config.services.save = Some(std::rc::Rc::new(move |_, _, _| {
+            v.config.services.save = Some(std::rc::Rc::new(move |_, _, done, cx| {
                 counted.set(counted.get() + 1);
-                None
+                cx.defer(move |cx| done(None, cx));
             }));
         });
         open_prompt(cx);

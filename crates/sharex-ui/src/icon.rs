@@ -13,6 +13,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 /// Key, color, size and sub-pixel offset in 1/8 device pixels, pack, dark background.
 type Key = (&'static str, u32, u32, u32, u32, IconPack, bool);
 
+/// How many icon drawings are kept: every icon the app shows at its sizes, colours and offsets fits several times.
+const MAX_ICONS: usize = 4096;
+
 fn cache() -> &'static Mutex<HashMap<Key, Option<Arc<RenderImage>>>> {
     static CACHE: OnceLock<Mutex<HashMap<Key, Option<Arc<RenderImage>>>>> = OnceLock::new();
     CACHE.get_or_init(Default::default)
@@ -24,6 +27,11 @@ pub fn render_image(key: &'static str, color: Rgba8, size_px: f32, dx: f32, dy: 
     let cache_key = (key, color.to_u32_rgba(), q(size_px), q(dx), q(dy), pack, dark);
     let (dx, dy) = (q(dx) as f32 / 8.0, q(dy) as f32 / 8.0);
     let mut map = cache().lock().unwrap();
+    // Each accent colour dragged through in Application settings is a new colour for every accent icon: the cache
+    // starts again past this many drawings rather than keep them all for the session.
+    if map.len() >= MAX_ICONS && !map.contains_key(&cache_key) {
+        map.clear();
+    }
     map.entry(cache_key)
         .or_insert_with(|| {
             let bmp = sharex_icons::rasterize_at(key, pack, dark, [color.r, color.g, color.b, color.a], size_px, dx, dy)?;

@@ -758,6 +758,9 @@ mod tests {
         let s = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert_eq!(cli_routes::try_run(&s(&["-task", "upload", "a.png"])), None);
         assert_eq!(cli_routes::try_run(&s(&["-task", "route"])), None);
+        // `/portable` is a switch, as for the start: the verb after it runs.
+        assert_eq!(cli_routes::verb_index(&s(&["/portable", "upload", "a.png"])), Some(1));
+        assert_eq!(cli_routes::verb_index(&s(&["-p", "/sandbox", "route"])), Some(2));
         assert!(matches!(parse_args_from(s(&["-task", "image-editor"])), Command::App(_)));
         assert!(matches!(parse_args_from(s(&["image-editor"])), Command::App(_)));
         assert!(matches!(parse_args_from(s(&["-image-editor", "a.png"])), Command::ImageEditor(Some(_))));

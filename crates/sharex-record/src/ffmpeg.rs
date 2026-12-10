@@ -278,13 +278,17 @@ fn probe_input_thread_queue_size(ffmpeg_path: &Path, timeout: Duration) -> Optio
         .spawn()
         .ok()?;
     let deadline = Instant::now() + timeout;
-    while child.try_wait().ok()?.is_none() {
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
+    // Killed and reaped on a timeout, or when its state can't be read, so no probe is left running.
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
         }
-        thread::sleep(Duration::from_millis(10));
     }
     let mut stderr = String::new();
     child.stderr.take()?.read_to_string(&mut stderr).ok()?;
@@ -2443,6 +2447,9 @@ impl RecorderBackend for FfmpegRecorder {
             return Ok(());
         }
         self.clock.pause();
+        // Paused before the segment ends: its process is taken either way, so a segment that ends with an error still
+        // leaves the recorder paused, and Resume starts the next one, instead of a stopped clock with no process.
+        self.paused = true;
         if let Some((proc, seg_path)) = self.active_process.take() {
             let summary = proc.finish(
                 true,
@@ -2452,7 +2459,6 @@ impl RecorderBackend for FfmpegRecorder {
             )?;
             self.keep_segment(summary, seg_path);
         }
-        self.paused = true;
         Ok(())
     }
 

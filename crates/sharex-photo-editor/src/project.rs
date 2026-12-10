@@ -577,6 +577,11 @@ pub fn read_from<R: Read + Seek>(reader: R) -> Result<PhotoDocument, ProjectErro
         return Err(ProjectError::NewerVersion);
     }
     let (width, height) = (r.int(&dto, "Width", 0)?, r.int(&dto, "Height", 0)?);
+    // A size no image could have (the decoders' limit) fails here, before every document-sized pixmap: allocating
+    // one would abort the app.
+    if (width.max(1) as u64).saturating_mul(height.max(1) as u64).saturating_mul(4) > crate::codec::MAX_DECODE_BYTES {
+        return Err(invalid("The project file is damaged."));
+    }
     let resolution = num(&dto, "Resolution", 0.0)?;
     let mut doc = PhotoDocument::with_options(width, height, resolution, false, None);
     let root = doc.root().id();
@@ -1194,6 +1199,15 @@ mod tests {
         let root = doc.root().id();
         doc.add_to_group(root, layer, None);
         assert!(matches!(write_to(&doc, std::io::Cursor::new(Vec::new())), Err(ProjectError::Invalid(m)) if m.contains("nested")));
+    }
+
+    /// A size past what any image decodes to fails to open, instead of aborting on the first document-sized pixmap.
+    #[test]
+    fn a_project_too_large_to_hold_does_not_open() {
+        let huge = "{\"Version\": 1, \"Width\": 2000000000, \"Height\": 1, \"Layers\": []}";
+        assert!(matches!(read_from(archive(huge)), Err(ProjectError::Invalid(_))));
+        let square = "{\"Version\": 1, \"Width\": 40000, \"Height\": 40000, \"Layers\": []}";
+        assert!(matches!(read_from(archive(square)), Err(ProjectError::Invalid(_))));
     }
 
     #[test]

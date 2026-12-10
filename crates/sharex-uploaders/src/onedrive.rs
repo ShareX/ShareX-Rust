@@ -36,13 +36,7 @@ impl OneDriveLinkType {
     }
 }
 
-fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Default + serde::Deserialize<'de>,
-{
-    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
-}
+use crate::config::de_null_default;
 
 /// `OneDrivePermission` (`OneDrive.cs`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

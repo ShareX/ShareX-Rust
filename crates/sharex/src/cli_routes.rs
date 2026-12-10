@@ -23,9 +23,15 @@ use sharex_uploaders::{DataKind, Destinations, Job, NoInteraction, UploaderServi
 use std::path::Path;
 use std::sync::Arc;
 
+/// Where the verb is: the first argument that isn't a switch, `/portable`, `/p`, `/sandbox` and `/silent` being the
+/// switches written with a slash that the start accepts.
+pub(crate) fn verb_index(args: &[String]) -> Option<usize> {
+    args.iter().position(|a| !a.starts_with('-') && !crate::is_leading_start_option(a))
+}
+
 /// Checks if the command line invokes `instance`, `route`, or `upload`; if so, runs it and returns `Some(exit_code)`.
 pub fn try_run(args: &[String]) -> Option<i32> {
-    let sub_idx = args.iter().position(|a| !a.starts_with('-'))?;
+    let sub_idx = verb_index(args)?;
     let cmd = args[sub_idx].as_str();
     if cmd != "route" && cmd != "upload" && cmd != "instance" {
         return None;

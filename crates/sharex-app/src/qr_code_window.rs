@@ -180,19 +180,30 @@ impl QrCodeWindow {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
             let _ = cx.update(|cx| {
-                let finish = move |image: Option<RgbaImage>, cx: &mut App| {
-                    let results = image.map(|i| qr::scan(&i)).unwrap_or_default();
-                    let _ = handle.update(cx, |_, window, cx| {
-                        crate::platform::set_window_visible(window, true, cx);
-                        window.activate_window();
-                        let _ = this.update(cx, |this, cx| this.apply_scan(results, window, cx));
-                    });
+                // The decode, which tries hard and inverted over the whole desktop, runs off the UI thread; the window
+                // comes back with what it found. The capture stays where every capture runs.
+                let scan = move |image: Option<RgbaImage>, cx: &mut App| {
+                    let work = sharex_ui::large_stack::spawn("qr-scan", move || image.map(|i| qr::scan(&i)).unwrap_or_default());
+                    cx.spawn(async move |cx| {
+                        let results = work.await.unwrap_or_else(|e| {
+                            log::error!("{e}");
+                            Vec::new()
+                        });
+                        cx.update(|cx| {
+                            let _ = handle.update(cx, |_, window, cx| {
+                                crate::platform::set_window_visible(window, true, cx);
+                                window.activate_window();
+                                let _ = this.update(cx, |this, cx| this.apply_scan(results, window, cx));
+                            });
+                        });
+                    })
+                    .detach();
                 };
                 match mode {
-                    Scan::Screen => finish(sharex_capture::capture_all().ok().map(|s| s.image), cx),
+                    Scan::Screen => scan(sharex_capture::capture_all().ok().map(|s| s.image), cx),
                     Scan::Region => {
                         let task = AppState::get(cx).default_task_settings();
-                        crate::jobs::capture_region_image(&task, Box::new(finish), cx);
+                        crate::jobs::capture_region_image(&task, Box::new(scan), cx);
                     }
                 }
             });

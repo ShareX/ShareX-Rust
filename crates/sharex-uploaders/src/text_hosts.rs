@@ -21,10 +21,7 @@ pub const ONETIMESECRET_API_URL: &str = "https://onetimesecret.com/api/v1/share"
 pub const ONETIMESECRET_SHARE_BASE: &str = "https://onetimesecret.com/secret/";
 pub const PASTIE_URL: &str = "http://pastie.org/pastes";
 
-fn basic_auth_header(username: &str, password: &str) -> (String, String) {
-    let token = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
-    ("Authorization".to_string(), format!("Basic {token}"))
-}
+use crate::http::basic_auth_header;
 
 fn is_http_url(u: &str) -> bool {
     let lower = u.trim().to_ascii_lowercase();

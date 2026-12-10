@@ -45,7 +45,7 @@ pub fn effective_spacing(stored: Option<i32>, compact_mode: bool) -> i32 {
 
 /// `ApplicationSettingsViewModel.SetSpacing`: a slider position snapped to the 5% steps and clamped.
 pub fn snap_spacing(value: f64) -> i32 {
-    let snapped = round_half_even(value / SPACING_STEP as f64) * SPACING_STEP as f64;
+    let snapped = (value / SPACING_STEP as f64).round_ties_even() * SPACING_STEP as f64;
     snapped.clamp(COMPACT_SPACING as f64, MAXIMUM_SPACING as f64) as i32
 }
 
@@ -89,15 +89,11 @@ impl Spacing {
     }
 }
 
-/// .NET's `Math.Round(double)`: halves round to the even neighbour.
-fn round_half_even(v: f64) -> f64 {
-    v.round_ties_even()
-}
-
 /// `ThemeManager.InterpolateSpacing` for one number.
 fn lerp(compact: f32, default: f32, amount: f64, text_size: bool) -> f32 {
     let v = (compact as f64 + (default as f64 - compact as f64) * amount).max(0.0);
-    (if text_size { round_half_even(v * 2.0) / 2.0 } else { round_half_even(v) }) as f32
+    // .NET's `Math.Round(double)`: halves round to the even neighbour.
+    (if text_size { (v * 2.0).round_ties_even() / 2.0 } else { v.round_ties_even() }) as f32
 }
 
 fn lerp_thickness(compact: Thickness, default: Thickness, amount: f64) -> Thickness {

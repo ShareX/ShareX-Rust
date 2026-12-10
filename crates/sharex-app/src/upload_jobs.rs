@@ -33,45 +33,28 @@ pub fn find_data_type(path: &Path, task: &TaskSettings) -> DataKind {
     }
 }
 
-/// A new task row.
-fn new_task(id: u64, file_name: String, file_path: Option<PathBuf>, kind: DataKind, image: Option<Arc<image::RgbaImage>>) -> TaskItem {
-    TaskItem {
-        id,
-        file_name,
-        file_path,
-        url: None,
-        status: TaskStatus::InQueue,
-        error: None,
-        image,
-        thumbnail_file: None,
-        started: chrono::Local::now(),
-        data_kind: kind,
-        host: String::new(),
-        thumbnail_url: None,
-        deletion_url: None,
-        shortened_url: None,
-        progress: None,
-        upload_cancel: None,
-        downloading: false,
-        upload_result: None,
-    }
-}
-
-/// Adds a task to the task list.
+/// Adds a task to the task list, in the queue.
 fn add_task(file_name: String, file_path: Option<PathBuf>, kind: DataKind, image: Option<Arc<image::RgbaImage>>, cx: &mut App) -> u64 {
     let state = AppState::get_mut(cx);
-    let id = state.next_task_id;
-    state.next_task_id += 1;
-    state.tasks.push(new_task(id, file_name, file_path, kind, image));
+    let id = state.alloc_task_id();
+    state.tasks.push(TaskItem::new(id, file_name, file_path, kind, TaskStatus::InQueue, image));
     id
 }
 
 /// `WorkerTask.CreateFileUploaderTask`: uploads a file, named by the name pattern when `FileUploadUseNamePattern`.
 pub fn upload_file(path: PathBuf, task: TaskSettings, cx: &mut App) {
     if path.is_dir() {
-        let mut files = Vec::new();
-        collect_files(&path, &mut files);
-        upload_files(files, task, cx);
+        // The folder is walked off the UI thread: it can hold thousands of files.
+        let walking = cx.background_executor().spawn(async move {
+            let mut files = Vec::new();
+            collect_files(&path, &mut files);
+            files
+        });
+        cx.spawn(async move |cx| {
+            let files = walking.await;
+            cx.update(|cx| upload_files(files, task, cx));
+        })
+        .detach();
         return;
     }
     if !path.is_file() {
@@ -79,14 +62,28 @@ pub fn upload_file(path: PathBuf, task: TaskSettings, cx: &mut App) {
     }
     // `CreateFileUploaderTask`: with `ProcessImagesDuringFileUpload`, an image file runs as a capture would
     // (`TaskJob.Job`), its after capture tasks and image settings and all, named as the file unless the name pattern is on.
-    if task.advanced().process_images_during_file_upload
-        && find_data_type(&path, &task) == DataKind::Image
-        && let Some(image) = sharex_tools::image_converter::load_image(&path)
-    {
-        let name = (!task.upload().file_upload_use_name_pattern).then(|| path.file_stem().map(|s| s.to_string_lossy().into_owned())).flatten();
-        crate::tasks::run_file_image_task(image, task, name, cx);
+    // Decoded off the UI thread; a file that doesn't decode is uploaded as a file.
+    if task.advanced().process_images_during_file_upload && find_data_type(&path, &task) == DataKind::Image {
+        let source = path.clone();
+        let decoding = sharex_ui::large_stack::spawn_opt("file-upload-decode", move || sharex_tools::image_converter::load_image(&source));
+        cx.spawn(async move |cx| {
+            let image = decoding.await;
+            cx.update(|cx| match image {
+                Some(image) => {
+                    let name = (!task.upload().file_upload_use_name_pattern).then(|| path.file_stem().map(|s| s.to_string_lossy().into_owned())).flatten();
+                    crate::tasks::run_file_image_task(image, task, name, cx);
+                }
+                None => upload_file_unprocessed(path, task, cx),
+            });
+        })
+        .detach();
         return;
     }
+    upload_file_unprocessed(path, task, cx);
+}
+
+/// [`upload_file`] for a file that isn't processed as an image: the file jobs, then the upload.
+fn upload_file_unprocessed(path: PathBuf, task: TaskSettings, cx: &mut App) {
     // `UseAfterCaptureTasksDuringFileUpload`: the file jobs (actions, copy, open folder, analyze, QR) first.
     if task.advanced().use_after_capture_tasks_during_file_upload {
         let original = path.clone();
@@ -148,6 +145,8 @@ fn upload_existing_file(path: PathBuf, original: Option<PathBuf>, task: TaskSett
                     log::error!("cannot read {}: {e}", path.display());
                     state.tasks.remove(at);
                     crate::main_window::refresh(cx);
+                    // Its slot is free: the next queued upload starts, and `-AutoClose` exits once nothing is left.
+                    crate::tasks::task_completed(cx);
                 }
             }
         });
@@ -670,10 +669,25 @@ pub fn download_and_upload_url(url: String, task: TaskSettings, cx: &mut App) {
 /// downloads and processes remote images when `ProcessImagesDuringExtensionUpload` is enabled, or falls back to
 /// `download_and_upload_url`.
 pub fn upload_data_url_or_download_image(url: String, task: TaskSettings, cx: &mut App) {
-    if let Some(image) = decode_data_url_image(&url) {
-        crate::tasks::run_capture_task(image, TaskMetadata::default(), task, cx);
+    // Decoded off the UI thread: a page's image can be megabytes of base64.
+    if is_data_url(&url) {
+        let data = url.clone();
+        let decoding = sharex_ui::large_stack::spawn_opt("upload-data-url", move || decode_data_url_image(&data));
+        cx.spawn(async move |cx| {
+            let image = decoding.await;
+            cx.update(|cx| match image {
+                Some(image) => crate::tasks::run_capture_task(image, TaskMetadata::default(), task, cx),
+                None => download_image(url, task, cx),
+            });
+        })
+        .detach();
         return;
     }
+    download_image(url, task, cx);
+}
+
+/// [`upload_data_url_or_download_image`] for a URL that isn't a data URL, or one that didn't decode.
+fn download_image(url: String, task: TaskSettings, cx: &mut App) {
     if task.advanced().process_images_during_extension_upload && is_valid_http_url(&url) {
         let download_url = url.trim().to_string();
         let job = sharex_uploaders::Job {
@@ -704,10 +718,15 @@ pub fn upload_data_url_or_download_image(url: String, task: TaskSettings, cx: &m
     download_and_upload_url(url, task, cx);
 }
 
+/// Whether `url` starts with `data:`. `get`, not `[..5]`: the URL comes from the browser and byte 5 can fall inside a
+/// character.
+fn is_data_url(url: &str) -> bool {
+    url.trim().get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+}
+
 fn decode_data_url_image(url: &str) -> Option<image::RgbaImage> {
     let trimmed = url.trim();
-    // `get`, not `[..5]`: the URL comes from the browser and byte 5 can fall inside a character.
-    if !trimmed.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:")) {
+    if !is_data_url(trimmed) {
         return None;
     }
     let (meta, payload) = trimmed[5..].split_once(',')?;
@@ -814,7 +833,7 @@ mod tests {
     }
 
     fn download_row() -> (TaskItem, Arc<std::sync::atomic::AtomicBool>) {
-        let mut row = new_task(7, "from-url.png".into(), None, DataKind::File, None);
+        let mut row = TaskItem::new(7, "from-url.png".into(), None, DataKind::File, TaskStatus::InQueue, None);
         let cancel = begin_download_row(&mut row);
         (row, cancel)
     }
