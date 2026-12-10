@@ -20,7 +20,9 @@ use std::sync::Arc;
 /// Pixels per hundredth of an inch on a rendered page.
 const SUPERSAMPLE: u32 = 3;
 
-/// `PrintSettings` (`ApplicationConfig.PrintSettings`).
+/// `PrintSettings` (`ApplicationConfig.PrintSettings`). Its `TextFont` stays in the config's other values for
+/// round-tripping only (#1765): 22.5 prints only images (`PrintHelper(string)` has no caller and no window sets the
+/// font), so there is no text printing to use it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrintSettings {
     /// In hundredths of an inch, on every side.
