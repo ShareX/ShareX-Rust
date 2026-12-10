@@ -37,11 +37,11 @@ struct LayerKey {
     accent: [u8; 4],
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Key {
     center: (i32, i32),
     layers: LayerKey,
-    image: usize,
+    image: sharex_render::ImageKey,
 }
 
 impl Magnifier {
@@ -65,7 +65,7 @@ impl Magnifier {
             scale_bits: scale.to_bits(),
             accent: [accent.r, accent.g, accent.b, accent.a],
         };
-        let key = Key { center, layers: layer_key, image: Arc::as_ptr(image) as usize };
+        let key = Key { center, layers: layer_key, image: sharex_render::ImageKey::of(image) };
         if let Some((k, img, sz)) = &self.cache {
             if *k == key {
                 return Some((img.clone(), *sz));
