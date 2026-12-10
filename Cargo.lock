@@ -3097,7 +3097,7 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "0.13.0+sharex.1"
-source = "git+https://github.com/ShareX/gpui-kit?rev=b15d364bce94085f8cfbecf761b324b92b002664#b15d364bce94085f8cfbecf761b324b92b002664"
+source = "git+https://github.com/ShareX/gpui-kit?rev=eff679116367a9223ac9d8bb7cc85d929ccba3bf#eff679116367a9223ac9d8bb7cc85d929ccba3bf"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -3141,7 +3141,7 @@ dependencies = [
 [[package]]
 name = "gpui-component"
 version = "0.13.0+sharex.1"
-source = "git+https://github.com/ShareX/gpui-kit?rev=b15d364bce94085f8cfbecf761b324b92b002664#b15d364bce94085f8cfbecf761b324b92b002664"
+source = "git+https://github.com/ShareX/gpui-kit?rev=eff679116367a9223ac9d8bb7cc85d929ccba3bf#eff679116367a9223ac9d8bb7cc85d929ccba3bf"
 dependencies = [
  "anyhow",
  "core-text",
@@ -3188,7 +3188,7 @@ dependencies = [
 [[package]]
 name = "gpui-component-macros"
 version = "0.13.0+sharex.1"
-source = "git+https://github.com/ShareX/gpui-kit?rev=b15d364bce94085f8cfbecf761b324b92b002664#b15d364bce94085f8cfbecf761b324b92b002664"
+source = "git+https://github.com/ShareX/gpui-kit?rev=eff679116367a9223ac9d8bb7cc85d929ccba3bf#eff679116367a9223ac9d8bb7cc85d929ccba3bf"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -3544,7 +3544,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit"
 version = "0.13.0+sharex.1"
-source = "git+https://github.com/ShareX/gpui-kit?rev=b15d364bce94085f8cfbecf761b324b92b002664#b15d364bce94085f8cfbecf761b324b92b002664"
+source = "git+https://github.com/ShareX/gpui-kit?rev=eff679116367a9223ac9d8bb7cc85d929ccba3bf#eff679116367a9223ac9d8bb7cc85d929ccba3bf"
 dependencies = [
  "gpui-base",
  "gpui-component",
@@ -3560,7 +3560,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit-assets"
 version = "0.13.0+sharex.1"
-source = "git+https://github.com/ShareX/gpui-kit?rev=b15d364bce94085f8cfbecf761b324b92b002664#b15d364bce94085f8cfbecf761b324b92b002664"
+source = "git+https://github.com/ShareX/gpui-kit?rev=eff679116367a9223ac9d8bb7cc85d929ccba3bf#eff679116367a9223ac9d8bb7cc85d929ccba3bf"
 dependencies = [
  "anyhow",
  "gpui-fast",

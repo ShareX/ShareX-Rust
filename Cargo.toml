@@ -96,11 +96,11 @@ uuid = { version = "1", features = ["v4", "v5", "serde"] }
 # honours `focus: false` on X11.
 [patch.crates-io]
 # ShareX's copy of GPUI Kit, with the patches in its PATCHES.md. The five crates move together, at one `rev`.
-gpui-kit = { git = "https://github.com/ShareX/gpui-kit", rev = "b15d364bce94085f8cfbecf761b324b92b002664" }
-gpui-component = { git = "https://github.com/ShareX/gpui-kit", rev = "b15d364bce94085f8cfbecf761b324b92b002664" }
-gpui-base = { git = "https://github.com/ShareX/gpui-kit", rev = "b15d364bce94085f8cfbecf761b324b92b002664" }
-gpui-component-macros = { git = "https://github.com/ShareX/gpui-kit", rev = "b15d364bce94085f8cfbecf761b324b92b002664" }
-gpui-kit-assets = { git = "https://github.com/ShareX/gpui-kit", rev = "b15d364bce94085f8cfbecf761b324b92b002664" }
+gpui-kit = { git = "https://github.com/ShareX/gpui-kit", rev = "eff679116367a9223ac9d8bb7cc85d929ccba3bf" }
+gpui-component = { git = "https://github.com/ShareX/gpui-kit", rev = "eff679116367a9223ac9d8bb7cc85d929ccba3bf" }
+gpui-base = { git = "https://github.com/ShareX/gpui-kit", rev = "eff679116367a9223ac9d8bb7cc85d929ccba3bf" }
+gpui-component-macros = { git = "https://github.com/ShareX/gpui-kit", rev = "eff679116367a9223ac9d8bb7cc85d929ccba3bf" }
+gpui-kit-assets = { git = "https://github.com/ShareX/gpui-kit", rev = "eff679116367a9223ac9d8bb7cc85d929ccba3bf" }
 gpui-fast-linux = { git = "https://github.com/ShareX/gpui-fast", rev = "d58dd43c5b13a8330a773d9118fcf5f2980027f0" }
 gpui-fast = { git = "https://github.com/ShareX/gpui-fast", rev = "d58dd43c5b13a8330a773d9118fcf5f2980027f0" }
 
