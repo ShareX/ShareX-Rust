@@ -1048,11 +1048,7 @@ fn finish(
             crate::qr_code_window::show(crate::qr_code_window::Start::Text(url.clone()), cx);
         }
     }
-    let kind = match item.data_kind {
-        DataKind::Image => "Image",
-        DataKind::Text => "Text",
-        DataKind::File => "File",
-    };
+    let kind = crate::tasks::history_kind(item.data_kind);
     crate::tasks::add_to_history_with_tags(&item, kind, &host, &metadata, &route_tags, cx);
     if result.is_error() {
         // The uploader's error title ("{0} error"), else the first error, as before the title was kept apart.

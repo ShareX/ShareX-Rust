@@ -852,25 +852,49 @@ pub(crate) fn run_file_job(path: PathBuf, metadata: TaskMetadata, task: TaskSett
         item.status = TaskStatus::Completed;
         list_task(&item, cx);
         // Disable upload is `upload::start`'s check (`IsUploadAllowed`), which also shows the message.
-        if task.after_capture_job.contains(AfterCaptureTasks::UploadImageToHost) {
-            match std::fs::read(&path) {
-                Ok(bytes) => {
-                    let payload = crate::upload::Payload::Data(kind, Arc::from(bytes));
-                    return crate::upload::start(item.id, payload, TaskJob::Job, task, Some(path), metadata, cx);
-                }
-                Err(e) => log::error!("reading {} to upload it failed: {e}", path.display()),
-            }
+        if !task.after_capture_job.contains(AfterCaptureTasks::UploadImageToHost) {
+            return finish_file_job(item, &metadata, &task, cx);
         }
-        let history_kind = match kind {
-            sharex_uploaders::DataKind::Image => "Image",
-            sharex_uploaders::DataKind::Text => "Text",
-            sharex_uploaders::DataKind::File => "File",
-        };
-        add_to_history(&item, history_kind, "", &metadata, cx);
-        notify_capture_done(&item, &task, cx);
-        crate::main_window::refresh(cx);
-        task_completed(cx);
+        // Read off the UI thread: a recording can be gigabytes.
+        let source = path.clone();
+        let reading = cx.background_executor().spawn(async move { std::fs::read(&source) });
+        cx.spawn(async move |cx| {
+            let read = reading.await;
+            cx.update(|cx| {
+                if !still_listed(item.id, cx) {
+                    return;
+                }
+                match read {
+                    Ok(bytes) => {
+                        let payload = crate::upload::Payload::Data(kind, Arc::from(bytes));
+                        crate::upload::start(item.id, payload, TaskJob::Job, task, Some(path), metadata, cx);
+                    }
+                    Err(e) => {
+                        log::error!("reading {} to upload it failed: {e}", path.display());
+                        finish_file_job(item, &metadata, &task, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     });
+}
+
+/// The end of a file job that uploads nothing: the history, the notification and the TaskCompleted sound.
+fn finish_file_job(item: TaskItem, metadata: &TaskMetadata, task: &TaskSettings, cx: &mut App) {
+    add_to_history(&item, history_kind(item.data_kind), "", metadata, cx);
+    notify_capture_done(&item, task, cx);
+    crate::main_window::refresh(cx);
+    task_completed(cx);
+}
+
+/// The history item type of a task's data (`HistoryItem.Type`, the `EDataType` name).
+pub(crate) fn history_kind(kind: sharex_uploaders::DataKind) -> &'static str {
+    match kind {
+        sharex_uploaders::DataKind::Image => "Image",
+        sharex_uploaders::DataKind::Text => "Text",
+        sharex_uploaders::DataKind::File => "File",
+    }
 }
 
 /// `StopRequested`: the task ends stopped, without uploading or reaching the history.
