@@ -146,6 +146,14 @@ rethink (R006) comes after. Do not redesign screens in this repo until the team 
       `PATCHES.md`, raise N, its own tests, then a ShareX-Rust PR that moves the five `rev`s,
       `GPUI_KIT_VERSION` in `display_diagnostics.rs` and `Cargo.lock` (`docs/rust/DEVELOPMENT.md`, "GPUI Kit
       source").
+    - **Their dependencies go in the same forks, not new ones.** When the cause is in a crate that GPUI Fast or GPUI
+      Kit pulls in (for example `accesskit_atspi_common` through GPUI Fast's `accesskit_unix`), carry the patched crate
+      inside that fork: the published version copied to `sharex/<crate>/` on the `sharex` branch, versioned
+      `<version>+sharex.N`, a row in the fork's `PATCHES.md`, and a `[patch.crates-io]` entry in ShareX-Rust pointing
+      at the same fork and `rev`. Do not create a new fork repository; that needs Michael's OK.
+    - **Upstream:** a patch to Zed's own GPUI code (most `gpui_linux`, `gpui_apple` and core fixes) goes to
+      `zed-industries/zed`; Longbridge's `longbridge/gpui-fast` takes only Retained Mode (`fast/`) changes, and
+      `longbridge/gpui-kit` takes GPUI Kit fixes.
     - A speed fix carries a measurement before and after (rule 9).
     - Mark in the fork's `PATCHES.md` whether a patch can go upstream. A maintainer opens upstream PRs.
     - Never push `main` or a `v*` tag of either fork.

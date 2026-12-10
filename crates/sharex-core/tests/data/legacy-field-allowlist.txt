@@ -10,6 +10,8 @@
 #                exception. Fix the struct and remove the entry.
 
 [rust-only]
+HistorySettings.HistoryListHeight # Rust only (D246): the list's height when History shows the preview below it
+HistorySettings.PreviewBelowList # Rust only (D246): History shows the preview below the list instead of beside it
 RegionCaptureOptions.ShowFPS # ShareX 21 key the Avalonia app dropped; Region Capture frame rate display (D055)
 VideoThumbnailOptions.DefaultOutputDirectory # In the legacy class: `public string DefaultOutputDirectory, LastVideoPath;`, which the extractor reads as LastVideoPath only
 
