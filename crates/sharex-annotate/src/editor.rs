@@ -480,6 +480,12 @@ impl Editor {
         Changes::CONTENT
     }
 
+    /// Ends the group of [`Editor::modify_selected_coalesced`], so the next change of the same group is its own undo
+    /// step: called when a slider drag ends.
+    pub fn end_coalesce(&mut self) {
+        self.coalesce = None;
+    }
+
     fn restore(&mut self, s: Snapshot) -> Changes {
         self.history.edits += 1;
         let image_changed = !Arc::ptr_eq(&s.image, &self.document.image);
@@ -539,6 +545,7 @@ impl Editor {
             return Changes::NONE;
         }
         self.selected = id;
+        self.coalesce = None;
         Changes::SELECTION
     }
 
@@ -1789,6 +1796,26 @@ mod tests {
         assert_eq!(e.document.annotations[0].stroke_color, original);
         e.undo();
         assert!(e.document.annotations.is_empty());
+    }
+
+    /// Two slider drags are two undo steps, also when nothing else changed in between.
+    #[test]
+    fn an_ended_group_starts_a_new_undo_step() {
+        let mut e = editor();
+        e.press(Point::new(10.0, 10.0), Modifiers::default());
+        e.drag(Point::new(60.0, 50.0), Modifiers::default());
+        e.release(Point::new(60.0, 50.0), Modifiers::default());
+        e.modify_selected_coalesced(7, |a| a.stroke_color = Rgba8::rgb(1));
+        e.end_coalesce();
+        e.modify_selected_coalesced(7, |a| a.stroke_color = Rgba8::rgb(2));
+        let id = e.selected.unwrap();
+        e.select(None);
+        e.select(Some(id));
+        e.modify_selected_coalesced(7, |a| a.stroke_color = Rgba8::rgb(3));
+        e.undo();
+        assert_eq!(e.document.annotations[0].stroke_color, Rgba8::rgb(2));
+        e.undo();
+        assert_eq!(e.document.annotations[0].stroke_color, Rgba8::rgb(1));
     }
 
     #[test]
