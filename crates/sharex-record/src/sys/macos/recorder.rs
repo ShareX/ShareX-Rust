@@ -5,10 +5,12 @@
 use super::audio::{AvCaptureMicSession, current_macos_version, feed_audio_sample_buffer};
 use super::camera::MacCameraCapture;
 use super::config::{
-    DisplayRegionCrop, MacDisplayInfo, MacOsVersion, RegionCapturePlan, blit_bgra_tile,
-    blit_nv12_tile, build_stream_config_plan, composite_camera_bgra, compute_camera_overlay_rect,
-    excluded_window_ids, normalize_output_dimensions, plan_region_capture,
+    CaptureMedia, DisplayRegionCrop, MacDisplayInfo, MacOsVersion, RegionCapturePlan,
+    blit_bgra_tile, blit_nv12_tile, build_stream_config_plan, composite_camera_bgra,
+    compute_camera_overlay_rect, excluded_window_ids, normalize_output_dimensions,
+    plan_region_capture,
 };
+use super::permission::ensure_capture_access;
 use super::sck::{
     CaptureStream, SC_STREAM_OUTPUT_TYPE_AUDIO, SC_STREAM_OUTPUT_TYPE_MICROPHONE,
     SC_STREAM_OUTPUT_TYPE_SCREEN, ShareableContent, StreamCallbacks, make_display_content_filter,
@@ -366,6 +368,12 @@ impl RecorderBackend for MacRecorder {
         }
 
         Self::ensure_screen_recording_permission()?;
+
+        // ScreenCaptureKit waits on an unanswered or refused microphone permission until it times out (#1791),
+        // so ask first and fail with a message that says what to change.
+        if self.options.capture_microphone && !self.options.is_gif() {
+            ensure_capture_access(CaptureMedia::Microphone)?;
+        }
 
         // Initialize optional camera early (non-fatal if unavailable or permission denied).
         let camera = if self.options.capture_camera {
