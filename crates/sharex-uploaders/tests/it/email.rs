@@ -446,3 +446,25 @@ fn invalid_email_config_returns_error_without_connecting() {
     assert!(sh.is_error());
     assert!(!sh.is_url_expected);
 }
+
+#[test]
+fn a_greeting_that_is_not_utf8_fails_the_upload_instead_of_panicking() {
+    for greeting in [&b"250\xFFbad\r\n"[..], &b"25\xC3\xA9 ready\r\n"[..], &b"220\xFF\xFE text\r\n"[..]] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let sent = greeting.to_vec();
+        let server = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.write_all(&sent);
+                let _ = stream.flush();
+            }
+        });
+        let mut cfg = base_email_config(port);
+        cfg.email_automatic_send = true;
+        cfg.email_automatic_send_to = "alice@example.com".into();
+        let interaction: Arc<dyn Interaction> = Arc::new(NoInteraction);
+        let result = email::upload(&Job::default(), &cfg, Arc::from(b"x".as_slice()), "a.png", &interaction);
+        server.join().unwrap();
+        assert!(result.is_error(), "{greeting:?}");
+    }
+}
