@@ -237,7 +237,7 @@ pub fn parse_value<T>(
     let (first, unknown) = crate::serde_enum::recording(|| parse(value.clone()));
     // A read that stopped at a refused `null` may not have reached an unknown name after it (members are read in key
     // order), so the names are also noted while the `null`s are repaired.
-    let (result, unknown, repaired) = match first {
+    let (result, unknown, nulls) = match first {
         Err(strict) => {
             let (result, more) = crate::serde_enum::recording(|| without_refused_nulls_after(value.clone(), strict, parse));
             let mut unknown = unknown;
@@ -251,26 +251,25 @@ pub fn parse_value<T>(
         ok => (ok, unknown, false),
     };
     if !unknown.is_empty()
-        && let Some(value) = without_unknown_names(&value, &unknown, parse)
+        && let Some(value) = without_unknown_names(&value, &unknown, nulls, parse)
     {
         return without_refused_nulls(value, parse);
     }
-    match result {
-        Err(strict) if !repaired => without_refused_nulls_after(value, strict, parse),
-        other => other,
-    }
+    result
 }
 
 /// `value` without the text values the enums refuse as unknown names (`unknown`, noted while reading it), so each of
 /// those members takes its default and each such list item is left out. `None` when none is refused, or when the file
-/// does not read without them.
+/// does not read without them. With `nulls` (the file has `null`s the settings refuse) each try is read without those
+/// ([`without_refused_nulls`]); without, a plain read is enough, as removing a name never adds a refused `null`.
 fn without_unknown_names<T>(
     value: &serde_json::Value,
     unknown: &[String],
+    nulls: bool,
     parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>,
 ) -> Option<serde_json::Value> {
     let candidates = text_values(value, unknown);
-    let mut read = |v: serde_json::Value| without_refused_nulls(v, parse);
+    let mut read = |v: serde_json::Value| if nulls { without_refused_nulls(v, parse) } else { parse(v) };
     let found = crate::serde_enum::strict(|| refused_nulls(value, Vec::new(), candidates.iter().collect(), &mut read))?;
     if found.is_empty() {
         return None;
@@ -757,6 +756,15 @@ mod tests {
         })
         .unwrap();
         assert_eq!((s.shape, s.other_shape, s.inner.unwrap().text.as_str()), (Shape::Circle, Shape::Star, ""));
+        // Without refused nulls, the search is plain reads: the first read, the check without the name, putting it back,
+        // and the result.
+        let mut parses = 0;
+        let s: S = parse_value(serde_json::json!({"shape": "Hexagon", "inner": null}), &mut |v| {
+            parses += 1;
+            Ok(serde_json::from_value(v)?)
+        })
+        .unwrap();
+        assert_eq!((s.shape, parses), (Shape::Circle, 4));
         // Different unknown names before and after the refused null.
         let s: S = parse_value(serde_json::json!({"inner": {"text": null}, "other_shape": "Hexagon", "shape": "Pentagon"}), &mut |v| {
             Ok(serde_json::from_value(v)?)
