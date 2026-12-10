@@ -1374,7 +1374,8 @@ mod tests {
                 if let Kind::Arrow { style: s, .. } = &mut a.kind {
                     *s = style;
                 }
-                let mut expected = Pixmap::new(400, 300).unwrap();
+                // The whole image at the view's scale, so the arrow and its shadow are never cut.
+                let mut expected = Pixmap::new((400.0 * view.scale) as u32, (300.0 * view.scale) as u32).unwrap();
                 expected.fill(Color::WHITE);
                 let mut actual = expected.clone();
                 whole_target_shadow(&mut Renderer::new(), &mut expected, &e, &a, view);
