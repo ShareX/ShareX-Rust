@@ -33,36 +33,11 @@ pub fn find_data_type(path: &Path, task: &TaskSettings) -> DataKind {
     }
 }
 
-/// A new task row.
-fn new_task(id: u64, file_name: String, file_path: Option<PathBuf>, kind: DataKind, image: Option<Arc<image::RgbaImage>>) -> TaskItem {
-    TaskItem {
-        id,
-        file_name,
-        file_path,
-        url: None,
-        status: TaskStatus::InQueue,
-        error: None,
-        image,
-        thumbnail_file: None,
-        started: chrono::Local::now(),
-        data_kind: kind,
-        host: String::new(),
-        thumbnail_url: None,
-        deletion_url: None,
-        shortened_url: None,
-        progress: None,
-        upload_cancel: None,
-        downloading: false,
-        upload_result: None,
-    }
-}
-
-/// Adds a task to the task list.
+/// Adds a task to the task list, in the queue.
 fn add_task(file_name: String, file_path: Option<PathBuf>, kind: DataKind, image: Option<Arc<image::RgbaImage>>, cx: &mut App) -> u64 {
     let state = AppState::get_mut(cx);
-    let id = state.next_task_id;
-    state.next_task_id += 1;
-    state.tasks.push(new_task(id, file_name, file_path, kind, image));
+    let id = state.alloc_task_id();
+    state.tasks.push(TaskItem::new(id, file_name, file_path, kind, TaskStatus::InQueue, image));
     id
 }
 
@@ -816,7 +791,7 @@ mod tests {
     }
 
     fn download_row() -> (TaskItem, Arc<std::sync::atomic::AtomicBool>) {
-        let mut row = new_task(7, "from-url.png".into(), None, DataKind::File, None);
+        let mut row = TaskItem::new(7, "from-url.png".into(), None, DataKind::File, TaskStatus::InQueue, None);
         let cancel = begin_download_row(&mut row);
         (row, cancel)
     }

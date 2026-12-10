@@ -140,8 +140,7 @@ pub fn init(cx: &mut App) {
     if list {
         for task in &items {
             let state = AppState::get_mut(cx);
-            let id = state.next_task_id;
-            state.next_task_id += 1;
+            let id = state.alloc_task_id();
             state.tasks.push(history_task(id, task));
         }
     }

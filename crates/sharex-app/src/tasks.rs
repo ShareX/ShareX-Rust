@@ -42,6 +42,32 @@ pub struct TaskItem {
     pub upload_result: Option<sharex_uploaders::UploadResult>,
 }
 
+impl TaskItem {
+    /// A new task row started now, with no upload yet.
+    pub fn new(id: u64, file_name: String, file_path: Option<PathBuf>, kind: sharex_uploaders::DataKind, status: TaskStatus, image: Option<Arc<image::RgbaImage>>) -> Self {
+        Self {
+            id,
+            file_name,
+            file_path,
+            url: None,
+            status,
+            error: None,
+            image,
+            thumbnail_file: None,
+            started: chrono::Local::now(),
+            data_kind: kind,
+            host: String::new(),
+            thumbnail_url: None,
+            deletion_url: None,
+            shortened_url: None,
+            progress: None,
+            upload_cancel: None,
+            downloading: false,
+            upload_result: None,
+        }
+    }
+}
+
 /// `TaskHelpers.PrepareImage`: the image in the task's format with its encoder options (PNG bit depth, compression
 /// level and filter, JPEG quality and subsampling, GIF palette, BMP bit depth, WebP), and, with "Use JPEG when larger
 /// than" (`ImageAutoUseJPEG`), as a JPEG on white once it is larger than that many kB: at the JPEG quality, or with
@@ -283,35 +309,11 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         return;
     }
 
-    let id = {
-        let state = AppState::get_mut(cx);
-        let id = state.next_task_id;
-        state.next_task_id += 1;
-        id
-    };
+    let id = AppState::get_mut(cx).alloc_task_id();
     // One image shared by the task and the jobs below: a full screen capture is tens of MB, too much to copy.
     let image = Arc::new(image);
-    let mut item = TaskItem {
-        id,
-        file_name: String::new(),
-        file_path: None,
-        url: None,
-        // `TaskStatus.Preparing` through the after capture tasks; it is working once it uploads.
-        status: TaskStatus::Preparing,
-        error: None,
-        image: Some(image.clone()),
-        thumbnail_file: None,
-        started: chrono::Local::now(),
-        data_kind: sharex_uploaders::DataKind::Image,
-        host: String::new(),
-        thumbnail_url: None,
-        deletion_url: None,
-        shortened_url: None,
-        progress: None,
-        upload_cancel: None,
-        downloading: false,
-        upload_result: None,
-    };
+    // `TaskStatus.Preparing` through the after capture tasks; it is working once it uploads.
+    let mut item = TaskItem::new(id, String::new(), None, sharex_uploaders::DataKind::Image, TaskStatus::Preparing, Some(image.clone()));
     let metadata = TaskMetadata { image_size: Some((image.width(), image.height())), ..metadata };
 
     // `CopyImage(Image, Info.FileName)`: right away, unless the alternative copy needs the file name for its HTML,
@@ -807,32 +809,9 @@ pub(crate) fn file_upload_jobs(path: PathBuf, task: TaskSettings, is_image: bool
 /// TaskCompleted sound, when nothing is uploaded. A missing action result file stops the task, as in `DoFileJobs`.
 pub(crate) fn run_file_job(path: PathBuf, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
     let kind = crate::upload_jobs::find_data_type(&path, &task);
-    let id = {
-        let state = AppState::get_mut(cx);
-        let id = state.next_task_id;
-        state.next_task_id += 1;
-        id
-    };
-    let item = TaskItem {
-        id,
-        file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        file_path: Some(path.clone()),
-        url: None,
-        status: TaskStatus::Working,
-        error: None,
-        image: None,
-        thumbnail_file: None,
-        started: chrono::Local::now(),
-        data_kind: kind,
-        host: String::new(),
-        thumbnail_url: None,
-        deletion_url: None,
-        shortened_url: None,
-        progress: None,
-        upload_cancel: None,
-        downloading: false,
-        upload_result: None,
-    };
+    let id = AppState::get_mut(cx).alloc_task_id();
+    let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let item = TaskItem::new(id, file_name, Some(path.clone()), kind, TaskStatus::Working, None);
     list_task(&item, cx);
     let is_image = kind == sharex_uploaders::DataKind::Image;
     file_upload_jobs(path, task.clone(), is_image, cx, move |path, cx| {

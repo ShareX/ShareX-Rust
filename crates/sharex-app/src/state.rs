@@ -140,6 +140,13 @@ impl AppState {
         std::mem::take(&mut self.unreadable_settings)
     }
 
+    /// A new task's id: one more than the last.
+    pub fn alloc_task_id(&mut self) -> u64 {
+        let id = self.next_task_id;
+        self.next_task_id += 1;
+        id
+    }
+
     pub fn get(cx: &App) -> &AppState {
         cx.global::<AppState>()
     }
