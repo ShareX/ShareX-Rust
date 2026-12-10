@@ -370,8 +370,12 @@ impl RecorderBackend for MacRecorder {
         Self::ensure_screen_recording_permission()?;
 
         // ScreenCaptureKit waits on an unanswered or refused microphone permission until it times out (#1791),
-        // so ask first and fail with a message that says what to change.
-        if self.options.capture_microphone && !self.options.is_gif() {
+        // so ask first and fail with a message that says what to change. Before macOS 15 the microphone goes
+        // through `AvCaptureMicSession`, which asks itself and records on without it when refused.
+        if self.options.capture_microphone
+            && !self.options.is_gif()
+            && os_version.supports_sck_microphone()
+        {
             ensure_capture_access(CaptureMedia::Microphone)?;
         }
 

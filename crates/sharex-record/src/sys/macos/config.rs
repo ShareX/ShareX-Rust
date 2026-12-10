@@ -771,6 +771,8 @@ pub fn capture_access(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::RecordingTarget;
+    use std::path::PathBuf;
 
     #[test]
     fn capture_access_asks_once_and_refuses_instead_of_hanging() {
@@ -810,8 +812,6 @@ mod tests {
         };
         assert!(msg.contains("NSCameraUsageDescription"), "{msg}");
     }
-    use crate::RecordingTarget;
-    use std::path::PathBuf;
 
     fn retina_primary() -> MacDisplayInfo {
         MacDisplayInfo {

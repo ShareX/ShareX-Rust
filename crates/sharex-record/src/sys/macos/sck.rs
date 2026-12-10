@@ -473,8 +473,8 @@ impl CaptureStream {
         if self.microphone {
             // The microphone is the usual reason ScreenCaptureKit never answers (#1791).
             started.context(
-                "ScreenCaptureKit didn't start the recording with Microphone on. Check Microphone access for \
-                 ShareX in System Settings > Privacy & Security > Microphone, or turn Microphone off",
+                "starting ScreenCaptureKit capture (Microphone is on: check Microphone access for ShareX in \
+                 System Settings > Privacy & Security > Microphone, or turn Microphone off)",
             )?;
         } else {
             started.context("starting ScreenCaptureKit capture")?;
