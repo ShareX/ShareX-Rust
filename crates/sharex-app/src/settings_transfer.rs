@@ -48,6 +48,17 @@ fn json_text(text: &str) -> &str {
     transfer::strip_bom(text)
 }
 
+/// A settings file of the backup read the way the app reads it from disk (`settings::parse_value`): the `null`s a
+/// 22.5 file holds where the settings types refuse one are no reason to refuse the import.
+fn read_settings<T>(
+    name: &str,
+    text: &str,
+    parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>,
+) -> Result<T, TransferError> {
+    let value: serde_json::Value = serde_json::from_str(json_text(text)).map_err(|e| invalid(name, e))?;
+    settings::parse_value(value, parse).map_err(|e| invalid(name, format!("{e:#}")))
+}
+
 fn invalid(name: &str, e: impl std::fmt::Display) -> TransferError {
     TransferError::InvalidSettings { name: name.to_string(), reason: e.to_string() }
 }
@@ -75,16 +86,19 @@ pub fn pin_secret_refs(table: &mut FileTypeRouteTable) -> usize {
 pub fn prepare_import(path: &Path) -> Result<PreparedImport, TransferError> {
     let package = transfer::read_package_from_path(path)?;
     let application = match &package.application {
-        Some(t) => Some((serde_json::from_str(json_text(t)).map_err(|e| invalid(transfer::APPLICATION_CONFIG_NAME, e))?, t.clone())),
+        Some(t) => Some((read_settings(transfer::APPLICATION_CONFIG_NAME, t, &mut |v| Ok(serde_json::from_value(v)?))?, t.clone())),
         None => None,
     };
     let hotkeys = match &package.hotkeys {
-        Some(t) => Some((serde_json::from_str(json_text(t)).map_err(|e| invalid(transfer::HOTKEYS_CONFIG_NAME, e))?, t.clone())),
+        Some(t) => Some((read_settings(transfer::HOTKEYS_CONFIG_NAME, t, &mut |v| Ok(serde_json::from_value(v)?))?, t.clone())),
         None => None,
     };
     let uploaders = match &package.uploaders {
         // Read like the file it becomes: values legacy ShareX saved encrypted are decrypted or emptied, never kept.
-        Some(t) => Some((UploadersConfig::from_legacy_json(json_text(t)).map_err(|e| invalid(transfer::UPLOADERS_CONFIG_NAME, e))?, t.clone())),
+        Some(t) => Some((
+            read_settings(transfer::UPLOADERS_CONFIG_NAME, t, &mut |v| Ok(UploadersConfig::from_legacy_value(v)?))?,
+            t.clone(),
+        )),
         None => None,
     };
     let routes = match &package.routes {
@@ -515,6 +529,35 @@ mod tests {
         // The window closing saves the imported settings: the backup folder keeps the old ones.
         current.save();
         assert!(std::fs::read_to_string(backup.join("ApplicationConfig.json")).unwrap().contains("\"ShowTray\":false"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A backup 22.5 exported holds Json.NET's `null`s: a GitHub token without a refresh token, an empty folder
+    /// pattern, a hotkey without a description. The app reads those files from disk, so the import takes them too.
+    #[test]
+    fn a_22_5_backup_with_nulls_imports() {
+        let dir = temp_dir("nulls225");
+        let mut current = state(&dir, false);
+        let file = dir.join("in.sxb");
+        write_backup(
+            &file,
+            &[
+                ("ApplicationConfig.json", r#"{"ApplicationVersion":"22.5.0","ShowTray":false,"CustomScreenshotsPath":null}"#),
+                (
+                    "HotkeysConfig.json",
+                    r#"{"ApplicationVersion":"22.5.0","Hotkeys":[{"HotkeyInfo":{"Hotkey":"PrintScreen, Control","Win":false},"TaskSettings":{"Description":null,"Job":"RectangleRegion"}}]}"#,
+                ),
+                (
+                    "UploadersConfig.json",
+                    r#"{"ApplicationVersion":"22.5.0","GistOAuth2Info":{"Client_ID":"id","Client_Secret":"s","Token":{"access_token":"gho_x","refresh_token":null}}}"#,
+                ),
+            ],
+        );
+        import(&mut current, &file, &MemorySecretStore::new()).unwrap();
+        assert!(!current.config.show_tray);
+        assert_eq!(current.hotkeys.hotkeys.len(), 1);
+        let token = current.uploaders.gist_oauth2_info.as_ref().and_then(|i| i.token.as_ref()).unwrap();
+        assert_eq!(token.access_token, "gho_x");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -35,12 +35,26 @@ pub(crate) fn read_xdg_directory(home: &Path, key: &str, fallback: &str, env: Op
     for line in user_dirs.unwrap_or("").lines() {
         if let Some(path) = parse_user_dirs_line(line, key) {
             return match path.strip_prefix("$HOME/") {
-                Some(relative) => home.join(relative),
+                Some(relative) => join_like_dotnet(home, relative),
                 None => PathBuf::from(path),
             };
         }
     }
     home.join(fallback)
+}
+
+/// `Path.Join(home, relative)`: the two with one `/` between them unless one is already there. Unlike `Path::join`,
+/// a `relative` that starts with `/` (`$HOME//Docs`) stays inside `home`.
+fn join_like_dotnet(home: &Path, relative: &str) -> PathBuf {
+    let home = home.to_string_lossy();
+    if relative.is_empty() {
+        return PathBuf::from(home.as_ref());
+    }
+    if home.ends_with('/') || relative.starts_with('/') {
+        PathBuf::from(format!("{home}{relative}"))
+    } else {
+        PathBuf::from(format!("{home}/{relative}"))
+    }
 }
 
 /// One `user-dirs.dirs` line, parsed as .NET does: leading spaces, `key`, optional spaces, `=`, optional spaces, a
@@ -99,6 +113,8 @@ mod tests {
                     \x20 XDG_DOCUMENTS_DIR = \"$HOME/Dokumenter\"\n";
         assert_eq!(read(None, Some(file)), PathBuf::from("/home/u/Dokumenter"));
         assert_eq!(read(None, Some("XDG_DOCUMENTS_DIR=\"/srv/docs\"")), PathBuf::from("/srv/docs"));
+        // `Path.Join` keeps a doubled slash inside home, where `Path::join` would start again at the root.
+        assert_eq!(read(None, Some("XDG_DOCUMENTS_DIR=\"$HOME//Docs\"")), PathBuf::from("/home/u//Docs"));
         // Not `$HOME/` nor absolute, commented out, or with no closing quote: .NET skips the line.
         for skipped in [
             "XDG_DOCUMENTS_DIR=\"Documents2\"",

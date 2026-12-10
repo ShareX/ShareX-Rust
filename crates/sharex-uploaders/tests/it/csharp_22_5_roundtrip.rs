@@ -41,9 +41,13 @@ fn decrypt(v: &mut Value) {
 }
 
 /// The differences between what 22.5 wrote and what Rust saved: a member that is gone or has another value. A `null`
-/// in the input may come back as `null`, empty or missing (Json.NET and `SettingsBase` read them alike); members
-/// Rust adds are checked by `legacy_fields`. A dictionary whose values are all `null` (the `nullstr` custom uploader
-/// headers and parameters, which the 22.5 UI writes as `""`) may come back empty: the read without `null`s drops them.
+/// in the input may come back as `null`, missing, or the member's own default value or list, which the read gives a
+/// `null` the type refuses, as `SettingsBase` gives a member it cannot convert. A `null` that comes back as a
+/// non-empty object is a difference: that is a section that meant "follow the defaults" (a hotkey's `ImageSettings`)
+/// turned into a section of its own, which the read must not do. List items are compared by
+/// position, so a removed item shows. Members Rust adds are checked by `legacy_fields`. A dictionary whose values are
+/// all `null` (the `nullstr` custom uploader headers and parameters, which the 22.5 UI writes as `""`) may come back
+/// empty: `Dictionary<string, string>` values are plain `String`s here, which refuse a `null`.
 fn differences(path: &str, input: &Value, output: Option<&Value>, out: &mut Vec<String>) {
     let Some(output) = output else {
         if !all_null(input) {
@@ -51,8 +55,9 @@ fn differences(path: &str, input: &Value, output: Option<&Value>, out: &mut Vec<
         }
         return;
     };
+    let no_section = |v: &Value| !matches!(v, Value::Object(m) if !m.is_empty());
     match (input, output) {
-        (Value::Null, _) => {}
+        (Value::Null, w) if no_section(w) => {}
         (Value::Object(_), Value::Object(b)) if b.is_empty() && all_null(input) => {}
         (Value::Object(a), Value::Object(b)) => {
             for (k, v) in a {
@@ -60,12 +65,11 @@ fn differences(path: &str, input: &Value, output: Option<&Value>, out: &mut Vec<
             }
         }
         (Value::Array(a), Value::Array(b)) => {
-            let kept: Vec<&Value> = a.iter().filter(|v| !v.is_null()).collect();
-            if kept.len() != b.len() {
-                out.push(format!("{path}: {} items -> {}", kept.len(), b.len()));
+            if a.len() != b.len() {
+                out.push(format!("{path}: {} items -> {}", a.len(), b.len()));
                 return;
             }
-            for (i, (v, w)) in kept.into_iter().zip(b).enumerate() {
+            for (i, (v, w)) in a.iter().zip(b).enumerate() {
                 differences(&format!("{path}[{i}]"), v, Some(w), out);
             }
         }
@@ -90,6 +94,8 @@ fn expected(difference: &str) -> bool {
     difference.starts_with(".ApplicationVersion:")
         // `InputKey.Enter` and `InputKey.Return` are the same value (13); Json.NET reads both names.
         || (difference.contains(".HotkeyInfo.Hotkey:") && difference.contains("Enter") && difference.contains("Return"))
+        // A `null` window state reads as `WindowState`'s default (no saved bounds), which is C#'s initialiser too.
+        || (difference.ends_with(".WindowState: null -> {\"IsMaximized\":false,\"Location\":\"0, 0\",\"Size\":\"0, 0\"}"))
         // A combination of PNG filter flags becomes `AllFilters` (#1762); the C# UI offers single values only.
         || (difference.contains(".ImagePNGFilter:") && difference.contains(", ") && difference.ends_with("-> \"AllFilters\""))
 }
@@ -167,7 +173,7 @@ fn every_value_a_22_5_user_saved_survives_a_rust_load_and_save() {
 }
 
 /// The file with every member filled parses as it is, without the `null`-free second read
-/// (`settings::remove_nulls`), so a member whose type stops matching 22.5's shows up here even though the app would
+/// (`settings::parse_value`), so a member whose type stops matching 22.5's shows up here even though the app would
 /// still read the file.
 #[test]
 fn a_full_22_5_file_needs_no_lenient_read() {
@@ -226,5 +232,25 @@ fn an_unreadable_file_is_reported_and_kept() {
     // A later start does not take it for a weekly backup.
     let (_, report) = UploadersConfig::load_reported(&path, Some(&backup));
     assert_eq!(report.unreadable, None);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A `null` list item is never removed: the accounts after it would move up one, and `FTPSelectedImage` would point
+/// at another account. The file is refused (and kept) instead.
+#[test]
+fn a_null_list_item_is_not_removed() {
+    let dir = temp_dir("null-item");
+    let path = dir.join("UploadersConfig.json");
+    std::fs::write(
+        &path,
+        r#"{"ApplicationVersion":"22.5.0","FTPAccountList":[null,{"Name":"wanted","Host":"a"},{"Name":"other","Host":"b"}],"FTPSelectedImage":1}"#,
+    )
+    .unwrap();
+    let (config, report) = UploadersConfig::load_reported(&path, None);
+    if report.unreadable.is_none() {
+        // A list type that takes a `null` item keeps it, so index 1 is still the wanted account.
+        assert_eq!(config.ftp_account_list.len(), 3);
+        assert_eq!(config.ftp_account_list[config.ftp_selected_image as usize].name.as_deref(), Some("wanted"));
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

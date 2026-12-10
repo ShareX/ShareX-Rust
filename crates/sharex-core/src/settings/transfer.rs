@@ -540,7 +540,7 @@ mod tests {
     }
 
     /// A backup ShareX 22.5 exported: its own version, and the `null`s Json.NET writes for members with no value,
-    /// which the app reads (`settings::remove_nulls`), so the import takes them too.
+    /// which the app reads (`settings::parse_value`), so the import takes them too.
     #[test]
     fn a_22_5_backup_with_nulls_is_imported() {
         let app = r#"{"ApplicationVersion":"22.5.0","CustomScreenshotsPath":null,"HiddenTools":null,
