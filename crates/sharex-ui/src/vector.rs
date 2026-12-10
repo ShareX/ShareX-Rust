@@ -4,8 +4,28 @@ use gpui::{canvas, div, px, App, Corners, IntoElement, ParentElement, RenderImag
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-fn cache() -> &'static Mutex<HashMap<(String, u32, u32), Option<Arc<RenderImage>>>> {
-    static CACHE: OnceLock<Mutex<HashMap<(String, u32, u32), Option<Arc<RenderImage>>>>> = OnceLock::new();
+/// The drawings by markup, then by size: looked up by `&str`, so a paint that finds its drawing copies nothing.
+type Drawings = HashMap<String, HashMap<(u32, u32), Option<Arc<RenderImage>>>>;
+
+/// How many markups are kept before the cache starts again: the markups are a few picker previews and glyphs.
+const MAX_MARKUPS: usize = 256;
+
+/// The drawing of `svg` at `w` x `h` pixels, from the cache or drawn now.
+fn drawing(svg: &str, w: u32, h: u32) -> Option<Arc<RenderImage>> {
+    let mut map = cache().lock().unwrap();
+    if let Some(found) = map.get(svg).and_then(|sizes| sizes.get(&(w, h))) {
+        return found.clone();
+    }
+    if map.len() >= MAX_MARKUPS && !map.contains_key(svg) {
+        map.clear();
+    }
+    let image = rasterize(svg, w, h);
+    map.entry(svg.to_string()).or_default().insert((w, h), image.clone());
+    image
+}
+
+fn cache() -> &'static Mutex<Drawings> {
+    static CACHE: OnceLock<Mutex<Drawings>> = OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 
@@ -46,7 +66,7 @@ impl RenderOnce for Vector {
                     let s = window.scale_factor();
                     let w = (f32::from(bounds.size.width) * s).round() as u32;
                     let h = (f32::from(bounds.size.height) * s).round() as u32;
-                    let image = cache().lock().unwrap().entry((svg.clone(), w, h)).or_insert_with(|| rasterize(&svg, w, h)).clone();
+                    let image = drawing(&svg, w, h);
                     if let Some(image) = image {
                         let _ = window.paint_image(bounds, bounds, Corners::default(), image, 0, false);
                     }

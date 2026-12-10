@@ -35,17 +35,22 @@ pub struct EyedropperTool {
     pub sample_size: i32,
     pub all_layers: bool,
     pub show_ring: bool,
+    /// The host's sample image of the current layer, taken once a drag: it is document-sized, and a drag samples on
+    /// every pointer move.
+    held: Option<tiny_skia::Pixmap>,
 }
 
 impl Default for EyedropperTool {
     fn default() -> Self {
-        Self { preview: None, position: Point::default(), dragging: false, background: false, sample_size: 1, all_layers: true, show_ring: true }
+        Self { preview: None, position: Point::default(), dragging: false, background: false, sample_size: 1, all_layers: true, show_ring: true, held: None }
     }
 }
 
 impl EyedropperTool {
     fn sample(&mut self, host: &mut dyn EditorHost, input: &ToolInput) {
-        let Some(c) = self.sample_at(host, input.doc_pixel()) else { return };
+        let p = input.doc_pixel();
+        let c = if self.all_layers { self.sample_at(host, p) } else { self.sample_held(host, p) };
+        let Some(c) = c else { return };
         self.preview = Some(c);
         self.position = input.doc;
         if self.background {
@@ -71,6 +76,16 @@ impl EyedropperTool {
         }
         let sample = host.sample_image(self.all_layers);
         Some(image_ops::sample_average(&sample, p.x, p.y, self.sample_size))
+    }
+
+    /// [`EyedropperTool::sample_at`] for the current layer, from the sample image taken once this drag.
+    fn sample_held(&mut self, host: &dyn EditorHost, p: PointI) -> Option<Color> {
+        let doc = host.document()?;
+        if p.x < 0 || p.y < 0 || p.x >= doc.width() || p.y >= doc.height() {
+            return None;
+        }
+        let sample = self.held.get_or_insert_with(|| host.sample_image(false));
+        Some(image_ops::sample_average(sample, p.x, p.y, self.sample_size))
     }
 }
 
@@ -104,6 +119,7 @@ impl Tool for EyedropperTool {
         }
         self.dragging = true;
         self.background = input.alt();
+        self.held = None;
         self.sample(host, input);
     }
 
@@ -116,6 +132,7 @@ impl Tool for EyedropperTool {
     fn pointer_up(&mut self, host: &mut dyn EditorHost, _input: &ToolInput) {
         self.dragging = false;
         self.preview = None;
+        self.held = None;
         host.invalidate_overlay();
     }
 

@@ -348,7 +348,7 @@ pub fn by_value<T: 'static, V: 'static>(
 pub fn watermark(state: &gpui::Entity<gpui::component::input::InputState>, text: impl Into<SharedString>, inset: f32, cx: &App) -> Option<gpui::Div> {
     let text = text.into();
     crate::a11y::note_watermark(state.entity_id(), text.clone());
-    state.read(cx).value().is_empty().then(|| watermark_text(text, cx).absolute().inset_0().pl(px(inset)).flex().items_center())
+    (state.read(cx).text().len() == 0).then(|| watermark_text(text, cx).absolute().inset_0().pl(px(inset)).flex().items_center())
 }
 
 /// A [`watermark`] centred over a centred text box (`HorizontalContentAlignment="Center"`, a `NumericUpDown`'s box),
@@ -358,7 +358,7 @@ pub fn watermark(state: &gpui::Entity<gpui::component::input::InputState>, text:
 pub fn watermark_centred(state: &gpui::Entity<gpui::component::input::InputState>, text: impl Into<SharedString>, cx: &App) -> Option<gpui::Div> {
     let text = text.into();
     crate::a11y::note_watermark(state.entity_id(), text.clone());
-    state.read(cx).value().is_empty().then(|| {
+    (state.read(cx).text().len() == 0).then(|| {
         watermark_style(div(), cx).absolute().inset_0().flex().items_center().child(div().flex_none().mx_auto().child(text))
     })
 }
@@ -367,7 +367,7 @@ pub fn watermark_centred(state: &gpui::Entity<gpui::component::input::InputState
 /// GPUI Kit's `Textarea` builds its input inside its own render, so nothing can hand the text to its node
 /// (DIFFERENCES.md).
 pub fn textarea_watermark(state: &gpui::Entity<gpui::component::input::TextareaState>, text: impl Into<SharedString>, left: f32, top: f32, cx: &App) -> Option<gpui::Div> {
-    state.read(cx).value().is_empty().then(|| watermark_text(text, cx).absolute().inset_0().pl(px(left)).pt(px(top)))
+    (state.read(cx).text().len() == 0).then(|| watermark_text(text, cx).absolute().inset_0().pl(px(left)).pt(px(top)))
 }
 
 fn watermark_text(text: impl Into<SharedString>, cx: &App) -> gpui::Div {

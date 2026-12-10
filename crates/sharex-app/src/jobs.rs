@@ -327,7 +327,8 @@ pub fn capture(kind: CaptureKind, task: TaskSettings, auto_hide: bool, cx: &mut 
             cx.background_executor().timer(Duration::from_millis(250)).await;
         }
         // `CaptureWindow.Execute`: a minimized window is restored and given 250 ms, an inactive one activated and
-        // given 100 ms.
+        // given 100 ms. On macOS its app is brought forward, and the window is drawn from its own pixels
+        // (`window_content`) whatever is in front of it.
         if let CaptureKind::Window(handle) = kind {
             let (minimized, active) = sharex_capture::restore_and_activate_window(handle);
             if minimized {
@@ -445,6 +446,20 @@ fn window_image(rect: PixelRect, task: &TaskSettings, screenshot: &Screenshot) -
     screenshot.crop(rect)
 }
 
+/// `CaptureWindow`'s result where the system keeps the window's own pixels (macOS, #1789): the window as it shows in
+/// front, whatever covers it, with the cursor as the task says. Only the part on the screen, as [`window_image`].
+/// `None` elsewhere, where the window was brought to the front and is cut out of the screenshot.
+fn window_content(handle: u64, rect: PixelRect, task: &TaskSettings, screenshot: &Screenshot) -> Option<image::RgbaImage> {
+    let rect = rect.intersect(&screenshot.bounds())?;
+    let mut image = sharex_capture::window_content(handle, rect)?;
+    if task.capture().show_cursor
+        && let Some((cursor, (x, y))) = sharex_capture::cursor_image(Some(screenshot))
+    {
+        sharex_capture::draw_cursor(&mut image, &cursor, (x - rect.x) as i64, (y - rect.y) as i64);
+    }
+    Some(image)
+}
+
 /// Whether a capture of `kind` opens Region Capture's overlay: a region, or the last region when there is none yet.
 fn opens_overlay(kind: CaptureKind, cx: &App) -> bool {
     kind == CaptureKind::Region || (kind == CaptureKind::LastRegion && AppState::get(cx).last_region.is_none())
@@ -508,7 +523,9 @@ fn run_capture(kind: CaptureKind, mut task: TaskSettings, restore_main_window: b
         CaptureKind::Window(handle) => {
             let Some((window, client)) = sharex_capture::window_by_handle(handle) else { return };
             let rect = if task.capture().capture_client_area { client } else { window.bounds };
-            let image = transparent_window(handle, &task).or_else(|| window_image(rect, &task, &screenshot));
+            let image = transparent_window(handle, &task)
+                .or_else(|| window_content(handle, rect, &task, &screenshot))
+                .or_else(|| window_image(rect, &task, &screenshot));
             let meta = TaskMetadata { window_title: Some(window.title), process_name: Some(window.app_name), ..Default::default() };
             finish(image, meta, task, cx);
         }
@@ -1022,23 +1039,25 @@ pub fn editor_services(task: &TaskSettings) -> sharex_editor::HostServices {
         })),
         save: Some({
             let task = task.clone();
-            std::rc::Rc::new(move |image, path, cx| {
+            std::rc::Rc::new(move |image, path, done, cx| {
                 // `SaveImageRequested`: the editor's file, or a new one named and placed as the task names a capture.
                 let path = match path {
                     Some(path) => path,
                     None if AppState::get(cx).paths.sandbox => {
                         log::info!("Sandbox mode: skipped saving editor image to the screenshots folder");
-                        return None;
+                        cx.defer(move |cx| done(None, cx));
+                        return;
                     }
                     None => editor_new_file_path(&task, cx),
                 };
-                match save_image_creating_folder(&image, &path) {
-                    Ok(()) => Some(path),
-                    Err(e) => {
-                        log::error!("saving the image failed: {e:#}");
-                        None
-                    }
-                }
+                // Encoded and written off the UI thread, as Save as does: a 4K JPEG takes about 290 ms to encode
+                // (measured, dev profile).
+                let work = cx.background_executor().spawn(async move { save_image_creating_folder(&image, &path).map(|()| path) });
+                cx.spawn(async move |cx| {
+                    let saved = work.await.map_err(|e| log::error!("saving the image failed: {e:#}")).ok();
+                    cx.update(|cx| done(saved, cx));
+                })
+                .detach();
             })
         }),
         save_as: Some({

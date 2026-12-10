@@ -35,7 +35,7 @@ pub fn delete_key(key: &str, m: &Modifiers) -> bool {
 }
 
 fn delete_key_on(key: &str, m: &Modifiers, macos: bool) -> bool {
-    key == "delete" || (macos && key == "backspace" && !m.platform && !m.alt)
+    key == "delete" || (macos && key == "backspace" && !m.platform && !m.alt && !m.control)
 }
 
 #[cfg(test)]
@@ -88,8 +88,10 @@ mod tests {
         let shift = Modifiers { shift: true, ..Default::default() };
         let cmd = Modifiers { platform: true, ..Default::default() };
         let alt = Modifiers { alt: true, ..Default::default() };
+        let ctrl = Modifiers { control: true, ..Default::default() };
         assert!(delete_key_on("backspace", &shift, true));
         assert!(!delete_key_on("backspace", &cmd, true));
         assert!(!delete_key_on("backspace", &alt, true));
+        assert!(!delete_key_on("backspace", &ctrl, true));
     }
 }

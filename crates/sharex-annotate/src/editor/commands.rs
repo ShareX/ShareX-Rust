@@ -22,15 +22,14 @@ const CUT_OUT_PREVIEW_SIZE: f32 = 30.0;
 
 /// The Cut out overlay for a drag from `origin` to `p`: a full-height strip for a vertical cut (dragged
 /// mostly sideways), a full-width strip for a horizontal one, and a small square until the drag passes the
-/// threshold. The direction is kept once picked until the drag direction changes.
-pub fn cut_out_rect(origin: Point, p: Point, vertical: Option<bool>, image: Rect) -> (Rect, Option<bool>) {
+/// threshold. The direction follows the drag on every move, as in C# (`_cutOutDirection`).
+pub fn cut_out_rect(origin: Point, p: Point, image: Rect) -> (Rect, Option<bool>) {
     let dx = (p.x - origin.x).abs();
     let dy = (p.y - origin.y).abs();
     if dx < CUT_OUT_DIRECTION_THRESHOLD && dy < CUT_OUT_DIRECTION_THRESHOLD {
         let half = CUT_OUT_PREVIEW_SIZE / 2.0;
         return (Rect::from_xywh(origin.x - half, origin.y - half, CUT_OUT_PREVIEW_SIZE, CUT_OUT_PREVIEW_SIZE), None);
     }
-    let _ = vertical;
     let vertical = dx > dy;
     let rect = if vertical {
         Rect::new(origin.x.min(p.x), image.top, origin.x.max(p.x), image.bottom)

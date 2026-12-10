@@ -105,9 +105,10 @@ impl S3Storage {
         s3::delete_object(job, &self.settings, key).map_err(|e| self.failure(job, action, e))
     }
 
-    /// Deletes what a failed rename already copied, even when the job was cancelled (`CancellationToken.None`).
-    fn undo_copies(&self, keys: &[String]) {
-        let job = Job::default();
+    /// Deletes what a failed rename already copied, even when the job was cancelled (`CancellationToken.None`), through
+    /// the job's proxy.
+    fn undo_copies(&self, job: &Job, keys: &[String]) {
+        let job = Job { cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), ..job.without_progress() };
         for key in keys {
             if let Err(e) = s3::delete_object(&job, &self.settings, key) {
                 log::warn!("S3 rename: the copy {key} could not be removed: {}", crate::http::log_line(&e));
@@ -123,7 +124,7 @@ impl S3Storage {
         for key in &objects {
             let destination = format!("{destination_prefix}{}", &key[source_prefix.len().min(key.len())..]);
             if let Err(e) = self.copy(job, key, &destination, &format!("Renaming '{key}'")) {
-                self.undo_copies(&copied);
+                self.undo_copies(job, &copied);
                 return Err(e);
             }
             copied.push(destination);
@@ -203,7 +204,7 @@ impl RemoteStorageProvider for S3Storage {
         let destination = format!("{}{new_name}", file_parent_path(&item.path));
         self.copy(job, &item.path, &destination, "Renaming the object")?;
         if let Err(e) = self.delete_object(job, &item.path, "Removing the original object after rename") {
-            self.undo_copies(std::slice::from_ref(&destination));
+            self.undo_copies(job, std::slice::from_ref(&destination));
             return Err(e);
         }
         Ok(())

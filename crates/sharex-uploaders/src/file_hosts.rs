@@ -8,7 +8,6 @@ use crate::http::{self, Body, Job, Method, Multipart, Progress};
 use crate::result::UploadResult;
 use crate::services::invalid_config;
 use crate::url;
-use base64::Engine as _;
 use serde_json::{Value, json};
 use sharex_core::name_parser::{NameParser, NameParserType};
 use sharex_l10n::{tr, uploaders as s};
@@ -27,10 +26,7 @@ pub const PUSHBULLET_API_URL: &str = "https://api.pushbullet.com/v2";
 pub const PUSHBULLET_WWW_PUSHES_URL: &str = "https://www.pushbullet.com/pushes";
 pub const HOSTR_UPLOAD_URL: &str = "https://api.hostr.co/file";
 
-fn basic_auth_header(username: &str, password: &str) -> (String, String) {
-    let token = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
-    ("Authorization".to_string(), format!("Basic {token}"))
-}
+use crate::http::basic_auth_header;
 
 fn share_x_user_agent() -> String {
     format!("ShareX/{}", sharex_core::settings::SHAREX_VERSION)

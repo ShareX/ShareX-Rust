@@ -102,7 +102,8 @@ macro_rules! selectable {
             }
 
             fn text(&self) -> String {
-                self.value().to_string()
+                // The box's own `text` (inherent, so not this method): one copy, where `value()` makes one already.
+                <$state>::text(self).to_string()
             }
         }
     };

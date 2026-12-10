@@ -519,7 +519,13 @@ fn upload_multipart(
             unix_now_secs(),
         );
         let part_url = request_url(req_data, &query);
-        let body = Body::Stream { data: Arc::from(chunk.to_vec()), content_type: Some(content_type.into()) };
+        // Progress over the whole file (`UploadPartsAsync`'s one `ProgressManager`), not 0 to 100% per part.
+        let body = Body::StreamRange {
+            data: Arc::from(chunk),
+            content_type: Some(content_type.into()),
+            position: (idx * part_size) as u64,
+            total: data.len() as u64,
+        };
         match http::request(job, &mut result.errors, Method::Put, &part_url, &headers, body) {
             Some(r) if r.is_success() => match r.header("ETag").map(str::trim).filter(|e| !e.is_empty()) {
                 Some(etag) => parts.push((part_num, etag.to_string())),
@@ -589,8 +595,10 @@ fn upload_multipart(
         unix_now_secs(),
     );
     let abort_url = request_url(req_data, &abort_query);
-    let mut ignored = Vec::new();
-    let _ = http::request(&Job::default(), &mut ignored, Method::Delete, &abort_url, &abort_headers, Body::None);
+    // Through the upload's proxy, not cancelled with it, and given 30 s (`AbortMultipartUploadAsync`): an abort that
+    // can't reach S3 leaves the parts stored, and billed.
+    let abort_job = Job { cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), ..job.without_progress() };
+    let _ = http::send_with_timeout(&abort_job, Method::Delete, &abort_url, &abort_headers, Body::None, Some(std::time::Duration::from_secs(30)));
     false
 }
 

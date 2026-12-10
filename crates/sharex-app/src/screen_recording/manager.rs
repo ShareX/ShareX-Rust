@@ -577,12 +577,6 @@ enum ActivePhase {
 
 impl Global for ScreenRecordGlobal {}
 
-/// Returns whether a screen recording workflow (selection, setup bar, or live recording) is active.
-pub fn is_recording(cx: &App) -> bool {
-    cx.try_global::<ScreenRecordGlobal>()
-        .is_some_and(|g| !matches!(g.phase, ActivePhase::Idle))
-}
-
 /// `ScreenRecordManager.IsRecording`: the setup bar is open or the recording runs. Selecting the region does not
 /// count yet, as C# sets it once the region is chosen.
 pub fn is_recording_active(cx: &App) -> bool {

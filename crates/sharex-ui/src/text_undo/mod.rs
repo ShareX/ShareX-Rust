@@ -210,7 +210,7 @@ macro_rules! undo_box {
     ($state:ty, $variant:ident) => {
         impl UndoBox for $state {
             fn box_now(&self) -> BoxNow {
-                BoxNow { now: Snapshot::new(self.value().to_string(), self.cursor()), editable: self.is_editable(), multi_line: self.is_multi_line(), composing: self.is_composing() }
+                BoxNow { now: Snapshot::new(self.text().to_string(), self.cursor()), editable: self.is_editable(), multi_line: self.is_multi_line(), composing: self.is_composing() }
             }
 
             fn caret(&self) -> usize {

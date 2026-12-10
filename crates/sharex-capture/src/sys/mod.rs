@@ -208,14 +208,10 @@ pub(crate) fn compositor_active_window() -> Option<Option<crate::WindowInfo>> {
 #[cfg(target_os = "linux")]
 pub(crate) use linux::compositor_active_window;
 
-/// [`linux::compositor_all_windows`] and [`linux::compositor_activate`]; macOS has no compositor of its own to ask.
+/// [`linux::compositor_all_windows`]; macOS has no compositor of its own to ask (and activates windows through
+/// `macos::input`).
 #[cfg(target_os = "macos")]
 pub(crate) fn compositor_all_windows() -> Option<Vec<crate::WindowInfo>> {
-    None
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn compositor_activate(_handle: u64) -> Option<bool> {
     None
 }
 

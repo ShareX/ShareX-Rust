@@ -1425,6 +1425,7 @@ fn strength_slider<H: ToolbarHost>(
     on_change: impl Fn(&mut H, f32, &mut Window, &mut Context<H>) + 'static,
 ) -> impl IntoElement {
     let entity = cx.entity();
+    let commit = entity.clone();
     let m = metrics();
     div()
         .id(id)
@@ -1434,9 +1435,14 @@ fn strength_slider<H: ToolbarHost>(
         .tooltip(tooltip(tip.to_string()))
         .child(div().w(px(24.0)).mr(px(5.0)).text_center().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(format!("{}", value.round() as i32)))
         .child(
-            Slider::new(SharedString::from(format!("{id}-slider")), value, min, max).width(120.0).height(m.button()).track(p.control_background_disabled).on_change(move |v, window, cx| {
-                entity.update(cx, |host, cx| on_change(host, v, window, cx));
-            }),
+            Slider::new(SharedString::from(format!("{id}-slider")), value, min, max)
+                .width(120.0)
+                .height(m.button())
+                .track(p.control_background_disabled)
+                .on_change(move |v, window, cx| {
+                    entity.update(cx, |host, cx| on_change(host, v, window, cx));
+                })
+                .on_commit(move |_, cx| commit.update(cx, |host, _| host.editor_mut().end_coalesce())),
         )
         .child(div().w(px(4.0)))
 }
@@ -1514,14 +1520,21 @@ fn shadow_options<H: ToolbarHost>(host: &H, viewport: Viewport, p: &sharex_theme
     };
     let slider_row = |id: &'static str, label: &'static str, value: f64, min: f32, max: f32, step: f32, text: String, set: fn(&mut sharex_annotate::EditorOptions, f64), cx: &mut Context<H>| {
         let entity = cx.entity();
+        let commit = entity.clone();
         div()
             .flex()
             .flex_col()
             .child(div().flex().items_center().child(div().flex_1().child(label)).child(capsule(text)))
             .child(
-                Slider::new(id, value as f32, min, max).step(step).width(218.0).height(52.0).track(p.control_background_disabled).on_change(move |v, window, cx| {
-                    entity.update(cx, |host, cx| set_shadow(host, |o| set(o, v as f64), window, cx));
-                }),
+                Slider::new(id, value as f32, min, max)
+                    .step(step)
+                    .width(218.0)
+                    .height(52.0)
+                    .track(p.control_background_disabled)
+                    .on_change(move |v, window, cx| {
+                        entity.update(cx, |host, cx| set_shadow(host, |o| set(o, v as f64), window, cx));
+                    })
+                    .on_commit(move |_, cx| commit.update(cx, |host, _| host.editor_mut().end_coalesce())),
             )
     };
     let swatch = color_swatch(shadow_color, 24.0, 4.0, false, p);
