@@ -479,7 +479,7 @@ fn open_over(owner: &mut Window, title: String, width: f32, body: Spec, on_close
         if let Some(platform) = platform {
             native::set_owner(window, platform);
         }
-        native::hide_from_taskbar(native::native_handle(window));
+        native::hide_from_taskbar(window);
         let on_closed = for_window.borrow_mut().take();
         let body = body.body(window, cx);
         let view = cx.new(|cx| DialogView::new(body, owner_handle, owner_rect, on_closed, cx));

@@ -427,6 +427,11 @@ fn sync(x: &X) -> bool {
     x.conn.get_input_focus().ok().and_then(|c| c.reply().ok()).is_some()
 }
 
+/// Whether the window is override-redirect (GPUI's `PopUp`), which the window manager doesn't manage.
+fn override_redirect(x: &X, id: u32) -> bool {
+    x.conn.get_window_attributes(id).ok().and_then(|c| c.reply().ok()).is_some_and(|a| a.override_redirect)
+}
+
 /// Whether the window is on screen (mapped, and its parents too).
 fn viewable(x: &X, id: u32) -> bool {
     x.conn.get_window_attributes(id).ok().and_then(|c| c.reply().ok()).is_some_and(|a| a.map_state == MapState::VIEWABLE)
@@ -680,6 +685,20 @@ pub(crate) fn own_frame_open(window: &dyn gpui::PlatformWindow) -> Option<u32> {
     (!attributes.override_redirect).then_some(id)
 }
 
+/// Keeps the window off the taskbar (`_NET_WM_STATE_SKIP_TASKBAR`), as Avalonia's X11 backend does for
+/// `ShowInTaskbar="False"`; it stays on the pager, which Avalonia doesn't ask to skip. An override-redirect window is
+/// never on the taskbar and is left alone. Returns whether the window is an X window.
+pub fn skip_taskbar(window: &Window) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    if override_redirect(x, id) {
+        return true;
+    }
+    if !change_state(x, id, true, [x.atoms._NET_WM_STATE_SKIP_TASKBAR, 0]) {
+        log::warn!("keeping X window {id:#x} off the taskbar failed");
+    }
+    true
+}
+
 /// Takes the window manager's frame away from a window that draws its own (`crate::own_frame`), after GPUI's
 /// `request_decorations`. GPUI asks for no frame only when a compositor draws shadows and the window manager reads
 /// `_GTK_FRAME_EXTENTS` (not openbox or i3); Avalonia asks for none whatever runs, and draws its border and resize grips
@@ -878,19 +897,26 @@ fn change_state(x: &X, id: u32, add: bool, states: [u32; 2]) -> bool {
             .and_then(|c| c.reply().ok())
             .and_then(|r| r.value32().map(|v| v.collect()))
             .unwrap_or_default();
-        let wanted = states.into_iter().filter(|&s| s != 0);
-        let next: Vec<u32> = if add {
-            current.iter().copied().chain(wanted.filter(|s| !current.contains(s))).collect()
-        } else {
-            let gone: Vec<u32> = wanted.collect();
-            current.into_iter().filter(|s| !gone.contains(s)).collect()
-        };
+        let next = changed_states(current, add, states);
         let _ = x.conn.change_property32(PropMode::REPLACE, id, x.atoms._NET_WM_STATE, AtomEnum::ATOM, &next);
     }
     // `_NET_WM_STATE_ADD` (1) or `_REMOVE` (0), the two states, and 1: the request comes from an application.
     let message = ClientMessageEvent::new(32, id, x.atoms._NET_WM_STATE, [u32::from(add), states[0], states[1], 1, 0]);
     let sent = x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, message).is_ok();
     sent && x.conn.flush().is_ok()
+}
+
+/// `current`, a window's `_NET_WM_STATE`, with `states` added or taken off (0 is no state), as Avalonia's
+/// `ChangeWMAtoms` writes it to a window that isn't mapped yet.
+pub(crate) fn changed_states(mut current: Vec<u32>, add: bool, states: [u32; 2]) -> Vec<u32> {
+    for state in states.into_iter().filter(|&s| s != 0) {
+        if add && !current.contains(&state) {
+            current.push(state);
+        } else if !add {
+            current.retain(|&s| s != state);
+        }
+    }
+    current
 }
 
 /// Cancels a move or resize the window manager was asked for (`_NET_WM_MOVERESIZE`, GPUI's `start_window_move` and
@@ -1101,9 +1127,14 @@ pub fn mouse_button_down() -> Option<bool> {
 /// Keeps the window above the others (`_NET_WM_STATE_ABOVE`) or not. A window opened right after as its own
 /// ([`set_owner`]) takes that layer from what was asked here, not from the window's state, which the window manager
 /// changes after this returns (i3 never does): the Actions toolbar's editor opens as the bar leaves the top (#1413).
-/// Returns whether the window is an X window.
+/// An override-redirect window (GPUI's `PopUp`) is left alone: no window manager stacks it or lists it, it is already
+/// above the managed windows and off the taskbar, and no [`window_closed`] would forget it. Returns whether the window is
+/// an X window.
 pub fn set_topmost(window: &Window, topmost: bool) -> bool {
     let Some((x, id)) = target(window) else { return false };
+    if override_redirect(x, id) {
+        return true;
+    }
     if let Ok(mut above) = x.above.lock() {
         above.insert(id, topmost);
     }
@@ -1455,6 +1486,19 @@ mod modeless_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changed_states_adds_each_state_once_and_takes_states_off() {
+        // As `ChangeWMAtoms` before the map: the window's other states stay, a state already there isn't repeated.
+        assert_eq!(changed_states(vec![], true, [7, 0]), [7]);
+        assert_eq!(changed_states(vec![3, 7], true, [7, 0]), [3, 7]);
+        assert_eq!(changed_states(vec![3], true, [7, 8]), [3, 7, 8]);
+        assert_eq!(changed_states(vec![3], true, [7, 7]), [3, 7]);
+        assert_eq!(changed_states(vec![3, 7, 8], false, [7, 0]), [3, 8]);
+        assert_eq!(changed_states(vec![3], false, [7, 8]), [3]);
+        assert_eq!(changed_states(vec![3, 7, 8], false, [7, 8]), [3]);
+        assert_eq!(changed_states(vec![3], true, [0, 0]), [3]);
+    }
 
     #[test]
     fn net_wm_icon_lists_each_size_then_its_argb_pixels() {
