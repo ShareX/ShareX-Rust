@@ -1,41 +1,56 @@
 //! ShareX UI strings.
 //!
-//! The strings come from the original RESX catalogs (`legacy/<Project>/Localization/Strings*.resx`), so every
-//! translation of ShareX is available, plus the strings that exist only in the Rust app (`resx/<catalog>/Strings.resx`
-//! in this crate, and their translations in `Strings.<lang>.resx` beside it). A language without its own translation
-//! of a Rust-only key shows the translated ShareX string the key stands in for, if there is one (`merge::FALLBACKS`),
-//! and English otherwise. Keys keep their RESX names:
-//! `image_editor::AnnotationToolbar_NewEllipsis`.
+//! The strings live in rust-i18n locale files, one per catalog and language: `locales/<catalog>/<lang>.yml`. They
+//! began as the RESX catalogs of the C# ShareX projects (`<Project>/Localization/Strings[.<lang>].resx`), so every
+//! translation of ShareX is there, plus the strings that exist only in the Rust app. `build.rs` turns each catalog's
+//! `en.yml` into a module of `Key` constants named exactly like the RESX entries, so a misspelt key fails to build and
+//! code can be cross-referenced with the original ShareX sources: `image_editor::AnnotationToolbar_NewEllipsis`. A
+//! string a language has not translated shows in English.
 //!
 //! ```
 //! use sharex_l10n::{tr, image_editor};
 //! assert_eq!(tr(image_editor::AnnotationToolbar_NewEllipsis), "New...");
 //! ```
 
-use std::cmp::Ordering as CmpOrdering;
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// A string in one of the catalogs.
+rust_i18n::i18n!("locales", fallback = "en");
+
+/// A string in one of the catalogs: its rust-i18n key, `<catalog>.<RESX name>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Key {
-    catalog: usize,
-    index: usize,
+pub struct Key(&'static str);
+
+impl Key {
+    /// The rust-i18n key, `<catalog>.<RESX name>` (`image_editor.AnnotationToolbar_NewEllipsis`).
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
 }
 
 include!(concat!(env!("OUT_DIR"), "/strings.rs"));
 
-// The build script's rules for the Rust-only keys, compiled here only for their tests.
-#[cfg(test)]
-#[allow(dead_code)]
-mod merge;
-
 static LANGUAGE: AtomicUsize = AtomicUsize::new(0);
 
-fn slot_str(blob: &'static str, slots: &[u8], slot: usize) -> Option<&'static str> {
-    let base = slot * 8;
-    let start = u32::from_le_bytes(slots.get(base..base + 4)?.try_into().ok()?) as usize;
-    let len = u32::from_le_bytes(slots.get(base + 4..base + 8)?.try_into().ok()?) as usize;
-    (len != 0).then(|| &blob[start..start + len])
+/// The text of `key` in `locale`, if that locale has it. The backend's texts are borrowed from the binary.
+fn lookup(locale: &str, key: &str) -> Option<&'static str> {
+    match _rust_i18n_backend().translate(locale, key)? {
+        Cow::Borrowed(text) => Some(text),
+        // rust-i18n's built-in backend only lends out its static strings.
+        Cow::Owned(_) => None,
+    }
+}
+
+/// The text of `key` in the selected language, or English when it has no translation; `None` for an unknown key.
+fn translate(key: &str) -> Option<&'static str> {
+    let english = lookup("en", key)?;
+    let lang = language();
+    if lang != "en"
+        && let Some(text) = lookup(lang, key).filter(|t| !t.is_empty())
+    {
+        return Some(text);
+    }
+    Some(english)
 }
 
 /// Whether `code` is a Traditional Chinese locale that has no catalog of its own (#1518): `zh-HK`, `zh-MO` and `zh-Hant`
@@ -79,37 +94,14 @@ pub fn language() -> &'static str {
 
 /// The string for `key` in the selected language, or English when it has no translation.
 pub fn tr(key: Key) -> &'static str {
-    let key_count = CATALOG_KEY_COUNTS[key.catalog];
-    let catalog_base = CATALOG_SLOT_OFFSETS[key.catalog];
-    let lang = LANGUAGE.load(Ordering::Relaxed);
-    if lang < LANGUAGES.len()
-        && let Some(s) = slot_str(STRINGS_BLOB, STRINGS_SLOTS, catalog_base + lang * key_count + key.index)
-    {
-        return s;
-    }
-    slot_str(STRINGS_BLOB, STRINGS_SLOTS, catalog_base + key.index).unwrap_or("")
+    translate(key.0).unwrap_or("")
 }
 
 /// Looks a string up by its RESX name in a catalog (`helpers::CATALOG`), for names built at run time like
 /// ShareX's `EnumExtensions.GetLocalizedDescription` (`"{EnumType}_{Value}"`).
 pub fn tr_name(catalog: usize, name: &str) -> Option<&'static str> {
-    let key_count = *CATALOG_KEY_COUNTS.get(catalog)?;
-    let name_base = CATALOG_NAME_OFFSETS[catalog];
-    let mut lo = 0usize;
-    let mut hi = key_count;
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2;
-        let mid_name = slot_str(NAMES_BLOB, NAMES_SLOTS, name_base + mid).unwrap_or("");
-        match mid_name.cmp(name) {
-            CmpOrdering::Less => lo = mid + 1,
-            CmpOrdering::Greater => hi = mid,
-            CmpOrdering::Equal => {
-                let s = tr(Key { catalog, index: mid });
-                return (!s.is_empty()).then_some(s);
-            }
-        }
-    }
-    None
+    let catalog = CATALOG_NAMES.get(catalog)?;
+    translate(&format!("{catalog}.{name}")).filter(|s| !s.is_empty())
 }
 
 /// The localized description of an enum value: `{type_name}_{value}` in the catalog of the library that defines
