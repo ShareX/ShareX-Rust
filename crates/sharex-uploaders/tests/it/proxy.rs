@@ -1,5 +1,5 @@
 //! Sends requests through a fake proxy and checks where they went: the absolute-form request line
-//! and the credentials for the proxy (`ProxyInfo.GetWebProxy`), local targets direct
+//! and the credentials for the proxy after its 407 (`ProxyInfo.GetWebProxy`), local targets direct
 //! (`BypassOnLocal`), no proxy credentials on a redirect hop that leaves the proxy, and SOCKS4,
 //! SOCKS4a and SOCKS5 proxies (#1638).
 
@@ -46,6 +46,11 @@ fn ok(body: &'static str) -> String {
     format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
 }
 
+/// A 407 asking for Basic, closing the connection as many proxies do.
+fn sign_in_first() -> String {
+    "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"rig\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+}
+
 fn redirect(location: &str) -> String {
     format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 }
@@ -65,17 +70,21 @@ fn manual_job(proxy_port: i64, username: &str, password: &str) -> Job {
 
 #[test]
 fn request_goes_through_the_manual_proxy() {
-    let (proxy_address, got) = serve(vec![ok("ok")]);
+    let (proxy_address, got) = serve(vec![sign_in_first(), ok("ok")]);
     let job = manual_job(port(&proxy_address), "user", "pass");
     // 192.0.2.1 is a documentation address: the proxy answers, so it is never reached.
     let response = sharex_uploaders::http::send(&job, Method::Post, "http://192.0.2.1:9/upload", &[], Body::None).unwrap();
     assert_eq!(response.status, 200);
     assert_eq!(response.text, "ok");
     let request = received(&got);
-    // A request through an HTTP proxy carries the target in absolute form.
-    assert!(request.starts_with("POST http://192.0.2.1:9/upload HTTP/1.1"), "{request}");
-    assert!(request.to_ascii_lowercase().contains("proxy-authorization:"), "{request}");
-    assert!(request.contains("basic dXNlcjpwYXNz"), "{request}");
+    // A request through an HTTP proxy carries the target in absolute form, and the credentials once the proxy
+    // asks for them, as .NET sends them.
+    let (first, second) = request.split_once("\r\n\r\n").unwrap();
+    assert!(first.starts_with("POST http://192.0.2.1:9/upload HTTP/1.1"), "{request}");
+    assert!(!first.to_ascii_lowercase().contains("proxy-authorization"), "{request}");
+    assert!(second.starts_with("POST http://192.0.2.1:9/upload HTTP/1.1"), "{request}");
+    assert_eq!(second.matches("Proxy-Authorization:").count(), 1, "{request}");
+    assert!(second.contains("Proxy-Authorization: Basic dXNlcjpwYXNz"), "{request}");
 }
 
 #[test]
@@ -105,7 +114,7 @@ fn local_targets_bypass_the_proxy() {
 #[test]
 fn redirect_hops_never_carry_the_proxy_authorization() {
     let (target, got_target) = serve(vec![ok("second")]);
-    let (proxy_address, got_proxy) = serve(vec![redirect(&format!("{target}/hop"))]);
+    let (proxy_address, got_proxy) = serve(vec![sign_in_first(), redirect(&format!("{target}/hop"))]);
     let job = manual_job(port(&proxy_address), "user", "pass");
     let response = sharex_uploaders::http::send(&job, Method::Get, "http://192.0.2.1:9/first", &[], Body::None).unwrap();
     assert_eq!(response.status, 200);
@@ -113,7 +122,7 @@ fn redirect_hops_never_carry_the_proxy_authorization() {
     // The proxy got the first hop in absolute form, authenticated for itself.
     let first = received(&got_proxy);
     assert!(first.starts_with("GET http://192.0.2.1:9/first HTTP/1.1"), "{first}");
-    assert!(first.contains("basic dXNlcjpwYXNz"), "{first}");
+    assert!(first.contains("Basic dXNlcjpwYXNz"), "{first}");
     // The redirect target is local, so the second hop left the proxy: it went direct, and the
     // request it received carries no proxy credentials.
     let second = received(&got_target);
@@ -123,8 +132,9 @@ fn redirect_hops_never_carry_the_proxy_authorization() {
 
 #[test]
 fn redirect_hops_between_http_targets_stay_authenticated() {
-    // A proxy usually wants the credentials on every request, so each http hop carries them.
-    let (proxy_address, got_proxy) = serve(vec![redirect("http://192.0.2.1:9/second"), ok("second")]);
+    // A proxy usually wants the credentials on every request, so each http hop carries them: the first after the
+    // 407, the second with the request, as Basic has worked by then.
+    let (proxy_address, got_proxy) = serve(vec![sign_in_first(), redirect("http://192.0.2.1:9/second"), ok("second")]);
     let job = manual_job(port(&proxy_address), "user", "pass");
     let response = sharex_uploaders::http::send(&job, Method::Get, "http://192.0.2.1:9/first", &[], Body::None).unwrap();
     assert_eq!(response.status, 200);
@@ -132,7 +142,7 @@ fn redirect_hops_between_http_targets_stay_authenticated() {
     let all = received(&got_proxy);
     assert!(all.starts_with("GET http://192.0.2.1:9/first HTTP/1.1"), "{all}");
     assert!(all.contains("GET http://192.0.2.1:9/second HTTP/1.1"), "{all}");
-    assert_eq!(all.matches("basic dXNlcjpwYXNz").count(), 2, "{all}");
+    assert_eq!(all.matches("Basic dXNlcjpwYXNz").count(), 2, "{all}");
 }
 
 #[test]
@@ -180,30 +190,31 @@ fn bracketed_ipv6_proxies_work() {
     let got: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
     let store = got.clone();
     std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut head = Vec::new();
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            head.extend_from_slice(line.as_bytes());
-            if line == "\r\n" {
-                break;
+        // A 407 first, then the answer to the request that signs in.
+        for response in [sign_in_first(), "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string()] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut head = Vec::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                head.extend_from_slice(line.as_bytes());
+                if line == "\r\n" {
+                    break;
+                }
             }
+            *store.lock().unwrap() = head;
+            let _ = write!(stream, "{response}");
         }
-        *store.lock().unwrap() = head;
-        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
     });
     let settings = ProxySettings { method: "Manual".into(), host: "[::1]".into(), port: port as i64, username: "user".into(), password: "pass".into() };
     let job = Job { proxy: Some(settings), ..Default::default() };
-    // ureq cannot carry an IPv6 address through its proxy URL parser; the agent resolves a
-    // placeholder to the real address instead, so this goes through the proxy on [::1].
+    // The relay that signs in connects to the proxy on [::1] itself.
     let response = sharex_uploaders::http::send(&job, Method::Get, "http://192.0.2.1:9/x", &[], Body::None).unwrap();
     assert_eq!(response.text, "ok");
     let request = String::from_utf8_lossy(&got.lock().unwrap()).into_owned();
     assert!(request.contains("GET http://192.0.2.1:9/x HTTP/1.1"), "{request}");
-    assert!(request.to_ascii_lowercase().contains("proxy-authorization:"), "{request}");
-    assert!(request.contains("basic dXNlcjpwYXNz"), "{request}");
+    assert!(request.contains("Proxy-Authorization: Basic dXNlcjpwYXNz"), "{request}");
 }
 
 /// What a fake SOCKS proxy saw: the version, the target it was asked for and the credentials.

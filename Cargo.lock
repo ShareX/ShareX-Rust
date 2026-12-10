@@ -9146,6 +9146,7 @@ dependencies = [
  "fastrand",
  "indexmap",
  "log",
+ "md-5",
  "mime_guess",
  "rcgen",
  "roxmltree 0.20.0",

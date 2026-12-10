@@ -42,6 +42,8 @@ pub mod sftp;
 pub mod shorteners;
 pub mod sys;
 pub mod system_proxy;
+mod proxy_auth;
+mod proxy_relay;
 pub mod text_hosts;
 pub mod url;
 pub mod youtube;
