@@ -278,13 +278,17 @@ fn probe_input_thread_queue_size(ffmpeg_path: &Path, timeout: Duration) -> Optio
         .spawn()
         .ok()?;
     let deadline = Instant::now() + timeout;
-    while child.try_wait().ok()?.is_none() {
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
+    // Killed and reaped on a timeout, or when its state can't be read, so no probe is left running.
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
         }
-        thread::sleep(Duration::from_millis(10));
     }
     let mut stderr = String::new();
     child.stderr.take()?.read_to_string(&mut stderr).ok()?;
