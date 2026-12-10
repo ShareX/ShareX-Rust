@@ -87,8 +87,9 @@ pub(crate) fn window_image(window_id: u32, rect: PixelRect, scale: f32, shadow: 
     Some(image)
 }
 
-/// How far a window's shadow reaches past its bounds, in points (measured on macOS 27: the active window's, the
-/// largest, reaches PLACEHOLDER).
+/// How far a window's shadow may reach past its bounds, in points: estimated, not measured (an active window's
+/// shadow, the largest, is blurred over a few tens of points and offset downwards). Too much costs only transparent
+/// pixels, which [`crate::transparent::auto_crop`] cuts away; too little cuts the shadow off straight.
 const SHADOW_MARGIN_POINTS: f32 = 64.0;
 
 /// [`SHADOW_MARGIN_POINTS`] in desktop pixels at `scale`, the space a capture with the shadow takes around the window.
