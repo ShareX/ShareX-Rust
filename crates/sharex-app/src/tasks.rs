@@ -92,12 +92,14 @@ fn encoder_options(settings: &sharex_core::settings::TaskSettingsImage) -> share
         quality: if settings.image_format == ImageFormat::WEBP { clamp(settings.image_web_p_quality) } else { clamp(settings.image_jpeg_quality) },
         webp_lossless: settings.image_web_p_lossless,
         webp_compression_effort: clamp(settings.image_web_p_compression_effort),
-        png_filter: match settings.image_png_filter {
-            SKPngEncoderFilterFlags::None => PngFilter::None,
-            SKPngEncoderFilterFlags::Sub => PngFilter::Sub,
-            SKPngEncoderFilterFlags::Up => PngFilter::Up,
-            SKPngEncoderFilterFlags::Avg => PngFilter::Avg,
-            SKPngEncoderFilterFlags::Paeth => PngFilter::Paeth,
+        // `GetPNGEncoderOptions`: a single filter as it is; a combination, `NoFilters` or anything else as
+        // `AllFilters` (the encoder's per-row adaptive pick).
+        png_filter: match settings.image_png_filter.single_filter() {
+            Some(SKPngEncoderFilterFlags::None) => PngFilter::None,
+            Some(SKPngEncoderFilterFlags::Sub) => PngFilter::Sub,
+            Some(SKPngEncoderFilterFlags::Up) => PngFilter::Up,
+            Some(SKPngEncoderFilterFlags::Avg) => PngFilter::Avg,
+            Some(SKPngEncoderFilterFlags::Paeth) => PngFilter::Paeth,
             _ => PngFilter::AllFilters,
         },
         png_compression_level: settings.image_png_compression_level.clamp(0, 9) as u8,
@@ -1260,6 +1262,23 @@ mod tests {
         let webp = prepare_image(&image, &TaskSettingsImage { image_format: ImageFormat::WEBP, image_web_p_quality: 10, image_jpeg_quality: 90, image_auto_use_jpeg: true, image_auto_use_jpeg_size: 1, ..Default::default() }).unwrap();
         assert_eq!(webp.format, image::ImageFormat::Jpeg);
         assert_eq!(webp.bytes, fixed.bytes);
+    }
+
+    #[test]
+    fn png_filter_flags_reach_the_encoder_as_csharp_passes_them() {
+        use sharex_core::settings::TaskSettingsImage;
+        use sharex_core::SKPngEncoderFilterFlags as F;
+        use sharex_tools::image_converter::PngFilter;
+        let filter = |flags| encoder_options(&TaskSettingsImage { image_png_filter: flags, ..Default::default() }).png_filter;
+        assert_eq!(filter(F::None), PngFilter::None);
+        assert_eq!(filter(F::Sub), PngFilter::Sub);
+        assert_eq!(filter(F::Up), PngFilter::Up);
+        assert_eq!(filter(F::Avg), PngFilter::Avg);
+        assert_eq!(filter(F::Paeth), PngFilter::Paeth);
+        // `GetPNGEncoderOptions` gives Skia `AllFilters` for anything that isn't one filter.
+        for flags in [F::AllFilters, F::NoFilters, F::from_bits(F::Avg.bits() | F::Paeth.bits()), F::from_bits(9)] {
+            assert_eq!(filter(flags), PngFilter::AllFilters, "{flags:?}");
+        }
     }
 
     #[test]
