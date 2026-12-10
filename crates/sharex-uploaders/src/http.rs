@@ -880,7 +880,30 @@ struct Client {
     relay: Option<Arc<TlsProxyRelay>>,
 }
 
+/// The agent for a request. Agents are kept, one per proxy, redirect rule and deadline, so their connection pools
+/// carry a connection from one request to the next (the chunks of one upload, the calls after it), as `HttpClient`
+/// does in the C# app. An https proxy's relay belongs to its agent, so that agent is made for each request.
 fn agent(proxy_url: Option<&str>, follow: bool, timeout: Option<Duration>) -> anyhow::Result<Client> {
+    type Key = (Option<String>, bool, Option<Duration>);
+    static AGENTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<Key, ureq::Agent>>> = std::sync::OnceLock::new();
+    let agents = AGENTS.get_or_init(Default::default);
+    let key: Key = (proxy_url.map(str::to_string), follow, timeout);
+    if let Some(agent) = agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
+        return Ok(Client { agent: agent.clone(), relay: None });
+    }
+    let client = new_agent(proxy_url, follow, timeout)?;
+    if client.relay.is_none() {
+        let mut agents = agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A few kinds of request at most; the bound only guards against an unexpected mix of deadlines.
+        if agents.len() >= 32 {
+            agents.clear();
+        }
+        agents.insert(key, client.agent.clone());
+    }
+    Ok(client)
+}
+
+fn new_agent(proxy_url: Option<&str>, follow: bool, timeout: Option<Duration>) -> anyhow::Result<Client> {
     let mut builder = ureq::AgentBuilder::new().user_agent(&format!("ShareX/{}", sharex_core::settings::SHAREX_VERSION));
     if let Some(timeout) = timeout {
         // ureq's overall deadline: connecting, redirects and reading the body all count against it.
