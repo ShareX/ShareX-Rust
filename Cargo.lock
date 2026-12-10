@@ -3202,7 +3202,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast"
 version = "0.1.22+sharex.1"
-source = "git+https://github.com/ShareX/gpui-fast?rev=32a0df71143416b16c30fd27ee9340ee68a0977a#32a0df71143416b16c30fd27ee9340ee68a0977a"
+source = "git+https://github.com/ShareX/gpui-fast?rev=c926e78dd35f63cb1e82ec24e04c25aa36eb2ead#c926e78dd35f63cb1e82ec24e04c25aa36eb2ead"
 dependencies = [
  "accesskit 0.24.1",
  "anyhow",
@@ -3330,7 +3330,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast-linux"
 version = "0.1.22+sharex.7"
-source = "git+https://github.com/ShareX/gpui-fast?rev=32a0df71143416b16c30fd27ee9340ee68a0977a#32a0df71143416b16c30fd27ee9340ee68a0977a"
+source = "git+https://github.com/ShareX/gpui-fast?rev=c926e78dd35f63cb1e82ec24e04c25aa36eb2ead#c926e78dd35f63cb1e82ec24e04c25aa36eb2ead"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_unix 0.22.1",
