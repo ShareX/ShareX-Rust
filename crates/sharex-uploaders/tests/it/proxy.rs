@@ -280,11 +280,14 @@ fn socks(credentials: Option<(&'static str, &'static str)>) -> (i64, Arc<Mutex<S
                 let given = (field(&mut s), field(&mut s));
                 let good = given == (user.to_string(), password.to_string());
                 seen.user = Some(given);
-                s.write_all(&[1, if good { 0 } else { 1 }]).unwrap();
                 if !good {
+                    // Recorded before the refusal: the client fails as soon as it reads it, and the test then reads
+                    // what was seen.
                     *store.lock().unwrap() = seen;
+                    s.write_all(&[1, 1]).unwrap();
                     return;
                 }
+                s.write_all(&[1, 0]).unwrap();
             } else {
                 s.write_all(&[5, 0]).unwrap();
             }
