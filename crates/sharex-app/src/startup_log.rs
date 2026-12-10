@@ -311,6 +311,17 @@ mod tests {
         }
         assert_eq!(revs[0], revs[1], "both gpui-fast crates come from the same ShareX/gpui-fast commit");
         assert_eq!(revs[0].len(), 40, "a full commit id: {}", revs[0]);
+
+        // AccessKit's AT-SPI layer, which GPUI Fast's Linux crate reaches through `accesskit_unix` 0.22, is ShareX's copy
+        // from the same commit (#1226): without it combo boxes and submenus lose their expanded state and value on Linux.
+        let atspi: Vec<String> = packages("accesskit_atspi_common").into_iter().filter(|pkg| pkg.contains("version = \"0.19.")).collect();
+        assert_eq!(atspi.len(), 1, "accesskit_atspi_common 0.19: one copy expected in Cargo.lock, found {}", atspi.len());
+        assert!(atspi[0].contains("+sharex."), "accesskit_atspi_common lost ShareX's patch (#1226); check Cargo.toml [patch.crates-io]:\n{}", atspi[0]);
+        assert!(
+            atspi[0].contains(&format!("source = \"git+https://github.com/ShareX/gpui-fast?rev={0}#{0}\"", revs[0])),
+            "accesskit_atspi_common comes from the same ShareX/gpui-fast commit as gpui-fast:\n{}",
+            atspi[0]
+        );
     }
 
     #[test]

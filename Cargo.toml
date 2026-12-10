@@ -89,7 +89,11 @@ uuid = { version = "1", features = ["v4", "v5", "serde"] }
 # `0.1.22+sharex.N`.
 # GPUI Fast's core crate (`gpui-fast` 0.1.22) with one ShareX change, `sharex/gpui-fast/Cargo.toml` in the same
 # repository, versioned `0.1.22+sharex.N`: a file drop counts as pointer input, so a drop after a key press is not lost
-# (#1441). Every platform builds it, Windows and macOS too, so it stays that one change. Both entries name the same `rev`.
+# (#1441). Every platform builds it, Windows and macOS too, so it stays that one change.
+# AccessKit's AT-SPI layer (`accesskit_atspi_common` 0.19.1, which GPUI Fast's Linux crate reaches through
+# `accesskit_unix`), `sharex/accesskit_atspi_common` in the same repository, versioned `0.19.1+sharex.N`: combo boxes and
+# submenus report their expanded state, and a combo box its value, to screen readers (#1226). Linux only.
+# All three entries name the same `rev`.
 # Move them to each new `gpui-fast` version (rebase the branch on the tag, one commit per patch). Drop a patch
 # when GPUI Fast has it; drop this whole entry once GPUI Fast fixes Zed's issue 66735, reports drops other than files and
 # reads file lists whole, has an outbound file drag on X11 that ShareX can start, reports X11 restore bounds, places
@@ -102,8 +106,9 @@ gpui-component = { git = "https://github.com/ShareX/gpui-kit", rev = "eff6791163
 gpui-base = { git = "https://github.com/ShareX/gpui-kit", rev = "eff679116367a9223ac9d8bb7cc85d929ccba3bf" }
 gpui-component-macros = { git = "https://github.com/ShareX/gpui-kit", rev = "eff679116367a9223ac9d8bb7cc85d929ccba3bf" }
 gpui-kit-assets = { git = "https://github.com/ShareX/gpui-kit", rev = "eff679116367a9223ac9d8bb7cc85d929ccba3bf" }
-gpui-fast-linux = { git = "https://github.com/ShareX/gpui-fast", rev = "3c8e07fdd160da342b8e5928b7c2328f875ca4d2" }
-gpui-fast = { git = "https://github.com/ShareX/gpui-fast", rev = "3c8e07fdd160da342b8e5928b7c2328f875ca4d2" }
+gpui-fast-linux = { git = "https://github.com/ShareX/gpui-fast", rev = "066cfaa7c2446cbcaddeb1b6b0cd4c325e8b2775" }
+gpui-fast = { git = "https://github.com/ShareX/gpui-fast", rev = "066cfaa7c2446cbcaddeb1b6b0cd4c325e8b2775" }
+accesskit_atspi_common = { git = "https://github.com/ShareX/gpui-fast", rev = "066cfaa7c2446cbcaddeb1b6b0cd4c325e8b2775" }
 
 [profile.dev]
 # Keep workspace crates at opt-level 0 for fast incremental UI rebuilds; hot imaging/rendering workspace crates and
