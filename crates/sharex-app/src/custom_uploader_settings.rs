@@ -362,9 +362,12 @@ pub(crate) fn initial_selection(count: usize, image_selected: i32) -> Option<usi
     (count > 0).then(|| (image_selected.max(0) as usize).min(count - 1))
 }
 
+/// A test upload's data, file name and input.
+type TestSample = (Option<Arc<[u8]>>, &'static str, String);
+
 /// The data, file name and input of a test upload (`RunTestAsync`): the ShareX logo, the `text` of the Text upload
 /// dialog, or the ShareX website to shorten or share. `None` for an empty text, which cancels the test.
-fn test_sample(kind: Dest, text: Option<String>) -> Option<(Option<Arc<[u8]>>, &'static str, String)> {
+fn test_sample(kind: Dest, text: Option<String>) -> Option<TestSample> {
     const LOGO: &[u8] = include_bytes!("../../../legacy/ShareX.HelpersLib/Resources/ShareX_Logo.png");
     Some(match kind {
         k if k == Dest::TextUploader => {
