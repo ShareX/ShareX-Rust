@@ -96,12 +96,15 @@ enum Mark {
 /// The radio dot's size: an 8px `Ellipse` with margin 4 in the 16px toggle column, so it sits in the column's middle.
 const RADIO_DOT: f32 = 8.0;
 
-/// The radio dot's fill, `$parent[MenuItem].Foreground`, and its fill under the pointer. `:selected` (the keyboard
-/// highlight) and `:disabled` only change the header's foreground, so the dot keeps the item's text color then. The
-/// compact item keeps that color under the pointer too; the full (`ContextMenu MenuItem`) item takes the accent
-/// foreground there, and a disabled item gets no pointer state.
+/// The radio dot's fill and its fill under the pointer. The C# dot is `$parent[MenuItem].Foreground`, the item's
+/// text color; ours takes the accent icon color, as the menus' icons and submenu arrows do (D254), and a disabled
+/// item's the disabled foreground. The compact item keeps its fill under the pointer; the full (`ContextMenu
+/// MenuItem`) item takes the accent foreground there, on the accent fill, and a disabled item gets no pointer state.
 fn dot_colors(p: &Palette, full: bool, enabled: bool) -> (Rgba8, Option<Rgba8>) {
-    (p.text, (full && enabled).then_some(p.accent_foreground))
+    if !enabled {
+        return (disabled_foreground(p), None);
+    }
+    (p.accent_icon, full.then_some(p.accent_foreground))
 }
 
 /// An icon: an icon key, or a decoded bitmap (window icons).
@@ -2379,12 +2382,13 @@ mod tests {
     }
 
     #[test]
-    fn the_dot_keeps_the_item_text_color_except_under_the_pointer_in_the_full_style() {
+    fn the_dot_is_the_accent_color_except_under_the_pointer_in_the_full_style() {
         for p in [Palette::dark(), Palette::light()] {
-            assert_eq!(dot_colors(&p, false, true), (p.text, None));
-            assert_eq!(dot_colors(&p, false, false), (p.text, None));
-            assert_eq!(dot_colors(&p, true, true), (p.text, Some(p.accent_foreground)));
-            assert_eq!(dot_colors(&p, true, false), (p.text, None));
+            let disabled = crate::controls::disabled_foreground(&p);
+            assert_eq!(dot_colors(&p, false, true), (p.accent_icon, None));
+            assert_eq!(dot_colors(&p, false, false), (disabled, None));
+            assert_eq!(dot_colors(&p, true, true), (p.accent_icon, Some(p.accent_foreground)));
+            assert_eq!(dot_colors(&p, true, false), (disabled, None));
         }
     }
 
