@@ -21,7 +21,7 @@ fn rt(v: Value) -> Result<Value, String> {
 #[test]
 fn uploaders_config_fields_match_the_legacy_classes() {
     let Some(legacy) = legacy_cs::legacy_root(env!("CARGO_MANIFEST_DIR")) else {
-        eprintln!("legacy_fields: SKIPPED, no legacy/ folder next to the workspace");
+        eprintln!("legacy_fields: SKIPPED, no legacy/ folder next to the workspace (run scripts/fetch-legacy.sh)");
         return;
     };
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");

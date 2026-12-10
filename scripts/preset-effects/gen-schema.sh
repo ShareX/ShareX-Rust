@@ -3,6 +3,8 @@
 # (needs the .NET SDK).
 set -e
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# The C# app is not tracked; put it at legacy/ (scripts/legacy.rev) if it is not there yet.
+bash "$ROOT/scripts/fetch-legacy.sh"
 OUT="$ROOT/target/preset-ref/bin"
 dotnet build "$ROOT/scripts/preset-effects/PresetRef.csproj" -c Release -o "$OUT" -v q >/dev/null
 EXE="$OUT/PresetRef"; [ -f "$EXE.exe" ] && EXE="$EXE.exe"

@@ -24,6 +24,8 @@
 # (D130); on a machine where it finds one (Noto Sans on Ubuntu 26.04 with fonts-noto-core), keep the old lines for them.
 set -e
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# The C# app is not tracked; put it at legacy/ (scripts/legacy.rev) if it is not there yet.
+bash "$ROOT/scripts/fetch-legacy.sh"
 if [ "${1:-}" = linux-glyphs ]; then
     OUT="$ROOT/target/photo-editor-ref/linux"
     mkdir -p "$OUT"

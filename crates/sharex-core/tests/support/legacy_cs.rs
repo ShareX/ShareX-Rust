@@ -17,9 +17,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-/// The repository's legacy C# tree, `<workspace>/legacy`, from a crate's `CARGO_MANIFEST_DIR`.
+/// The C# app's tree, `<workspace>/legacy`, from a crate's `CARGO_MANIFEST_DIR`. The repository does not track it:
+/// `scripts/fetch-legacy.sh` puts it there. `None` (the test skips) without it, unless `SHAREX_REQUIRE_LEGACY` is set,
+/// as CI sets it where it fetches `legacy/`.
 pub fn legacy_root(manifest_dir: &str) -> Option<PathBuf> {
     let root = Path::new(manifest_dir).join("../../legacy");
+    if !root.is_dir() && std::env::var_os("SHAREX_REQUIRE_LEGACY").is_some() {
+        panic!("{}: no legacy/ folder (run scripts/fetch-legacy.sh)", root.display());
+    }
     root.is_dir().then_some(root)
 }
 
