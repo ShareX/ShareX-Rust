@@ -368,7 +368,7 @@ type TestSample = (Option<Arc<[u8]>>, &'static str, String);
 /// The data, file name and input of a test upload (`RunTestAsync`): the ShareX logo, the `text` of the Text upload
 /// dialog, or the ShareX website to shorten or share. `None` for an empty text, which cancels the test.
 fn test_sample(kind: Dest, text: Option<String>) -> Option<TestSample> {
-    const LOGO: &[u8] = include_bytes!("../../../legacy/ShareX.HelpersLib/Resources/ShareX_Logo.png");
+    const LOGO: &[u8] = crate::about_window::LOGO_PNG;
     Some(match kind {
         k if k == Dest::TextUploader => {
             let text = text.filter(|t| !t.is_empty())?;
