@@ -243,6 +243,9 @@ pub fn wait_for_exit(pid: u32, timeout: Duration) {
     }
 }
 
+/// The installer's app mutex is a Windows object; there is nothing to hold here.
+pub fn hold_app_mutex() {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
