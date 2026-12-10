@@ -40,6 +40,20 @@ fn job(job: HotkeyType) -> impl Fn(&mut App) + 'static {
     move |cx| jobs::execute_job(job, None, cx)
 }
 
+/// Tools > OCR: `OCRImage(autoHideMainWindow: !_trayMenu)`, so `hide` is true in the main window's menu only.
+fn ocr(hide: bool) -> impl Fn(&mut App) + 'static {
+    move |cx| {
+        #[cfg(test)]
+        if tests::record_ocr_start(hide) {
+            return;
+        }
+        let mut task = AppState::get(cx).default_task_settings();
+        task.job = HotkeyType::OCR;
+        log::info!("executing job: {}", HotkeyType::OCR.name());
+        crate::ocr_window::ocr_region_from_menu(task, hide, cx);
+    }
+}
+
 fn not_ported(name: &'static str) -> impl Fn(&mut App) + 'static {
     move |cx| crate::main_window::show_message(&format!("{name}: not available yet in this version."), cx)
 }
@@ -62,7 +76,7 @@ pub fn navigation(cx: &App) -> Vec<NavSection> {
         v.push(menu(tr(m::MainMenuBuilder_Upload), i::UPLOAD, upload_menu));
     }
     v.push(menu(tr(m::MainMenuBuilder_Workflows), i::WORKFLOWS, |cx| workflows_menu(cx, false)));
-    v.push(NavSection { label: tr(m::MainMenuBuilder_Tools), icon: i::WRENCH, action: NavAction::Grid(tools_source()) });
+    v.push(NavSection { label: tr(m::MainMenuBuilder_Tools), icon: i::WRENCH, action: NavAction::Grid(tools_source(true)) });
     v.push(menu(tr(m::MainMenuBuilder_AfterCaptureTasks), i::AFTER_CAPTURE_TASKS, after_capture_menu));
     if uploads {
         v.push(menu(tr(m::MainMenuBuilder_AfterUploadTasks), i::AFTER_UPLOAD_TASKS, after_upload_menu));
@@ -364,8 +378,8 @@ pub fn job_icon(job: HotkeyType) -> &'static str {
 
 /// `BuildToolsMenu`: the tool categories one after another.
 /// `BuildToolCategories`: the tools in their categories, for the Tools grid. Ids are the setting names ShareX keeps
-/// in `HiddenTools` (the names of the label strings).
-fn tool_categories(cx: &App) -> Vec<ToolCategory> {
+/// in `HiddenTools` (the names of the label strings). `hide` is `!_trayMenu`: OCR from the main window's grid hides it.
+fn tool_categories(cx: &App, hide: bool) -> Vec<ToolCategory> {
     let hidden = &AppState::get(cx).config.hidden_tools;
     let tool = |id: &'static str, label: &'static str, icon: &'static str| ToolEntry {
         id,
@@ -473,7 +487,7 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
                 hash_checker,
                 index_folder,
                 { let mut e = t!(MainMenuBuilder_Metadata, i::TAG); e.action = Rc::new(job(HotkeyType::Metadata)); e },
-                ToolEntry { action: Rc::new(job(HotkeyType::OCR)), ..t!(MainMenuBuilder_OCR, i::TEXT_RECOGNITION) },
+                ToolEntry { action: Rc::new(ocr(hide)), ..t!(MainMenuBuilder_OCR, i::TEXT_RECOGNITION) },
                 ToolEntry { action: Rc::new(job(HotkeyType::QRCode)), ..t!(MainMenuBuilder_QRCode, i::QR_CODE) },
                 ToolEntry { action: Rc::new(crate::remote_storage_browser::open), ..t!(MainMenuBuilder_RemoteStorageBrowser, i::REMOTE_STORAGE_BROWSER) },
             ],
@@ -494,10 +508,11 @@ fn tool_categories(cx: &App) -> Vec<ToolCategory> {
     ]
 }
 
-/// The Tools grid's tools, and `SetToolVisibility` (saved right away, as ShareX does).
-pub fn tools_source() -> ToolGridSource {
+/// The Tools grid's tools, and `SetToolVisibility` (saved right away, as ShareX does). `hide` is `!_trayMenu`: true
+/// for the main window's grid, false for the tray's.
+pub fn tools_source(hide: bool) -> ToolGridSource {
     ToolGridSource {
-        categories: Rc::new(tool_categories),
+        categories: Rc::new(move |cx| tool_categories(cx, hide)),
         set_visible: Rc::new(|id, visible, cx| {
             let state = AppState::get_mut(cx);
             let hidden = &mut state.config.hidden_tools;
@@ -847,7 +862,7 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
         v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Upload), i::UPLOAD, upload_menu));
     }
     v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_Workflows), i::WORKFLOWS, |cx| workflows_menu(cx, true)));
-    v.push(FlyoutEntry::grid_parent(tr(m::MainMenuBuilder_Tools), i::WRENCH, tools_source()));
+    v.push(FlyoutEntry::grid_parent(tr(m::MainMenuBuilder_Tools), i::WRENCH, tools_source(false)));
     v.push(FlyoutEntry::Separator);
     v.push(FlyoutEntry::parent(tr(m::MainMenuBuilder_AfterCaptureTasks), i::AFTER_CAPTURE_TASKS, after_capture_menu));
     if uploads {
@@ -885,6 +900,61 @@ pub fn tray_menu(cx: &App) -> Vec<FlyoutEntry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// While set, Tools > OCR records its hide flag here instead of starting Region Capture.
+        static OCR_STARTS: std::cell::RefCell<Option<Vec<bool>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Records an OCR start from a menu; whether it was recorded (and so must not run).
+    pub(super) fn record_ocr_start(hide: bool) -> bool {
+        OCR_STARTS.with(|s| s.borrow_mut().as_mut().map(|v| v.push(hide)).is_some())
+    }
+
+    fn run_ocr_tool(source: &ToolGridSource, cx: &mut App) {
+        let ocr = (source.categories)(cx)
+            .into_iter()
+            .flat_map(|c| c.entries)
+            .find(|e| e.id == "MainMenuBuilder_OCR")
+            .expect("the Tools grid has OCR");
+        (ocr.action)(cx);
+    }
+
+    #[test]
+    fn ocr_hides_the_main_window_from_its_own_tools_grid_and_not_from_the_trays() {
+        // `OCRImage(autoHideMainWindow: !_trayMenu)`.
+        let state = test_state(false);
+        let (platform, _) = crate::sys::test_platform::SilentStartupPlatform::new();
+        sharex_ui::launch::run_on(gpui::Application::with_platform(platform), move |cx| {
+            cx.set_global(state);
+            crate::theme::apply(cx);
+            sharex_l10n::set_language("en");
+            OCR_STARTS.with(|s| *s.borrow_mut() = Some(Vec::new()));
+
+            let main_grid = navigation(cx)
+                .into_iter()
+                .find_map(|s| match s.action {
+                    NavAction::Grid(source) => Some(source),
+                    _ => None,
+                })
+                .expect("the navigation has the Tools grid");
+            run_ocr_tool(&main_grid, cx);
+            let tray_grid = tray_menu(cx)
+                .into_iter()
+                .find_map(|e| match e {
+                    FlyoutEntry::Item(i) => match i.children {
+                        Some(sharex_ui::flyout::SubmenuSource::Grid(source)) => Some(source),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .expect("the tray menu has the Tools grid");
+            run_ocr_tool(&tray_grid, cx);
+
+            let starts = OCR_STARTS.with(|s| s.borrow_mut().take());
+            assert_eq!(starts, Some(vec![true, false]));
+        });
+    }
 
     #[test]
     fn the_tray_lists_the_workflows_alone_and_the_main_menu_adds_hotkey_settings() {

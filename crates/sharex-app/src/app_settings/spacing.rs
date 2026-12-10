@@ -235,7 +235,7 @@ fn menu_preview_entries(cx: &App) -> Vec<sharex_ui::flyout::FlyoutEntry> {
 /// `SpacingPreview.CreateToolMenu`: the first category of the Tools grid and the start of the second, which shows
 /// headers, buttons and the separator between them.
 fn tool_preview_source() -> ToolGridSource {
-    let tools = menus::tools_source();
+    let tools = menus::tools_source(false);
     let categories = tools.categories.clone();
     ToolGridSource {
         categories: Rc::new(move |cx| {
