@@ -535,14 +535,16 @@ fn begin(
     let interaction: Arc<dyn sharex_uploaders::Interaction> = Arc::new(crate::upload_dialogs::AppInteraction::new(cx));
     let secrets = AppState::get(cx).secrets.clone();
     let work = sharex_ui::large_stack::spawn("upload-task", move || {
+        let mut config = config;
         let started = std::time::Instant::now();
         // A downloaded image, for the task thumbnail.
         let mut downloaded_image = None;
         let mut routed = None;
         let mut result = match payload {
             Payload::Data(kind, data) => {
+                let mut refreshed: Option<sharex_uploaders::oauth::RefreshedOAuth> = None;
                 let upload = || {
-                    sharex_uploaders::upload_routed_for_task_with_secrets(
+                    let r = sharex_uploaders::upload_routed_for_task_with_secrets(
                         &job,
                         &config,
                         &destinations,
@@ -555,11 +557,15 @@ fn begin(
                         data.clone(),
                         &file_name,
                         &interaction,
-                    )
+                    );
+                    if let Some(new) = &r.result.refreshed_oauth {
+                        note_refreshed_oauth(&mut refreshed, &mut config, new);
+                    }
+                    r
                 };
                 let r = with_retries(retries, || job.is_cancelled(), |r: &sharex_uploaders::RoutedUpload| r.result.is_error(), || std::thread::sleep(std::time::Duration::from_secs(1)), upload);
                 routed = r.resolution;
-                r.result
+                UploadResult { refreshed_oauth: refreshed, ..r.result }
             }
             Payload::ShortenUrl(url) => sharex_uploaders::UploadResult { url, ..Default::default() },
             Payload::ShareUrl(url) => sharex_uploaders::UploadResult { url, is_url_expected: false, ..Default::default() },
@@ -660,7 +666,12 @@ fn begin(
         {
             let _ = sharex_core::clipboard::clear();
         }
+        let mut result = result;
+        let refreshed = result.refreshed_oauth.take();
         let _ = cx.update(|cx| {
+            if let Some(refreshed) = refreshed {
+                store_refreshed_oauth(AppState::get_mut(cx), &refreshed);
+            }
             if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == item_id) {
                 if let Some(image) = downloaded_image {
                     t.image.get_or_insert(image);
@@ -675,6 +686,30 @@ fn begin(
         });
     })
     .detach();
+}
+
+/// Keeps a token an upload attempt refreshed: in `config`, so a retry starts from it (Box takes each refresh token
+/// once), and in `refreshed`, merged with an earlier attempt's, for the app to store when the task ends (#1799).
+fn note_refreshed_oauth(
+    refreshed: &mut Option<sharex_uploaders::oauth::RefreshedOAuth>,
+    config: &mut sharex_uploaders::UploadersConfig,
+    new: &sharex_uploaders::oauth::RefreshedOAuth,
+) {
+    new.apply_to_snapshot(config);
+    *refreshed = Some(match refreshed.take() {
+        Some(earlier) => earlier.merge(new.clone()),
+        None => new.clone(),
+    });
+}
+
+/// Stores a token a built-in uploader refreshed in the uploader settings and saves them (C# keeps it in
+/// `OAuth2Info.Token`, which its next save writes). A sign-out or new sign-in made during the upload wins (#1799).
+pub(crate) fn store_refreshed_oauth(state: &mut AppState, refreshed: &sharex_uploaders::oauth::RefreshedOAuth) -> bool {
+    let stored = refreshed.store_into(&mut state.uploaders);
+    if stored {
+        state.save_uploaders();
+    }
+    stored
 }
 
 /// The Host and Route* tags History records: the destination that actually received the file (it differs from the
@@ -1383,6 +1418,57 @@ mod tests {
             let t = TaskSettings { override_ftp: true, ftp_index: bad, ..Default::default() };
             assert_eq!(ftp_fields(&config_for(&t, &config)), (0, 0, 0), "index {bad}");
         }
+    }
+
+    fn oauth_token(access: &str, refresh: &str) -> sharex_uploaders::oauth::OAuth2Token {
+        sharex_uploaders::oauth::OAuth2Token { access_token: access.into(), refresh_token: refresh.into(), expires_in: 3600, ..Default::default() }
+    }
+
+    fn box_account(token: Option<sharex_uploaders::oauth::OAuth2Token>) -> Option<sharex_uploaders::oauth::OAuth2Info> {
+        Some(sharex_uploaders::oauth::OAuth2Info { token, ..sharex_uploaders::oauth::OAuth2Info::new("box-cid", "box-sec") })
+    }
+
+    /// #1799: a retry starts from the token the failed attempt refreshed (Box takes each refresh token once), and the
+    /// task ends with one refresh to store: from the token the task started with to the last one.
+    #[test]
+    fn note_refreshed_oauth_feeds_the_retry_and_merges_attempts() {
+        use sharex_uploaders::oauth::{OAuthAccount, RefreshedOAuth};
+        let mut config = UploadersConfig { box_oauth2_info: box_account(Some(oauth_token("t1", "r1"))), ..Default::default() };
+        let mut refreshed = None;
+        let first = RefreshedOAuth { account: OAuthAccount::Box, initial_token: Some(oauth_token("t1", "r1")), token: oauth_token("t2", "r2") };
+        note_refreshed_oauth(&mut refreshed, &mut config, &first);
+        assert_eq!(config.box_oauth2_info.as_ref().unwrap().token, Some(oauth_token("t2", "r2")));
+        let second = RefreshedOAuth { account: OAuthAccount::Box, initial_token: Some(oauth_token("t2", "r2")), token: oauth_token("t3", "r3") };
+        note_refreshed_oauth(&mut refreshed, &mut config, &second);
+        let merged = refreshed.unwrap();
+        assert_eq!((merged.initial_token, merged.token), (Some(oauth_token("t1", "r1")), oauth_token("t3", "r3")));
+    }
+
+    /// #1799: the app stores the refreshed token and saves `UploadersConfig.json`, unless the account was signed out
+    /// (or signed in again) during the upload.
+    #[test]
+    fn store_refreshed_oauth_saves_unless_the_account_changed_meanwhile() {
+        use sharex_uploaders::oauth::{OAuthAccount, RefreshedOAuth};
+        let dir = std::env::temp_dir().join(format!("sharex-app-refreshed-oauth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = sharex_core::AppPaths { personal_folder: dir.clone(), portable: false, sandbox: false };
+        let mut state = AppState::load(paths.clone());
+        let file = paths.uploaders_config_file_for(&state.config);
+        let refreshed = RefreshedOAuth { account: OAuthAccount::Box, initial_token: Some(oauth_token("t1", "r1")), token: oauth_token("t2", "r2") };
+
+        // Signed out during the upload: nothing stored, nothing saved.
+        state.uploaders.box_oauth2_info = box_account(None);
+        assert!(!store_refreshed_oauth(&mut state, &refreshed));
+        assert!(!file.exists());
+
+        state.uploaders.box_oauth2_info = box_account(Some(oauth_token("t1", "r1")));
+        assert!(store_refreshed_oauth(&mut state, &refreshed));
+        assert_eq!(state.uploaders.box_oauth2_info.as_ref().unwrap().token, Some(oauth_token("t2", "r2")));
+        let saved = UploadersConfig::load(&file, None);
+        let token = saved.box_oauth2_info.and_then(|i| i.token).unwrap();
+        assert_eq!((token.access_token.as_str(), token.refresh_token.as_str()), ("t2", "r2"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
