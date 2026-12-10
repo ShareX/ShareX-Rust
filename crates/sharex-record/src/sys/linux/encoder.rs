@@ -396,7 +396,7 @@ impl Mp4EncoderSession {
         clock: Arc<RecordingClock>,
         mixer: Option<Arc<AudioMixer>>,
     ) -> Result<Self> {
-        let kind = select_working_mp4_encoder(width, height, options.require_hardware_encoder)?;
+        let kind = select_working_mp4_encoder(&options.ffmpeg_path, width, height, options.require_hardware_encoder)?;
         let info = kind.info();
 
         // Optional audio pipe fd inherited strictly by the spawned ffmpeg child.
@@ -422,7 +422,7 @@ impl Mp4EncoderSession {
             &temp_path,
         );
 
-        let mut cmd = Command::new("ffmpeg");
+        let mut cmd = Command::new(&options.ffmpeg_path);
         cmd.args(&args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -618,16 +618,22 @@ fn discover_render_devices() -> Vec<PathBuf> {
 }
 
 fn select_working_mp4_encoder(
+    ffmpeg_path: &Path,
     width: u32,
     height: u32,
     require_hardware: bool,
 ) -> Result<Mp4EncoderKind> {
-    let enc_out = Command::new("ffmpeg")
+    let enc_out = Command::new(ffmpeg_path)
         .args(["-hide_banner", "-encoders"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
-        .context("Native Linux MP4 encoding requires `ffmpeg` with H.264/AAC encoders in PATH (GIF recording needs no external tools)")?;
+        .with_context(|| {
+            format!(
+                "Native Linux MP4 encoding requires FFmpeg with H.264/AAC encoders, and {} could not be run (GIF recording needs no external tools)",
+                ffmpeg_path.display()
+            )
+        })?;
 
     if !enc_out.status.success() {
         bail!("Failed to query available H.264 encoders from ffmpeg.");
@@ -640,7 +646,7 @@ fn select_working_mp4_encoder(
 
     let mut failures = Vec::new();
     for candidate in candidates {
-        match probe_encoder(&candidate, width, height) {
+        match probe_encoder(ffmpeg_path, &candidate, width, height) {
             Ok(()) => return Ok(candidate),
             Err(reason) => failures.push(format!("{}: {reason}", candidate.info().name)),
         }
@@ -665,7 +671,7 @@ fn select_working_mp4_encoder(
     bail!("No working H.264 encoder is available ({detail}).")
 }
 
-fn probe_encoder(kind: &Mp4EncoderKind, width: u32, height: u32) -> Result<()> {
+fn probe_encoder(ffmpeg_path: &Path, kind: &Mp4EncoderKind, width: u32, height: u32) -> Result<()> {
     let mut args: Vec<String> = vec!["-hide_banner".into(), "-loglevel".into(), "error".into()];
     if let Mp4EncoderKind::Vaapi { render_device } = kind {
         args.push("-vaapi_device".into());
@@ -710,7 +716,7 @@ fn probe_encoder(kind: &Mp4EncoderKind, width: u32, height: u32) -> Result<()> {
     }
     args.extend(["-f".into(), "null".into(), "-".into()]);
 
-    let out = Command::new("ffmpeg")
+    let out = Command::new(ffmpeg_path)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
