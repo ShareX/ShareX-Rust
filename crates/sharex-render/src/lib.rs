@@ -980,7 +980,7 @@ fn figures_bounds(figures: &[Figure]) -> Option<tiny_skia::Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sharex_annotate::{Editor, EditorOptions, EditorTool, Modifiers};
+    use sharex_annotate::{ArrowStyle, Editor, EditorOptions, EditorTool, Modifiers};
     use tiny_skia::PixmapPaint;
 
     #[test]
@@ -1354,6 +1354,35 @@ mod tests {
         }
         // 1x moves 1 to 3, 1.5x moves 2 and 3, the recolor and the last frame.
         assert!(SHADOW_HITS.get() - hits_before >= 7, "{} cache hits", SHADOW_HITS.get() - hits_before);
+    }
+
+    /// An arrow whose style changes between frames, drawn by a renderer that holds the strokes and shadows of the
+    /// styles before, has the shadow of its new style: the arrow's own body blurred, at 100% and at 200% (#1590).
+    #[test]
+    fn an_arrow_switched_to_another_style_has_the_shadow_of_that_style() {
+        let mut e = Editor::new(RgbaImage::new(400, 300), EditorOptions::default());
+        e.options.shadow = true;
+        e.set_tool(EditorTool::Arrow);
+        e.press(Point::new(60.0, 150.0), Modifiers::default());
+        e.drag(Point::new(190.0, 150.0), Modifiers::default());
+        e.release(Point::new(190.0, 150.0), Modifiers::default());
+        let mut a = e.document.annotations[0].clone();
+        assert!(a.shadow.is_some());
+        for view in [View::identity(), View { transform: Transform::from_scale(2.0, 2.0), scale: 2.0 }] {
+            let mut r = Renderer::new();
+            for style in [ArrowStyle::Classic, ArrowStyle::Line, ArrowStyle::Modern, ArrowStyle::Line, ArrowStyle::Double, ArrowStyle::Basic, ArrowStyle::Line] {
+                if let Kind::Arrow { style: s, .. } = &mut a.kind {
+                    *s = style;
+                }
+                let mut expected = Pixmap::new(400, 300).unwrap();
+                expected.fill(Color::WHITE);
+                let mut actual = expected.clone();
+                whole_target_shadow(&mut Renderer::new(), &mut expected, &e, &a, view);
+                r.draw(&mut actual, &e.document, [&a], view, &|_| 0.0);
+                let differ = expected.pixels().iter().zip(actual.pixels()).filter(|(x, y)| x != y).count();
+                assert_eq!(differ, 0, "{style:?} at scale {}: {differ} pixels differ", view.scale);
+            }
+        }
     }
 
     #[test]

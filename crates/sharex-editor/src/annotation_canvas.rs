@@ -195,11 +195,21 @@ pub fn canvas_cursor(editor: &Editor, over_handle: bool, over_shape: bool) -> Cu
     }
 }
 
-/// A selection handle centred on window point `c`: a white 15px circle with a soft shadow.
+/// GPUI's blur radius for an Avalonia `BoxShadow` with blur `blur`. GPUI takes its blur radius as the Gaussian's
+/// sigma; Avalonia's Skia backend makes the sigma from half the blur (`ConvertRadiusToSigma`: 0.57735 x radius + 0.5),
+/// so the same number in GPUI blurs about three times as wide (as in `sharex_ui::own_frame`).
+fn avalonia_shadow_sigma(blur: f32) -> f32 {
+    if blur <= 0.0 { 0.0 } else { blur / 2.0 * 0.57735 + 0.5 }
+}
+
+/// A selection handle centred on window point `c`: a white 15px circle with a soft shadow (`SelectionResizeNode`:
+/// `BoxShadow` blur 8, #64000000). Blurred as wide as GPUI's blur radius 8, the shadow reached well past the handle,
+/// and on the tip of a Line arrow it read as a filled head in the arrow's shadow (#1590).
 pub fn paint_handle(c: Point<Pixels>, window: &mut Window) {
     let b = Bounds::new(point(c.x - px(HANDLE_SIZE / 2.0), c.y - px(HANDLE_SIZE / 2.0)), size(px(HANDLE_SIZE), px(HANDLE_SIZE)));
     let radius = Corners::all(px(HANDLE_SIZE / 2.0));
-    window.paint_drop_shadows(b, radius, &[BoxShadow { color: hsla(Rgba8::argb(0x64000000)), offset: point(px(0.0), px(0.0)), blur_radius: px(8.0), spread_radius: px(0.0), inset: false }]);
+    let shadow = BoxShadow { color: hsla(Rgba8::argb(0x64000000)), offset: point(px(0.0), px(0.0)), blur_radius: px(avalonia_shadow_sigma(8.0)), spread_radius: px(0.0), inset: false };
+    window.paint_drop_shadows(b, radius, &[shadow]);
     window.paint_quad(gpui::quad(b, radius, hsla(Rgba8::WHITE), Edges::default(), gpui::transparent_black(), BorderStyle::Solid));
 }
 
@@ -387,6 +397,15 @@ mod tests {
         let (_, r) = render_layer(&mut Renderer::new(), &e, 400, 300, View::identity()).unwrap();
         assert!(r.x as f32 <= step.left);
         assert!((r.x + r.width) as f32 > step.right + 100.0 && (r.y + r.height) as f32 > step.bottom + 100.0);
+    }
+
+    #[test]
+    fn handle_shadows_blur_as_avalonia_does() {
+        // `SelectionResizeNode`'s blur 8 is a sigma of 2.81 in Skia, not 8 (#1590).
+        assert!((avalonia_shadow_sigma(8.0) - 2.8094).abs() < 1e-3);
+        // `own_frame`'s window shadow, measured against Avalonia.
+        assert!((avalonia_shadow_sigma(10.0) - (10.0 / 2.0 * 0.57735 + 0.5)).abs() < 1e-6);
+        assert_eq!(avalonia_shadow_sigma(0.0), 0.0);
     }
 
     #[test]
