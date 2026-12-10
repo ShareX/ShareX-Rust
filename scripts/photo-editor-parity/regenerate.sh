@@ -18,7 +18,10 @@
 # linux-glyphs runs on Linux instead: it builds linux/PhotoEditorLinuxRef.csproj (the core's own sources for net10.0
 # with SkiaSharp's Linux library), writes glyphs_linux.bin and glyphs_linux_cases.txt (cases in linux/Part19.cs) and
 # runs glyphs_render_as_csharp_on_linux. A case whose family isn't installed is skipped by the test, so regenerate on
-# a machine with fonts-dejavu, fonts-liberation, fonts-urw-base35, fonts-ubuntu and fonts-noto-color-emoji.
+# a machine with fonts-dejavu, fonts-liberation, fonts-urw-base35, fonts-ubuntu and fonts-noto-color-emoji. Each case
+# records the face C# drew with (family, head revision and a hash of its tables, #1738), so the goldens are only
+# compared where the faces match. The default/* cases record that C# drew nothing where SkiaSharp has no default face
+# (D130); on a machine where it finds one (Noto Sans on Ubuntu 26.04 with fonts-noto-core), keep the old lines for them.
 set -e
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 if [ "${1:-}" = linux-glyphs ]; then

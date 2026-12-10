@@ -311,6 +311,22 @@ mod tests {
         }
         assert_eq!(revs[0], revs[1], "both gpui-fast crates come from the same ShareX/gpui-fast commit");
         assert_eq!(revs[0].len(), 40, "a full commit id: {}", revs[0]);
+
+        // Two more crates are ShareX's copies from the same commit: GPUI Fast's Windows platform (#1720: without it ShareX
+        // can abort on exit) and AccessKit's AT-SPI layer, which GPUI Fast's Linux crate reaches through `accesskit_unix` 0.22
+        // (#1226: without it combo boxes and submenus lose their expanded state and value on Linux). The lock may hold
+        // other versions of AccessKit's crate, so only 0.19 is checked.
+        for (name, version, issue) in [("gpui-fast-windows", GPUI_VERSION, "#1720"), ("accesskit_atspi_common", "0.19.1", "#1226")] {
+            let line = version.rsplit_once('.').map_or(version, |(minor, _)| minor);
+            let pkgs: Vec<String> = packages(name).into_iter().filter(|pkg| pkg.contains(&format!("version = \"{line}."))).collect();
+            assert_eq!(pkgs.len(), 1, "{name} {line}: one copy expected in Cargo.lock, found {}", pkgs.len());
+            let pkg = &pkgs[0];
+            assert!(pkg.contains(&format!("version = \"{version}+sharex.")), "{name} lost ShareX's patch ({issue}); check Cargo.toml [patch.crates-io]:\n{pkg}");
+            assert!(
+                pkg.contains(&format!("source = \"git+https://github.com/ShareX/gpui-fast?rev={0}#{0}\"", revs[0])),
+                "{name} comes from the same ShareX/gpui-fast commit as gpui-fast:\n{pkg}"
+            );
+        }
     }
 
     #[test]

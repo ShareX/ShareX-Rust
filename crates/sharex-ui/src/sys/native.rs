@@ -1,8 +1,8 @@
 //! Window operations GPUI does not offer, for dialogs: who owns a window, keeping it on top or off the taskbar,
-//! disabling its owner, and its place in desktop pixels. Windows has them all; on X11 the windows ShareX places itself
-//! (a pinned image and its options window) have them through the `placed_` functions (`super::x11`); macOS keeps a
-//! window on top (`super::macos_window`); elsewhere they do nothing (and say so in their return value) and the caller
-//! falls back on what GPUI does.
+//! disabling its owner, and its place in desktop pixels. Windows has them all; X11 keeps a window on top and off the
+//! taskbar for every window (`super::x11`), and its owner and place for the windows ShareX places itself (the `placed_`
+//! functions); macOS keeps a window on top (`super::macos_window`); elsewhere they do nothing (and say so in their return
+//! value) and the caller falls back on what GPUI does.
 
 use gpui::{App, Window};
 
@@ -115,7 +115,9 @@ pub fn activate_with_token(window: &Window, token: &str) -> bool {
     }
 }
 
-/// Keeps a window above the others (`Topmost`). Like Avalonia, this does not activate it.
+/// Keeps a window above the others (`Topmost`). Like Avalonia, this does not activate it. On X11 as Avalonia's X11
+/// backend sets it (`_NET_WM_STATE_ABOVE`, #1658), which a window manager may ignore (i3 does). Wayland has no request
+/// for it, so there it does nothing.
 pub fn set_topmost(window: &mut Window, topmost: bool) {
     #[cfg(windows)]
     {
@@ -132,13 +134,13 @@ pub fn set_topmost(window: &mut Window, topmost: bool) {
     if !super::macos_window::set_topmost(window, topmost) {
         log::warn!("always on top: the window has no AppKit window yet");
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        // The Actions toolbar and a pinned image call this on every open; X11 keeps them above through
-        // `make_frameless` and `set_placed_topmost`, so this isn't worth a warning each time.
-        let _ = (window, topmost);
-        log::debug!("always on top is not supported on this platform yet");
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if !super::x11::set_topmost(window, topmost) {
+        // Wayland. The Actions toolbar and a pinned image call this on every open, so this isn't worth a warning.
+        log::debug!("always on top: Wayland has no request for it");
     }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux", target_os = "freebsd")))]
+    let _ = (window, topmost);
 }
 
 /// Takes the maximize button off a window that can still be resized (`CanResize="True"`, `CanMaximize="False"`):
@@ -313,29 +315,27 @@ pub fn set_window_enabled(native_handle: isize, enabled: bool) -> bool {
     }
 }
 
-/// Takes a window off the taskbar (`ShowInTaskbar="False"`), by its native handle. GPUI gives every window
-/// `WS_EX_APPWINDOW`, which puts even an owned window there; a window without an owner also needs one
-/// ([`hidden_owner`]). The taskbar only reads the style when a window is shown, so a visible window's button is
-/// removed through the taskbar (`ITaskbarList::DeleteTab`) rather than by hiding and showing it again: this runs inside
-/// GPUI's `open_window`, where GPUI fails to draw a window shown again and to take in its activation (#1039). Only if
-/// that fails is it hidden and shown. Returns whether it was handled (Windows only; elsewhere a dialog's place there is
-/// up to the desktop).
-pub fn hide_from_taskbar(native_handle: isize) -> bool {
+/// Takes a window off the taskbar (`ShowInTaskbar="False"`). On Windows GPUI gives every window `WS_EX_APPWINDOW`,
+/// which puts even an owned window there; a window without an owner also needs one ([`hidden_owner`]). The taskbar only
+/// reads the style when a window is shown, so a visible window's button is removed through the taskbar
+/// (`ITaskbarList::DeleteTab`) rather than by hiding and showing it again: this runs inside GPUI's `open_window`, where
+/// GPUI fails to draw a window shown again and to take in its activation (#1039). Only if that fails is it hidden and
+/// shown. On X11 as Avalonia's X11 backend does it, with `_NET_WM_STATE_SKIP_TASKBAR` alone (#1658): the window stays
+/// on the pager. Returns whether it was handled (Windows and X11; macOS keeps the Dock entry (D048), and Wayland has no
+/// request for it).
+pub fn hide_from_taskbar(window: &Window) -> bool {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             GetWindowLongPtrW, IsWindowVisible, SetWindowLongPtrW, ShowWindow, GWL_EXSTYLE, SW_HIDE, SW_SHOW, WS_EX_APPWINDOW,
         };
-        if native_handle == 0 {
-            return false;
-        }
-        let h = native_handle as HWND;
+        let Some(h) = hwnd(window) else { return false };
         unsafe {
             let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
             if ex & WS_EX_APPWINDOW != 0 {
                 let visible = IsWindowVisible(h) != 0;
                 SetWindowLongPtrW(h, GWL_EXSTYLE, (ex & !WS_EX_APPWINDOW) as isize);
-                if visible && !delete_taskbar_tab(native_handle) {
+                if visible && !delete_taskbar_tab(h as isize) {
                     ShowWindow(h, SW_HIDE);
                     ShowWindow(h, SW_SHOW);
                 }
@@ -343,9 +343,13 @@ pub fn hide_from_taskbar(native_handle: isize) -> bool {
         }
         true
     }
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
-        let _ = native_handle;
+        super::x11::skip_taskbar(window)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = window;
         false
     }
 }
@@ -402,6 +406,87 @@ pub fn set_window_rect(window: &mut Window, rect: (i32, i32, i32, i32), cx: &mut
         let scale = window.scale_factor();
         resize_window(window, gpui::size(gpui::px(rect.2 as f32 / scale), gpui::px(rect.3 as f32 / scale)));
     }
+}
+
+/// Whether a window is minimized (`WindowState.Minimized`), which GPUI doesn't say: Windows. `false` elsewhere.
+pub fn is_minimized(window: &Window) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
+        // SAFETY: the handle is this window's own.
+        hwnd(window).is_some_and(|h| unsafe { IsIconic(h) } != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        false
+    }
+}
+
+/// Whether the system shows the window maximized now and GPUI has laid it out at that size, where it is known
+/// (Windows: visible, zoomed, and the client area the size of GPUI's viewport). GPUI there reports a window that opens
+/// maximized as maximized from its first frame, before it has drawn at the maximized size; a placement made before
+/// then is undone as the window settles. `None` elsewhere.
+pub fn shown_maximized(window: &Window) -> Option<bool> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, IsWindowVisible, IsZoomed};
+        let h = hwnd(window)?;
+        let mut r = windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: the handle is this window's own.
+        let shown = unsafe { IsWindowVisible(h) != 0 && IsZoomed(h) != 0 && GetClientRect(h, &mut r) != 0 };
+        let viewport = window.viewport_size();
+        let scale = window.scale_factor();
+        let laid_out = (f32::from(viewport.width) * scale - r.right as f32).abs() <= 1.0
+            && (f32::from(viewport.height) * scale - r.bottom as f32).abs() <= 1.0;
+        Some(shown && laid_out)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        None
+    }
+}
+
+/// [`set_window_rect`] for a window that may be maximized: it is made normal first (`WindowState.Normal`), then moved
+/// and sized, both right after the current event. Windows only (GPUI's zoom only maximizes there); elsewhere nothing
+/// happens, see [`restore_and_resize`].
+pub fn set_normal_window_rect(window: &mut Window, rect: (i32, i32, i32, i32), cx: &mut App) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsZoomed, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_RESTORE};
+        if let Some(h) = hwnd(window) {
+            // Restoring sends the window its new size at once, which GPUI must not get while it is busy with an event.
+            cx.foreground_executor()
+                .spawn(async move {
+                    // SAFETY: `h` is this window's own handle.
+                    unsafe {
+                        if IsZoomed(h) != 0 {
+                            ShowWindow(h, SW_RESTORE);
+                        }
+                        SetWindowPos(h, std::ptr::null_mut(), rect.0, rect.1, rect.2, rect.3, SWP_NOZORDER | SWP_NOACTIVATE);
+                    }
+                })
+                .detach();
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, rect, cx);
+    }
+}
+
+/// Makes a maximized window normal (GPUI's zoom toggles it outside Windows) and gives it the client `size` (logical
+/// pixels) once the system has restored it, where the system places it. On Windows it only sets the size; use
+/// [`set_normal_window_rect`] there.
+pub fn restore_and_resize(window: &mut Window, size: gpui::Size<gpui::Pixels>) {
+    if cfg!(not(windows)) && window.is_maximized() {
+        window.zoom_window();
+        // The restored size comes from the system after the toggle; the asked size follows it.
+        window.on_next_frame(move |window, _| window.on_next_frame(move |window, _| resize_window(window, size)));
+        return;
+    }
+    resize_window(window, size);
 }
 
 /// Resizes a window to `size` (logical pixels), as `Window::resize` does, so that the compositor takes the new size on
@@ -723,16 +808,6 @@ pub fn transparent_windows() -> bool {
         return super::x11::compositing() != Some(false);
     }
     true
-}
-
-/// [`set_topmost`] for a window ShareX places itself ([`placed_window_rect`]), on X11 too (`_NET_WM_STATE_ABOVE`).
-/// [`set_topmost`] itself does nothing on X11, so the dialogs that ask for it keep the place in the stack D048 gives them.
-pub fn set_placed_topmost(window: &mut Window, topmost: bool) {
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    if super::x11::set_topmost(window, topmost) {
-        return;
-    }
-    set_topmost(window, topmost);
 }
 
 /// [`owner`] for a window ShareX places itself, so a window it owns stays above it: on X11 too, where [`owner`] is

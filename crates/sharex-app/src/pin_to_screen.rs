@@ -228,10 +228,11 @@ pub fn pin(image: RgbaImage, location: Option<(i32, i32)>, task: &TaskSettings, 
         // A plain popup at exactly these desktop pixels, without Windows 11's frame.
         crate::platform::make_popup(window, true, Some((x, y, w, h)), top_most, cx);
         // On top, or at the normal level so other windows can cover it: on macOS the floating level, as after Stay
-        // on top is turned off and on again; on Windows `make_popup` above settles it after the update.
+        // on top is turned off and on again; on Windows `make_popup` above settles it after the update; on X11
+        // `_NET_WM_STATE_ABOVE`.
         crate::platform::set_topmost(window, top_most);
-        // The same on X11 (nothing elsewhere): no frame, off the taskbar, on top, and moved to its place, which the
-        // window manager doesn't take from GPUI (#1169).
+        // The rest of `make_popup` on X11 (nothing elsewhere): no frame, off the taskbar, and moved to its place, which
+        // the window manager doesn't take from GPUI (#1169).
         sharex_ui::native::make_frameless(window, top_most);
         if sharex_ui::native::wm_places_windows(window) {
             crate::platform::set_placed_window_rect(window, (x, y, w, h), cx);
@@ -469,7 +470,7 @@ impl PinnedImage {
     fn apply_options(&mut self, options: PinToScreenOptions, window: &mut Window, cx: &mut Context<Self>) {
         self.options = options;
         (self.save_options)(&self.options, cx);
-        sharex_ui::native::set_placed_topmost(window, self.options.top_most);
+        crate::platform::set_topmost(window, self.options.top_most);
         // Scaled again: the quality may have changed.
         self.shown_size = (0, 0);
         self.resize(self.options.keep_center_location, window, cx);

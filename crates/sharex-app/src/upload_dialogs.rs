@@ -59,7 +59,11 @@ struct UploadDialog {
     _subs: Vec<Subscription>,
     /// The Actions toolbar's job, which lasts until the dialog closes (`await ShowAsync()`).
     _done: Option<crate::jobs::JobDone>,
+    /// Takes the text instead of the dialog uploading it ([`ask_upload_text`]).
+    answer: Option<TextAnswer>,
 }
+
+type TextAnswer = Box<dyn FnOnce(Option<String>, &mut App)>;
 
 /// The open clipboard content viewer; showing it again activates it (`ClipboardUploadWindowIntegration`).
 #[derive(Default)]
@@ -79,6 +83,13 @@ pub fn show_url_upload(task: TaskSettings, cx: &mut App) {
 /// `UploadManager.ShowTextUploadDialog`: text to upload, filled in with the clipboard text.
 pub fn show_text_upload(task: TaskSettings, cx: &mut App) {
     open(Kind::Text, task, false, None, cx);
+}
+
+/// `TextUploadWindow.ShowAsync(content)`: the Text upload dialog holding `content`, for a caller that uploads the text
+/// itself. `done` gets the text on Upload, and `None` on Cancel or closing the dialog.
+pub fn ask_upload_text(content: String, done: impl FnOnce(Option<String>, &mut App) + 'static, cx: &mut App) {
+    let task = AppState::get(cx).default_task_settings();
+    open_asking(Kind::Text, task, false, None, Some((content, Box::new(done))), cx);
 }
 
 /// The Shorten URL, URL upload or Text upload dialog for `job`, holding `done` until it closes, however it closes.
@@ -185,6 +196,11 @@ fn read_clipboard() -> ClipboardContent {
 }
 
 fn open(kind: Kind, task: TaskSettings, show_dont_show_again: bool, done: Option<crate::jobs::JobDone>, cx: &mut App) {
+    open_asking(kind, task, show_dont_show_again, done, None, cx);
+}
+
+/// [`open`], with `ask`: the text a Text dialog starts with and who takes it back.
+fn open_asking(kind: Kind, task: TaskSettings, show_dont_show_again: bool, done: Option<crate::jobs::JobDone>, ask: Option<(String, TextAnswer)>, cx: &mut App) {
     if kind == Kind::Clipboard {
         if let Some(handle) = cx.default_global::<ClipboardWindow>().0 {
             if handle.update(cx, |_, w, _| w.activate_window()).is_ok() {
@@ -222,7 +238,19 @@ fn open(kind: Kind, task: TaskSettings, show_dont_show_again: bool, done: Option
         if kind == Kind::Clipboard {
             cx.set_global(ClipboardWindow(window.window_handle().downcast::<UploadDialog>()));
         }
-        cx.new(|cx| UploadDialog { _done: done, ..UploadDialog::new(kind, task, show_dont_show_again, window, cx) })
+        let (content, answer) = ask.unzip();
+        cx.new(|cx| {
+            // However the window closes without Upload, the caller hears of it.
+            if answer.is_some() {
+                cx.on_release(|this: &mut UploadDialog, cx: &mut App| {
+                    if let Some(answer) = this.answer.take() {
+                        answer(None, cx);
+                    }
+                })
+                .detach();
+            }
+            UploadDialog { _done: done, answer, ..UploadDialog::new(kind, task, show_dont_show_again, content, window, cx) }
+        })
     });
     match opening {
         Some(opening) => opening.detached(result, "upload dialog", cx),
@@ -231,7 +259,7 @@ fn open(kind: Kind, task: TaskSettings, show_dont_show_again: bool, done: Option
 }
 
 impl UploadDialog {
-    fn new(kind: Kind, task: TaskSettings, show_dont_show_again: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(kind: Kind, task: TaskSettings, show_dont_show_again: bool, content: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subs = Vec::new();
         let mut url = None;
         let mut text = None;
@@ -259,7 +287,8 @@ impl UploadDialog {
                 url = Some(state);
             }
             Kind::Text => {
-                let initial = clipboard_text();
+                // The caller's text, else the clipboard's.
+                let initial = content.filter(|c| !c.is_empty()).or_else(clipboard_text);
                 let state = cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).soft_wrap(false).default_value(initial.clone().unwrap_or_default())));
                 subs.push(cx.subscribe(&state, |_: &mut Self, _, e: &InputEvent, cx| {
                     if matches!(e, InputEvent::Change) {
@@ -300,7 +329,7 @@ impl UploadDialog {
         if kind == Kind::Clipboard {
             window.focus(&focus, cx);
         }
-        Self { kind, task, url, text, clipboard, show_dont_show_again, dont_show_again: false, focus, _subs: subs, _done: None }
+        Self { kind, task, url, text, clipboard, show_dont_show_again, dont_show_again: false, focus, _subs: subs, _done: None, answer: None }
     }
 
     fn url_value(&self, cx: &App) -> String {
@@ -329,7 +358,9 @@ impl UploadDialog {
             }
             Kind::Text => {
                 let content = self.text.as_ref().map(|s| s.read(cx).value().to_string()).unwrap_or_default();
-                if let Some(sub) = submission(Kind::Text, &content) {
+                if let Some(answer) = self.answer.take() {
+                    cx.defer(move |cx| answer(Some(content), cx));
+                } else if let Some(sub) = submission(Kind::Text, &content) {
                     cx.defer(move |cx| run_submission(sub, task, cx));
                 }
             }
@@ -1335,7 +1366,7 @@ fn open_prompt(req: PromptRequest, cx: &mut App) {
             if let Some(hidden) = sharex_ui::native::hidden_owner() {
                 sharex_ui::native::set_owner(window, hidden);
             }
-            sharex_ui::native::hide_from_taskbar(sharex_ui::native::native_handle(window));
+            sharex_ui::native::hide_from_taskbar(window);
             crate::platform::set_topmost(window, true);
         }
         cx.new(|cx| PromptDialog::new(req, reply_for_view, opened_for_view, window, cx))
