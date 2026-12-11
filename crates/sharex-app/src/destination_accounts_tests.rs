@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::temp_dir;
 
 /// The page ids of the arms of a `match`/`switch` between `start` and `end` in `source`: every `"id" =>`.
 fn arms(source: &str, start: &str, end: &str) -> Vec<String> {
@@ -98,7 +99,7 @@ fn a_code_provider_stores_its_account_in_uploaders_config() {
 /// A signed-in account is saved in `UploadersConfig.json` with its tokens, as C# ShareX saves it.
 #[test]
 fn a_signed_in_account_survives_save_and_reload() {
-    let dir = scratch(line!());
+    let dir = temp_dir("destination");
     let path = dir.join("UploadersConfig.json");
     let mut config = UploadersConfig { dropbox_oauth2_info: Some(authorized("dropbox-client")), ..Default::default() };
     GoogleProvider::YouTube.set_account(&mut config, Some(authorized("google-client")), Some(OAuthUserInfo { name: "Example".into(), ..Default::default() }));
@@ -209,7 +210,7 @@ fn status_sanitizer_strips_http_error_reports_signed_urls_headers_and_bodies() {
 
 #[test]
 fn mega_login_and_provider_disconnects_purge_unreadable_legacy_secret_blobs() {
-    let dir = scratch(line!());
+    let dir = temp_dir("destination");
     let path = dir.join("UploadersConfig.json");
     let raw = serde_json::json!({
         "MegaEmail": "user@example.com",
@@ -287,10 +288,3 @@ fn mega_login_and_provider_disconnects_purge_unreadable_legacy_secret_blobs() {
     assert!(!saved_after_disconnect.contains("fresh-mk"));
 }
 
-/// An empty folder of this test's own, under the system's temporary folder.
-fn scratch(id: u32) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("sharex-{}-{}-{id}", module_path!().replace("::", "-"), std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}

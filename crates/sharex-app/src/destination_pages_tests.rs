@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::temp_dir;
 use std::collections::HashSet;
 
 /// The pages, flattened.
@@ -324,7 +325,7 @@ fn removing_shared_folder_accounts_and_clamping_selections_match_csharp() {
 
 #[test]
 fn set_forgets_edited_legacy_secret_pointer_and_remove_shifts_account_secret_pointers() {
-    let dir = scratch(line!());
+    let dir = temp_dir("destination");
     let path = dir.join("UploadersConfig.json");
     let raw = serde_json::json!({
         "VgymeUserKey": "$DPAPIEncrypted$dmd5bWVfa2V5X2Jsb2I=",
@@ -379,7 +380,7 @@ fn set_forgets_edited_legacy_secret_pointer_and_remove_shifts_account_secret_poi
 /// An edit survives a save of `UploadersConfig.json` and a load of it, as closing and opening ShareX does.
 #[test]
 fn an_edit_survives_save_and_reload() {
-    let dir = scratch(line!());
+    let dir = temp_dir("destination");
     let path = dir.join("UploadersConfig.json");
     let mut config = UploadersConfig::default();
     set(&mut config, &[Step::Key("ImmichURL")], Value::String("https://photos.example".into())).unwrap();
@@ -400,7 +401,7 @@ fn an_edit_survives_save_and_reload() {
 /// Credentials a page edits are written to `UploadersConfig.json`, as C# ShareX writes them, not to a secret store.
 #[test]
 fn an_edited_credential_is_saved_in_the_settings_file() {
-    let dir = scratch(line!());
+    let dir = temp_dir("destination");
     let path = dir.join("UploadersConfig.json");
     let mut config = UploadersConfig::default();
     set(&mut config, &[Step::Key("ImmichAPIKey")], Value::String("example-key".into())).unwrap();
@@ -412,14 +413,6 @@ fn an_edited_credential_is_saved_in_the_settings_file() {
 fn choices_use_the_csharp_descriptions() {
     assert_eq!(BOX_ACCESS.labels()[0], "Public - People with the link");
     assert_eq!(S3_STORAGE_CLASS.labels().len(), 4);
-}
-
-/// An empty folder of this test's own, under the system's temporary folder.
-fn scratch(id: u32) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("sharex-{}-{}-{id}", module_path!().replace("::", "-"), std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
 }
 
 #[test]
@@ -442,7 +435,7 @@ fn set_with_rejects_dpapi_prefix_off_windows_and_allows_encrypted_fields_on_wind
 
 #[test]
 fn duplicating_and_removing_accounts_preserves_legacy_secret_and_entered_provenance() {
-    let dir = scratch(line!());
+    let dir = temp_dir("destination");
     let path = dir.join("UploadersConfig.json");
     let raw = serde_json::json!({
         "FTPAccountList": [
@@ -493,7 +486,7 @@ fn duplicating_and_removing_accounts_preserves_legacy_secret_and_entered_provena
 
 #[test]
 fn duplicating_shared_folder_with_unreadable_blob_preserves_blob_and_refuses_upload() {
-    let dir = scratch(line!());
+    let dir = temp_dir("destination");
     let path = dir.join("UploadersConfig.json");
     let raw = serde_json::json!({
         "LocalhostAccountList": [
@@ -556,7 +549,7 @@ fn amazon_s3_page_skips_generic_object_and_applies_endpoint_presets() {
 
 #[test]
 fn amazon_s3_secret_access_key_handles_dpapi_and_refusal() {
-    let dir = scratch(line!());
+    let dir = temp_dir("destination");
     let path = dir.join("UploadersConfig.json");
     let raw = serde_json::json!({
         "AmazonS3Settings": {
@@ -722,7 +715,7 @@ fn typed_reads_and_writes_cover_top_level_objects_lists_and_selections() {
 /// so the other blobs, in other classes and in other accounts, are still there and still saved as they were.
 #[test]
 fn typed_writes_keep_the_other_legacy_secrets() {
-    let dir = scratch(line!());
+    let dir = temp_dir("destination");
     let path = dir.join("UploadersConfig.json");
     let raw = serde_json::json!({
         "VgymeUserKey": "$DPAPIEncrypted$dmd5bWVfa2V5X2Jsb2I=",

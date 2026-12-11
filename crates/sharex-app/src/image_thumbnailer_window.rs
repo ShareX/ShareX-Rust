@@ -685,19 +685,7 @@ impl Render for ImageThumbnailerWindow {
 mod tests {
     use super::*;
 
-    fn temp_files(names: &[&str]) -> (PathBuf, Vec<PathBuf>) {
-        let dir = std::env::temp_dir().join(format!("sharex-image-thumbnailer-{}-{}", std::process::id(), names.join("-")));
-        std::fs::create_dir_all(&dir).unwrap();
-        let files = names
-            .iter()
-            .map(|n| {
-                let f = dir.join(n);
-                std::fs::write(&f, b"x").unwrap();
-                f
-            })
-            .collect();
-        (dir, files)
-    }
+    use crate::test_support::temp_files;
 
     #[test]
     fn adding_keeps_existing_files_and_leaves_the_selection() {
