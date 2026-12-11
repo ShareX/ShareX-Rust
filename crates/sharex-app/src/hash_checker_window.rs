@@ -355,8 +355,6 @@ fn text_box(state: &Entity<InputState>, name: &'static str, placeholder: &'stati
         .children(fields::watermark(state, placeholder, 8.0, cx))
 }
 
-/// `TextBlock.section-heading`.
-/// `Border.tool-panel`.
 impl Drop for HashCheckerWindow {
     /// `Closed += Dispose`: closing the window cancels a hash that is still running, which otherwise reads both files
     /// to the end on its own thread.

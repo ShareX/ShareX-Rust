@@ -558,7 +558,6 @@ fn milliseconds(value: f64) -> String {
     tr(t::NetworkMonitorViewModel_Milliseconds).replace("{0:0}", &locale::decimal(value, 0))
 }
 
-/// `Border.tool-panel`: the panel background, a 1px border and radius 4 (padding is set by each panel).
 /// `TextBlock.metric-label`: normal weight, secondary text.
 fn metric_label(text: &'static str, p: &Palette) -> gpui::Div {
     div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)

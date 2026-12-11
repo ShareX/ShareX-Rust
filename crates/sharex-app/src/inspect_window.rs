@@ -752,7 +752,6 @@ impl InspectWindow {
     }
 }
 
-/// `Border.tool-panel` without its padding: `Background.Panel`, a 1px border and radius 4.
 /// `TextBlock.section-heading`: 15px.
 fn section_heading(text: String) -> gpui::Div {
     div().text_size(px(15.0)).child(text)

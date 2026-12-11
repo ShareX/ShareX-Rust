@@ -981,8 +981,6 @@ pub(crate) fn is_nav_modifiers(modifiers: Modifiers) -> bool {
 }
 
 
-/// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
-/// `TextBlock.section-heading`: 15px in the text color.
 /// `TextBlock.row-label`: normal weight in the secondary text color.
 pub(crate) fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
     div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(text))
@@ -1002,7 +1000,6 @@ pub(crate) fn cut_label(text: &'static str, width: f32, p: &Palette) -> gpui::Di
     div().w(px(width)).flex_none().overflow_hidden().whitespace_nowrap().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
 }
 
-/// `TextBlock.path-text`: normal weight, the secondary text color, trimmed with an ellipsis.
 /// `ImageComparisonSlider.CreateCheckerBrush`: 12px cells of #EBEBEB and #CDCDCD behind the preview, tiled from the
 /// control's top-left corner (`origin`), not the image's.
 pub(crate) fn paint_checkerboard(bounds: Bounds<Pixels>, origin: gpui::Point<Pixels>, window: &mut Window) {

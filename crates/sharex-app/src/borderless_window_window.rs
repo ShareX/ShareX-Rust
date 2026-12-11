@@ -307,8 +307,6 @@ impl BorderlessWindow {
     }
 }
 
-/// `Border.tool-panel`.
-/// `TextBlock.section-heading`.
 /// `TextBlock.row-label` in the 100px column.
 fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
     div().w(px(100.0)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)

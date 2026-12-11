@@ -615,8 +615,6 @@ fn text_width(text: &str, weight: FontWeight, window: &Window, cx: &App) -> f32 
     f32::from(window.text_system().layout_line(text, px(13.0), &[run], None).width).ceil()
 }
 
-/// `Border.tool-panel`.
-/// `TextBlock.section-heading`.
 /// `ProgressBar Height="4" IsIndeterminate="True"`.
 fn busy_bar(p: &Palette) -> impl IntoElement {
     div().h(px(4.0)).flex_none().relative().overflow_hidden().child(

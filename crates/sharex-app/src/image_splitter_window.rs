@@ -312,14 +312,11 @@ impl ImageSplitterWindow {
 }
 
 
-/// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
-/// `TextBlock.section-heading`: 15px in the text color.
 /// `TextBlock.row-label`: normal weight in the secondary text color.
 fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
     div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
 }
 
-/// `TextBlock.path-text`: normal weight, the secondary text color, trimmed with an ellipsis.
 impl Render for ImageSplitterWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);

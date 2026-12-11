@@ -640,9 +640,6 @@ fn text_block(text: &'static str, cx: &App) -> gpui::Div {
     div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(sharex_ui::rounded_text::rounded_text(text))
 }
 
-/// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
-/// `TextBlock.section-heading`: 15px in the text color.
-/// `TextBlock.path-text`: normal weight, the secondary text color, trimmed with an ellipsis.
 impl Render for MetadataWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
