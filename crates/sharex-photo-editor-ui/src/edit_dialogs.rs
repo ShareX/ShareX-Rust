@@ -133,7 +133,7 @@ impl PhotoEditorWindow {
     /// `FillAsync`: the Fill dialog, then the fill (a colour, a pattern, the history source or Content-Aware Fill)
     /// in the mode and opacity chosen, transparency kept when asked.
     pub(crate) fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(i)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active) else { return };
+        let (Some(handle), Some(i)) = (PhotoEditorWindow::handle(window), self.active) else { return };
         let id = self.docs[i].id;
         let patterns = self.patterns().to_vec();
         let current = self.pattern().or_else(|| patterns.first().cloned());
@@ -293,7 +293,7 @@ impl PhotoEditorWindow {
     /// `StrokeAsync`: width, colour, location and opacity, then a ring along the selection's outline on the active
     /// layer, recorded as "Stroke".
     pub(crate) fn stroke(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(i)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active) else { return };
+        let (Some(handle), Some(i)) = (PhotoEditorWindow::handle(window), self.active) else { return };
         let id = self.docs[i].id;
         if self.docs[i].doc.selection().is_none() {
             return;
@@ -343,7 +343,7 @@ impl PhotoEditorWindow {
     /// `FadeAsync`: the last step's result on the active layer blended back over the layer as it was before it, at
     /// an opacity and in a mode, recorded as "Fade".
     pub(crate) fn fade(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(i)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active) else { return };
+        let (Some(handle), Some(i)) = (PhotoEditorWindow::handle(window), self.active) else { return };
         let id = self.docs[i].id;
         let doc = &self.docs[i].doc;
         let Some(previous) = doc.history().previous().map(|e| e.state().clone()) else { return };
@@ -401,7 +401,7 @@ impl PhotoEditorWindow {
     /// `DefineBrushAsync`: the selected part of the flattened image (or all of it) as a sampled brush preset, named in
     /// a prompt ("Sampled Brush {n}").
     pub(crate) fn define_brush(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(i)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active) else { return };
+        let (Some(handle), Some(i)) = (PhotoEditorWindow::handle(window), self.active) else { return };
         let doc = &self.docs[i].doc;
         let flat = compositor::flatten(doc);
         let bounds = doc.selection_bounds();
@@ -428,7 +428,7 @@ impl PhotoEditorWindow {
     /// `DefinePatternAsync`: the selected part of the flattened image (or all of it, up to 1024 square) as a pattern,
     /// named in a prompt ("Pattern {n}"), which becomes the current one.
     pub(crate) fn define_pattern(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(i)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active) else { return };
+        let (Some(handle), Some(i)) = (PhotoEditorWindow::handle(window), self.active) else { return };
         let id = self.docs[i].id;
         let doc = &self.docs[i].doc;
         if doc.selection().is_none() && (doc.width() > 1024 || doc.height() > 1024) {
@@ -453,7 +453,7 @@ impl PhotoEditorWindow {
     /// in a prompt ("Shape {n}" after the custom shapes there are) and added after the custom shapes for the Custom
     /// Shape tool. The path is the one there when the prompt opened.
     pub(crate) fn define_shape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let Some(handle) = PhotoEditorWindow::handle(window) else { return };
         let Some(doc) = self.active_doc() else { return };
         let path = match doc.active().map(|l| &l.content) {
             Some(sharex_photo_editor::layer::LayerContent::Shape(shape)) => Some(shape.path.clone()),

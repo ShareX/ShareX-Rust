@@ -1029,7 +1029,7 @@ impl PhotoEditorWindow {
         let doc_id = self.docs[i].id;
         let Some(layer) = id.or(self.docs[i].doc.active_layer).and_then(|l| self.docs[i].doc.find_layer(l)) else { return };
         let (layer_id, name) = (layer.id(), layer.name.clone());
-        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let Some(handle) = PhotoEditorWindow::handle(window) else { return };
         crate::dialogs::prompt(
             window.window_handle(),
             tr(title).to_string(),

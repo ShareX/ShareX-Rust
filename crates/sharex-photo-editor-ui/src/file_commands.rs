@@ -66,7 +66,8 @@ fn resume(handle: WindowHandle<PhotoEditorWindow>, cx: &mut gpui::App, f: impl F
 }
 
 impl PhotoEditorWindow {
-    fn handle(window: &Window) -> Option<WindowHandle<PhotoEditorWindow>> {
+    /// The editor window `window` is, when it is one.
+    pub(crate) fn handle(window: &Window) -> Option<WindowHandle<PhotoEditorWindow>> {
         window.window_handle().downcast::<PhotoEditorWindow>()
     }
 

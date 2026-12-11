@@ -614,7 +614,7 @@ impl PhotoEditorWindow {
     fn new_from_capture(&mut self, full_screen: bool, window: &mut Window, cx: &mut Context<Self>) {
         let request = if full_screen { self.services.capture_fullscreen.clone() } else { self.services.capture_region.clone() };
         let Some(request) = request else { return };
-        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let Some(handle) = PhotoEditorWindow::handle(window) else { return };
         window.minimize_window();
         cx.spawn(async move |_, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(250)).await;

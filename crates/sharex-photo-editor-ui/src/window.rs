@@ -764,7 +764,7 @@ impl PhotoEditorWindow {
             let result = self.task_result.take();
             cx.defer(move |cx| done(result, cx));
         }
-        if let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() {
+        if let Some(handle) = PhotoEditorWindow::handle(window) {
             cx.defer(move |cx| crate::window_closed(handle, cx));
         }
         true

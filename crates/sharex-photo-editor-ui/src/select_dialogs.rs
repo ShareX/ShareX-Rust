@@ -177,7 +177,7 @@ impl PhotoEditorWindow {
     /// `SelectAndMask`: the selection refined live (Smooth, Feather, Contrast, Shift Edge) over the Quick Mask while
     /// the dialog is open; OK keeps it as "Select and Mask", Cancel puts the original back.
     pub(crate) fn select_and_mask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let Some(handle) = PhotoEditorWindow::handle(window) else { return };
         // `doc?.Selection == null`: also with no document open (the tools' button shows on the start screen).
         let Some((id, original)) = self.active_doc_id().and_then(|id| Some((id, self.doc_if(id)?.selection().cloned()?))) else {
             return self.show_message(tr(s::EditorCommands_MakeSelectionFirst).to_string(), window, cx);
@@ -241,7 +241,7 @@ impl PhotoEditorWindow {
     /// `ModifyAsync`: an amount (0.5 to 1000 in halves, its box taking the keyboard), then the selection changed off
     /// this thread while the window takes no input, recorded under the command's name.
     pub(crate) fn modify_selection(&mut self, modify: Modify, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(id)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active_doc_id()) else { return };
+        let (Some(handle), Some(id)) = (PhotoEditorWindow::handle(window), self.active_doc_id()) else { return };
         let (name, label, initial) = modify.spec();
         let amount = cell(initial);
         let for_form = amount.clone();
@@ -295,7 +295,7 @@ impl PhotoEditorWindow {
     /// `TransformSelectionAsync`: width and height in percent, an angle and an offset, then the selection drawn
     /// through them, recorded as "Transform Selection".
     pub(crate) fn transform_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(id)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active_doc_id()) else { return };
+        let (Some(handle), Some(id)) = (PhotoEditorWindow::handle(window), self.active_doc_id()) else { return };
         if self.doc_if(id).is_some_and(|d| d.selection().is_none()) {
             return;
         }
@@ -339,7 +339,7 @@ impl PhotoEditorWindow {
     /// `ColorRangeAsync`: what to select (the foreground or a range) and the fuzziness, then the matching pixels of
     /// the image as the selection, recorded as "Color Range".
     pub(crate) fn color_range(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(id)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active_doc_id()) else { return };
+        let (Some(handle), Some(id)) = (PhotoEditorWindow::handle(window), self.active_doc_id()) else { return };
         let foreground = self.foreground;
         let (choice, fuzziness) = (cell(0usize), cell(40.0));
         let values = (choice.clone(), fuzziness.clone());
@@ -393,7 +393,7 @@ impl PhotoEditorWindow {
 
     /// `NewGuideAsync`: an orientation and a position, then the guide, with guides shown, recorded as "New Guide".
     pub(crate) fn new_guide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(_)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active_doc_id()) else { return };
+        let (Some(handle), Some(_)) = (PhotoEditorWindow::handle(window), self.active_doc_id()) else { return };
         let (orientation, position) = (cell(0usize), cell(0.0));
         let values = (orientation.clone(), position.clone());
         dialogs::show(
@@ -429,7 +429,7 @@ impl PhotoEditorWindow {
     /// `GuideLayoutAsync`: columns and rows with a gutter and a margin, then their guides, with guides shown,
     /// recorded as "New Guide Layout".
     pub(crate) fn new_guide_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(_)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active_doc_id()) else { return };
+        let (Some(handle), Some(_)) = (PhotoEditorWindow::handle(window), self.active_doc_id()) else { return };
         let (columns, rows, gutter, margin) = (cell(3), cell(0), cell(0.0), cell(0.0));
         let values = (columns.clone(), rows.clone(), gutter.clone(), margin.clone());
         dialogs::show(

@@ -306,7 +306,7 @@ impl PhotoEditorWindow {
         let button = controls::button_frame(id, title, None)
             .child(swatch)
             .on_click(cx.listener(move |v, _, window, cx| {
-                let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+                let Some(handle) = PhotoEditorWindow::handle(window) else { return };
                 let done = done.clone();
                 let add = crate::color_panels::add_to_swatches(handle);
                 let _ = v;
@@ -424,7 +424,7 @@ impl PhotoEditorWindow {
             }
             self.properties.adjustment_revision = revision;
             if self.properties.adjustment_form.is_none() {
-                let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+                let Some(handle) = PhotoEditorWindow::handle(window) else { return };
                 // `Editor.View?.Composite`: the image as shown.
                 let histograms = self.docs[i].display.composite().map(crate::adjustment_editor::histograms_of);
                 let source = self.docs[i].display.composite().map(|c| Rc::new(c.clone()));
@@ -555,7 +555,7 @@ impl PhotoEditorWindow {
 
     /// Feather... of the mask: a radius prompted for ("5"), the mask blurred by it.
     fn feather_mask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(id)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active_doc_id()) else { return };
+        let (Some(handle), Some(id)) = (PhotoEditorWindow::handle(window), self.active_doc_id()) else { return };
         crate::dialogs::prompt(handle.into(), tr(s::PropertiesPanel_FeatherMask).to_string(), tr(s::PropertiesPanel_RadiusPxColon).to_string(), "5".to_string(), move |text, cx| {
             // `float.TryParse(text, out radius) && radius > 0`.
             let Some(radius) = text.and_then(|t| t.trim().parse::<f32>().ok()).filter(|r| *r > 0.0) else { return };

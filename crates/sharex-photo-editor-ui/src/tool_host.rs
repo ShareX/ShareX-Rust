@@ -730,7 +730,7 @@ impl PhotoEditorWindow {
 
     /// `PromptText`: the editor's prompt, its answer back to the tool.
     fn prompt_tool_text(&mut self, prompt: TextPrompt, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let Some(handle) = PhotoEditorWindow::handle(window) else { return };
         let tool = prompt.tool;
         crate::dialogs::prompt_with(window.window_handle(), prompt.title, prompt.label, prompt.initial, prompt.multiline, move |answer, cx| {
             let _ = handle.update(cx, |v, window, cx| v.with_tools(window, cx, |m, h| m.answer_prompt(h, tool, answer)));

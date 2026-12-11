@@ -313,7 +313,7 @@ impl PhotoEditorWindow {
         let doc = &mut self.docs[i].doc;
         let Some(channel) = doc.channels.get(n) else { return };
         if e.click_count >= 2 {
-            let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+            let Some(handle) = PhotoEditorWindow::handle(window) else { return };
             crate::dialogs::prompt(window.window_handle(), tr(s::ChannelsPanel_ChannelOptions).to_string(), tr(s::EditorCommands_NameColon).to_string(), channel.name.clone(), move |name, cx| {
                 let Some(name) = name.filter(|t| !t.trim().is_empty()) else { return };
                 let _ = handle.update(cx, |v, _, cx| {
@@ -432,7 +432,7 @@ impl PhotoEditorWindow {
         let Some(i) = self.active else { return };
         let doc_id = self.docs[i].id;
         if e.click_count >= 2 {
-            let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+            let Some(handle) = PhotoEditorWindow::handle(window) else { return };
             let offered = tr(s::EditorCommands_PathNumber).replacen("{0}", &(self.docs[i].doc.paths.len() + 1).to_string(), 1);
             crate::dialogs::prompt(window.window_handle(), tr(s::PathsPanel_SavePath).to_string(), tr(s::EditorCommands_NameColon).to_string(), offered, move |name, cx| {
                 let Some(name) = name.filter(|t| !t.trim().is_empty()) else { return };
@@ -457,7 +457,7 @@ impl PhotoEditorWindow {
         let doc_id = self.docs[i].id;
         let Some(name) = self.docs[i].doc.paths.get(n).map(|p| p.name.clone()) else { return };
         if e.click_count >= 2 {
-            let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+            let Some(handle) = PhotoEditorWindow::handle(window) else { return };
             crate::dialogs::prompt(window.window_handle(), tr(s::PathsPanel_RenamePath).to_string(), tr(s::EditorCommands_NameColon).to_string(), name, move |name, cx| {
                 let Some(name) = name.filter(|t| !t.trim().is_empty()) else { return };
                 let _ = handle.update(cx, |v, _, cx| {

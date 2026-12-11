@@ -1483,7 +1483,7 @@ pub(crate) fn filter_for(settings: &AdjustmentSettings) -> crate::preview_sessio
 impl PhotoEditorWindow {
     /// Image > Adjustments > a kind with a dialog (`AdjustmentDialogAsync`).
     pub(crate) fn adjustment_dialog(&mut self, kind: AdjustmentKind, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let Some(handle) = PhotoEditorWindow::handle(window) else { return };
         let Some(doc) = self.active_doc() else { return };
         let name = kind.name().to_string();
         let match_color = if kind == AdjustmentKind::MatchColor { self.match_context(false) } else { None };

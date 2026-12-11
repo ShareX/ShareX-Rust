@@ -283,7 +283,7 @@ impl PhotoEditorWindow {
     /// `LayerStyle`: the active layer's style edited live; OK records "Layer Style" (dropping a style with nothing
     /// on), Cancel puts the style, opacity, fill opacity and blend mode back.
     pub(crate) fn layer_style(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(i)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active) else { return };
+        let (Some(handle), Some(i)) = (PhotoEditorWindow::handle(window), self.active) else { return };
         let doc_id = self.docs[i].id;
         let doc = &mut self.docs[i].doc;
         let Some(layer) = doc.active_mut() else { return };
