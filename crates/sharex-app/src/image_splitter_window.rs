@@ -80,11 +80,6 @@ impl SplitterState {
     }
 }
 
-/// The first dropped path that is a file (`TryGetFiles()?.OfType<IStorageFile>().FirstOrDefault()`).
-pub fn dropped_file(paths: &[PathBuf]) -> Option<&Path> {
-    paths.iter().find(|p| p.is_file()).map(PathBuf::as_path)
-}
-
 /// A number typed in the Columns or Rows box (`NumericUpDown Minimum="1" Maximum="100"`): a number outside 1 to 100,
 /// or text that is not a number, is rejected and the last value stays, as `NumericUpDown` does without
 /// `ClipValueToMinMax`. A fraction is cut to a whole number, as the view model's `(int)` casts do.
@@ -341,7 +336,7 @@ impl Render for ImageSplitterWindow {
             .bg(hsla(p.background_main))
             // `DragDrop.AllowDrop`: the first dropped file becomes the image.
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                if let Some(file) = dropped_file(paths.paths()) {
+                if let Some(file) = crate::drag_drop_upload::dropped_file(paths.paths()) {
                     this.state.set_image_file(file);
                     cx.notify();
                 }
@@ -461,16 +456,5 @@ mod tests {
         assert_eq!(parse_grid_count("NaN"), None);
         assert_eq!(parse_grid_count(""), None);
         assert_eq!(parse_grid_count("abc"), None);
-    }
-
-    #[test]
-    fn the_first_dropped_file_is_used() {
-        let dir = temp_dir("drop");
-        let file = dir.join("b.png");
-        std::fs::write(&file, b"x").unwrap();
-        let paths = vec![dir.clone(), dir.join("missing.png"), file.clone()];
-        assert_eq!(dropped_file(&paths), Some(file.as_path()));
-        assert_eq!(dropped_file(std::slice::from_ref(&dir)), None);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
