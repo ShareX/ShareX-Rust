@@ -673,7 +673,7 @@ impl FormView {
             Control::Check { label, value, focus } => {
                 let (label, checked, value) = (label.clone(), value.get(), value.clone());
                 let view = cx.entity().downgrade();
-                let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+                let palette = crate::controls::editor_palette(cx);
                 // A tab stop with Fluent's focus adorner, toggled by Space or Enter (a click on their release); a
                 // disabled one takes no focus.
                 let check = if enabled {
@@ -739,7 +739,7 @@ impl FormView {
                 // Fluent's `TextBox`: 20 high as the prompt draws it (or the theme's 22), a 1px outline, a 2px accent
                 // one with the keyboard; at 125% and 150% its border, padding and line each rounded.
                 let focused = input.read(cx).focus_handle(cx).is_focused(window);
-                let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
+                let accent = crate::controls::accent_border(cx);
                 let line_height = sharex_ui::Theme::get(cx).line_height;
                 div()
                     .w_full()
@@ -759,7 +759,7 @@ impl FormView {
             Control::TextArea { state, .. } => {
                 // The one-line box's frame, at least 80 high, the lines in its middle.
                 let focused = state.read(cx).focus_handle(cx).is_focused(window);
-                let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
+                let accent = crate::controls::accent_border(cx);
                 div()
                     .w_full()
                     .min_h(controls::up(80.0))

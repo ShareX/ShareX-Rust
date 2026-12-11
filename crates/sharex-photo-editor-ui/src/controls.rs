@@ -107,7 +107,7 @@ pub fn slider(
     on_change: impl Fn(f32, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> impl IntoElement {
-    let p = sharex_theme::photo_editor::palette(&Theme::get(cx).palette);
+    let p = editor_palette(cx);
     let fraction = if max > min { ((value - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
     let (bounds, dragging, dialogs) = (state.bounds.clone(), state.dragging.clone(), state.dialogs.clone());
     let on_change = Rc::new(on_change);
@@ -220,7 +220,7 @@ pub fn slider(
 /// pointer, the accent border while `focus` has it), radius 2, at least 22 high, 5 in from the sides (an extra-small
 /// input inside is 20 high, which with the border makes the 22).
 pub fn field(focus: &FocusHandle, window: &Window, cx: &App) -> gpui::Div {
-    let p = sharex_theme::photo_editor::palette(&Theme::get(cx).palette);
+    let p = editor_palette(cx);
     let focused = focus.is_focused(window);
     div()
         .min_h(up(22.0))
@@ -518,4 +518,14 @@ mod tests {
 /// A document colour as a theme colour, for drawing it in the UI.
 pub(crate) fn color8(c: Color) -> Rgba8 {
     Rgba8 { r: c.r, g: c.g, b: c.b, a: c.a }
+}
+
+/// The editor theme's palette (`PhotoEditorTheme`), derived from the app theme.
+pub(crate) fn editor_palette(cx: &App) -> sharex_theme::Palette {
+    sharex_theme::photo_editor::palette(&Theme::get(cx).palette)
+}
+
+/// The marker color of the rulers, the active tab's top edge and focused fields (`PhotoEditorTheme.AccentBorderBrush`).
+pub(crate) fn accent_border(cx: &App) -> Rgba8 {
+    editor_palette(cx).accent_border
 }

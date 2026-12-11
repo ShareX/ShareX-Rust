@@ -613,7 +613,7 @@ impl ColorPickerView {
         let focus = self.mode_focus[mode as usize].clone();
         let to_focus = focus.clone();
         let checked = self.picker.borrow().mode == mode;
-        let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
+        let accent = crate::controls::accent_border(cx);
         let glyph = div().flex_none().size(px(14.0)).rounded_full().flex().items_center().justify_center().map(|d| {
             if checked { d.bg(hsla(accent)).child(div().size(px(6.0)).rounded_full().bg(hsla(Rgba8::rgb(0x000000)))) } else { d.scaled_border(1.0).border_color(hsla(c::TEXT_DIM)) }
         });

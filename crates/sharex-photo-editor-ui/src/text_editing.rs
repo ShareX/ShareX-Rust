@@ -450,7 +450,7 @@ impl PhotoEditorWindow {
         let placed = placed_at(editor.placed.get(), (view.zoom, origin.0, origin.1), &place);
         editor.placed.set(Some(placed));
         (place.left, place.top) = (placed.left, placed.top);
-        let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
+        let accent = crate::controls::accent_border(cx);
         let (bold, italic, family, align) = (text.bold || text.faux_bold, text.italic || text.faux_italic, text.font_family.clone(), text.alignment);
         // With the keyboard, the box takes the theme's focused `TextBox` look over its own (measured on the reference:
         // the field fill, a 2px accent border); without it, its own: transparent inline or dark below the text, a 1px

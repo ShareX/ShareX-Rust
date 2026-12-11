@@ -830,7 +830,7 @@ impl PhotoEditorWindow {
             DropPosition::Below => top + h - 1.0,
             DropPosition::Inside => top + h / 2.0,
         };
-        let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
+        let accent = crate::controls::accent_border(cx);
         Some(div().absolute().left_0().top(px(y)).w(b.size.width).h(px(2.0)).bg(hsla(accent)).into_any_element())
     }
 

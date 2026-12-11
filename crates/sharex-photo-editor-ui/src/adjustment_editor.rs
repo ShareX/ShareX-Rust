@@ -1131,7 +1131,7 @@ fn replace_color_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSett
         let (settings, mode, update, editor, focus) = (settings.clone(), mode.clone(), update.clone(), host.editor, focus.clone());
         form.full(move |_, _, cx| {
             let current = mode.get();
-            let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+            let palette = crate::controls::editor_palette(cx);
             let tool = |id: &'static str, tip: Key, suffix: Option<&'static str>, this: SampleMode, cx: &mut Context<FormView>| {
                 let mode = mode.clone();
                 // `Button.icon`: the 16 px eyedropper (and its sign) with 4 around it, the checked one filled.
@@ -1236,7 +1236,7 @@ fn replace_color_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSett
                 }));
             let radio = |id: &'static str, label: Key, on: bool, image: bool, cx: &mut Context<FormView>| {
                 let (show_image, refresh) = (show_image.clone(), refresh.clone());
-                let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+                let palette = crate::controls::editor_palette(cx);
                 let accent = palette.accent_border;
                 let glyph = div().flex_none().size(px(14.0)).rounded_full().flex().items_center().justify_center().map(|d| {
                     if on { d.bg(hsla(accent)).child(div().size(px(6.0)).rounded_full().bg(gpui::black())) } else { d.scaled_border(1.0).border_color(hsla(sharex_theme::Rgba8::rgb(0x8A8A8A))) }

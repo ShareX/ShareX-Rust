@@ -365,7 +365,7 @@ impl Render for PromptForm {
                 }),
             }
         }
-        let accent = sharex_theme::photo_editor::palette(&Theme::get(cx).palette).accent_border;
+        let accent = crate::controls::accent_border(cx);
         if let Some(area) = &self.area {
             // `MinHeight = 100`, wrapping, the lines in the box's middle (ShareX's `TextBox`).
             let focused = gpui::Focusable::focus_handle(area.read(cx), cx).is_focused(window);

@@ -151,7 +151,7 @@ impl GradientEditorView {
                 let _ = view.update(cx, |v, cx| v.choose(i, window, cx));
             })
         });
-        let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+        let palette = crate::controls::editor_palette(cx);
         let count = self.presets.len();
         div()
             .id("pe-gradient-presets")
@@ -205,7 +205,7 @@ impl GradientEditorView {
         while self.stop_focus.len() < stops.len() {
             self.stop_focus.push((cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true)));
         }
-        let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+        let palette = crate::controls::editor_palette(cx);
         let can_delete = stops.len() > 2;
         let mut rows = Vec::new();
         for (i, stop) in stops.iter().enumerate() {
@@ -280,7 +280,7 @@ impl Render for GradientEditorView {
         let list = self.preset_list(cx);
         let rows = self.stop_rows(window, cx);
         let gradient = self.gradient.clone();
-        let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+        let palette = crate::controls::editor_palette(cx);
         let add = controls::button("pe-gradient-add-stop", tr(s::GradientEditorDialog_AddStop), None).track_focus(&self.add_focus).on_click(cx.listener(move |v, _, _, cx| {
             // `new GradientStop(0.5f, gradient.Sample(0.5f))` at the end of the list.
             let mut g = gradient.borrow_mut();

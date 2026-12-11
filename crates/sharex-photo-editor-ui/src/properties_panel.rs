@@ -842,7 +842,7 @@ impl PhotoEditorWindow {
             let text = content.to_string();
             state.set_text(text, window, cx);
         }
-        let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
+        let accent = crate::controls::accent_border(cx);
         let inset = gpui::component::Size::XSmall.input_px();
         let room = move || sharex_ui::text_menu::beside_text(div().flex_1().flex_basis(px(0.0)).mx(inset).cursor_text());
         let c = sharex_theme::photo_editor::colors::FIELD;

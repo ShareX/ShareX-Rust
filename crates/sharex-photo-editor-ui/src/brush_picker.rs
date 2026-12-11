@@ -245,7 +245,7 @@ impl PhotoEditorWindow {
             rows.push(self.brush_row(which, labels[which], label_width, values[which], window, cx));
         }
         let scale = window.scale_factor();
-        let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+        let palette = crate::controls::editor_palette(cx);
         let presets: Vec<BrushPreset> = self.brush_presets.clone();
         let cells: Vec<AnyElement> = presets
             .into_iter()

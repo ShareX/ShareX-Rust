@@ -790,7 +790,7 @@ impl PhotoEditorWindow {
         let open = self.open_menu.clone();
         let keys = &self.menu_keys.keys;
         let underlines = keys.underlines();
-        let focus_colors = sharex_ui::focus::focus_colors(&sharex_theme::photo_editor::palette(&Theme::get(cx).palette));
+        let focus_colors = sharex_ui::focus::focus_colors(&crate::controls::editor_palette(cx));
         let looks: Vec<(crate::menu_keys::Look, bool)> =
             (0..crate::commands::MENU_HEADERS.len()).map(|i| (keys.look(i), keys.focus() == crate::menu_keys::Focus::Header(i) && keys.submenu().is_none())).collect();
         let headers = looks.into_iter().enumerate().map(|(i, (look, keyboard))| {
@@ -960,7 +960,7 @@ impl PhotoEditorWindow {
     fn busy_overlay(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let scale = window.scale_factor();
         let top = sharex_ui::layout_round::center(f32::from(sharex_ui::own_frame::content_size(window).height), 33.0, scale);
-        let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent;
+        let accent = crate::controls::editor_palette(cx).accent;
         let progress = f32::from_bits(self.tools.busy_progress.load(std::sync::atomic::Ordering::Relaxed)).clamp(0.0, 1.0);
         div()
             .id("pe-busy-blocker")
@@ -1085,11 +1085,6 @@ fn toolbar_width(two_columns: bool) -> f32 {
     if two_columns { m::TOOLBAR_BUTTON_WIDTH * 2.0 + 8.0 } else { (m::TOOLBAR_BUTTON_WIDTH + 6.0).max(COLOR_WIDGET_WIDTH + 2.0) }
 }
 
-/// The marker color of the rulers and the active tab's top edge (`PhotoEditorTheme.AccentBorderBrush`).
-fn accent_border(cx: &App) -> Rgba8 {
-    sharex_theme::photo_editor::palette(&Theme::get(cx).palette).accent_border
-}
-
 /// `EditorSettings.ParseColor(GuideColor, (0, 200, 255))`: `#AARRGGBB` or `#RRGGBB`.
 fn guide_color(text: &str) -> Rgba8 {
     match sharex_photo_editor::Color::parse_hex(text) {
@@ -1174,7 +1169,7 @@ impl PhotoEditorWindow {
         let (overlay, outline) = self.tool_overlay(window, cx);
         let cursor = self.tool_cursor(outline);
         // `OverlayContext.AccentBrush` is the ShareX accent (`ShareX.Color.Accent.Start`), its labels `AccentTextBrush`.
-        let palette = sharex_theme::photo_editor::palette(&Theme::get(cx).palette);
+        let palette = crate::controls::editor_palette(cx);
         let accent = palette.accent_start;
         let item_options = crate::doc_items::ItemOptions {
             show_slices: self.settings.show_slices,
@@ -1204,7 +1199,7 @@ impl PhotoEditorWindow {
             overlay,
             accent,
         });
-        let marker = accent_border(cx);
+        let marker = crate::controls::accent_border(cx);
         let ruler = |horizontal: bool| {
             entry.map(|e| RulerFrame { view: e.view.clone(), horizontal, canvas_offset: 0.0, pointer: self.last_doc_point, marker })
         };
@@ -1252,7 +1247,7 @@ impl PhotoEditorWindow {
 
     /// `RefreshTabs`: the active tab joins the canvas area, the others sit on the darker strip.
     fn tabs(&mut self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let accent = accent_border(cx);
+        let accent = crate::controls::accent_border(cx);
         let mut out = Vec::new();
         for (i, entry) in self.docs.iter().enumerate() {
             let active = self.active == Some(i);
