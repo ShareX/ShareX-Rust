@@ -7,14 +7,14 @@
 
 use crate::hdr::{self, CorrectedOutput, HdrFormat, HdrFrame, Rotation};
 use crate::PixelRect;
+use super::display_names::{active_paths, source_gdi_name};
+use super::from_wide;
 use anyhow::{anyhow, Context, Result};
 use image::RgbaImage;
 use std::ffi::c_void;
 use windows::core::{interface, Interface, GUID, HRESULT};
 use windows::Win32::Devices::Display::{
-    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig, DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
-    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
-    DISPLAYCONFIG_SDR_WHITE_LEVEL, DISPLAYCONFIG_SOURCE_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS,
+    DisplayConfigGetDeviceInfo, DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_SDR_WHITE_LEVEL,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
 use windows::Win32::Graphics::Direct3D11::{
@@ -194,7 +194,7 @@ fn capture_output(output: &IDXGIOutput, desc: &DXGI_OUTPUT_DESC1, device: &ID3D1
     let data = unsafe { std::slice::from_raw_parts(mapped.pData as *const u8, pitch * height as usize) };
     let hdr_frame = HdrFrame { data, pitch, width, height, format };
     let converted = if hdr_frame.is_complete() {
-        let white = sdr_white_scale(&wide_name(&desc.DeviceName));
+        let white = sdr_white_scale(&from_wide(&desc.DeviceName));
         let (tone_mapped, reference) = match wic_tone_map(&hdr_frame) {
             Ok(tone) => (tone, Some(hdr::convert_to_sdr_reference(&hdr_frame, white))),
             Err(e) => {
@@ -257,26 +257,8 @@ fn wic_tone_map(frame: &HdrFrame) -> Result<RgbaImage> {
 
 /// `DisplayConfigHelper.GetSdrWhiteScale`: the display's SDR content brightness over 80 nits, or 1.
 fn sdr_white_scale(gdi_device_name: &str) -> f32 {
-    let (mut paths_n, mut modes_n) = (0u32, 0u32);
-    if unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths_n, &mut modes_n) }.0 != 0 {
-        return 1.0;
-    }
-    let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); paths_n as usize];
-    let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); modes_n as usize];
-    if unsafe { QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut paths_n, paths.as_mut_ptr(), &mut modes_n, modes.as_mut_ptr(), None) }.0 != 0 {
-        return 1.0;
-    }
-    for path in &paths[..paths_n as usize] {
-        let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
-            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-                size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
-                adapterId: path.sourceInfo.adapterId,
-                id: path.sourceInfo.id,
-            },
-            viewGdiDeviceName: [0; 32],
-        };
-        if unsafe { DisplayConfigGetDeviceInfo(&mut source.header) } != 0 || !wide_name(&source.viewGdiDeviceName).eq_ignore_ascii_case(gdi_device_name) {
+    for path in &active_paths() {
+        if !source_gdi_name(path).is_some_and(|name| name.eq_ignore_ascii_case(gdi_device_name)) {
             continue;
         }
         let mut white = DISPLAYCONFIG_SDR_WHITE_LEVEL {
@@ -293,11 +275,6 @@ fn sdr_white_scale(gdi_device_name: &str) -> f32 {
         }
     }
     1.0
-}
-
-fn wide_name(buf: &[u16]) -> String {
-    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    String::from_utf16_lossy(&buf[..end])
 }
 
 /// Per-monitor (v2) DPI awareness on this thread, the previous one back when dropped.

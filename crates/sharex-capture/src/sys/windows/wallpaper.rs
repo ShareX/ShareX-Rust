@@ -1,6 +1,7 @@
 //! The desktop wallpaper's file (`WindowsDesktopWallpaperService`): `SPI_GETDESKWALLPAPER`, or the path in the
 //! `TranscodedImageCache` registry value when that gives none.
 
+use super::{from_wide, wide};
 use std::path::PathBuf;
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_BINARY};
 use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETDESKWALLPAPER};
@@ -10,7 +11,7 @@ pub fn desktop_wallpaper() -> Option<PathBuf> {
     // SAFETY: the buffer is as long as the size passed.
     let ok = unsafe { SystemParametersInfoW(SPI_GETDESKWALLPAPER, buffer.len() as u32, buffer.as_mut_ptr().cast(), 0) } != 0;
     if ok {
-        let path = String::from_utf16_lossy(&buffer[..buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len())]);
+        let path = from_wide(&buffer);
         if !path.trim().is_empty() {
             let path = PathBuf::from(path.trim());
             return path.is_file().then_some(path);
@@ -20,8 +21,7 @@ pub fn desktop_wallpaper() -> Option<PathBuf> {
 }
 
 fn transcoded_image_cache() -> Option<Vec<u8>> {
-    let key: Vec<u16> = "Control Panel\\Desktop\0".encode_utf16().collect();
-    let value: Vec<u16> = "TranscodedImageCache\0".encode_utf16().collect();
+    let (key, value) = (wide("Control Panel\\Desktop"), wide("TranscodedImageCache"));
     let mut size = 0u32;
     // SAFETY: the first call only asks for the size; the second fills a buffer of that size.
     unsafe {
