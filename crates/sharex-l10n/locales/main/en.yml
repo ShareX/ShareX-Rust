@@ -336,6 +336,18 @@ main:
   CustomUploaderSettingsWindow_ConfirmationTitle: "ShareX - Confirmation"
   CustomUploaderSettingsWindow_CreateOrImport: "Create a custom uploader or import an .sxcu file."
   CustomUploaderSettingsWindow_CustomUploaderFileType: "ShareX custom uploader"
+  # Tag in the Overview's Capabilities card: this uploader is the default for that kind of upload.
+  CustomUploaderSettingsWindow_Default: "Default"
+  # Status line after a custom uploader is made the default for one kind of upload. {0} is the kind
+  # (CustomUploaderSettingsWindow_ImageUploader and the like), {1} the uploader's name.
+  CustomUploaderSettingsWindow_DefaultChanged: "{0}: {1} is now the default."
+  # Tooltip and accessible description of the icons on an uploader in the library. {0} is a comma-separated list of
+  # kinds (CustomUploaderSettingsWindow_ImageUploader and the like).
+  CustomUploaderSettingsWindow_DefaultFor: "Default for: {0}"
+  # Title of the panel opened from the button beside the library's title, and that button's tooltip.
+  CustomUploaderSettingsWindow_DefaultUploaders: "Default uploaders"
+  # The line under the Default uploaders panel's title.
+  CustomUploaderSettingsWindow_DefaultUploadersDescription: "The custom uploader each kind of upload uses when its destination is a custom uploader. A hotkey can choose another one in its task settings."
   CustomUploaderSettingsWindow_DeletionURL: "Deletion URL"
   CustomUploaderSettingsWindow_DestinationRequired: "At least one destination type must be selected before exporting."
   CustomUploaderSettingsWindow_DisplayOutputText: "Display output text"
@@ -391,6 +403,8 @@ main:
   CustomUploaderSettingsWindow_SearchUploaders: "Search uploaders"
   CustomUploaderSettingsWindow_SelectToExport: "Select a custom uploader to export."
   CustomUploaderSettingsWindow_SelectUploaderToEdit: "Select an uploader to edit"
+  # Button beside a ticked kind in the Overview's Capabilities card: makes this uploader that kind's default.
+  CustomUploaderSettingsWindow_SetAsDefault: "Set as default"
   CustomUploaderSettingsWindow_Test: "Test"
   CustomUploaderSettingsWindow_TestCancelled: "Test cancelled."
   CustomUploaderSettingsWindow_TestCompleted: "Test completed."
