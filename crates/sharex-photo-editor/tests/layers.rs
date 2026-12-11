@@ -12,16 +12,12 @@ use sharex_photo_editor::font::Font;
 use sharex_photo_editor::geometry::{Point, Size};
 use sharex_photo_editor::tiny_skia::Pixmap;
 use sharex_photo_editor::{
-    Color, FillType, Layer, LayerBlendMode, Matrix, NamedPath, PathAnchor, PhotoDocument, PointI, Rect, ShapeContent, StrokeCap, StrokeJoin, StrokePosition, SubPath, Surface,
+    Color, FillType, Layer, LayerBlendMode, Matrix, NamedPath, PathAnchor, PhotoDocument, PointI, ShapeContent, StrokeCap, StrokeJoin, StrokePosition, SubPath, Surface,
     TextAlignment, TextAntiAlias, TextContent, VectorPath, compositor,
 };
 
 fn pt(x: f32, y: f32) -> Point {
     Point::new(x, y)
-}
-
-fn f(v: f32) -> String {
-    v.to_string()
 }
 
 fn doc_sized(w: i32, h: i32, layers: Vec<Layer>) -> PhotoDocument {
@@ -290,10 +286,6 @@ pub fn text_layers() -> Vec<(&'static str, TextContent)> {
             }),
         ),
     ]
-}
-
-fn r(v: Rect) -> String {
-    format!("{},{},{},{}", f(v.left), f(v.top), f(v.right), f(v.bottom))
 }
 
 fn produce_text_layout() -> String {
@@ -664,11 +656,6 @@ fn freetype_version_tolerance(name: &str, version: (u32, u32, u32)) -> Option<(u
         }),
         _ => Some((u8::MAX, usize::MAX)),
     }
-}
-
-/// Whether this system draws glyph masks as C#'s Skia does (DirectWrite on Windows).
-fn glyph_masks_available() -> bool {
-    cfg!(windows)
 }
 
 /// The cases where DirectWrite's mask for a glyph differs from one C# run to the next, even with each case drawn in a

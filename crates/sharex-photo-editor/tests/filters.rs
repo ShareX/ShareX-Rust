@@ -22,15 +22,6 @@ fn context() -> FilterContext {
     FilterContext { foreground: Color::rgb(20, 40, 200), background: Color::rgba(250, 240, 210, 230), seed: 7 }
 }
 
-fn float(token: &str) -> f32 {
-    f32::from_bits(u32::from_str_radix(token.strip_prefix('f').expect("a float"), 16).unwrap())
-}
-
-fn color_of(token: &str) -> Color {
-    let c: Vec<u8> = token.split(':').map(|v| v.parse().unwrap()).collect();
-    Color::rgba(c[0], c[1], c[2], c[3])
-}
-
 fn values_of(field: &str) -> FilterValues {
     field
         .split(',')

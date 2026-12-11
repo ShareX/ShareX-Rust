@@ -19,15 +19,6 @@ use sharex_photo_editor::{
 
 const WEIGHTED_AREA: RectI = RectI::new(3, 2, 13, 15);
 
-fn float(token: &str) -> f32 {
-    f32::from_bits(u32::from_str_radix(token.strip_prefix('f').expect("a float"), 16).unwrap())
-}
-
-fn color_of(token: &str) -> Color {
-    let c: Vec<u8> = token.split(':').map(|v| v.parse().unwrap()).collect();
-    Color::rgba(c[0], c[1], c[2], c[3])
-}
-
 fn colors(field: &str) -> Vec<Color> {
     if field.is_empty() { Vec::new() } else { field.split(',').map(color_of).collect() }
 }

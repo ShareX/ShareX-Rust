@@ -7,7 +7,7 @@ use std::fmt::Write;
 use std::path::Path;
 
 use sharex_photo_editor::tiny_skia::Pixmap;
-use sharex_photo_editor::{Color, Layer, LayerContent, Mask, PhotoDocument, PointI, Surface, color};
+use sharex_photo_editor::{Color, Layer, LayerContent, Mask, PhotoDocument, Point, PointI, Rect, Surface, color};
 
 pub mod project_doc;
 
@@ -178,6 +178,35 @@ pub fn compare_all(golden: &str, produced: &HashMap<String, Pixmap>, tolerance: 
     }
     println!("{golden}: {exact} exact, {within} within tolerance\n{report}");
     assert!(failures.is_empty(), "{golden}:\n{}", failures.join("\n"));
+}
+
+/// A float as C# prints it in the dumps.
+pub fn f(v: f32) -> String {
+    v.to_string()
+}
+
+pub fn p(v: Point) -> String {
+    format!("{},{}", f(v.x), f(v.y))
+}
+
+pub fn r(v: Rect) -> String {
+    format!("{},{},{},{}", f(v.left), f(v.top), f(v.right), f(v.bottom))
+}
+
+/// A float written as its bits (`f` and eight hex digits), as [`bits`] writes it.
+pub fn float(token: &str) -> f32 {
+    f32::from_bits(u32::from_str_radix(token.strip_prefix('f').expect("a float"), 16).unwrap())
+}
+
+/// A color written as `r:g:b:a`.
+pub fn color_of(token: &str) -> Color {
+    let c: Vec<u8> = token.split(':').map(|v| v.parse().unwrap()).collect();
+    Color::rgba(c[0], c[1], c[2], c[3])
+}
+
+/// Whether this platform rasterizes glyph masks as the C# goldens did.
+pub fn glyph_masks_available() -> bool {
+    cfg!(windows)
 }
 
 pub fn b(v: bool) -> &'static str {

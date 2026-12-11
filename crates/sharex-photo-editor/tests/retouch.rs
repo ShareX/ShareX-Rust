@@ -60,10 +60,6 @@ fn eyes(x: i32, y: i32) -> u32 {
     0xFFE0B090
 }
 
-fn float(token: &str) -> f32 {
-    f32::from_bits(u32::from_str_radix(token.strip_prefix('f').expect("a float"), 16).unwrap())
-}
-
 /// The gradient C# printed on a `gradient…` line.
 fn csharp_gradient(text: &str, label: &str) -> Vec<f32> {
     let line = text.lines().find(|l| l.split(' ').next() == Some(label)).unwrap_or_else(|| panic!("no {label}"));

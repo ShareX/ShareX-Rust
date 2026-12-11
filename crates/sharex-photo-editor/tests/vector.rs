@@ -3,52 +3,14 @@
 
 mod common;
 
+use common::project_doc::{dump_path, sample_path};
 use common::*;
 use sharex_photo_editor::geometry::Point;
 use sharex_photo_editor::tiny_skia::PathBuilder;
-use sharex_photo_editor::{FillType, Matrix, PathAnchor, Rect, SubPath, VectorPath};
-
-fn f(v: f32) -> String {
-    v.to_string()
-}
-
-fn p(v: Point) -> String {
-    format!("{},{}", f(v.x), f(v.y))
-}
-
-fn r(v: Rect) -> String {
-    format!("{},{},{},{}", f(v.left), f(v.top), f(v.right), f(v.bottom))
-}
-
-fn b(v: bool) -> &'static str {
-    if v { "1" } else { "0" }
-}
-
-pub fn dump_path(path: &VectorPath) -> String {
-    let mut s = format!("fill={} subs={}\n", path.fill_type.id(), path.sub_paths.len());
-    for sub in &path.sub_paths {
-        s += &format!("  closed={}", b(sub.closed));
-        for a in &sub.anchors {
-            s += &format!(" [{} {} {} {}]", p(a.point), p(a.r#in), p(a.out), b(a.smooth));
-        }
-        s += "\n";
-    }
-    s
-}
+use sharex_photo_editor::{FillType, Matrix, VectorPath};
 
 fn pt(x: f32, y: f32) -> Point {
     Point::new(x, y)
-}
-
-pub fn sample_path() -> VectorPath {
-    let a = SubPath::new(vec![
-            PathAnchor::corner(pt(2.0, 3.0)),
-            PathAnchor::new(pt(20.0, 4.0), pt(16.0, 1.0), pt(24.0, 8.0), true),
-            PathAnchor::corner(pt(18.0, 22.0)),
-            PathAnchor::new(pt(5.0, 19.0), pt(9.0, 23.0), pt(5.0, 19.0), false),
-        ], true);
-    let b = SubPath::new(vec![PathAnchor::corner(pt(26.0, 26.0)), PathAnchor::new(pt(30.0, 12.0), pt(31.0, 20.0), pt(29.0, 6.0), true)], false);
-    VectorPath { sub_paths: vec![a, b], fill_type: FillType::Winding }
 }
 
 fn produce() -> String {
