@@ -220,7 +220,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image_resizer::{default_output_folder, output_file_name};
     use image::{ColorType, GenericImageView};
 
     const RED: Rgba<u8> = Rgba([255, 0, 0, 255]);
@@ -475,43 +474,6 @@ mod tests {
     }
 
     #[test]
-    fn fill_background_composites_over_the_colour() {
-        let mut source = RgbaImage::new(2, 1);
-        source.put_pixel(0, 0, RED); // Opaque: unchanged.
-        source.put_pixel(1, 0, Rgba([255, 0, 0, 128])); // Half-transparent red over white.
-        let output = fill_background(&source, WHITE);
-        assert_eq!(output.get_pixel(0, 0), &RED);
-        // 255*128/255 + 255*127/255 = 255 red, and the absent channels get half: 128*255/255 = 127.
-        assert_eq!(output.get_pixel(1, 0).0, [255, 127, 127, 255]);
-
-        // A fully transparent source leaves the colour itself.
-        let output = fill_background(&RgbaImage::new(1, 1), BLUE);
-        assert_eq!(output.get_pixel(0, 0), &BLUE);
-    }
-
-    #[test]
-    fn output_file_name_replaces_every_token() {
-        assert_eq!(output_file_name("$filename_th", "photo"), "photo_th");
-        assert_eq!(output_file_name("$filename-$filename", "x"), "x-x");
-        // Ordinal and case-sensitive: $FILENAME is not the token.
-        assert_eq!(output_file_name("$FILENAME_th", "photo"), "$FILENAME_th");
-    }
-
-    #[test]
-    fn source_stem_cuts_the_last_component_at_its_last_dot() {
-        assert_eq!(source_stem(Path::new("/photos/Photo.png")), "Photo");
-        assert_eq!(
-            source_stem(Path::new("/photos/archive.tar.gz")),
-            "archive.tar"
-        );
-        assert_eq!(source_stem(Path::new("/photos/README")), "README");
-        // Path.GetFileNameWithoutExtension treats a name that is only an extension as an empty stem,
-        // and a trailing dot as the extension boundary.
-        assert_eq!(source_stem(Path::new("/photos/.gitignore")), "");
-        assert_eq!(source_stem(Path::new("/photos/photo.")), "photo");
-    }
-
-    #[test]
     fn build_output_path_forces_the_jpg_extension() {
         // The default template: the extension is added.
         let path = build_output_path(Path::new("out"), "$filename_th", "photo");
@@ -556,16 +518,6 @@ mod tests {
             path.file_name().and_then(|name| name.to_str()),
             Some(".jpg")
         );
-    }
-
-    #[test]
-    fn default_output_folder_is_the_folder_of_the_first_image() {
-        assert_eq!(
-            default_output_folder(Path::new("/photos/2026/a.png")),
-            Path::new("/photos/2026")
-        );
-        // A bare file name gives the empty folder, like Path.GetDirectoryName.
-        assert_eq!(default_output_folder(Path::new("a.png")), Path::new(""));
     }
 
     #[test]

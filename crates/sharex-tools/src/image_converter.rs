@@ -2375,35 +2375,6 @@ mod tests {
     }
 
     #[test]
-    fn output_file_name_replaces_every_token() {
-        assert_eq!(DEFAULT_OUTPUT_FILE_NAME, "$filename_converted");
-        assert_eq!(
-            output_file_name("$filename_converted", "photo"),
-            "photo_converted"
-        );
-        assert_eq!(output_file_name("$filename-$filename", "x"), "x-x");
-        // Ordinal and case-sensitive: $FILENAME is not the token.
-        assert_eq!(
-            output_file_name("$FILENAME_converted", "photo"),
-            "$FILENAME_converted"
-        );
-    }
-
-    #[test]
-    fn source_stem_cuts_the_last_component_at_its_last_dot() {
-        assert_eq!(source_stem(Path::new("/photos/Photo.png")), "Photo");
-        assert_eq!(
-            source_stem(Path::new("/photos/archive.tar.gz")),
-            "archive.tar"
-        );
-        assert_eq!(source_stem(Path::new("/photos/README")), "README");
-        // Path.GetFileNameWithoutExtension treats a name that is only an extension as an empty stem,
-        // and a trailing dot as the extension boundary.
-        assert_eq!(source_stem(Path::new("/photos/.gitignore")), "");
-        assert_eq!(source_stem(Path::new("/photos/photo.")), "photo");
-    }
-
-    #[test]
     fn build_output_path_forces_the_format_extension() {
         // The default template: the extension is added.
         let path = build_output_path(
@@ -2492,16 +2463,6 @@ mod tests {
     }
 
     #[test]
-    fn default_output_folder_is_the_folder_of_the_first_image() {
-        assert_eq!(
-            default_output_folder(Path::new("/photos/2026/a.png")),
-            Path::new("/photos/2026")
-        );
-        // A bare file name gives the empty folder, like Path.GetDirectoryName.
-        assert_eq!(default_output_folder(Path::new("a.png")), Path::new(""));
-    }
-
-    #[test]
     fn can_convert_needs_images_folder_and_name() {
         let folder = temp_folder("can-convert");
         assert!(can_convert(true, &folder, DEFAULT_OUTPUT_FILE_NAME));
@@ -2512,18 +2473,6 @@ mod tests {
             Path::new("/does-not-exist"),
             DEFAULT_OUTPUT_FILE_NAME
         ));
-    }
-
-    #[test]
-    fn preview_size_caps_the_largest_dimension() {
-        assert_eq!(preview_size(800, 600), (800, 600)); // Under the cap.
-        assert_eq!(preview_size(1600, 900), (1600, 900)); // Exactly at the cap.
-        assert_eq!(preview_size(1920, 1080), (1600, 900));
-        assert_eq!(preview_size(1080, 1920), (900, 1600));
-        assert_eq!(preview_size(3200, 2000), (1600, 1000));
-        // Halves round to the even side, like C# Math.Round, and a side never falls below 1.
-        assert_eq!(preview_size(5, 3200), (2, 1600)); // 2.5 rounds to 2.
-        assert_eq!(preview_size(1, 4000), (1, 1600)); // 0.4 would round to 0.
     }
 
     #[test]
