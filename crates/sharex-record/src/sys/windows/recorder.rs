@@ -348,9 +348,7 @@ fn run_worker(
         };
 
         let (targets, width, height) = get_capture_targets(&options)?;
-        if let Some(parent) = options.output_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
+        if let Some(parent) = crate::parent_dir(&options.output_path) {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating output directory {}", parent.display()))?;
         }

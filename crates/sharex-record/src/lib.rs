@@ -283,6 +283,16 @@ impl RecordingOptions {
     }
 }
 
+/// The folder `path` goes in, when it names one (a bare file name has none).
+pub(crate) fn parent_dir(path: &Path) -> Option<&Path> {
+    path.parent().filter(|parent| !parent.as_os_str().is_empty())
+}
+
+/// Creates the folder `path` goes in, when it names one.
+pub(crate) fn create_parent_dir(path: &Path) -> std::io::Result<()> {
+    parent_dir(path).map_or(Ok(()), std::fs::create_dir_all)
+}
+
 fn has_extension(path: &Path, expected: &str) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -654,11 +664,7 @@ impl RecorderBackend for FakeRecorder {
         }
 
         if self.write_output_file {
-            if let Some(parent) = self.options.output_path.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent)?;
-            }
+            crate::create_parent_dir(&self.options.output_path)?;
             std::fs::write(&self.options.output_path, b"SHAREX_FAKE_RECORDING")?;
         }
 

@@ -1672,11 +1672,7 @@ pub fn concat_videos(
     if input_files.is_empty() {
         bail!("At least one input segment is required for concatenation.");
     }
-    if let Some(parent) = output_file.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
+    crate::create_parent_dir(output_file)?;
 
     let list_file = PathBuf::from(format!("{}.concat.txt", output_file.display()));
     let contents = format_concat_list(input_files)?;
@@ -1756,11 +1752,7 @@ pub fn encode_two_pass_gif(
     callbacks: &RecorderCallbacks,
     abort_flag: Option<&AtomicBool>,
 ) -> Result<()> {
-    if let Some(parent) = output.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
+    crate::create_parent_dir(output)?;
     let args = build_two_pass_gif_args(input, output, ffmpeg);
     let _ = run_ffmpeg_to_completion(
         ffmpeg_path,
@@ -1786,11 +1778,7 @@ pub fn encode_two_pass_video(
     abort_flag: Option<&AtomicBool>,
 ) -> Result<PathBuf> {
     let resolved_output = with_extension(output, ffmpeg.extension());
-    if let Some(parent) = resolved_output.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
+    crate::create_parent_dir(&resolved_output)?;
     let cmd = FfmpegCommandOptions {
         is_recording: false,
         is_lossless: false,
@@ -2404,11 +2392,7 @@ impl Drop for FfmpegRecorder {
 impl RecorderBackend for FfmpegRecorder {
     fn prepare(&mut self) -> Result<()> {
         validate_ffmpeg_recording(&self.options, &self.ffmpeg)?;
-        if let Some(parent) = self.options.output_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
+        crate::create_parent_dir(&self.options.output_path)?;
         // Opened before the countdown: the portal asks which screen to share here.
         if self.frame_source.is_none()
             && let Some(open) = self.frame_source_opener
