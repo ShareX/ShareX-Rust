@@ -1,6 +1,7 @@
 //! The Hotkey settings window (`HotkeySettingsWindow.axaml`): one row per hotkey with its task (picked from a
 //! menu grouped by category), an edit button, the hotkey (click, then press the keys) and its registration state.
 
+use sharex_ui::border::DockedTopToolbar as _;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
@@ -465,14 +466,7 @@ impl Render for HotkeySettingsWindow {
         // Toolbar: `Border.tool-panel.docked-top-toolbar` (padding 8, border 1,0,1,1, radius 0,0,4,4, spacing 6).
         let widths = window.use_keyed_state("hotkey-settings-toolbar", cx, |_, _| sharex_ui::layout_round::Measured::default()).read(cx).clone();
         let toolbar = div()
-            .p(px(8.0))
-            .bg(hsla(p.background_panel))
-            .scaled_border_l(1.0)
-            .scaled_border_r(1.0)
-            .scaled_border_b(1.0)
-            .border_color(hsla(p.border))
-            .rounded_bl(px(4.0))
-            .rounded_br(px(4.0))
+            .docked_top_toolbar(&p)
             .flex()
             .when(toolbar_wraps, |d| d.flex_wrap())
             .gap(px(6.0))

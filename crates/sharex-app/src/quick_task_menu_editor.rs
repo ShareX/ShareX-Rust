@@ -6,6 +6,7 @@
 //! open one to the front. Escape closes the topmost of the reset question, the item editor and the window; Delete
 //! removes the selected preset; a double click edits it.
 
+use sharex_ui::border::DockedTopToolbar as _;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use crate::actions_toolbar_editor::{move_item, remove_at, toolbar_button};
@@ -589,14 +590,7 @@ impl Render for QuickTaskMenuEditor {
         // `Border.tool-panel.docked-top-toolbar`: padding 8, border 1,0,1,1, radius 0,0,4,4, column spacing 6.
         let widths = window.use_keyed_state("quick-task-menu-editor-toolbar", cx, |_, _| sharex_ui::layout_round::Measured::default()).read(cx).clone();
         let toolbar = div()
-            .p(px(8.0))
-            .bg(hsla(p.background_panel))
-            .scaled_border_l(1.0)
-            .scaled_border_r(1.0)
-            .scaled_border_b(1.0)
-            .border_color(hsla(p.border))
-            .rounded_bl(px(4.0))
-            .rounded_br(px(4.0))
+            .docked_top_toolbar(&p)
             .flex()
             .gap(px(6.0))
             // `Grid ColumnSpacing="6"`: each column starts at the widths and spacings before it, rounded.

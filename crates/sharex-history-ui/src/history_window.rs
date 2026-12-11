@@ -1,6 +1,7 @@
 //! The History window (`HistoryWindow.axaml`): a toolbar (search, Advanced, Favorites, Stats, Import, Settings),
 //! the item list with configurable columns, and the preview pane (with the advanced filters above it).
 
+use sharex_ui::border::DockedTopToolbar as _;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use crate::columns::{ColumnLayout, HistoryColumn, MIN_COLUMN_WIDTH};
@@ -1219,14 +1220,7 @@ impl HistoryView {
             d.relative().ml(px(gap)).child(widths.probe(column, true))
         }
         div()
-            .p(px(8.0))
-            .bg(hsla(p.background_panel))
-            .scaled_border_l(1.0)
-            .scaled_border_r(1.0)
-            .scaled_border_b(1.0)
-            .border_color(hsla(p.border))
-            .rounded_bl(px(4.0))
-            .rounded_br(px(4.0))
+            .docked_top_toolbar(&p)
             .flex()
             .child(spaced(
                 // `AutoCompleteBox` (padding 12,7,38,7) with the search icon 12px from the right.

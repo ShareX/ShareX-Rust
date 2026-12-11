@@ -8,6 +8,7 @@
 //! new window. The options are the task's capture settings (`CaptureSettingsReference.ScrollingCaptureOptions`),
 //! written back when OK closes the Options overlay.
 
+use sharex_ui::border::DockedTopToolbar as _;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use crate::screen_recording::{BorderAccent, RegionOutlineWindow};
@@ -883,14 +884,7 @@ impl Render for ScrollingCaptureWindow {
         let idle = !self.capturing && !self.busy;
         let has_result = idle && self.result.is_some();
         let toolbar = div()
-            .p(px(8.0))
-            .bg(hsla(p.background_panel))
-            .scaled_border_l(1.0)
-            .scaled_border_r(1.0)
-            .scaled_border_b(1.0)
-            .border_color(hsla(p.border))
-            .rounded_bl(px(4.0))
-            .rounded_br(px(4.0))
+            .docked_top_toolbar(&p)
             .flex()
             .items_center()
             .gap(px(6.0))

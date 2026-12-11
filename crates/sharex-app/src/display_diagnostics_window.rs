@@ -1,6 +1,7 @@
 //! The Display diagnostics window (`ShareX/Presentation/DisplayDiagnostics/DisplayDiagnosticsWindow.axaml`): the
 //! monitors drawn where the system places them, and the plain text report to copy, save or refresh.
 
+use sharex_ui::border::DockedTopToolbar as _;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use crate::display_diagnostics::{self as dd, GpuiDisplay, LayoutMonitor, LogicalRect, OtherMonitor, Rect, Report};
@@ -168,14 +169,7 @@ impl DisplayDiagnosticsWindow {
     fn toolbar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let button = crate::debug_log_window::compact_button;
         div()
-            .p(px(8.0))
-            .bg(hsla(p.background_panel))
-            .scaled_border_l(1.0)
-            .scaled_border_r(1.0)
-            .scaled_border_b(1.0)
-            .border_color(hsla(p.border))
-            .rounded_bl(px(4.0))
-            .rounded_br(px(4.0))
+            .docked_top_toolbar(&p)
             .flex()
             .gap(px(6.0))
             .child(
