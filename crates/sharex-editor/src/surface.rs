@@ -23,7 +23,8 @@ pub fn render_image(rgba: &RgbaImage, x: u32, y: u32, w: u32, h: u32) -> Arc<Ren
     bgra_image(w, h, data)
 }
 
-fn bgra_image(w: u32, h: u32, data: Vec<u8>) -> Arc<RenderImage> {
+/// Wraps `w` x `h` BGRA pixels as a GPUI image.
+pub fn bgra_image(w: u32, h: u32, data: Vec<u8>) -> Arc<RenderImage> {
     let buffer = RgbaImage::from_raw(w, h, data).unwrap();
     Arc::new(RenderImage::new([image::Frame::new(buffer)]))
 }
@@ -160,12 +161,11 @@ pub fn pixmap_region_image(pixmap: &tiny_skia::Pixmap, r: PixelRect) -> Arc<Rend
             }
         }
     });
-    let buffer = RgbaImage::from_raw(w as u32, h as u32, data).unwrap();
-    Arc::new(RenderImage::new([image::Frame::new(buffer)]))
+    bgra_image(w as u32, h as u32, data)
 }
 
 /// `table[a][c]`: premultiplied channel `c` of alpha `a` made straight, rounded (`(c * 255 + a / 2) / a`, at most 255).
-fn unpremultiply_table() -> &'static [[u8; 256]; 256] {
+pub fn unpremultiply_table() -> &'static [[u8; 256]; 256] {
     static TABLE: std::sync::OnceLock<Box<[[u8; 256]; 256]>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
         let mut t = Box::new([[0u8; 256]; 256]);

@@ -233,6 +233,7 @@ impl Layers {
         let side = self.side as usize;
         let mut data = vec![0u8; side * side * 4];
         let (under, over) = (self.under.data(), self.over.data());
+        let table = sharex_editor::surface::unpremultiply_table();
         sharex_render::effects::par_bands(&mut data, side * 4, side, side * side, |first, rows| {
             for (y, out) in (first..).zip(rows.chunks_exact_mut(side * 4)) {
                 let row = &cells[(self.index[y] * self.count) as usize..][..self.count as usize];
@@ -262,15 +263,14 @@ impl Layers {
                         0 => {}
                         255 => d.copy_from_slice(&[p[2], p[1], p[0], 255]),
                         a => {
-                            let un = |v: u8| ((v as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8;
-                            d.copy_from_slice(&[un(p[2]), un(p[1]), un(p[0]), a]);
+                            let un = &table[a as usize];
+                            d.copy_from_slice(&[un[p[2] as usize], un[p[1] as usize], un[p[0] as usize], a]);
                         }
                     }
                 }
             }
         });
-        let buffer = RgbaImage::from_raw(self.side, self.side, data).unwrap();
-        Arc::new(RenderImage::new([image::Frame::new(buffer)]))
+        sharex_editor::surface::bgra_image(self.side, self.side, data)
     }
 }
 
