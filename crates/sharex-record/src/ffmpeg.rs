@@ -3718,11 +3718,15 @@ esac
 
     /// Waits until the frame thread has written `frames` frames into FFmpeg's pipe, and fails instead of hanging.
     fn frames_written(recorder: &FfmpegRecorder, frames: u64) {
-        let feeder = recorder.active_process.as_ref().unwrap().0.feeder.as_ref().unwrap();
+        let process = recorder.active_process.as_ref().expect("the recording has not started");
+        let feeder = process.0.feeder.as_ref().expect("the recording has no frame thread");
         let deadline = Instant::now() + Duration::from_secs(30);
         while feeder.written.load(Ordering::Acquire) < frames {
             assert!(Instant::now() < deadline, "the frame thread did not write {frames} frames");
-            assert!(!feeder.handle.is_finished(), "the frame thread ended before writing {frames} frames");
+            // Counted again after it ended, since it may have written its last frames since the count above.
+            let ended = feeder.handle.is_finished();
+            let written = feeder.written.load(Ordering::Acquire);
+            assert!(!ended || written >= frames, "the frame thread ended after writing {written} of {frames} frames");
             thread::sleep(Duration::from_millis(5));
         }
     }
