@@ -2554,14 +2554,7 @@ impl RecorderBackend for FfmpegRecorder {
 }
 
 fn validate_ffmpeg_recording(options: &RecordingOptions, ffmpeg: &FFmpegOptions) -> Result<()> {
-    if options.output_path.as_os_str().is_empty()
-        || options
-            .output_path
-            .to_str()
-            .is_some_and(|s| s.trim().is_empty())
-    {
-        bail!("Output path cannot be empty.");
-    }
+    options.validate_output_path()?;
     if !ffmpeg.is_source_selected() {
         bail!("Select at least one FFmpeg video or audio capture source.");
     }
@@ -2579,10 +2572,7 @@ fn validate_ffmpeg_recording(options: &RecordingOptions, ffmpeg: &FFmpegOptions)
             }
         }
     }
-    if !(1..=240).contains(&options.frames_per_second) {
-        bail!("FramesPerSecond must be between 1 and 240.");
-    }
-    Ok(())
+    options.validate_fps()
 }
 
 /// Creates an FFmpeg CLI recorder backend (`ScreenRecordUseNative = false` or `SHAREX_BACKEND_RECORD=ffmpeg`).
