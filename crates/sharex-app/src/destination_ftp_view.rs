@@ -493,20 +493,21 @@ impl<V> Clone for FtpHooks<V> {
 impl<V> Copy for FtpHooks<V> {}
 
 /// The label column of a row.
-const LABEL_WIDTH: f32 = 210.0;
+/// The width of a row's label column, shared with the S3 page.
+pub(crate) const LABEL_WIDTH: f32 = 210.0;
 
-fn state_of<'a>(form: &'a SettingsForm, key: &str) -> Option<&'a Entity<InputState>> {
+pub(crate) fn state_of<'a>(form: &'a SettingsForm, key: &str) -> Option<&'a Entity<InputState>> {
     match form.control_at(form.index_of(key)?) {
         RowControl::Text(state) => Some(state),
         _ => None,
     }
 }
 
-fn text_of(form: &SettingsForm, key: &str, cx: &App) -> String {
+pub(crate) fn text_of(form: &SettingsForm, key: &str, cx: &App) -> String {
     state_of(form, key).map(|s| s.read(cx).value().to_string()).unwrap_or_default()
 }
 
-fn check_of(form: &SettingsForm, key: &str) -> bool {
+pub(crate) fn check_of(form: &SettingsForm, key: &str) -> bool {
     matches!(form.index_of(key).map(|i| form.control_at(i)), Some(RowControl::Check(true)))
 }
 
@@ -681,7 +682,7 @@ fn render_row<V: 'static>(
 }
 
 /// A `Row`: the label column (left-aligned) and the editor beside it.
-fn labeled(label: &str, editor: impl IntoElement, p: &Palette) -> gpui::Div {
+pub(crate) fn labeled(label: &str, editor: impl IntoElement, p: &Palette) -> gpui::Div {
     div()
         .flex()
         .items_center()
@@ -691,8 +692,8 @@ fn labeled(label: &str, editor: impl IntoElement, p: &Palette) -> gpui::Div {
 }
 
 /// A text box, named `name` (the row's label) for screen readers (D034).
-fn text_editor(state: &Entity<InputState>, name: &str, enabled: bool, p: &Palette, cx: &App) -> gpui::Div {
-    // Drawn on every render, so it follows the protocol.
+pub(crate) fn text_editor(state: &Entity<InputState>, name: &str, enabled: bool, p: &Palette, cx: &App) -> gpui::Div {
+    // Drawn on every render, so it follows the protocol or the check box that gates it.
     sharex_ui::focus::skip_input(state, !enabled, cx);
     text_box_frame_for(&gpui::Focusable::focus_handle(state, cx), enabled, p).flex_1().min_w_0().child(
         div().flex_1().min_w_0().child(sharex_ui::text_menu::input(sharex_ui::a11y::text_input(Input::new(state).appearance(false).px_0(), name.to_string()).disabled(!enabled), state)),

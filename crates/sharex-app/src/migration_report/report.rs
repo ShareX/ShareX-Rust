@@ -4,7 +4,7 @@
 use super::{card, close, dialog_button, line_box};
 use sharex_ui::fonts::TextFont as _;
 use gpui::{
-    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, FocusHandle, FontWeight,
+    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Context, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_icons::app as i;
