@@ -34,7 +34,7 @@ struct DbParams {
 
 impl TextDetector {
     pub fn new(environment: &ort::environment::Environment, model_folder: &Path) -> anyhow::Result<Self> {
-        let config = ModelConfig::load(&model_folder.join("inference.yml"))?;
+        let config = ModelConfig::load(&model_folder.join(crate::CONFIG_FILE_NAME))?;
         let session = Session::builder(environment)?.commit_from_file(crate::model_path(model_folder)?)?;
         Ok(Self {
             session,

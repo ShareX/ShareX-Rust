@@ -36,6 +36,10 @@ const BUILT_IN_RECOGNITION_MODEL_NAME: &str = "PP-OCRv6_small_rec";
 /// Hugging Face names the ONNX downloads with this suffix, so a folder copied from there as-is is found too.
 const DOWNLOAD_FOLDER_SUFFIX: &str = "_onnx";
 
+/// The model and its configuration in each model folder.
+pub(crate) const MODEL_FILE_NAME: &str = "inference.onnx";
+pub(crate) const CONFIG_FILE_NAME: &str = "inference.yml";
+
 /// Recognized text below this confidence is usually an icon or noise read as characters.
 pub const DEFAULT_MIN_SCORE: f32 = 0.5;
 
@@ -180,7 +184,7 @@ fn find_model_folder(models_folder: &Path, model_names: &[&str], built_in_model_
     for name in model_names {
         for folder_name in [name.to_string(), format!("{name}{DOWNLOAD_FOLDER_SUFFIX}")] {
             let folder = models_folder.join(folder_name);
-            if folder.join("inference.onnx").is_file() && folder.join("inference.yml").is_file() {
+            if folder.join(MODEL_FILE_NAME).is_file() && folder.join(CONFIG_FILE_NAME).is_file() {
                 return folder;
             }
         }
@@ -189,7 +193,7 @@ fn find_model_folder(models_folder: &Path, model_names: &[&str], built_in_model_
 }
 
 pub(crate) fn model_path(model_folder: &Path) -> anyhow::Result<PathBuf> {
-    let path = model_folder.join("inference.onnx");
+    let path = model_folder.join(MODEL_FILE_NAME);
     if !path.is_file() {
         bail!("The OCR model file is missing.");
     }
@@ -207,8 +211,8 @@ mod tests {
         let make = |name: &str| {
             let folder = root.join(name);
             std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join("inference.onnx"), b"").unwrap();
-            std::fs::write(folder.join("inference.yml"), b"").unwrap();
+            std::fs::write(folder.join(MODEL_FILE_NAME), b"").unwrap();
+            std::fs::write(folder.join(CONFIG_FILE_NAME), b"").unwrap();
         };
         assert_eq!(find_model_folder(&root, &DETECTION_MODEL_NAMES, BUILT_IN_DETECTION_MODEL_NAME), root.join("PP-OCRv6_small_det"));
         make("PP-OCRv6_tiny_det");
@@ -219,7 +223,7 @@ mod tests {
         assert_eq!(find_model_folder(&root, &DETECTION_MODEL_NAMES, BUILT_IN_DETECTION_MODEL_NAME), root.join("PP-OCRv6_medium_det_onnx"));
         // Only one of the two files is not enough.
         std::fs::create_dir_all(root.join("PP-OCRv6_medium_rec")).unwrap();
-        std::fs::write(root.join("PP-OCRv6_medium_rec").join("inference.onnx"), b"").unwrap();
+        std::fs::write(root.join("PP-OCRv6_medium_rec").join(MODEL_FILE_NAME), b"").unwrap();
         assert_eq!(find_model_folder(&root, &RECOGNITION_MODEL_NAMES, BUILT_IN_RECOGNITION_MODEL_NAME), root.join("PP-OCRv6_small_rec"));
         let _ = std::fs::remove_dir_all(&root);
     }
