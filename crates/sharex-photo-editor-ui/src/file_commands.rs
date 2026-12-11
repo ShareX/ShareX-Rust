@@ -72,8 +72,8 @@ impl PhotoEditorWindow {
     }
 
     /// The index of the document `id`, if it's still open.
-    fn doc_index(&self, id: u64) -> Option<usize> {
-        self.docs.iter().position(|e| e.id == id)
+    pub(crate) fn doc_index(&self, id: u64) -> Option<usize> {
+        crate::select_dialogs::document_index(self.docs.iter().map(|e| e.id), id)
     }
 
     /// `SaveAsync` for the active document.
