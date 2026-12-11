@@ -2,9 +2,6 @@
 //! (a live preview over the Quick Mask), Modify > Border, Smooth, Expand, Contract and Feather, Transform Selection,
 //! Color Range, New Guide and New Guide Layout.
 
-use std::cell::Cell;
-use std::rc::Rc;
-
 use gpui::{div, px, Context, IntoElement, ParentElement, Styled, Window};
 use sharex_l10n::{photo_editor as s, tr, Key};
 use sharex_photo_editor::color::Color;
@@ -15,16 +12,12 @@ use sharex_photo_editor::surface::Mask;
 use sharex_photo_editor::{compositor, transforms};
 
 use crate::dialogs;
-use crate::form::FormView;
+use crate::form::{FormView, cell};
 use crate::window::PhotoEditorWindow;
 
 /// `string.Format` with positional arguments.
 fn format(template: &str, args: &[&str]) -> String {
     args.iter().enumerate().fold(template.to_string(), |text, (i, a)| text.replace(&format!("{{{i}}}"), a))
-}
-
-fn cell<T>(value: T) -> Rc<Cell<T>> {
-    Rc::new(Cell::new(value))
 }
 
 /// Select and Mask's settings.

@@ -22,12 +22,8 @@ use sharex_theme::Rgba8;
 use sharex_ui::hsla;
 
 use crate::dialogs;
-use crate::form::FormView;
+use crate::form::{FormView, cell};
 use crate::window::PhotoEditorWindow;
-
-fn cell<T>(value: T) -> Rc<Cell<T>> {
-    Rc::new(Cell::new(value))
-}
 
 /// A value the dialog edits, with whether its control changed it: only those are written to the layer, as each
 /// control's `ValueChanged` sets just its own property (a group's Pass Through, which the blend list lacks, stays).

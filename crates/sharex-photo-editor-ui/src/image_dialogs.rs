@@ -26,7 +26,7 @@ use sharex_ui::save_dialog::FileType;
 
 use crate::dialogs;
 use crate::doc_commands::{could_not, fits_bitmap, ALLOC_FAILED};
-use crate::form::FormView;
+use crate::form::{FormView, cell};
 use crate::window::PhotoEditorWindow;
 
 /// The types of `PickOpenFilesAsync` (Open, Place Embedded, Place into Frame): All supported images, then each format
@@ -246,10 +246,6 @@ pub(crate) fn slice_file_name(name: &str, index: usize) -> String {
 /// The clipboard image's size, or (0, 0) without one (`TryGetClipboardImage`).
 fn clipboard_image_size() -> (i32, i32) {
     arboard::Clipboard::new().ok().and_then(|mut c| c.get_image().ok()).map_or((0, 0), |i| (i.width as i32, i.height as i32))
-}
-
-fn cell<T>(value: T) -> Rc<Cell<T>> {
-    Rc::new(Cell::new(value))
 }
 
 /// A row across the form with dimmed text (`TextBlock { Opacity = 0.8 }`).

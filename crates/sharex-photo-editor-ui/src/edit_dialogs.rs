@@ -17,16 +17,12 @@ use sharex_ui::hsla;
 
 use crate::dialogs;
 use crate::doc_commands::{can_cover, could_not_complete, editable_raster};
-use crate::form::FormView;
+use crate::form::{FormView, cell};
 use crate::window::PhotoEditorWindow;
 
 /// `string.Format` with positional arguments.
 fn format(template: &str, args: &[&str]) -> String {
     args.iter().enumerate().fold(template.to_string(), |text, (i, a)| text.replace(&format!("{{{i}}}"), a))
-}
-
-fn cell<T>(value: T) -> Rc<Cell<T>> {
-    Rc::new(Cell::new(value))
 }
 
 /// A raster layer's content.
