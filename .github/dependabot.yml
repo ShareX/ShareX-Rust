@@ -1,0 +1,28 @@
+# Cargo updates, held back until a release is 7 days old, so a compromised version has time to be found and yanked
+# before it reaches the lockfile.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    target-branch: rust
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    labels:
+      - dependencies
+      - ci:full
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      # One PR for every semver-compatible update; a major version gets a PR of its own.
+      cargo:
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # Pinned by rev to the ShareX forks and patched in [patch.crates-io]: a newer registry version would leave the
+      # patch unused. They move by hand (docs/rust/DEVELOPMENT.md, "GPUI Kit source").
+      - dependency-name: "gpui*"
+      - dependency-name: accesskit_atspi_common
