@@ -12,7 +12,7 @@ pub use crate::transforms::{quad_to_rect, rect_to_quad, resize_image_pixels as r
 use crate::color::{self, Color, scale_pixel};
 use crate::geometry::{Matrix, Point, PointI, RectI};
 use crate::resample::{self, ResampleMethod};
-use crate::surface::{Mask, MaskData, new_pixmap};
+use crate::surface::{Mask, MaskData, bounds_where, new_pixmap};
 
 /// `ImageOps.CreateBitmap`: a transparent pixmap of at least 1 x 1.
 pub fn create_bitmap(width: i32, height: i32) -> Pixmap {
@@ -32,20 +32,6 @@ pub fn opaque_bounds_above(pixmap: &Pixmap, threshold: i32) -> RectI {
 /// `ImageOps.GetOpaqueBounds` on an `Alpha8` bitmap: bounds of the mask values above `threshold`, or empty.
 pub fn mask_bounds_above(mask: &MaskData, threshold: i32) -> RectI {
     bounds_where(mask.width(), mask.height(), mask.data().iter().map(|&v| v as i32 > threshold))
-}
-
-fn bounds_where(width: i32, height: i32, hits: impl Iterator<Item = bool>) -> RectI {
-    let (mut left, mut top, mut right, mut bottom) = (width, height, -1, -1);
-    for (i, hit) in hits.enumerate() {
-        if hit {
-            let (x, y) = (i as i32 % width, i as i32 / width);
-            left = left.min(x);
-            right = right.max(x);
-            top = top.min(y);
-            bottom = y;
-        }
-    }
-    if right < 0 { RectI::EMPTY } else { RectI::new(left, top, right + 1, bottom + 1) }
 }
 
 /// `ImageOps.Flip`: the image mirrored left to right or top to bottom, at the same size.

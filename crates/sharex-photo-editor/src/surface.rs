@@ -340,11 +340,15 @@ pub(crate) fn slice_bounds(width: i32, height: i32, data: &[u8]) -> RectI {
 
 /// Bounds of the pixels with non-zero alpha, or empty (`ImageOps.GetOpaqueBounds`).
 pub fn opaque_bounds(pixmap: &Pixmap) -> RectI {
-    let (w, h) = (pixmap.width() as i32, pixmap.height() as i32);
-    let (mut left, mut top, mut right, mut bottom) = (w, h, -1, -1);
-    for (i, px) in pixmap.data().chunks_exact(4).enumerate() {
-        if px[3] > 0 {
-            let (x, y) = (i as i32 % w, i as i32 / w);
+    bounds_where(pixmap.width() as i32, pixmap.height() as i32, pixmap.data().chunks_exact(4).map(|px| px[3] > 0))
+}
+
+/// Bounds of the hits in a `width` x `height` grid given row by row, or empty.
+pub(crate) fn bounds_where(width: i32, height: i32, hits: impl Iterator<Item = bool>) -> RectI {
+    let (mut left, mut top, mut right, mut bottom) = (width, height, -1, -1);
+    for (i, hit) in hits.enumerate() {
+        if hit {
+            let (x, y) = (i as i32 % width, i as i32 / width);
             left = left.min(x);
             right = right.max(x);
             top = top.min(y);

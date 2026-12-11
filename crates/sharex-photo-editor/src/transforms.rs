@@ -545,17 +545,6 @@ pub fn trim_bounds(composite: &Pixmap, transparent: bool, top_left: bool) -> Rec
     let data = composite.data();
     let at = |x: i32, y: i32| color::load(&data[((y * w + x) * 4) as usize..((y * w + x) * 4 + 4) as usize]);
     let reference = if top_left { at(0, 0) } else { at(w - 1, h - 1) };
-    let (mut left, mut top, mut right, mut bottom) = (w, h, -1, -1);
-    for y in 0..h {
-        for x in 0..w {
-            if color::distance(at(x, y), reference) <= 2 {
-                continue;
-            }
-            left = left.min(x);
-            right = right.max(x);
-            top = top.min(y);
-            bottom = bottom.max(y);
-        }
-    }
-    if right < 0 { RectI::EMPTY } else { RectI::new(left, top, right + 1, bottom + 1) }
+    let hits = data.chunks_exact(4).map(|px| color::distance(color::load(px), reference) > 2);
+    crate::surface::bounds_where(w, h, hits)
 }
