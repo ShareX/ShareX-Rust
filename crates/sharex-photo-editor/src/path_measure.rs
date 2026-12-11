@@ -42,10 +42,6 @@ fn mid(a: Point, b: Point) -> Point {
     Point::new(lerp(a.x, b.x, 0.5), lerp(a.y, b.y, 0.5))
 }
 
-fn point_distance(a: Point, b: Point) -> f32 {
-    ((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)).sqrt()
-}
-
 /// `cheap_dist_exceeds_limit`.
 fn exceeds(p: Point, x: f32, y: f32) -> bool {
     (x - p.x).abs().max((y - p.y).abs()) > TOLERANCE
@@ -83,7 +79,7 @@ impl ContourMeasure {
             let d = self.quad_segs([p[0], ab, abc], distance, min_t, half, curve);
             self.quad_segs([abc, bc, p[2]], d, half, max_t, curve)
         } else {
-            self.push(distance + point_distance(p[0], p[2]), distance, curve, max_t)
+            self.push(distance + Point::distance(p[0], p[2]), distance, curve, max_t)
         }
     }
 
@@ -97,7 +93,7 @@ impl ContourMeasure {
             let d = self.cubic_segs([p[0], ab, abc, abcd], distance, min_t, half, curve);
             self.cubic_segs([abcd, bcd, cd, p[3]], d, half, max_t, curve)
         } else {
-            self.push(distance + point_distance(p[0], p[3]), distance, curve, max_t)
+            self.push(distance + Point::distance(p[0], p[3]), distance, curve, max_t)
         }
     }
 
@@ -161,7 +157,7 @@ pub fn contours(path: &Path) -> Vec<ContourMeasure> {
             if closed {
                 let index = m.curves.len();
                 m.curves.push(Curve::Line([last, first]));
-                distance = m.push(distance + point_distance(last, first), distance, index, MAX_T);
+                distance = m.push(distance + Point::distance(last, first), distance, index, MAX_T);
             }
             m.length = distance;
             if distance.is_finite() && !m.segments.is_empty() {
@@ -182,7 +178,7 @@ pub fn contours(path: &Path) -> Vec<ContourMeasure> {
                     let p = pt(p);
                     let index = m.curves.len();
                     m.curves.push(Curve::Line([*last, p]));
-                    *distance = m.push(*distance + point_distance(*last, p), *distance, index, MAX_T);
+                    *distance = m.push(*distance + Point::distance(*last, p), *distance, index, MAX_T);
                     *last = p;
                 }
             }
