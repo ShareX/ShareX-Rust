@@ -3,15 +3,12 @@
 //! read as Avalonia's `DBusPlatformSettings` reads them. The light or dark preference (`color-scheme`) comes from GPUI,
 //! which listens to the same portal.
 
+use super::reported_accent;
 use ashpd::desktop::settings::Settings;
 use futures_lite::StreamExt;
 use sharex_theme::Rgba8;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-
-/// `PlatformColorValues.DefaultAccent`: the accent Avalonia reports when the portal reports none (no session bus, no
-/// portal, a portal without `accent-color`, or an unset accent), so the C# app follows this color then (#398).
-const AVALONIA_DEFAULT_ACCENT: Rgba8 = Rgba8 { r: 0, g: 120, b: 215, a: 255 };
 
 /// The portal's accent as last read; `None` until it is read, or when the portal reports none.
 static PORTAL_ACCENT: Mutex<Option<Rgba8>> = Mutex::new(None);
@@ -26,11 +23,6 @@ fn accent_from_portal(r: f64, g: f64, b: f64) -> Option<Rgba8> {
     }
     let byte = |v: f64| (v * 255.0) as u8;
     Some(Rgba8 { r: byte(r), g: byte(g), b: byte(b), a: 255 })
-}
-
-/// What the system reports as its accent (`PlatformColorValues.AccentColor1`): the portal's, or Avalonia's default.
-fn reported_accent(portal: Option<Rgba8>) -> Rgba8 {
-    portal.unwrap_or(AVALONIA_DEFAULT_ACCENT)
 }
 
 /// Records the portal's accent; true when what the system reports changed (`UpdateColorValues` raises
@@ -127,6 +119,7 @@ async fn watch(stopped: Arc<AtomicBool>, on_change: impl Fn()) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sys::AVALONIA_DEFAULT_ACCENT;
 
     #[test]
     fn components_scale_to_bytes_by_truncation() {
