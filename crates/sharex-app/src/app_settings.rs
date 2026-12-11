@@ -777,6 +777,12 @@ fn select_first_page(cx: &mut App) {
     });
 }
 
+/// Reads the Integration page's states from the system again, after something other than the page changed them
+/// (moving the C# app's registrations here, #1764). The page reads them itself whenever the window opens.
+pub fn refresh_integration(cx: &mut App) {
+    integration::refresh(cx);
+}
+
 /// Opens the Application settings window; settings are saved when it closes.
 pub fn open(cx: &mut App) {
     if let Some(handle) = cx.default_global::<OpenWindow>().0 {

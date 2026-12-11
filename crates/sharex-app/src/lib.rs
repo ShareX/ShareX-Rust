@@ -14,6 +14,7 @@ pub mod actions_toolbar;
 pub mod actions_toolbar_editor;
 mod app_icon;
 pub mod app_settings;
+pub mod csharp_takeover;
 pub mod custom_uploader_settings;
 pub mod debug_log_window;
 pub mod destination_form;
@@ -825,6 +826,9 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
         log::error!("opening the main window failed: {e:#}");
     }
     icon_pack_prompt::show_once_with_main_window(cx);
+    // The first start offers once to move the C# app's startup entry, Send To, Explorer menus and browser host here
+    // (#1764), after the main window opened so the question shows over it.
+    cx.defer(csharp_takeover::offer_once);
     // `MouseHighlighterManager.ActivateOnStartup` with the default task settings' options.
     let highlighter = AppState::get(cx).config.default_task_settings.tools().mouse_highlighter_options;
     mouse_highlighter::activate_on_startup(&highlighter, cx);
