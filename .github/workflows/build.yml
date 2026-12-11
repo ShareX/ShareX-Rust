@@ -55,7 +55,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Check third-party notices are current
+      - name: Check third-party notices can be written
         run: python3 scripts/third-party-notices.py --check
 
       - id: meta

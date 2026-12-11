@@ -73,7 +73,7 @@ workspace `Cargo.toml`.
 | `objc2`, `objc2-app-kit`, `objc2-foundation`, `block2` (`sharex-app`, macOS) | The system accent color for "Follow system accent color" (`NSColor.controlAccentColor` converted to sRGB under `NSApp.effectiveAppearance`) and its change notification (`NSSystemColorsDidChangeNotification`), as Avalonia's native `PlatformSettings` reads them (#301). | The same versions `sharex-ui` and `sharex-record` use, and GPUI's macOS build already turns on every feature listed, so nothing new is compiled. MIT. |
 
 The third-party notices that ship in `Licenses/` are written by `scripts/third-party-notices.py` (Python 3 and `cargo
-metadata`, #1354), so no licence tool such as `cargo-about` is added. A new dependency needs the file regenerated.
+metadata`, #1354), so no licence tool such as `cargo-about` is added. The packaging scripts write it from `Cargo.lock`, so a dependency change needs nothing else committed; CI runs it with `--check` and fails on a crate it cannot cover yet.
 
 Rejected or deferred:
 

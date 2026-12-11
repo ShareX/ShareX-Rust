@@ -104,9 +104,9 @@ fi
 # the JPEG writer, written by sharex-tools' build script.
 [ -f "$build_out/Licenses/libjpeg-turbo_license.txt" ] || { echo "Missing $build_out/Licenses/libjpeg-turbo_license.txt (sharex-tools' build script writes it)" >&2; exit 1; }
 cp -a "$build_out/Licenses" "$app/Contents/Resources/Licenses"
-# Every crate's and other third-party notice, written by scripts/third-party-notices.py (#1354).
-[ -f "$repo/packaging/ThirdPartyNotices.txt" ] || { echo "Missing $repo/packaging/ThirdPartyNotices.txt (scripts/third-party-notices.py writes it)" >&2; exit 1; }
-install -m 644 "$repo/packaging/ThirdPartyNotices.txt" "$app/Contents/Resources/Licenses/ThirdPartyNotices.txt"
+# Every crate's and other third-party notice, written from Cargo.lock (#1354).
+python3 "$repo/scripts/third-party-notices.py" --output "$app/Contents/Resources/Licenses/ThirdPartyNotices.txt"
+chmod 644 "$app/Contents/Resources/Licenses/ThirdPartyNotices.txt"
 
 # Non-code data files belong in Contents/Resources, not Contents/MacOS, because `codesign --verify --strict` treats
 # every file in Contents/MacOS as code (#1503). `sharex-ocr` looks in `../Resources/Models` inside a `.app` bundle.
