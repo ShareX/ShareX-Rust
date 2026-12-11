@@ -1,22 +1,21 @@
-//! The Photo editor's main menu keyboard: a port of Avalonia 12.2's `AccessKeyHandler` (Alt
-//! shows the access keys, a bare Alt tap gives the menu the keyboard, Alt+letter opens a menu) and of what `Menu` and
-//! `DefaultMenuInteractionHandler` do on the header level (the arrows move along the headers, Down or Enter opens one,
-//! Escape closes). Measured on the C# editors (#871).
+//! How the Photo editor's main menu bar answers the keyboard, measured on the C# editors (#871): Alt shows the access
+//! keys, a bare Alt tap gives the menu bar the keyboard, Alt and a letter opens that header's menu, the arrows move
+//! along the headers, Down or Enter opens one, and Escape closes.
 //!
-//! The editor's own key handler comes first, as the C# window's tunnel handler does: what it marks handled never
-//! reaches this (the Photo editor's Eyedropper spring takes Alt with a painting tool). The caller says so with the `handled` arguments.
+//! The editor's own key handler comes first, as the C# window's does: a key it takes never reaches the menu bar (the
+//! Photo editor's Eyedropper spring takes Alt with a painting tool). The caller says so with the `handled` arguments.
 //!
-//! No window here: events go in and the window applies the [`Request`]s that come out, and draws the headers from
+//! No window here: events go in, the window carries out the [`Request`]s that come out, and draws the headers from
 //! [`MenuKeys::look`] and [`MenuKeys::underlines`].
 
-/// Where the keyboard focus is, as far as the menu is concerned.
+/// Where the keyboard focus is, as far as the menu bar is concerned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
     /// Somewhere else in the window (the canvas, a text box...).
     Elsewhere,
-    /// On a header of the menu bar (a `MenuItem` in the window).
+    /// On a header of the menu bar.
     Header(usize),
-    /// In an open menu (its popup): `AccessKeyHandler` doesn't see keys from there.
+    /// In an open menu: keys from there aren't the window's.
     Popup,
 }
 
@@ -40,12 +39,12 @@ pub enum Request {
 /// How a header is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
-    /// Nothing (the pointer may still be over it).
+    /// Plainly (the pointer may still be over it).
     Normal,
-    /// Selected (`:selected`): Fluent's pointer-over fill and white text; with the focus adorner when it got the
-    /// keyboard by Tab navigation (an access key several headers share).
+    /// Selected: the pointer-over fill and white text; with the focus ring when it got the keyboard from an access key
+    /// several headers share.
     Selected { adorner: bool },
-    /// Its menu is open (`:open`).
+    /// Its menu is open.
     Open,
 }
 
@@ -65,7 +64,7 @@ pub enum Key {
 }
 
 impl Key {
-    /// The key of a GPUI key name.
+    /// The menu bar key for a GPUI key name, or none for a key it doesn't answer.
     pub fn from_name(name: &str) -> Option<Key> {
         Some(match name {
             "left" => Key::Left,
@@ -83,32 +82,33 @@ impl Key {
     }
 }
 
-/// The menu bar's keyboard state.
+/// The menu bar's keyboard state: whether it is in use, which header is selected, open or has the keyboard, and what
+/// Alt has done so far.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MenuKeys {
+    /// How many headers the bar has.
     headers: usize,
-    // `AccessKeyHandler`.
-    alt_down: bool,
-    ignore_alt_up: bool,
-    /// The value `ignore_alt_up` had before the key being dispatched, for when the window's handler takes that key.
-    ignore_before_key: Option<bool>,
-    /// `_showingAccessKeys`: set by Alt, cleared only when the handler itself closes the menu.
-    showing: bool,
-    /// `ShowAccessKey`: whether the underlines are drawn. A press or a closing menu clears it without `showing`.
-    underlines: bool,
-    /// The focus remembered at the Alt press (`_restoreFocusElementRef`).
-    restore: Option<Focus>,
-    // `Menu`.
-    /// `Menu.IsOpen`: the menu bar is in use (from the keyboard or with a menu open).
-    open: bool,
-    /// `SelectedIndex`.
+    /// Entered from the keyboard, or with a header's menu open.
+    in_use: bool,
+    /// The selected header.
     selected: Option<usize>,
-    /// The header that got the keyboard by Tab navigation shows the focus adorner (`:focus-visible`).
-    adorner: bool,
-    /// Where the keyboard focus is.
+    /// Whether the selected header shows the focus ring while it has the keyboard.
+    ring: bool,
     focus: Focus,
     /// The header whose menu is open.
-    submenu: Option<usize>,
+    open: Option<usize>,
+    /// Alt is down.
+    alt_held: bool,
+    /// The next Alt release does nothing.
+    skip_release: bool,
+    /// `skip_release` as it was before a key arrived with Alt held, to put back if the window takes that key.
+    saved_skip: Option<bool>,
+    /// An Alt press showed the access keys, and its release may put the bar in use.
+    access_mode: bool,
+    /// The access keys are underlined.
+    underlined: bool,
+    /// Where the focus was when Alt started the access-key mode.
+    remembered: Option<Focus>,
 }
 
 impl MenuKeys {
@@ -116,31 +116,31 @@ impl MenuKeys {
     pub fn new(headers: usize) -> Self {
         Self {
             headers,
-            alt_down: false,
-            ignore_alt_up: false,
-            ignore_before_key: None,
-            showing: false,
-            underlines: false,
-            restore: None,
-            open: false,
+            in_use: false,
             selected: None,
-            adorner: false,
+            ring: false,
             focus: Focus::Elsewhere,
-            submenu: None,
+            open: None,
+            alt_held: false,
+            skip_release: false,
+            saved_skip: None,
+            access_mode: false,
+            underlined: false,
+            remembered: None,
         }
     }
 
     /// Whether the access keys are underlined.
     pub fn underlines(&self) -> bool {
-        self.underlines
+        self.underlined
     }
 
     /// How header `index` is drawn.
     pub fn look(&self, index: usize) -> Look {
-        if self.submenu == Some(index) {
+        if self.open == Some(index) {
             Look::Open
         } else if self.selected == Some(index) {
-            Look::Selected { adorner: self.adorner && self.focus == Focus::Header(index) }
+            Look::Selected { adorner: self.ring && self.focus == Focus::Header(index) }
         } else {
             Look::Normal
         }
@@ -151,112 +151,58 @@ impl MenuKeys {
         self.focus
     }
 
-    /// Whether the menu bar has the keyboard (a header has the focus, no menu has it).
+    /// Whether the menu bar has the keyboard (a header has it, not an open menu).
     pub fn has_keyboard(&self) -> bool {
         matches!(self.focus, Focus::Header(_))
     }
 
     /// The header whose menu is open.
     pub fn submenu(&self) -> Option<usize> {
-        self.submenu
-    }
-
-    /// Whether the menu is in use (`Menu.IsOpen`): from the keyboard, or with a menu open.
-    pub fn is_open(&self) -> bool {
         self.open
     }
 
-    /// `Menu.Close`: every menu closes and nothing is selected; the underlines go (`MainMenuClosed`). The focus stays
-    /// where it is (a header keeps it).
-    fn close_menu(&mut self, out: &mut Vec<Request>) {
-        if !self.open {
-            return;
-        }
-        if self.submenu.take().is_some() {
-            out.push(Request::Close);
-        }
-        self.open = false;
-        self.selected = None;
-        self.underlines = false;
-        if self.focus == Focus::Popup {
-            self.focus = Focus::Elsewhere;
-        }
+    /// Whether the menu bar is in use: entered from the keyboard, or with a menu open.
+    pub fn is_open(&self) -> bool {
+        self.in_use
     }
 
-    /// `Menu.Open`: the menu bar comes into use and its first header gets the keyboard (`MenuOpened` moves the
-    /// selection to the first item).
-    fn open_menu(&mut self, out: &mut Vec<Request>) {
-        if self.open {
-            return;
-        }
-        self.open = true;
-        if self.headers > 0 {
-            self.select_header(0, false, out);
-        }
-    }
-
-    /// `MoveSelection` onto a header: it is selected and focused (`Focus()`, no adorner; the adorner when `tab`).
-    fn select_header(&mut self, index: usize, tab: bool, out: &mut Vec<Request>) {
-        self.selected = Some(index);
-        self.adorner = tab;
-        if self.focus != Focus::Header(index) {
-            self.focus = Focus::Header(index);
-            out.push(Request::FocusBar);
-        }
-    }
-
-    /// `Open(item, selectFirst)`: the header's menu opens (any other closes), the menu bar is in use.
-    fn open_submenu(&mut self, index: usize, first: bool, out: &mut Vec<Request>) {
-        self.open = true;
-        self.selected = Some(index);
-        self.adorner = false;
-        self.submenu = Some(index);
-        if first {
-            self.focus = Focus::Popup;
-        }
-        out.push(Request::Open { index, first });
-    }
-
-    /// The menu bar's headers are no longer there (full screen hides the title bar): everything stops.
+    /// The headers are gone (full screen hides the title bar): everything stops, and a header with the keyboard gives
+    /// it back. Asks for nothing once there is nothing left to stop.
     pub fn hidden(&mut self) -> Vec<Request> {
         let mut out = Vec::new();
-        self.close_menu(&mut out);
-        self.underlines = false;
-        self.showing = false;
-        if matches!(self.focus, Focus::Header(_)) {
+        self.end_use(&mut out);
+        self.underlined = false;
+        self.access_mode = false;
+        if self.has_keyboard() {
             self.focus = Focus::Elsewhere;
             out.push(Request::RestoreFocus);
         }
         out
     }
 
-    /// Alt went down (`OnPreviewKeyDown`). `handled`: the window's own handler took it.
+    /// Alt went down. `handled`: the window's own handler took it.
     pub fn alt_down(&mut self, handled: bool) -> Vec<Request> {
         let mut out = Vec::new();
-        // `IsFocusWithinOwner`: keys from an open menu's popup aren't the window's.
         if handled || self.focus == Focus::Popup {
             return out;
         }
-        self.alt_down = true;
-        if !self.open {
-            self.restore = Some(self.focus);
+        self.alt_held = true;
+        if !self.in_use {
+            self.remembered = Some(self.focus);
             out.push(Request::SaveFocus);
-            self.showing = true;
-            self.underlines = true;
+            self.access_mode = true;
+            self.underlined = true;
             return out;
         }
-        self.close_menu(&mut out);
-        self.showing = false;
-        self.underlines = false;
-        self.ignore_alt_up = true;
-        match self.restore.take() {
-            // A header that had the keyboard gets it back, and with it the selection (`GotFocus`).
-            Some(Focus::Header(index)) => {
-                self.selected = Some(index);
-                self.select_header(index, false, &mut out);
-            }
-            Some(focus) if focus != self.focus => {
-                self.focus = focus;
+        // A second Alt ends the mode and gives the focus back.
+        self.end_use(&mut out);
+        self.access_mode = false;
+        self.underlined = false;
+        self.skip_release = true;
+        match self.remembered.take() {
+            Some(Focus::Header(i)) => self.select(i, false, &mut out),
+            Some(back) if back != self.focus => {
+                self.focus = back;
                 out.push(Request::RestoreFocus);
             }
             _ => {}
@@ -264,154 +210,139 @@ impl MenuKeys {
         out
     }
 
-    /// Alt went up (`OnPreviewKeyUp`) with `other_modifiers` (Ctrl, Shift or the Windows key) still down.
-    /// `handled`: the window's own handler took it.
+    /// Alt went up while `other_modifiers` (Ctrl, Shift or the Windows key) may still be held. `handled`: the window's
+    /// own handler took it.
     pub fn alt_up(&mut self, handled: bool, other_modifiers: bool) -> Vec<Request> {
         let mut out = Vec::new();
         if handled {
             return out;
         }
-        self.alt_down = false;
-        if self.ignore_alt_up {
-            self.ignore_alt_up = false;
-        } else if self.showing && !other_modifiers {
-            self.open_menu(&mut out);
+        self.alt_held = false;
+        if self.skip_release {
+            self.skip_release = false;
+        } else if self.access_mode && !other_modifiers {
+            self.start_use(&mut out);
         }
         out
     }
 
-    /// A key other than Alt went down, before the window's handler sees it (Ctrl, Shift and the Windows key too).
-    /// While Alt is held it makes the Alt release do nothing, unless the window's handler takes the key
+    /// A key other than Alt went down, before the window's handler sees it (Ctrl, Shift and the Windows key too). While
+    /// Alt is held it makes the Alt release do nothing, unless the window's handler takes the key
     /// ([`Self::window_took_key`]).
     pub fn key_down(&mut self) {
-        self.ignore_before_key = None;
-        if self.focus == Focus::Popup || !self.alt_down {
+        self.saved_skip = None;
+        if self.focus == Focus::Popup || !self.alt_held {
             return;
         }
-        self.ignore_before_key = Some(self.ignore_alt_up);
-        self.ignore_alt_up = true;
+        self.saved_skip = Some(self.skip_release);
+        self.skip_release = true;
     }
 
-    /// The window's own handler took the key [`Self::key_down`] was told of: `AccessKeyHandler` never saw it.
+    /// The window's own handler took the key [`Self::key_down`] was told of, so the menu bar never saw it.
     pub fn window_took_key(&mut self) {
-        if let Some(before) = self.ignore_before_key.take() {
-            self.ignore_alt_up = before;
+        if let Some(skip) = self.saved_skip.take() {
+            self.skip_release = skip;
         }
     }
 
     /// Ctrl, Shift or the Windows key went up while Alt may be held.
     pub fn modifier_up(&mut self) {
-        if self.alt_down {
-            self.ignore_alt_up = true;
+        if self.alt_held {
+            self.skip_release = true;
         }
     }
 
-    /// A pointer press anywhere in the window, before anything handles it (`OnPreviewPointerPressed` hides the
-    /// underlines; `RootPointerPressed` closes the menu when the press is outside it). `in_menu`: on a header or in an
-    /// open menu. A press outside moves the focus away from the menu bar.
+    /// A pointer press anywhere in the window, before anything handles it: it hides the underlines, and one outside the
+    /// menu bar and its open menu (`in_menu` false) ends the menu bar's use and takes the keyboard from it.
     pub fn pointer_down(&mut self, in_menu: bool) -> Vec<Request> {
         let mut out = Vec::new();
-        if self.showing {
-            self.underlines = false;
+        if self.access_mode {
+            self.underlined = false;
         }
         if !in_menu {
-            self.close_menu(&mut out);
-            // The header that had the keyboard loses it, and its selection (measured: Edit selected after Escape and
-            // Right is no longer highlighted after a press on the canvas).
+            self.end_use(&mut out);
             self.focus_lost();
         }
         out
     }
 
-    /// A left press on header `index` (`PointerPressed`): it gets the keyboard; its menu opens, or closes when it is
-    /// the one open.
+    /// A left press on header `index`: it gets the keyboard; its menu opens, or closes when it is the one open.
     pub fn header_pressed(&mut self, index: usize) -> Vec<Request> {
         let mut out = Vec::new();
-        if self.submenu == Some(index) {
-            self.close_menu(&mut out);
-            self.select_focus_only(index, &mut out);
-            return out;
+        if self.open == Some(index) {
+            self.end_use(&mut out);
+            self.press_focus(index, &mut out);
+        } else {
+            self.press_focus(index, &mut out);
+            self.open_menu(index, false, &mut out);
         }
-        self.select_focus_only(index, &mut out);
-        self.open_submenu(index, false, &mut out);
         out
     }
 
-    /// The pointer moved onto header `index` (`PointerEntered`): while a menu is open, that header's opens instead;
-    /// while the menu bar is in use, it is selected.
+    /// The pointer moved onto header `index`: while another menu is open, this header's opens instead; while the menu
+    /// bar is in use, it is selected and takes the keyboard.
     pub fn header_entered(&mut self, index: usize) -> Vec<Request> {
         let mut out = Vec::new();
-        // A header selected while the menu bar is in use takes the keyboard (`MenuItem.IsSelectedChanged` focuses it).
-        match self.submenu {
+        match self.open {
             Some(open) if open != index => {
-                self.select_header(index, false, &mut out);
-                self.open_submenu(index, false, &mut out);
+                self.select(index, false, &mut out);
+                self.open_menu(index, false, &mut out);
             }
             Some(_) => {}
-            None if self.open => self.select_header(index, false, &mut out),
+            None if self.in_use => self.select(index, false, &mut out),
             None => {}
         }
         out
     }
 
-    /// The pointer left header `index` (`PointerExited`): with the menu bar not in use, its selection goes.
+    /// The pointer left header `index`: with the menu bar not in use, its selection goes.
     pub fn header_left(&mut self, index: usize) {
-        if !self.open && self.selected == Some(index) {
+        if !self.in_use && self.selected == Some(index) {
             self.selected = None;
         }
     }
 
-    /// A header got the keyboard without the selection logic of a key (a press: pointer focus, no adorner).
-    fn select_focus_only(&mut self, index: usize, out: &mut Vec<Request>) {
-        self.adorner = false;
-        if self.focus != Focus::Header(index) {
-            self.focus = Focus::Header(index);
-            out.push(Request::FocusBar);
-        }
-    }
-
-    /// The open menu closed by itself: an item ran, or it was dismissed (`Menu.Close` through `CloseMenu`). The
-    /// keyboard it had goes back.
+    /// The open menu closed by itself (an item ran, or it was dismissed). The keyboard it had goes back.
     pub fn menu_closed(&mut self) -> Vec<Request> {
         let mut out = Vec::new();
-        let in_popup = self.focus == Focus::Popup;
-        // The window closes the popup itself.
-        self.submenu = None;
-        self.close_menu(&mut out);
-        if in_popup {
+        let had_keyboard = self.focus == Focus::Popup;
+        // The window has already dropped it: no `Close`.
+        self.open = None;
+        self.end_use(&mut out);
+        if had_keyboard {
             out.push(Request::RestoreFocus);
         }
         out
     }
 
     /// An item of the open menu has the keyboard now (a key or the pointer moved it there in the menu itself): keys
-    /// from there aren't the window's (`IsFocusWithinOwner`).
+    /// from there aren't the window's.
     pub fn menu_row_focused(&mut self) {
-        if self.submenu.is_some() {
+        if self.open.is_some() {
             self.focus = Focus::Popup;
         }
     }
 
-    /// The window lost the activation (`WindowDeactivated` closes the menu; a header keeps the keyboard).
+    /// The window lost the activation: the menu closes, and a header with the keyboard keeps it.
     pub fn deactivated(&mut self) -> Vec<Request> {
         let mut out = Vec::new();
-        self.close_menu(&mut out);
+        self.end_use(&mut out);
         out
     }
 
     /// The keyboard focus moved off the menu bar by other means (a press on a text box, a dialog opening...).
     pub fn focus_lost(&mut self) {
-        if matches!(self.focus, Focus::Header(_)) {
-            self.focus = Focus::Elsewhere;
-            self.adorner = false;
-            if !self.open {
-                self.selected = None;
-            }
+        if !self.has_keyboard() {
+            return;
+        }
+        self.focus = Focus::Elsewhere;
+        self.ring = false;
+        if !self.in_use {
+            self.selected = None;
         }
     }
 
-    /// A key that reached the menu bar while a header has the keyboard (`DefaultMenuInteractionHandler.KeyDown` on
-    /// that header). Returns whether it was taken.
+    /// A key that reached the menu bar while a header has the keyboard. Returns whether it was taken.
     pub fn key(&mut self, key: Key) -> (bool, Vec<Request>) {
         let mut out = Vec::new();
         let Focus::Header(index) = self.focus else { return (false, out) };
@@ -419,46 +350,11 @@ impl MenuKeys {
         (taken, out)
     }
 
-    fn header_key(&mut self, index: usize, key: Key, out: &mut Vec<Request>) -> bool {
-        match key {
-            Key::Up | Key::Down | Key::Enter => {
-                // Opens the menu with its first item; on the open one, highlights its first item.
-                self.open_submenu(index, true, out);
-                true
-            }
-            // A menu open from a press with nothing highlighted in it closes; the key goes no further.
-            Key::Left if self.submenu == Some(index) => {
-                self.submenu = None;
-                out.push(Request::Close);
-                false
-            }
-            Key::Escape => {
-                self.close_menu(out);
-                true
-            }
-            Key::Left | Key::Right | Key::Home | Key::End => {
-                let next = match key {
-                    Key::Left => (index + self.headers - 1) % self.headers,
-                    Key::Right => (index + 1) % self.headers,
-                    Key::Home => 0,
-                    _ => self.headers - 1,
-                };
-                let reopen = self.submenu == Some(index) && next != index;
-                self.select_header(next, false, out);
-                if reopen {
-                    self.open_submenu(next, true, out);
-                }
-                true
-            }
-            Key::PageUp | Key::PageDown => false,
-        }
-    }
-
-    /// A key the open menu passed on to its header (the menu's `menu_bar` hook). `from_row`: an item of the menu had
-    /// the keyboard (opened from the keyboard, or pointed at); otherwise the header has it (opened by a press).
+    /// A key the open menu passed on to the menu bar (the menu's `menu_bar` hook). `from_row`: an item of the menu had
+    /// the keyboard (opened from the keyboard, or pointed at); otherwise its header has it (opened by a press).
     pub fn menu_key(&mut self, key: Key, from_row: bool) -> Vec<Request> {
         let mut out = Vec::new();
-        let Some(index) = self.submenu else { return out };
+        let Some(index) = self.open else { return out };
         if !from_row {
             self.focus = Focus::Header(index);
             self.header_key(index, key, &mut out);
@@ -469,47 +365,143 @@ impl MenuKeys {
             return out;
         }
         match key {
-            // `item.Parent.Close(); item.Parent.Focus()`: back on the header, the menu bar still in use.
             Key::Escape => {
-                self.submenu = None;
+                self.open = None;
                 out.push(Request::Close);
-                self.select_header(index, false, &mut out);
-                // The bar takes the keyboard from the closed menu even when the model had it there already.
+                self.select(index, false, &mut out);
                 if !out.contains(&Request::FocusBar) {
                     out.push(Request::FocusBar);
                 }
             }
             Key::Left | Key::Right => {
-                let next = if key == Key::Left { (index + self.headers - 1) % self.headers } else { (index + 1) % self.headers };
-                self.selected = Some(next);
-                self.open_submenu(next, true, &mut out);
+                let next = self.neighbour(index, key == Key::Left);
+                self.open_menu(next, true, &mut out);
             }
             _ => {}
         }
         out
     }
 
-    /// An access key (`OnKeyDown` on the window, after its own handler and the focused control): with Alt (and not
-    /// Ctrl), or with the menu bar in use. `matches` are the headers whose access key it is. Returns whether it was
-    /// taken.
+    /// An access key, after the window's own handler and the focused control: it counts with Alt (and not Ctrl), or
+    /// with the menu bar in use. `matches` are the headers whose access key it is. Returns whether it was taken.
     pub fn access_key(&mut self, alt: bool, ctrl: bool, matches: &[usize]) -> (bool, Vec<Request>) {
         let mut out = Vec::new();
-        if self.focus == Focus::Popup || ((!alt || ctrl) && !self.open) || matches.is_empty() {
+        let counts = self.in_use || (alt && !ctrl);
+        if self.focus == Focus::Popup || !counts {
             return (false, out);
         }
-        if let [index] = matches {
-            // `AccessKeyPressed`: the header's menu opens with its first item.
-            self.open_submenu(*index, true, &mut out);
-            return (true, out);
+        match matches {
+            [] => return (false, out),
+            [only] => self.open_menu(*only, true, &mut out),
+            [first, ..] => {
+                // Each press of a shared key moves on to the next header that has it.
+                let next = match self.focus {
+                    Focus::Header(f) => matches.iter().position(|&m| m == f).and_then(|at| matches.get(at + 1)),
+                    _ => None,
+                };
+                self.select(*next.unwrap_or(first), true, &mut out);
+            }
         }
-        // Several headers share the key: the one after the focused one gets the keyboard (Tab: with the adorner).
-        let at = matches.iter().position(|&i| self.focus == Focus::Header(i));
-        let next = match at {
-            Some(p) if p + 1 < matches.len() => matches[p + 1],
-            _ => matches[0],
-        };
-        self.select_header(next, true, &mut out);
         (true, out)
+    }
+
+    /// Stops using the menu bar: the open menu closes, nothing stays selected, and a popup with the keyboard loses it.
+    fn end_use(&mut self, out: &mut Vec<Request>) {
+        if !self.in_use {
+            return;
+        }
+        if self.open.take().is_some() {
+            out.push(Request::Close);
+        }
+        self.in_use = false;
+        self.selected = None;
+        self.underlined = false;
+        if self.focus == Focus::Popup {
+            self.focus = Focus::Elsewhere;
+        }
+    }
+
+    /// Puts the menu bar in use on its first header.
+    fn start_use(&mut self, out: &mut Vec<Request>) {
+        if self.in_use {
+            return;
+        }
+        self.in_use = true;
+        if self.headers > 0 {
+            self.select(0, false, out);
+        }
+    }
+
+    /// Selects header `index` from the keyboard, giving it the keyboard focus.
+    fn select(&mut self, index: usize, ring: bool, out: &mut Vec<Request>) {
+        self.selected = Some(index);
+        self.ring = ring;
+        self.take_focus(index, out);
+    }
+
+    /// A press gives header `index` the keyboard focus, without the focus ring.
+    fn press_focus(&mut self, index: usize, out: &mut Vec<Request>) {
+        self.ring = false;
+        self.take_focus(index, out);
+    }
+
+    fn take_focus(&mut self, index: usize, out: &mut Vec<Request>) {
+        if self.focus != Focus::Header(index) {
+            self.focus = Focus::Header(index);
+            out.push(Request::FocusBar);
+        }
+    }
+
+    /// Opens header `index`'s menu; `first` gives its first item the keyboard.
+    fn open_menu(&mut self, index: usize, first: bool, out: &mut Vec<Request>) {
+        self.in_use = true;
+        self.selected = Some(index);
+        self.open = Some(index);
+        self.ring = false;
+        if first {
+            self.focus = Focus::Popup;
+        }
+        out.push(Request::Open { index, first });
+    }
+
+    /// The header beside `index`, wrapping around the ends.
+    fn neighbour(&self, index: usize, left: bool) -> usize {
+        let n = self.headers.max(1);
+        if left { (index + n - 1) % n } else { (index + 1) % n }
+    }
+
+    /// `key` answered on header `index`, which has the keyboard. Returns whether it was taken.
+    fn header_key(&mut self, index: usize, key: Key, out: &mut Vec<Request>) -> bool {
+        match key {
+            Key::Up | Key::Down | Key::Enter => {
+                self.open_menu(index, true, out);
+                true
+            }
+            Key::Left if self.open == Some(index) => {
+                self.open = None;
+                out.push(Request::Close);
+                false
+            }
+            Key::Escape => {
+                self.end_use(out);
+                true
+            }
+            Key::Left | Key::Right | Key::Home | Key::End => {
+                let target = match key {
+                    Key::Left => self.neighbour(index, true),
+                    Key::Right => self.neighbour(index, false),
+                    Key::Home => 0,
+                    _ => self.headers.saturating_sub(1),
+                };
+                let follow = self.open == Some(index) && target != index;
+                self.select(target, false, out);
+                if follow {
+                    self.open_menu(target, true, out);
+                }
+                true
+            }
+            Key::PageUp | Key::PageDown => false,
+        }
     }
 }
 

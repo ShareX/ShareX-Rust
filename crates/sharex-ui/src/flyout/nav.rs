@@ -1,40 +1,28 @@
-//! Keyboard navigation of a cascading menu, as Avalonia 12.1.6's `DefaultMenuInteractionHandler` does it for a
-//! `ContextMenu` (checked on the C# app's navigation flyouts and task menus, #443):
+//! How a cascading pop-up menu answers the keyboard and the pointer, measured on the C# app's navigation flyouts and
+//! task menus (#443):
 //!
-//! - A menu opens with nothing highlighted and the keyboard focus on the menu itself. The first Down, Right or Page
-//!   Down highlights the first item; Up, Left or Page Up the last one.
+//! - A menu opens with nothing highlighted and the keyboard on the menu itself. The first Down, Right or Page Down
+//!   highlights the first item; Up, Left or Page Up the last one.
 //! - Up and Down move the highlight and wrap around; Home and End go to the first and last item. Separators and
-//!   disabled items are skipped (`ItemsControl.GetNextControl` takes only focusable, enabled rows).
-//! - With an item highlighted, Page Up and Page Down scroll the menu by a page (its `ScrollViewer` takes them) and the
-//!   highlight stays.
-//! - Right or Enter on a submenu item opens the submenu and highlights its first item. Left in a submenu closes it and
-//!   goes back to its item. A key a submenu does not answer goes on to its parent item, so Right on a plain item of a
-//!   submenu highlights that submenu's first item again.
+//!   disabled items are never highlighted by a key.
+//! - Once an item is highlighted, Page Up and Page Down scroll the menu by a page and the highlight stays put.
+//! - Right or Enter on an item with a submenu opens it at its first item; Left in a submenu closes it and goes back to
+//!   the item it belongs to. A key a submenu has no answer for is answered by that item instead, so Right on a plain
+//!   item of a submenu goes back to the submenu's first item.
 //! - Enter on a plain item runs it; Escape closes one level, and on the top level the whole menu.
-//! - Tab moves the focus to the next item with the focus adorner (`KeyboardNavigationHandler`): within a submenu it
-//!   wraps; on the top level it goes from the last item to the menu itself (the item stays highlighted) and then to
-//!   the first.
-//! - The pointer and the keyboard share one highlight: pointing at an item highlights and focuses it, so the keys go
-//!   on from there; leaving a plain item clears its highlight but not the focus.
+//! - Tab moves to the next item and shows the focus ring on it: within a submenu it wraps around; on the top level it
+//!   goes from the last item to the menu itself (the item stays highlighted) and then to the first.
+//! - The pointer and the keys share one highlight: pointing at an item highlights it and gives it the keyboard, so the
+//!   keys carry on from there; leaving a plain item clears its highlight but the keyboard stays on it.
 //!
-//! The menu's levels are numbered from 0 (the menu itself); a level's rows are given by a function of the path to
-//! it, the rows whose submenus are open on the way.
+//! Levels are numbered from 0 (the menu itself). The rows of a level come from a function of its path: the rows whose
+//! submenus are open on the way down to it.
 
-/// A row of a menu as the keyboard sees it.
+/// One row of a menu, as far as the keys and the pointer are concerned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Row {
     Separator,
     Item { enabled: bool, submenu: bool },
-}
-
-impl Row {
-    fn focusable(self) -> bool {
-        matches!(self, Row::Item { enabled: true, .. })
-    }
-
-    fn submenu(self) -> bool {
-        matches!(self, Row::Item { submenu: true, .. })
-    }
 }
 
 /// The keys an open menu answers.
@@ -55,7 +43,7 @@ pub(crate) enum Key {
 }
 
 impl Key {
-    /// The key of a GPUI key name, or none for a key the menu only keeps from the window.
+    /// The menu key for a GPUI key name (Shift turns Tab into Shift+Tab), or none for a key the menu doesn't answer.
     pub(crate) fn from_name(key: &str, shift: bool) -> Option<Key> {
         Some(match key {
             "up" => Key::Up,
@@ -75,39 +63,25 @@ impl Key {
     }
 }
 
-/// What a menu with the keyboard focus does with a key press.
+/// What a menu that has the keyboard does with a key press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Press {
-    /// The key goes on to the window.
+    /// The key isn't the menu's: it goes on to the window.
     Pass,
-    /// The menu keeps the key from the window, and answers it when it is one of its keys.
+    /// The menu keeps the key from the window, and answers it if it is one of its keys.
     Keep(Option<Key>),
 }
 
-/// What a focused menu does with `key` (a GPUI key name) pressed with these modifiers. A key with Alt held goes on to
-/// the window, which keeps the system's Alt shortcuts (Alt+F4) and the window's access keys working while a menu is
-/// open. Escape is the exception: Avalonia's `DefaultMenuInteractionHandler.KeyDown` doesn't look at the modifiers,
-/// so the C# menu closes on Alt+Escape whenever the key reaches it (checked on Windows with a posted
-/// `WM_SYSKEYDOWN`, #558). Every other key stays with the menu, as a key in the C# menu's popup never reaches the
-/// window.
+/// What a menu with the keyboard does with `key` (a GPUI key name) pressed with these modifiers. Keys pressed with Alt
+/// go on to the window, so the system's Alt shortcuts (Alt+F4) and the window's access keys keep working while a menu
+/// is open. Alt+Escape is the exception: the C# menu closes on it as on Escape (checked on Windows with a posted
+/// `WM_SYSKEYDOWN`, #558). Every other key stays with the menu, as no key pressed in a C# menu reaches its window.
 pub(crate) fn press(key: &str, alt: bool, shift: bool) -> Press {
-    if alt && key != "escape" {
-        return Press::Pass;
+    match key {
+        "escape" => Press::Keep(Some(Key::Escape)),
+        _ if alt => Press::Pass,
+        _ => Press::Keep(Key::from_name(key, shift)),
     }
-    Press::Keep(Key::from_name(key, shift))
-}
-
-/// `NavigationDirection`, the directions `MoveSelection` takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Dir {
-    First,
-    Last,
-    Up,
-    Down,
-    Left,
-    Right,
-    PageUp,
-    PageDown,
 }
 
 /// What the menu has to do after a key.
@@ -115,9 +89,9 @@ enum Dir {
 pub(crate) enum Outcome {
     /// Nothing changed.
     Ignored,
-    /// The highlight, the focus or the open submenus changed.
+    /// The highlight, the keyboard or the open submenus changed.
     Moved,
-    /// Run the item `index` of level `depth`, as a click on it does.
+    /// Run item `index` of level `depth`, as a click on it does.
     Activate { depth: usize, index: usize },
     /// Scroll level `depth` by a page.
     Page { depth: usize, up: bool },
@@ -125,34 +99,112 @@ pub(crate) enum Outcome {
     Close,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Level {
-    /// The highlighted row (`SelectedIndex`).
-    selected: Option<usize>,
-    /// The row the next move starts from when the focus is not in this level (`Selection.AnchorIndex`).
-    anchor: Option<usize>,
-    /// The row whose submenu is open; the next level is that submenu.
-    open: Option<usize>,
-}
+impl Row {
+    /// Whether the arrow keys and Tab can move the highlight onto this row.
+    fn takeable(self) -> bool {
+        matches!(self, Row::Item { enabled: true, .. })
+    }
 
-/// The highlight, focus and open submenus of a menu.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Nav {
-    /// The open levels, the menu itself first.
-    levels: Vec<Level>,
-    /// The focused row: a level and a row of it. None while the menu itself has the focus.
-    focus: Option<(usize, usize)>,
-    /// The focus came from Tab, so the focused row shows the focus adorner.
-    focus_visible: bool,
-}
-
-impl Default for Nav {
-    fn default() -> Self {
-        Self { levels: vec![Level::default()], focus: None, focus_visible: false }
+    fn has_submenu(self) -> bool {
+        matches!(self, Row::Item { submenu: true, .. })
     }
 }
 
+/// Row `index` of `rows`, a separator when it is past the end.
+fn row(rows: &[Row], index: usize) -> Row {
+    rows.get(index).copied().unwrap_or(Row::Separator)
+}
+
+/// The state of one open level.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Level {
+    /// The highlighted row.
+    selected: Option<usize>,
+    /// Where the arrow keys carry on from while the keyboard is outside this level: the row last given the keyboard.
+    resume: Option<usize>,
+    /// The row whose submenu is open (the next level).
+    open: Option<usize>,
+}
+
+/// Which rows of a menu are highlighted, which have the keyboard and the focus ring, and which submenus are open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Nav {
+    /// One entry per open level, the menu itself first (the tests read its length).
+    levels: Vec<Level>,
+    /// The row with the keyboard as `(level, row)`, or none while the menu itself has it.
+    focus: Option<(usize, usize)>,
+    /// Whether the focused row shows the focus ring (it got the keyboard by Tab or Shift+Tab).
+    ring: bool,
+}
+
+impl Default for Nav {
+    /// A menu just opened: only the menu itself, nothing highlighted or open, the keyboard on the menu.
+    fn default() -> Self {
+        Self { levels: vec![Level::default()], focus: None, ring: false }
+    }
+}
+
+/// The rows of the level a path leads to.
 type Rows<'a> = &'a dyn Fn(&[usize]) -> Vec<Row>;
+
+/// A direction the highlight moves in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Move {
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+}
+
+impl Move {
+    fn of(key: Key) -> Option<Move> {
+        Some(match key {
+            Key::Up => Move::Up,
+            Key::Down => Move::Down,
+            Key::Left => Move::Left,
+            Key::Right => Move::Right,
+            Key::Home => Move::Home,
+            Key::End => Move::End,
+            Key::PageUp => Move::PageUp,
+            Key::PageDown => Move::PageDown,
+            _ => return None,
+        })
+    }
+}
+
+/// The row a move lands on in `rows`, starting from `start`, or none.
+fn target(rows: &[Row], start: Option<usize>, dir: Move) -> Option<usize> {
+    let n = rows.len();
+    if n == 0 {
+        return None;
+    }
+    /// The first takeable row of a walk.
+    fn first(rows: &[Row], mut walk: impl Iterator<Item = usize>) -> Option<usize> {
+        walk.find(|&i| row(rows, i).takeable())
+    }
+    let takeable = |i: usize| row(rows, i).takeable();
+    let last = n - 1;
+    match (dir, start) {
+        (Move::PageDown, _) => takeable(0).then_some(0),
+        (Move::PageUp, _) => takeable(last).then_some(last),
+        // An end row that can't be taken, moved from itself, goes nowhere.
+        (Move::Home, _) | (Move::Down | Move::Right, None) if !takeable(0) && start == Some(0) => None,
+        (Move::Home, _) | (Move::Down | Move::Right, None) => first(rows, 0..n),
+        (Move::End, _) | (Move::Up | Move::Left, None) if !takeable(last) && start == Some(last) => None,
+        (Move::End, _) | (Move::Up | Move::Left, None) => first(rows, (0..n).rev()),
+        (Move::Left | Move::Right, Some(_)) => None,
+        // From past the end, Down starts at the top and Up at the bottom.
+        (Move::Down, Some(s)) if s >= n => first(rows, 0..n),
+        (Move::Up, Some(s)) if s >= n => first(rows, (0..n).rev()),
+        // Wrapping around, back to the start row itself last.
+        (Move::Down, Some(s)) => first(rows, (1..=n).map(|k| (s + k) % n)),
+        (Move::Up, Some(s)) => first(rows, (1..=n).map(|k| (s + n - k) % n)),
+    }
+}
 
 impl Nav {
     /// The highlighted row of level `depth`.
@@ -165,23 +217,25 @@ impl Nav {
         self.levels.get(depth).and_then(|l| l.open)
     }
 
-    /// The row of level `depth` that shows the focus adorner.
+    /// The row of level `depth` that shows the focus ring (it got the keyboard by Tab).
     pub(crate) fn adorned(&self, depth: usize) -> Option<usize> {
-        self.focus.filter(|&(d, _)| self.focus_visible && d == depth).map(|(_, i)| i)
+        match self.focus {
+            Some((d, r)) if d == depth && self.ring => Some(r),
+            _ => None,
+        }
     }
 
-    /// The focused row, for scrolling it into view.
+    /// The row with the keyboard, as its level and index, for scrolling it into view. None while the menu itself has it.
     pub(crate) fn focus(&self) -> Option<(usize, usize)> {
         self.focus
     }
 
-    /// The rows whose submenus are open on the way to level `depth`.
+    /// The path to level `depth`: the rows whose submenus are open on the way to it.
     pub(crate) fn path(&self, depth: usize) -> Vec<usize> {
-        self.levels[..depth.min(self.levels.len())].iter().map(|l| l.open.unwrap_or(0)).collect()
+        self.levels.iter().take(depth).map(|l| l.open.unwrap_or(0)).collect()
     }
 
-    /// A press on a submenu item opens its submenu without highlighting anything in it (`PointerPressed`). Returns
-    /// whether anything changed.
+    /// A press on a submenu row opens its submenu, with nothing in it highlighted. Returns whether anything changed.
     pub(crate) fn press_submenu(&mut self, depth: usize, index: usize, rows: Rows) -> bool {
         if depth >= self.levels.len() {
             return false;
@@ -191,89 +245,18 @@ impl Nav {
         *self != before
     }
 
-    /// A screen reader collapsed the submenu item `index` of level `depth`: its submenu closes, if it is open.
-    /// Returns whether anything changed.
+    /// A screen reader collapsed submenu row `index` of level `depth`: its submenu closes if it is open. Returns whether
+    /// anything changed.
     pub(crate) fn collapse_submenu(&mut self, depth: usize, index: usize) -> bool {
-        if self.levels.get(depth).is_none_or(|l| l.open != Some(index)) {
+        if self.open(depth) != Some(index) {
             return false;
         }
-        self.close_from(depth);
+        self.close_submenu(depth);
         true
     }
 
-    fn select(&mut self, depth: usize, index: usize) {
-        let level = &mut self.levels[depth];
-        level.selected = Some(index);
-        level.anchor = Some(index);
-    }
-
-    /// Focuses a row. It becomes the highlighted row of its level (`MenuItem.OnGotFocus`), and the levels below
-    /// lose their highlight (`GotFocus` sets the item's own `SelectedItem` to itself, which is none of its rows).
-    fn focus_row(&mut self, depth: usize, index: usize, visible: bool) {
-        self.focus = Some((depth, index));
-        self.focus_visible = visible;
-        self.select(depth, index);
-        for level in &mut self.levels[depth + 1..] {
-            level.selected = None;
-        }
-    }
-
-    /// Closes the submenu open in level `depth` and the ones below it. A focus that was in them goes to the row
-    /// whose submenu it was.
-    fn close_from(&mut self, depth: usize) {
-        self.levels.truncate(depth + 1);
-        let was = self.levels[depth].open.take();
-        if self.focus.is_some_and(|(d, _)| d > depth) {
-            self.focus = was.map(|w| (depth, w));
-            self.focus_visible = false;
-        }
-    }
-
-    /// `SelectingItemsControl.MoveSelection` in level `depth`, wrapping, from the focused row when it is in that
-    /// level and otherwise from the anchor.
-    fn move_selection(&mut self, depth: usize, dir: Dir, rows: &[Row]) -> bool {
-        let from = match self.focus {
-            Some((d, i)) if d == depth => Some(i),
-            _ => self.levels[depth].anchor,
-        };
-        let dir = match (from, dir) {
-            (None, Dir::Down | Dir::Right) => Dir::First,
-            (None, Dir::Up | Dir::Left) => Dir::Last,
-            (_, d) => d,
-        };
-        match next_control(rows, dir, from, true) {
-            Some(index) => {
-                self.focus_row(depth, index, false);
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// `DefaultMenuInteractionHandler.Open`: opens the submenu of a row (closing the one open beside it) and, when
-    /// `select_first`, highlights its first row. Opening selects the row, which focuses it if it was not selected.
-    fn open_submenu(&mut self, depth: usize, index: usize, select_first: bool, rows: Rows) -> bool {
-        if !rows(&self.path(depth)).get(index).is_some_and(|r| r.submenu()) {
-            return false;
-        }
-        if self.levels[depth].open != Some(index) {
-            self.close_from(depth);
-            self.levels[depth].open = Some(index);
-            self.levels.push(Level::default());
-            if self.levels[depth].selected != Some(index) {
-                self.focus_row(depth, index, false);
-            }
-        }
-        if select_first {
-            let child = rows(&self.path(depth + 1));
-            self.move_selection(depth + 1, Dir::First, &child);
-        }
-        true
-    }
-
-    /// The pointer entered row `index` of level `depth` (`PointerEntered`): it and the rows on the way to it are
-    /// highlighted, each newly highlighted one taking the focus, and its submenu opens, or the submenu open beside it
-    /// closes. Returns whether anything changed.
+    /// The pointer moved onto row `index` of level `depth`: it is highlighted and takes the keyboard unless it was
+    /// highlighted already, and its submenu opens, or the one open beside it closes. Returns whether anything changed.
     pub(crate) fn pointer_enter(&mut self, depth: usize, index: usize, rows: Rows) -> bool {
         if depth >= self.levels.len() {
             return false;
@@ -282,240 +265,231 @@ impl Nav {
         if self.levels[depth].selected != Some(index) {
             self.focus_row(depth, index, false);
         }
-        for d in (0..depth).rev() {
-            let Some(open) = self.levels[d].open else { break };
-            if self.levels[d].selected != Some(open) {
-                self.focus_row(d, open, false);
+        // The rows leading to it highlight their submenus' rows again.
+        for level in (0..depth).rev() {
+            let Some(open) = self.levels[level].open else { break };
+            if self.levels[level].selected != Some(open) {
+                self.focus_row(level, open, false);
             }
         }
-        let row = rows(&self.path(depth)).get(index).copied().unwrap_or(Row::Separator);
-        if row.submenu() {
+        if row(&self.rows_of(depth, rows), index).has_submenu() {
             self.open_submenu(depth, index, false, rows);
         } else if self.levels[depth].open.is_some() {
-            self.close_from(depth);
+            self.close_submenu(depth);
         }
         *self != before
     }
 
-    /// The pointer left row `index` of level `depth` (`PointerExited`): a plain item loses its highlight, a submenu
-    /// item keeps it. The focus stays.
+    /// The pointer left row `index` of level `depth`: a plain item loses its highlight, a submenu item keeps it, and the
+    /// keyboard stays where it is. Returns whether anything changed.
     pub(crate) fn pointer_leave(&mut self, depth: usize, index: usize, rows: Rows) -> bool {
-        let submenu = rows(&self.path(depth.min(self.levels.len() - 1))).get(index).is_some_and(|r| r.submenu());
-        match self.levels.get_mut(depth) {
-            Some(level) if level.selected == Some(index) && !submenu => {
-                level.selected = None;
-                true
-            }
-            _ => false,
+        if self.selected(depth) != Some(index) || row(&self.rows_of(depth, rows), index).has_submenu() {
+            return false;
         }
+        self.levels[depth].selected = None;
+        true
     }
 
-    /// Focuses row `index` of the menu itself as the menu opens (`item.Focus()` from code): it is highlighted,
-    /// without the focus adorner.
+    /// The menu opens with row `index` of its top level given the keyboard from code: highlighted, without the focus
+    /// ring.
     pub(crate) fn focus_initial(&mut self, index: usize) {
         self.focus_row(0, index, false);
     }
 
-    /// A key pressed while the menu has the keyboard focus.
+    /// A key pressed while the menu has the keyboard.
     pub(crate) fn key(&mut self, key: Key, rows: Rows) -> Outcome {
         if matches!(key, Key::Tab | Key::BackTab) {
-            return self.tab(key == Key::BackTab, rows);
+            return self.tab(key == Key::Tab, rows);
         }
-        match self.focus {
-            Some((depth, index)) => self.key_on_row(depth, index, key, rows, false),
-            None => self.key_on_menu(key, rows),
+        let Some((mut level, mut index)) = self.focus else {
+            return match key {
+                Key::Escape => Outcome::Close,
+                Key::Enter => Outcome::Ignored,
+                _ => match Move::of(key) {
+                    Some(dir) if self.move_highlight(0, dir, rows) => Outcome::Moved,
+                    _ => Outcome::Ignored,
+                },
+            };
+        };
+        // The focused row answers first; a key it passes on goes to the row whose submenu its level is.
+        let mut changed = false;
+        loop {
+            if let Some(outcome) = self.answer(key, level, index, &mut changed, rows) {
+                return outcome;
+            }
+            let parent = level.checked_sub(1).and_then(|p| Some((p, self.levels[p].open?)));
+            match parent {
+                Some((p, open)) => (level, index) = (p, open),
+                None => return if changed { Outcome::Moved } else { Outcome::Ignored },
+            }
         }
     }
 
-    /// A key with the focus on the menu itself (`KeyDown` with no item).
-    fn key_on_menu(&mut self, key: Key, rows: Rows) -> Outcome {
+    /// The rows of level `depth` (the deepest open level when it is past them), from the current state.
+    fn rows_of(&self, depth: usize, rows: Rows) -> Vec<Row> {
+        rows(&self.path(depth))
+    }
+
+    /// Row `index` of level `depth` takes the keyboard and the highlight; deeper levels lose theirs but stay open.
+    fn focus_row(&mut self, depth: usize, index: usize, ring: bool) {
+        self.focus = Some((depth, index));
+        self.ring = ring;
+        let level = &mut self.levels[depth];
+        level.selected = Some(index);
+        level.resume = Some(index);
+        for deeper in &mut self.levels[depth + 1..] {
+            deeper.selected = None;
+        }
+    }
+
+    /// Closes the submenu open in level `depth`, and everything below it. A keyboard that was down there goes to the row
+    /// whose submenu closed.
+    fn close_submenu(&mut self, depth: usize) {
+        let closed = self.levels[depth].open.take();
+        self.levels.truncate(depth + 1);
+        if let (Some((d, _)), Some(closed)) = (self.focus, closed)
+            && d > depth
+        {
+            self.focus = Some((depth, closed));
+            self.ring = false;
+        }
+    }
+
+    /// Opens the submenu of row `index` in level `depth`, with its first takeable row highlighted when `first` is set.
+    /// Returns false when the row has no submenu.
+    fn open_submenu(&mut self, depth: usize, index: usize, first: bool, rows: Rows) -> bool {
+        if !row(&self.rows_of(depth, rows), index).has_submenu() {
+            return false;
+        }
+        if self.levels[depth].open != Some(index) {
+            self.close_submenu(depth);
+            self.levels[depth].open = Some(index);
+            self.levels.push(Level::default());
+            if self.levels[depth].selected != Some(index) {
+                self.focus_row(depth, index, false);
+            }
+        }
+        if first {
+            self.move_highlight(depth + 1, Move::Home, rows);
+        }
+        true
+    }
+
+    /// Moves the highlight of level `depth`, from the focused row when it is in that level and from the level's resume
+    /// row otherwise. Returns whether a row was found.
+    fn move_highlight(&mut self, depth: usize, dir: Move, rows: Rows) -> bool {
+        let start = match self.focus {
+            Some((d, r)) if d == depth => Some(r),
+            _ => self.levels[depth].resume,
+        };
+        match target(&self.rows_of(depth, rows), start, dir) {
+            Some(t) => {
+                self.focus_row(depth, t, false);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Leaves the submenu that level `depth` (above 0) is, back to the row it belongs to.
+    fn leave(&mut self, depth: usize) {
+        let parent = depth - 1;
+        if let Some(open) = self.levels[parent].open {
+            self.close_submenu(parent);
+            self.focus_row(parent, open, false);
+        }
+    }
+
+    /// Tab (`forward`) or Shift+Tab: the next or previous takeable row of the focused level, with the focus ring.
+    fn tab(&mut self, forward: bool, rows: Rows) -> Outcome {
+        let (depth, from) = match self.focus {
+            Some((d, r)) => (d, Some(r)),
+            None => (0, None),
+        };
+        let level_rows = self.rows_of(depth, rows);
+        let n = level_rows.len();
+        let takeable = |i: &usize| level_rows[*i].takeable();
+        let first = || (0..n).find(takeable);
+        let last = || (0..n).rev().find(takeable);
+        let mut found = match (forward, from) {
+            (true, Some(r)) => (r.saturating_add(1).min(n)..n).find(takeable),
+            (false, Some(r)) => (0..r.min(n)).rev().find(takeable),
+            (true, None) => first(),
+            (false, None) => last(),
+        };
+        // A submenu wraps around; the top level stops on the menu itself.
+        if found.is_none() && depth > 0 {
+            found = if forward { first() } else { last() };
+        }
+        match found {
+            Some(t) => {
+                self.focus_row(depth, t, true);
+                Outcome::Moved
+            }
+            None if self.focus.is_none() => Outcome::Ignored,
+            None => {
+                self.focus = None;
+                self.ring = false;
+                Outcome::Moved
+            }
+        }
+    }
+
+    /// A highlight move answered by level `depth`, with the top level's open submenu following it. Returns whether it
+    /// found a row.
+    fn step(&mut self, depth: usize, dir: Move, rows: Rows) -> bool {
+        let before = self.focus;
+        if !self.move_highlight(depth, dir, rows) {
+            return false;
+        }
+        if depth == 0
+            && let Some((0, from)) = before
+            && self.levels[0].open == Some(from)
+            && let Some(now) = self.levels[0].selected.filter(|&now| now != from)
+        {
+            self.close_submenu(0);
+            self.open_submenu(0, now, true, rows);
+        }
+        true
+    }
+
+    /// Row `index` of level `depth` answers `key`: an outcome, or none to pass it on to the row above.
+    fn answer(&mut self, key: Key, depth: usize, index: usize, changed: &mut bool, rows: Rows) -> Option<Outcome> {
+        let here = row(&self.rows_of(depth, rows), index);
         match key {
-            Key::Escape => Outcome::Close,
-            _ => match direction(key) {
-                Some(dir) if self.move_selection(0, dir, &rows(&[])) => Outcome::Moved,
-                _ => Outcome::Ignored,
-            },
-        }
-    }
-
-    /// `KeyDown` with the focus on a row. A key the row's level does not answer goes on to the row whose submenu it
-    /// is. `changed` carries a change made before the key went on.
-    fn key_on_row(&mut self, depth: usize, index: usize, key: Key, rows: Rows, mut changed: bool) -> Outcome {
-        let row = rows(&self.path(depth)).get(index).copied().unwrap_or(Row::Separator);
-        let handled = match key {
             Key::Left => {
-                if self.levels[depth].open == Some(index) && self.levels.get(depth + 1).is_some_and(|l| l.selected.is_none()) {
-                    // The submenu opened by the pointer closes, and the key still goes on.
-                    self.close_from(depth);
-                    changed = true;
+                let below_unlit = self.levels.get(depth + 1).is_none_or(|l| l.selected.is_none());
+                if self.levels[depth].open == Some(index) && below_unlit {
+                    self.close_submenu(depth);
+                    *changed = true;
                     None
                 } else if depth > 0 {
-                    self.leave_submenu(depth);
+                    self.leave(depth);
                     Some(Outcome::Moved)
                 } else {
-                    self.directional(depth, Dir::Left, rows)
+                    self.step(0, Move::Left, rows).then_some(Outcome::Moved)
                 }
             }
-            Key::Right if row.submenu() => {
+            Key::Right | Key::Enter if here.has_submenu() => {
                 self.open_submenu(depth, index, true, rows);
                 Some(Outcome::Moved)
             }
-            Key::Right => self.directional(depth, Dir::Right, rows),
-            Key::Enter if row.submenu() => {
-                self.open_submenu(depth, index, true, rows);
-                Some(Outcome::Moved)
-            }
+            Key::Right => self.step(depth, Move::Right, rows).then_some(Outcome::Moved),
             Key::Enter => Some(Outcome::Activate { depth, index }),
             Key::Escape if depth == 0 => Some(Outcome::Close),
             Key::Escape => {
-                self.leave_submenu(depth);
+                self.leave(depth);
                 Some(Outcome::Moved)
             }
-            // The level's `ScrollViewer` takes them before the menu does.
             Key::PageUp | Key::PageDown => Some(Outcome::Page { depth, up: key == Key::PageUp }),
-            Key::Up => self.directional(depth, Dir::Up, rows),
-            Key::Down => self.directional(depth, Dir::Down, rows),
-            Key::Home => self.directional(depth, Dir::First, rows),
-            Key::End => self.directional(depth, Dir::Last, rows),
-            Key::Tab | Key::BackTab => None,
-        };
-        match handled {
-            Some(outcome) => outcome,
-            None if depth > 0 => {
-                let parent = self.levels[depth - 1].open.unwrap_or(0);
-                self.key_on_row(depth - 1, parent, key, rows, changed)
+            Key::Up | Key::Down | Key::Home | Key::End => {
+                let dir = Move::of(key)?;
+                self.step(depth, dir, rows).then_some(Outcome::Moved)
             }
-            None if changed => Outcome::Moved,
-            None => Outcome::Ignored,
+            // Answered before a row is asked.
+            Key::Tab | Key::BackTab => Some(Outcome::Ignored),
         }
     }
-
-    /// Closes the submenu that level `depth` is and focuses its row.
-    fn leave_submenu(&mut self, depth: usize) {
-        let parent = self.levels[depth - 1].open.unwrap_or(0);
-        self.close_from(depth - 1);
-        self.focus_row(depth - 1, parent, false);
-    }
-
-    /// Moves the highlight in level `depth` from the focused row. On the top level, a submenu open from the row the
-    /// highlight left closes and the newly highlighted row's submenu opens with its first row highlighted.
-    fn directional(&mut self, depth: usize, dir: Dir, rows: Rows) -> Option<Outcome> {
-        let focused = self.focus;
-        if !self.move_selection(depth, dir, &rows(&self.path(depth))) {
-            return None;
-        }
-        if let Some((0, left)) = focused {
-            if depth == 0 && self.levels[0].open == Some(left) && self.levels[0].selected != Some(left) {
-                self.close_from(0);
-                if let Some(now) = self.levels[0].selected {
-                    self.open_submenu(0, now, true, rows);
-                }
-            }
-        }
-        Some(Outcome::Moved)
-    }
-
-    /// Tab and Shift+Tab: the next or previous row with the focus adorner. They wrap within a submenu; on the top
-    /// level the menu itself is a stop between the last row and the first.
-    fn tab(&mut self, back: bool, rows: Rows) -> Outcome {
-        let (depth, from) = match self.focus {
-            Some((d, i)) => (d, Some(i)),
-            None => (0, None),
-        };
-        let level = rows(&self.path(depth));
-        let focusable = |i: &usize| level[*i].focusable();
-        let next = match (back, from) {
-            (false, None) => (0..level.len()).find(focusable),
-            (false, Some(f)) => (f + 1..level.len()).find(focusable),
-            (true, None) => (0..level.len()).rev().find(focusable),
-            (true, Some(f)) => (0..f).rev().find(focusable),
-        };
-        let next = match next {
-            Some(n) => Some(n),
-            None if depth == 0 => None,
-            None if back => (0..level.len()).rev().find(focusable),
-            None => (0..level.len()).find(focusable),
-        };
-        match next {
-            Some(n) => {
-                self.focus_row(depth, n, true);
-                Outcome::Moved
-            }
-            None if self.focus.is_some() => {
-                self.focus = None;
-                self.focus_visible = false;
-                Outcome::Moved
-            }
-            None => Outcome::Ignored,
-        }
-    }
-}
-
-fn direction(key: Key) -> Option<Dir> {
-    Some(match key {
-        Key::Up => Dir::Up,
-        Key::Down => Dir::Down,
-        Key::Left => Dir::Left,
-        Key::Right => Dir::Right,
-        Key::Home => Dir::First,
-        Key::End => Dir::Last,
-        Key::PageUp => Dir::PageUp,
-        Key::PageDown => Dir::PageDown,
-        _ => return None,
-    })
-}
-
-/// `StackPanel.GetControlInDirection` for a vertical panel.
-fn control_in_direction(len: usize, dir: Dir, from: Option<usize>) -> Option<usize> {
-    let at = from.map(|f| f as isize).unwrap_or(-1);
-    let index = match dir {
-        Dir::First => 0,
-        Dir::Last => len as isize - 1,
-        Dir::Up if at != -1 => at - 1,
-        Dir::Down if at != -1 => at + 1,
-        _ => -1,
-    };
-    (index >= 0 && (index as usize) < len).then_some(index as usize)
-}
-
-/// `StackPanel`'s `INavigableContainer.GetControl`: past either end, Up and Page Up wrap to the last row and Down
-/// and Page Down to the first.
-fn control(len: usize, dir: Dir, from: Option<usize>, wrap: bool) -> Option<usize> {
-    control_in_direction(len, dir, from).or_else(|| match dir {
-        Dir::Up | Dir::PageUp if wrap => control_in_direction(len, Dir::Last, None),
-        Dir::Down | Dir::PageDown if wrap => control_in_direction(len, Dir::First, None),
-        _ => None,
-    })
-}
-
-/// `ItemsControl.GetNextControl`: the next focusable row in `dir`, stepping over the others. First and Last go on
-/// downwards and upwards from a row they cannot take.
-fn next_control(rows: &[Row], mut dir: Dir, mut from: Option<usize>, wrap: bool) -> Option<usize> {
-    let mut at = from;
-    // Avalonia loops until it comes back to where it started; a bound keeps a menu with nothing to take from
-    // looping forever.
-    for _ in 0..rows.len() + 2 {
-        let index = control(rows.len(), dir, at, wrap)?;
-        if rows[index].focusable() {
-            return Some(index);
-        }
-        at = Some(index);
-        if at == from {
-            return None;
-        }
-        match dir {
-            Dir::First => {
-                dir = Dir::Down;
-                from = at;
-            }
-            Dir::Last => {
-                dir = Dir::Up;
-                from = at;
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 #[cfg(test)]
