@@ -939,9 +939,7 @@ impl FfmpegOptionsWindow {
             }
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let text = field.get(&self.model.options).to_string();
-                if state.read(cx).value() != text.as_str() {
-                    state.set_text(text, window, cx);
-                }
+                state.set_text_if_changed(text, window, cx);
             }
             _ => {}
         }
@@ -983,10 +981,7 @@ impl FfmpegOptionsWindow {
     fn sync_command_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let preview = self.model.command_preview();
         self.updating_command_box = true;
-        if self.command_input.read(cx).value() != preview.as_str() {
-            self.command_input
-                .set_text(preview, window, cx);
-        }
+        self.command_input.set_text_if_changed(preview, window, cx);
         self.updating_command_box = false;
     }
 

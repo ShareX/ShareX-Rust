@@ -464,9 +464,7 @@ impl Render for MouseHighlighterSettings {
             let editing = active && gpui::Focusable::focus_handle(state.read(cx), cx).is_focused(window);
             if number.render(n.get(&o), editing).is_some() {
                 let text = n.shown(number);
-                if state.read(cx).value() != text.as_str() {
-                    state.set_text(text, window, cx);
-                }
+                state.set_text_if_changed(text, window, cx);
             }
         }
         let rows = row_states(&o, enabled);

@@ -594,9 +594,7 @@ impl ScrollingCaptureWindow {
             }
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = number.clamp(number.get(&self.draft)).to_string();
-                if state.read(cx).value() != value.as_str() {
-                    state.set_text(value, window, cx);
-                }
+                state.set_text_if_changed(value, window, cx);
             }
             _ => {}
         }

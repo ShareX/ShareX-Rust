@@ -822,9 +822,7 @@ impl CustomUploaderSettings {
         let text = syntax_test_result(&info, &syntax.read(cx).value());
         let result = result.clone();
         // An edit that leaves the result as it was keeps its text (and a selection in it).
-        if result.read(cx).value() != text.as_str() {
-            result.set_text(text, window, cx);
-        }
+        result.set_text_if_changed(text, window, cx);
         cx.notify();
     }
 

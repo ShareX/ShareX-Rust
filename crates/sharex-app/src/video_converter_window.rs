@@ -146,9 +146,7 @@ impl VideoConverterWindow {
                 }
                 InputEvent::PressEnter { .. } | InputEvent::Blur => {
                     let v = this.options.video_quality_bitrate.clamp(BITRATE_RANGE.0, BITRATE_RANGE.1).to_string();
-                    if state.read(cx).value() != v.as_str() {
-                        state.set_text(v, window, cx);
-                    }
+                    state.set_text_if_changed(v, window, cx);
                 }
                 _ => {}
             }),

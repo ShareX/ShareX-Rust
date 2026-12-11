@@ -380,9 +380,7 @@ impl ImageResizerWindow {
             }
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = (if is_width { self.width } else { self.height }).to_string();
-                if state.read(cx).value() != value.as_str() {
-                    state.set_text(value, window, cx);
-                }
+                state.set_text_if_changed(value, window, cx);
             }
             _ => {}
         }

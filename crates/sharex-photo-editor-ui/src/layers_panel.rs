@@ -471,9 +471,7 @@ impl PhotoEditorWindow {
         // next draw, as C#'s `SelectLayer` sets it after the commit.
         self.layers.adopt_mark = false;
         let text = self.layers.header.blur_text(which);
-        if state.read(cx).value() != text.as_str() {
-            state.set_text(text, window, cx);
-        }
+        state.set_text_if_changed(text, window, cx);
         cx.notify();
     }
 
@@ -509,9 +507,7 @@ impl PhotoEditorWindow {
                 continue;
             }
             let state = if which == Percent::Opacity { self.layers.opacity.clone() } else { self.layers.fill.clone() };
-            if state.read(cx).value() != text.as_str() {
-                state.set_text(text, window, cx);
-            }
+            state.set_text_if_changed(text, window, cx);
         }
     }
 

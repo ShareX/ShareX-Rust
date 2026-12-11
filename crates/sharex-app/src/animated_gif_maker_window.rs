@@ -159,9 +159,7 @@ impl AnimatedGifMakerWindow {
             }
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = (if is_delay { self.delay } else { self.repeat_count }).to_string();
-                if input.read(cx).value() != value.as_str() {
-                    input.set_text(value, window, cx);
-                }
+                input.set_text_if_changed(value, window, cx);
             }
             _ => {}
         }

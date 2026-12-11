@@ -238,9 +238,7 @@ impl VideoTrimmerWindow {
     fn sync_times(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for (state, value) in [(self.start_text.clone(), self.start), (self.end_text.clone(), self.end)] {
             let text = trimmer::format_time(value);
-            if state.read(cx).value() != text.as_str() {
-                state.set_text(text, window, cx);
-            }
+            state.set_text_if_changed(text, window, cx);
         }
     }
 

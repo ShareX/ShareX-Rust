@@ -329,9 +329,7 @@ impl GifTrimmerWindow {
             (self.height_text.clone(), if h > 0 { h.to_string() } else { String::new() }),
         ];
         for (state, text) in texts {
-            if state.read(cx).value() != text.as_str() {
-                state.set_text(text, window, cx);
-            }
+            state.set_text_if_changed(text, window, cx);
         }
     }
 

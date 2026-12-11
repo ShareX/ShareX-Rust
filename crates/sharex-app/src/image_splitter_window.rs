@@ -123,9 +123,7 @@ impl ImageSplitterWindow {
             }
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = (if is_columns { self.state.columns } else { self.state.rows }).to_string();
-                if input.read(cx).value() != value.as_str() {
-                    input.set_text(value, window, cx);
-                }
+                input.set_text_if_changed(value, window, cx);
             }
             _ => {}
         }
