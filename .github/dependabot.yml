@@ -26,3 +26,10 @@ updates:
       # patch unused. They move by hand (docs/rust/DEVELOPMENT.md, "GPUI Kit source").
       - dependency-name: "gpui*"
       - dependency-name: accesskit_atspi_common
+      # ureq 3 always tunnels through an http proxy with CONNECT, also to plain http targets, which a default squid
+      # refuses, so uploads stay on ureq 2 (docs/rust/DEPENDENCIES.md, `socks`).
+      - dependency-name: ureq
+        update-types: ["version-update:semver-major"]
+      # Its Direct2D types have to be the ones the `windows` crate uses, so it moves with `windows`, by hand.
+      - dependency-name: windows-numerics
+        update-types: ["version-update:semver-major"]
