@@ -298,11 +298,6 @@ fn anchor_grid(anchor: Rc<Cell<usize>>, cells: [AnchorCell; 9], cx: &mut Context
 }
 
 impl PhotoEditorWindow {
-    /// The active document's id, if there is one.
-    fn active_id(&self) -> Option<u64> {
-        self.active.map(|i| self.docs[i].id)
-    }
-
     /// `NewDocumentAsync`: the New Document dialog (its presets, the clipboard image's size first when there is one),
     /// then the document, opened with "New" as its first history state.
     pub(crate) fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -362,7 +357,7 @@ impl PhotoEditorWindow {
     /// `ImageSizeAsync`: the Image Size dialog, then the document resampled to the new size, or only its resolution
     /// changed when the size stays.
     pub(crate) fn image_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(id)) = (PhotoEditorWindow::handle(window), self.active_id()) else { return };
+        let (Some(handle), Some(id)) = (PhotoEditorWindow::handle(window), self.active_doc_id()) else { return };
         let doc = &self.docs[self.active.unwrap_or(0)].doc;
         let (width, height, dpi) = (doc.width(), doc.height(), doc.resolution as f64);
         let method = crate::settings::Resample::ALL.iter().position(|m| *m == self.settings.default_resample).unwrap_or(2);
@@ -432,7 +427,7 @@ impl PhotoEditorWindow {
                     return;
                 }
                 let _ = handle.update(cx, |v, window, cx| {
-                    if v.active_id() != Some(id) {
+                    if v.active_doc_id() != Some(id) {
                         return;
                     }
                     let (w, h, dpi) = (w_value.get() as i32, h_value.get() as i32, resolution.get() as f32);
@@ -467,7 +462,7 @@ impl PhotoEditorWindow {
     /// `CanvasSizeAsync`: the Canvas Size dialog, then the canvas grown or cropped about the anchor, new area in the
     /// extension colour.
     pub(crate) fn canvas_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(id)) = (PhotoEditorWindow::handle(window), self.active_id()) else { return };
+        let (Some(handle), Some(id)) = (PhotoEditorWindow::handle(window), self.active_doc_id()) else { return };
         let doc = &self.docs[self.active.unwrap_or(0)].doc;
         let (width, height) = (doc.width(), doc.height());
         let (w_value, h_value, relative, anchor, extension) = (cell(width as f64), cell(height as f64), cell(false), cell(4usize), cell(0usize));
@@ -512,7 +507,7 @@ impl PhotoEditorWindow {
                     return;
                 }
                 let _ = handle.update(cx, |v, window, cx| {
-                    if v.active_id() != Some(id) {
+                    if v.active_doc_id() != Some(id) {
                         return;
                     }
                     let (w, h) = canvas_result(w_value.get(), h_value.get(), relative.get(), width, height);
@@ -535,7 +530,7 @@ impl PhotoEditorWindow {
     /// `RotateArbitraryAsync`: an angle (-359.99 to 359.99, in tenths) and a direction, then the canvas rotated;
     /// nothing for 0.
     pub(crate) fn rotate_arbitrary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(id)) = (PhotoEditorWindow::handle(window), self.active_id()) else { return };
+        let (Some(handle), Some(id)) = (PhotoEditorWindow::handle(window), self.active_doc_id()) else { return };
         let (angle, direction) = (cell(0.0), cell(0usize));
         let form = (angle.clone(), direction.clone());
         dialogs::show(
@@ -558,7 +553,7 @@ impl PhotoEditorWindow {
                 }
                 let degrees = if direction.get() == 0 { angle } else { -angle } as f32;
                 let _ = handle.update(cx, |v, window, cx| {
-                    if v.active_id() == Some(id) {
+                    if v.active_doc_id() == Some(id) {
                         v.rotate_canvas(degrees, window, cx);
                     }
                 });
@@ -570,7 +565,7 @@ impl PhotoEditorWindow {
     /// `TrimAsync`: what to trim (transparent pixels, or the top left or bottom right pixel's colour), then the
     /// canvas cropped to the rest of the flattened image; nothing when that's empty or everything.
     pub(crate) fn trim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(id)) = (PhotoEditorWindow::handle(window), self.active_id()) else { return };
+        let (Some(handle), Some(id)) = (PhotoEditorWindow::handle(window), self.active_doc_id()) else { return };
         let mode = cell(0usize);
         let for_form = mode.clone();
         dialogs::show(
@@ -591,7 +586,7 @@ impl PhotoEditorWindow {
                 }
                 let mode = mode.get();
                 let _ = handle.update(cx, |v, window, cx| {
-                    if v.active_id() != Some(id) {
+                    if v.active_doc_id() != Some(id) {
                         return;
                     }
                     let background = v.background;
@@ -613,7 +608,7 @@ impl PhotoEditorWindow {
     /// `ExportAsAsync`: the export options (remembered), a file, then the flattened document written there, resized
     /// (bicubic) when the size changed.
     pub(crate) fn export_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(id)) = (PhotoEditorWindow::handle(window), self.active_id()) else { return };
+        let (Some(handle), Some(id)) = (PhotoEditorWindow::handle(window), self.active_doc_id()) else { return };
         let doc = &self.docs[self.active.unwrap_or(0)].doc;
         let (width, height) = (doc.width(), doc.height());
         let choice = ExportChoice::from_settings(&self.settings);
@@ -720,7 +715,7 @@ impl PhotoEditorWindow {
     /// `ExportSlicesAsync`: each slice of the flattened document (within the canvas) as a PNG in a picked folder,
     /// named by the slice or `slice_01` and on.
     pub(crate) fn export_slices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.active_id() else { return };
+        let Some(id) = self.active_doc_id() else { return };
         self.pick_folder(s::EditorCommands_SaveSlices, window, cx, move |v, folder, window, cx| {
             let Some(i) = v.docs.iter().position(|e| e.id == id) else { return };
             let doc = &v.docs[i].doc;
@@ -750,7 +745,7 @@ impl PhotoEditorWindow {
     /// `ExportLayersAsync`: every layer that has pixels of its own (not groups or adjustments) rendered alone as a
     /// PNG in a picked folder, numbered from `000_`.
     pub(crate) fn export_layers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.active_id() else { return };
+        let Some(id) = self.active_doc_id() else { return };
         self.pick_folder(s::EditorCommands_LayersToFiles, window, cx, move |v, folder, window, cx| {
             let Some(i) = v.docs.iter().position(|e| e.id == id) else { return };
             let doc = &v.docs[i].doc;
