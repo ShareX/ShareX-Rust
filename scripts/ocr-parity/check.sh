@@ -4,12 +4,12 @@
 #   scripts/ocr-parity/check.sh <image>
 #
 # Builds the C# runner (needs the .NET SDK) and the Rust example (release) on first use, runs both with the models in
-# legacy/ShareX.OCR/Models, writes target/ocr-ref/<name>.{cs,rs}.txt and prints a diff of the two (empty when they read
+# crates/sharex-ocr/models, writes target/ocr-ref/<name>.{cs,rs}.txt and prints a diff of the two (empty when they read
 # the same regions, boxes to 0.1 px and text).
 set -e
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 R="$ROOT/target/ocr-ref"
-MODELS="$ROOT/legacy/ShareX.OCR/Models"
+MODELS="$ROOT/crates/sharex-ocr/models"
 mkdir -p "$R"
 EXE="$R/bin/OcrRef"; [ -f "$EXE.exe" ] && EXE="$EXE.exe"
 if [ ! -f "$EXE" ] || [ "$ROOT/scripts/ocr-parity/Program.cs" -nt "$EXE" ]; then

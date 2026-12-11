@@ -27,3 +27,16 @@ pub(crate) fn temp_files(names: &[&str]) -> (PathBuf, Vec<PathBuf>) {
         .collect();
     (dir, files)
 }
+
+/// A file of the C# app's sources under `legacy/` (the path relative to it), read at run time so the build never needs
+/// that folder. `None`, with a note, when it is not beside the workspace: the tests that compare with it then skip.
+pub(crate) fn legacy_source(path: &str) -> Option<String> {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../legacy").join(path);
+    match std::fs::read_to_string(&file) {
+        Ok(text) => Some(text),
+        Err(_) => {
+            eprintln!("SKIPPED: legacy/{path} is not beside the workspace");
+            None
+        }
+    }
+}

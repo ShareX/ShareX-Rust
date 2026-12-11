@@ -222,8 +222,8 @@ else
     mkdir -p "$staging/app/Models"
     for model in PP-OCRv6_small_det PP-OCRv6_small_rec; do
       mkdir -p "$staging/app/Models/$model"
-      cp -a "$repo/legacy/ShareX.OCR/Models/$model/inference.onnx" "$staging/app/Models/$model/"
-      cp -a "$repo/legacy/ShareX.OCR/Models/$model/inference.yml" "$staging/app/Models/$model/"
+      cp -a "$repo/crates/sharex-ocr/models/$model/inference.onnx" "$staging/app/Models/$model/"
+      cp -a "$repo/crates/sharex-ocr/models/$model/inference.yml" "$staging/app/Models/$model/"
     done
   fi
 

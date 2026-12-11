@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::temp_dir;
+use crate::test_support::{legacy_source, temp_dir};
 
 /// The page ids of the arms of a `match`/`switch` between `start` and `end` in `source`: every `"id" =>`.
 fn arms(source: &str, start: &str, end: &str) -> Vec<String> {
@@ -18,9 +18,9 @@ fn arms(source: &str, start: &str, end: &str) -> Vec<String> {
 /// The pages with an account card are the ones `DestinationSettingsAccounts.Build` gives one, in its order.
 #[test]
 fn the_account_cards_are_on_the_csharp_pages() {
-    let csharp = include_str!("../../../legacy/ShareX.UploadersLib/Presentation/DestinationSettings/DestinationSettingsAccounts.cs");
+    let Some(csharp) = legacy_source("ShareX.UploadersLib/Presentation/DestinationSettings/DestinationSettingsAccounts.cs") else { return };
     let rust = include_str!("destination_accounts.rs");
-    let mut expected = arms(csharp, "public Control? Build(string pageId)", "_ => null");
+    let mut expected = arms(&csharp, "public Control? Build(string pageId)", "_ => null");
     let mut actual = arms(rust, "pub(crate) fn card(", "_ => return None");
     expected.sort();
     actual.sort();
