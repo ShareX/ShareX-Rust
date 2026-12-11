@@ -7,12 +7,9 @@
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
+use crate::tool_style::{path_text, section_heading, tool_panel};
 use crate::image_converter_window::{preview_size_text, slider_value};
-use crate::image_resizer_window::{
-    cut_label, drop_hint, image_bounds, image_count_text, is_nav_modifiers, is_select_all_key, paint_checkerboard, path_text,
-    row_label,
-    section_heading, tool_panel, ImageList,
-};
+use crate::image_resizer_window::{cut_label, drop_hint, image_bounds, image_count_text, is_nav_modifiers, is_select_all_key, paint_checkerboard, row_label, ImageList};
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, relative, size, Animation, AnimationExt, AnyElement, App, AppContext, Bounds,

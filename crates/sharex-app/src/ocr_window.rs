@@ -7,6 +7,7 @@ mod preview;
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
+use crate::tool_style::section_heading;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui::{
@@ -891,10 +892,6 @@ fn text_icon_button(id: &'static str, key: &'static str, label: &'static str, en
 
 fn sheet(p: &Palette) -> gpui::Div {
     div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(10.0)).overflow_hidden()
-}
-
-fn section_heading(text: &'static str, p: &Palette) -> gpui::Div {
-    div().text_size(px(15.0)).text_color(hsla(p.text)).child(text)
 }
 
 impl OcrWindow {

@@ -6,6 +6,7 @@
 use sharex_core::files::file_name;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
+use crate::tool_style::{section_heading, tool_panel};
 use crate::state::AppState;
 use gpui::component::input::{InputEvent, Textarea, TextareaState};
 use gpui::{
@@ -619,15 +620,7 @@ fn text_width(text: &str, weight: FontWeight, window: &Window, cx: &App) -> f32 
 }
 
 /// `Border.tool-panel`.
-pub(crate) fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
-}
-
 /// `TextBlock.section-heading`.
-pub(crate) fn heading(text: &'static str, p: &Palette) -> gpui::Div {
-    div().text_size(px(15.0)).text_color(hsla(p.text)).child(text)
-}
-
 /// `ProgressBar Height="4" IsIndeterminate="True"`.
 fn busy_bar(p: &Palette) -> impl IntoElement {
     div().h(px(4.0)).flex_none().relative().overflow_hidden().child(
@@ -654,7 +647,7 @@ impl Render for AnalyzeImageWindow {
             .flex()
             .items_center()
             .gap(px(8.0))
-            .child(heading(tr(t::AnalyzeImageWindow_Image), &p).flex_none())
+            .child(section_heading(tr(t::AnalyzeImageWindow_Image), &p).flex_none())
             .when(self.image.is_some(), |d| d.child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(self.description())));
         let image_buttons = div()
             .mx(px(12.0))
@@ -677,7 +670,7 @@ impl Render for AnalyzeImageWindow {
             .flex()
             .flex_col()
             .gap(px(9.0))
-            .child(heading(tr(t::AnalyzeImageWindow_Prompt), &p))
+            .child(section_heading(tr(t::AnalyzeImageWindow_Prompt), &p))
             .child(self.preset_combo(&p, window, cx))
             .child(prompt_box);
         let left = div().w(px(360.0)).flex_none().flex().flex_col().gap(px(12.0)).child(image_panel).child(prompt_panel);
@@ -688,7 +681,7 @@ impl Render for AnalyzeImageWindow {
             .flex()
             .items_center()
             .gap(px(8.0))
-            .child(heading(tr(t::AnalyzeImageWindow_Result), &p).flex_1())
+            .child(section_heading(tr(t::AnalyzeImageWindow_Result), &p).flex_1())
             .child(self.action_button("analyze-options", i::SETTINGS, tr(t::AnalyzeImageWindow_Options), idle, &p, |this, w, cx| this.edit_options(w, cx), cx))
             .child(self.action_button("analyze-copy-all", i::COPY, tr(t::AnalyzeImageWindow_Copy_all), has_result, &p, |this, _, _| this.copy_result(), cx));
         let result_box = fields::text_box_for(&gpui::Focusable::focus_handle(&self.result, cx), true, &p)

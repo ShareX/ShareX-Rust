@@ -4,7 +4,8 @@
 
 use sharex_ui::tooltip::TooltipExt as _;
 use sharex_ui::fonts::TextFont as _;
-use crate::analyze_image_window::{auto_combo, heading, provider, request_settings, send, tool_panel};
+use crate::tool_style::{section_heading, tool_panel};
+use crate::analyze_image_window::{auto_combo, provider, request_settings, send};
 use crate::state::AppState;
 use gpui::component::input::{InputEvent, InputState};
 use gpui::{
@@ -444,7 +445,7 @@ impl OptionsDialog {
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
-                    .child(heading(tr(t::AnalyzeImageOptionsWindow_OpenAI), p))
+                    .child(section_heading(tr(t::AnalyzeImageOptionsWindow_OpenAI), p))
                     .child(Self::row(key_label, self.text_box(&self.openai_key, key_label, None, p, cx), p))
                     .child(Self::row(
                         tr(t::AnalyzeImageOptionsWindow_Model),
@@ -504,7 +505,7 @@ impl OptionsDialog {
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
-                    .child(heading(title, p))
+                    .child(section_heading(title, p))
                     .child(Self::row(key_label, self.text_box(key, key_label, None, p, cx), p))
                     .child(Self::row(tr(t::AnalyzeImageOptionsWindow_Model), div().flex_1().min_w_0().flex().child(self.model_combo(p, window, cx)), p))
             }
@@ -560,7 +561,7 @@ impl Render for OptionsDialog {
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(heading(tr(t::AnalyzeImageOptionsWindow_Behavior), &p))
+            .child(section_heading(tr(t::AnalyzeImageOptionsWindow_Behavior), &p))
             .child(self.switch_row("analyze-auto-region", tr(t::AnalyzeImageOptionsWindow_Capture_a_region_when_opened_without_an_image), o.auto_start_region, |o, v| o.auto_start_region = v, &p, cx))
             .child(self.switch_row("analyze-auto-analyze", tr(t::AnalyzeImageOptionsWindow_Analyze_automatically_when_opened), o.auto_start_analyze, |o, v| o.auto_start_analyze = v, &p, cx))
             .child(self.switch_row("analyze-auto-copy", tr(t::AnalyzeImageOptionsWindow_Copy_result_automatically), o.auto_copy_result, |o, v| o.auto_copy_result = v, &p, cx));

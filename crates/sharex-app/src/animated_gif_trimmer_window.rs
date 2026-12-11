@@ -8,8 +8,9 @@
 //! Space plays or pauses, comma and period step a frame.
 
 use sharex_ui::fonts::TextFont as _;
+use crate::tool_style::{section_heading, tool_panel};
 use crate::trimmer_timeline::{self, Cell, Drag, TimelineHost, TimelineModel};
-use crate::video_thumbnailer_window::{heading, row_label, tool_panel};
+use crate::video_thumbnailer_window::row_label;
 use crate::video_trimmer_window::VideoTrimmerWindow;
 use sharex_ui::tooltip::TooltipExt as _;
 
@@ -930,7 +931,7 @@ impl Render for GifTrimmerWindow {
             .flex()
             .items_center()
             .gap(px(12.0))
-            .child(heading(tr(t::AnimatedGifTrimmer_Gif), &p).flex_none())
+            .child(section_heading(tr(t::AnimatedGifTrimmer_Gif), &p).flex_none())
             .child(
                 // `ToolTip.Tip="{Binding InputFilePath}"`: the whole path, once a file is open.
                 div().id("gtr-path").flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).when_some(self.input.as_ref(), |d, path| d.tip(path.display().to_string())).child(path_text),

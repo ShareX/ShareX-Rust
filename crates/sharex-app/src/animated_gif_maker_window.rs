@@ -11,7 +11,8 @@
 use sharex_core::files::file_stem;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
-use crate::image_resizer_window::{cut_label, drop_hint, image_count_text, path_text, section_heading, tool_panel};
+use crate::tool_style::{path_text, section_heading, tool_panel};
+use crate::image_resizer_window::{cut_label, drop_hint, image_count_text};
 use crate::image_thumbnailer_window::ThumbnailList;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{

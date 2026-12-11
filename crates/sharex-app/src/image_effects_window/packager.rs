@@ -1,7 +1,8 @@
 //! The Package preset window (`ImageEffectPackagerWindow`): the assets folder and the `.sxie` file for a preset, then
 //! Create package (`ImageEffectPackager.Package`).
 
-use crate::image_resizer_window::{cut_label, section_heading, tool_panel};
+use crate::tool_style::{section_heading, tool_panel};
+use crate::image_resizer_window::cut_label;
 use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::InputState;
 use gpui::{
