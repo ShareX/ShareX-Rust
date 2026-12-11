@@ -4,7 +4,6 @@
 //! `qop=auth` or without a qop). NTLM and Negotiate tokens come from the operating system ([`crate::sys::NtAuth`]).
 
 use base64::Engine;
-use sha2::Digest as _;
 
 /// The sign-in schemes .NET answers a 407 with, weakest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -204,12 +203,11 @@ impl DigestChallenge {
 /// The hex digest of `data` with the challenge's algorithm (`ComputeHash`): SHA-256 for `SHA-256` and
 /// `SHA-256-sess`, MD5 otherwise.
 fn hash(data: &str, algorithm: &str) -> String {
-    let bytes = if algorithm.len() >= 7 && algorithm[..7].eq_ignore_ascii_case("SHA-256") {
-        sha2::Sha256::digest(data.as_bytes()).to_vec()
+    if algorithm.len() >= 7 && algorithm[..7].eq_ignore_ascii_case("SHA-256") {
+        crate::crypto::sha256_hex(data.as_bytes())
     } else {
-        md5::Md5::digest(data.as_bytes()).to_vec()
-    };
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+        crate::crypto::md5_hex(data.as_bytes())
+    }
 }
 
 /// The `Proxy-Authorization` value for a Digest challenge (`GetDigestTokenForCredential`), or `None` when it cannot
