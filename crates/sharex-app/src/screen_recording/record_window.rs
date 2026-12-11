@@ -780,7 +780,7 @@ impl ScreenRecordWindow {
                         cx.update(|cx| show_tray(handle, cx));
                         return Ok(handle);
                     }
-                    Err(e) if crate::sys::layer_record::unsupported(&e) => {}
+                    Err(e) if sharex_region::layer_shell_unsupported(&e) => {}
                     Err(e) => return Err(e),
                 }
             }

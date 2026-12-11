@@ -1100,7 +1100,7 @@ pub fn open(
         let mut bar = None;
         if let Some(layer_opening) = layer_opening {
             match layer_opening.await {
-                Err(e) if crate::sys::layer_record::unsupported(&e) => {}
+                Err(e) if sharex_region::layer_shell_unsupported(&e) => {}
                 other => bar = Some(other),
             }
         }

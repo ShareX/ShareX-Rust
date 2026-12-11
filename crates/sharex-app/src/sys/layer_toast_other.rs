@@ -8,10 +8,5 @@ pub fn window_kind(_spec: &LayerToast) -> Option<WindowKind> {
     None
 }
 
-/// No layer-shell on this system, so no error is one.
-pub fn unsupported(_error: &anyhow::Error) -> bool {
-    false
-}
-
 /// Only Wayland layer surfaces need an input region; nothing to do here.
 pub fn restrict_input(_window: &gpui::Window, _card: gpui::Bounds<gpui::Pixels>) {}
