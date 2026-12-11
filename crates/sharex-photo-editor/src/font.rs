@@ -642,7 +642,13 @@ impl Font {
                 .into_iter()
                 .map(|(glyph, key)| {
                     let mut one = PathBuilder::new();
-                    let mut sink = Sink { pb: &mut one, x: 0.0, y: 0.0, scale, skew: self.skew_x };
+                    let skew = self.skew_x;
+                    // Font units (y up) to pixels (y down) around the baseline origin.
+                    let p = |x: f32, y: f32| {
+                        let (px, py) = (x * scale, -y * scale);
+                        (px + skew * py, py)
+                    };
+                    let mut sink = MapSink { pb: &mut one, p };
                     face.outline_glyph(glyph, &mut sink);
                     let path = one.finish().map(|p| if self.embolden { embolden(&p, bold_width) } else { p }).map(Arc::new);
                     (glyph.0, key, path)
@@ -849,23 +855,19 @@ impl Font {
     }
 }
 
-/// Turns font units (y up) into pixels (y down) around a baseline origin.
-struct Sink<'a> {
-    pb: &'a mut PathBuilder,
-    x: f32,
-    y: f32,
-    scale: f32,
-    skew: f32,
+/// Builds a glyph outline into a path, each point (font units, y up) mapped by `p`.
+pub(crate) struct MapSink<'a, F: Fn(f32, f32) -> (f32, f32)> {
+    pub pb: &'a mut PathBuilder,
+    pub p: F,
 }
 
-impl Sink<'_> {
+impl<F: Fn(f32, f32) -> (f32, f32)> MapSink<'_, F> {
     fn p(&self, x: f32, y: f32) -> (f32, f32) {
-        let (px, py) = (x * self.scale, -y * self.scale);
-        (self.x + px + self.skew * py, self.y + py)
+        (self.p)(x, y)
     }
 }
 
-impl OutlineBuilder for Sink<'_> {
+impl<F: Fn(f32, f32) -> (f32, f32)> OutlineBuilder for MapSink<'_, F> {
     fn move_to(&mut self, x: f32, y: f32) {
         let (x, y) = self.p(x, y);
         self.pb.move_to(x, y);
