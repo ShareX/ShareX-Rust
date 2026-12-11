@@ -476,14 +476,8 @@ where
 }
 
 /// C#'s `Math.Round(double)`: round to the nearest integer, halves to the nearest even integer.
-fn round_to_even(value: f64) -> i64 {
-    let floor = value.floor();
-    let fraction = value - floor;
-    if fraction > 0.5 || (fraction == 0.5 && floor as i64 % 2 != 0) {
-        floor as i64 + 1
-    } else {
-        floor as i64
-    }
+pub(crate) fn round_to_even(value: f64) -> i64 {
+    value.round_ties_even() as i64
 }
 
 /// The BC-spline cubic kernel of Mitchell and Netravali at B = 1/3, C = 1/3: the exact sampling of

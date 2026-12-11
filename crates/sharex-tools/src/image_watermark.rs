@@ -26,7 +26,7 @@ use image::{Rgba, RgbaImage};
 use sharex_imaging::effects::skia::{from_pixmap, text_path, to_pixmap};
 use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
-use crate::image_resizer::{self, ImageResizeOutputFormat};
+use crate::image_resizer::{self, round_to_even, ImageResizeOutputFormat};
 
 /// The output formats legacy offers (`ImageWatermarkOutputFormat`): the image resizer's PNG and JPEG, with
 /// the same encoding.
@@ -404,11 +404,6 @@ fn resize_nearest(source: &RgbaImage, width: u32, height: u32) -> RgbaImage {
 }
 
 
-
-/// C#'s `Math.Round(double)`: round to the nearest integer, halves to the nearest even integer.
-fn round_to_even(value: f64) -> i64 {
-    value.round_ties_even() as i64
-}
 
 #[cfg(test)]
 mod tests {
