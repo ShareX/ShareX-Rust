@@ -111,11 +111,11 @@ fn check_auth(
     token_url: &str,
 ) -> Option<(String, String)> {
     let Some(info) = auth else {
-        errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "Box"));
+        errors.push(crate::services::login_required("Box"));
         return None;
     };
     if !info.is_authorized() {
-        errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "Box"));
+        errors.push(crate::services::login_required("Box"));
         return None;
     }
     if info.token.as_ref().is_some_and(OAuth2Token::is_expired) && !refresh_token_at(job, errors, info, token_url) {

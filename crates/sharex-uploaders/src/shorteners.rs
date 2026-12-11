@@ -8,7 +8,6 @@ use crate::result::UploadResult;
 use crate::services::invalid_config;
 use crate::url;
 use serde::{Deserialize, Serialize};
-use sharex_l10n::{tr, uploaders as s};
 
 pub const BITLY_AUTHORIZE_URL: &str = "https://bitly.com/oauth/authorize";
 pub const BITLY_API_BASE: &str = "https://api-ssl.bitly.com";
@@ -104,7 +103,7 @@ pub fn bitly_shorten_at(
         return result;
     }
     let Some(bearer) = auth.and_then(OAuth2Info::bearer_header) else {
-        result.errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "bit.ly"));
+        result.errors.push(crate::services::login_required("bit.ly"));
         return result;
     };
 

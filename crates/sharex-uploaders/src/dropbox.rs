@@ -233,7 +233,7 @@ pub fn upload_at(
 ) -> UploadResult {
     let mut result = UploadResult::default();
     let Some(auth) = auth.filter(|a| a.bearer_header().is_some()) else {
-        result.errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "Dropbox"));
+        result.errors.push(crate::services::login_required("Dropbox"));
         return result;
     };
     if data.len() > MAX_UPLOAD_BYTES {

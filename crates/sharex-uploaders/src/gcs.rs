@@ -9,7 +9,6 @@ use crate::services::invalid_config;
 use crate::url;
 use serde::{Deserialize, Serialize};
 use sharex_core::name_parser::{NameParser, NameParserType};
-use sharex_l10n::{tr, uploaders as s};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -134,7 +133,7 @@ pub fn upload_with_oauth_at(
 ) -> UploadResult {
     let mut result = UploadResult::default();
     let Some(info) = auth else {
-        result.errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "Google Cloud Storage"));
+        result.errors.push(crate::services::login_required("Google Cloud Storage"));
         return result;
     };
     if !oauth2::ensure_authorized(job, &mut result.errors, info, oauth_cfg, Some("Google Cloud Storage")) {
@@ -145,7 +144,7 @@ pub fn upload_with_oauth_at(
         return result;
     }
     let Some(bearer) = info.bearer_header() else {
-        result.errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "Google Cloud Storage"));
+        result.errors.push(crate::services::login_required("Google Cloud Storage"));
         return result;
     };
 

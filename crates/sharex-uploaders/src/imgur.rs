@@ -80,7 +80,7 @@ pub fn refresh_access_token_at(job: &Job, errors: &mut Vec<String>, info: &mut O
 /// Verifies Imgur user authorization, refreshing expired tokens automatically (`Imgur.CheckAuthorizationAsync`).
 pub fn check_authorization(job: &Job, errors: &mut Vec<String>, info: &mut OAuth2Info, api_base: &str) -> bool {
     if !info.check_oauth() {
-        errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "Imgur"));
+        errors.push(crate::services::login_required("Imgur"));
         return false;
     }
     if info.token.as_ref().is_some_and(OAuth2Token::is_expired)
@@ -194,7 +194,7 @@ fn internal_upload(
 
     let headers = if config.imgur_account_type == AccountType::User {
         let Some(oauth) = auth.as_deref_mut() else {
-            result.errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "Imgur"));
+            result.errors.push(crate::services::login_required("Imgur"));
             return result;
         };
         if !check_authorization(job, &mut result.errors, oauth, api_base) {
@@ -210,7 +210,7 @@ fn internal_upload(
             args.push(("album".into(), album_id.into()));
         }
         let Some(bearer) = oauth.bearer_header() else {
-            result.errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "Imgur"));
+            result.errors.push(crate::services::login_required("Imgur"));
             return result;
         };
         vec![bearer]

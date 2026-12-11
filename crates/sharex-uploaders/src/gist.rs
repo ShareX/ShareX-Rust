@@ -6,7 +6,6 @@ use crate::oauth::OAuth2Info;
 use crate::result::UploadResult;
 use crate::url;
 use serde::{Deserialize, Serialize};
-use sharex_l10n::{tr, uploaders as s};
 use std::collections::BTreeMap;
 
 pub const DEFAULT_API_URL: &str = "https://api.github.com";
@@ -94,7 +93,7 @@ pub fn upload_with_auth(
 ) -> UploadResult {
     let mut result = UploadResult::default();
     let Some(access_token) = auth.and_then(|a| a.token.as_ref()).map(|t| t.access_token.as_str()).filter(|t| !t.is_empty()) else {
-        result.errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "GitHub Gist"));
+        result.errors.push(crate::services::login_required("GitHub Gist"));
         return result;
     };
     if text.is_empty() || file_name.is_empty() {

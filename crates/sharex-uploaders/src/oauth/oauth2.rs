@@ -217,7 +217,7 @@ pub fn ensure_authorized(
 ) -> bool {
     if !info.is_authorized() {
         let msg = match service_name {
-            Some(name) if !name.is_empty() => tr(s::UploaderErrors_Service_login_is_required).replace("{0}", name),
+            Some(name) if !name.is_empty() => crate::services::login_required(name),
             _ => tr(s::UploaderErrors_Login_is_required).to_string(),
         };
         errors.push(msg);
@@ -241,7 +241,7 @@ pub(crate) fn authorized_bearer(
     service: &str,
 ) -> Option<(String, String)> {
     let Some(info) = auth else {
-        errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", service));
+        errors.push(crate::services::login_required(service));
         return None;
     };
     if !ensure_authorized(job, errors, info, config, Some(service)) {
