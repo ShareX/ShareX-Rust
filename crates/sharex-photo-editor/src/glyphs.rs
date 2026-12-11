@@ -1030,10 +1030,7 @@ impl Strike {
         if right <= left || bottom <= top {
             return None;
         }
-        // `internalMakeGlyph` empties bounds that don't fit 16 bits, and `imageSize` gives no image to a glyph 8192 or
-        // more wide (`kMaxGlyphWidth`).
-        let fits = |v: i32| i16::try_from(v).is_ok();
-        if !(fits(left) && fits(top) && fits(right) && fits(bottom)) || right - left >= 1 << 13 {
+        if !glyph_image_fits(left, top, right, bottom) {
             return None;
         }
         let (width, height) = ((right - left) as u32, (bottom - top) as u32);
@@ -1095,6 +1092,13 @@ pub(crate) fn givens_scales(a: &[f32; 9]) -> (f32, f32) {
     let g = Matrix::new([c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0]);
     let ga = Matrix::concat(&g, &Matrix::new(*a)).values;
     (ga[0], ga[4])
+}
+
+/// Whether a glyph's rounded-out device bounds get an image: `internalMakeGlyph` empties bounds that don't fit 16
+/// bits, and `imageSize` gives no image to a glyph 8192 or more wide (`kMaxGlyphWidth`).
+pub(crate) fn glyph_image_fits(left: i32, top: i32, right: i32, bottom: i32) -> bool {
+    let fits = |v: i32| i16::try_from(v).is_ok();
+    fits(left) && fits(top) && fits(right) && fits(bottom) && right - left < 1 << 13
 }
 
 /// The mask pre-blend table for a text colour (`SkScalerContext::GetMaskPreBlend` with Skia's defaults: contrast
