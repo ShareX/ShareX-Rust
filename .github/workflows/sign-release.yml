@@ -43,9 +43,18 @@ jobs:
       - name: Download the manifest of the release
         env:
           GH_TOKEN: ${{ github.token }}
+          # The tag is read from the environment and is never written into the script: a value that is read
+          # from the environment cannot become a command.
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
+          # The tag is checked before it is used: only a release tag is ever given to a command.
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+(\.[0-9]+){2}(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Error: '$RELEASE_TAG' is not a release tag (vX.Y.Z)." >&2
+            exit 1
+          fi
+
           mkdir -p "$RUNNER_TEMP/release"
-          gh release download "${{ inputs.tag }}" \
+          gh release download "$RELEASE_TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --pattern "sharex-release.json" \
             --dir "$RUNNER_TEMP/release"
@@ -91,8 +100,14 @@ jobs:
       - name: Upload the signature to the release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
         run: |
-          gh release upload "${{ inputs.tag }}" \
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+(\.[0-9]+){2}(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Error: '$RELEASE_TAG' is not a release tag (vX.Y.Z)." >&2
+            exit 1
+          fi
+
+          gh release upload "$RELEASE_TAG" \
             "$RUNNER_TEMP/release/sharex-release.json.sig" \
             --repo "$GITHUB_REPOSITORY" \
             --clobber

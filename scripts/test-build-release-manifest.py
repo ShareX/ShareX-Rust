@@ -209,6 +209,24 @@ class ManifestTest(unittest.TestCase):
             ],
         )
 
+    def test_a_zip_with_backslashes_is_listed_with_slashes(self):
+        # A zip made on Windows with Compress-Archive holds the names with backslashes: the manifest holds the
+        # folders separated by a slash, the way the zip crate reads the names on every system.
+        self.a_release()
+        write_zip(
+            self.directory / "ShareX-0.3.0-portable-x64.zip",
+            {"sharex.exe": b"the app", "Models\\model.onnx": b"a model"},
+        )
+        manifest = self.build()
+        artifact = next(a for a in manifest["artifacts"] if a["id"] == "windows-x64-slot")
+        self.assertEqual(
+            artifact["files"],
+            [
+                {"path": "sharex.exe", "sha256": digest_of(b"the app"), "size": len(b"the app")},
+                {"path": "Models/model.onnx", "sha256": digest_of(b"a model"), "size": len(b"a model")},
+            ],
+        )
+
     def test_a_tarball_lists_every_file_of_its_archive(self):
         self.a_release()
         manifest = self.build()
@@ -312,9 +330,15 @@ class NameTest(unittest.TestCase):
         with self.assertRaises(generator.ManifestError):
             generator.clean_name("../escape")
 
-    def test_a_name_that_is_not_the_same_on_every_system_is_refused(self):
+    def test_a_name_with_a_backslash_is_cleaned_of_it(self):
+        # A zip made on Windows with Compress-Archive holds the names with backslashes, and the zip crate reads a
+        # name the way Windows reads it: the folders are separated by a slash in the manifest as well.
+        self.assertEqual(generator.clean_name("Models\\model.onnx"), "Models/model.onnx")
+        self.assertEqual(generator.clean_name("Models\\\\model.onnx"), "Models/model.onnx")
+
+    def test_a_name_with_a_backslash_that_points_outside_is_refused(self):
         with self.assertRaises(generator.ManifestError):
-            generator.clean_name("Models\\model.onnx")
+            generator.clean_name("..\\escape")
 
 
 if __name__ == "__main__":

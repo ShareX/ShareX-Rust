@@ -31,9 +31,16 @@ fn repo_root() -> PathBuf {
 }
 
 /// The Python that runs the generator, when this machine has one.
+///
+/// The launcher of Windows is tried first: `python3` on Windows is the stub of the Microsoft Store, which is not
+/// a Python at all, and it answers with the invitation to install one.
 fn python() -> Option<&'static str> {
-    for name in ["python3", "python"] {
-        let runs = Command::new(name)
+    for name in ["py", "python3", "python"] {
+        let mut command = Command::new(name);
+        if name == "py" {
+            command.arg("-3");
+        }
+        let runs = command
             .arg("--version")
             .output()
             .map(|output| output.status.success())
@@ -96,10 +103,7 @@ fn a_release(directory: &Path) {
 
 /// The manifest of a release, written by the script of the release workflow.
 fn a_manifest(directory: &Path) -> Vec<u8> {
-    let Some(python) = python() else {
-        eprintln!("No python on this machine: the generator of the manifest cannot be run.");
-        return Vec::new();
-    };
+    let python = python().expect("no python on this machine: the generator of the manifest cannot be run");
     let out = directory.join("sharex-release.json");
     let status = Command::new(python)
         .arg(repo_root().join("scripts/build-release-manifest.py"))
@@ -136,11 +140,7 @@ fn keyring(signing_key: &SigningKey) -> Vec<ReleaseKey> {
 
 #[test]
 fn the_manifest_of_the_release_workflow_is_read_by_the_updater() {
-    let Some(python) = python() else {
-        eprintln!("No python on this machine: the generator of the manifest cannot be run.");
-        return;
-    };
-    let _ = python;
+    let _python = python().expect("no python on this machine: the generator of the manifest cannot be run");
 
     let directory = std::env::temp_dir().join(format!("sharex-release-manifest-{}", std::process::id()));
     let _ = fs::remove_dir_all(&directory);
@@ -204,11 +204,7 @@ fn the_manifest_of_the_release_workflow_is_read_by_the_updater() {
 
 #[test]
 fn a_manifest_that_was_changed_after_it_was_signed_is_refused() {
-    let Some(python) = python() else {
-        eprintln!("No python on this machine: the generator of the manifest cannot be run.");
-        return;
-    };
-    let _ = python;
+    let _python = python().expect("no python on this machine: the generator of the manifest cannot be run");
 
     let directory = std::env::temp_dir().join(format!("sharex-release-manifest-tampered-{}", std::process::id()));
     let _ = fs::remove_dir_all(&directory);

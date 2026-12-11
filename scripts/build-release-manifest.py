@@ -99,15 +99,19 @@ def clean_name(name):
 
     The folders are separated by a slash and the name holds nothing that points outside the archive: the updater
     writes every file under the slot root, and a name with a .. in it is a way out of it.
+
+    A backslash is a separator as well: a zip made on Windows with Compress-Archive holds the names with
+    backslashes, and the zip crate reads a name the way Windows reads it, so the folders of the manifest are
+    separated by a slash on every system too.
     """
-    if "\\" in name:
-        raise ManifestError(f"the archive holds a name that is not the same on every system ({name})")
+    original = name
+    name = name.replace("\\", "/")
     parts = []
     for part in name.split("/"):
         if part in ("", "."):
             continue
         if part == "..":
-            raise ManifestError(f"the archive holds a name that points outside it ({name})")
+            raise ManifestError(f"the archive holds a name that points outside it ({original})")
         parts.append(part)
     if not parts:
         raise ManifestError("the archive holds an entry with no name")

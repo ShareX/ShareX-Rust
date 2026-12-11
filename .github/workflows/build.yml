@@ -562,8 +562,9 @@ jobs:
       contents: write
     steps:
       # The script that writes the manifest of the release is in the repository. The checkout comes first because it
-      # cleans the workspace, and the artifacts are downloaded after it.
-      - uses: actions/checkout@v4
+      # cleans the workspace, and the artifacts are downloaded after it. The action is pinned to a commit, like the
+      # one of the signing workflow: a tag that moves under a job that holds a token is a way into the release.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
 
@@ -581,8 +582,12 @@ jobs:
       - name: Generate the release manifest
         env:
           GH_TOKEN: ${{ github.token }}
+          # The tag and the version are read from the environment and are never written into the script: a value
+          # that is read from the environment cannot become a command.
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          version="${{ needs.prepare.outputs.version }}"
+          version="$RELEASE_VERSION"
           if [[ "$version" == *-* ]]; then
             channel="prerelease"
           else
@@ -592,7 +597,11 @@ jobs:
           # The number of the manifest only ever grows, over every channel: every release of the repository takes the
           # next one. The release of this tag is not counted, so running the workflow again for the same tag gives
           # the same manifest.
-          others="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq ".[] | select(.tag_name != \"${GITHUB_REF_NAME}\") | .id" | wc -l)"
+          #
+          # The ids are collected first and counted afterwards: a call that fails has to fail the job, and the count
+          # of a pipe is the count of the end of the pipe, which is zero even when the call failed.
+          release_ids="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[] | select(.tag_name != env.RELEASE_TAG) | .id')"
+          others="$(printf '%s\n' "$release_ids" | sed '/^[[:space:]]*$/d' | wc -l | tr -d '[:space:]')"
           seq=$((others + 1))
 
           python3 scripts/build-release-manifest.py \
@@ -605,6 +614,11 @@ jobs:
             --out Output/sharex-release.json
 
       - name: Create release body and SHA256 table
+        env:
+          # The tag and the kind of the run are read from the environment and are never written into the script: a
+          # value that is read from the environment cannot become a command.
+          RELEASE_TAG: ${{ github.ref_name }}
+          IS_TAG: ${{ needs.prepare.outputs.is_tag }}
         run: |
           mkdir -p Output
           table="$(
@@ -615,8 +629,8 @@ jobs:
           )"
 
           {
-            if [[ "${{ needs.prepare.outputs.is_tag }}" == "true" ]]; then
-              printf '**Changelog:** https://getsharex.com/changelog#%s\n\n' "${{ github.ref_name }}"
+            if [[ "$IS_TAG" == "true" ]]; then
+              printf '**Changelog:** https://getsharex.com/changelog#%s\n\n' "$RELEASE_TAG"
             fi
             printf '| File | SHA256 |\n| --- | --- |\n%s\n' "$table"
           } > RELEASE_BODY.md
