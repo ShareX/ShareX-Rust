@@ -167,32 +167,15 @@ fn save_text_beside(image_path: &std::path::Path, text: &str) {
     }
 }
 
-/// The hotkey whose own capture settings `task` uses, if any (`CaptureSettingsReference`).
-fn own_capture_hotkey(task: &TaskSettings, state: &AppState) -> Option<usize> {
-    if task.is_using_default_settings() || task.use_default_capture_settings {
-        return None;
-    }
-    state.hotkeys.hotkeys.iter().position(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_capture_settings)
-}
-
 /// `CaptureSettingsReference.OCROptions` as they are now where the task keeps them: the hotkey's own capture settings or
 /// the default task settings. C# shares one object, so each window reads them here instead of keeping a copy.
 pub(crate) fn stored_options(task: &TaskSettings, cx: &App) -> OcrOptions {
-    let state = AppState::get(cx);
-    match own_capture_hotkey(task, state) {
-        Some(i) => state.hotkeys.hotkeys[i].task_settings.capture().ocr_options,
-        None => state.config.default_task_settings.capture().ocr_options,
-    }
+    AppState::get(cx).capture_owner(task).capture().ocr_options
 }
 
 /// Changes the options where the task keeps them (see [`stored_options`]).
 pub(crate) fn update_options(task: &TaskSettings, cx: &mut App, change: impl FnOnce(&mut OcrOptions)) {
-    let hotkey = own_capture_hotkey(task, AppState::get(cx));
-    let state = AppState::get_mut(cx);
-    let settings = match hotkey {
-        Some(i) => &mut state.hotkeys.hotkeys[i].task_settings,
-        None => &mut state.config.default_task_settings,
-    };
+    let settings = AppState::get_mut(cx).capture_owner_mut(task);
     change(&mut settings.capture_settings.get_or_insert_with(Default::default).ocr_options);
 }
 

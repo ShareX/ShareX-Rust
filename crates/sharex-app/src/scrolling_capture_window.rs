@@ -99,27 +99,13 @@ pub fn start_stop(task: TaskSettings, cx: &mut App) {
 
 /// The capture settings `task` reads its options from (`CaptureSettingsReference`).
 fn stored_options(task: &TaskSettings, cx: &App) -> ScrollingCaptureOptions {
-    let state = AppState::get(cx);
-    if !task.is_using_default_settings()
-        && !task.use_default_capture_settings
-        && let Some(h) = state.hotkeys.hotkeys.iter().find(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_capture_settings)
-    {
-        return h.task_settings.capture().scrolling_capture_options;
-    }
-    state.config.default_task_settings.capture().scrolling_capture_options
+    AppState::get(cx).capture_owner(task).capture().scrolling_capture_options
 }
 
 /// Writes the options back where [`stored_options`] reads them.
 fn save_options(task: &TaskSettings, options: &ScrollingCaptureOptions, cx: &mut App) {
-    let state = AppState::get_mut(cx);
-    if !task.is_using_default_settings()
-        && !task.use_default_capture_settings
-        && let Some(h) = state.hotkeys.hotkeys.iter_mut().find(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_capture_settings)
-    {
-        h.task_settings.capture_settings.get_or_insert_with(Default::default).scrolling_capture_options = options.clone();
-        return;
-    }
-    state.config.default_task_settings.capture_settings.get_or_insert_with(Default::default).scrolling_capture_options = options.clone();
+    let settings = AppState::get_mut(cx).capture_owner_mut(task);
+    settings.capture_settings.get_or_insert_with(Default::default).scrolling_capture_options = options.clone();
 }
 
 /// The loop's options from the settings, clamped to the Options overlay's ranges.
