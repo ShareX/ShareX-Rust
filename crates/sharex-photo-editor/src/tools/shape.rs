@@ -1,6 +1,5 @@
 //! The Rectangle, Ellipse, Triangle, Polygon, Line and Custom Shape tools (`Tools/ShapeTools.cs`).
 
-use std::any::Any;
 use std::sync::Mutex;
 
 use sharex_l10n::photo_editor as s;
@@ -651,12 +650,6 @@ impl Tool for ShapeTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 #[cfg(test)]

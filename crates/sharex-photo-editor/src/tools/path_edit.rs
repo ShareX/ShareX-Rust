@@ -1,6 +1,5 @@
 //! The anchor point, Path Selection and Direct Selection tools (`Tools/PathEditTools.cs`).
 
-use std::any::Any;
 
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
@@ -204,12 +203,6 @@ impl Tool for AnchorPointTool {
         draw_path(host, overlay, None, &self.fresh);
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// A boolean operation of Path Selection's Combine buttons (`SKPathOp`).
@@ -571,12 +564,6 @@ impl Tool for PathSelectionTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Direct Selection tool (`DirectSelectionTool`): selects anchors and handles (Shift adds, a drag on empty
@@ -806,12 +793,6 @@ impl Tool for DirectSelectionTool {
         path_operation(host, id);
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 #[cfg(test)]

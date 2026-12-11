@@ -1,6 +1,5 @@
 //! The Note and Count tools (`Tools/AnnotationTools.cs`).
 
-use std::any::Any;
 
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
@@ -159,12 +158,6 @@ impl Tool for NoteTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Count tool (`CountTool`): click to add a numbered marker to the active count group, drag one to move it,
@@ -295,10 +288,4 @@ impl Tool for CountTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }

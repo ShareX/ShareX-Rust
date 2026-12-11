@@ -1,6 +1,5 @@
 //! The Gradient, Paint Bucket and Magic Eraser tools (`Tools/FillTools.cs`).
 
-use std::any::Any;
 
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
@@ -261,12 +260,6 @@ impl Tool for GradientTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Paint Bucket (`PaintBucketTool`): fills the similar colours around a click with the foreground or a pattern.
@@ -377,12 +370,6 @@ impl Tool for PaintBucketTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Magic Eraser (`MagicEraserTool`): erases the similar colours around a click.
@@ -451,10 +438,4 @@ impl Tool for MagicEraserTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }

@@ -1,6 +1,5 @@
 //! The Magic Wand, Object Selection, Quick Selection and Selection Brush tools (`Tools/AutoSelectionTools.cs`).
 
-use std::any::Any;
 
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
@@ -101,12 +100,6 @@ impl Tool for MagicWandTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// An Object Selection waiting for its busy job.
@@ -259,12 +252,6 @@ impl Tool for ObjectSelectionTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// Quick Selection (`QuickSelectionTool`): paint over an area to grow a selection that stops at edges.
@@ -414,12 +401,6 @@ impl Tool for QuickSelectionTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// `Math.Min` on floats: NaN wins.
@@ -566,10 +547,4 @@ impl Tool for SelectionBrushTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }

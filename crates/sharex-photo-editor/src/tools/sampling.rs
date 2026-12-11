@@ -1,6 +1,5 @@
 //! The Eyedropper and Color Sampler tools (`Tools/SamplingTools.cs`).
 
-use std::any::Any;
 
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
@@ -180,12 +179,6 @@ impl Tool for EyedropperTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Color Sampler (`ColorSamplerTool`): places up to ten sampler points on pixel centres; drag one to move it,
@@ -295,10 +288,4 @@ impl Tool for ColorSamplerTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }

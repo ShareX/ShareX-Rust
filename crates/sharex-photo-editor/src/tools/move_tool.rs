@@ -1,6 +1,5 @@
 //! The Move tool (`Tools/TransformTools.cs`' `MoveTool`).
 
-use std::any::Any;
 
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
@@ -477,10 +476,4 @@ impl Tool for MoveTool {
         host.set_settings(settings);
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }

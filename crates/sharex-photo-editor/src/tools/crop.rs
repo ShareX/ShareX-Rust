@@ -1,6 +1,5 @@
 //! The Crop and Perspective Crop tools (`Tools/CropTools.cs`).
 
-use std::any::Any;
 
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
@@ -380,12 +379,6 @@ impl Tool for CropTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Perspective Crop tool (`PerspectiveCropTool`): a quad dragged out and shaped from its corners, warped to a
@@ -541,10 +534,4 @@ impl Tool for PerspectiveCropTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }

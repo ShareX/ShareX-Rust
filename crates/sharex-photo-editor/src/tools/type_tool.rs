@@ -2,7 +2,6 @@
 //! the window's in-place text editing (`PhotoEditorWindow.TextEditing.cs`), which the window keeps as a
 //! [`TextEditing`] while its text box is open.
 
-use std::any::Any;
 use std::sync::{LazyLock, Mutex};
 
 use sharex_l10n::photo_editor as s;
@@ -350,12 +349,6 @@ impl Tool for TypeTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The document side of editing a text layer in place (`BeginTextEditing`, the text box's `TextChanged` and

@@ -1,6 +1,5 @@
 //! The Patch, Content-Aware Move and Red Eye tools (`Tools/RetouchTools.cs`).
 
-use std::any::Any;
 
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
@@ -242,12 +241,6 @@ impl Tool for PatchTool {
             _ => {}
         }
     }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// A Content-Aware Move waiting for its busy job.
@@ -370,12 +363,6 @@ impl Tool for ContentAwareMoveTool {
             _ => {}
         }
     }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Red Eye tool (`RedEyeTool`): drag over an eye, or click it to find the red around the click.
@@ -482,11 +469,5 @@ impl Tool for RedEyeTool {
             ("darken", OptionValue::Number(v)) => self.darken = v as f32,
             _ => {}
         }
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
     }
 }

@@ -1,6 +1,5 @@
 //! The Hand, Rotate View and Zoom tools (`Tools/NavigationTools.cs`).
 
-use std::any::Any;
 
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
@@ -82,12 +81,6 @@ impl Tool for HandTool {
         view_button(host, id);
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Rotate View tool (`RotateViewTool`): turns the view around its centre, in 15 degree steps with Shift.
@@ -180,12 +173,6 @@ impl Tool for RotateViewTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Zoom tool (`ZoomTool`): a click steps in (out with Alt); a drag zooms smoothly (scrubby zoom) or to the
@@ -321,10 +308,4 @@ impl Tool for ZoomTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
