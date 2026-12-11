@@ -38,7 +38,7 @@ kurbo.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Globalization", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Imaging", "Win32_System_Com"] }
 windows-core = "0.62"
-windows-numerics = "0.3"
+windows-numerics = "0.101"
 
 # The default font of C#'s `SKTypeface.Default` on Linux: fontconfig's match for no family (`src/sys/fontconfig.rs`).
 # The binding GPUI's font-kit already builds, linked as font-kit links it: its `dlopen` feature would remove the linked
