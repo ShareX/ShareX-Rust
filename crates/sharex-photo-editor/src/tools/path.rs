@@ -4,11 +4,11 @@
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
 
-use super::{EditorCommand, EditorHost, Overlay, OverlayPen, ToolOption};
+use super::{EditorCommand, EditorHost, Overlay, OverlayPen, ToolOption, push_history};
 use crate::document::{ActivePath, PhotoDocument, format1};
 use crate::layer::{Layer, LayerContent, LayerId};
 use crate::shape::ShapeContent;
-use crate::vector::{PathAnchor, SubPath, VectorPath};
+use crate::vector::{PathAnchor, PathHit, SubPath, VectorPath};
 
 /// Whether a pen draws a new shape layer or a path (`PathToolMode`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -246,6 +246,42 @@ pub(crate) fn path_changed(host: &mut dyn EditorHost) {
     } else {
         host.invalidate_overlay();
     }
+}
+
+/// Add Anchor Point: a new anchor on the hit segment of the target's path, with its history step.
+pub(crate) fn add_anchor(host: &mut dyn EditorHost, target: PathTarget, hit: PathHit) {
+    path_mut(host, target).unwrap().insert_anchor(hit.sub_path, hit.index, hit.t);
+    path_changed(host);
+    push_history(host, tr(s::PathEditTools_AddAnchorPoint));
+}
+
+/// Delete Anchor Point: the hit anchor removed from the target's path, and its sub-path with it when fewer than two
+/// anchors are left, with its history step.
+pub(crate) fn delete_anchor(host: &mut dyn EditorHost, target: PathTarget, hit: PathHit) {
+    let p = path_mut(host, target).unwrap();
+    p.sub_paths[hit.sub_path].anchors.remove(hit.index);
+    if p.sub_paths[hit.sub_path].anchors.len() < 2 {
+        p.sub_paths.remove(hit.sub_path);
+    }
+    path_changed(host);
+    push_history(host, tr(s::PathEditTools_DeleteAnchorPoint));
+}
+
+/// Convert Point on an anchor with handles: both handles dropped onto the point, with its history step. False,
+/// changing nothing, when the anchor has no handles.
+pub(crate) fn make_corner(host: &mut dyn EditorHost, held: &mut HeldAnchor) -> bool {
+    let a = held.get(host.document().unwrap()).unwrap();
+    if !(a.has_in() || a.has_out()) {
+        return false;
+    }
+    held.edit(host, |a| {
+        a.r#in = a.point;
+        a.out = a.point;
+        a.smooth = false;
+    });
+    path_changed(host);
+    push_history(host, tr(s::PathEditTools_ConvertPoint));
+    true
 }
 
 /// `CreateShapeLayer`: a new shape layer filled with the foreground colour for a new path, made active, with no
