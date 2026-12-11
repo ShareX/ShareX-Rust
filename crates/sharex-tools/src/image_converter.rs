@@ -41,6 +41,8 @@ use std::fs;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 
+use crate::image_resizer::{change_extension, create_parent_folder, unpremultiply};
+
 mod jpeg;
 
 /// The largest dimension a preview may have (`ImageConverterService.MaxPreviewDimension`).
@@ -410,16 +412,7 @@ impl Default for ConvertOptions {
 /// [`MAX_PREVIEW_DIMENSION`], keeping the aspect ratio, with each side at least 1 pixel. Halves round
 /// to the even side, like C#'s `Math.Round`.
 pub fn preview_size(width: u32, height: u32) -> (u32, u32) {
-    let largest_dimension = width.max(height);
-    if largest_dimension <= MAX_PREVIEW_DIMENSION {
-        return (width, height);
-    }
-
-    let scale = f64::from(MAX_PREVIEW_DIMENSION) / f64::from(largest_dimension);
-    (
-        round_to_even(f64::from(width) * scale).max(1) as u32,
-        round_to_even(f64::from(height) * scale).max(1) as u32,
-    )
+    crate::image_resizer::preview_size(width, height)
 }
 
 /// The result of [`create_preview`] (`ImageConverterPreview`): the encoded bytes and the source
@@ -521,28 +514,21 @@ pub fn can_convert(has_images: bool, output_folder: &Path, output_file_name: &st
 /// `HelpersOptions.RotateImageByExifOrientationData` (on by default) is on. Returns nothing when the file
 /// cannot be decoded, like the null of the legacy code.
 pub fn load_image(file_path: &Path) -> Option<RgbaImage> {
-    sharex_imaging::load_image(file_path).ok()
+    crate::image_resizer::load_image(file_path)
 }
 
 /// `ConvertImages`' name building: replace every [`FILE_NAME_TOKEN`] in the template with the source
 /// image's name without its extension, case-sensitively, like `string.Replace(...,
 /// StringComparison.Ordinal)`.
 pub fn output_file_name(file_name_template: &str, source_name: &str) -> String {
-    file_name_template.replace(FILE_NAME_TOKEN, source_name)
+    crate::image_resizer::output_file_name(file_name_template, source_name)
 }
 
 /// `Path.GetFileNameWithoutExtension` for the token: the final component of `file_path`, cut at its
 /// last dot. A name that is only an extension (".gitignore") has an empty stem, and a trailing dot is
 /// dropped ("photo." is "photo"), exactly like the C# helper; a name with no dot is itself.
 pub fn source_stem(file_path: &Path) -> String {
-    let name = file_path
-        .file_name() // `Path.GetFileName`: the part after the last separator.
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    match name.rfind('.') {
-        Some(dot) => name[..dot].to_string(),
-        None => name,
-    }
+    crate::image_resizer::source_stem(file_path)
 }
 
 /// The output path for one image (`ConvertImages`): the folder joined with the filled-in template,
@@ -569,7 +555,7 @@ pub fn build_output_path(
 /// The output folder rule of `AddFiles`: when the folder is still empty it becomes the folder of the
 /// first added image, so output lands beside its sources.
 pub fn default_output_folder(first_image: &Path) -> &Path {
-    first_image.parent().unwrap_or(Path::new(""))
+    crate::image_resizer::default_output_folder(first_image)
 }
 
 /// Encodes `image` with `options` into memory: the converter's encoder for the capture pipeline's
@@ -777,27 +763,7 @@ fn has_transparency(image: &RgbaImage) -> bool {
 /// opaque colour gives an opaque result, and an opaque source is kept as it is.
 fn flatten_background(source: &RgbaImage, color: Rgba<u8>) -> RgbaImage {
     // Legacy builds the background with `new SKColor(r, g, b)`: it is always opaque, whatever alpha the window colour has.
-    let color = Rgba([color.0[0], color.0[1], color.0[2], 255]);
-    let mut output = RgbaImage::new(source.width(), source.height());
-    for (destination, source) in output.pixels_mut().zip(source.pixels()) {
-        let source_alpha = u32::from(source.0[3]);
-        let inverse_alpha = 255 - source_alpha;
-        let color_alpha = u32::from(color.0[3]);
-
-        // The result alpha, scaled by 255 so the channels can share its denominator.
-        let alpha = source_alpha * 255 + color_alpha * inverse_alpha;
-        destination.0[3] = ((alpha + 127) / 255).min(255) as u8;
-        if alpha == 0 {
-            continue; // Transparent over transparent: the blank pixel is the result.
-        }
-
-        for channel in 0..3 {
-            let blended = u32::from(source.0[channel]) * source_alpha * 255
-                + u32::from(color.0[channel]) * color_alpha * inverse_alpha;
-            destination.0[channel] = ((blended + alpha / 2) / alpha).min(255) as u8;
-        }
-    }
-    output
+    crate::image_resizer::fill_background(source, Rgba([color.0[0], color.0[1], color.0[2], 255]))
 }
 
 /// `ImageConverterService.CreatePreviewBitmap`: the source stretched over `width` x `height` with the
@@ -882,77 +848,6 @@ fn catmull_rom_kernel(x: f32) -> f32 {
         -0.5 * a.powi(3) + 2.5 * a.powi(2) - 4.0 * a + 2.0
     } else {
         0.0
-    }
-}
-
-/// The straight-alpha pixel for a premultiplied `[colour * alpha, ..., alpha]` accumulator. A zero alpha
-/// byte carries no colour: legacy stores premultiplied bytes, and unpremultiplying one that is fully
-/// transparent gives black.
-fn unpremultiply(accumulator: &[f32; 4]) -> Rgba<u8> {
-    let alpha = accumulator[3].round().clamp(0.0, 255.0);
-    if alpha <= 0.0 {
-        return Rgba([0, 0, 0, 0]);
-    }
-    let mut pixel = [0_u8; 4];
-    for channel in 0..3 {
-        pixel[channel] = (accumulator[channel] / accumulator[3])
-            .round()
-            .clamp(0.0, 255.0) as u8;
-    }
-    pixel[3] = alpha as u8;
-    Rgba(pixel)
-}
-
-/// `Path.ChangeExtension`: cut the path at the last dot of its final component, even when that dot is
-/// the component's first or last character, then append the extension with its dot. A final component
-/// without a dot gains the extension; the backwards scan stops at the first separator, so a folder's
-/// own dots are never touched; an empty path stays empty, as the C# helper's early return.
-fn change_extension(path: &Path, extension: &str) -> PathBuf {
-    let text = path.to_string_lossy();
-    if text.is_empty() {
-        return PathBuf::new();
-    }
-
-    let mut cut = text.len();
-    for (index, character) in text.char_indices().rev() {
-        if std::path::is_separator(character) {
-            break;
-        }
-        if character == '.' {
-            cut = index;
-            break;
-        }
-    }
-
-    let mut changed = text[..cut].to_string();
-    if !extension.starts_with('.') {
-        changed.push('.');
-    }
-    changed.push_str(extension);
-    PathBuf::from(changed)
-}
-
-/// `FileHelpers.CreateDirectoryFromFilePath`: create the folder of `file_path` if it is missing. A file
-/// with no folder (a bare name) is left alone, like the empty-directory guard of the legacy helper.
-fn create_parent_folder(file_path: &Path) -> Result<()> {
-    if let Some(parent) = file_path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create the output folder {}", parent.display()))?;
-    }
-    Ok(())
-}
-
-/// C#'s `Math.Round(double)`: round to the nearest integer, halves to the nearest even integer.
-fn round_to_even(value: f64) -> i64 {
-    let floor = value.floor();
-    let fraction = value - floor;
-    if fraction > 0.5 || (fraction == 0.5 && floor as i64 % 2 != 0) {
-        floor as i64 + 1
-    } else {
-        floor as i64
     }
 }
 

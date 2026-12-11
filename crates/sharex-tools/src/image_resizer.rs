@@ -681,7 +681,7 @@ fn encode<W: Write>(
 
 /// `FileHelpers.CreateDirectoryFromFilePath`: create the folder of `file_path` if it is missing. A file with
 /// no folder (a bare name) is left alone, like the empty-directory guard of the legacy helper.
-fn create_parent_folder(file_path: &Path) -> Result<()> {
+pub(crate) fn create_parent_folder(file_path: &Path) -> Result<()> {
     if let Some(parent) = file_path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
