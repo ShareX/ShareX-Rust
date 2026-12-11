@@ -247,7 +247,7 @@ fn tiles(image: &RgbaImage) -> Vec<Tile> {
         .map(|y| {
             let height = TILE_ROWS.min(h - y);
             let strip = image::imageops::crop_imm(image, 0, y, w, height).to_image();
-            Tile { image: crate::main_window::thumbnails::to_render_image(strip), y, height }
+            Tile { image: sharex_ui::to_render_image(strip), y, height }
         })
         .collect()
 }

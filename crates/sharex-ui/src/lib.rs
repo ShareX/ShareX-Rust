@@ -153,6 +153,14 @@ pub fn when_open<T: 'static>(
     .detach();
 }
 
+/// An RGBA image as a GPUI image, which holds BGRA: red and blue trade places.
+pub fn to_render_image(mut rgba: image::RgbaImage) -> std::sync::Arc<gpui::RenderImage> {
+    for px in rgba.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    std::sync::Arc::new(gpui::RenderImage::new([image::Frame::new(rgba)]))
+}
+
 /// Opens a window whose handle the caller doesn't need ([`when_open`]), and logs the error when it could not open
 /// (`what` names the window).
 pub fn open_detached<T: 'static>(opening: gpui::Task<anyhow::Result<T>>, what: &'static str, cx: &mut App) {

@@ -275,7 +275,7 @@ impl AnimatedGifMakerWindow {
                 match frames {
                     Ok(frames) => {
                         let size = frames.first().map(|f| f.dimensions()).unwrap_or((1, 1));
-                        let frames = frames.into_iter().map(crate::main_window::thumbnails::to_render_image).collect();
+                        let frames = frames.into_iter().map(sharex_ui::to_render_image).collect();
                         this.set_preview(Some(Preview { frames, size }), window);
                         this.restart_preview(window, cx);
                     }

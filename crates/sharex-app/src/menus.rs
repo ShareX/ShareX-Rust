@@ -167,7 +167,7 @@ fn window_menu(_: &App, hide: bool) -> Vec<FlyoutEntry> {
                 .detach();
             });
             match sharex_tools::inspect_window::icon(handle as isize) {
-                Some(icon) => entry.image_icon(crate::main_window::thumbnails::to_render_image(icon)),
+                Some(icon) => entry.image_icon(sharex_ui::to_render_image(icon)),
                 None => entry,
             }
         })

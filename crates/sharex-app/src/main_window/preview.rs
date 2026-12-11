@@ -5,7 +5,8 @@
 //! `ImagePreviewWidth` or `ImagePreviewHeight`. The thumbnail view has no preview.
 
 use sharex_ui::border::ScaledBorder;
-use super::thumbnails::{can_be_animated, play_animation, to_render_image, ClickCommand};
+use super::thumbnails::{can_be_animated, play_animation, ClickCommand};
+use sharex_ui::to_render_image;
 use super::MainWindow;
 use crate::state::AppState;
 use crate::tasks::TaskItem;

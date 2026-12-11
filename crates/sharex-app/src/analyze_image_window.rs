@@ -269,7 +269,7 @@ impl AnalyzeImageWindow {
 
     fn set_image(&mut self, path: Option<PathBuf>, image: RgbaImage, cx: &mut Context<Self>) {
         let image = Arc::new(image);
-        let render = crate::main_window::thumbnails::to_render_image((*image).clone());
+        let render = sharex_ui::to_render_image((*image).clone());
         self.image = Some(Loaded { path, image, render });
         self.error.clear();
         cx.notify();

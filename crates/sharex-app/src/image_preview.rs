@@ -32,11 +32,7 @@ pub struct PreviewImage {
 
 impl PreviewImage {
     pub fn new(source: Arc<image::RgbaImage>) -> Self {
-        let mut bgra = (*source).clone();
-        for px in bgra.pixels_mut() {
-            px.0.swap(0, 2);
-        }
-        Self { render: Arc::new(RenderImage::new([image::Frame::new(bgra)])), source }
+        Self { render: sharex_ui::to_render_image((*source).clone()), source }
     }
 
     pub fn source(&self) -> &Arc<image::RgbaImage> {

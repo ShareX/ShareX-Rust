@@ -64,12 +64,8 @@ fn decode(path: &Path, width: u32) -> Option<Arc<RenderImage>> {
     }
     let height = ((h as u64 * width as u64 + w as u64 / 2) / w as u64).max(1) as u32;
     let scaled = image::imageops::resize(&image, width, height, image::imageops::FilterType::Triangle);
-    let mut bgra = scaled.into_raw();
-    for p in bgra.chunks_exact_mut(4) {
-        p.swap(0, 2);
-    }
-    let buffer = image::RgbaImage::from_raw(width, height, bgra)?;
-    Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
+    let bgra = scaled.into_raw();
+    Some(sharex_ui::to_render_image(image::RgbaImage::from_raw(width, height, bgra)?))
 }
 
 /// The thumbnail of `path`, starting its decode in the background the first time it is asked for.

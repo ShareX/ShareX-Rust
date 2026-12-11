@@ -147,7 +147,7 @@ impl QrCodeWindow {
                 }
                 this.preview = image.map(|i| {
                     let i = Arc::new(i);
-                    (crate::main_window::thumbnails::to_render_image((*i).clone()), i)
+                    (sharex_ui::to_render_image((*i).clone()), i)
                 });
                 cx.notify();
             });

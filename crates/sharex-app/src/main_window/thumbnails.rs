@@ -6,6 +6,7 @@
 //! the pointer is over its thumbnail. A video file shows the system's thumbnail of it with a play icon over it, on
 //! Windows, where the shell makes one.
 
+use sharex_ui::to_render_image;
 use sharex_core::files::file_name;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
@@ -284,14 +285,6 @@ pub(super) fn uniform_size(image_w: u32, image_h: u32, width: f32, height: f32) 
     }
     let scale = (width / image_w as f32).min(height / image_h as f32);
     (image_w as f32 * scale, image_h as f32 * scale)
-}
-
-/// An RGBA image as a GPUI image (GPUI takes BGRA).
-pub(crate) fn to_render_image(mut rgba: image::RgbaImage) -> Arc<RenderImage> {
-    for px in rgba.pixels_mut() {
-        px.0.swap(0, 2);
-    }
-    Arc::new(RenderImage::new([image::Frame::new(rgba)]))
 }
 
 /// What a thumbnail is made from: the task's image in memory, its image file, or the shell's thumbnail of its video

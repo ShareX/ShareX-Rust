@@ -223,12 +223,8 @@ struct AreaImages {
     slider: Arc<RenderImage>,
 }
 
-fn render_image(width: u32, height: u32, mut rgba: Vec<u8>) -> Arc<RenderImage> {
-    for px in rgba.as_chunks_mut::<4>().0 {
-        px.swap(0, 2);
-    }
-    let image = image::RgbaImage::from_raw(width, height, rgba).unwrap_or_else(|| image::RgbaImage::new(1, 1));
-    Arc::new(RenderImage::new([image::Frame::new(image)]))
+fn render_image(width: u32, height: u32, rgba: Vec<u8>) -> Arc<RenderImage> {
+    sharex_ui::to_render_image(image::RgbaImage::from_raw(width, height, rgba).unwrap_or_else(|| image::RgbaImage::new(1, 1)))
 }
 
 pub struct ColorPickerWindow {

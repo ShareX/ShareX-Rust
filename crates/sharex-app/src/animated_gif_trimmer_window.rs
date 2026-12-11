@@ -73,12 +73,9 @@ fn error_text(e: &anyhow::Error) -> String {
 }
 
 /// An RGBA frame as GPUI's BGRA image.
-fn to_render_image(mut image: image::RgbaImage) -> (Arc<RenderImage>, (u32, u32)) {
-    for px in image.as_chunks_mut::<4>().0 {
-        px.swap(0, 2);
-    }
+fn to_render_image(image: image::RgbaImage) -> (Arc<RenderImage>, (u32, u32)) {
     let size = image.dimensions();
-    (Arc::new(RenderImage::new([image::Frame::new(image)])), size)
+    (sharex_ui::to_render_image(image), size)
 }
 
 /// When frame boundary `index` is, in seconds; the end of the GIF past its last frame.

@@ -14,7 +14,8 @@ pub use model::{status_text, Playlist, Zoom};
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
-use crate::main_window::thumbnails::{can_be_animated, play_animation, to_render_image};
+use crate::main_window::thumbnails::{can_be_animated, play_animation};
+use sharex_ui::to_render_image;
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Corners,
     FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement,

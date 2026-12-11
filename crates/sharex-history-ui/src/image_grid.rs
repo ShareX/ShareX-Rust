@@ -297,12 +297,9 @@ fn centered_offset(space: f32, size: f32, scale: f32) -> f32 {
 }
 
 /// An RGBA image as a GPUI image (GPUI takes BGRA), with its size.
-fn to_render_image(mut rgba: image::RgbaImage) -> (Arc<RenderImage>, u32, u32) {
+fn to_render_image(rgba: image::RgbaImage) -> (Arc<RenderImage>, u32, u32) {
     let (w, h) = rgba.dimensions();
-    for px in rgba.pixels_mut() {
-        px.0.swap(0, 2);
-    }
-    (Arc::new(RenderImage::new([image::Frame::new(rgba)])), w, h)
+    (sharex_ui::to_render_image(rgba), w, h)
 }
 
 /// Decodes a thumbnail that fits `width` x `height` pixels, as a GPUI image.

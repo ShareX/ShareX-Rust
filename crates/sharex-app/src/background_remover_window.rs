@@ -298,7 +298,7 @@ impl BackgroundRemoverWindow {
     }
 
     fn shown(image: &Arc<RgbaImage>) -> SliderImage {
-        (crate::main_window::thumbnails::to_render_image((**image).clone()), image.dimensions())
+        (sharex_ui::to_render_image((**image).clone()), image.dimensions())
     }
 
     /// `SetSourceImage`: the result goes.

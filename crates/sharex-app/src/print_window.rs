@@ -565,11 +565,7 @@ pub fn show_preview(image: Arc<RgbaImage>, settings: PrintSettings, owner: share
     let page = crate::sys::print::default_page_size().unwrap_or((850, 1100));
     let rendered = render_image_page(&image, page, &settings);
     let (pw, ph) = (rendered.width(), rendered.height());
-    let mut bgra = rendered;
-    for px in bgra.pixels_mut() {
-        px.0.swap(0, 2);
-    }
-    let render = Arc::new(RenderImage::new([image::Frame::new(bgra)]));
+    let render = sharex_ui::to_render_image(rendered);
     // `CenterOwner` over the Print window, the active window when Preview is clicked (`DesktopServices.GetWindow`).
     let bounds = sharex_ui::window_place::centered_on_owner(owner.0, owner.1, size(px(850.0), px(900.0)), cx);
     let title = SharedString::from(tr(h::PrintWindow_Preview).trim_end_matches('.').to_string());

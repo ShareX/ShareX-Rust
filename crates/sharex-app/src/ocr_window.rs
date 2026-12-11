@@ -367,7 +367,7 @@ impl OcrWindow {
         cx.on_release(|this: &mut Self, cx| this.closed(cx)).detach();
         let services = options.service_links.clone();
         let selected_service = (!services.is_empty()).then(|| (options.selected_service_link.max(0) as usize).min(services.len() - 1));
-        let render = crate::main_window::thumbnails::to_render_image(image.clone());
+        let render = sharex_ui::to_render_image(image.clone());
         Self {
             task,
             file_path,
@@ -605,7 +605,7 @@ impl OcrWindow {
         if image.width() == 0 || image.height() == 0 {
             return;
         }
-        self.render = crate::main_window::thumbnails::to_render_image(image.clone());
+        self.render = sharex_ui::to_render_image(image.clone());
         self.image = Arc::new(image);
         self.sharp = None;
         self.sharp_pending = None;
@@ -833,7 +833,7 @@ impl OcrWindow {
             let source = self.image.clone();
             let work = sharex_ui::large_stack::spawn("ocr-sharp-zoom", move || {
                 let enlarged = image::imageops::resize(&*source, source.width() * factor, source.height() * factor, image::imageops::FilterType::Nearest);
-                crate::main_window::thumbnails::to_render_image(enlarged)
+                sharex_ui::to_render_image(enlarged)
             });
             let expected = self.image.clone();
             cx.spawn(async move |this, cx| {

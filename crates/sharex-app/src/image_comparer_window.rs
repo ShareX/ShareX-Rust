@@ -87,7 +87,7 @@ impl ImageComparerWindow {
                 Some((image, preview)) => {
                     let _ = this.update(cx, |this, cx| {
                         let preview_size = preview.dimensions();
-                        this.images[index] = Some(Chosen { path, image: Arc::new(image), preview: crate::main_window::thumbnails::to_render_image(preview), preview_size });
+                        this.images[index] = Some(Chosen { path, image: Arc::new(image), preview: sharex_ui::to_render_image(preview), preview_size });
                         let shown = |c: &Option<Chosen>| c.as_ref().map(|c| (c.preview.clone(), c.preview_size));
                         let (left, right) = (shown(&this.images[0]), shown(&this.images[1]));
                         this.slider.update(cx, |s, cx| s.set_images(left, right, cx));
@@ -115,7 +115,7 @@ impl ImageComparerWindow {
                     return;
                 }
             };
-            let diff = crate::main_window::thumbnails::to_render_image(comparison.diff.clone());
+            let diff = sharex_ui::to_render_image(comparison.diff.clone());
             let _ = this.update(cx, |this, cx| {
                 this.comparison = Some(ComparisonView { comparison, diff });
                 cx.notify();
