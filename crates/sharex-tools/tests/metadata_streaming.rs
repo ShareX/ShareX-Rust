@@ -10,6 +10,10 @@ use std::path::{Path, PathBuf};
 
 use sharex_tools::metadata::{self, MetadataValue};
 
+mod common;
+
+use common::{riff_chunk, temp_dir, tiff_with_make, value};
+
 // ------------------------------------------------------------------ the allocator
 
 /// Counts the bytes this thread has allocated and not freed, and the most it reached. Per thread, so tests running
@@ -83,21 +87,10 @@ const LARGE: usize = 16 * 1024 * 1024;
 
 // ------------------------------------------------------------------ helpers
 
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("sharex-metadata-streaming-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
 fn write(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, bytes).unwrap();
     path
-}
-
-fn value<'a>(entries: &'a [MetadataValue], group: &str, tag: &str) -> Option<&'a str> {
-    entries.iter().find(|e| e.group == group && e.tag == tag).map(|e| e.value.as_str())
 }
 
 fn files_in(dir: &Path) -> usize {
@@ -128,22 +121,6 @@ fn zlib_compress(input: &[u8]) -> Vec<u8> {
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
     z.write_all(input).unwrap();
     z.finish().unwrap()
-}
-
-/// A little-endian TIFF with one IFD entry: Make (0x010F, ASCII).
-fn tiff_with_make(make: &str) -> Vec<u8> {
-    let mut text = make.as_bytes().to_vec();
-    text.push(0);
-    let mut d = b"II*\0".to_vec();
-    d.extend(8u32.to_le_bytes());
-    d.extend(1u16.to_le_bytes());
-    d.extend(0x010Fu16.to_le_bytes());
-    d.extend(2u16.to_le_bytes());
-    d.extend((text.len() as u32).to_le_bytes());
-    d.extend(26u32.to_le_bytes());
-    d.extend(0u32.to_le_bytes());
-    d.extend(text);
-    d
 }
 
 fn xmp_with_rating(rating: &str) -> Vec<u8> {
@@ -496,16 +473,6 @@ fn a_large_icon_or_cursor_is_read_from_its_directory_alone() {
 }
 
 // ------------------------------------------------------------------ WebP
-
-fn riff_chunk(id: &[u8; 4], body: &[u8]) -> Vec<u8> {
-    let mut d = id.to_vec();
-    d.extend((body.len() as u32).to_le_bytes());
-    d.extend(body);
-    if body.len() % 2 == 1 {
-        d.push(0);
-    }
-    d
-}
 
 fn webp(image_len: usize) -> Vec<u8> {
     // VP8X: EXIF (0x08), XMP (0x04) and Animation (0x02) flags, a 16 x 8 canvas.
