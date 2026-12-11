@@ -28,12 +28,9 @@ pub const HOSTR_UPLOAD_URL: &str = "https://api.hostr.co/file";
 
 use crate::http::basic_auth_header;
 
-fn share_x_user_agent() -> String {
-    format!("ShareX/{}", sharex_core::settings::SHAREX_VERSION)
-}
-
+/// Sends a file as `multipart/form-data` (`SendRequestFile`).
 #[allow(clippy::too_many_arguments)]
-fn send_file(
+pub(crate) fn send_file(
     job: &Job,
     result: &mut UploadResult,
     url: &str,
@@ -102,7 +99,7 @@ pub fn puush_at(job: &Job, api_key: &str, data: Arc<[u8]>, file_name: &str, api_
     }
     let args = vec![
         ("k".to_string(), api_key.to_string()),
-        ("z".to_string(), share_x_user_agent()),
+        ("z".to_string(), http::user_agent()),
     ];
     let upload_url = url::combine(api_base, "up");
     if !send_file(job, &mut result, &upload_url, &[], "f", file_name, data, args) {
@@ -136,7 +133,7 @@ pub fn puush_login_at(job: &Job, email: &str, password: &str, api_base: &str) ->
     let args = vec![
         ("e".to_string(), email.to_string()),
         ("p".to_string(), password.to_string()),
-        ("z".to_string(), share_x_user_agent()),
+        ("z".to_string(), http::user_agent()),
     ];
     let mut errors = Vec::new();
     let resp = http::request(&job.without_progress(), &mut errors, Method::Post, &url::combine(api_base, "auth"), &[], Body::Multipart(Multipart::new(args)))?;
@@ -158,7 +155,7 @@ pub fn puush_delete_at(job: &Job, api_key: &str, id: &str, api_base: &str) -> bo
     let args = vec![
         ("k".to_string(), api_key.to_string()),
         ("i".to_string(), id.to_string()),
-        ("z".to_string(), share_x_user_agent()),
+        ("z".to_string(), http::user_agent()),
     ];
     let mut errors = Vec::new();
     let Some(resp) = http::request(&job.without_progress(), &mut errors, Method::Post, &url::combine(api_base, "del"), &[], Body::Multipart(Multipart::new(args))) else {

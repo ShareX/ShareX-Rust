@@ -911,8 +911,13 @@ fn agent(proxy_url: Option<&str>, follow: bool, timeout: Option<Duration>) -> an
     Ok(client)
 }
 
+/// The `User-Agent` every request sends (`ShareX/<version>`).
+pub(crate) fn user_agent() -> String {
+    format!("ShareX/{}", sharex_core::settings::SHAREX_VERSION)
+}
+
 fn new_agent(proxy_url: Option<&str>, follow: bool, timeout: Option<Duration>) -> anyhow::Result<Client> {
-    let mut builder = ureq::AgentBuilder::new().user_agent(&format!("ShareX/{}", sharex_core::settings::SHAREX_VERSION));
+    let mut builder = ureq::AgentBuilder::new().user_agent(&user_agent());
     if let Some(timeout) = timeout {
         // ureq's overall deadline: connecting, redirects and reading the body all count against it.
         builder = builder.timeout(timeout);

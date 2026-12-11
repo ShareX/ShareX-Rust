@@ -5,9 +5,7 @@ use crate::http::{self, Body, Job, Method, ResponseInfo};
 use crate::result::UploadResult;
 use crate::services::invalid_config;
 use crate::url;
-use base64::Engine as _;
 use serde::Deserialize;
-use sha1::{Digest as _, Sha1};
 use sharex_core::name_parser::{NameParser, NameParserType};
 use sharex_l10n::{tr, uploaders as s};
 use std::sync::Arc;
@@ -124,7 +122,7 @@ pub fn upload_with_endpoint(
         return result;
     }
 
-    let sha1_hex = sha1_hex(&data);
+    let sha1_hex = crate::crypto::sha1_hex(&data);
     let mut upload_url: Option<B2UploadUrl> = None;
 
     for tries in 1..=MAX_TRIES {
@@ -198,8 +196,7 @@ enum UploadAttempt {
 }
 
 fn authorize(job: &Job, authorize_url: &str, key_id: &str, key: &str) -> Result<B2Authorization, String> {
-    let token = base64::engine::general_purpose::STANDARD.encode(format!("{key_id}:{key}"));
-    let headers = vec![("Authorization".to_string(), format!("Basic {token}"))];
+    let headers = vec![http::basic_auth_header(key_id, key)];
     let mut ignored = Vec::new();
     let Some(res) = http::request(job, &mut ignored, Method::Get, authorize_url, &headers, Body::None) else {
         return Err("Connection failed.".into());
@@ -331,11 +328,3 @@ fn stringify_b2_error(res: &ResponseInfo) -> String {
     }
 }
 
-fn sha1_hex(data: &[u8]) -> String {
-    let digest = Sha1::digest(data);
-    let mut out = String::with_capacity(40);
-    for b in digest {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
-}
