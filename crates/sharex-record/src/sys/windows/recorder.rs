@@ -29,6 +29,11 @@ const NS_PER_MS: i64 = 1_000_000;
 const FIRST_FRAME_TIMEOUT_NS: i64 = 10 * NS_PER_SECOND;
 const CAMERA_STALL_TIMEOUT_NS: i64 = 10 * NS_PER_SECOND;
 
+/// The timeline time of frame `frame` at `fps` frames per second, in nanoseconds.
+fn frame_ns(frame: i64, fps: u32) -> i64 {
+    (frame as i128 * NS_PER_SECOND as i128 / fps as i128) as i64
+}
+
 struct WinEvent(HANDLE);
 unsafe impl Send for WinEvent {}
 unsafe impl Sync for WinEvent {}
@@ -594,7 +599,7 @@ fn run_worker(
             if fixed_duration_ns > 0 && elapsed_ns >= fixed_duration_ns {
                 break;
             }
-            let frame_time_ns = (next_frame as i128 * NS_PER_SECOND as i128 / fps as i128) as i64;
+            let frame_time_ns = frame_ns(next_frame, fps);
             if elapsed_ns >= frame_time_ns {
                 let due_frame = (elapsed_ns as i128 * fps as i128 / NS_PER_SECOND as i128) as i64;
                 if written > 0 && due_frame > next_frame {
@@ -606,9 +611,8 @@ fn run_worker(
                 if capture.has_ended() {
                     break;
                 }
-                let ts_ns = (next_frame as i128 * NS_PER_SECOND as i128 / fps as i128) as i64;
-                let end_ns =
-                    ((next_frame + 1) as i128 * NS_PER_SECOND as i128 / fps as i128) as i64;
+                let ts_ns = frame_ns(next_frame, fps);
+                let end_ns = frame_ns(next_frame + 1, fps);
 
                 let rented_slot = textures.as_ref().and_then(|pool| pool.try_rent());
                 if textures.is_none() || rented_slot.is_some() {
@@ -700,8 +704,7 @@ fn run_worker(
                 false,
             )?;
 
-            let next_target_ns =
-                (next_frame as i128 * NS_PER_SECOND as i128 / fps as i128) as i64;
+            let next_target_ns = frame_ns(next_frame, fps);
             let remaining_ns = next_target_ns - shared.clock.elapsed_ns();
             timer.arm_ns(remaining_ns);
             if unsafe { WaitForMultipleObjects(&wait_handles, false, u32::MAX) } == WAIT_OBJECT_0 {
