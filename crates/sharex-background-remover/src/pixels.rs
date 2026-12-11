@@ -2,6 +2,7 @@
 //! `CreateMaskBitmap` and `ApplyAlphaMask`), on premultiplied RGBA as Skia keeps it.
 
 use image::RgbaImage;
+use sharex_onnx::catmull_rom_weights;
 
 /// Premultiplied RGBA, four floats a pixel.
 #[derive(Clone, Debug, PartialEq)]
@@ -44,19 +45,13 @@ impl Premul {
     }
 }
 
-fn catmull_rom(t: f32) -> [f32; 4] {
-    let t2 = t * t;
-    let t3 = t2 * t;
-    [(-t3 + 2.0 * t2 - t) / 2.0, (3.0 * t3 - 5.0 * t2 + 2.0) / 2.0, (-3.0 * t3 + 4.0 * t2 + t) / 2.0, (t3 - t2) / 2.0]
-}
-
 fn axis_taps(src: usize, dst: usize) -> Vec<[(usize, f32); 4]> {
     let scale = src as f32 / dst as f32;
     (0..dst)
         .map(|i| {
             let p = (i as f32 + 0.5) * scale - 0.5;
             let f = p.floor();
-            let w = catmull_rom(p - f);
+            let w = catmull_rom_weights(p - f);
             std::array::from_fn(|k| (((f as isize) - 1 + k as isize).clamp(0, src as isize - 1) as usize, w[k]))
         })
         .collect()

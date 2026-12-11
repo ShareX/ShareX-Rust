@@ -76,6 +76,19 @@ fn library_file_name() -> String {
     format!("{}onnxruntime{}", std::env::consts::DLL_PREFIX, std::env::consts::DLL_SUFFIX)
 }
 
+/// The Catmull-Rom weights (`SKCubicResampler.CatmullRom`) of the four source pixels around a sample `t` (0 to 1) past
+/// the second one, as the model runners scale their inputs.
+pub fn catmull_rom_weights(t: f32) -> [f32; 4] {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    [
+        (-t3 + 2.0 * t2 - t) / 2.0,
+        (3.0 * t3 - 5.0 * t2 + 2.0) / 2.0,
+        (-3.0 * t3 + 4.0 * t2 + t) / 2.0,
+        (t3 - t2) / 2.0,
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
