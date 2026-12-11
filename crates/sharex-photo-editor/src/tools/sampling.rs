@@ -166,7 +166,7 @@ impl Tool for EyedropperTool {
                 width: 130.0,
                 tooltip: None,
             },
-            ToolOption::Check { id: "ring", text: tr(s::SamplingTools_ShowSamplingRing).into(), value: self.show_ring, tooltip: None },
+            ToolOption::check("ring", s::SamplingTools_ShowSamplingRing, self.show_ring),
         ]
     }
 

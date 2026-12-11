@@ -135,7 +135,7 @@ impl SelectionBase {
             );
         }
         if anti_alias {
-            options.push(ToolOption::Check { id: "antialias", text: tr(s::Tools_AntiAlias).into(), value: self.anti_alias, tooltip: None });
+            options.push(ToolOption::check("antialias", s::Tools_AntiAlias, self.anti_alias));
         }
         options
     }

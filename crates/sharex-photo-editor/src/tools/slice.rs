@@ -132,8 +132,8 @@ impl Tool for SliceTool {
         vec![
             ToolOption::number("fixedwidth", tr(s::SliceTools_FixedWColon).into(), 0.0, 30000.0, self.fixed_width as f64, "0", Some("px".into())),
             ToolOption::number("fixedheight", tr(s::CropTools_HColon).into(), 0.0, 30000.0, self.fixed_height as f64, "0", Some("px".into())),
-            ToolOption::Button { id: "fromguides", text: tr(s::SliceTools_SlicesFromGuides).into(), tooltip: None },
-            ToolOption::Button { id: "clear", text: tr(s::SliceTools_ClearSlices).into(), tooltip: None },
+            ToolOption::button("fromguides", tr(s::SliceTools_SlicesFromGuides)),
+            ToolOption::button("clear", tr(s::SliceTools_ClearSlices)),
         ]
     }
 
@@ -380,7 +380,7 @@ impl Tool for SliceSelectTool {
         vec![
             ToolOption::Text { id: "name", label: Some(tr(s::EditorCommands_NameColon).into()), value: slice.name.clone(), width: 160.0 },
             ToolOption::Text { id: "url", label: Some("URL:".into()), value: slice.url.clone(), width: 160.0 },
-            ToolOption::Button { id: "divide", text: tr(s::SliceTools_DivideEllipsis).into(), tooltip: None },
+            ToolOption::button("divide", tr(s::SliceTools_DivideEllipsis)),
         ]
     }
 

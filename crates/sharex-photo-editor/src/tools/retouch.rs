@@ -231,7 +231,7 @@ impl Tool for PatchTool {
                 width: 110.0,
                 tooltip: None,
             },
-            ToolOption::Check { id: "transparent", text: tr(s::NewDocumentDialog_Transparent).into(), value: self.transparent, tooltip: None },
+            ToolOption::check("transparent", s::NewDocumentDialog_Transparent, self.transparent),
         ]
     }
     fn set_option(&mut self, _host: &mut dyn EditorHost, id: &str, value: OptionValue) {

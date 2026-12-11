@@ -721,6 +721,11 @@ impl ToolOption {
         self
     }
 
+    /// A check box labelled with the catalog text of `key`.
+    pub fn check(id: &'static str, key: sharex_l10n::Key, value: bool) -> ToolOption {
+        ToolOption::Check { id, text: sharex_l10n::tr(key).into(), value, tooltip: None }
+    }
+
     pub fn button(id: &'static str, text: impl Into<String>) -> ToolOption {
         ToolOption::Button { id, text: text.into(), tooltip: None }
     }

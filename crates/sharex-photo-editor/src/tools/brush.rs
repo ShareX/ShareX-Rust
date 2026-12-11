@@ -449,11 +449,7 @@ impl BrushBase {
                 host.invalidate_overlay();
             }
             ("brushhardness", OptionValue::Number(v)) => self.tip.hardness = (*v / 100.0) as f32,
-            ("blend", OptionValue::Index(i)) => {
-                if let Some(&m) = blend::paint_modes().get(*i) {
-                    self.blend_mode = m;
-                }
-            }
+            ("blend", OptionValue::Index(i)) => set_blend_mode(&mut self.blend_mode, *i),
             ("opacity", OptionValue::Number(v)) => self.opacity = (*v / 100.0) as f32,
             ("flow", OptionValue::Number(v)) => self.flow = (*v / 100.0) as f32,
             ("airbrush", _) => {
@@ -485,6 +481,13 @@ pub(crate) fn blend_mode_option(value: LayerBlendMode) -> ToolOption {
     }
 }
 
+/// Sets `target` to the paint mode at `i` of the Mode combo, if there is one.
+pub(crate) fn set_blend_mode(target: &mut LayerBlendMode, i: usize) {
+    if let Some(&m) = blend::paint_modes().get(i) {
+        *target = m;
+    }
+}
+
 /// `OptionsBuilder.Percent`.
 pub(crate) fn percent(id: &'static str, label: sharex_l10n::Key, value: f32, tooltip: Option<sharex_l10n::Key>) -> ToolOption {
     let mut option = ToolOption::number(id, tr(label).into(), 0.0, 100.0, (value * 100.0) as f64, "0", Some("%".into())).with_width(40.0);
@@ -496,10 +499,6 @@ pub(crate) fn percent(id: &'static str, label: sharex_l10n::Key, value: f32, too
 
 pub(crate) fn airbrush_button(active: bool) -> ToolOption {
     ToolOption::IconButton { id: "airbrush", icon: "photo-editor/airbrush", tooltip: tr(s::BrushToolBase_AirbrushTip).into(), active }
-}
-
-pub(crate) fn check(id: &'static str, key: sharex_l10n::Key, value: bool) -> ToolOption {
-    ToolOption::Check { id, text: tr(key).into(), value, tooltip: None }
 }
 
 /// `EditorCommands.StrokePath`: `brush`'s tip at its size, opacity and flow, in `color`, stamped along every contour
@@ -718,7 +717,7 @@ impl BrushKind for PencilKind {
     }
     fn options(&self, base: &BrushBase, _host: &dyn EditorHost) -> Vec<ToolOption> {
         let mut options = base.brush_options(self.show_flow(), true, true, true);
-        options.push(check("autoerase", s::BrushTools_AutoErase, self.auto_erase));
+        options.push(ToolOption::check("autoerase", s::BrushTools_AutoErase, self.auto_erase));
         options
     }
     fn set_option(&mut self, _base: &mut BrushBase, _host: &mut dyn EditorHost, id: &str, value: &OptionValue) {
@@ -856,7 +855,7 @@ impl BrushKind for MixerKind {
             percent("loadamount", s::BrushTools_LoadColon, self.load, None),
             percent("mix", s::BrushTools_MixColon, self.mix, None),
             percent("opacity", s::EditorCommands_OpacityColon, base.opacity, None),
-            check("clean", s::BrushTools_CleanAfterStroke, self.clean_after_stroke),
+            ToolOption::check("clean", s::BrushTools_CleanAfterStroke, self.clean_after_stroke),
         ]
     }
     fn set_option(&mut self, _base: &mut BrushBase, host: &mut dyn EditorHost, id: &str, value: &OptionValue) {
@@ -961,7 +960,7 @@ impl BrushKind for AdjustmentBrushKind {
             ToolOption::number("amount", tr(s::BrushTools_AmountColon).into(), -3.0, 3.0, self.amount as f64, "0.00", None).with_increment(0.05),
             percent("opacity", s::EditorCommands_OpacityColon, base.opacity, None),
             percent("flow", s::Tools_FlowColon, base.flow, None),
-            check("newlayer", s::BrushTools_NewLayerPerStroke, self.new_layer_each_time),
+            ToolOption::check("newlayer", s::BrushTools_NewLayerPerStroke, self.new_layer_each_time),
         ]
     }
 

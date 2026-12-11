@@ -313,9 +313,9 @@ pub(crate) fn mode_combo(mode: PathToolMode) -> ToolOption {
 pub(crate) fn path_operation_buttons(options: &mut Vec<ToolOption>) {
     options.push(ToolOption::Separator);
     options.push(ToolOption::Label { text: tr(s::PenTools_MakeColon).into(), tooltip: None });
-    options.push(ToolOption::Button { id: "makeselection", text: tr(s::PenTools_SelectionEllipsis).into(), tooltip: None });
-    options.push(ToolOption::Button { id: "makemask", text: tr(s::PenTools_Mask).into(), tooltip: None });
-    options.push(ToolOption::Button { id: "makeshape", text: tr(s::Enum_ShapeToolMode_Shape).into(), tooltip: None });
+    options.push(ToolOption::button("makeselection", tr(s::PenTools_SelectionEllipsis)));
+    options.push(ToolOption::button("makemask", tr(s::PenTools_Mask)));
+    options.push(ToolOption::button("makeshape", tr(s::Enum_ShapeToolMode_Shape)));
 }
 
 /// The Make buttons' clicks; true when `id` was one.

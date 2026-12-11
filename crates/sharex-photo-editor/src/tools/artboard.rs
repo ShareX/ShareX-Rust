@@ -217,7 +217,7 @@ impl Tool for ArtboardTool {
                 tooltip: None,
             },
             ToolOption::ColorButton { id: "background", tooltip: tr(s::ArtboardTool_BackgroundTip).into(), value: self.background_color, allow_none: false, none: false },
-            ToolOption::Button { id: "add", text: tr(s::ArtboardTool_AddNewArtboard).into(), tooltip: None },
+            ToolOption::button("add", tr(s::ArtboardTool_AddNewArtboard)),
         ]
     }
 

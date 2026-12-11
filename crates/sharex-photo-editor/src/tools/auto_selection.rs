@@ -16,10 +16,6 @@ use crate::resources::BrushPreset;
 use crate::surface::Mask;
 use crate::vector::FillType;
 
-fn check(id: &'static str, key: sharex_l10n::Key, value: bool) -> ToolOption {
-    ToolOption::Check { id, text: tr(key).into(), value, tooltip: None }
-}
-
 /// The Magic Wand sizes (`Tools_PointSample`, then the averages).
 const WAND_SIZES: [i32; 5] = [1, 3, 5, 11, 31];
 
@@ -78,9 +74,9 @@ impl Tool for MagicWandTool {
                 tooltip: None,
             },
             ToolOption::number("tolerance", tr(s::Tools_ToleranceColon).into(), 0.0, 255.0, self.tolerance as f64, "0", None),
-            check("antialias", s::Tools_AntiAlias, self.base.anti_alias),
-            check("contiguous", s::Tools_Contiguous, self.contiguous),
-            check("alllayers", s::Tools_SampleAllLayers, self.sample_all_layers),
+            ToolOption::check("antialias", s::Tools_AntiAlias, self.base.anti_alias),
+            ToolOption::check("contiguous", s::Tools_Contiguous, self.contiguous),
+            ToolOption::check("alllayers", s::Tools_SampleAllLayers, self.sample_all_layers),
             ToolOption::Separator,
             select_subject_button(),
             select_and_mask_button(None),
@@ -234,7 +230,7 @@ impl Tool for ObjectSelectionTool {
                 width: 100.0,
                 tooltip: None,
             },
-            check("alllayers", s::Tools_SampleAllLayers, self.sample_all_layers),
+            ToolOption::check("alllayers", s::Tools_SampleAllLayers, self.sample_all_layers),
             ToolOption::Separator,
             select_subject_button(),
             select_and_mask_button(None),
@@ -381,8 +377,8 @@ impl Tool for QuickSelectionTool {
             ToolOption::SelectionMode { id: "mode", value: self.base.mode },
             ToolOption::Separator,
             ToolOption::number("size", tr(s::PropertiesPanel_SizeColon).into(), 1.0, 2500.0, self.size as f64, "0", Some("px".into())),
-            check("alllayers", s::Tools_SampleAllLayers, self.sample_all_layers),
-            check("enhance", s::AutoSelectionTools_EnhanceEdge, self.auto_enhance),
+            ToolOption::check("alllayers", s::Tools_SampleAllLayers, self.sample_all_layers),
+            ToolOption::check("enhance", s::AutoSelectionTools_EnhanceEdge, self.auto_enhance),
             ToolOption::Separator,
             select_subject_button(),
             select_and_mask_button(None),

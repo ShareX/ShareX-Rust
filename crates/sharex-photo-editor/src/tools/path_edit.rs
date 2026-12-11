@@ -545,8 +545,8 @@ impl Tool for PathSelectionTool {
         let mut options = vec![
             ToolOption::Button { id: "combine", text: tr(s::PathEditTools_Combine).into(), tooltip: Some(tr(s::PathEditTools_CombineTip).into()) },
             ToolOption::Button { id: "subtract", text: tr(s::BlendModes_Subtract).into(), tooltip: Some(tr(s::PathEditTools_SubtractTip).into()) },
-            ToolOption::Button { id: "intersect", text: tr(s::PathEditTools_Intersect).into(), tooltip: None },
-            ToolOption::Button { id: "exclude", text: tr(s::PathEditTools_Exclude).into(), tooltip: None },
+            ToolOption::button("intersect", tr(s::PathEditTools_Intersect)),
+            ToolOption::button("exclude", tr(s::PathEditTools_Exclude)),
         ];
         path_operation_buttons(&mut options);
         options

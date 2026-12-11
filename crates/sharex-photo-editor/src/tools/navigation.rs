@@ -288,7 +288,7 @@ impl Tool for ZoomTool {
         let mut options = vec![
             ToolOption::IconButton { id: "in", icon: "photo-editor/zoom-in", tooltip: tr(s::NavigationTools_ZoomInTip).into(), active: false },
             ToolOption::IconButton { id: "out", icon: "photo-editor/zoom-out", tooltip: tr(s::NavigationTools_ZoomOutTip).into(), active: false },
-            ToolOption::Check { id: "scrubby", text: tr(s::NavigationTools_ScrubbyZoom).into(), value: self.scrubby_zoom, tooltip: None },
+            ToolOption::check("scrubby", s::NavigationTools_ScrubbyZoom, self.scrubby_zoom),
         ];
         options.extend(view_buttons());
         options

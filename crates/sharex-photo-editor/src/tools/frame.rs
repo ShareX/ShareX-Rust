@@ -118,7 +118,7 @@ impl Tool for FrameTool {
             ToolOption::IconButton { id: "ellipse", icon: "photo-editor/frame-ellipse", tooltip: tr(s::FrameTool_EllipticalTip).into(), active: self.ellipse },
             ToolOption::Separator,
             ToolOption::Button { id: "place", text: tr(s::PropertiesPanel_PlaceImageEllipsis).into(), tooltip: Some(tr(s::FrameTool_PlaceImageTip).into()) },
-            ToolOption::Button { id: "clearcontent", text: tr(s::FrameTool_ClearFrameContent).into(), tooltip: None },
+            ToolOption::button("clearcontent", tr(s::FrameTool_ClearFrameContent)),
         ]
     }
 
