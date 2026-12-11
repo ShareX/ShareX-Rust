@@ -27,7 +27,8 @@ use tiny_skia::{
 };
 use uuid::Uuid;
 
-fn color(c: Rgba8) -> Color {
+/// A tiny-skia color of a straight color.
+pub(crate) fn color(c: Rgba8) -> Color {
     Color::from_rgba8(c.r, c.g, c.b, c.a)
 }
 

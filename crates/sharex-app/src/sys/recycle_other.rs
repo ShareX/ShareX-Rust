@@ -79,13 +79,7 @@ mod tests {
         }
     }
 
-    /// A folder of its own under the system temp folder.
-    fn temp_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("sharex-recycle-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::test_support::temp_dir;
 
     fn fake(fail: bool) -> FakeTrash {
         FakeTrash { seen: RefCell::new(Vec::new()), fail }

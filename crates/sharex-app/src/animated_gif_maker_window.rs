@@ -8,6 +8,7 @@
 //! the selected image. The preview is rebuilt off the UI thread a moment after the images change, and plays with the
 //! frame delay, as many times as the loop options say.
 
+use sharex_core::files::file_stem;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use crate::image_resizer_window::{cut_label, drop_hint, image_count_text, path_text, section_heading, tool_panel};
@@ -73,7 +74,7 @@ pub fn preview_info(frames: usize, delay: u32) -> String {
 
 /// `CreateAsync`'s suggested name: the first image's name with `_animated.gif`.
 pub fn suggested_name(first: &Path) -> String {
-    format!("{}_animated.gif", first.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())
+    format!("{}_animated.gif", file_stem(first))
 }
 
 /// The preview's next frame after `index` (`OnPreviewTimerTick`), counting the repeats played; `None` stops it.

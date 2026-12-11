@@ -1,6 +1,7 @@
 //! Actions (`ShareX.HelpersLib.ExternalProgram`, `CodeMenuEntryActions`): an external program run on a task's file,
 //! with `$input` and `$output` in its arguments, which may leave a new file for the task to carry on with.
 
+use crate::files::file_stem;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -98,7 +99,7 @@ impl ExternalProgram {
             return input.to_string();
         }
         let p = Path::new(input);
-        let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let stem = file_stem(p);
         let dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
         let mut out = dir.join(stem).to_string_lossy().into_owned();
         if !self.output_extension.starts_with('.') {

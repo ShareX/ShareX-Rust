@@ -14,6 +14,7 @@
 //! - Changing the format while indexing runs indexes again when it finishes. Legacy skips the re-index then (it is
 //!   busy), so the output shown no longer matches the format selected.
 
+use sharex_core::files::file_name;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
@@ -235,7 +236,7 @@ pub fn save_file_name(folder: &str, output: IndexerOutput) -> String {
 /// `Path.GetFileName(FolderPath.TrimEnd(separators))`.
 fn folder_name(folder: &str) -> String {
     let trimmed = folder.trim_end_matches(['/', std::path::MAIN_SEPARATOR]);
-    Path::new(trimmed).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    file_name(trimmed)
 }
 
 /// Writes the index where the save dialog pointed. A name typed without an extension gets the format's (legacy's
@@ -1003,12 +1004,7 @@ impl Render for DirectoryIndexerWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("sharex-indexer-window-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::test_support::temp_dir;
 
     #[test]
     fn missing_settings_are_legacy_defaults_with_the_app_units() {

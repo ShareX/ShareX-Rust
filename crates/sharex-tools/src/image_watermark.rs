@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use image::{Rgba, RgbaImage};
-use sharex_imaging::effects::skia::text_path;
+use sharex_imaging::effects::skia::{from_pixmap, text_path, to_pixmap};
 use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
 use crate::image_resizer::{self, ImageResizeOutputFormat};
@@ -403,25 +403,7 @@ fn resize_nearest(source: &RgbaImage, width: u32, height: u32) -> RgbaImage {
     from_pixmap(&output)
 }
 
-/// A premultiplied copy for drawing with tiny-skia.
-fn to_pixmap(image: &RgbaImage) -> Pixmap {
-    let mut pixmap = Pixmap::new(image.width().max(1), image.height().max(1)).expect("a non-empty size");
-    for (destination, source) in pixmap.pixels_mut().iter_mut().zip(image.pixels()) {
-        let Rgba([red, green, blue, alpha]) = *source;
-        *destination = tiny_skia::ColorU8::from_rgba(red, green, blue, alpha).premultiply();
-    }
-    pixmap
-}
 
-/// A straight-alpha copy of a tiny-skia pixmap.
-fn from_pixmap(pixmap: &Pixmap) -> RgbaImage {
-    let mut image = RgbaImage::new(pixmap.width(), pixmap.height());
-    for (destination, source) in image.pixels_mut().zip(pixmap.pixels()) {
-        let color = source.demultiply();
-        *destination = Rgba([color.red(), color.green(), color.blue(), color.alpha()]);
-    }
-    image
-}
 
 /// C#'s `Math.Round(double)`: round to the nearest integer, halves to the nearest even integer.
 fn round_to_even(value: f64) -> i64 {

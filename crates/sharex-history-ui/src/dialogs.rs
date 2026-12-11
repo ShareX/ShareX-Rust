@@ -1,6 +1,7 @@
 //! The History window's in-window dialogs (`ModalOverlay`): statistics, import folder, settings, edit item and
 //! the prompts (edit tag, rename file, delete).
 
+use sharex_core::files::{file_name, file_stem};
 use sharex_ui::border::ScaledBorder;
 use crate::history_window::{HistoryView, WindowSettings};
 use sharex_core::settings::history::ImageHistoryThumbnailHeaderPosition as HeaderPosition;
@@ -139,7 +140,7 @@ impl HistoryView {
         if item.file_path.trim().is_empty() {
             return;
         }
-        let (id, name) = (item.id, Path::new(&item.file_path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
+        let (id, name) = (item.id, file_stem(&item.file_path));
         self.prompt(tr(s::HistoryWindow_RenameFile), tr(s::HistoryWindow_EnterNewFileName), tr(s::HistoryWindow_Rename), Some(name), PromptAction::Rename(id), window, cx);
     }
 
@@ -185,7 +186,7 @@ impl HistoryView {
             }
             PromptAction::Rename(id) => {
                 if let Some(mut item) = self.item_by_id(id).cloned() {
-                    let old = Path::new(&item.file_path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    let old = file_stem(&item.file_path);
                     let mut name = text.trim().to_string();
                     if !name.is_empty() && !name.eq_ignore_ascii_case(&old) {
                         if let Some(ext) = Path::new(&item.file_path).extension() {
@@ -534,7 +535,7 @@ fn import_folder(db: &Path, folder: &Path, images_only: bool, existing: &HashSet
         items.push((
             modified,
             HistoryItem {
-                file_name: file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                file_name: file_name(&file),
                 file_path: path,
                 date_time: Some(date.fixed_offset()),
                 kind: kind.into(),

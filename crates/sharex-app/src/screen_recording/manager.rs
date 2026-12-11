@@ -1288,15 +1288,22 @@ mod tests {
         assert!(name.starts_with("powershell_") && name.ends_with(".mp4"), "{name}");
     }
 
-    fn temp_dir(label: &str) -> PathBuf {
-        let id = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "sharex-sr-ui-{label}-{}-{id}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    use crate::test_support::temp_dir;
+
+    /// Implements the listed `RecorderBackend` methods by calling the same method on `self.inner`, so a test recorder
+    /// that wraps another only writes the methods it changes.
+    macro_rules! forward_to_inner {
+        ($($method:ident),* $(,)?) => { $(forward_to_inner!(@ $method);)* };
+        (@prepare) => { fn prepare(&mut self) -> anyhow::Result<()> { self.inner.prepare() } };
+        (@start) => { fn start(&mut self) -> anyhow::Result<()> { self.inner.start() } };
+        (@pause) => { fn pause(&mut self) -> anyhow::Result<()> { self.inner.pause() } };
+        (@resume) => { fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> { self.inner.resume(moved) } };
+        (@request_stop) => { fn request_stop(&self) { self.inner.request_stop() } };
+        (@request_abort) => { fn request_abort(&self) { self.inner.request_abort() } };
+        (@wait) => { fn wait(&mut self) -> anyhow::Result<RecordingResult> { self.inner.wait() } };
+        (@is_recording) => { fn is_recording(&self) -> bool { self.inner.is_recording() } };
+        (@is_paused) => { fn is_paused(&self) -> bool { self.inner.is_paused() } };
+        (@elapsed) => { fn elapsed(&self) -> Duration { self.inner.elapsed() } };
     }
 
     #[test]
@@ -1383,36 +1390,10 @@ mod tests {
             seen: Arc<Mutex<Vec<Option<PixelRect>>>>,
         }
         impl RecorderBackend for SpyRecorder {
-            fn prepare(&mut self) -> anyhow::Result<()> {
-                self.inner.prepare()
-            }
-            fn start(&mut self) -> anyhow::Result<()> {
-                self.inner.start()
-            }
-            fn pause(&mut self) -> anyhow::Result<()> {
-                self.inner.pause()
-            }
+            forward_to_inner!(prepare, start, pause, request_stop, request_abort, wait, is_recording, is_paused, elapsed);
             fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> {
                 self.seen.lock().unwrap().push(moved);
                 self.inner.resume(moved)
-            }
-            fn request_stop(&self) {
-                self.inner.request_stop();
-            }
-            fn request_abort(&self) {
-                self.inner.request_abort();
-            }
-            fn wait(&mut self) -> anyhow::Result<RecordingResult> {
-                self.inner.wait()
-            }
-            fn is_recording(&self) -> bool {
-                self.inner.is_recording()
-            }
-            fn is_paused(&self) -> bool {
-                self.inner.is_paused()
-            }
-            fn elapsed(&self) -> Duration {
-                self.inner.elapsed()
             }
         }
 
@@ -1458,38 +1439,12 @@ mod tests {
             released_by_ui: Arc<AtomicBool>,
         }
         impl RecorderBackend for SlowEncoder {
-            fn prepare(&mut self) -> anyhow::Result<()> {
-                self.inner.prepare()
-            }
-            fn start(&mut self) -> anyhow::Result<()> {
-                self.inner.start()
-            }
-            fn pause(&mut self) -> anyhow::Result<()> {
-                self.inner.pause()
-            }
-            fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> {
-                self.inner.resume(moved)
-            }
-            fn request_stop(&self) {
-                self.inner.request_stop();
-            }
-            fn request_abort(&self) {
-                self.inner.request_abort();
-            }
+            forward_to_inner!(prepare, start, pause, resume, request_stop, request_abort, is_recording, is_paused, elapsed);
             fn wait(&mut self) -> anyhow::Result<RecordingResult> {
                 self.callbacks.emit_encoding_progress(40);
                 let released = self.release.recv_timeout(Duration::from_secs(5)).is_ok();
                 self.released_by_ui.store(released, Ordering::SeqCst);
                 self.inner.wait()
-            }
-            fn is_recording(&self) -> bool {
-                self.inner.is_recording()
-            }
-            fn is_paused(&self) -> bool {
-                self.inner.is_paused()
-            }
-            fn elapsed(&self) -> Duration {
-                self.inner.elapsed()
             }
         }
 
@@ -1815,21 +1770,7 @@ mod tests {
             output: PathBuf,
         }
         impl RecorderBackend for EndlessGifEncode {
-            fn prepare(&mut self) -> anyhow::Result<()> {
-                self.inner.prepare()
-            }
-            fn start(&mut self) -> anyhow::Result<()> {
-                self.inner.start()
-            }
-            fn pause(&mut self) -> anyhow::Result<()> {
-                self.inner.pause()
-            }
-            fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> {
-                self.inner.resume(moved)
-            }
-            fn request_stop(&self) {
-                self.inner.request_stop();
-            }
+            forward_to_inner!(prepare, start, pause, resume, request_stop, is_recording, is_paused, elapsed);
             fn request_abort(&self) {
                 self.abort.store(true, Ordering::SeqCst);
             }
@@ -1851,15 +1792,6 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 self.inner.wait()
-            }
-            fn is_recording(&self) -> bool {
-                self.inner.is_recording()
-            }
-            fn is_paused(&self) -> bool {
-                self.inner.is_paused()
-            }
-            fn elapsed(&self) -> Duration {
-                self.inner.elapsed()
             }
         }
 
@@ -1932,38 +1864,12 @@ mod tests {
             emit_progress_on_abort: bool,
         }
         impl RecorderBackend for ProgressOnAbortRecorder {
-            fn prepare(&mut self) -> anyhow::Result<()> {
-                self.inner.prepare()
-            }
-            fn start(&mut self) -> anyhow::Result<()> {
-                self.inner.start()
-            }
-            fn pause(&mut self) -> anyhow::Result<()> {
-                self.inner.pause()
-            }
-            fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> {
-                self.inner.resume(moved)
-            }
-            fn request_stop(&self) {
-                self.inner.request_stop();
-            }
-            fn request_abort(&self) {
-                self.inner.request_abort();
-            }
+            forward_to_inner!(prepare, start, pause, resume, request_stop, request_abort, is_recording, is_paused, elapsed);
             fn wait(&mut self) -> anyhow::Result<RecordingResult> {
                 if self.emit_progress_on_abort && self.inner.abort_requested() {
                     self.callbacks.emit_encoding_progress(15);
                 }
                 self.inner.wait()
-            }
-            fn is_recording(&self) -> bool {
-                self.inner.is_recording()
-            }
-            fn is_paused(&self) -> bool {
-                self.inner.is_paused()
-            }
-            fn elapsed(&self) -> Duration {
-                self.inner.elapsed()
             }
         }
 
@@ -2101,36 +2007,10 @@ mod tests {
             inner: FakeRecorder,
         }
         impl RecorderBackend for DelayedRecorder {
-            fn prepare(&mut self) -> anyhow::Result<()> {
-                self.inner.prepare()
-            }
-            fn start(&mut self) -> anyhow::Result<()> {
-                self.inner.start()
-            }
-            fn pause(&mut self) -> anyhow::Result<()> {
-                self.inner.pause()
-            }
-            fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> {
-                self.inner.resume(moved)
-            }
-            fn request_stop(&self) {
-                self.inner.request_stop();
-            }
-            fn request_abort(&self) {
-                self.inner.request_abort();
-            }
+            forward_to_inner!(prepare, start, pause, resume, request_stop, request_abort, is_recording, is_paused, elapsed);
             fn wait(&mut self) -> anyhow::Result<RecordingResult> {
                 std::thread::sleep(Duration::from_millis(30));
                 self.inner.wait()
-            }
-            fn is_recording(&self) -> bool {
-                self.inner.is_recording()
-            }
-            fn is_paused(&self) -> bool {
-                self.inner.is_paused()
-            }
-            fn elapsed(&self) -> Duration {
-                self.inner.elapsed()
             }
         }
 
@@ -2168,36 +2048,10 @@ mod tests {
             callbacks: RecorderCallbacks,
         }
         impl RecorderBackend for PanickingRecorder {
-            fn prepare(&mut self) -> anyhow::Result<()> {
-                self.inner.prepare()
-            }
-            fn start(&mut self) -> anyhow::Result<()> {
-                self.inner.start()
-            }
-            fn pause(&mut self) -> anyhow::Result<()> {
-                self.inner.pause()
-            }
-            fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> {
-                self.inner.resume(moved)
-            }
-            fn request_stop(&self) {
-                self.inner.request_stop();
-            }
-            fn request_abort(&self) {
-                self.inner.request_abort();
-            }
+            forward_to_inner!(prepare, start, pause, resume, request_stop, request_abort, is_recording, is_paused, elapsed);
             fn wait(&mut self) -> anyhow::Result<RecordingResult> {
                 self.callbacks.emit_encoding_progress(70);
                 panic!("simulated encoder crash");
-            }
-            fn is_recording(&self) -> bool {
-                self.inner.is_recording()
-            }
-            fn is_paused(&self) -> bool {
-                self.inner.is_paused()
-            }
-            fn elapsed(&self) -> Duration {
-                self.inner.elapsed()
             }
         }
 
@@ -2251,38 +2105,12 @@ mod tests {
             callbacks: RecorderCallbacks,
         }
         impl RecorderBackend for EarlyProgressRecorder {
-            fn prepare(&mut self) -> anyhow::Result<()> {
-                self.inner.prepare()
-            }
+            forward_to_inner!(prepare, pause, resume, request_stop, request_abort, wait, is_recording, is_paused, elapsed);
             fn start(&mut self) -> anyhow::Result<()> {
                 self.inner.start()?;
                 // Simulate backend reaching fixed duration and starting encode before runner polls Stop.
                 self.callbacks.emit_encoding_progress(10);
                 Ok(())
-            }
-            fn pause(&mut self) -> anyhow::Result<()> {
-                self.inner.pause()
-            }
-            fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> {
-                self.inner.resume(moved)
-            }
-            fn request_stop(&self) {
-                self.inner.request_stop();
-            }
-            fn request_abort(&self) {
-                self.inner.request_abort();
-            }
-            fn wait(&mut self) -> anyhow::Result<RecordingResult> {
-                self.inner.wait()
-            }
-            fn is_recording(&self) -> bool {
-                self.inner.is_recording()
-            }
-            fn is_paused(&self) -> bool {
-                self.inner.is_paused()
-            }
-            fn elapsed(&self) -> Duration {
-                self.inner.elapsed()
             }
         }
 
@@ -2348,24 +2176,7 @@ mod tests {
             abort_sent_rx: mpsc::Receiver<()>,
         }
         impl RecorderBackend for NoAbortHandleRecorder {
-            fn prepare(&mut self) -> anyhow::Result<()> {
-                self.inner.prepare()
-            }
-            fn start(&mut self) -> anyhow::Result<()> {
-                self.inner.start()
-            }
-            fn pause(&mut self) -> anyhow::Result<()> {
-                self.inner.pause()
-            }
-            fn resume(&mut self, moved: Option<PixelRect>) -> anyhow::Result<()> {
-                self.inner.resume(moved)
-            }
-            fn request_stop(&self) {
-                self.inner.request_stop();
-            }
-            fn request_abort(&self) {
-                self.inner.request_abort();
-            }
+            forward_to_inner!(prepare, start, pause, resume, request_stop, request_abort, is_recording, is_paused, elapsed);
             // Deliberately keep the default `abort_handle() == None` implementation.
             fn wait(&mut self) -> anyhow::Result<RecordingResult> {
                 self.callbacks.emit_encoding_progress(25);
@@ -2388,15 +2199,6 @@ mod tests {
                         is_gpu_surface_aware: false,
                     },
                 })
-            }
-            fn is_recording(&self) -> bool {
-                self.inner.is_recording()
-            }
-            fn is_paused(&self) -> bool {
-                self.inner.is_paused()
-            }
-            fn elapsed(&self) -> Duration {
-                self.inner.elapsed()
             }
         }
 

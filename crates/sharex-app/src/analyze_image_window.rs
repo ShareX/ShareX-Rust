@@ -3,6 +3,7 @@
 //! set up in the options (`analyze_image_options.rs`). The requests and answers are `sharex_tools::analyze_image`,
 //! sent off the UI thread through `sharex-uploaders`' HTTP client.
 
+use sharex_core::files::file_name;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
@@ -264,7 +265,7 @@ impl AnalyzeImageWindow {
     /// `ImageDescription`: the file's name, or "Captured region".
     fn description(&self) -> String {
         match self.image.as_ref().and_then(|l| l.path.as_ref()) {
-            Some(path) => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            Some(path) => file_name(path),
             None => tr(t::AnalyzeImageViewModel_Captured_region).to_string(),
         }
     }

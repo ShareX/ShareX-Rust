@@ -12,7 +12,7 @@ use image::RgbaImage;
 use sharex_core::image_effects::values::font_style;
 use sharex_core::image_effects::{Font, Gradient, GradientMode, PresetEffect};
 use sharex_core::name_parser::{NameParser, NameParserType};
-use sharex_imaging::effects::skia::{self, DotNetRandom};
+use sharex_imaging::effects::skia::{self, from_pixmap, to_pixmap, DotNetRandom};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use tiny_skia::{FillRule, LineJoin, Path, PathBuilder, PathSegment, Pixmap, PremultipliedColorU8, Rect, Shader, Stroke, Transform};
@@ -964,28 +964,7 @@ fn empty(w: u32, h: u32) -> Pixmap {
     Pixmap::new(w.max(1), h.max(1)).expect("non-empty size")
 }
 
-/// A premultiplied copy for drawing, as Skia holds a bitmap.
-fn to_pixmap(image: &RgbaImage) -> Pixmap {
-    let mut pixmap = empty(image.width(), image.height());
-    for (dst, src) in pixmap.pixels_mut().iter_mut().zip(image.pixels()) {
-        let [r, g, b, a] = src.0;
-        *dst = tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply();
-    }
-    pixmap
-}
 
-/// The straight-alpha image of a pixmap.
-fn from_pixmap(pixmap: &Pixmap) -> RgbaImage {
-    let raw = pixmap
-        .pixels()
-        .iter()
-        .flat_map(|p| {
-            let c = p.demultiply();
-            [c.red(), c.green(), c.blue(), c.alpha()]
-        })
-        .collect();
-    RgbaImage::from_raw(pixmap.width(), pixmap.height(), raw).expect("matching size")
-}
 
 /// `canvas.DrawRect` of an integer rectangle (x, y, width, height) with `paint`.
 fn fill_rect(canvas: &mut Pixmap, (x, y, w, h): (i32, i32, i32, i32), paint: &tiny_skia::Paint) {

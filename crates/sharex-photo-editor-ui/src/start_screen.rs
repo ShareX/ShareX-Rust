@@ -1,6 +1,7 @@
 //! `StartScreen`: shown in the canvas area while no document is open. Quick actions on the left (New file, Open, new
 //! from the clipboard or a screenshot), the recent files on the right as a list or as tiles.
 
+use sharex_core::files::file_name;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::window::PhotoEditorWindow;
@@ -200,7 +201,7 @@ fn clickable(id: (&'static str, usize), path: &Path, cx: &mut Context<PhotoEdito
 }
 
 fn recent_row(i: usize, path: &Path, date: String, view: &mut PhotoEditorWindow, cx: &mut Context<PhotoEditorWindow>) -> impl IntoElement {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = file_name(path);
     let folder = path.parent().map(|d| d.display().to_string()).unwrap_or_default();
     let thumb = thumbnail(view, path, 112, cx);
     clickable(("pe-recent", i), path, cx).child(
@@ -224,7 +225,7 @@ fn recent_row(i: usize, path: &Path, date: String, view: &mut PhotoEditorWindow,
 }
 
 fn recent_tile(i: usize, path: &Path, date: String, view: &mut PhotoEditorWindow, cx: &mut Context<PhotoEditorWindow>) -> impl IntoElement {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = file_name(path);
     let thumb = thumbnail(view, path, 304, cx);
     clickable(("pe-recent", i), path, cx).mr(px(8.0)).mb(px(8.0)).child(
         div()

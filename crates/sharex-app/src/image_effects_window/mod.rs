@@ -13,6 +13,7 @@ mod packager;
 mod render;
 mod sample;
 
+use sharex_core::files::file_name;
 use crate::state::AppState;
 use gpui::component::input::{InputEvent, InputState};
 use gpui::{
@@ -812,7 +813,7 @@ impl ImageEffectsWindow {
             let Some(image) = result.await else { return };
             // A name without an image extension is saved as PNG.
             if image::ImageFormat::from_path(&path).is_err() {
-                let name = format!("{}.png", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                let name = format!("{}.png", file_name(&path));
                 path.set_file_name(name);
             }
             let target = path.clone();
@@ -874,7 +875,7 @@ impl ImageEffectsWindow {
             let name = if self.file_path.trim().is_empty() {
                 tr(s::ImageEffectsWindow_Preview_name).to_string()
             } else {
-                Path::new(&self.file_path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                file_name(&self.file_path)
             };
             crate::image_viewer::show_image(preview.rgba.clone(), Some(name), cx);
         }

@@ -1,6 +1,7 @@
 //! The title bar's main menu (`MenuBuilder`): the headers, the open menu under its header, and each menu's items made
 //! from the command tree with their state when they are drawn (`RefreshItems`: enabled, checked, the dynamic items).
 
+use sharex_core::files::file_name;
 use crate::commands::{self, Dynamic, MenuNode};
 use crate::window::{access_text, PhotoEditorWindow};
 use gpui::{AnyWindowHandle, App, AppContext, Context, Entity, WeakEntity, Window};
@@ -161,7 +162,7 @@ fn dynamic_items(dynamic: Dynamic, editor: &PhotoEditorWindow, view: &WeakEntity
                 .menu_recent
                 .iter()
                 .map(|path| {
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let name = file_name(path);
                     let open = path.clone();
                     // Not while slow work runs: the document it works on stays the active one.
                     FlyoutEntry::item(name, "", on(Rc::new(move |v, window, cx| {

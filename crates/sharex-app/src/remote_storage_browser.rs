@@ -5,6 +5,7 @@
 
 pub mod model;
 
+use sharex_core::files::file_name;
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -349,7 +350,7 @@ impl RemoteStorageBrowserWindow {
             move |p, job| {
                 for file in &files {
                     sharex_uploaders::remote_storage::check_cancelled(job)?;
-                    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let name = file_name(file);
                     let data = std::fs::read(file).map_err(|e| RemoteStorageError::Failed(e.to_string()))?;
                     p.upload(job, &folder, &name, &data)?;
                 }

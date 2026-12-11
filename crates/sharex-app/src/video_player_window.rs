@@ -6,6 +6,7 @@
 //! Keys: Space plays or pauses, Left and Right go 5 s back or on, Up and Down change the volume, M mutes, Ctrl+O opens,
 //! F11 or Alt+Enter toggles fullscreen and Escape leaves it. A click on the video plays or pauses; a dropped file opens.
 
+use sharex_core::files::file_name;
 use sharex_ui::tooltip::TooltipExt as _;
 use sharex_ui::fonts::TextFont as _;
 use gpui::{
@@ -155,7 +156,7 @@ impl VideoPlayerWindow {
         self.position = 0.0;
         self.playing = false;
         self.seeking = None;
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = file_name(&path);
         window.set_window_title(&format!("{name} - {}", tr(t::VideoPlayer_Title)));
         self.path = Some(path.clone());
         if !path.is_file() {

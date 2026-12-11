@@ -31,6 +31,18 @@ pub fn is_video_file(path: &Path) -> bool {
     has_extension(path, VIDEO_EXTENSIONS)
 }
 
+/// `Path.GetFileName`, as text: the last part of the path, or empty when it has none. A name that is not Unicode keeps
+/// replacement characters.
+pub fn file_name(path: impl AsRef<Path>) -> String {
+    path.as_ref().file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+/// `Path.GetFileNameWithoutExtension`, as text: the file name without its last extension, or empty when the path has
+/// no file name.
+pub fn file_stem(path: impl AsRef<Path>) -> String {
+    path.as_ref().file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 /// `FileHelpers.GetFileNameExtension(filePath, includeDot: false, checkSecondExtension: true)`:
 /// returns the extension without the leading dot, keeping compound `.tar.<ext>` extensions intact
 /// (e.g. `"archive.tar.gz"` -> `"tar.gz"`), or empty when the file name has no extension.
@@ -56,6 +68,22 @@ pub fn file_name_extension(file_path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_name_is_the_last_part_of_the_path() {
+        assert_eq!(file_name("dir/shot.png"), "shot.png");
+        assert_eq!(file_name(Path::new("shot")), "shot");
+        assert_eq!(file_name(""), "");
+        assert_eq!(file_name("/"), "");
+    }
+
+    #[test]
+    fn file_stem_drops_the_last_extension() {
+        assert_eq!(file_stem("dir/shot.png"), "shot");
+        assert_eq!(file_stem("archive.tar.gz"), "archive.tar");
+        assert_eq!(file_stem(".hidden"), ".hidden");
+        assert_eq!(file_stem(""), "");
+    }
 
     #[test]
     fn file_name_extension_matches_legacy() {

@@ -1271,12 +1271,7 @@ fn strip_failure(path: &std::path::Path) -> Option<crate::message_box::MessageBo
 mod strip_metadata_tests {
     use super::{StripLock, strip_failure};
 
-    fn temp_dir(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("sharex-strip-job-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::test_support::temp_dir;
 
     fn png_crc32(chunk_type: &[u8; 4], data: &[u8]) -> u32 {
         let mut crc = 0xFFFF_FFFFu32;

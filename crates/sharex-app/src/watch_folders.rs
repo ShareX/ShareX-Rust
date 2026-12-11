@@ -3,6 +3,7 @@
 //! file that passes the folder's filter and settles (`sharex_core::watch_folder`) is moved to the screenshots folder
 //! when the folder asks for it, then uploaded with the task's settings (`UploadManager.UploadFile`).
 
+use sharex_core::files::file_name;
 use crate::state::AppState;
 use gpui::{App, Global};
 use notify::{EventKind, RecursiveMode, Watcher};
@@ -116,7 +117,7 @@ fn created(generation: u64, index: usize, path: PathBuf, cx: &mut App) {
         return;
     }
     let Some((owner, folder)) = state.folders.get(index).cloned() else { return };
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = file_name(&path);
     if !folder.takes(&name) || !state.duplicates.is_new(&path, Instant::now()) {
         return;
     }

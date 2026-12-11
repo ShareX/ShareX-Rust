@@ -6,6 +6,7 @@
 //! the pointer is over its thumbnail. A video file shows the system's thumbnail of it with a play icon over it, on
 //! Windows, where the shell makes one.
 
+use sharex_core::files::file_name;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::selection::NavKey;
@@ -104,7 +105,7 @@ pub(super) fn title(task: &TaskItem) -> String {
         return task.file_name.clone();
     }
     match &task.file_path {
-        Some(path) => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        Some(path) => file_name(path),
         None => tr(m::ThumbnailItemViewModel_UntitledTask).to_string(),
     }
 }

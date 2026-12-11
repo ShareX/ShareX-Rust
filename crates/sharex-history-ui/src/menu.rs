@@ -1,6 +1,7 @@
 //! The list's context menu and the copy and open actions (`HistoryContextMenuHelpers`, the `OnCopy*` and
 //! `OnOpen*` handlers of `HistoryWindow`).
 
+use sharex_core::files::{file_name, file_stem};
 use crate::history_window::HistoryView;
 use crate::{file_exists, is_image, is_text, is_video};
 use gpui::{App, Context, WeakEntity, Window};
@@ -214,14 +215,6 @@ pub(crate) fn handoffs(single_path: Option<&str>, image_history: bool, svc: &cra
         .collect()
 }
 
-fn stem(path: &str) -> String {
-    Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
-fn file_name(path: &str) -> String {
-    Path::new(path).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
 fn folder(path: &str) -> String {
     Path::new(path).parent().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
@@ -328,7 +321,7 @@ pub(crate) fn context_menu(view: &HistoryView, cx: &mut Context<HistoryView>) ->
         }),
     );
     add(&mut paths, has_path, act(tr(s::HistoryWindows_File_path), "", Some("Ctrl+Shift+C"), |v, _, _| copy_values(v, |i| Some(i.file_path.clone()), |i| !i.file_path.trim().is_empty())));
-    add(&mut paths, has_path, act(tr(s::HistoryWindows_File_name), "", None, |v, _, _| copy_values(v, |i| Some(stem(&i.file_path)), |i| !i.file_path.trim().is_empty())));
+    add(&mut paths, has_path, act(tr(s::HistoryWindows_File_name), "", None, |v, _, _| copy_values(v, |i| Some(file_stem(&i.file_path)), |i| !i.file_path.trim().is_empty())));
     add(
         &mut paths,
         has_path,
