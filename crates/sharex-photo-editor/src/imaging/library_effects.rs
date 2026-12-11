@@ -12,6 +12,7 @@ use image::RgbaImage;
 use tiny_skia::Pixmap;
 
 use sharex_imaging::effects;
+use sharex_tools::metadata::dotnet_double;
 /// The effects' schema and values, for a parameter dialog.
 pub use sharex_imaging::effects::{EffectCategory, EffectDefinition, Param, ParamKind, Value, Values};
 
@@ -210,28 +211,6 @@ fn display_value(ty: &LibraryType, key: &str, kind: &ParamKind, value: &Value) -
         (_, Value::Text(s)) => s.clone(),
         _ => String::new(),
     }
-}
-
-/// `double.ToString()` (and `"R"`) on .NET Core 3.0 and later: the shortest digits that read back the same, in fixed
-/// notation unless the exponent is 15 or more or -5 or less.
-pub fn dotnet_double(v: f64) -> String {
-    if v.is_nan() {
-        return "NaN".into();
-    }
-    if v.is_infinite() {
-        return if v > 0.0 { "Infinity".into() } else { "-Infinity".into() };
-    }
-    if v == 0.0 {
-        return if v.is_sign_negative() { "-0".into() } else { "0".into() };
-    }
-    let sci = format!("{v:e}");
-    let (mantissa, exponent) = sci.split_once('e').unwrap();
-    let exponent: i32 = exponent.parse().unwrap();
-    if !(-4..15).contains(&exponent) {
-        let sign = if exponent < 0 { '-' } else { '+' };
-        return format!("{mantissa}E{sign}{:02}", exponent.abs());
-    }
-    format!("{v}")
 }
 
 /// A decimal made from a double (`(decimal)v`, which keeps 15 significant digits), as its invariant text.
