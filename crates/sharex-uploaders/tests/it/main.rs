@@ -34,4 +34,5 @@ mod s3;
 mod secret_isolation;
 mod sftp;
 mod shorteners;
+mod support;
 mod text_hosts;
