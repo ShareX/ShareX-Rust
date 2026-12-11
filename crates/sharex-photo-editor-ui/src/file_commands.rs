@@ -2,6 +2,7 @@
 //! and the window's `PickSaveFileAsync`). Each step that asks (the layers question, the file, the quality) goes on
 //! when its answer comes back, for the document it started with; a document closed meanwhile ends the save.
 
+use sharex_core::files::file_name;
 use crate::dialogs;
 use crate::window::PhotoEditorWindow;
 use gpui::{AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, Styled, Subscription, Window, WindowHandle};
@@ -90,7 +91,7 @@ impl PhotoEditorWindow {
         let (id, path, layered) = (entry.id, entry.doc.file_path.clone(), is_layered(&entry.doc));
         let Some(handle) = Self::handle(window) else { return then(self, false, window, cx) };
         if let Some(path) = path.as_ref().filter(|p| !save_as && !image_io::is_project(p) && layered) {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = file_name(path);
             let text = format(tr(s::EditorCommands_FormatDoesNotSupportLayers), &[&name]);
             dialogs::confirm(
                 handle.into(),
@@ -170,7 +171,7 @@ impl PhotoEditorWindow {
                     break Some(with);
                 }
                 folder = with.parent().map(Path::to_path_buf).unwrap_or_default();
-                name = with.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                name = file_name(&with);
             };
             let _ = this.update_in(cx, move |v, window, cx| done(v, picked, window, cx));
         })
@@ -208,7 +209,7 @@ impl PhotoEditorWindow {
     /// says where; or a message saying why not.
     fn save_to(&mut self, id: u64, path: PathBuf, quality: u8, then: Then, window: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.doc_index(id) else { return then(self, false, window, cx) };
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = file_name(&path);
         match image_io::save(&self.docs[i].doc, &path, quality) {
             Ok(()) => {
                 let doc = &mut self.docs[i].doc;

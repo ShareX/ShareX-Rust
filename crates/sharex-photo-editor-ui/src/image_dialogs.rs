@@ -6,6 +6,7 @@
 //! Each dialog is a [`FormView`] in [`dialogs::show`]; the values come back through the cells the form was given, and
 //! the command goes on when the dialog closes with OK.
 
+use sharex_core::files::file_name;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -810,7 +811,7 @@ impl PhotoEditorWindow {
             return;
         }
         let Some(pixmap) = image_io::decode_image(path) else {
-            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = file_name(path);
             return self.show_message(format(tr(s::EditorCommands_CouldNotPlaceUnsupported), &[&name]), window, cx);
         };
         let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

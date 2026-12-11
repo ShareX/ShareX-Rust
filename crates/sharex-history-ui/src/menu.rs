@@ -1,6 +1,7 @@
 //! The list's context menu and the copy and open actions (`HistoryContextMenuHelpers`, the `OnCopy*` and
 //! `OnOpen*` handlers of `HistoryWindow`).
 
+use sharex_core::files::file_name;
 use crate::history_window::HistoryView;
 use crate::{file_exists, is_image, is_text, is_video};
 use gpui::{App, Context, WeakEntity, Window};
@@ -216,10 +217,6 @@ pub(crate) fn handoffs(single_path: Option<&str>, image_history: bool, svc: &cra
 
 fn stem(path: &str) -> String {
     Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
-fn file_name(path: &str) -> String {
-    Path::new(path).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 fn folder(path: &str) -> String {

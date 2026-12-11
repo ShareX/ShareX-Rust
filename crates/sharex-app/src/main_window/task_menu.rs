@@ -5,6 +5,7 @@
 //! The menu is built from the selection each time it opens. An entry the C# app hides is left out. An entry it shows
 //! whose feature the Rust app does not have yet is shown disabled; MW-04 in `docs/rust/FEATURES.md` lists them.
 
+use sharex_core::files::file_name;
 use super::MainWindow;
 use crate::message_box::{Buttons, DialogResult, MessageBox};
 use crate::state::AppState;
@@ -1106,7 +1107,7 @@ impl MainWindow {
             CopyItem::MarkdownLinkedImage => parsed(|s| s.image_url && s.thumbnail_url, pattern::MARKDOWN_LINKED_IMAGE),
             CopyItem::FilePath => texts(|s| s.file_path_valid, &mut |t| text(&path(t))),
             CopyItem::FileName => texts(|s| s.file_path_valid, &mut |t| path(t).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-            CopyItem::FileNameWithExtension => texts(|s| s.file_path_valid, &mut |t| path(t).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            CopyItem::FileNameWithExtension => texts(|s| s.file_path_valid, &mut |t| file_name(path(t))),
             CopyItem::Folder => texts(|s| s.file_path_valid, &mut |t| path(t).parent().map(text).unwrap_or_default()),
             CopyItem::Custom(index) => {
                 // `CopyCustomFormat`: the tasks with a URL, when the format is not empty.

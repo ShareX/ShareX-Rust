@@ -1,6 +1,7 @@
 //! The History window's in-window dialogs (`ModalOverlay`): statistics, import folder, settings, edit item and
 //! the prompts (edit tag, rename file, delete).
 
+use sharex_core::files::file_name;
 use sharex_ui::border::ScaledBorder;
 use crate::history_window::{HistoryView, WindowSettings};
 use sharex_core::settings::history::ImageHistoryThumbnailHeaderPosition as HeaderPosition;
@@ -534,7 +535,7 @@ fn import_folder(db: &Path, folder: &Path, images_only: bool, existing: &HashSet
         items.push((
             modified,
             HistoryItem {
-                file_name: file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                file_name: file_name(&file),
                 file_path: path,
                 date_time: Some(date.fixed_offset()),
                 kind: kind.into(),

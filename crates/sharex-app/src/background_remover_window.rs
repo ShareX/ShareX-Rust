@@ -4,6 +4,7 @@
 //! `sharex_background_remover`, off the UI thread; the options are the task's tools settings
 //! (`ToolsSettingsReference.BackgroundRemoverOptions`), saved as they change.
 
+use sharex_core::files::file_name;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
@@ -414,7 +415,7 @@ impl BackgroundRemoverWindow {
             {
                 let png = path.with_extension("png");
                 let dir = png.parent().map(Path::to_path_buf).unwrap_or_default();
-                let name = png.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = file_name(&png);
                 let again = this.update(cx, |_, cx| sharex_ui::save_dialog::prompt_for_new_path(&dir, Some(&name), &save_types(), cx));
                 chosen = match again {
                     Ok(receiver) => receiver.await.ok().and_then(|r| r.ok()).flatten(),

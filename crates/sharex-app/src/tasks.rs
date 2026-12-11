@@ -1,6 +1,7 @@
 //! Capture tasks (`WorkerTask`): after a capture, the after capture tasks run in ShareX's order and the
 //! result is listed in the main window.
 
+use sharex_core::files::file_name;
 use crate::state::AppState;
 use gpui::App;
 use sharex_core::settings::TaskSettings;
@@ -508,7 +509,7 @@ fn saved(item: &mut TaskItem, path: PathBuf, result: anyhow::Result<()>) {
     match result {
         Ok(()) => {
             log::info!("Image saved to file: {}", path.display());
-            item.file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            item.file_name = file_name(&path);
             item.file_path = Some(path);
         }
         Err(e) => item.error = Some(format!("{e:#}")),
@@ -626,7 +627,7 @@ async fn save_with_dialog<F: Future<Output = Option<PathBuf>>, W: Future<Output 
 fn dialog_settled(item: &mut TaskItem, chosen: Option<PathBuf>, saved_path: Option<PathBuf>) -> Option<PathBuf> {
     let Some(path) = chosen else { return saved_path };
     // `TaskInfo.FilePath` also sets `FileName`.
-    item.file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    item.file_name = file_name(&path);
     item.file_path = Some(path);
     None
 }
@@ -642,7 +643,7 @@ fn finish_capture_task(item: TaskItem, encoded: Option<sharex_imaging::Encoded>,
         return after_thumbnail(item, encoded, delete_path, metadata, task, cx);
     };
     let (folder, name) = match &item.file_path {
-        Some(p) => (p.parent().map(Path::to_path_buf).unwrap_or_default(), p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+        Some(p) => (p.parent().map(Path::to_path_buf).unwrap_or_default(), file_name(p)),
         None => {
             let state = AppState::get_mut(cx);
             (task_helpers::get_screenshots_folder(&state.paths, &state.config, &task, &metadata), item.file_name.clone())
@@ -810,7 +811,7 @@ pub(crate) fn file_upload_jobs(path: PathBuf, task: TaskSettings, is_image: bool
 pub(crate) fn run_file_job(path: PathBuf, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
     let kind = crate::upload_jobs::find_data_type(&path, &task);
     let id = AppState::get_mut(cx).alloc_task_id();
-    let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let file_name = file_name(&path);
     let item = TaskItem::new(id, file_name, Some(path.clone()), kind, TaskStatus::Working, None);
     list_task(&item, cx);
     let is_image = kind == sharex_uploaders::DataKind::Image;

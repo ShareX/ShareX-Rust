@@ -16,6 +16,7 @@
 //! save (Cancel), where the reference overwrites the file; and Use unique name takes the next free name when the one
 //! the button shows was taken meanwhile (another task's window).
 
+use sharex_core::files::file_name;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
@@ -111,7 +112,7 @@ impl FileExist {
 /// `Path.GetFileNameWithoutExtension` and `Path.GetExtension`: the extension is from the last dot of the file name,
 /// so `.png` is all extension and `a.` has none.
 fn split_extension(path: &Path) -> (String, String) {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = file_name(path);
     match name.rfind('.') {
         Some(dot) if dot + 1 < name.len() => (name[..dot].to_string(), name[dot..].to_string()),
         Some(dot) => (name[..dot].to_string(), String::new()),
@@ -346,10 +347,6 @@ impl FileExistWindow {
 /// A `TextBlock` line of `size` px: Avalonia rounds its height up to whole pixels.
 fn line(size: f32, lh: f32) -> gpui::Div {
     sharex_ui::size_to_content::text_block(size, lh)
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 impl Render for FileExistWindow {

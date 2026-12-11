@@ -1,5 +1,6 @@
 //! The upload jobs (`UploadManager`): uploading files and folders, the clipboard, text and URLs to shorten.
 
+use sharex_core::files::file_name;
 use crate::state::AppState;
 use crate::tasks::TaskItem;
 use crate::upload::Payload;
@@ -105,7 +106,7 @@ fn upload_file_unprocessed(path: PathBuf, task: TaskSettings, cx: &mut App) {
 fn upload_existing_file(path: PathBuf, original: Option<PathBuf>, task: TaskSettings, cx: &mut App) {
     let kind = find_data_type(&path, &task);
     let file_name = if task.upload().file_upload_use_name_pattern {
-        let orig_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let orig_name = file_name(&path);
         let state = AppState::get_mut(cx);
         let kept_ext = state.routes.extension_to_keep(&orig_name);
         let ext = (!kept_ext.is_empty()).then_some(kept_ext);
@@ -116,7 +117,7 @@ fn upload_existing_file(path: PathBuf, original: Option<PathBuf>, task: TaskSett
                 let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
                 original.file_name().map(|n| Path::new(n).with_extension(ext).to_string_lossy().into_owned()).unwrap_or_default()
             }
-            None => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            None => file_name(&path),
         }
     };
     // Listed right away, so several files keep their order; the file is read, and an image decoded for its thumbnail,
@@ -498,7 +499,7 @@ fn save_text_and_upload(id: u64, text: String, path: Option<PathBuf>, task: Task
             Ok(()) => {
                 log::info!("Text saved to file: {}", path.display());
                 if let Some(t) = AppState::get_mut(cx).tasks.iter_mut().find(|t| t.id == id) {
-                    t.file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    t.file_name = file_name(&path);
                     t.file_path = Some(path.clone());
                 }
                 file_path = Some(path);

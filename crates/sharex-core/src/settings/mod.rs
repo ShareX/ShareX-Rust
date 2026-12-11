@@ -14,6 +14,7 @@ pub use history::{HistoryColumnSettings, HistorySettings, ImageHistorySettings, 
 pub use hotkeys::{HotkeySettings, HotkeysConfig};
 pub use task::*;
 
+use crate::files::file_name;
 use anyhow::Context;
 use serde::{Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
@@ -315,7 +316,7 @@ fn without_refused_nulls_after<T>(
 /// unreadable is kept once. The copy is readable by its owner only, as it may hold passwords.
 pub fn preserve_unreadable(path: &Path, folder: &Path) -> anyhow::Result<PathBuf> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = file_name(path);
     let prefix = format!("{name}.unreadable-");
     if let Ok(entries) = std::fs::read_dir(folder) {
         for entry in entries.flatten() {
