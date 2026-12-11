@@ -3301,7 +3301,6 @@ fn chromatic_aberration(source: &RgbaImage, v: &Values) -> RgbaImage {
     let cy = (h as f32 - 1.0) * 0.5;
     let inv_cx = if cx > 0.0 { 1.0 / cx } else { 0.0 };
     let inv_cy = if cy > 0.0 { 1.0 / cy } else { 0.0 };
-    const INV_SQRT2: f32 = std::f32::consts::FRAC_1_SQRT_2;
     par_rows(w, h, |y, row| {
         let dyn_ = (y as f32 - cy) * inv_cy;
         for (x, d) in row.iter_mut().enumerate() {
@@ -3952,7 +3951,6 @@ fn crt(source: &RgbaImage, v: &Values) -> RgbaImage {
     let cy = (h as f32 - 1.0) * 0.5;
     let inv_cx = if cx > 0.0 { 1.0 / cx } else { 1.0 };
     let inv_cy = if cy > 0.0 { 1.0 / cy } else { 1.0 };
-    const INV_SQRT2: f32 = std::f32::consts::FRAC_1_SQRT_2;
     let px = skia_pixels(source);
     let seed = 1337u32.wrapping_mul(747_796_405);
     let clamp = |v: i32| v.clamp(0, 255) as u8;
@@ -5167,7 +5165,7 @@ fn gradient_fade_border(source: &RgbaImage, v: &Values) -> RgbaImage {
     draw_bitmap(&mut canvas, source, border, border);
     if v.bool("glow_edge") {
         let mut layer = Pixmap::new(nw as u32, nh as u32).expect("non-empty size");
-        stroke_rect(&mut layer, border as f32, border as f32, sw as f32, sh as f32, 3.0, &paint(with_alpha(inner, 120)));
+        stroke_frame(&mut layer, border as f32, border as f32, sw as f32, sh as f32, 3.0, with_alpha(inner, 120), Transform::identity());
         draw_blurred(&mut canvas, &layer, 0, 0, 4.0, Blend::SrcOver, 1.0);
     }
     from_pixmap(&canvas)
@@ -5194,7 +5192,7 @@ fn halation(source: &RgbaImage, v: &Values) -> RgbaImage {
     let halo_src: Vec<Px> = src
         .iter()
         .map(|&c| {
-            let l = lum01(c);
+            let l = luminance01(c);
             let mask = smooth_step(low, high, l);
             if mask <= 0.0 {
                 return TRANSPARENT;
@@ -5324,7 +5322,7 @@ fn heat_haze_refraction(source: &RgbaImage, v: &Values) -> RgbaImage {
         for (x, out) in row.iter_mut().enumerate() {
             let idx = y * w + x;
             let s = src_px[idx];
-            let lum_weight = lerp(1.0, lum01(s), lum_influence);
+            let lum_weight = lerp(1.0, luminance01(s), lum_influence);
             let u = x as f32 * inv_w;
             let w1 = ((u * 10.0 + vv * 6.0) * (0.6 + frequency * 1.8) + phase).sin();
             let w2 = ((u * 7.0 - vv * 12.0) * (0.4 + frequency * 1.7) - phase * 1.23).cos();
@@ -5357,7 +5355,7 @@ fn heat_map(source: &RgbaImage, _: &Values) -> RgbaImage {
     let out = src
         .iter()
         .map(|&c| {
-            let t = lum01(c);
+            let t = luminance01(c);
             let b = |v: f32| v as u8;
             let (r, g, bl) = if t < 0.2 {
                 (0, 0, b(t / 0.2 * 255.0))
@@ -10793,25 +10791,6 @@ fn draw_line(pm: &mut Pixmap, x0: f32, y0: f32, x1: f32, y1: f32, stroke: &Strok
     if let Some(path) = pb.finish() {
         pm.stroke_path(&path, paint, stroke, Transform::identity(), None);
     }
-}
-
-/// `canvas.DrawRect(x, y, w, h, paint)` stroked with `width` and Skia's default miter join: Skia fills the band
-/// between the rectangle grown and shrunk by half the width (tiny-skia's stroker leaves the corners part covered).
-fn stroke_rect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, width: f32, paint: &Paint) {
-    let hw = width * 0.5;
-    let Some(outer) = Rect::from_xywh(x - hw, y - hw, w + width, h + width) else { return };
-    let mut pb = PathBuilder::new();
-    pb.push_rect(outer);
-    if let Some(inner) = Rect::from_xywh(x + hw, y + hw, w - width, h - width) {
-        pb.push_rect(inner);
-    }
-    if let Some(path) = pb.finish() {
-        pm.fill_path(&path, paint, tiny_skia::FillRule::EvenOdd, Transform::identity(), None);
-    }
-}
-
-fn lum01(c: Px) -> f32 {
-    ((0.2126 * c[0] as f32) + (0.7152 * c[1] as f32) + (0.0722 * c[2] as f32)) / 255.0
 }
 
 /// `new SKColor(r, g, b, a)` from 0..1 floats through `ClampToByte(v * 255)`.
