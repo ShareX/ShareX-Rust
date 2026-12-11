@@ -3706,11 +3706,50 @@ esac
         recorder.frame_source_opener = Some(|_| Ok((Box::new(CountingFrames(0)), (640, 480))));
         recorder.prepare().unwrap();
         assert_eq!(recorder.capture_rect(), PixelRect::new(0, 0, 640, 480));
-        recorder.start().unwrap();
-        thread::sleep(Duration::from_millis(100));
-        recorder.request_stop();
-        recorder.wait().unwrap();
+        within(Duration::from_secs(60), move || {
+            recorder.start().unwrap();
+            // Stopping before the first frame would leave an empty recording on a busy machine (#1808).
+            frames_written(&recorder, 1);
+            recorder.request_stop();
+            recorder.wait().unwrap();
+        });
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Waits until the frame thread has written `frames` frames into FFmpeg's pipe, and fails instead of hanging.
+    fn frames_written(recorder: &FfmpegRecorder, frames: u64) {
+        let process = recorder.active_process.as_ref().expect("the recording has not started");
+        let feeder = process.0.feeder.as_ref().expect("the recording has no frame thread");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while feeder.written.load(Ordering::Acquire) < frames {
+            assert!(Instant::now() < deadline, "the frame thread did not write {frames} frames");
+            // Counted again after it ended, since it may have written its last frames since the count above.
+            let ended = feeder.handle.is_finished();
+            let written = feeder.written.load(Ordering::Acquire);
+            assert!(!ended || written >= frames, "the frame thread ended after writing {written} of {frames} frames");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Hands out the frames of `.0`, and says on its channel when it is asked for its `.2`-th frame.
+    struct SignalsOnCall<S>(S, u32, u32, std::sync::mpsc::Sender<()>);
+
+    impl<S: RawFrameSource> RawFrameSource for SignalsOnCall<S> {
+        fn capture_frame(
+            &mut self,
+            region: PixelRect,
+            width: u32,
+            height: u32,
+            bgra: &mut [u8],
+            timeout: Duration,
+            stop: &Arc<AtomicBool>,
+        ) -> Result<bool> {
+            self.1 = self.1.saturating_add(1);
+            if self.1 == self.2 {
+                let _ = self.3.send(());
+            }
+            self.0.capture_frame(region, width, height, bgra, timeout, stop)
+        }
     }
 
     /// Hands out two frames, then fails as a screen capture that stopped being shared does, and says so on its channel.
@@ -3931,6 +3970,9 @@ esac
             .unwrap()
             .success());
 
+        // Well past the source's 3 frames, so the ones after them repeat the last.
+        const ASKED_FOR: u32 = 8;
+        let (asked, frames_asked_for) = std::sync::mpsc::channel();
         let out_path = dir.join("fed.webm");
         let opts = RecordingOptions {
             output_path: out_path.clone(),
@@ -3946,13 +3988,20 @@ esac
             .unwrap()
             .with_ffmpeg_path(&fake_ffmpeg)
             .with_platform(CapturePlatform::LinuxWayland)
-            .with_frame_source(Box::new(CountingFrames(0)));
-        recorder.start().unwrap();
-        thread::sleep(Duration::from_millis(300));
-        recorder.request_stop();
-        recorder.wait().unwrap();
+            .with_frame_source(Box::new(SignalsOnCall(CountingFrames(0), 0, ASKED_FOR, asked)));
+        within(Duration::from_secs(60), move || {
+            recorder.start().unwrap();
+            // Waiting on the frame source rather than the clock: a busy machine runs the frame thread late (#1808).
+            frames_asked_for
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the frame thread stopped asking for frames");
+            recorder.request_stop();
+            recorder.wait().unwrap();
+        });
 
-        // 4 x 4 (5 x 5 made even) BGRA frames; the last one repeats while the screen does not change.
+        // 4 x 4 (5 x 5 made even) BGRA frames; the last one repeats while the screen does not change. By its 8th call
+        // the frame thread has written a frame for each of the 7 before, so 5 is more than the source's 3 with room to
+        // spare.
         let bytes = std::fs::read(&out_path).unwrap();
         assert_eq!(bytes.len() % 64, 0);
         assert!(bytes.len() / 64 >= 5, "{} frames", bytes.len() / 64);
