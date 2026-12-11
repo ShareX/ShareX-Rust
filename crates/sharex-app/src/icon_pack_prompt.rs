@@ -106,12 +106,14 @@ fn show(cx: &mut App) {
     });
 }
 
-/// `OnClosed`: turns the prompt off and saves.
+/// `OnClosed`: turns the prompt off and saves. Then the question about the C# app's registrations, which waits for
+/// this prompt so the two don't open at once (#1764).
 fn close(cx: &mut App) {
     let state = AppState::get_mut(cx);
     if state.config.show_icon_pack_prompt {
         finish(&mut state.config);
         state.save();
+        cx.defer(crate::csharp_takeover::offer_once);
     }
 }
 

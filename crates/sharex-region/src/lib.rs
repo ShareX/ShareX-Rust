@@ -26,7 +26,7 @@ use image::RgbaImage;
 use paint::{Frame, Mapping, Overlay};
 use selection::{CaptureRegion, MagnifierChange, PointD, RectD, RegionShape, ResizeNode};
 use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Modifiers, PressResult, Rgba8, ToolbarItemOptions};
-use sharex_capture::{MonitorInfo, PixelRect, Screenshot, WindowInfo};
+use sharex_capture::{MonitorInfo, PixelRect, Screenshot, WindowInfo, WindowKind};
 use sharex_editor::annotation_canvas::{self, DoubleClick, HoverOutline};
 use sharex_editor::annotation_layers::{AnnotationLayers, EffectTextures, LayerTarget};
 use sharex_editor::surface::{self, ImageTile};
@@ -535,25 +535,15 @@ impl RegionCapture {
         let screen = bounds.offset(self.origin.0, self.origin.1);
         let window = if include_window_info { self.find_window_info(screen) } else { None };
         let window_handle = (include_window_info && shapes.len() == 1 && shapes[0].is_rectangle())
-            .then_some(self.selected_window.as_ref())
-            .flatten()
-            .filter(|w| w.bounds == screen && w.handle != 0)
-            .map(|w| w.handle);
+            .then(|| selected_window_handle(self.selected_window.as_ref(), screen))
+            .flatten();
         let regions = rects.iter().map(|r| r.offset(self.origin.0, self.origin.1)).collect();
         self.finish(RegionResult::Captured { image, rect: screen, regions, window, window_handle }, cx);
     }
 
-    /// `FindTopLevelWindowInfo`: the selected window, else the window under the pointer (the clicked one), else the
-    /// one under the selection's center.
     fn find_window_info(&self, screen: PixelRect) -> Option<WindowInfo> {
-        if let Some(w) = &self.selected_window {
-            return Some(w.clone());
-        }
-        let mut p = (self.last_pointer.0 as i32 + self.origin.0, self.last_pointer.1 as i32 + self.origin.1);
-        if !screen.contains(p.0, p.1) {
-            p = (screen.x + screen.width as i32 / 2, screen.y + screen.height as i32 / 2);
-        }
-        self.windows.iter().find(|w| w.bounds.contains(p.0, p.1)).cloned()
+        let pointer = (self.last_pointer.0 as i32 + self.origin.0, self.last_pointer.1 as i32 + self.origin.1);
+        top_level_window_info(self.selected_window.as_ref(), &self.windows, pointer, screen)
     }
 
     fn selected_regions(&self) -> Vec<CaptureRegion> {
@@ -2035,9 +2025,29 @@ pub fn classic_ruler(screenshot: Screenshot, options: RegionOptions, cx: &mut Ap
 /// `detect_controls` (`WindowsRectangleList.IncludeChildWindows`).
 fn hover_targets(mut windows: Vec<WindowInfo>, detect_controls: bool) -> Vec<WindowInfo> {
     if !detect_controls {
-        windows.retain(|w| !w.control);
+        windows.retain(|w| w.kind != WindowKind::Control);
     }
     windows
+}
+
+/// `FindTopLevelWindowInfo`: the window the capture is named after (`%t`, the process). The selected rectangle when it
+/// is a window, else the window under the pointer (the clicked one), else the one under the selection's center. A
+/// client area or a control never names it: they fall through to the window around them.
+fn top_level_window_info(selected: Option<&WindowInfo>, windows: &[WindowInfo], pointer: (i32, i32), screen: PixelRect) -> Option<WindowInfo> {
+    if let Some(w) = selected.filter(|w| w.kind.is_window()) {
+        return Some(w.clone());
+    }
+    let mut p = pointer;
+    if !screen.contains(p.0, p.1) {
+        p = (screen.x + screen.width as i32 / 2, screen.y + screen.height as i32 / 2);
+    }
+    windows.iter().find(|w| w.kind.is_window() && w.bounds.contains(p.0, p.1)).cloned()
+}
+
+/// The result's `windowHandle`: the selected rectangle's handle when it is a window and the capture is exactly its
+/// bounds. A client area or a control gives none, as in C# (`_selectedCandidate is { IsWindow: true }`).
+fn selected_window_handle(selected: Option<&WindowInfo>, screen: PixelRect) -> Option<u64> {
+    selected.filter(|w| w.kind.is_window() && w.bounds == screen && w.handle != 0).map(|w| w.handle)
 }
 
 /// `RegionCaptureOptions.InputDelay`.
@@ -2377,10 +2387,11 @@ impl RegionCapture {
 #[cfg(test)]
 mod hover_target_tests {
     use super::hover_targets;
-    use sharex_capture::{PixelRect, WindowInfo};
+    use sharex_capture::{PixelRect, WindowInfo, WindowKind};
 
     fn info(title: &str, control: bool) -> WindowInfo {
-        WindowInfo { title: title.into(), app_name: String::new(), pid: 1, bounds: PixelRect { x: 0, y: 0, width: 100, height: 100 }, handle: 1, control }
+        let kind = if control { WindowKind::Control } else { WindowKind::Window };
+        WindowInfo { title: title.into(), app_name: String::new(), pid: 1, bounds: PixelRect { x: 0, y: 0, width: 100, height: 100 }, handle: 1, kind }
     }
 
     fn titles(list: &[WindowInfo]) -> Vec<&str> {
@@ -2393,5 +2404,87 @@ mod hover_target_tests {
         let list = vec![info("Text area", true), info("Notepad client", false), info("Notepad", false)];
         assert_eq!(titles(&hover_targets(list.clone(), true)), ["Text area", "Notepad client", "Notepad"]);
         assert_eq!(titles(&hover_targets(list, false)), ["Notepad client", "Notepad"]);
+    }
+}
+
+#[cfg(test)]
+mod window_info_tests {
+    //! Which window names a capture and gives its handle, as C#'s `FindTopLevelWindowInfo` and `windowHandle` do
+    //! (#1780): only a rectangle with `IsWindow`, never a client area or a control.
+    use super::{selected_window_handle, top_level_window_info};
+    use sharex_capture::{PixelRect, WindowInfo, WindowKind};
+
+    const WINDOW: PixelRect = PixelRect { x: 100, y: 100, width: 400, height: 300 };
+    const CLIENT: PixelRect = PixelRect { x: 108, y: 131, width: 384, height: 261 };
+    const BUTTON: PixelRect = PixelRect { x: 400, y: 350, width: 80, height: 30 };
+    const OTHER: PixelRect = PixelRect { x: 600, y: 100, width: 300, height: 300 };
+
+    fn rect(title: &str, bounds: PixelRect, handle: u64, kind: WindowKind) -> WindowInfo {
+        WindowInfo { title: title.into(), app_name: String::new(), pid: 7, bounds, handle, kind }
+    }
+
+    /// Topmost first, as Windows lists them: the dialog's OK button, its client area, the dialog, then another window.
+    fn list() -> Vec<WindowInfo> {
+        vec![
+            rect("OK", BUTTON, 20, WindowKind::Control),
+            rect("Dialog", CLIENT, 10, WindowKind::ClientArea),
+            rect("Dialog", WINDOW, 10, WindowKind::Window),
+            rect("Other", OTHER, 30, WindowKind::Window),
+        ]
+    }
+
+    fn center(r: PixelRect) -> (i32, i32) {
+        (r.x + r.width as i32 / 2, r.y + r.height as i32 / 2)
+    }
+
+    fn named(selected: Option<&WindowInfo>, pointer: (i32, i32), screen: PixelRect) -> Option<(String, WindowKind, u64)> {
+        top_level_window_info(selected, &list(), pointer, screen).map(|w| (w.title, w.kind, w.handle))
+    }
+
+    fn dialog() -> Option<(String, WindowKind, u64)> {
+        Some(("Dialog".into(), WindowKind::Window, 10))
+    }
+
+    #[test]
+    fn a_selected_window_names_the_capture_and_gives_its_handle() {
+        let window = &list()[2];
+        assert_eq!(named(Some(window), center(WINDOW), WINDOW), dialog());
+        assert_eq!(selected_window_handle(Some(window), WINDOW), Some(10));
+    }
+
+    #[test]
+    fn a_selected_client_area_is_named_after_its_window_without_a_handle() {
+        let client = &list()[1];
+        assert_eq!(named(Some(client), center(CLIENT), CLIENT), dialog());
+        assert_eq!(selected_window_handle(Some(client), CLIENT), None);
+    }
+
+    #[test]
+    fn a_selected_control_is_named_after_its_window_without_a_handle() {
+        let button = &list()[0];
+        assert_eq!(named(Some(button), center(BUTTON), BUTTON), dialog());
+        assert_eq!(selected_window_handle(Some(button), BUTTON), None);
+    }
+
+    #[test]
+    fn a_resized_window_selection_keeps_the_name_but_loses_the_handle() {
+        let window = &list()[2];
+        let smaller = PixelRect { x: 120, y: 120, width: 200, height: 100 };
+        assert_eq!(named(Some(window), center(smaller), smaller), dialog());
+        assert_eq!(selected_window_handle(Some(window), smaller), None);
+    }
+
+    #[test]
+    fn a_drawn_region_is_named_after_the_window_under_the_pointer_else_its_center() {
+        // Dragged from the OK button over to the other window and released there: the pointer names it.
+        let region = PixelRect { x: 450, y: 360, width: 200, height: 20 };
+        assert_eq!(named(None, (640, 370), region).map(|n| n.0).as_deref(), Some("Other"));
+        // The pointer is outside the region: its center, on the button, names the dialog, not the button.
+        let over_button = PixelRect { x: 405, y: 355, width: 60, height: 20 };
+        assert_eq!(named(None, (10, 10), over_button), dialog());
+        assert_eq!(selected_window_handle(None, over_button), None);
+        // Only a client area and a control under the point: nothing names it.
+        let only_children = vec![rect("OK", BUTTON, 20, WindowKind::Control), rect("Dialog", CLIENT, 10, WindowKind::ClientArea)];
+        assert!(top_level_window_info(None, &only_children, center(BUTTON), BUTTON).is_none());
     }
 }

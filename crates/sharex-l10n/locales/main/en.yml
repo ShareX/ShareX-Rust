@@ -505,6 +505,12 @@ main:
   IntegrationHelpers_EditWithShareX: "Edit with ShareX Image editor"
   IntegrationHelpers_EditWithShareXPhotoEditor: "Edit with ShareX Photo editor"
   IntegrationHelpers_UploadWithShareX: "Upload with ShareX"
+  # Shown when some of the options listed in IntegrationTakeover_Message could not be moved. {0} is the list of those
+  # options, one per line.
+  IntegrationTakeover_Failed: "These options could not be moved to this ShareX:\n\n{0}\n\nYou can turn them on in Application settings."
+  # Asked once, at the first start, when an older ShareX on the same computer still has these options on. {0} is the
+  # list of options, one per line, named as in Application settings > Integration. "Yes" moves them to this ShareX.
+  IntegrationTakeover_Message: "Another ShareX on this computer still has these options on:\n\n{0}\n\nWould you like to move them to this ShareX? The other ShareX is not removed, and you can change these options later in Application settings."
   LargeFileUploadWarningWindow_Cancel: "Cancel"
   LargeFileUploadWarningWindow_Continue: "Continue"
   LargeFileUploadWarningWindow_DontShowAgain: "Don't show this message again."

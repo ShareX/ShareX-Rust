@@ -95,9 +95,11 @@ impl EditorView {
         let host = self.placement.host.size;
         let (hw, hh) = (f32::from(host.width), f32::from(host.height));
         if hw > 0.0 && hh > 0.0 {
+            // `fit` is in window pixels per image pixel, like the effective zoom; the new zoom is in the picker's units.
             let fit = (hw * FIT_FACTOR / w).min(hh * FIT_FACTOR / h);
-            if fit < self.zoom * 0.99 {
-                let zoom = ((fit * 100.0).floor() / 100.0).max(0.25);
+            let effective = self.effective_zoom();
+            if fit < effective * 0.99 {
+                let zoom = ((self.zoom * fit / effective * 100.0).floor() / 100.0).max(0.25);
                 if zoom < self.zoom {
                     saved_zoom = Some(self.zoom);
                     self.set_zoom(zoom, None, cx);
@@ -157,8 +159,9 @@ impl EditorView {
         let r = state.rect;
         let (w, h) = (self.editor.document.width() as f32, self.editor.document.height() as f32);
         let host = self.placement.host.size;
-        let room_x = f32::from(host.width) * ROOM_FACTOR + (-r.left).max(0.0).max((r.right - w).max(0.0)) * self.zoom;
-        let room_y = f32::from(host.height) * ROOM_FACTOR + (-r.top).max(0.0).max((r.bottom - h).max(0.0)) * self.zoom;
+        let zoom = self.effective_zoom();
+        let room_x = f32::from(host.width) * ROOM_FACTOR + (-r.left).max(0.0).max((r.right - w).max(0.0)) * zoom;
+        let room_y = f32::from(host.height) * ROOM_FACTOR + (-r.top).max(0.0).max((r.bottom - h).max(0.0)) * zoom;
         let (gx, gy) = (room_x.max(self.room.0) - self.room.0, room_y.max(self.room.1) - self.room.1);
         // Growing the room on the left and top moves the image: scroll with it.
         self.scroll.x += gx;

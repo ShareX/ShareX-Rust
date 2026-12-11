@@ -71,7 +71,7 @@ pub fn save_window_state(options: &mut EditorOptions, normal: Option<((i32, i32)
 /// What `TryAutoSize` measures of the editor once it shows an image, in GPUI pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AutoSizeInput {
-    /// The shown image's size (`PreviewFrame.Bounds`).
+    /// The shown image's size in image pixels, before the zoom (`PreviewFrame.Bounds`).
     pub image: (f32, f32),
     /// The widest toolbar, and the most a toolbar reaches into the view from its edge (`editor-toolbar-host`).
     pub toolbar: (f32, f32),
