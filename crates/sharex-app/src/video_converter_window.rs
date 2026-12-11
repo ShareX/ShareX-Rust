@@ -31,29 +31,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use sharex_ui::text_undo::SetText as _;
 
-/// The hotkey whose own tools settings `task` uses, if any (`ToolsSettingsReference`).
-fn own_tools_hotkey(task: &TaskSettings, state: &AppState) -> Option<usize> {
-    if task.is_using_default_settings() || task.use_default_tools_settings {
-        return None;
-    }
-    state.hotkeys.hotkeys.iter().position(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_tools_settings)
-}
-
 fn stored_options(task: &TaskSettings, cx: &App) -> VideoConverterOptions {
-    let state = AppState::get(cx);
-    match own_tools_hotkey(task, state) {
-        Some(i) => state.hotkeys.hotkeys[i].task_settings.tools().video_converter_options,
-        None => state.config.default_task_settings.tools().video_converter_options,
-    }
+    AppState::get(cx).tools_owner(task).tools().video_converter_options
 }
 
 fn save_options(task: &TaskSettings, options: &VideoConverterOptions, cx: &mut App) {
-    let hotkey = own_tools_hotkey(task, AppState::get(cx));
-    let state = AppState::get_mut(cx);
-    let settings = match hotkey {
-        Some(i) => &mut state.hotkeys.hotkeys[i].task_settings,
-        None => &mut state.config.default_task_settings,
-    };
+    let settings = AppState::get_mut(cx).tools_owner_mut(task);
     settings.tools_settings.get_or_insert_with(Default::default).video_converter_options = options.clone();
 }
 

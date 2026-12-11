@@ -649,15 +649,7 @@ impl ImageCombinerWindow {
 /// Writes the options back where they came from (C# shares `ImageCombinerOptions` with the task settings): the
 /// hotkey's own tools settings, or the default task settings.
 fn save_options(task: &TaskSettings, options: &ImageCombinerOptions, cx: &mut App) {
-    let state = AppState::get_mut(cx);
-    if !task.is_using_default_settings()
-        && !task.use_default_tools_settings
-        && let Some(h) = state.hotkeys.hotkeys.iter_mut().find(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_tools_settings)
-    {
-        h.task_settings.set_image_combiner_options(options);
-        return;
-    }
-    state.config.default_task_settings.set_image_combiner_options(options);
+    AppState::get_mut(cx).tools_owner_mut(task).set_image_combiner_options(options);
 }
 
 impl Render for ImageCombinerWindow {

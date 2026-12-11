@@ -1001,13 +1001,11 @@ fn transparent_region_in(task: TaskSettings, restore_main_window: bool, cx: &mut
 pub fn editor_options_saver(task: Option<TaskSettings>) -> sharex_editor::OptionsCallback {
     std::rc::Rc::new(move |o: &sharex_annotate::EditorOptions, cx: &mut App| {
         let state = AppState::get_mut(cx);
-        if let Some(task) = task.as_ref().filter(|t| !t.is_using_default_settings() && !t.use_default_tools_settings) {
-            if let Some(h) = state.hotkeys.hotkeys.iter_mut().find(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_tools_settings) {
-                h.task_settings.set_image_editor_options(o);
-                return;
-            }
-        }
-        state.config.default_task_settings.set_image_editor_options(o);
+        let settings = match task.as_ref() {
+            Some(task) => state.tools_owner_mut(task),
+            None => &mut state.config.default_task_settings,
+        };
+        settings.set_image_editor_options(o);
     })
 }
 

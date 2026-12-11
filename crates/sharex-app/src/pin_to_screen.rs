@@ -161,16 +161,7 @@ pub type OptionsSaver = Rc<dyn Fn(&PinToScreenOptions, &mut App)>;
 fn options_saver(task: &TaskSettings) -> OptionsSaver {
     let task = task.clone();
     Rc::new(move |o: &PinToScreenOptions, cx: &mut App| {
-        let state = AppState::get_mut(cx);
-        if !task.is_using_default_settings() && !task.use_default_tools_settings
-            && let Some(h) = state.hotkeys.hotkeys.iter_mut().find(|h| {
-                h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_tools_settings
-            })
-        {
-            h.task_settings.set_pin_to_screen_options(o);
-            return;
-        }
-        state.config.default_task_settings.set_pin_to_screen_options(o);
+        AppState::get_mut(cx).tools_owner_mut(&task).set_pin_to_screen_options(o);
     })
 }
 

@@ -77,33 +77,16 @@ fn open_with(initial: InitialInput, task: &TaskSettings, cx: &mut App) {
     sharex_ui::open_detached(opened, "Analyze image window", cx);
 }
 
-/// The hotkey whose own tools settings `task` uses, if any (`ToolsSettingsReference`).
-fn own_tools_hotkey(task: &TaskSettings, state: &AppState) -> Option<usize> {
-    if task.is_using_default_settings() || task.use_default_tools_settings {
-        return None;
-    }
-    state.hotkeys.hotkeys.iter().position(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_tools_settings)
-}
-
 /// `ToolsSettingsReference.AIOptions`: the options as they are now where the task keeps them, the hotkey's own tools
 /// settings or the default task settings. C# shares one object between every window that uses them, so each reads
 /// them here instead of keeping a copy.
 pub(crate) fn stored_options(task: &TaskSettings, cx: &App) -> AIOptions {
-    let state = AppState::get(cx);
-    match own_tools_hotkey(task, state) {
-        Some(i) => state.hotkeys.hotkeys[i].task_settings.tools().ai_options,
-        None => state.config.default_task_settings.tools().ai_options,
-    }
+    AppState::get(cx).tools_owner(task).tools().ai_options
 }
 
 /// Changes the options where the task keeps them (see [`stored_options`]), only what `change` touches.
 pub(crate) fn update_options(task: &TaskSettings, cx: &mut App, change: impl FnOnce(&mut AIOptions)) {
-    let hotkey = own_tools_hotkey(task, AppState::get(cx));
-    let state = AppState::get_mut(cx);
-    let settings = match hotkey {
-        Some(i) => &mut state.hotkeys.hotkeys[i].task_settings,
-        None => &mut state.config.default_task_settings,
-    };
+    let settings = AppState::get_mut(cx).tools_owner_mut(task);
     change(&mut settings.tools_settings.get_or_insert_with(Default::default).ai_options);
 }
 

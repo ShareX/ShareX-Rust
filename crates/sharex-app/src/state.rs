@@ -86,6 +86,31 @@ pub fn watch_save_failures(cx: &mut App) {
 }
 
 impl AppState {
+    /// `ToolsSettingsReference`: the settings whose tools settings `task` uses, the hotkey's own tools settings when
+    /// it has them, else the default task settings.
+    pub(crate) fn tools_owner(&self, task: &TaskSettings) -> &TaskSettings {
+        match self.own_tools_hotkey(task) {
+            Some(i) => &self.hotkeys.hotkeys[i].task_settings,
+            None => &self.config.default_task_settings,
+        }
+    }
+
+    /// [`tools_owner`](Self::tools_owner), to change.
+    pub(crate) fn tools_owner_mut(&mut self, task: &TaskSettings) -> &mut TaskSettings {
+        match self.own_tools_hotkey(task) {
+            Some(i) => &mut self.hotkeys.hotkeys[i].task_settings,
+            None => &mut self.config.default_task_settings,
+        }
+    }
+
+    /// The hotkey whose own tools settings `task` uses, if any.
+    fn own_tools_hotkey(&self, task: &TaskSettings) -> Option<usize> {
+        if task.is_using_default_settings() || task.use_default_tools_settings {
+            return None;
+        }
+        self.hotkeys.hotkeys.iter().position(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_tools_settings)
+    }
+
     pub fn load(paths: AppPaths) -> Self {
         let backup = paths.backup_folder();
         // `HelpersOptions.ShareXSpecialFolders`: `%ShareXImageEffects%` in image effect paths.
