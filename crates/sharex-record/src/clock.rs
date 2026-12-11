@@ -8,6 +8,16 @@ fn process_epoch() -> Instant {
     *EPOCH.get_or_init(Instant::now)
 }
 
+/// `d` in nanoseconds, saturating at `i64::MAX`.
+pub(crate) fn duration_ns(d: Duration) -> i64 {
+    d.as_nanos().min(i64::MAX as u128) as i64
+}
+
+/// `ns` nanoseconds as a [`Duration`], clamped at zero.
+pub(crate) fn ns_duration(ns: i64) -> Duration {
+    Duration::from_nanos(ns.max(0) as u64)
+}
+
 #[derive(Default)]
 struct ClockState {
     origin: i64,
@@ -18,6 +28,18 @@ struct ClockState {
     started: bool,
     paused: bool,
     stopped: bool,
+}
+
+impl ClockState {
+    /// The active time at `now_ns` while not stopped: frozen at the pause while paused, zero before the start.
+    fn running_elapsed(&self, now_ns: i64) -> i64 {
+        if self.started {
+            let current = if self.paused { self.pause_started } else { now_ns };
+            current - self.origin - self.paused_time
+        } else {
+            0
+        }
+    }
 }
 
 /// Shared monotonic nanosecond clock that freezes media timestamps across pauses
@@ -34,7 +56,7 @@ impl RecordingClock {
 
     /// Monotonic timestamp in nanoseconds since a process-wide epoch.
     pub fn now_ns() -> i64 {
-        process_epoch().elapsed().as_nanos().min(i64::MAX as u128) as i64
+        duration_ns(process_epoch().elapsed())
     }
 
     pub fn is_paused(&self) -> bool {
@@ -49,19 +71,12 @@ impl RecordingClock {
     /// Active (non-paused) elapsed recording time at an explicit monotonic timestamp `now_ns`.
     pub fn elapsed_at(&self, now_ns: i64) -> i64 {
         let s = self.state.lock().unwrap();
-        if s.stopped {
-            s.stopped_elapsed
-        } else if s.started {
-            let current = if s.paused { s.pause_started } else { now_ns };
-            current - s.origin - s.paused_time
-        } else {
-            0
-        }
+        if s.stopped { s.stopped_elapsed } else { s.running_elapsed(now_ns) }
     }
 
     /// Active elapsed recording time as a [`Duration`], clamped at zero.
     pub fn elapsed(&self) -> Duration {
-        Duration::from_nanos(self.elapsed_ns().max(0) as u64)
+        ns_duration(self.elapsed_ns())
     }
 
     /// Starts the timeline at `timestamp_ns` (typically the first video frame timestamp).
@@ -106,12 +121,7 @@ impl RecordingClock {
         if s.stopped {
             return;
         }
-        s.stopped_elapsed = if s.started {
-            let current = if s.paused { s.pause_started } else { now_ns };
-            current - s.origin - s.paused_time
-        } else {
-            0
-        };
+        s.stopped_elapsed = s.running_elapsed(now_ns);
         s.stopped = true;
         s.paused = false;
     }

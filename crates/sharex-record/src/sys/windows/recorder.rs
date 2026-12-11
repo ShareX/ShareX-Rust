@@ -509,11 +509,7 @@ fn run_worker(
         let timer = FrameTimer::new()?;
         let wait_handles = [shared.stop.raw(), shared.changed.raw(), timer.raw()];
         let mut duration_ns: i64 = 0;
-        let fixed_duration_ns = if options.duration > Duration::ZERO {
-            options.duration.as_nanos().min(i64::MAX as u128) as i64
-        } else {
-            0
-        };
+        let fixed_duration_ns = crate::clock::duration_ns(options.duration);
         let mut current_region = match options.target {
             RecordingTarget::Region(r) => Some(r),
             RecordingTarget::Window(_) => None,
@@ -763,7 +759,7 @@ fn run_worker(
 
         Ok(RecordingResult {
             output_path: options.output_path.clone(),
-            duration: Duration::from_nanos(duration_ns.max(0) as u64),
+            duration: crate::clock::ns_duration(duration_ns),
             video_frames: written,
             dropped_video_frames: dropped,
             audio_discontinuities: mixer.discontinuities(),

@@ -673,11 +673,7 @@ fn run_recording_loop(
         recording.store(true, Ordering::Release);
 
         let fps = options.frames_per_second.max(1) as i64;
-        let fixed_duration_ns = if options.duration > Duration::ZERO {
-            options.duration.as_nanos().min(i64::MAX as u128) as i64
-        } else {
-            0
-        };
+        let fixed_duration_ns = crate::clock::duration_ns(options.duration);
 
         let mut next_frame: i64 = 0;
         let mut written_frames: u64 = 0;
@@ -861,7 +857,7 @@ fn run_recording_loop(
 
         Ok(RecordingResult {
             output_path: options.output_path.clone(),
-            duration: Duration::from_nanos(duration_ns.max(0) as u64),
+            duration: crate::clock::ns_duration(duration_ns),
             video_frames: written_frames,
             dropped_video_frames: dropped_frames,
             audio_discontinuities: session.mixer.discontinuities(),
