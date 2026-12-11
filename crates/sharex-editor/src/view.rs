@@ -14,7 +14,7 @@ use gpui::{
     Render, RenderImage, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_annotate::crop::CropHandle;
-use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Handle, Modifiers, PressResult, Rgba8};
+use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Handle, PressResult, Rgba8};
 use sharex_l10n::{image_editor as s, tr};
 use sharex_render::{EngineMeasure, Renderer, View};
 use sharex_ui::controls::{v_separator, DropdownButton, IconButton};
@@ -307,10 +307,6 @@ impl Placement {
     pub(crate) fn to_window(&self, p: sharex_annotate::Point) -> Point<Pixels> {
         point(self.origin.x + px(p.x * self.zoom), self.origin.y + px(p.y * self.zoom))
     }
-}
-
-fn modifiers(m: &gpui::Modifiers) -> Modifiers {
-    Modifiers { shift: m.shift, control: m.control || m.platform, alt: m.alt }
 }
 
 impl EditorView {
@@ -613,16 +609,12 @@ impl EditorView {
                             return;
                         }
                         Some(DoubleClick::PickEmoji(id)) => {
-                            self.editor.cancel_interaction();
-                            let changes = self.editor.select(Some(id));
-                            self.apply(changes, window, cx);
+                            annotation_canvas::select_for_double_click(self, id, window, cx);
                             self.open_emoji_picker(Some(id), window, cx);
                             return;
                         }
                         Some(DoubleClick::ReplaceImage(id)) => {
-                            self.editor.cancel_interaction();
-                            let changes = self.editor.select(Some(id));
-                            self.apply(changes, window, cx);
+                            annotation_canvas::select_for_double_click(self, id, window, cx);
                             annotation_canvas::replace_image_from_file(id, window, cx);
                             return;
                         }
@@ -655,7 +647,7 @@ impl EditorView {
                 }
                 self.pointer_down = true;
                 let pl = self.placement;
-                if annotation_canvas::press(&mut self.editor, e.position, p, modifiers(&e.modifiers), |ip| pl.to_window(ip)) == Some(PressResult::None) {
+                if annotation_canvas::press(&mut self.editor, e.position, p, annotation_canvas::modifiers(&e.modifiers), |ip| pl.to_window(ip)) == Some(PressResult::None) {
                     self.apply(Changes::SELECTION, window, cx);
                 }
                 self.layer_dirty = true;
@@ -684,7 +676,7 @@ impl EditorView {
         }
         if self.pointer_down && e.pressed_button == Some(MouseButton::Left) {
             let p = self.placement.to_image(e.position);
-            let changes = self.editor.drag(p, modifiers(&e.modifiers));
+            let changes = self.editor.drag(p, annotation_canvas::modifiers(&e.modifiers));
             self.apply(changes, window, cx);
             return;
         }
@@ -740,7 +732,7 @@ impl EditorView {
             self.pointer_down = false;
             let p = self.placement.to_image(e.position);
             let tool = self.editor.tool;
-            let changes = self.editor.release(p, modifiers(&e.modifiers));
+            let changes = self.editor.release(p, annotation_canvas::modifiers(&e.modifiers));
             self.apply(changes | Changes::SELECTION, window, cx);
             if changes.image {
                 match tool {
@@ -2709,7 +2701,7 @@ impl EditorView {
 mod tests {
     use super::*;
     use gpui::VisualTestContext;
-    use sharex_annotate::Point as P;
+    use sharex_annotate::{Modifiers, Point as P};
     use std::time::Duration;
 
     #[test]
