@@ -16,7 +16,11 @@ mod manipulations;
 pub mod package;
 
 use image::RgbaImage;
-use sharex_core::image_effects::{EffectGroup, ImageEffectPreset, PresetEffect};
+use sharex_core::image_effects::{EffectGroup, GradientStop, ImageEffectPreset, PresetEffect};
+use sharex_imaging::effects::skia::DotNetRandom;
+
+/// A straight RGBA pixel.
+pub(crate) type Px = [u8; 4];
 
 /// Runs a preset's enabled effects in order on a copy of `image` (`ImageEffectPreset.ApplyEffects`). `None` when an
 /// effect gives no image, which stops the preset there.
@@ -82,6 +86,44 @@ pub(crate) fn fits(w: i64, h: i64) -> bool {
 /// Fails the effect (a panic, caught by [`apply_effect`]) when a `w` x `h` image would be negative or too large.
 pub(crate) fn check_size(w: i64, h: i64) {
     assert!(fits(w, h), "an image of {w} x {h} is too large");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Helpers the groups share
+
+/// A straight color property as a pixel.
+pub(crate) fn color(e: &PresetEffect, name: &str) -> Px {
+    let c = e.color(name);
+    [c.r, c.g, c.b, c.a]
+}
+
+/// A gradient stop's color as a straight pixel.
+pub(crate) fn stop_px(stop: &GradientStop) -> Px {
+    [stop.color.r, stop.color.g, stop.color.b, stop.color.a]
+}
+
+/// `Math.Round` of a float, to even.
+pub(crate) fn round_f32(v: f32) -> i32 {
+    (v as f64).round_ties_even() as i32
+}
+
+/// `SkiaImageHelpers.ApplyAspectRatio`: a zero width or height follows the image's aspect ratio.
+pub(crate) fn apply_aspect_ratio(width: i32, height: i32, (iw, ih): (i32, i32)) -> (i32, i32) {
+    if width == 0 {
+        (round_f32(height as f32 / ih as f32 * iw as f32), height)
+    } else if height == 0 {
+        (width, round_f32(width as f32 / iw as f32 * ih as f32))
+    } else {
+        (width, height)
+    }
+}
+
+/// `RandomFast.Next(min, max)`: `min` to `max`, both included.
+pub(crate) fn next_inclusive(random: &mut DotNetRandom, min: i32, max: i32) -> i32 {
+    if min >= max {
+        return min;
+    }
+    random.next_range(min, max.saturating_add(1))
 }
 
 /// What a group module did with an effect.

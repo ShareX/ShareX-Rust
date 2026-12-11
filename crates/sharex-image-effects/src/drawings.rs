@@ -7,7 +7,7 @@
 //! here. Text is laid out glyph by glyph at the font's advances as Skia lays it out, with the outlines of the shared
 //! text engine, so only the antialiased glyph edges differ from Skia's rasterizer.
 
-use crate::Applied;
+use crate::{Px, apply_aspect_ratio, color, next_inclusive, round_f32, stop_px, Applied};
 use image::RgbaImage;
 use sharex_core::image_effects::values::font_style;
 use sharex_core::image_effects::{Font, Gradient, GradientMode, PresetEffect};
@@ -16,8 +16,6 @@ use sharex_imaging::effects::skia::{self, from_pixmap, solid, to_pixmap, DotNetR
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use tiny_skia::{FillRule, LineJoin, Path, PathBuilder, PathSegment, Pixmap, PremultipliedColorU8, Rect, Shader, Stroke, Transform};
-
-type Px = [u8; 4];
 
 pub(crate) fn apply(effect: &PresetEffect, image: RgbaImage) -> Applied {
     let result = match effect.type_name() {
@@ -237,17 +235,6 @@ fn rotate_flip(image: &RgbaImage, rotate_flip: i64) -> RgbaImage {
     }
 }
 
-/// `SkiaImageHelpers.ApplyAspectRatio`: a zero width or height follows the image's aspect ratio.
-fn apply_aspect_ratio(width: i32, height: i32, (iw, ih): (i32, i32)) -> (i32, i32) {
-    if width == 0 {
-        (round_f32(height as f32 / ih as f32 * iw as f32), height)
-    } else if height == 0 {
-        (width, round_f32(width as f32 / iw as f32 * ih as f32))
-    } else {
-        (width, height)
-    }
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Particles
 
@@ -255,14 +242,6 @@ fn apply_aspect_ratio(width: i32, height: i32, (iw, ih): (i32, i32)) -> (i32, i3
 fn random_fast() -> std::sync::MutexGuard<'static, DotNetRandom> {
     static RANDOM: OnceLock<Mutex<DotNetRandom>> = OnceLock::new();
     RANDOM.get_or_init(|| Mutex::new(DotNetRandom::shared())).lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// `RandomFast.Next(min, max)`: `min` to `max`, both included.
-fn next_inclusive(random: &mut DotNetRandom, min: i32, max: i32) -> i32 {
-    if min >= max {
-        return min;
-    }
-    random.next_range(min, max.saturating_add(1))
 }
 
 /// `DrawParticles.Apply`: images picked at random from a folder's PNG and JPG files, drawn at random places over the
@@ -724,10 +703,9 @@ fn is_visible(g: &Gradient) -> bool {
 fn gradient_paint(g: &Gradient, (x, y, w, h): (i32, i32, i32, i32)) -> tiny_skia::Paint<'static> {
     let mut sorted = g.clone();
     sorted.sort();
-    let px = |c: &sharex_core::image_effects::GradientStop| [c.color.r, c.color.g, c.color.b, c.color.a];
-    match sorted.stops.as_slice() {
+        match sorted.stops.as_slice() {
         [] => return solid([0, 0, 0, 0], true),
-        [one] => return solid(px(one), true),
+        [one] => return solid(stop_px(one), true),
         _ => {}
     }
     let (l, t, r, b) = (x as f32, y as f32, (x + w) as f32, (y + h) as f32);
@@ -737,7 +715,7 @@ fn gradient_paint(g: &Gradient, (x, y, w, h): (i32, i32, i32, i32)) -> tiny_skia
         GradientMode::BackwardDiagonal => ((r, t), (l, b)),
         GradientMode::ForwardDiagonal => ((l, t), (r, b)),
     };
-    let stops = sorted.stops.iter().map(|s| tiny_skia::GradientStop::new(s.location / 100.0, skia::color(px(s)))).collect();
+    let stops = sorted.stops.iter().map(|s| tiny_skia::GradientStop::new(s.location / 100.0, skia::color(stop_px(s)))).collect();
     let shader = tiny_skia::LinearGradient::new(
         tiny_skia::Point::from_xy(start.0, start.1),
         tiny_skia::Point::from_xy(end.0, end.1),
@@ -780,11 +758,6 @@ fn contains(outer: (i32, i32, i32, i32), inner: (i32, i32, i32, i32)) -> bool {
 /// `Rectangle.IntersectsWith`.
 fn intersects(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool {
     b.0 < a.0 + a.2 && a.0 < b.0 + b.2 && b.1 < a.1 + a.3 && a.1 < b.1 + b.3
-}
-
-/// `Math.Round` of a float, to even.
-fn round_f32(v: f32) -> i32 {
-    (v as f64).round_ties_even() as i32
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -944,12 +917,6 @@ fn load_image(path: &FsPath) -> Option<RgbaImage> {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Canvas operations
-
-/// A straight color property as a pixel.
-fn color(e: &PresetEffect, name: &str) -> Px {
-    let c = e.color(name);
-    [c.r, c.g, c.b, c.a]
-}
 
 /// `SkiaImageHelpers.CreateBitmap`: a transparent bitmap (at least 1 x 1).
 fn empty(w: u32, h: u32) -> Pixmap {

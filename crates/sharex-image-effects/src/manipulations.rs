@@ -2,13 +2,11 @@
 //! `SkiaImageHelpers`, drawn as SkiaSharp draws them (`SkiaDrawing.DrawImage` picks a plain copy for a same-size,
 //! whole-pixel draw and Mitchell cubic sampling for anything else).
 
-use crate::Applied;
+use crate::{Px, apply_aspect_ratio, round_f32, Applied};
 use image::{Rgba, RgbaImage};
 use sharex_core::image_effects::{Margins, PresetEffect};
 use sharex_imaging::effects::skia::{from_pixmap, to_pixmap};
 use tiny_skia::{FilterQuality, Paint, PathBuilder, Pattern, Pixmap, SpreadMode, Transform};
-
-type Px = [u8; 4];
 
 /// `ImageSides` (the `AnchorStyles` flags `AutoCrop.Sides` stores).
 const SIDE_TOP: i64 = 1;
@@ -116,23 +114,6 @@ fn resize_image_fit(src: &RgbaImage, width: i32, height: i32, allow_enlarge: boo
     let mut out = new_pixmap(width.max(1) as u32, height.max(1) as u32, back_color);
     draw_image_rect(&mut out, &to_pixmap(src), x as f32, y as f32, rw as f32, rh as f32);
     from_pixmap(&out)
-}
-
-/// `SkiaImageHelpers.ApplyAspectRatio`: a side of 0 follows the other with the image's aspect ratio.
-fn apply_aspect_ratio(width: i32, height: i32, image: &RgbaImage) -> (i32, i32) {
-    let (w, h) = (image.width() as f32, image.height() as f32);
-    if width == 0 {
-        (round_f32(height as f32 / h * w), height)
-    } else if height == 0 {
-        (width, round_f32(width as f32 / w * h))
-    } else {
-        (width, height)
-    }
-}
-
-/// `(int)Math.Round(float)`: rounded half to even, as .NET does.
-fn round_f32(v: f32) -> i32 {
-    (v as f64).round_ties_even() as i32
 }
 
 /// `SkiaImageHelpers.AddCanvas(img, margin, canvasColor)`: `None` for a zero margin or an empty result. The image
@@ -362,7 +343,7 @@ fn resize(effect: &PresetEffect, src: RgbaImage) -> RgbaImage {
     if width <= 0 && height <= 0 {
         return src;
     }
-    let (nw, nh) = apply_aspect_ratio(width, height, &src);
+    let (nw, nh) = apply_aspect_ratio(width, height, (src.width() as i32, src.height() as i32));
     let (w, h) = (src.width() as i32, src.height() as i32);
     match effect.enum_name("Mode") {
         "ResizeIfBigger" if w <= nw && h <= nh => return src,
@@ -755,7 +736,7 @@ fn scale(effect: &PresetEffect, src: RgbaImage) -> RgbaImage {
     }
     let width = round_f32(wp / 100.0 * src.width() as f32);
     let height = round_f32(hp / 100.0 * src.height() as f32);
-    let (nw, nh) = apply_aspect_ratio(width, height, &src);
+    let (nw, nh) = apply_aspect_ratio(width, height, (src.width() as i32, src.height() as i32));
     resize_image(src, nw, nh)
 }
 
