@@ -1,7 +1,7 @@
 //! OAuth 2.0 authorization code, PKCE, token refresh, and user-info helpers
 //! (`ShareX.UploadersLib/OAuth/GoogleOAuth2.cs`, RFC 6749, RFC 7636).
 
-use crate::http::{self, Body, Job, Method};
+use crate::http::{self, Body, Job, Method, ResponseInfo};
 use crate::oauth::{OAuth2ChallengeMethod, OAuth2Info, OAuth2ProofKey, OAuth2Token, OAuthUserInfo};
 use crate::url;
 use sharex_l10n::{tr, uploaders as s};
@@ -36,6 +36,20 @@ pub fn google_oauth2_config(scope: impl Into<String>) -> OAuth2ClientConfig {
         extra_auth_params: Vec::new(),
         extra_token_params: Vec::new(),
     }
+}
+
+/// Google's API host, which Google Drive, YouTube and GCS call by default.
+const GOOGLE_API_BASE: &str = "https://www.googleapis.com";
+
+/// [`google_oauth2_config`] with the token and user-info endpoints under `api_base` when it is not Google's own API
+/// host, so tests can point a Google uploader at a local server.
+pub(crate) fn google_oauth2_config_at(scope: &str, api_base: &str) -> OAuth2ClientConfig {
+    let mut cfg = google_oauth2_config(scope);
+    if api_base != GOOGLE_API_BASE {
+        cfg.token_endpoint = format!("{}/token", api_base.trim_end_matches('/'));
+        cfg.user_info_endpoint = Some(format!("{}/oauth2/v3/userinfo", api_base.trim_end_matches('/')));
+    }
+    cfg
 }
 
 /// Builds the browser authorization URL (`response_type=code`), populating `info.proof` if PKCE is configured.
@@ -86,6 +100,18 @@ pub(crate) fn parse_token_response(text: &str) -> Option<OAuth2Token> {
     Some(token)
 }
 
+/// Reads the token from a successful token-endpoint response and dates its expiry when it has one.
+pub(crate) fn token_from_response(resp: &ResponseInfo) -> Option<OAuth2Token> {
+    if !resp.is_success() {
+        return None;
+    }
+    let mut token = parse_token_response(&resp.text)?;
+    if token.expires_in > 0 {
+        token.update_expire_date();
+    }
+    Some(token)
+}
+
 /// Exchanges an authorization `code` for an [`OAuth2Token`] (`grant_type=authorization_code`).
 pub fn exchange_code(
     job: &Job,
@@ -124,16 +150,9 @@ pub fn exchange_code(
     ) else {
         return false;
     };
-    if !resp.is_success() {
-        return false;
-    }
-
-    let Some(mut token) = parse_token_response(&resp.text) else {
+    let Some(token) = token_from_response(&resp) else {
         return false;
     };
-    if token.expires_in > 0 {
-        token.update_expire_date();
-    }
     info.token = Some(token);
     info.proof = None;
     true
@@ -147,9 +166,8 @@ pub fn refresh_token(
     info: &mut OAuth2Info,
     config: &OAuth2ClientConfig,
 ) -> bool {
-    let existing_refresh = match info.token.as_ref().map(|t| t.refresh_token.as_str()) {
-        Some(rt) if !rt.is_empty() => rt.to_string(),
-        _ => return false,
+    let Some(existing_refresh) = info.refresh_token_value() else {
+        return false;
     };
     if info.client_id.is_empty() {
         return false;
@@ -178,16 +196,9 @@ pub fn refresh_token(
     ) else {
         return false;
     };
-    if !resp.is_success() {
-        return false;
-    }
-
-    let Some(mut token) = parse_token_response(&resp.text) else {
+    let Some(mut token) = token_from_response(&resp) else {
         return false;
     };
-    if token.expires_in > 0 {
-        token.update_expire_date();
-    }
     if token.refresh_token.is_empty() {
         token.refresh_token = existing_refresh;
     }
@@ -206,7 +217,7 @@ pub fn ensure_authorized(
 ) -> bool {
     if !info.is_authorized() {
         let msg = match service_name {
-            Some(name) if !name.is_empty() => tr(s::UploaderErrors_Service_login_is_required).replace("{0}", name),
+            Some(name) if !name.is_empty() => crate::services::login_required(name),
             _ => tr(s::UploaderErrors_Login_is_required).to_string(),
         };
         errors.push(msg);
@@ -219,6 +230,24 @@ pub fn ensure_authorized(
         return false;
     }
     true
+}
+
+/// The bearer header of `service`'s sign-in, refreshed if it expired, or `None` with a login error in `errors`.
+pub(crate) fn authorized_bearer(
+    job: &Job,
+    errors: &mut Vec<String>,
+    auth: Option<&mut OAuth2Info>,
+    config: &OAuth2ClientConfig,
+    service: &str,
+) -> Option<(String, String)> {
+    let Some(info) = auth else {
+        errors.push(crate::services::login_required(service));
+        return None;
+    };
+    if !ensure_authorized(job, errors, info, config, Some(service)) {
+        return None;
+    }
+    info.bearer_header()
 }
 
 /// Fetches OpenID Connect / Google user profile info using the current bearer token (`GoogleOAuth2.GetUserInfoAsync`).

@@ -27,7 +27,7 @@ mod windows;
 #[cfg(target_os = "windows")]
 pub use windows::{MouseInput, Overlay};
 
-#[cfg(any(test, target_os = "linux"))]
+#[cfg(any(test, target_os = "linux", target_os = "windows"))]
 mod input_buffer;
 #[cfg(any(test, target_os = "linux"))]
 mod x11_frame;

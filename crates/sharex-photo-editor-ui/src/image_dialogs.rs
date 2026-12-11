@@ -26,7 +26,7 @@ use sharex_ui::save_dialog::FileType;
 
 use crate::dialogs;
 use crate::doc_commands::{could_not, fits_bitmap, ALLOC_FAILED};
-use crate::form::FormView;
+use crate::form::{FormView, cell};
 use crate::window::PhotoEditorWindow;
 
 /// The types of `PickOpenFilesAsync` (Open, Place Embedded, Place into Frame): All supported images, then each format
@@ -248,10 +248,6 @@ fn clipboard_image_size() -> (i32, i32) {
     arboard::Clipboard::new().ok().and_then(|mut c| c.get_image().ok()).map_or((0, 0), |i| (i.width as i32, i.height as i32))
 }
 
-fn cell<T>(value: T) -> Rc<Cell<T>> {
-    Rc::new(Cell::new(value))
-}
-
 /// A row across the form with dimmed text (`TextBlock { Opacity = 0.8 }`).
 fn current_size(form: &mut FormView, width: i32, height: i32) {
     let text: SharedString = format(tr(s::CanvasSizeDialog_CurrentSize), &[&width.to_string(), &height.to_string()]).into();
@@ -302,15 +298,10 @@ fn anchor_grid(anchor: Rc<Cell<usize>>, cells: [AnchorCell; 9], cx: &mut Context
 }
 
 impl PhotoEditorWindow {
-    /// The active document's id, if there is one.
-    fn active_id(&self) -> Option<u64> {
-        self.active.map(|i| self.docs[i].id)
-    }
-
     /// `NewDocumentAsync`: the New Document dialog (its presets, the clipboard image's size first when there is one),
     /// then the document, opened with "New" as its first history state.
     pub(crate) fn new_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let Some(handle) = PhotoEditorWindow::handle(window) else { return };
         let presets = new_document_presets(clipboard_image_size());
         let first = presets[0].1;
         let name = Rc::new(RefCell::new(tr(s::NewDocumentDialog_Untitled).to_string()));
@@ -366,7 +357,7 @@ impl PhotoEditorWindow {
     /// `ImageSizeAsync`: the Image Size dialog, then the document resampled to the new size, or only its resolution
     /// changed when the size stays.
     pub(crate) fn image_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(id)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active_id()) else { return };
+        let (Some(handle), Some(id)) = (PhotoEditorWindow::handle(window), self.active_doc_id()) else { return };
         let doc = &self.docs[self.active.unwrap_or(0)].doc;
         let (width, height, dpi) = (doc.width(), doc.height(), doc.resolution as f64);
         let method = crate::settings::Resample::ALL.iter().position(|m| *m == self.settings.default_resample).unwrap_or(2);
@@ -436,7 +427,7 @@ impl PhotoEditorWindow {
                     return;
                 }
                 let _ = handle.update(cx, |v, window, cx| {
-                    if v.active_id() != Some(id) {
+                    if v.active_doc_id() != Some(id) {
                         return;
                     }
                     let (w, h, dpi) = (w_value.get() as i32, h_value.get() as i32, resolution.get() as f32);
@@ -471,7 +462,7 @@ impl PhotoEditorWindow {
     /// `CanvasSizeAsync`: the Canvas Size dialog, then the canvas grown or cropped about the anchor, new area in the
     /// extension colour.
     pub(crate) fn canvas_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(id)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active_id()) else { return };
+        let (Some(handle), Some(id)) = (PhotoEditorWindow::handle(window), self.active_doc_id()) else { return };
         let doc = &self.docs[self.active.unwrap_or(0)].doc;
         let (width, height) = (doc.width(), doc.height());
         let (w_value, h_value, relative, anchor, extension) = (cell(width as f64), cell(height as f64), cell(false), cell(4usize), cell(0usize));
@@ -516,7 +507,7 @@ impl PhotoEditorWindow {
                     return;
                 }
                 let _ = handle.update(cx, |v, window, cx| {
-                    if v.active_id() != Some(id) {
+                    if v.active_doc_id() != Some(id) {
                         return;
                     }
                     let (w, h) = canvas_result(w_value.get(), h_value.get(), relative.get(), width, height);
@@ -539,7 +530,7 @@ impl PhotoEditorWindow {
     /// `RotateArbitraryAsync`: an angle (-359.99 to 359.99, in tenths) and a direction, then the canvas rotated;
     /// nothing for 0.
     pub(crate) fn rotate_arbitrary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(id)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active_id()) else { return };
+        let (Some(handle), Some(id)) = (PhotoEditorWindow::handle(window), self.active_doc_id()) else { return };
         let (angle, direction) = (cell(0.0), cell(0usize));
         let form = (angle.clone(), direction.clone());
         dialogs::show(
@@ -562,7 +553,7 @@ impl PhotoEditorWindow {
                 }
                 let degrees = if direction.get() == 0 { angle } else { -angle } as f32;
                 let _ = handle.update(cx, |v, window, cx| {
-                    if v.active_id() == Some(id) {
+                    if v.active_doc_id() == Some(id) {
                         v.rotate_canvas(degrees, window, cx);
                     }
                 });
@@ -574,7 +565,7 @@ impl PhotoEditorWindow {
     /// `TrimAsync`: what to trim (transparent pixels, or the top left or bottom right pixel's colour), then the
     /// canvas cropped to the rest of the flattened image; nothing when that's empty or everything.
     pub(crate) fn trim(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(id)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active_id()) else { return };
+        let (Some(handle), Some(id)) = (PhotoEditorWindow::handle(window), self.active_doc_id()) else { return };
         let mode = cell(0usize);
         let for_form = mode.clone();
         dialogs::show(
@@ -595,7 +586,7 @@ impl PhotoEditorWindow {
                 }
                 let mode = mode.get();
                 let _ = handle.update(cx, |v, window, cx| {
-                    if v.active_id() != Some(id) {
+                    if v.active_doc_id() != Some(id) {
                         return;
                     }
                     let background = v.background;
@@ -617,7 +608,7 @@ impl PhotoEditorWindow {
     /// `ExportAsAsync`: the export options (remembered), a file, then the flattened document written there, resized
     /// (bicubic) when the size changed.
     pub(crate) fn export_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(id)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active_id()) else { return };
+        let (Some(handle), Some(id)) = (PhotoEditorWindow::handle(window), self.active_doc_id()) else { return };
         let doc = &self.docs[self.active.unwrap_or(0)].doc;
         let (width, height) = (doc.width(), doc.height());
         let choice = ExportChoice::from_settings(&self.settings);
@@ -691,11 +682,11 @@ impl PhotoEditorWindow {
         self.settings.export_jpeg_quality = choice.jpeg_quality;
         self.settings.export_web_p_quality = choice.webp_quality;
         self.settings.export_web_p_lossless = choice.lossless;
-        let Some(i) = self.docs.iter().position(|e| e.id == id) else { return };
+        let Some(i) = self.doc_index(id) else { return };
         let stem = file_stem(&self.docs[i].doc.title);
         let name = format!("{stem}{}", choice.extension());
         self.pick_save_path(Some(id), tr(s::EditorCommands_ExportAs), name, false, window, cx, move |v, path, window, cx| {
-            let (Some(path), Some(i)) = (path, v.docs.iter().position(|e| e.id == id)) else { return };
+            let (Some(path), Some(i)) = (path, v.doc_index(id)) else { return };
             let doc = &v.docs[i].doc;
             let flat = compositor::flatten(doc);
             let output = if (w, h) != (doc.width(), doc.height()) { transforms::resize_image_pixels(&flat, w, h, ResampleMethod::Bicubic) } else { flat };
@@ -724,9 +715,9 @@ impl PhotoEditorWindow {
     /// `ExportSlicesAsync`: each slice of the flattened document (within the canvas) as a PNG in a picked folder,
     /// named by the slice or `slice_01` and on.
     pub(crate) fn export_slices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.active_id() else { return };
+        let Some(id) = self.active_doc_id() else { return };
         self.pick_folder(s::EditorCommands_SaveSlices, window, cx, move |v, folder, window, cx| {
-            let Some(i) = v.docs.iter().position(|e| e.id == id) else { return };
+            let Some(i) = v.doc_index(id) else { return };
             let doc = &v.docs[i].doc;
             let flat = compositor::flatten(doc);
             let mut index = 1;
@@ -754,9 +745,9 @@ impl PhotoEditorWindow {
     /// `ExportLayersAsync`: every layer that has pixels of its own (not groups or adjustments) rendered alone as a
     /// PNG in a picked folder, numbered from `000_`.
     pub(crate) fn export_layers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.active_id() else { return };
+        let Some(id) = self.active_doc_id() else { return };
         self.pick_folder(s::EditorCommands_LayersToFiles, window, cx, move |v, folder, window, cx| {
-            let Some(i) = v.docs.iter().position(|e| e.id == id) else { return };
+            let Some(i) = v.doc_index(id) else { return };
             let doc = &v.docs[i].doc;
             let mut index = 0;
             let mut result = Ok(());

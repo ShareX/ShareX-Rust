@@ -2,14 +2,13 @@
 
 use crate::config::UploadersConfig;
 use crate::http::{self, Body, Job, Method};
-use crate::oauth::oauth2::{self, GOOGLE_TOKEN_ENDPOINT, OAuth2ClientConfig};
+use crate::oauth::oauth2::{self, OAuth2ClientConfig};
 use crate::oauth::{OAuth2Info, google_oauth2_config};
 use crate::result::UploadResult;
 use crate::services::invalid_config;
 use crate::url;
 use serde::{Deserialize, Serialize};
 use sharex_core::name_parser::{NameParser, NameParserType};
-use sharex_l10n::{tr, uploaders as s};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -19,17 +18,6 @@ pub const SCOPE: &str = "https://www.googleapis.com/auth/devstorage.read_write h
 /// Returns the standard Google OAuth 2.0 client configuration for Google Cloud Storage.
 pub fn oauth2_config() -> OAuth2ClientConfig {
     google_oauth2_config(SCOPE)
-}
-
-fn oauth2_config_for(api_base: &str) -> OAuth2ClientConfig {
-    let mut cfg = oauth2_config();
-    if api_base != API_BASE {
-        cfg.token_endpoint = format!("{}/token", api_base.trim_end_matches('/'));
-        cfg.user_info_endpoint = Some(format!("{}/oauth2/v3/userinfo", api_base.trim_end_matches('/')));
-    } else {
-        cfg.token_endpoint = GOOGLE_TOKEN_ENDPOINT.into();
-    }
-    cfg
 }
 
 #[derive(Debug, Deserialize)]
@@ -129,7 +117,7 @@ pub fn upload_at(
     file_name: &str,
     api_base: &str,
 ) -> UploadResult {
-    let oauth_cfg = oauth2_config_for(api_base);
+    let oauth_cfg = oauth2::google_oauth2_config_at(SCOPE, api_base);
     upload_with_oauth_at(job, config, auth, &oauth_cfg, data, file_name, api_base)
 }
 
@@ -145,7 +133,7 @@ pub fn upload_with_oauth_at(
 ) -> UploadResult {
     let mut result = UploadResult::default();
     let Some(info) = auth else {
-        result.errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "Google Cloud Storage"));
+        result.errors.push(crate::services::login_required("Google Cloud Storage"));
         return result;
     };
     if !oauth2::ensure_authorized(job, &mut result.errors, info, oauth_cfg, Some("Google Cloud Storage")) {
@@ -156,7 +144,7 @@ pub fn upload_with_oauth_at(
         return result;
     }
     let Some(bearer) = info.bearer_header() else {
-        result.errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "Google Cloud Storage"));
+        result.errors.push(crate::services::login_required("Google Cloud Storage"));
         return result;
     };
 

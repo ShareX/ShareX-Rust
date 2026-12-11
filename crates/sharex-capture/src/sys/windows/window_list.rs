@@ -3,6 +3,7 @@
 //! controls clipped to the window. ShareX's own windows are listed too: ShareX skips only the Region Capture
 //! window, which here is not open yet when the list is made.
 
+use super::wide;
 use crate::{PixelRect, WindowInfo, WindowKind};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
@@ -205,7 +206,7 @@ pub fn window_info(handle: u64) -> Option<(WindowInfo, PixelRect)> {
 /// `rect`. Whether it was hidden, for [`show_taskbar`] afterwards.
 pub fn hide_taskbar_if_intersects(rect: PixelRect) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, ShowWindow, SW_HIDE};
-    let class: Vec<u16> = "Shell_TrayWnd".encode_utf16().chain(std::iter::once(0)).collect();
+    let class = wide("Shell_TrayWnd");
     let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
     if hwnd.is_null() {
         return false;
@@ -221,7 +222,7 @@ pub fn hide_taskbar_if_intersects(rect: PixelRect) -> bool {
 /// `NativeMethods.SetTaskbarVisibility(true)`.
 pub fn show_taskbar() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, ShowWindow, SW_SHOW};
-    let class: Vec<u16> = "Shell_TrayWnd".encode_utf16().chain(std::iter::once(0)).collect();
+    let class = wide("Shell_TrayWnd");
     let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
     if !hwnd.is_null() {
         unsafe { ShowWindow(hwnd, SW_SHOW) };
@@ -233,8 +234,8 @@ pub fn show_taskbar() {
 /// process order instead, so with several matches it can pick another one.
 pub fn find_window(title: &str) -> Option<u64> {
     use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
-    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-    let hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
+    let wide_title = wide(title);
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), wide_title.as_ptr()) };
     if !hwnd.is_null() {
         return Some(hwnd as u64);
     }
@@ -318,8 +319,8 @@ mod tests {
 
     impl OwnWindow {
         fn open() -> Self {
-            let class: Vec<u16> = "STATIC".encode_utf16().chain(std::iter::once(0)).collect();
-            let title: Vec<u16> = "sharex-capture own window test".encode_utf16().chain(std::iter::once(0)).collect();
+            let class = wide("STATIC");
+            let title = wide("sharex-capture own window test");
             let hwnd = unsafe {
                 CreateWindowExW(WS_EX_NOACTIVATE, class.as_ptr(), title.as_ptr(), WS_OVERLAPPEDWINDOW, -20000, -20000, 300, 200, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null())
             };

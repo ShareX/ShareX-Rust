@@ -1,16 +1,10 @@
 //! `RiffMetadataReader`: WebP and AVI.
 
 use super::tiff::{read_icc, read_xmp};
-use super::{Collector, V, ascii, decode_text, fmt, format_duration};
+use super::{Collector, V, ascii, decode_text, fmt, format_duration, le16, le32};
 
 const MAXIMUM_CHUNK: u64 = 32 * 1024 * 1024;
 
-fn le16(b: &[u8], o: usize) -> u16 {
-    u16::from_le_bytes([b[o], b[o + 1]])
-}
-fn le32(b: &[u8], o: usize) -> u32 {
-    u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
-}
 fn u24(b: &[u8], o: usize) -> i64 {
     b[o] as i64 | (b[o + 1] as i64) << 8 | (b[o + 2] as i64) << 16
 }

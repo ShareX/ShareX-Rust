@@ -544,40 +544,13 @@ fn displacement_map(source: &RgbaImage, v: &Values) -> RgbaImage {
 }
 
 fn load_map(path: &str) -> Option<RgbaImage> {
-    let path = expand_env_vars(path);
+    let path = expand_environment(path);
     if path.trim().is_empty() {
         return None;
     }
     crate::load_image(std::path::Path::new(&path)).ok().filter(|m| m.width() > 0 && m.height() > 0)
 }
 
-/// `Environment.ExpandEnvironmentVariables`: `%NAME%` replaced by the variable, left as it is when unset.
-fn expand_env_vars(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find('%') {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
-        match after.find('%') {
-            Some(end) => match std::env::var(&after[..end]) {
-                Ok(value) if end > 0 => {
-                    out.push_str(&value);
-                    rest = &after[end + 1..];
-                }
-                _ => {
-                    out.push('%');
-                    rest = after;
-                }
-            },
-            None => {
-                out.push('%');
-                rest = after;
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
 
 fn fisheye_lens(source: &RgbaImage, v: &Values) -> RgbaImage {
     let strength = v.f32("strength").clamp(0.0, 100.0) / 100.0;
@@ -1522,22 +1495,13 @@ fn catmull_rom(src: &[[u8; 4]], sw: usize, sh: usize, dw: usize, dh: usize, stor
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_util::run;
     use super::super::{find, Value};
     use super::*;
     use image::Rgba;
 
     fn gradient(w: u32, h: u32) -> RgbaImage {
         RgbaImage::from_fn(w, h, |x, y| Rgba([(x * 255 / w.max(2).saturating_sub(1).max(1)) as u8, (y * 255 / h.max(2).saturating_sub(1).max(1)) as u8, 128, 255]))
-    }
-
-    fn run(id: &str, src: &RgbaImage, set: &[(&str, Value)]) -> RgbaImage {
-        let d = find(id).unwrap();
-        let mut v = d.defaults();
-        for (k, value) in set {
-            assert!(v.index_of(k).is_some(), "{id} has no {k}");
-            v.set_key(k, value.clone());
-        }
-        d.apply(src, &v)
     }
 
     #[test]
@@ -1831,14 +1795,5 @@ mod tests {
         assert_eq!(out.get_pixel(0, 0), src.get_pixel(20, 0));
         assert_eq!(out.get_pixel(63, 0), src.get_pixel(63, 0));
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn expand_env_vars_replaces_set_variables_only() {
-        // SAFETY: tests in this module do not read this variable from other threads.
-        unsafe { std::env::set_var("SHAREX_EFFECT_TEST", "x") };
-        assert_eq!(expand_env_vars("a%SHAREX_EFFECT_TEST%b"), "axb");
-        assert_eq!(expand_env_vars("%NOT_SET_9F%"), "%NOT_SET_9F%");
-        assert_eq!(expand_env_vars("100%"), "100%");
     }
 }

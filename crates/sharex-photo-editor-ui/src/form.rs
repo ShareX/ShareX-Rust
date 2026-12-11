@@ -838,6 +838,11 @@ impl FormView {
     }
 }
 
+/// A shared value a dialog's fields and its OK action both reach.
+pub(crate) fn cell<T>(value: T) -> Rc<Cell<T>> {
+    Rc::new(Cell::new(value))
+}
+
 /// `SliderNumber`'s slider value: `Math.Round(v)` (half to even) for steps of 1 or more, else the nearest `step`.
 pub(crate) fn slider_step(v: f64, step: f64) -> f64 {
     if step >= 1.0 { v.round_ties_even() } else { (v / step).round_ties_even() * step }

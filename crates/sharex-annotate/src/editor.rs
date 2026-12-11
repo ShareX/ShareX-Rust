@@ -1755,9 +1755,7 @@ mod tests {
     #[test]
     fn draw_undo_redo() {
         let mut e = editor();
-        e.press(Point::new(10.0, 10.0), Modifiers::default());
-        e.drag(Point::new(60.0, 50.0), Modifiers::default());
-        e.release(Point::new(60.0, 50.0), Modifiers::default());
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(60.0, 50.0));
         assert_eq!(e.document.annotations.len(), 1);
         assert_eq!(e.document.annotations[0].rect(), Rect::new(10.0, 10.0, 60.0, 50.0));
         assert!(e.selected().is_some());
@@ -1771,9 +1769,7 @@ mod tests {
     #[test]
     fn coalesced_changes_undo_as_one_step_until_something_else_changes() {
         let mut e = editor();
-        e.press(Point::new(10.0, 10.0), Modifiers::default());
-        e.drag(Point::new(60.0, 50.0), Modifiers::default());
-        e.release(Point::new(60.0, 50.0), Modifiers::default());
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(60.0, 50.0));
         let original = e.document.annotations[0].stroke_color;
         for c in [Rgba8::rgb(1), Rgba8::rgb(2), Rgba8::rgb(3)] {
             e.modify_selected_coalesced(7, |a| a.stroke_color = c);
@@ -1794,9 +1790,7 @@ mod tests {
     #[test]
     fn an_ended_group_starts_a_new_undo_step() {
         let mut e = editor();
-        e.press(Point::new(10.0, 10.0), Modifiers::default());
-        e.drag(Point::new(60.0, 50.0), Modifiers::default());
-        e.release(Point::new(60.0, 50.0), Modifiers::default());
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(60.0, 50.0));
         e.modify_selected_coalesced(7, |a| a.stroke_color = Rgba8::rgb(1));
         e.end_coalesce();
         e.modify_selected_coalesced(7, |a| a.stroke_color = Rgba8::rgb(2));
@@ -1815,9 +1809,7 @@ mod tests {
         let mut e = editor();
         e.set_cursor_images(Box::new(|_| Some(RgbaImage::from_pixel(12, 19, image::Rgba([0, 0, 0, 255])))));
         e.set_tool(EditorTool::Cursor);
-        e.press(Point::new(10.0, 10.0), Modifiers::default());
-        e.drag(Point::new(40.0, 30.0), Modifiers::default());
-        e.release(Point::new(40.0, 30.0), Modifiers::default());
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(40.0, 30.0));
         let a = &e.document.annotations[0];
         assert_eq!(a.tool, EditorTool::Cursor);
         assert_eq!(a.rect(), Rect::new(40.0, 30.0, 52.0, 49.0));
@@ -1832,9 +1824,7 @@ mod tests {
     #[test]
     fn small_shapes_are_discarded() {
         let mut e = editor();
-        e.press(Point::new(10.0, 10.0), Modifiers::default());
-        e.drag(Point::new(12.0, 12.0), Modifiers::default());
-        e.release(Point::new(12.0, 12.0), Modifiers::default());
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(12.0, 12.0));
         assert!(e.document.annotations.is_empty());
         assert!(!e.can_undo());
     }
@@ -1842,9 +1832,7 @@ mod tests {
     #[test]
     fn press_on_same_tool_shape_moves_it() {
         let mut e = editor();
-        e.press(Point::new(10.0, 10.0), Modifiers::default());
-        e.drag(Point::new(60.0, 50.0), Modifiers::default());
-        e.release(Point::new(60.0, 50.0), Modifiers::default());
+        draw(&mut e, Point::new(10.0, 10.0), Point::new(60.0, 50.0));
         assert_eq!(e.press(Point::new(30.0, 30.0), Modifiers::default()), PressResult::Moving);
         e.drag(Point::new(40.0, 35.0), Modifiers::default());
         e.release(Point::new(40.0, 35.0), Modifiers::default());
@@ -1863,9 +1851,7 @@ mod tests {
     #[test]
     fn crop_moves_annotations() {
         let mut e = editor();
-        e.press(Point::new(50.0, 50.0), Modifiers::default());
-        e.drag(Point::new(80.0, 80.0), Modifiers::default());
-        e.release(Point::new(80.0, 80.0), Modifiers::default());
+        draw(&mut e, Point::new(50.0, 50.0), Point::new(80.0, 80.0));
         e.crop(Rect::new(40.0, 40.0, 140.0, 90.0));
         assert_eq!(e.document.width(), 100);
         assert_eq!(e.document.height(), 50);

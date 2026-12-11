@@ -224,7 +224,7 @@ pub fn suggested_file_name(source_path: Option<&Path>) -> String {
     if path.to_string_lossy().trim().is_empty() {
         return DEFAULT_FILE_NAME.to_string();
     }
-    format!("{}.ico", file_stem(path))
+    format!("{}.ico", crate::image_resizer::source_stem(path))
 }
 
 /// `File.WriteAllBytesAsync`, the write half of `SaveIconAsync`: write the icon bytes, creating or
@@ -473,20 +473,6 @@ fn align_to_four(value: usize) -> usize {
     (value + 3) & !3
 }
 
-/// `Path.GetFileNameWithoutExtension`: the final component of `path`, cut at its last dot. A name
-/// that is only an extension (".gitignore") has an empty stem, a trailing dot is dropped, and a
-/// name with no dot is itself.
-fn file_stem(path: &Path) -> String {
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    match name.rfind('.') {
-        Some(dot) => name[..dot].to_string(),
-        None => name,
-    }
-}
-
 /// The fraction of the canvas pixel at `pixel` covered by the span [`start`, `start` + `length`]:
 /// Skia's analytic antialiasing of an axis-aligned edge, which takes from a partly covered pixel
 /// exactly its covered fraction.
@@ -553,11 +539,10 @@ fn unpremultiply(accumulator: &[f32; 4]) -> Rgba<u8> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use image::GenericImageView;
 
     use super::*;
+    use crate::test_support::{solid, temp_folder};
 
     const RED: Rgba<u8> = Rgba([255, 0, 0, 255]);
     const GREEN: Rgba<u8> = Rgba([0, 255, 0, 255]);
@@ -565,20 +550,6 @@ mod tests {
     const WHITE: Rgba<u8> = Rgba([255, 255, 255, 255]);
     const BLACK: Rgba<u8> = Rgba([0, 0, 0, 255]);
     const TRANSPARENT: Rgba<u8> = Rgba([0, 0, 0, 0]);
-
-    fn solid(width: u32, height: u32, color: Rgba<u8>) -> RgbaImage {
-        RgbaImage::from_pixel(width, height, color)
-    }
-
-    fn temp_folder(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!(
-            "sharex-tools-icon-converter-test-{}-{name}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).expect("create the test folder");
-        folder
-    }
 
     fn assert_close(actual: f32, expected: f64) {
         assert!(
@@ -1188,7 +1159,7 @@ mod tests {
 
     #[test]
     fn save_icon_writes_the_bytes_and_leaves_missing_folders_to_the_caller() {
-        let folder = temp_folder("save-icon");
+        let folder = temp_folder("icon-converter", "save-icon");
         let icon = convert(&solid(2, 2, RED), &[16], DEFAULT_BIT_DEPTH).unwrap();
 
         let path = folder.join("logo.ico");
@@ -1203,7 +1174,7 @@ mod tests {
 
     #[test]
     fn load_image_decodes_a_file_and_returns_nothing_for_rubbish() {
-        let folder = temp_folder("load-image");
+        let folder = temp_folder("icon-converter", "load-image");
         let path = folder.join("dot.png");
         solid(3, 2, RED).save(&path).expect("save the source image");
 

@@ -6,6 +6,8 @@
 use std::ffi::c_void;
 use std::ptr;
 
+use super::windows::wide;
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct SecHandle {
@@ -75,10 +77,6 @@ unsafe extern "system" {
     fn FreeContextBuffer(buffer: *mut c_void) -> i32;
     fn SspiEncodeStringsAsAuthIdentity(user: *const u16, domain: *const u16, password: *const u16, identity: *mut *mut c_void) -> i32;
     fn SspiFreeAuthIdentity(identity: *mut c_void);
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// One sign-in: the credentials handle and the context it builds up over the proxy's challenges.

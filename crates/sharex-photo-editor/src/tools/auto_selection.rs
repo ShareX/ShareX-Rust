@@ -365,7 +365,7 @@ impl Tool for QuickSelectionTool {
     fn key_down(&mut self, host: &mut dyn EditorHost, key: Key, _modifiers: Modifiers) -> bool {
         match key {
             Key::OpenBracket => self.size = color_math::max_nan(1.0, self.size * 0.9 - 1.0),
-            Key::CloseBracket => self.size = min_nan(5000.0, self.size * 1.1 + 1.0),
+            Key::CloseBracket => self.size = color_math::min_nan(5000.0, self.size * 1.1 + 1.0),
             _ => return base_key_down(self, host, key),
         }
         host.refresh_options();
@@ -397,11 +397,6 @@ impl Tool for QuickSelectionTool {
         }
     }
 
-}
-
-/// `Math.Min` on floats: NaN wins.
-fn min_nan(a: f32, b: f32) -> f32 {
-    if a.is_nan() || b.is_nan() { f32::NAN } else { a.min(b) }
 }
 
 /// The Selection Brush (`SelectionBrushTool`): paints the selection, adding or subtracting.

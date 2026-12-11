@@ -152,8 +152,7 @@ mod tests {
 
     #[test]
     fn unique_names() {
-        let dir = std::env::temp_dir().join(format!("sharex-unique-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::temp_dir("unique");
         let a = dir.join("shot.png");
         std::fs::write(&a, b"x").unwrap();
         assert_eq!(unique_file_path(&a), dir.join("shot (2).png"));

@@ -50,7 +50,7 @@ fn unpremultiply(rgba: &mut [u8]) {
         let a = u32::from(px[3]);
         if a != 0 && a != 255 {
             for c in &mut px[..3] {
-                *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
+                *c = crate::sys::unpremultiply_channel(u32::from(*c), a);
             }
         }
     }

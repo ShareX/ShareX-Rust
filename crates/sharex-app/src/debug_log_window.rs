@@ -1,6 +1,7 @@
 //! The Debug log window (`ShareX/Presentation/DebugLog/DebugLogWindow.axaml`): the log of this run, updated as
 //! lines are written, with Loaded assemblies, Copy all, Open log file and Upload log, and the startup path below.
 
+use sharex_ui::border::DockedTopToolbar as _;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
@@ -174,14 +175,7 @@ impl DebugLogWindow {
     /// log on the right.
     fn toolbar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
-            .p(px(8.0))
-            .bg(hsla(p.background_panel))
-            .scaled_border_l(1.0)
-            .scaled_border_r(1.0)
-            .scaled_border_b(1.0)
-            .border_color(hsla(p.border))
-            .rounded_bl(px(4.0))
-            .rounded_br(px(4.0))
+            .docked_top_toolbar(&p)
             .flex()
             .gap(px(6.0))
             .child(compact_button("loaded-assemblies", i::BLOCKS, tr(m::DebugLogWindow_LoadedAssemblies), true, p).on_click(cx.listener(|this, _, _, _| this.log_loaded_assemblies())))

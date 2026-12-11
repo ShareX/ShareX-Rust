@@ -988,22 +988,9 @@ fn lomo(s: &RgbaImage, v: &Values) -> RgbaImage {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_util::run;
     use super::super::Value;
     use super::*;
-
-    fn def(id: &str) -> EffectDefinition {
-        definitions().into_iter().find(|d| d.id == id).unwrap_or_else(|| panic!("no {id}"))
-    }
-
-    fn run(id: &str, src: &RgbaImage, values: &[(&str, Value)]) -> RgbaImage {
-        let d = def(id);
-        let mut v = d.defaults();
-        for (k, value) in values {
-            assert!(v.index_of(k).is_some(), "{id} has no {k}");
-            v.set_key(k, value.clone());
-        }
-        d.apply(src, &v)
-    }
 
     fn one(c: Px) -> RgbaImage {
         from_pixels(1, 1, vec![c])

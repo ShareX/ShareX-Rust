@@ -362,6 +362,12 @@ pub fn build_output_path(
     source_name: &str,
     format: ImageResizeOutputFormat,
 ) -> PathBuf {
+    output_path(output_folder, file_name_template, source_name, format.extension())
+}
+
+/// The folder joined with the filled-in template, the extension forced to `extension`: `Path.Combine` followed
+/// by `Path.ChangeExtension`, as the resizer, converter and thumbnailer build their output paths.
+pub(crate) fn output_path(output_folder: &Path, file_name_template: &str, source_name: &str, extension: &str) -> PathBuf {
     let name = output_file_name(file_name_template, source_name);
     // Path.Combine: an empty second part leaves the folder itself.
     let combined = if name.is_empty() {
@@ -369,7 +375,7 @@ pub fn build_output_path(
     } else {
         output_folder.join(name)
     };
-    change_extension(&combined, format.extension())
+    change_extension(&combined, extension)
 }
 
 /// `Path.ChangeExtension`: cut the path at the last dot of its final component, even when that dot is the
@@ -476,14 +482,8 @@ where
 }
 
 /// C#'s `Math.Round(double)`: round to the nearest integer, halves to the nearest even integer.
-fn round_to_even(value: f64) -> i64 {
-    let floor = value.floor();
-    let fraction = value - floor;
-    if fraction > 0.5 || (fraction == 0.5 && floor as i64 % 2 != 0) {
-        floor as i64 + 1
-    } else {
-        floor as i64
-    }
+pub(crate) fn round_to_even(value: f64) -> i64 {
+    value.round_ties_even() as i64
 }
 
 /// The BC-spline cubic kernel of Mitchell and Netravali at B = 1/3, C = 1/3: the exact sampling of
@@ -681,7 +681,7 @@ fn encode<W: Write>(
 
 /// `FileHelpers.CreateDirectoryFromFilePath`: create the folder of `file_path` if it is missing. A file with
 /// no folder (a bare name) is left alone, like the empty-directory guard of the legacy helper.
-fn create_parent_folder(file_path: &Path) -> Result<()> {
+pub(crate) fn create_parent_folder(file_path: &Path) -> Result<()> {
     if let Some(parent) = file_path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -695,26 +695,13 @@ fn create_parent_folder(file_path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{solid, temp_folder};
     use image::{ColorType, GenericImageView};
 
     const RED: Rgba<u8> = Rgba([255, 0, 0, 255]);
     const BLUE: Rgba<u8> = Rgba([0, 0, 255, 255]);
     const WHITE: Rgba<u8> = Rgba([255, 255, 255, 255]);
     const TRANSPARENT: Rgba<u8> = Rgba([0, 0, 0, 0]);
-
-    fn solid(width: u32, height: u32, color: Rgba<u8>) -> RgbaImage {
-        RgbaImage::from_pixel(width, height, color)
-    }
-
-    fn temp_folder(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!(
-            "sharex-tools-image-resizer-test-{}-{name}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&folder);
-        fs::create_dir_all(&folder).expect("create the test folder");
-        folder
-    }
 
     #[test]
     fn round_to_even_matches_cs_math_round() {
@@ -1151,7 +1138,7 @@ mod tests {
 
     #[test]
     fn can_resize_needs_images_size_folder_and_name() {
-        let folder = temp_folder("can-resize");
+        let folder = temp_folder("image-resizer", "can-resize");
         assert!(can_resize(true, 8, 8, &folder, DEFAULT_OUTPUT_FILE_NAME));
         assert!(!can_resize(false, 8, 8, &folder, DEFAULT_OUTPUT_FILE_NAME));
         assert!(!can_resize(true, 0, 8, &folder, DEFAULT_OUTPUT_FILE_NAME));
@@ -1167,7 +1154,7 @@ mod tests {
 
     #[test]
     fn resize_images_writes_the_pattern_into_the_same_folder() {
-        let folder = temp_folder("resize-images");
+        let folder = temp_folder("image-resizer", "resize-images");
         let first = folder.join("alpha.png");
         let second = folder.join("beta.png");
         solid(60, 30, RED)
@@ -1214,7 +1201,7 @@ mod tests {
 
     #[test]
     fn resize_images_writes_jpeg_with_the_jpg_extension() {
-        let folder = temp_folder("resize-images-jpeg");
+        let folder = temp_folder("image-resizer", "resize-images-jpeg");
         let source = folder.join("gamma.png");
         solid(4, 4, RED)
             .save(&source)
@@ -1245,7 +1232,7 @@ mod tests {
 
     #[test]
     fn resize_images_rejects_sizes_below_one() {
-        let folder = temp_folder("resize-images-zero");
+        let folder = temp_folder("image-resizer", "resize-images-zero");
         let source = folder.join("a.png");
         solid(2, 2, RED).save(&source).unwrap();
 
@@ -1267,7 +1254,7 @@ mod tests {
 
     #[test]
     fn save_keeps_png_transparency_and_flattens_jpeg_onto_the_background() {
-        let folder = temp_folder("save");
+        let folder = temp_folder("image-resizer", "save");
         // A fit of a 60x30 image into 8x8 has transparent margins.
         let fitted = resize(&solid(60, 30, RED), 8, 8, ImageResizeMode::Fit).unwrap();
 
@@ -1301,7 +1288,7 @@ mod tests {
 
     #[test]
     fn create_preview_caps_the_size() {
-        let folder = temp_folder("preview");
+        let folder = temp_folder("image-resizer", "preview");
         let source = folder.join("wide.png");
         solid(3200, 2000, RED)
             .save(&source)
@@ -1324,7 +1311,7 @@ mod tests {
 
     #[test]
     fn create_preview_encodes_jpeg_and_skips_unreadable_files() {
-        let folder = temp_folder("preview-jpeg");
+        let folder = temp_folder("image-resizer", "preview-jpeg");
         let source = folder.join("tall.png");
         solid(30, 60, RED)
             .save(&source)

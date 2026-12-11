@@ -1,6 +1,6 @@
 //! `AsfMetadataReader`: WMV/WMA headers.
 
-use super::{Collector, V, ascii, fmt, format_duration, n0, utf16};
+use super::{Collector, V, ascii, fmt, format_duration, le16, le32, le64, n0, utf16};
 
 /// A .NET `Guid`'s 16 bytes from its string form.
 pub(super) const fn guid(a: u32, b: u16, c: u16, d: [u8; 8]) -> [u8; 16] {
@@ -24,16 +24,6 @@ const AUDIO_MEDIA: [u8; 16] = guid(0xF8699E40, 0x5B4D, 0x11CF, [0xA8, 0xFD, 0x00
 const VIDEO_MEDIA: [u8; 16] = guid(0xBC19EFC0, 0x5B4D, 0x11CF, [0xA8, 0xFD, 0x00, 0x80, 0x5F, 0x5C, 0x44, 0x2B]);
 
 const MAXIMUM_OBJECT: u64 = 64 * 1024 * 1024;
-
-fn le16(b: &[u8], o: usize) -> u16 {
-    u16::from_le_bytes([b[o], b[o + 1]])
-}
-fn le32(b: &[u8], o: usize) -> u32 {
-    u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
-}
-pub(super) fn le64(b: &[u8], o: usize) -> u64 {
-    u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
-}
 
 /// `Guid.ToString()`.
 fn guid_string(b: &[u8]) -> String {

@@ -323,7 +323,7 @@ impl PhotoEditorWindow {
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, GradientDefinition, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let Some(handle) = PhotoEditorWindow::handle(window) else { return };
         let (foreground, background) = (self.foreground, self.background);
         let presets = GradientDefinition::presets(foreground, background);
         let name = Rc::new(RefCell::new(initial.name.clone()));

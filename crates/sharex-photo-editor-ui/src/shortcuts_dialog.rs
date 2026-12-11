@@ -317,7 +317,7 @@ impl Render for ShortcutsView {
 impl PhotoEditorWindow {
     /// Edit > Keyboard Shortcuts... (`ShortcutsDialog.ShowAsync`).
     pub(crate) fn keyboard_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let Some(handle) = PhotoEditorWindow::handle(window) else { return };
         let edits = Rc::new(RefCell::new(self.settings.shortcuts.clone()));
         let view: Rc<RefCell<Option<WeakEntity<ShortcutsView>>>> = Rc::default();
         let (for_view, for_reset, for_close) = (edits.clone(), edits.clone(), edits.clone());

@@ -1,18 +1,11 @@
 //! `IsoBaseMediaMetadataReader`: MP4/MOV/3GP/HEIF boxes.
 
-use super::{Collector, V, fmt, format_duration, latin1, n0, utf16, utf8_or_latin1};
+use std::io::Read;
+
+use super::{Collector, V, be16, be32, be64, fmt, format_duration, latin1, n0, utf16, utf8_or_latin1};
 
 const MAXIMUM_BOX: u64 = 128 * 1024 * 1024;
 
-fn be16(b: &[u8], o: usize) -> u16 {
-    u16::from_be_bytes([b[o], b[o + 1]])
-}
-fn be32(b: &[u8], o: usize) -> u32 {
-    u32::from_be_bytes(b[o..o + 4].try_into().unwrap())
-}
-fn be64(b: &[u8], o: usize) -> u64 {
-    u64::from_be_bytes(b[o..o + 8].try_into().unwrap())
-}
 fn fixed16(b: &[u8], o: usize) -> f64 {
     be32(b, o) as i32 as f64 / 65536.0
 }
@@ -100,7 +93,7 @@ fn file_box(f: &mut std::fs::File, offset: u64, parent_end: u64) -> std::io::Res
     use std::io::{Seek, SeekFrom};
     f.seek(SeekFrom::Start(offset))?;
     let mut h = [0u8; 16];
-    if read_up_to(f, &mut h[..8])? != 8 {
+    if f.read(&mut h[..8])? != 8 {
         return Ok(None);
     }
     let size32 = be32(&h, 0);
@@ -108,7 +101,7 @@ fn file_box(f: &mut std::fs::File, offset: u64, parent_end: u64) -> std::io::Res
     let mut header = 8u64;
     let mut size = size32 as u64;
     if size32 == 1 {
-        if read_up_to(f, &mut h[8..16])? != 8 {
+        if f.read(&mut h[8..16])? != 8 {
             return Ok(None);
         }
         let ext = be64(&h, 8);
@@ -124,11 +117,6 @@ fn file_box(f: &mut std::fs::File, offset: u64, parent_end: u64) -> std::io::Res
         return Ok(None);
     }
     Ok(Some((ty, offset + header, size - header, offset + size)))
-}
-
-fn read_up_to(f: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
-    use std::io::Read;
-    f.read(buf)
 }
 
 fn file_type(d: &[u8], c: &mut Collector) {

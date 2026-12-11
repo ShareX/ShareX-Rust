@@ -43,15 +43,19 @@ fn run_effect(effect: &PresetEffect, image: RgbaImage) -> Option<RgbaImage> {
     let Some(def) = effect.def() else {
         return Some(image);
     };
-    let applied = match def.group {
+    match dispatch(def.group, effect, image) {
+        Applied::Done(result) => result,
+        Applied::NotPorted(image) => Some(image),
+    }
+}
+
+/// Applies `effect` through its group's module.
+fn dispatch(group: EffectGroup, effect: &PresetEffect, image: RgbaImage) -> Applied {
+    match group {
         EffectGroup::Adjustments => adjustments::apply(effect, image),
         EffectGroup::Drawings => drawings::apply(effect, image),
         EffectGroup::Filters => filters::apply(effect, image),
         EffectGroup::Manipulations => manipulations::apply(effect, image),
-    };
-    match applied {
-        Applied::Done(result) => result,
-        Applied::NotPorted(image) => Some(image),
     }
 }
 
@@ -62,15 +66,7 @@ pub fn is_ported(type_name: &str) -> bool {
     };
     let probe = RgbaImage::new(1, 1);
     let effect = PresetEffect::new(def);
-    !matches!(
-        match def.group {
-            EffectGroup::Adjustments => adjustments::apply(&effect, probe),
-            EffectGroup::Drawings => drawings::apply(&effect, probe),
-            EffectGroup::Filters => filters::apply(&effect, probe),
-            EffectGroup::Manipulations => manipulations::apply(&effect, probe),
-        },
-        Applied::NotPorted(_)
-    )
+    !matches!(dispatch(def.group, &effect, probe), Applied::NotPorted(_))
 }
 
 /// The size checks of the effects: 1 GiB of pixels at most, checked before allocating, since a failed allocation aborts

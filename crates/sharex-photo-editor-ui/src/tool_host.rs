@@ -644,11 +644,11 @@ impl PhotoEditorWindow {
     /// `ActivateView`: when another document became the active one, the tool is deactivated on the one it was
     /// activated on (if it is still open) and activated on the new one, before the tool hears anything else.
     pub(crate) fn sync_tool_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = self.active.map(|i| self.docs[i].id);
+        let now = self.active_doc_id();
         if self.tools.doc == now {
             return;
         }
-        if let Some(old) = self.tools.doc.take().and_then(|id| self.docs.iter().position(|e| e.id == id)) {
+        if let Some(old) = self.tools.doc.take().and_then(|id| self.doc_index(id)) {
             let (_, fx) = self.run_tools(Some(old), |m, h| {
                 let id = m.active_id();
                 m.with_tool(h, id, |t, h| t.deactivate(h));
@@ -730,7 +730,7 @@ impl PhotoEditorWindow {
 
     /// `PromptText`: the editor's prompt, its answer back to the tool.
     fn prompt_tool_text(&mut self, prompt: TextPrompt, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let Some(handle) = PhotoEditorWindow::handle(window) else { return };
         let tool = prompt.tool;
         crate::dialogs::prompt_with(window.window_handle(), prompt.title, prompt.label, prompt.initial, prompt.multiline, move |answer, cx| {
             let _ = handle.update(cx, |v, window, cx| v.with_tools(window, cx, |m, h| m.answer_prompt(h, tool, answer)));
@@ -785,7 +785,7 @@ impl PhotoEditorWindow {
     fn run_tool_busy(&mut self, job: BusyJob, window: &mut Window, cx: &mut Context<Self>) {
         let BusyJob { tool, message, work } = job;
         let progress = self.begin_busy(&message, window, cx);
-        let started_on = self.active.map(|i| self.docs[i].id);
+        let started_on = self.active_doc_id();
         let task = sharex_ui::large_stack::spawn("photo-editor-tool-busy", move || {
             work(&mut |p| progress.store(p.to_bits(), std::sync::atomic::Ordering::Relaxed))
         });

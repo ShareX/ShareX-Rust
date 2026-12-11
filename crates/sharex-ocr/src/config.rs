@@ -3,6 +3,7 @@
 //! dependency.
 
 use std::path::Path;
+use std::str::FromStr;
 
 use anyhow::{Context, bail};
 
@@ -23,11 +24,8 @@ impl ModelConfig {
         Self { lines: text.lines().map(str::to_owned).collect() }
     }
 
-    pub fn float(&self, key: &str, default: f32) -> f32 {
-        self.scalar(key).and_then(|v| v.parse().ok()).unwrap_or(default)
-    }
-
-    pub fn int(&self, key: &str, default: usize) -> usize {
+    /// The value of the first `key: value` line, or `default` when it is missing or doesn't parse.
+    pub fn parsed<T: FromStr>(&self, key: &str, default: T) -> T {
         self.scalar(key).and_then(|v| v.parse().ok()).unwrap_or(default)
     }
 
@@ -127,12 +125,12 @@ mod tests {
     #[test]
     fn reads_scalars_and_lists() {
         let config = ModelConfig::parse(DET);
-        assert_eq!(config.float("thresh", 0.3), 0.2);
-        assert_eq!(config.float("box_thresh", 0.6), 0.45);
-        assert_eq!(config.int("max_candidates", 1000), 3000);
+        assert_eq!(config.parsed::<f32>("thresh", 0.3), 0.2);
+        assert_eq!(config.parsed::<f32>("box_thresh", 0.6), 0.45);
+        assert_eq!(config.parsed::<usize>("max_candidates", 1000), 3000);
         assert_eq!(config.floats("mean", [0.0; 3]), [0.485, 0.456, 0.406]);
         assert_eq!(config.floats("std", [0.0; 3]), [0.229, 0.224, 0.225]);
-        assert_eq!(config.float("missing", 1.5), 1.5);
+        assert_eq!(config.parsed::<f32>("missing", 1.5), 1.5);
         assert_eq!(config.floats("mean", [0.0; 4]), [0.0; 4]);
     }
 

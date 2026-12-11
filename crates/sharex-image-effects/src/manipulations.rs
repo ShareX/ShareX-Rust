@@ -144,7 +144,7 @@ fn add_canvas(img: &RgbaImage, m: Margins, color: Px) -> Option<RgbaImage> {
 
 /// The unpremultiplied pixels `SkiaPixelBuffer` reads from a premultiplied bitmap: each color premultiplied
 /// (rounded) and divided back by alpha, and no color under zero alpha.
-pub(crate) fn skia_unpremul(c: Px) -> Px {
+fn skia_unpremul(c: Px) -> Px {
     match c[3] {
         0 => [0; 4],
         255 => c,

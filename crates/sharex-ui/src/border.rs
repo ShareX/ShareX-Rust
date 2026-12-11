@@ -85,6 +85,23 @@ pub trait ScaledBorder: Styled + Sized {
 
 impl<T: Styled> ScaledBorder for T {}
 
+/// `Border.tool-panel.docked-top-toolbar`: a toolbar docked under the window's top edge, padding 8, the panel
+/// background, a 1px border on every side but the top, and radius 4 at the bottom corners.
+pub trait DockedTopToolbar: ScaledBorder {
+    fn docked_top_toolbar(self, p: &sharex_theme::Palette) -> Self {
+        self.p(gpui::px(8.0))
+            .bg(crate::hsla(p.background_panel))
+            .scaled_border_l(1.0)
+            .scaled_border_r(1.0)
+            .scaled_border_b(1.0)
+            .border_color(crate::hsla(p.border))
+            .rounded_bl(gpui::px(4.0))
+            .rounded_br(gpui::px(4.0))
+    }
+}
+
+impl<T: Styled> DockedTopToolbar for T {}
+
 #[cfg(test)]
 mod tests {
     use super::width_at;

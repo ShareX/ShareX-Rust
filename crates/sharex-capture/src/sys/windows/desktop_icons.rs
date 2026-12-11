@@ -2,11 +2,8 @@
 //! under `Progman`, or under a `WorkerW` once a wallpaper slideshow or animation has moved it there.
 
 use windows_sys::Win32::Foundation::HWND;
+use super::wide;
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, IsWindowVisible, ShowWindow, SW_HIDE, SW_SHOW};
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
 
 /// `GetDesktopListViewHandle`, or none when the shell has no desktop (another shell, or Explorer not running).
 fn list_view() -> Option<HWND> {

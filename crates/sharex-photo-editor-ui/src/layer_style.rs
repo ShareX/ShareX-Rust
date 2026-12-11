@@ -22,12 +22,8 @@ use sharex_theme::Rgba8;
 use sharex_ui::hsla;
 
 use crate::dialogs;
-use crate::form::FormView;
+use crate::form::{FormView, cell};
 use crate::window::PhotoEditorWindow;
-
-fn cell<T>(value: T) -> Rc<Cell<T>> {
-    Rc::new(Cell::new(value))
-}
 
 /// A value the dialog edits, with whether its control changed it: only those are written to the layer, as each
 /// control's `ValueChanged` sets just its own property (a group's Pass Through, which the blend list lacks, stays).
@@ -287,7 +283,7 @@ impl PhotoEditorWindow {
     /// `LayerStyle`: the active layer's style edited live; OK records "Layer Style" (dropping a style with nothing
     /// on), Cancel puts the style, opacity, fill opacity and blend mode back.
     pub(crate) fn layer_style(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(i)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active) else { return };
+        let (Some(handle), Some(i)) = (PhotoEditorWindow::handle(window), self.active) else { return };
         let doc_id = self.docs[i].id;
         let doc = &mut self.docs[i].doc;
         let Some(layer) = doc.active_mut() else { return };
@@ -373,7 +369,7 @@ impl PhotoEditorWindow {
     }
 
     fn add_fill_layer(&mut self, id: u64, content: FillContent, cx: &mut Context<Self>) {
-        let Some(i) = self.docs.iter().position(|e| e.id == id) else { return };
+        let Some(i) = self.doc_index(id) else { return };
         let name = tr(match content.fill_kind {
             FillKind::Gradient => s::EditorCommands_GradientFill,
             FillKind::Pattern => s::EditorCommands_PatternFill,

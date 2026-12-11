@@ -468,6 +468,11 @@ impl OAuth2Info {
         !self.client_secret.is_empty() && self.is_authorized()
     }
 
+    /// The token's refresh token, when there is a non-empty one to refresh with.
+    pub(crate) fn refresh_token_value(&self) -> Option<String> {
+        self.token.as_ref().map(|t| t.refresh_token.as_str()).filter(|rt| !rt.is_empty()).map(str::to_string)
+    }
+
     pub fn bearer_header(&self) -> Option<(String, String)> {
         let token = self.token.as_ref().filter(|t| !t.access_token.is_empty())?;
         Some(("Authorization".into(), format!("Bearer {}", token.access_token)))

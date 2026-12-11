@@ -206,7 +206,7 @@ impl PhotoEditorWindow {
     /// wide, no Preview check) with the live preview; on a smart object a smart filter. `preset` runs it again with
     /// those values and no dialog (Last Filter).
     pub(crate) fn run_library_effect(&mut self, ty: &'static LibraryType, preset: Option<Values>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let Some(handle) = PhotoEditorWindow::handle(window) else { return };
         let Some(definition) = ty.definition() else { return };
         let (doc_id, smart, raster) = match self.filter_target() {
             Ok(target) => target,
@@ -311,7 +311,7 @@ impl PhotoEditorWindow {
 
     /// `RunFilterAsync`: `preset` runs it again with those values and no dialog (Last Filter).
     pub(crate) fn run_filter(&mut self, filter: &'static FilterDefinition, preset: Option<FilterValues>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let Some(handle) = PhotoEditorWindow::handle(window) else { return };
         let (doc_id, smart, raster) = match self.filter_target() {
             Ok(target) => target,
             Err(message) if message.is_empty() => return,

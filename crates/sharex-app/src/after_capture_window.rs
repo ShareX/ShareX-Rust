@@ -40,7 +40,7 @@ use sharex_ui::controls::IconButton;
 use sharex_ui::flyout::FlyoutMenu;
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::tooltip::TooltipExt as _;
-use sharex_ui::{hsla, icon, Theme};
+use sharex_ui::{hsla, Theme};
 use sharex_uploaders::UploadersConfig;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -631,15 +631,7 @@ impl AfterCaptureWindow {
             .items_center()
             .gap(px(10.0))
             .child(
-                div()
-                    .size(px(40.0))
-                    .flex_none()
-                    .rounded(px(6.0))
-                    .bg(hsla(p.background_panel))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon(i::IMAGE, 20.0, p.accent_icon)),
+                crate::tool_style::header_icon_tile(i::IMAGE, &p),
             )
             .child(
                 div()

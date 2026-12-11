@@ -357,7 +357,7 @@ pub fn imageshack_at(
     let opts = &config.image_shack_settings;
     let auth_token = opts.auth_token.as_deref().unwrap_or("");
     if auth_token.is_empty() {
-        result.errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "ImageShack"));
+        result.errors.push(crate::services::login_required("ImageShack"));
         return result;
     }
 
@@ -555,7 +555,7 @@ pub fn flickr_at(
 ) -> UploadResult {
     let mut result = UploadResult::default();
     let Some(oauth) = config.flickr_oauth_info.as_ref().filter(|o| o.is_authorized()) else {
-        result.errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "Flickr"));
+        result.errors.push(crate::services::login_required("Flickr"));
         return result;
     };
 
@@ -740,11 +740,11 @@ pub fn photobucket_at(
 ) -> UploadResult {
     let mut result = UploadResult::default();
     let Some(oauth) = config.photobucket_oauth_info.as_ref().filter(|o| o.is_authorized()) else {
-        result.errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "Photobucket"));
+        result.errors.push(crate::services::login_required("Photobucket"));
         return result;
     };
     let Some(account) = config.photobucket_account_info.as_ref() else {
-        result.errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "Photobucket"));
+        result.errors.push(crate::services::login_required("Photobucket"));
         return result;
     };
 

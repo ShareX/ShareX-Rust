@@ -630,9 +630,54 @@ pub fn screen(base: f32, blend: f32) -> f32 {
     1.0 - (1.0 - b) * (1.0 - s)
 }
 
+/// `Environment.ExpandEnvironmentVariables`: each `%NAME%` of a variable that exists is replaced by its value; other
+/// text, and `%NAME%` of a variable that does not exist, is kept as it is (the closing `%` may open the next name).
+pub fn expand_environment(text: &str) -> String {
+    expand_environment_with(text, |name| if name.is_empty() || name.contains(['=', '\0']) { None } else { std::env::var(name).ok() })
+}
+
+pub fn expand_environment_with(text: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut last = 0;
+    while last < text.len() {
+        let from = last + text[last..].chars().next().map_or(1, char::len_utf8);
+        let Some(pos) = text[from..].find('%').map(|p| p + from) else { break };
+        if text.as_bytes()[last] == b'%' {
+            if let Some(value) = lookup(&text[last + 1..pos]) {
+                result.push_str(&value);
+                last = pos + 1;
+                continue;
+            }
+        }
+        result.push_str(&text[last..pos]);
+        last = pos;
+    }
+    result.push_str(&text[last.min(text.len())..]);
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn environment_variables_expand_like_dotnet() {
+        let lookup = |name: &str| match name {
+            "A" => Some("x".to_string()),
+            "PATHY" => Some(r"C:\p".to_string()),
+            _ => None,
+        };
+        let e = |s: &str| expand_environment_with(s, lookup);
+        assert_eq!(e("%A%"), "x");
+        assert_eq!(e("a%A%b%A%c"), "axbxc");
+        assert_eq!(e(r"%PATHY%\f.png"), r"C:\p\f.png");
+        assert_eq!(e("%NOPE%"), "%NOPE%");
+        assert_eq!(e("%NOPE%A%"), "%NOPEx", "the closing % of a missing name opens the next one");
+        assert_eq!(e("100%"), "100%");
+        assert_eq!(e("%%A%"), "%x", "checked against .NET");
+        assert_eq!(e("ü%A%ö"), "üxö");
+        assert_eq!(e("%width"), "%width");
+    }
 
     #[test]
     fn translucent_colours_read_back_as_skia_holds_them() {

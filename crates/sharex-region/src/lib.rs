@@ -25,7 +25,7 @@ use gpui::{
 use image::RgbaImage;
 use paint::{Frame, Mapping, Overlay};
 use selection::{CaptureRegion, MagnifierChange, PointD, RectD, RegionShape, ResizeNode};
-use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Modifiers, PressResult, Rgba8, ToolbarItemOptions};
+use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, PressResult, Rgba8, ToolbarItemOptions};
 use sharex_capture::{MonitorInfo, PixelRect, Screenshot, WindowInfo, WindowKind};
 use sharex_editor::annotation_canvas::{self, DoubleClick, HoverOutline};
 use sharex_editor::annotation_layers::{AnnotationLayers, EffectTextures, LayerTarget};
@@ -791,16 +791,12 @@ impl RegionCapture {
                             return;
                         }
                         Some(DoubleClick::PickEmoji(id)) => {
-                            self.editor.cancel_interaction();
-                            let changes = self.editor.select(Some(id));
-                            self.apply(changes, window, cx);
+                            annotation_canvas::select_for_double_click(self, id, window, cx);
                             self.open_emoji_picker(Some(id), window, cx);
                             return;
                         }
                         Some(DoubleClick::ReplaceImage(id)) => {
-                            self.editor.cancel_interaction();
-                            let changes = self.editor.select(Some(id));
-                            self.apply(changes, window, cx);
+                            annotation_canvas::select_for_double_click(self, id, window, cx);
                             annotation_canvas::replace_image_from_file(id, window, cx);
                             return;
                         }
@@ -809,7 +805,7 @@ impl RegionCapture {
                 }
                 let Some(map) = self.window_mapping(window) else { return };
                 let to_window = |p: sharex_annotate::Point| map.point((p.x as f64, p.y as f64));
-                if annotation_canvas::press(&mut self.editor, e.position, ip, modifiers(&e.modifiers), to_window) == Some(PressResult::None) {
+                if annotation_canvas::press(&mut self.editor, e.position, ip, annotation_canvas::modifiers(&e.modifiers), to_window) == Some(PressResult::None) {
                     self.apply(Changes::SELECTION, window, cx);
                 }
                 self.invalidate_layers();
@@ -877,7 +873,7 @@ impl RegionCapture {
 
         if !self.region_tool || self.color_pick.is_some() {
             if !self.region_tool && e.pressed_button == Some(MouseButton::Left) && self.color_pick.is_none() {
-                let changes = self.editor.drag(sharex_annotate::Point::new(p.0 as f32, p.1 as f32), modifiers(&e.modifiers));
+                let changes = self.editor.drag(sharex_annotate::Point::new(p.0 as f32, p.1 as f32), annotation_canvas::modifiers(&e.modifiers));
                 self.apply(changes, window, cx);
             }
             cx.notify();
@@ -997,7 +993,7 @@ impl RegionCapture {
         if !self.region_tool {
             match e.button {
                 MouseButton::Left => {
-                    let changes = self.editor.release(sharex_annotate::Point::new(p.0 as f32, p.1 as f32), modifiers(&e.modifiers));
+                    let changes = self.editor.release(sharex_annotate::Point::new(p.0 as f32, p.1 as f32), annotation_canvas::modifiers(&e.modifiers));
                     self.apply(changes | Changes::SELECTION, window, cx);
                     // A new text or speech balloon opens its text box in this window.
                     sharex_editor::text_box::sync_text_box(self, window, cx);
@@ -1456,10 +1452,6 @@ impl RegionCapture {
             cursor,
         })
     }
-}
-
-fn modifiers(m: &gpui::Modifiers) -> Modifiers {
-    Modifiers { shift: m.shift, control: m.control || m.platform, alt: m.alt }
 }
 
 impl ToolbarHost for RegionCapture {

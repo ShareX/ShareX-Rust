@@ -210,14 +210,7 @@ impl RecordingOptions {
 
     /// Validates all fields against the same invariants as `ShareX.ScreenRecordingLib.RecordingOptions.Validate`.
     pub fn validate(&self) -> Result<()> {
-        if self.output_path.as_os_str().is_empty()
-            || self
-                .output_path
-                .to_str()
-                .is_some_and(|s| s.trim().is_empty())
-        {
-            bail!("Output path cannot be empty.");
-        }
+        self.validate_output_path()?;
         if !self.is_gif() && !self.is_mp4() {
             bail!("Native recording writes H.264/AAC MP4 or adaptive GIF files.");
         }
@@ -233,9 +226,7 @@ impl RecordingOptions {
                 }
             }
         }
-        if !(1..=240).contains(&self.frames_per_second) {
-            bail!("FramesPerSecond must be between 1 and 240.");
-        }
+        self.validate_fps()?;
         if self.is_gif() && self.frames_per_second > 100 {
             bail!("GIF frames have a minimum duration of 10 ms (max 100 FPS).");
         }
@@ -264,6 +255,27 @@ impl RecordingOptions {
         }
         if !self.microphone_gain.is_finite() || !(0.0..=4.0).contains(&self.microphone_gain) {
             bail!("MicrophoneGain must be finite and between 0.0 and 4.0.");
+        }
+        Ok(())
+    }
+
+    /// The output path is set: not empty or only spaces.
+    pub(crate) fn validate_output_path(&self) -> Result<()> {
+        if self.output_path.as_os_str().is_empty()
+            || self
+                .output_path
+                .to_str()
+                .is_some_and(|s| s.trim().is_empty())
+        {
+            bail!("Output path cannot be empty.");
+        }
+        Ok(())
+    }
+
+    /// The frame rate is from 1 to 240.
+    pub(crate) fn validate_fps(&self) -> Result<()> {
+        if !(1..=240).contains(&self.frames_per_second) {
+            bail!("FramesPerSecond must be between 1 and 240.");
         }
         Ok(())
     }

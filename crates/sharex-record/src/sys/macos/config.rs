@@ -88,18 +88,6 @@ impl MacDisplayInfo {
         }
     }
 
-    /// Display rectangle in this display's own backing pixel scale.
-    pub fn bounds_pixels(&self) -> PixelRect {
-        let sx = self.scale_x();
-        let sy = self.scale_y();
-        PixelRect::new(
-            (self.bounds_points.x * sx).round() as i32,
-            (self.bounds_points.y * sy).round() as i32,
-            self.pixel_width,
-            self.pixel_height,
-        )
-    }
-
     /// Display rectangle on `sharex-capture`'s uniform macOS desktop pixel grid
     /// (`bounds_points * desktop_scale`, where `desktop_scale` is the largest monitor scale).
     pub(crate) fn bounds_desktop_pixels(&self, desktop_scale: f64) -> PixelRect {

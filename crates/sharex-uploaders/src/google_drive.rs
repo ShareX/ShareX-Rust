@@ -2,12 +2,11 @@
 
 use crate::config::{GoogleDriveSharedDrive, UploadersConfig};
 use crate::http::{self, Body, Job, Method};
-use crate::oauth::oauth2::{self, GOOGLE_TOKEN_ENDPOINT, OAuth2ClientConfig};
+use crate::oauth::oauth2::{self, OAuth2ClientConfig};
 use crate::oauth::{OAuth2Info, google_oauth2_config};
 use crate::result::UploadResult;
 use crate::url;
 use serde::{Deserialize, Serialize};
-use sharex_l10n::{tr, uploaders as s};
 use std::sync::Arc;
 
 pub const API_BASE: &str = "https://www.googleapis.com";
@@ -16,17 +15,6 @@ pub const SCOPE: &str = "https://www.googleapis.com/auth/drive.file https://www.
 /// Returns the standard Google OAuth 2.0 client configuration for Google Drive.
 pub fn oauth2_config() -> OAuth2ClientConfig {
     google_oauth2_config(SCOPE)
-}
-
-fn oauth2_config_for(api_base: &str) -> OAuth2ClientConfig {
-    let mut cfg = oauth2_config();
-    if api_base != API_BASE {
-        cfg.token_endpoint = format!("{}/token", api_base.trim_end_matches('/'));
-        cfg.user_info_endpoint = Some(format!("{}/oauth2/v3/userinfo", api_base.trim_end_matches('/')));
-    } else {
-        cfg.token_endpoint = GOOGLE_TOKEN_ENDPOINT.into();
-    }
-    cfg
 }
 
 /// `GoogleDrivePermissionRole`.
@@ -133,22 +121,6 @@ pub fn direct_link_url(web_content_link: &str) -> String {
     url::with_query(left_part, &kept)
 }
 
-fn check_auth(
-    job: &Job,
-    errors: &mut Vec<String>,
-    auth: Option<&mut OAuth2Info>,
-    oauth_cfg: &OAuth2ClientConfig,
-) -> Option<(String, String)> {
-    let Some(info) = auth else {
-        errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "Google Drive"));
-        return None;
-    };
-    if !oauth2::ensure_authorized(job, errors, info, oauth_cfg, Some("Google Drive")) {
-        return None;
-    }
-    info.bearer_header()
-}
-
 /// Grants permissions on a Google Drive file (`GoogleDrive.SetPermissionsAsync`).
 pub fn set_permissions(
     job: &Job,
@@ -174,8 +146,8 @@ pub fn set_permissions_at(
     allow_file_discovery: bool,
     api_base: &str,
 ) -> bool {
-    let oauth_cfg = oauth2_config_for(api_base);
-    let Some(bearer) = check_auth(job, errors, Some(auth), &oauth_cfg) else {
+    let oauth_cfg = oauth2::google_oauth2_config_at(SCOPE, api_base);
+    let Some(bearer) = oauth2::authorized_bearer(job, errors, Some(auth), &oauth_cfg, "Google Drive") else {
         return false;
     };
     let endpoint = format!(
@@ -216,8 +188,8 @@ pub fn get_folders_at(
     writer: bool,
     api_base: &str,
 ) -> Option<Vec<GoogleDriveFile>> {
-    let oauth_cfg = oauth2_config_for(api_base);
-    let bearer = check_auth(job, errors, Some(auth), &oauth_cfg)?;
+    let oauth_cfg = oauth2::google_oauth2_config_at(SCOPE, api_base);
+    let bearer = oauth2::authorized_bearer(job, errors, Some(auth), &oauth_cfg, "Google Drive")?;
 
     let mut query = String::from("mimeType = 'application/vnd.google-apps.folder'");
     if !trashed {
@@ -270,8 +242,8 @@ pub fn get_drives_at(
     auth: &mut OAuth2Info,
     api_base: &str,
 ) -> Option<Vec<GoogleDriveSharedDrive>> {
-    let oauth_cfg = oauth2_config_for(api_base);
-    let bearer = check_auth(job, errors, Some(auth), &oauth_cfg)?;
+    let oauth_cfg = oauth2::google_oauth2_config_at(SCOPE, api_base);
+    let bearer = oauth2::authorized_bearer(job, errors, Some(auth), &oauth_cfg, "Google Drive")?;
 
     let endpoint = format!("{}/drive/v3/drives", api_base.trim_end_matches('/'));
     let mut drives = Vec::new();
@@ -322,7 +294,7 @@ pub fn upload_at(
     file_name: &str,
     api_base: &str,
 ) -> UploadResult {
-    let oauth_cfg = oauth2_config_for(api_base);
+    let oauth_cfg = oauth2::google_oauth2_config_at(SCOPE, api_base);
     upload_with_oauth_at(job, config, auth, &oauth_cfg, data, file_name, api_base)
 }
 
@@ -337,7 +309,7 @@ pub fn upload_with_oauth_at(
     api_base: &str,
 ) -> UploadResult {
     let mut result = UploadResult::default();
-    let Some(bearer) = check_auth(job, &mut result.errors, auth.as_deref_mut(), oauth_cfg) else {
+    let Some(bearer) = oauth2::authorized_bearer(job, &mut result.errors, auth.as_deref_mut(), oauth_cfg, "Google Drive") else {
         return result;
     };
 

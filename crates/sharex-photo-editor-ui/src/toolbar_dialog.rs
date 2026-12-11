@@ -215,7 +215,7 @@ impl Render for ToolbarView {
 impl PhotoEditorWindow {
     /// Edit > Toolbar... (`ToolbarCustomizeDialog.ShowAsync`).
     pub(crate) fn customize_toolbar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let Some(handle) = PhotoEditorWindow::handle(window) else { return };
         // The tools as the toolbar has them now (a manager is made on first use).
         self.with_tools(window, cx, |_, _| {});
         let Some(manager) = self.tools_manager() else { return };

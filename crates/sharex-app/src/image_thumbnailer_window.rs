@@ -6,13 +6,14 @@
 //! which legacy's two windows also share. Its image list is its own: unlike the resizer, which selects the first image for its preview,
 //! the thumbnailer has no preview and leaves the selection alone when images are added, and clears it on Remove.
 
+use crate::image_resizer_window::ListKey;
 use sharex_ui::fonts::TextFont as _;
 use crate::tool_style::{path_text, section_heading, tool_panel};
-use crate::image_resizer_window::{cut_label, drop_hint, image_count_text, is_nav_modifiers, is_select_all_key, parse_dimension, row_label};
+use crate::image_resizer_window::{cut_label, drop_hint, image_count_text, parse_dimension, row_label};
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     div, prelude::FluentBuilder, px, relative, size, App, AppContext, ClickEvent, Context, Entity, ExternalPaths,
-    FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Modifiers, ParentElement, Render,
+    FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window, WindowBounds,
     WindowOptions,
 };
@@ -58,6 +59,18 @@ pub struct ThumbnailList {
     anchor: Option<usize>,
     /// The most recently moved-to or selected row, used as the active end of keyboard navigation.
     active: Option<usize>,
+}
+
+impl crate::image_resizer_window::SelectionList for ThumbnailList {
+    fn step(&mut self, delta: i64, extend: bool) {
+        self.move_selection(delta, extend);
+    }
+    fn to_edge(&mut self, last: bool, extend: bool) {
+        self.select_to_edge(last, extend);
+    }
+    fn all(&mut self) {
+        self.select_all();
+    }
 }
 
 impl ThumbnailList {
@@ -427,19 +440,10 @@ impl ImageThumbnailerWindow {
     }
 
     fn on_list_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let m = e.keystroke.modifiers;
-        let key = e.keystroke.key.as_str();
-        if is_select_all_key(key, m, Modifiers::secondary_key(cx)) {
-            self.update_selection(ThumbnailList::select_all, cx);
-        } else if is_nav_modifiers(m) {
-            let before = self.list.active_row();
-            match key {
-                "up" => self.update_selection(|list| list.move_selection(-1, m.shift), cx),
-                "down" => self.update_selection(|list| list.move_selection(1, m.shift), cx),
-                "home" => self.update_selection(|list| list.select_to_edge(false, m.shift), cx),
-                "end" => self.update_selection(|list| list.select_to_edge(true, m.shift), cx),
-                _ => return,
-            }
+        let Some(key) = ListKey::of(e, cx) else { return };
+        let before = self.list.active_row();
+        self.update_selection(|list| key.apply(list), cx);
+        if key.moves() {
             if let Some(row) = self.list.active_row() {
                 self.list_scroll.scroll_to_item(row);
             }
@@ -447,8 +451,6 @@ impl ImageThumbnailerWindow {
             if self.list.active_row() != before {
                 sharex_ui::focus::moved_without_adorner(window, cx);
             }
-        } else {
-            return;
         }
         cx.stop_propagation();
     }

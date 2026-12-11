@@ -6,14 +6,15 @@
 //! The options are the task's `ToolsSettings.ImageCombinerOptions` and are saved as they change, as the view model
 //! writes them back to the shared options object.
 
+use crate::image_resizer_window::ListKey;
 use sharex_ui::fonts::TextFont as _;
 use crate::tool_style::{section_heading, tool_panel};
-use crate::image_resizer_window::{cut_label, drop_hint, is_nav_modifiers, is_select_all_key, ImageList};
+use crate::image_resizer_window::{cut_label, drop_hint, ImageList};
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, size, App, AppContext, Bounds, ClickEvent, Context, Corners,
-    Entity, ExternalPaths, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Modifiers,
+    Entity, ExternalPaths, FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Pixels, Render, RenderImage, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
@@ -369,27 +370,17 @@ impl ImageCombinerWindow {
     }
 
     fn on_list_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let m = e.keystroke.modifiers;
-        let key = e.keystroke.key.as_str();
-        if is_select_all_key(key, m, Modifiers::secondary_key(cx)) {
-            self.update_selection(ImageList::select_all, cx);
-        } else if is_nav_modifiers(m) {
-            let before = self.list.active_row();
-            match key {
-                "up" => self.update_selection(|list| list.move_selection(-1, m.shift), cx),
-                "down" => self.update_selection(|list| list.move_selection(1, m.shift), cx),
-                "home" => self.update_selection(|list| list.select_to_edge(false, m.shift), cx),
-                "end" => self.update_selection(|list| list.select_to_edge(true, m.shift), cx),
-                _ => return,
-            }
+        let Some(key) = ListKey::of(e, cx) else { return };
+        let before = self.list.active_row();
+        self.update_selection(|list| key.apply(list), cx);
+        if key.moves() {
             if let Some(row) = self.list.active_row() {
                 self.list_scroll.scroll_to_item(row);
             }
+            // `ListBox` moves the focus to the next item with the arrow keys, without the focus adorner (`Focus()`).
             if self.list.active_row() != before {
                 sharex_ui::focus::moved_without_adorner(window, cx);
             }
-        } else {
-            return;
         }
         cx.stop_propagation();
     }

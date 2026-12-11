@@ -21,11 +21,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use cosmic_text::ttf_parser::{Face, GlyphId, OutlineBuilder};
+use cosmic_text::ttf_parser::{Face, GlyphId};
 use tiny_skia::{FillRule, PathBuilder, PixmapMut, Transform};
 
 use crate::color::Color;
-use crate::font::{Font, Hinting, embolden};
+use crate::font::{Font, Hinting, MapSink, embolden};
 use crate::geometry::{Matrix, Point};
 use crate::sys::{self, ColorLayer, GlyphFace, GlyphImage, OutlineVerb, StrikeSpec, SystemMetrics, SystemStrike};
 
@@ -1007,7 +1007,15 @@ impl Strike {
             None => {
                 let mut pb = PathBuilder::new();
                 let size = self.cached.system.render_size();
-                let mut sink = XformSink { pb: &mut pb, scale: size / face.units_per_em() as f32, m: self.xform, dx: sub.0, dy: sub.1 };
+                let (scale, m) = (size / face.units_per_em() as f32, self.xform);
+                // Font units (y up) to device pixels: scaled to the render size with y down, through `fSkXform`,
+                // then moved by the subpixel step, as DirectWrite's `GetGlyphRunOutline`,
+                // `path->transform(fSkXform)` and `path.offset` build it.
+                let p = |x: f32, y: f32| {
+                    let (px, py) = (x * scale, -y * scale);
+                    (m[0] * px + m[2] * py + sub.0, m[1] * px + m[3] * py + sub.1)
+                };
+                let mut sink = MapSink { pb: &mut pb, p };
                 face.outline_glyph(glyph, &mut sink);
                 pb.finish()?
             }
@@ -1022,10 +1030,7 @@ impl Strike {
         if right <= left || bottom <= top {
             return None;
         }
-        // `internalMakeGlyph` empties bounds that don't fit 16 bits, and `imageSize` gives no image to a glyph 8192 or
-        // more wide (`kMaxGlyphWidth`).
-        let fits = |v: i32| i16::try_from(v).is_ok();
-        if !(fits(left) && fits(top) && fits(right) && fits(bottom)) || right - left >= 1 << 13 {
+        if !glyph_image_fits(left, top, right, bottom) {
             return None;
         }
         let (width, height) = ((right - left) as u32, (bottom - top) as u32);
@@ -1089,52 +1094,11 @@ pub(crate) fn givens_scales(a: &[f32; 9]) -> (f32, f32) {
     (ga[0], ga[4])
 }
 
-/// Glyph outline points (font units, y up) to device pixels: scaled to the render size with y down, through
-/// `fSkXform`, then moved by the subpixel step, as DirectWrite's `GetGlyphRunOutline`, `path->transform(fSkXform)`
-/// and `path.offset` build it.
-struct XformSink<'a> {
-    pb: &'a mut PathBuilder,
-    scale: f32,
-    m: [f32; 4],
-    dx: f32,
-    dy: f32,
-}
-
-impl XformSink<'_> {
-    fn p(&self, x: f32, y: f32) -> (f32, f32) {
-        let (px, py) = (x * self.scale, -y * self.scale);
-        let m = &self.m;
-        (m[0] * px + m[2] * py + self.dx, m[1] * px + m[3] * py + self.dy)
-    }
-}
-
-impl OutlineBuilder for XformSink<'_> {
-    fn move_to(&mut self, x: f32, y: f32) {
-        let (x, y) = self.p(x, y);
-        self.pb.move_to(x, y);
-    }
-
-    fn line_to(&mut self, x: f32, y: f32) {
-        let (x, y) = self.p(x, y);
-        self.pb.line_to(x, y);
-    }
-
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        let (ax, ay) = self.p(x1, y1);
-        let (x, y) = self.p(x, y);
-        self.pb.quad_to(ax, ay, x, y);
-    }
-
-    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        let (ax, ay) = self.p(x1, y1);
-        let (bx, by) = self.p(x2, y2);
-        let (x, y) = self.p(x, y);
-        self.pb.cubic_to(ax, ay, bx, by, x, y);
-    }
-
-    fn close(&mut self) {
-        self.pb.close();
-    }
+/// Whether a glyph's rounded-out device bounds get an image: `internalMakeGlyph` empties bounds that don't fit 16
+/// bits, and `imageSize` gives no image to a glyph 8192 or more wide (`kMaxGlyphWidth`).
+pub(crate) fn glyph_image_fits(left: i32, top: i32, right: i32, bottom: i32) -> bool {
+    let fits = |v: i32| i16::try_from(v).is_ok();
+    fits(left) && fits(top) && fits(right) && fits(bottom) && right - left < 1 << 13
 }
 
 /// The mask pre-blend table for a text colour (`SkScalerContext::GetMaskPreBlend` with Skia's defaults: contrast

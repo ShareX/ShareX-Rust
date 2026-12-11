@@ -1483,7 +1483,7 @@ pub(crate) fn filter_for(settings: &AdjustmentSettings) -> crate::preview_sessio
 impl PhotoEditorWindow {
     /// Image > Adjustments > a kind with a dialog (`AdjustmentDialogAsync`).
     pub(crate) fn adjustment_dialog(&mut self, kind: AdjustmentKind, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let Some(handle) = PhotoEditorWindow::handle(window) else { return };
         let Some(doc) = self.active_doc() else { return };
         let name = kind.name().to_string();
         let match_color = if kind == AdjustmentKind::MatchColor { self.match_context(false) } else { None };
@@ -1504,7 +1504,7 @@ impl PhotoEditorWindow {
             host.source = Some(Rc::new(smart.source.pixmap().clone()));
             let (for_form, host2) = (settings.clone(), host.clone());
             // The smart object the dialog was opened on (C#'s captured `smart`), whichever document is active at OK.
-            let (doc_id, layer_id) = (self.active.map(|i| self.docs[i].id), layer.map(|l| l.id()));
+            let (doc_id, layer_id) = (self.active_doc_id(), layer.map(|l| l.id()));
             crate::dialogs::show(
                 handle.into(),
                 name.clone(),

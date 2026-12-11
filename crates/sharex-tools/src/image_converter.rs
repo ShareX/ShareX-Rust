@@ -41,6 +41,8 @@ use std::fs;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 
+use crate::image_resizer::{create_parent_folder, unpremultiply};
+
 mod jpeg;
 
 /// The largest dimension a preview may have (`ImageConverterService.MaxPreviewDimension`).
@@ -410,16 +412,7 @@ impl Default for ConvertOptions {
 /// [`MAX_PREVIEW_DIMENSION`], keeping the aspect ratio, with each side at least 1 pixel. Halves round
 /// to the even side, like C#'s `Math.Round`.
 pub fn preview_size(width: u32, height: u32) -> (u32, u32) {
-    let largest_dimension = width.max(height);
-    if largest_dimension <= MAX_PREVIEW_DIMENSION {
-        return (width, height);
-    }
-
-    let scale = f64::from(MAX_PREVIEW_DIMENSION) / f64::from(largest_dimension);
-    (
-        round_to_even(f64::from(width) * scale).max(1) as u32,
-        round_to_even(f64::from(height) * scale).max(1) as u32,
-    )
+    crate::image_resizer::preview_size(width, height)
 }
 
 /// The result of [`create_preview`] (`ImageConverterPreview`): the encoded bytes and the source
@@ -521,28 +514,21 @@ pub fn can_convert(has_images: bool, output_folder: &Path, output_file_name: &st
 /// `HelpersOptions.RotateImageByExifOrientationData` (on by default) is on. Returns nothing when the file
 /// cannot be decoded, like the null of the legacy code.
 pub fn load_image(file_path: &Path) -> Option<RgbaImage> {
-    sharex_imaging::load_image(file_path).ok()
+    crate::image_resizer::load_image(file_path)
 }
 
 /// `ConvertImages`' name building: replace every [`FILE_NAME_TOKEN`] in the template with the source
 /// image's name without its extension, case-sensitively, like `string.Replace(...,
 /// StringComparison.Ordinal)`.
 pub fn output_file_name(file_name_template: &str, source_name: &str) -> String {
-    file_name_template.replace(FILE_NAME_TOKEN, source_name)
+    crate::image_resizer::output_file_name(file_name_template, source_name)
 }
 
 /// `Path.GetFileNameWithoutExtension` for the token: the final component of `file_path`, cut at its
 /// last dot. A name that is only an extension (".gitignore") has an empty stem, and a trailing dot is
 /// dropped ("photo." is "photo"), exactly like the C# helper; a name with no dot is itself.
 pub fn source_stem(file_path: &Path) -> String {
-    let name = file_path
-        .file_name() // `Path.GetFileName`: the part after the last separator.
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    match name.rfind('.') {
-        Some(dot) => name[..dot].to_string(),
-        None => name,
-    }
+    crate::image_resizer::source_stem(file_path)
 }
 
 /// The output path for one image (`ConvertImages`): the folder joined with the filled-in template,
@@ -556,20 +542,13 @@ pub fn build_output_path(
     source_name: &str,
     format: ImageConverterOutputFormat,
 ) -> PathBuf {
-    let name = output_file_name(file_name_template, source_name);
-    // Path.Combine: an empty second part leaves the folder itself.
-    let combined = if name.is_empty() {
-        output_folder.to_path_buf()
-    } else {
-        output_folder.join(name)
-    };
-    change_extension(&combined, format.extension())
+    crate::image_resizer::output_path(output_folder, file_name_template, source_name, format.extension())
 }
 
 /// The output folder rule of `AddFiles`: when the folder is still empty it becomes the folder of the
 /// first added image, so output lands beside its sources.
 pub fn default_output_folder(first_image: &Path) -> &Path {
-    first_image.parent().unwrap_or(Path::new(""))
+    crate::image_resizer::default_output_folder(first_image)
 }
 
 /// Encodes `image` with `options` into memory: the converter's encoder for the capture pipeline's
@@ -777,27 +756,7 @@ fn has_transparency(image: &RgbaImage) -> bool {
 /// opaque colour gives an opaque result, and an opaque source is kept as it is.
 fn flatten_background(source: &RgbaImage, color: Rgba<u8>) -> RgbaImage {
     // Legacy builds the background with `new SKColor(r, g, b)`: it is always opaque, whatever alpha the window colour has.
-    let color = Rgba([color.0[0], color.0[1], color.0[2], 255]);
-    let mut output = RgbaImage::new(source.width(), source.height());
-    for (destination, source) in output.pixels_mut().zip(source.pixels()) {
-        let source_alpha = u32::from(source.0[3]);
-        let inverse_alpha = 255 - source_alpha;
-        let color_alpha = u32::from(color.0[3]);
-
-        // The result alpha, scaled by 255 so the channels can share its denominator.
-        let alpha = source_alpha * 255 + color_alpha * inverse_alpha;
-        destination.0[3] = ((alpha + 127) / 255).min(255) as u8;
-        if alpha == 0 {
-            continue; // Transparent over transparent: the blank pixel is the result.
-        }
-
-        for channel in 0..3 {
-            let blended = u32::from(source.0[channel]) * source_alpha * 255
-                + u32::from(color.0[channel]) * color_alpha * inverse_alpha;
-            destination.0[channel] = ((blended + alpha / 2) / alpha).min(255) as u8;
-        }
-    }
-    output
+    crate::image_resizer::fill_background(source, Rgba([color.0[0], color.0[1], color.0[2], 255]))
 }
 
 /// `ImageConverterService.CreatePreviewBitmap`: the source stretched over `width` x `height` with the
@@ -882,77 +841,6 @@ fn catmull_rom_kernel(x: f32) -> f32 {
         -0.5 * a.powi(3) + 2.5 * a.powi(2) - 4.0 * a + 2.0
     } else {
         0.0
-    }
-}
-
-/// The straight-alpha pixel for a premultiplied `[colour * alpha, ..., alpha]` accumulator. A zero alpha
-/// byte carries no colour: legacy stores premultiplied bytes, and unpremultiplying one that is fully
-/// transparent gives black.
-fn unpremultiply(accumulator: &[f32; 4]) -> Rgba<u8> {
-    let alpha = accumulator[3].round().clamp(0.0, 255.0);
-    if alpha <= 0.0 {
-        return Rgba([0, 0, 0, 0]);
-    }
-    let mut pixel = [0_u8; 4];
-    for channel in 0..3 {
-        pixel[channel] = (accumulator[channel] / accumulator[3])
-            .round()
-            .clamp(0.0, 255.0) as u8;
-    }
-    pixel[3] = alpha as u8;
-    Rgba(pixel)
-}
-
-/// `Path.ChangeExtension`: cut the path at the last dot of its final component, even when that dot is
-/// the component's first or last character, then append the extension with its dot. A final component
-/// without a dot gains the extension; the backwards scan stops at the first separator, so a folder's
-/// own dots are never touched; an empty path stays empty, as the C# helper's early return.
-fn change_extension(path: &Path, extension: &str) -> PathBuf {
-    let text = path.to_string_lossy();
-    if text.is_empty() {
-        return PathBuf::new();
-    }
-
-    let mut cut = text.len();
-    for (index, character) in text.char_indices().rev() {
-        if std::path::is_separator(character) {
-            break;
-        }
-        if character == '.' {
-            cut = index;
-            break;
-        }
-    }
-
-    let mut changed = text[..cut].to_string();
-    if !extension.starts_with('.') {
-        changed.push('.');
-    }
-    changed.push_str(extension);
-    PathBuf::from(changed)
-}
-
-/// `FileHelpers.CreateDirectoryFromFilePath`: create the folder of `file_path` if it is missing. A file
-/// with no folder (a bare name) is left alone, like the empty-directory guard of the legacy helper.
-fn create_parent_folder(file_path: &Path) -> Result<()> {
-    if let Some(parent) = file_path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-    {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create the output folder {}", parent.display()))?;
-    }
-    Ok(())
-}
-
-/// C#'s `Math.Round(double)`: round to the nearest integer, halves to the nearest even integer.
-fn round_to_even(value: f64) -> i64 {
-    let floor = value.floor();
-    let fraction = value - floor;
-    if fraction > 0.5 || (fraction == 0.5 && floor as i64 % 2 != 0) {
-        floor as i64 + 1
-    } else {
-        floor as i64
     }
 }
 
@@ -2318,6 +2206,7 @@ pub(crate) mod gif {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{solid, temp_folder};
     use image::{ColorType, GenericImageView};
     use std::collections::HashSet;
 
@@ -2326,10 +2215,6 @@ mod tests {
     const GREEN: Rgba<u8> = Rgba([0, 255, 0, 255]);
     const WHITE: Rgba<u8> = Rgba([255, 255, 255, 255]);
     const TRANSPARENT: Rgba<u8> = Rgba([0, 0, 0, 0]);
-
-    fn solid(width: u32, height: u32, color: Rgba<u8>) -> RgbaImage {
-        RgbaImage::from_pixel(width, height, color)
-    }
 
     fn options(format: ImageConverterOutputFormat) -> ConvertOptions {
         ConvertOptions {
@@ -2344,16 +2229,6 @@ mod tests {
             gif_quality: quality,
             ..ConvertOptions::default()
         }
-    }
-
-    fn temp_folder(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!(
-            "sharex-tools-image-converter-test-{}-{name}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&folder);
-        fs::create_dir_all(&folder).expect("create the test folder");
-        folder
     }
 
     fn encode_to_cursor(image: &RgbaImage, options: &ConvertOptions) -> Vec<u8> {
@@ -2487,35 +2362,6 @@ mod tests {
     }
 
     #[test]
-    fn output_file_name_replaces_every_token() {
-        assert_eq!(DEFAULT_OUTPUT_FILE_NAME, "$filename_converted");
-        assert_eq!(
-            output_file_name("$filename_converted", "photo"),
-            "photo_converted"
-        );
-        assert_eq!(output_file_name("$filename-$filename", "x"), "x-x");
-        // Ordinal and case-sensitive: $FILENAME is not the token.
-        assert_eq!(
-            output_file_name("$FILENAME_converted", "photo"),
-            "$FILENAME_converted"
-        );
-    }
-
-    #[test]
-    fn source_stem_cuts_the_last_component_at_its_last_dot() {
-        assert_eq!(source_stem(Path::new("/photos/Photo.png")), "Photo");
-        assert_eq!(
-            source_stem(Path::new("/photos/archive.tar.gz")),
-            "archive.tar"
-        );
-        assert_eq!(source_stem(Path::new("/photos/README")), "README");
-        // Path.GetFileNameWithoutExtension treats a name that is only an extension as an empty stem,
-        // and a trailing dot as the extension boundary.
-        assert_eq!(source_stem(Path::new("/photos/.gitignore")), "");
-        assert_eq!(source_stem(Path::new("/photos/photo.")), "photo");
-    }
-
-    #[test]
     fn build_output_path_forces_the_format_extension() {
         // The default template: the extension is added.
         let path = build_output_path(
@@ -2604,18 +2450,8 @@ mod tests {
     }
 
     #[test]
-    fn default_output_folder_is_the_folder_of_the_first_image() {
-        assert_eq!(
-            default_output_folder(Path::new("/photos/2026/a.png")),
-            Path::new("/photos/2026")
-        );
-        // A bare file name gives the empty folder, like Path.GetDirectoryName.
-        assert_eq!(default_output_folder(Path::new("a.png")), Path::new(""));
-    }
-
-    #[test]
     fn can_convert_needs_images_folder_and_name() {
-        let folder = temp_folder("can-convert");
+        let folder = temp_folder("image-converter", "can-convert");
         assert!(can_convert(true, &folder, DEFAULT_OUTPUT_FILE_NAME));
         assert!(!can_convert(false, &folder, DEFAULT_OUTPUT_FILE_NAME));
         assert!(!can_convert(true, &folder, "  "));
@@ -2627,20 +2463,8 @@ mod tests {
     }
 
     #[test]
-    fn preview_size_caps_the_largest_dimension() {
-        assert_eq!(preview_size(800, 600), (800, 600)); // Under the cap.
-        assert_eq!(preview_size(1600, 900), (1600, 900)); // Exactly at the cap.
-        assert_eq!(preview_size(1920, 1080), (1600, 900));
-        assert_eq!(preview_size(1080, 1920), (900, 1600));
-        assert_eq!(preview_size(3200, 2000), (1600, 1000));
-        // Halves round to the even side, like C# Math.Round, and a side never falls below 1.
-        assert_eq!(preview_size(5, 3200), (2, 1600)); // 2.5 rounds to 2.
-        assert_eq!(preview_size(1, 4000), (1, 1600)); // 0.4 would round to 0.
-    }
-
-    #[test]
     fn create_preview_encodes_the_capped_size_and_reports_source_dimensions() {
-        let folder = temp_folder("preview");
+        let folder = temp_folder("image-converter", "preview");
         let source_path = folder.join("big.png");
         solid(3200, 2000, RED)
             .save(&source_path)
@@ -2660,7 +2484,7 @@ mod tests {
         // keeps them, so every pixel comes back as it went in. Semi-transparent pixels survive the
         // premultiply-and-back round trip exactly; a colour hidden under zero alpha does not, so the
         // faint pixels here keep a mid alpha.
-        let folder = temp_folder("preview-copy");
+        let folder = temp_folder("image-converter", "preview-copy");
         let mut source = RgbaImage::new(8, 8);
         for y in 0..8u32 {
             for x in 0..8u32 {
@@ -2692,7 +2516,7 @@ mod tests {
 
     #[test]
     fn create_preview_of_an_undecodable_file_is_empty() {
-        let folder = temp_folder("preview-broken");
+        let folder = temp_folder("image-converter", "preview-broken");
         let broken = folder.join("broken.png");
         fs::write(&broken, b"not an image").unwrap();
 
@@ -2703,7 +2527,7 @@ mod tests {
 
     #[test]
     fn convert_images_writes_the_pattern_into_the_same_folder() {
-        let folder = temp_folder("convert");
+        let folder = temp_folder("image-converter", "convert");
         let first = folder.join("alpha.png");
         let second = folder.join("beta.png");
         solid(60, 30, RED)
@@ -2749,7 +2573,7 @@ mod tests {
     fn convert_images_overwrites_an_existing_output() {
         // Legacy opens the output with FileMode.Create, so an existing file is replaced, never given
         // a unique name.
-        let folder = temp_folder("overwrite");
+        let folder = temp_folder("image-converter", "overwrite");
         let source = folder.join("alpha.png");
         solid(4, 4, RED)
             .save(&source)
@@ -2775,7 +2599,7 @@ mod tests {
         // the batch stops there, with the files before it written and the ones after it untouched,
         // and no empty output left behind for the failing image, because legacy encodes to memory
         // before opening the file.
-        let folder = temp_folder("first-error");
+        let folder = temp_folder("image-converter", "first-error");
         let good = folder.join("a.png");
         solid(2, 2, RED).save(&good).expect("save the source image");
         let wide = folder.join("wide.png");
@@ -2804,7 +2628,7 @@ mod tests {
 
     #[test]
     fn save_writes_png_bit_depths() {
-        let folder = temp_folder("png-depths");
+        let folder = temp_folder("image-converter", "png-depths");
         // A fit-like image with transparent margins, as the resizer's output would have.
         let mut source = RgbaImage::new(2, 2);
         source.put_pixel(0, 0, TRANSPARENT);
@@ -2907,7 +2731,7 @@ mod tests {
 
     #[test]
     fn save_accepts_every_png_filter_and_level() {
-        let folder = temp_folder("png-filters");
+        let folder = temp_folder("image-converter", "png-filters");
         let image = solid(20, 10, RED);
         for filter in [
             PngFilter::AllFilters,
@@ -2950,7 +2774,7 @@ mod tests {
 
     #[test]
     fn save_writes_jpeg_flattened_onto_the_background() {
-        let folder = temp_folder("jpeg");
+        let folder = temp_folder("image-converter", "jpeg");
         // Transparent margins, so the flatten is visible: a 2x2 with red in the bottom row.
         let mut source = RgbaImage::new(2, 2);
         source.put_pixel(0, 1, RED);
@@ -2978,7 +2802,7 @@ mod tests {
 
     #[test]
     fn save_writes_lossless_and_lossy_webp() {
-        let folder = temp_folder("webp");
+        let folder = temp_folder("image-converter", "webp");
         let mut source = RgbaImage::new(3, 2);
         source.put_pixel(0, 0, RED);
         source.put_pixel(1, 0, Rgba([0, 255, 0, 128])); // Semi-transparent green.
@@ -3035,7 +2859,7 @@ mod tests {
     /// `SKJpegEncoderDownsample`: 4:2:0 (the default), 4:2:2 and 4:4:4 are written as chosen (#157).
     #[test]
     fn save_writes_jpeg_with_the_chosen_subsampling() {
-        let folder = temp_folder("jpeg-subsampling");
+        let folder = temp_folder("image-converter", "jpeg-subsampling");
         let image = RgbaImage::from_fn(32, 32, |x, y| Rgba([(x * 8) as u8, (y * 8) as u8, 128, 255]));
         let mut settings = options(ImageConverterOutputFormat::Jpeg);
         let mut sizes = Vec::new();
@@ -3053,7 +2877,7 @@ mod tests {
 
     #[test]
     fn save_writes_bmp_bit_depths() {
-        let folder = temp_folder("bmp");
+        let folder = temp_folder("image-converter", "bmp");
         let red = solid(1, 1, RED);
 
         // 24-bit: BITMAPINFOHEADER (40 bytes), bottom-up BGR rows padded to 4 bytes.

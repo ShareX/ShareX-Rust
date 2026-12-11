@@ -206,39 +206,20 @@ fn open_capturer(options: &RecordingOptions) -> Result<(ActiveCapturer, u32, u32
     for backend in ladder {
         match backend {
             Backend::ExtImageCopyCapture => {
-                if matches!(options.target, RecordingTarget::Window(_)) {
-                    errors.push("ext-image-copy-capture: window target requires portal stream".into());
-                    continue;
-                }
-                match WaylandScreencopyCapturer::open(
+                if let Some(opened) = try_direct(
                     DirectWaylandProtocol::ExtImageCopyCapture,
-                    options.include_cursor,
+                    "ext-image-copy-capture",
+                    options,
+                    &mut errors,
                 ) {
-                    Ok(cap) => {
-                        let RecordingTarget::Region(r) = options.target else {
-                            unreachable!();
-                        };
-                        return Ok((ActiveCapturer::WaylandDirect(cap), r.width, r.height));
-                    }
-                    Err(err) => errors.push(format!("ext-image-copy-capture: {err:#}")),
+                    return Ok(opened);
                 }
             }
             Backend::WlrScreencopy => {
-                if matches!(options.target, RecordingTarget::Window(_)) {
-                    errors.push("wlr-screencopy: window target requires portal stream".into());
-                    continue;
-                }
-                match WaylandScreencopyCapturer::open(
-                    DirectWaylandProtocol::WlrScreencopy,
-                    options.include_cursor,
-                ) {
-                    Ok(cap) => {
-                        let RecordingTarget::Region(r) = options.target else {
-                            unreachable!();
-                        };
-                        return Ok((ActiveCapturer::WaylandDirect(cap), r.width, r.height));
-                    }
-                    Err(err) => errors.push(format!("wlr-screencopy: {err:#}")),
+                if let Some(opened) =
+                    try_direct(DirectWaylandProtocol::WlrScreencopy, "wlr-screencopy", options, &mut errors)
+                {
+                    return Ok(opened);
                 }
             }
             Backend::PortalScreenCast => {
@@ -293,6 +274,27 @@ fn open_capturer(options: &RecordingOptions) -> Result<(ActiveCapturer, u32, u32
         errors.join("; ")
     };
     bail!("Failed to open any native Linux capture backend ({detail}).")
+}
+
+/// A direct Wayland capture through `protocol` (named `label` in `errors`), with the region's size. Only a region
+/// can be captured this way; a window needs the portal's stream.
+fn try_direct(
+    protocol: DirectWaylandProtocol,
+    label: &str,
+    options: &RecordingOptions,
+    errors: &mut Vec<String>,
+) -> Option<(ActiveCapturer, u32, u32)> {
+    let RecordingTarget::Region(r) = options.target else {
+        errors.push(format!("{label}: window target requires portal stream"));
+        return None;
+    };
+    match WaylandScreencopyCapturer::open(protocol, options.include_cursor) {
+        Ok(cap) => Some((ActiveCapturer::WaylandDirect(cap), r.width, r.height)),
+        Err(err) => {
+            errors.push(format!("{label}: {err:#}"));
+            None
+        }
+    }
 }
 
 /// FFmpeg mode's frames, from the same capture ladder the native recorder uses.

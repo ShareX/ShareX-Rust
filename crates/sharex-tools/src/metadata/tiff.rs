@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{Collector, V, ascii, decode_text, fmt, hex_upper, latin1, n0, utf16};
+use super::{Collector, V, ascii, be16, be32, decode_text, fmt, hex_upper, latin1, n0, utf16};
 
 const MAXIMUM_TIFF_READ_SIZE: u64 = 256 * 1024 * 1024;
 
@@ -630,14 +630,6 @@ fn flash(v: i32) -> String {
 
 fn four_cc(b: &[u8]) -> String {
     ascii(&b[..4]).trim_end_matches(['\0', ' ']).to_string()
-}
-
-fn be16(b: &[u8], o: usize) -> u16 {
-    u16::from_be_bytes([b[o], b[o + 1]])
-}
-
-fn be32(b: &[u8], o: usize) -> u32 {
-    u32::from_be_bytes(b[o..o + 4].try_into().unwrap())
 }
 
 /// `IccMetadataReader.Read`.

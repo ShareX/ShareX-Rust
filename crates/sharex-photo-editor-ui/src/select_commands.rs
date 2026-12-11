@@ -84,7 +84,7 @@ impl PhotoEditorWindow {
     /// Select > Subject (`SelectSubject`): worked out away from the window under the busy layer ("Selecting
     /// subject..."), then the selection.
     pub(crate) fn select_subject(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.active.map(|i| self.docs[i].id) else { return };
+        let Some(id) = self.active_doc_id() else { return };
         let sample = self.with_tools(window, cx, |_, h| h.sample_image(true));
         let _ = self.begin_busy(tr(s::EditorCommands_SelectingSubject), window, cx);
         let task = sharex_ui::large_stack::spawn("photo-editor-select-subject", move || retouch::select_subject(&sample));

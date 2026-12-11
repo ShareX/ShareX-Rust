@@ -58,25 +58,17 @@ pub fn exchange_code_at(
     let Some(resp) = http::request(job, errors, Method::Post, token_url, &[], Body::Multipart(form)) else {
         return false;
     };
-    if !resp.is_success() {
-        return false;
-    }
-    let Some(mut token) = crate::oauth::oauth2::parse_token_response(&resp.text) else {
+    let Some(token) = crate::oauth::oauth2::token_from_response(&resp) else {
         return false;
     };
-    if token.expires_in > 0 {
-        token.update_expire_date();
-    }
     info.token = Some(token);
     true
 }
 
 /// Refreshes an expired Box access token via multipart form data (`Box.RefreshAccessTokenAsync`).
 pub fn refresh_token(job: &Job, errors: &mut Vec<String>, info: &mut OAuth2Info) -> bool {
-    refresh_token_at(job, errors, info, TOKEN_ENDPOINT_OR_DEFAULT)
+    refresh_token_at(job, errors, info, TOKEN_URL)
 }
-
-const TOKEN_ENDPOINT_OR_DEFAULT: &str = TOKEN_URL;
 
 /// Refreshes an expired Box access token against a configurable token endpoint, for tests.
 pub fn refresh_token_at(
@@ -85,9 +77,8 @@ pub fn refresh_token_at(
     info: &mut OAuth2Info,
     token_url: &str,
 ) -> bool {
-    let existing_refresh = match info.token.as_ref().map(|t| t.refresh_token.as_str()) {
-        Some(rt) if !rt.is_empty() => rt.to_string(),
-        _ => return false,
+    let Some(existing_refresh) = info.refresh_token_value() else {
+        return false;
     };
     if info.client_id.is_empty() || info.client_secret.is_empty() {
         return false;
@@ -101,15 +92,9 @@ pub fn refresh_token_at(
     let Some(resp) = http::request(job, errors, Method::Post, token_url, &[], Body::Multipart(form)) else {
         return false;
     };
-    if !resp.is_success() {
-        return false;
-    }
-    let Some(mut token) = crate::oauth::oauth2::parse_token_response(&resp.text) else {
+    let Some(mut token) = crate::oauth::oauth2::token_from_response(&resp) else {
         return false;
     };
-    if token.expires_in > 0 {
-        token.update_expire_date();
-    }
     if token.refresh_token.is_empty() {
         token.refresh_token = existing_refresh;
     }
@@ -124,11 +109,11 @@ fn check_auth(
     token_url: &str,
 ) -> Option<(String, String)> {
     let Some(info) = auth else {
-        errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "Box"));
+        errors.push(crate::services::login_required("Box"));
         return None;
     };
     if !info.is_authorized() {
-        errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "Box"));
+        errors.push(crate::services::login_required("Box"));
         return None;
     }
     if info.token.as_ref().is_some_and(OAuth2Token::is_expired) && !refresh_token_at(job, errors, info, token_url) {

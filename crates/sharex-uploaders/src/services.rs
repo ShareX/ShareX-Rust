@@ -655,3 +655,8 @@ pub fn invalid_config(service: &str) -> String {
     tr(sharex_l10n::main::WorkerTask_GetInvalidConfigResult__0__configuration_is_invalid_or_missing__Please_check__Destination_settings__window_to_configure_it_)
         .replace("{0}", service)
 }
+
+/// `UploaderErrors_Service_login_is_required` for `service`.
+pub(crate) fn login_required(service: &str) -> String {
+    tr(s::UploaderErrors_Service_login_is_required).replace("{0}", service)
+}

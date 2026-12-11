@@ -1,5 +1,6 @@
 use super::*;
 use crate::image_converter::gif::compress;
+use crate::test_support::temp_folder;
 use image::codecs::gif::GifDecoder;
 use image::{AnimationDecoder, Rgba};
 use std::cell::Cell;
@@ -145,16 +146,6 @@ fn render(document: &GifTrimmerDocument, index: usize) -> RgbaImage {
         .expect("not cancelled")
 }
 
-fn temp_folder(name: &str) -> PathBuf {
-    let folder = std::env::temp_dir().join(format!(
-        "sharex-tools-gif-trimmer-test-{}-{name}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&folder);
-    fs::create_dir_all(&folder).expect("create the test folder");
-    folder
-}
-
 /// A document opened from a real file in `folder`, so exports have a source path.
 fn document_in(folder: &Path, gif: &TestGif) -> GifTrimmerDocument {
     let path = folder.join("source.gif");
@@ -284,7 +275,7 @@ fn open_refuses_what_is_not_an_animated_gif() {
 
 #[test]
 fn open_needs_an_existing_file_ending_in_gif() {
-    let folder = temp_folder("open");
+    let folder = temp_folder("gif-trimmer", "open");
     let bytes = four_colours().bytes();
     let wrong = folder.join("animation.png");
     fs::write(&wrong, &bytes).unwrap();
@@ -547,7 +538,7 @@ fn render_can_be_cancelled_and_then_resumes() {
 
 #[test]
 fn lossless_export_copies_the_selected_frames_byte_for_byte() {
-    let folder = temp_folder("lossless");
+    let folder = temp_folder("gif-trimmer", "lossless");
     let mut gif = four_colours();
     gif.repeat = Some(0);
     gif.comment = true;
@@ -583,7 +574,7 @@ fn lossless_export_copies_the_selected_frames_byte_for_byte() {
 
 #[test]
 fn lossless_export_checks_a_partial_first_frame_against_the_original() {
-    let folder = temp_folder("validate");
+    let folder = temp_folder("gif-trimmer", "validate");
     let document = document_in(&folder, &disposals());
 
     // Frame 2 is a green patch over what frames 0 and 1 drew: without them it shows something else.
@@ -615,7 +606,7 @@ fn lossless_export_checks_a_partial_first_frame_against_the_original() {
 
 #[test]
 fn a_cut_starting_on_a_restore_previous_frame_needs_a_reencode() {
-    let folder = temp_folder("restore");
+    let folder = temp_folder("gif-trimmer", "restore");
     let mut frames = four_colours().frames;
     frames[1] = frames[1].clone().disposal(3);
     let document = document_in(&folder, &TestGif::new(4, 3, frames));
@@ -649,7 +640,7 @@ fn a_cut_starting_on_a_restore_previous_frame_needs_a_reencode() {
 
 #[test]
 fn export_refuses_the_source_a_wrong_extension_and_bad_requests() {
-    let folder = temp_folder("refuse");
+    let folder = temp_folder("gif-trimmer", "refuse");
     let document = document_in(&folder, &four_colours());
     let request = full_request(&document, 1, 3);
     assert_eq!(
@@ -690,7 +681,7 @@ fn export_refuses_the_source_a_wrong_extension_and_bad_requests() {
 
 #[test]
 fn a_cancelled_export_leaves_nothing_behind() {
-    let folder = temp_folder("cancel");
+    let folder = temp_folder("gif-trimmer", "cancel");
     let document = document_in(&folder, &four_colours());
     let output = folder.join("out.gif");
     for reencode in [false, true] {
@@ -714,7 +705,7 @@ fn a_cancelled_export_leaves_nothing_behind() {
 
 #[test]
 fn reencode_keeps_frames_delays_and_loop() {
-    let folder = temp_folder("reencode");
+    let folder = temp_folder("gif-trimmer", "reencode");
     let mut gif = disposals();
     gif.repeat = Some(2);
     let document = document_in(&folder, &gif);
@@ -744,7 +735,7 @@ fn reencode_keeps_frames_delays_and_loop() {
 
 #[test]
 fn reencode_without_a_loop_extension_writes_none() {
-    let folder = temp_folder("noloop");
+    let folder = temp_folder("gif-trimmer", "noloop");
     let document = document_in(&folder, &four_colours());
     let output = folder.join("out.gif");
     let mut request = full_request(&document, 0, 2);
@@ -758,7 +749,7 @@ fn reencode_without_a_loop_extension_writes_none() {
 
 #[test]
 fn cropping_and_scaling_reencode_to_the_new_size() {
-    let folder = temp_folder("crop");
+    let folder = temp_folder("gif-trimmer", "crop");
     let document = document_in(&folder, &disposals());
     let output = folder.join("out.gif");
 
@@ -804,7 +795,7 @@ fn cropping_and_scaling_reencode_to_the_new_size() {
 
 #[test]
 fn reencode_keeps_transparent_pixels_transparent() {
-    let folder = temp_folder("transparent");
+    let folder = temp_folder("gif-trimmer", "transparent");
     let mut first = TestFrame::patch(1, 1, 2, 2, RED, 10);
     first.pixels = vec![RED, GREEN, GREEN, RED];
     let gif = TestGif::new(4, 4, vec![first, TestFrame::patch(0, 0, 1, 1, BLUE, 10)]);
@@ -1093,7 +1084,7 @@ fn a_full_frame_that_restores_the_previous_canvas_is_not_a_fresh_start() {
 
 #[test]
 fn exports_after_a_restoring_frame_keep_the_earlier_picture() {
-    let folder = temp_folder("restore-export");
+    let folder = temp_folder("gif-trimmer", "restore-export");
     let document = document_in(&folder, &restore_after_full_frame());
     let output = folder.join("out.gif");
 
@@ -1148,7 +1139,7 @@ fn a_cancelled_render_of_a_cached_frame_returns_nothing() {
 
 #[test]
 fn a_one_frame_cut_saves_a_one_frame_gif() {
-    let folder = temp_folder("one-frame");
+    let folder = temp_folder("gif-trimmer", "one-frame");
     let document = document_in(&folder, &four_colours());
     for reencode in [false, true] {
         let output = folder.join(format!("out-{reencode}.gif"));
@@ -1199,7 +1190,7 @@ fn canvases_over_the_memory_limit_are_refused_before_allocating() {
     let error = GifTrimmerDocument::from_bytes(PathBuf::from("x.gif"), gif.bytes()).unwrap_err();
     assert!(error.to_string().contains("too large"), "{error}");
 
-    let folder = temp_folder("too-large");
+    let folder = temp_folder("gif-trimmer", "too-large");
     let document = document_in(&folder, &four_colours());
     let output = folder.join("out.gif");
     for (width, height) in [(65_536, 1), (30_000, 30_000)] {
@@ -1217,7 +1208,7 @@ fn canvases_over_the_memory_limit_are_refused_before_allocating() {
 fn a_crop_without_scaling_is_still_sampled_like_legacy() {
     // `CropAndResize` draws through Skia with Mitchell sampling even at the same size, so the red pixel
     // between two black ones takes a little of them.
-    let folder = temp_folder("crop-sample");
+    let folder = temp_folder("gif-trimmer", "crop-sample");
     let mut strip = TestFrame::solid(3, 1, BLACK, 10);
     strip.pixels = vec![BLACK, RED, BLACK];
     let gif = TestGif::new(3, 1, vec![strip.clone(), strip]);
@@ -1241,7 +1232,7 @@ fn a_crop_without_scaling_is_still_sampled_like_legacy() {
 
 #[test]
 fn cancelling_at_the_last_moment_keeps_the_existing_output() {
-    let folder = temp_folder("cancel-last");
+    let folder = temp_folder("gif-trimmer", "cancel-last");
     let gif = TestGif::new(
         4,
         4,

@@ -17,16 +17,12 @@ use sharex_ui::hsla;
 
 use crate::dialogs;
 use crate::doc_commands::{can_cover, could_not_complete, editable_raster};
-use crate::form::FormView;
+use crate::form::{FormView, cell};
 use crate::window::PhotoEditorWindow;
 
 /// `string.Format` with positional arguments.
 fn format(template: &str, args: &[&str]) -> String {
     args.iter().enumerate().fold(template.to_string(), |text, (i, a)| text.replace(&format!("{{{i}}}"), a))
-}
-
-fn cell<T>(value: T) -> Rc<Cell<T>> {
-    Rc::new(Cell::new(value))
 }
 
 /// A raster layer's content.
@@ -137,7 +133,7 @@ impl PhotoEditorWindow {
     /// `FillAsync`: the Fill dialog, then the fill (a colour, a pattern, the history source or Content-Aware Fill)
     /// in the mode and opacity chosen, transparency kept when asked.
     pub(crate) fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(i)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active) else { return };
+        let (Some(handle), Some(i)) = (PhotoEditorWindow::handle(window), self.active) else { return };
         let id = self.docs[i].id;
         let patterns = self.patterns().to_vec();
         let current = self.pattern().or_else(|| patterns.first().cloned());
@@ -267,7 +263,7 @@ impl PhotoEditorWindow {
                 v.end_busy(cx);
                 // The window took no input meanwhile (the busy layer over it); a document that went has nowhere to
                 // take the result.
-                let Some(i) = v.docs.iter().position(|e| e.id == id) else { return };
+                let Some(i) = v.doc_index(id) else { return };
                 match outcome {
                     Ok((pixels, Ok(()))) => {
                         if let Some(raster) = raster_of(&mut v.docs[i].doc, layer) {
@@ -297,7 +293,7 @@ impl PhotoEditorWindow {
     /// `StrokeAsync`: width, colour, location and opacity, then a ring along the selection's outline on the active
     /// layer, recorded as "Stroke".
     pub(crate) fn stroke(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(i)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active) else { return };
+        let (Some(handle), Some(i)) = (PhotoEditorWindow::handle(window), self.active) else { return };
         let id = self.docs[i].id;
         if self.docs[i].doc.selection().is_none() {
             return;
@@ -347,7 +343,7 @@ impl PhotoEditorWindow {
     /// `FadeAsync`: the last step's result on the active layer blended back over the layer as it was before it, at
     /// an opacity and in a mode, recorded as "Fade".
     pub(crate) fn fade(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(i)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active) else { return };
+        let (Some(handle), Some(i)) = (PhotoEditorWindow::handle(window), self.active) else { return };
         let id = self.docs[i].id;
         let doc = &self.docs[i].doc;
         let Some(previous) = doc.history().previous().map(|e| e.state().clone()) else { return };
@@ -405,7 +401,7 @@ impl PhotoEditorWindow {
     /// `DefineBrushAsync`: the selected part of the flattened image (or all of it) as a sampled brush preset, named in
     /// a prompt ("Sampled Brush {n}").
     pub(crate) fn define_brush(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(i)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active) else { return };
+        let (Some(handle), Some(i)) = (PhotoEditorWindow::handle(window), self.active) else { return };
         let doc = &self.docs[i].doc;
         let flat = compositor::flatten(doc);
         let bounds = doc.selection_bounds();
@@ -432,7 +428,7 @@ impl PhotoEditorWindow {
     /// `DefinePatternAsync`: the selected part of the flattened image (or all of it, up to 1024 square) as a pattern,
     /// named in a prompt ("Pattern {n}"), which becomes the current one.
     pub(crate) fn define_pattern(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(handle), Some(i)) = (window.window_handle().downcast::<PhotoEditorWindow>(), self.active) else { return };
+        let (Some(handle), Some(i)) = (PhotoEditorWindow::handle(window), self.active) else { return };
         let id = self.docs[i].id;
         let doc = &self.docs[i].doc;
         if doc.selection().is_none() && (doc.width() > 1024 || doc.height() > 1024) {
@@ -442,7 +438,7 @@ impl PhotoEditorWindow {
         dialogs::prompt(handle.into(), tr(s::EditorCommands_PatternName).to_string(), tr(s::EditorCommands_NameColon).to_string(), initial, move |name, cx| {
             let Some(name) = name.filter(|n| !n.trim().is_empty()) else { return };
             let _ = handle.update(cx, |v, _, cx| {
-                let Some(i) = v.docs.iter().position(|e| e.id == id) else { return };
+                let Some(i) = v.doc_index(id) else { return };
                 let doc = &v.docs[i].doc;
                 let tile = sharex_photo_editor::surface::crop(&compositor::flatten(doc), doc.selection_bounds());
                 v.add_pattern(PatternDefinition { name, tile: std::sync::Arc::new(tile) });
@@ -457,7 +453,7 @@ impl PhotoEditorWindow {
     /// in a prompt ("Shape {n}" after the custom shapes there are) and added after the custom shapes for the Custom
     /// Shape tool. The path is the one there when the prompt opened.
     pub(crate) fn define_shape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let Some(handle) = PhotoEditorWindow::handle(window) else { return };
         let Some(doc) = self.active_doc() else { return };
         let path = match doc.active().map(|l| &l.content) {
             Some(sharex_photo_editor::layer::LayerContent::Shape(shape)) => Some(shape.path.clone()),

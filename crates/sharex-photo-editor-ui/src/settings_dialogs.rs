@@ -60,7 +60,7 @@ impl PhotoEditorWindow {
     /// grid, the gridlines, the guide colour and Remember Window State; OK saves them and applies them to the open
     /// documents.
     pub(crate) fn preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
+        let Some(handle) = PhotoEditorWindow::handle(window) else { return };
         let p = Preferences::read(&self.settings);
         // A size that isn't one of the three keeps its value unless another is picked.
         let odd_checker = (!CHECKER_SIZES.contains(&self.settings.checker_size)).then_some(self.settings.checker_size);

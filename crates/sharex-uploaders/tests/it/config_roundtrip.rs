@@ -16,6 +16,7 @@ fn reference_config_round_trips() {
 // SC-01 / SC-02: ShareX 18 files as C# writes them (UTF-8 BOM, CRLF, PascalCase, nulls, inline credentials, fields this
 // port does not model) load and write back to the same JSON, so C# ShareX can keep using the folder.
 
+use crate::support::assert_same;
 use serde_json::Value;
 use sharex_core::settings::{ApplicationConfig, HotkeysConfig};
 use sharex_uploaders::custom::CustomUploaderItem;
@@ -31,31 +32,6 @@ fn value(text: &str) -> Value {
     serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap()
 }
 
-fn first_difference(path: &str, a: &Value, b: &Value) -> Option<String> {
-    match (a, b) {
-        (Value::Object(x), Value::Object(y)) => {
-            for (k, v) in x {
-                match y.get(k) {
-                    None => return Some(format!("{path}/{k} was dropped")),
-                    Some(w) => {
-                        if let Some(d) = first_difference(&format!("{path}/{k}"), v, w) {
-                            return Some(d);
-                        }
-                    }
-                }
-            }
-            y.keys().find(|k| !x.contains_key(*k)).map(|k| format!("{path}/{k} was added"))
-        }
-        (Value::Array(x), Value::Array(y)) => {
-            if x.len() != y.len() {
-                return Some(format!("{path} has {} items, was {}", y.len(), x.len()));
-            }
-            x.iter().zip(y).enumerate().find_map(|(i, (v, w))| first_difference(&format!("{path}/{i}"), v, w))
-        }
-        _ => (a != b).then(|| format!("{path}: {a} became {b}")),
-    }
-}
-
 /// `original` with the `null`s at `null_strings` (JSON pointers) read as C# reads them: an unset `string` this port
 /// keeps as an empty one. C# ShareX treats both the same; every other `null` must survive.
 fn with_null_strings_empty(mut original: Value, null_strings: &[&str]) -> Value {
@@ -65,12 +41,6 @@ fn with_null_strings_empty(mut original: Value, null_strings: &[&str]) -> Value 
         *slot = Value::String(String::new());
     }
     original
-}
-
-fn assert_same(name: &str, original: &Value, written: &Value) {
-    if let Some(d) = first_difference("", original, written) {
-        panic!("{name} does not round trip: {d}");
-    }
 }
 
 // `RecentEffects` and `FavoriteEffects` were added to the fixture's `ImageEditorOptions` to match

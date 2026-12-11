@@ -9,6 +9,7 @@ use crate::config::UploadersConfig;
 use crate::custom::Interaction;
 use crate::http::Job;
 use crate::result::UploadResult;
+use crate::services::invalid_config;
 use base64::Engine;
 use rustls::pki_types::ServerName;
 use std::io::{self, Read, Write};
@@ -91,10 +92,6 @@ pub fn check_config(config: &UploadersConfig) -> bool {
         && config.email_smtp_port <= u16::MAX as i32
         && !config.email_from.trim().is_empty()
         && !config.email_password.is_empty()
-}
-
-fn invalid_config(service_name: &str) -> String {
-    crate::services::invalid_config(service_name)
 }
 
 /// Uploads a file as an email attachment (`EmailFileUploaderService` / `Email.UploadCoreAsync`).

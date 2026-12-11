@@ -229,6 +229,14 @@ pub fn clear_pixel(c: crate::color::Color) -> [u8; 4] {
     [ch(c.r), ch(c.g), ch(c.b), c.a]
 }
 
+/// `canvas.Clear(color)`: every pixel set to [`clear_pixel`] of the colour.
+pub(crate) fn clear(pixmap: &mut Pixmap, c: crate::color::Color) {
+    let p = clear_pixel(c);
+    for px in pixmap.data_mut().chunks_exact_mut(4) {
+        px.copy_from_slice(&p);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Src<'a> {
     w: i32,
@@ -374,9 +382,7 @@ fn par_rows(dst: &mut Dst, y0: i32, y1: i32, width: i32, band: impl Fn(&mut Dst,
     if tests::SERIAL.with(|s| s.get()) {
         return band(dst, y0, y1);
     }
-    // Read once: on Linux `available_parallelism` reads the cgroup files on every call.
-    static THREADS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let threads = (*THREADS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get()))).min(rows);
+    let threads = crate::imaging::cpu_threads().min(rows);
     // Below about 64k pixels the threads cost more than they save.
     if threads <= 1 || rows * width.max(0) as usize <= 65_536 {
         return band(dst, y0, y1);
@@ -711,16 +717,7 @@ const LEGACY_FILTER_CHUNK: usize = 127;
 /// 256 once. Blended with `SkBlitRow`'s Source Over. Positions that land on whole pixels (to 1/256) or a source wider
 /// or taller than 14 bits sample the nearest texel instead.
 fn legacy_bilerp(dst: &mut Dst, src: Src, inv: &Matrix, cov: &Coverage) {
-    let mut m = *inv;
-    if m.values[0] != 1.0 || m.values[4] != 1.0 {
-        // `just_trans_general`: a scale this close to 1 is treated as a move.
-        if let Some(f) = m.try_invert() {
-            let tol = 1.0 / 32768.0;
-            if (f.values[0] - 1.0).abs() <= tol && (f.values[4] - 1.0).abs() <= tol {
-                m = Matrix::translation(-f.values[2], -f.values[5]);
-            }
-        }
-    }
+    let m = just_trans_general(inv);
     let v = m.values;
     // `just_trans_integral` and `valid_for_filtering`.
     let near_whole = |t: f32| (t - (t + 0.5).floor()).abs() <= 1.0 / 256.0;
@@ -769,6 +766,20 @@ fn legacy_bilerp(dst: &mut Dst, src: Src, inv: &Matrix, cov: &Coverage) {
     });
 }
 
+/// `just_trans_general`: an inverse whose scale is this close to 1 is treated as a move.
+fn just_trans_general(inv: &Matrix) -> Matrix {
+    let mut m = *inv;
+    if m.values[0] != 1.0 || m.values[4] != 1.0 {
+        if let Some(f) = m.try_invert() {
+            let tol = 1.0 / 32768.0;
+            if (f.values[0] - 1.0).abs() <= tol && (f.values[4] - 1.0).abs() <= tol {
+                m = Matrix::translation(-f.values[2], -f.values[5]);
+            }
+        }
+    }
+    m
+}
+
 /// `legacy_shader_can_handle`: the inverse keeps device coordinates inside the fixed-point range.
 fn legacy_handles(inv: &Matrix, w: i32, h: i32) -> bool {
     if w > 32767 || h > 32767 {
@@ -782,16 +793,7 @@ fn legacy_handles(inv: &Matrix, w: i32, h: i32) -> bool {
 /// `SkBitmapProcState` with `Clamp_S32_opaque_D32_nofilter_DX_shaderproc`: each span's first pixel center mapped in
 /// floats and moved up by 1/65536, then stepped in 32.32 fixed point; blended with `SkBlitRow`'s Source Over.
 fn legacy_nearest(dst: &mut Dst, src: Src, inv: &Matrix, cov: &Coverage) {
-    let mut m = *inv;
-    if m.values[0] != 1.0 || m.values[4] != 1.0 {
-        // A scale this close to 1 is treated as a move.
-        if let Some(f) = m.try_invert() {
-            let tol = 1.0 / 32768.0;
-            if (f.values[0] - 1.0).abs() <= tol && (f.values[4] - 1.0).abs() <= tol {
-                m = Matrix::translation(-f.values[2], -f.values[5]);
-            }
-        }
-    }
+    let m = just_trans_general(inv);
     let v = m.values;
     let fractional = |x: f32| (x as f64 * 4294967296.0) as i64;
     const BIAS: i64 = 1 << 16;

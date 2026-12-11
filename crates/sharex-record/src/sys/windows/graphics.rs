@@ -51,7 +51,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput6,
+    CreateDXGIFactory1, IDXGIAdapter, IDXGIAdapter1, IDXGIDevice, IDXGIFactory1, IDXGIOutput, IDXGIOutput6,
 };
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
@@ -66,7 +66,7 @@ pub(crate) struct GraphicsDevice {
 
 impl GraphicsDevice {
     pub(crate) fn new(monitor: HMONITOR) -> Result<Self> {
-        let adapter = find_adapter_for_monitor(monitor);
+        let adapter = find_output(monitor).map(|(adapter, _)| adapter);
         let adapter_base: Option<IDXGIAdapter> =
             adapter.as_ref().and_then(|a| a.cast().ok());
         let driver_type = if adapter_base.is_some() {
@@ -166,7 +166,8 @@ impl GraphicsDevice {
     }
 }
 
-fn find_adapter_for_monitor(monitor: HMONITOR) -> Option<IDXGIAdapter1> {
+/// The adapter and output that scan out `monitor`, or none when DXGI lists no output for it.
+fn find_output(monitor: HMONITOR) -> Option<(IDXGIAdapter1, IDXGIOutput)> {
     let factory: IDXGIFactory1 = unsafe { CreateDXGIFactory1() }.ok()?;
     let mut i = 0u32;
     while let Ok(adapter) = unsafe { factory.EnumAdapters1(i) } {
@@ -175,7 +176,7 @@ fn find_adapter_for_monitor(monitor: HMONITOR) -> Option<IDXGIAdapter1> {
             if let Ok(desc) = unsafe { output.GetDesc() }
                 && desc.Monitor == monitor
             {
-                return Some(adapter);
+                return Some((adapter, output));
             }
             j += 1;
         }
@@ -186,34 +187,21 @@ fn find_adapter_for_monitor(monitor: HMONITOR) -> Option<IDXGIAdapter1> {
 
 /// Queries whether `monitor` is scanning out HDR BT.2020 PQ and fetches its Windows SDR white level.
 pub(crate) fn query_monitor_color_info(monitor: HMONITOR) -> MonitorColorInfo {
-    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+    let Some((_, output)) = find_output(monitor) else {
         return MonitorColorInfo::SDR;
     };
-    let mut i = 0u32;
-    while let Ok(adapter) = unsafe { factory.EnumAdapters1(i) } {
-        let mut j = 0u32;
-        while let Ok(output) = unsafe { adapter.EnumOutputs(j) } {
-            if let Ok(desc) = unsafe { output.GetDesc() }
-                && desc.Monitor == monitor
-            {
-                let Ok(output6) = output.cast::<IDXGIOutput6>() else {
-                    return MonitorColorInfo::SDR;
-                };
-                let Ok(desc1) = (unsafe { output6.GetDesc1() }) else {
-                    return MonitorColorInfo::SDR;
-                };
-                if desc1.ColorSpace != DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 {
-                    return MonitorColorInfo::SDR;
-                }
-                let device_name = utf16_z_to_string(&desc1.DeviceName);
-                let white_scale = query_sdr_white_scale(&device_name);
-                return MonitorColorInfo::from_dxgi(desc1.MaxLuminance, white_scale);
-            }
-            j += 1;
-        }
-        i += 1;
+    let Ok(output6) = output.cast::<IDXGIOutput6>() else {
+        return MonitorColorInfo::SDR;
+    };
+    let Ok(desc1) = (unsafe { output6.GetDesc1() }) else {
+        return MonitorColorInfo::SDR;
+    };
+    if desc1.ColorSpace != DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 {
+        return MonitorColorInfo::SDR;
     }
-    MonitorColorInfo::SDR
+    let device_name = utf16_z_to_string(&desc1.DeviceName);
+    let white_scale = query_sdr_white_scale(&device_name);
+    MonitorColorInfo::from_dxgi(desc1.MaxLuminance, white_scale)
 }
 
 fn query_sdr_white_scale(device_name: &str) -> f32 {

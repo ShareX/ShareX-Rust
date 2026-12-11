@@ -2,7 +2,7 @@
 
 use crate::config::{UploadersConfig, YouTubeVideoPrivacy};
 use crate::http::{self, Body, Job, Method};
-use crate::oauth::oauth2::{self, GOOGLE_TOKEN_ENDPOINT, OAuth2ClientConfig};
+use crate::oauth::oauth2::{self, OAuth2ClientConfig};
 use crate::oauth::{OAuth2Info, google_oauth2_config};
 use crate::custom::{Interaction, YouTubeVideoOptions};
 use crate::result::UploadResult;
@@ -17,17 +17,6 @@ pub const SCOPE: &str = "https://www.googleapis.com/auth/youtube.upload https://
 /// Returns the standard Google OAuth 2.0 client configuration for YouTube.
 pub fn oauth2_config() -> OAuth2ClientConfig {
     google_oauth2_config(SCOPE)
-}
-
-fn oauth2_config_for(api_base: &str) -> OAuth2ClientConfig {
-    let mut cfg = oauth2_config();
-    if api_base != API_BASE {
-        cfg.token_endpoint = format!("{}/token", api_base.trim_end_matches('/'));
-        cfg.user_info_endpoint = Some(format!("{}/oauth2/v3/userinfo", api_base.trim_end_matches('/')));
-    } else {
-        cfg.token_endpoint = GOOGLE_TOKEN_ENDPOINT.into();
-    }
-    cfg
 }
 
 use crate::config::de_null_default;
@@ -96,22 +85,6 @@ pub struct YouTubeVideoStatusUpload {
     pub privacy_status: YouTubeVideoPrivacy,
 }
 
-fn check_auth(
-    job: &Job,
-    errors: &mut Vec<String>,
-    auth: Option<&mut OAuth2Info>,
-    oauth_cfg: &OAuth2ClientConfig,
-) -> Option<(String, String)> {
-    let Some(info) = auth else {
-        errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", "YouTube"));
-        return None;
-    };
-    if !oauth2::ensure_authorized(job, errors, info, oauth_cfg, Some("YouTube")) {
-        return None;
-    }
-    info.bearer_header()
-}
-
 /// The options a YouTube upload starts from (`UploadCoreAsync`): the file name without its extension as the title,
 /// no description, and the configured visibility.
 pub fn default_options(file_name: &str, privacy: YouTubeVideoPrivacy) -> YouTubeVideoOptions {
@@ -172,7 +145,7 @@ pub fn upload_at(
     api_base: &str,
     interaction: &dyn Interaction,
 ) -> UploadResult {
-    let oauth_cfg = oauth2_config_for(api_base);
+    let oauth_cfg = oauth2::google_oauth2_config_at(SCOPE, api_base);
     upload_with_oauth_at(job, config, auth, &oauth_cfg, data, file_name, api_base, interaction)
 }
 
@@ -189,7 +162,7 @@ pub fn upload_with_oauth_at(
     interaction: &dyn Interaction,
 ) -> UploadResult {
     let mut result = UploadResult::default();
-    let Some(bearer) = check_auth(job, &mut result.errors, auth, oauth_cfg) else {
+    let Some(bearer) = oauth2::authorized_bearer(job, &mut result.errors, auth, oauth_cfg, "YouTube") else {
         return result;
     };
 

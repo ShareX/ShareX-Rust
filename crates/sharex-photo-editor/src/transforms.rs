@@ -10,10 +10,11 @@ use tiny_skia::Pixmap;
 use crate::color::{self, Color};
 use crate::document::PhotoDocument;
 use crate::geometry::{Matrix, Point, PointI, Rect, RectI, Size, round_i};
+use crate::imaging::image_ops::create_bitmap;
 use crate::items::Guide;
 use crate::layer::{Layer, LayerContent, RasterContent};
 use crate::resample::{self, ResampleMethod, Sampling};
-use crate::surface::{Mask, Surface, new_pixmap};
+use crate::surface::{Mask, Surface};
 
 /// Where the old canvas sits in a resized one (`CanvasAnchor`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -86,18 +87,6 @@ impl CanvasAnchor {
 
 /// Largest raster layer (in pixels) a transform may create when it keeps content outside the canvas.
 const MAX_EXPANDED_PIXELS: i64 = 64_000_000;
-
-/// `ImageOps.CreateBitmap`: a transparent bitmap at least one pixel each way.
-fn create_bitmap(width: i32, height: i32) -> Pixmap {
-    new_pixmap(width.max(1), height.max(1))
-}
-
-fn clear(pixmap: &mut Pixmap, fill: Color) {
-    let p = resample::clear_pixel(fill);
-    for px in pixmap.data_mut().chunks_exact_mut(4) {
-        px.copy_from_slice(&p);
-    }
-}
 
 /// `SKCanvas.SetMatrix(matrix)` and `DrawImage` with a resample method's sampling, antialiased unless it is nearest
 /// neighbour.
@@ -323,7 +312,7 @@ fn transform_layer(
                 let full = Matrix::translation(raster.offset.x as f32, raster.offset.y as f32).post_concat(matrix);
                 let mut result = create_bitmap(width, height);
                 if let (true, Some(fill)) = (is_background, background_fill) {
-                    clear(&mut result, fill);
+                    resample::clear(&mut result, fill);
                 }
                 draw_through(&mut result, raster.surface.pixmap(), &full, resample);
                 raster.surface = Surface::from_pixmap(result);
@@ -372,7 +361,7 @@ fn transform_layer_mask(layer: &mut Layer, matrix: &Matrix, width: i32, height: 
 fn crop_raster_to_canvas(raster: &mut RasterContent, width: i32, height: i32, fill: Option<Color>) {
     let mut result = create_bitmap(width, height);
     if let Some(fill) = fill {
-        clear(&mut result, fill);
+        resample::clear(&mut result, fill);
     }
     crate::skia::draw(&mut result, raster.surface.pixmap(), raster.offset.x, raster.offset.y, crate::skia::SkBlend::SrcOver, 255);
     raster.surface = Surface::from_pixmap(result);
@@ -545,17 +534,6 @@ pub fn trim_bounds(composite: &Pixmap, transparent: bool, top_left: bool) -> Rec
     let data = composite.data();
     let at = |x: i32, y: i32| color::load(&data[((y * w + x) * 4) as usize..((y * w + x) * 4 + 4) as usize]);
     let reference = if top_left { at(0, 0) } else { at(w - 1, h - 1) };
-    let (mut left, mut top, mut right, mut bottom) = (w, h, -1, -1);
-    for y in 0..h {
-        for x in 0..w {
-            if color::distance(at(x, y), reference) <= 2 {
-                continue;
-            }
-            left = left.min(x);
-            right = right.max(x);
-            top = top.min(y);
-            bottom = bottom.max(y);
-        }
-    }
-    if right < 0 { RectI::EMPTY } else { RectI::new(left, top, right + 1, bottom + 1) }
+    let hits = data.chunks_exact(4).map(|px| color::distance(color::load(px), reference) > 2);
+    crate::surface::bounds_where(w, h, hits)
 }

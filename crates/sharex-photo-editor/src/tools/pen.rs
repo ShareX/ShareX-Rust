@@ -5,8 +5,8 @@ use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
 
 use super::path::{
-    Freshness, HeldAnchor, HeldSub, PathToolMode, activate_work_path, draw_path, mode_combo, path_changed, path_mut, path_of, path_operation,
-    path_operation_buttons, start_target, target, tolerance,
+    Freshness, HeldAnchor, HeldSub, PathToolMode, activate_work_path, add_anchor, delete_anchor, draw_path, make_corner, mode_combo, path_changed,
+    path_mut, path_of, path_operation, path_operation_buttons, start_target, target, tolerance,
 };
 use super::path_edit::move_part;
 use super::{EditorHost, OptionValue, Overlay, OverlayPen, Tool, ToolCursor, ToolId, ToolInput, ToolOption, constrain_45, push_history};
@@ -131,15 +131,7 @@ impl Tool for PenTool {
             && let (Some(t), Some(hit)) = (t, path.as_ref().and_then(|p| p.hit_anchor(input.doc, tol)))
         {
             let mut held = HeldAnchor::new(host.document().unwrap(), t, hit.sub_path, hit.index).unwrap();
-            let a = held.get(host.document().unwrap()).unwrap();
-            if a.has_in() || a.has_out() {
-                held.edit(host, |a| {
-                    a.r#in = a.point;
-                    a.out = a.point;
-                    a.smooth = false;
-                });
-                path_changed(host);
-                push_history(host, tr(s::PathEditTools_ConvertPoint));
+            if make_corner(host, &mut held) {
                 return;
             }
             self.drag_anchor = Some(held);
@@ -163,19 +155,11 @@ impl Tool for PenTool {
             && let (Some(t), Some(path)) = (t, &path)
         {
             if let Some(hit) = path.hit_anchor(input.doc, tol) {
-                let p = path_mut(host, t).unwrap();
-                p.sub_paths[hit.sub_path].anchors.remove(hit.index);
-                if p.sub_paths[hit.sub_path].anchors.len() < 2 {
-                    p.sub_paths.remove(hit.sub_path);
-                }
-                path_changed(host);
-                push_history(host, tr(s::PathEditTools_DeleteAnchorPoint));
+                delete_anchor(host, t, hit);
                 return;
             }
             if let Some(hit) = path.hit_segment(input.doc, tol) {
-                path_mut(host, t).unwrap().insert_anchor(hit.sub_path, hit.index, hit.t);
-                path_changed(host);
-                push_history(host, tr(s::PathEditTools_AddAnchorPoint));
+                add_anchor(host, t, hit);
                 return;
             }
         }

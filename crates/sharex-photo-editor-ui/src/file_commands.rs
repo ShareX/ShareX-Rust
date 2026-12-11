@@ -66,18 +66,19 @@ fn resume(handle: WindowHandle<PhotoEditorWindow>, cx: &mut gpui::App, f: impl F
 }
 
 impl PhotoEditorWindow {
-    fn handle(window: &Window) -> Option<WindowHandle<PhotoEditorWindow>> {
+    /// The editor window `window` is, when it is one.
+    pub(crate) fn handle(window: &Window) -> Option<WindowHandle<PhotoEditorWindow>> {
         window.window_handle().downcast::<PhotoEditorWindow>()
     }
 
     /// The index of the document `id`, if it's still open.
-    fn doc_index(&self, id: u64) -> Option<usize> {
-        self.docs.iter().position(|e| e.id == id)
+    pub(crate) fn doc_index(&self, id: u64) -> Option<usize> {
+        crate::select_dialogs::document_index(self.docs.iter().map(|e| e.id), id)
     }
 
     /// `SaveAsync` for the active document.
     pub(crate) fn save_document(&mut self, save_as: bool, then: Then, window: &mut Window, cx: &mut Context<Self>) {
-        match self.active.map(|i| self.docs[i].id) {
+        match self.active_doc_id() {
             Some(id) => self.save_document_id(id, save_as, then, window, cx),
             None => then(self, false, window, cx),
         }

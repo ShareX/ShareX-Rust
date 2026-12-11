@@ -544,7 +544,7 @@ fn strip_asf(path: &std::path::Path) -> io::Result<()> {
     if head[..16] != asf::HEADER {
         return Ok(());
     }
-    let header_end = asf::le64(&head, 16).min(len);
+    let header_end = super::le64(&head, 16).min(len);
     let count = u32::from_le_bytes(head[24..28].try_into().unwrap());
     let mut ranges = Vec::new();
     let mut pos = 30u64;
@@ -553,7 +553,7 @@ fn strip_asf(path: &std::path::Path) -> io::Result<()> {
         let mut h = [0u8; 24];
         f.seek(SeekFrom::Start(pos))?;
         f.read_exact(&mut h)?;
-        let size = asf::le64(&h, 16);
+        let size = super::le64(&h, 16);
         if size < 24 || size > i64::MAX as u64 || pos + size > header_end {
             break;
         }
@@ -571,7 +571,7 @@ fn strip_asf(path: &std::path::Path) -> io::Result<()> {
                 let mut eh = [0u8; 24];
                 f.seek(SeekFrom::Start(p))?;
                 f.read_exact(&mut eh)?;
-                let es = asf::le64(&eh, 16);
+                let es = super::le64(&eh, 16);
                 if es < 24 || es > i64::MAX as u64 || p + es > end {
                     break;
                 }

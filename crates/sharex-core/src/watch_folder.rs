@@ -2,6 +2,7 @@
 //! watches, which files there count, and when a new file is complete enough to upload. The watcher itself is the
 //! app's (`sharex-app/src/watch_folders.rs`).
 
+use crate::external_program::null_as_empty;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -11,9 +12,9 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct WatchFolderSettings {
-    #[serde(deserialize_with = "text")]
+    #[serde(deserialize_with = "null_as_empty")]
     pub folder_path: String,
-    #[serde(deserialize_with = "text")]
+    #[serde(deserialize_with = "null_as_empty")]
     pub filter: String,
     #[serde(deserialize_with = "flag")]
     pub include_subdirectories: bool,
@@ -21,13 +22,6 @@ pub struct WatchFolderSettings {
     pub move_files_to_screenshots_folder: bool,
     #[serde(flatten)]
     pub other: Map<String, Value>,
-}
-
-fn text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    Ok(match Value::deserialize(d)? {
-        Value::String(s) => s,
-        _ => String::new(),
-    })
 }
 
 fn flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {

@@ -112,7 +112,7 @@ fn shortcut_starts_csharp(reads: &dyn SystemReads, file: &Path, own: &Path) -> b
 fn browser_host_is_csharp(reads: &dyn SystemReads, browser: Browser, own: &Path) -> bool {
     let Some(manifest) = reads.registry_string(browser.registry_key(), None) else { return false };
     let Some(text) = reads.read_text(Path::new(&manifest)) else { return false };
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')) else { return false };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(sharex_core::settings::strip_bom(&text)) else { return false };
     let Some(host) = json.get("path").and_then(|p| p.as_str()).filter(|p| !p.is_empty()) else { return false };
     let absolute = host.starts_with(['\\', '/']) || host.as_bytes().get(1) == Some(&b':');
     let host = if absolute { host.to_string() } else { format!("{}{host}", folder_of(&manifest)) };

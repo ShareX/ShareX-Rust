@@ -34,17 +34,17 @@ struct DbParams {
 
 impl TextDetector {
     pub fn new(environment: &ort::environment::Environment, model_folder: &Path) -> anyhow::Result<Self> {
-        let config = ModelConfig::load(&model_folder.join("inference.yml"))?;
+        let config = ModelConfig::load(&model_folder.join(crate::CONFIG_FILE_NAME))?;
         let session = Session::builder(environment)?.commit_from_file(crate::model_path(model_folder)?)?;
         Ok(Self {
             session,
             params: DbParams {
                 mean: config.floats("mean", [0.485, 0.456, 0.406]),
                 std: config.floats("std", [0.229, 0.224, 0.225]),
-                threshold: config.float("thresh", 0.3),
-                box_threshold: config.float("box_thresh", 0.6),
-                unclip_ratio: config.float("unclip_ratio", 1.5),
-                max_candidates: config.int("max_candidates", 1000),
+                threshold: config.parsed("thresh", 0.3),
+                box_threshold: config.parsed("box_thresh", 0.6),
+                unclip_ratio: config.parsed("unclip_ratio", 1.5),
+                max_candidates: config.parsed("max_candidates", 1000),
             },
         })
     }

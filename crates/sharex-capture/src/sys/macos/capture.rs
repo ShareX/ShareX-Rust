@@ -188,7 +188,7 @@ fn unpremultiply(image: &mut RgbaImage) {
             0 => p.0 = [0; 4],
             _ => {
                 for c in &mut p.0[..3] {
-                    *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
+                    *c = crate::sys::unpremultiply_channel(u32::from(*c), a);
                 }
             }
         }

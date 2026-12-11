@@ -37,6 +37,7 @@ use freetype_sys::{
 
 use super::{ColorLayer, GlyphFace, GlyphImage, OutlineVerb, StrikeSpec, SystemMetrics};
 use crate::font::Hinting;
+use crate::glyphs::glyph_image_fits;
 
 unsafe extern "C" {
     // Sizes are in FreeType since 2.1, and the library version since 2.1.10, but the binding doesn't declare them.
@@ -513,10 +514,7 @@ impl Strike {
                 return GlyphImage::Empty;
             }
             let (left, top, right, bottom) = (l.floor() as i32, t.floor() as i32, r.ceil() as i32, b.ceil() as i32);
-            // `internalMakeGlyph` empties bounds that don't fit 16 bits, and `imageSize` gives no image to a glyph
-            // 8192 or more wide (`kMaxGlyphWidth`).
-            let fits = |v: i32| i16::try_from(v).is_ok();
-            if !(fits(left) && fits(top) && fits(right) && fits(bottom)) || right - left >= 1 << 13 {
+            if !glyph_image_fits(left, top, right, bottom) {
                 return GlyphImage::Empty;
             }
             let (width, height) = ((right - left) as u32, (bottom - top) as u32);
@@ -577,8 +575,7 @@ impl Strike {
             return GlyphImage::Empty;
         }
         let (left, top, right, bottom) = (l.floor() as i32, t.floor() as i32, r.ceil() as i32, b.ceil() as i32);
-        let fits = |v: i32| i16::try_from(v).is_ok();
-        if !(fits(left) && fits(top) && fits(right) && fits(bottom)) || right - left >= 1 << 13 {
+        if !glyph_image_fits(left, top, right, bottom) {
             return GlyphImage::Empty;
         }
         let (width, height) = ((right - left) as u32, (bottom - top) as u32);

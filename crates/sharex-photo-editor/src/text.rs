@@ -78,6 +78,17 @@ struct TextCacheState {
     total_bytes: usize,
 }
 
+impl TextCacheState {
+    /// The cached render for `key`, moved to the back as the most recently used; `None` on a miss.
+    fn hit(&mut self, key: &TextRenderKey) -> Option<(RectI, Arc<Pixmap>)> {
+        let idx = self.entries.iter().position(|e| e.key == *key)?;
+        let entry = self.entries.remove(idx);
+        let result = (entry.bounds, entry.pixmap.clone());
+        self.entries.push(entry);
+        Some(result)
+    }
+}
+
 const MAX_TEXT_CACHE_ENTRIES: usize = 16;
 const MAX_TEXT_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
@@ -478,24 +489,15 @@ impl TextContent {
     /// Returns the cached bounds and rendered bitmap, rasterizing and caching on a miss (mirrors C#'s `TextLayer._cache`).
     pub(crate) fn rendered_bitmap(&self) -> (RectI, Arc<Pixmap>) {
         let key = TextRenderKey::from_content(self);
-        {
-            let mut guard = text_cache().lock().unwrap();
-            if let Some(idx) = guard.entries.iter().position(|e| e.key == key) {
-                let entry = guard.entries.remove(idx);
-                let result = (entry.bounds, entry.pixmap.clone());
-                guard.entries.push(entry);
-                return result;
-            }
+        if let Some(result) = text_cache().lock().unwrap().hit(&key) {
+            return result;
         }
         let (bounds, bitmap) = self.render_uncached();
         let bytes = bitmap.data().len();
         let pixmap = Arc::new(bitmap);
         if bytes <= MAX_TEXT_CACHE_BYTES {
             let mut guard = text_cache().lock().unwrap();
-            if let Some(idx) = guard.entries.iter().position(|e| e.key == key) {
-                let entry = guard.entries.remove(idx);
-                let result = (entry.bounds, entry.pixmap.clone());
-                guard.entries.push(entry);
+            if let Some(result) = guard.hit(&key) {
                 return result;
             }
             guard.total_bytes += bytes;

@@ -4,6 +4,7 @@
 //! on.
 
 use image::RgbaImage;
+use sharex_onnx::catmull_rom_weights;
 
 use crate::geometry::Point;
 
@@ -51,17 +52,6 @@ fn quantize(v: f32) -> u8 {
     v.round().clamp(0.0, 255.0) as u8
 }
 
-fn catmull_rom(t: f32) -> [f32; 4] {
-    let t2 = t * t;
-    let t3 = t2 * t;
-    [
-        (-t3 + 2.0 * t2 - t) / 2.0,
-        (3.0 * t3 - 5.0 * t2 + 2.0) / 2.0,
-        (-3.0 * t3 + 4.0 * t2 + t) / 2.0,
-        (t3 - t2) / 2.0,
-    ]
-}
-
 /// The source pixels and Catmull-Rom weights that make each output pixel along one axis when enlarging, for a scale of
 /// `scale` source pixels per output pixel. Pixel centres sit at half pixels, as in Skia.
 fn axis_weights(src_len: usize, dst_len: usize) -> Vec<Vec<(usize, f32)>> {
@@ -72,7 +62,7 @@ fn axis_weights(src_len: usize, dst_len: usize) -> Vec<Vec<(usize, f32)>> {
             let mut taps: Vec<(usize, f32)> = Vec::new();
             let p = (i as f32 + 0.5) * scale - 0.5;
             let f = p.floor();
-            for (k, w) in catmull_rom(p - f).into_iter().enumerate() {
+            for (k, w) in catmull_rom_weights(p - f).into_iter().enumerate() {
                 let index = clamp(f as isize - 1 + k as isize);
                 match taps.iter_mut().find(|(j, _)| *j == index) {
                     Some(tap) => tap.1 += w,
@@ -137,7 +127,7 @@ pub(crate) fn resize(source: &BgrImage, width: usize, height: usize) -> BgrImage
 fn sample_cubic(source: &BgrImage, x: f32, y: f32) -> [f32; 3] {
     let (px, py) = (x - 0.5, y - 0.5);
     let (fx, fy) = (px.floor(), py.floor());
-    let (wx, wy) = (catmull_rom(px - fx), catmull_rom(py - fy));
+    let (wx, wy) = (catmull_rom_weights(px - fx), catmull_rom_weights(py - fy));
     let (ix, iy) = (fx as isize - 1, fy as isize - 1);
     let mut sum = [0.0f32; 3];
     for (dy, wy) in wy.into_iter().enumerate() {

@@ -17,6 +17,13 @@ pub const CAN_HIDE_DESKTOP_ICONS: bool = cfg!(target_os = "windows");
 /// Whether [`crate::correct_hdr`] can read HDR display frames and tone-map a capture (`HDRScreenshotColorCorrection`, Windows).
 pub const CAN_CORRECT_HDR: bool = cfg!(target_os = "windows");
 
+/// One premultiplied colour channel `c` of a pixel with alpha `a` (1 to 255) as a straight one, rounded to the
+/// nearest; a channel above its alpha gives 255.
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+pub(crate) fn unpremultiply_channel(c: u32, a: u32) -> u8 {
+    ((c * 255 + a / 2) / a).min(255) as u8
+}
+
 /// Running a desktop's settings tools, for the wallpaper lookups.
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 pub(crate) mod process;

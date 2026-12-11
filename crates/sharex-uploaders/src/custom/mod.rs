@@ -438,7 +438,7 @@ impl CustomUploaderItem {
 
     /// Reads a `.sxcu` file or text.
     pub fn from_json(text: &str) -> anyhow::Result<Self> {
-        let mut item: Self = serde_json::from_str(text.trim_start_matches('\u{feff}'))?;
+        let mut item: Self = serde_json::from_str(sharex_core::settings::strip_bom(text))?;
         item.check_backward_compatibility()?;
         Ok(item)
     }

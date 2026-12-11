@@ -61,6 +61,18 @@ pub fn double_click_target(editor: &Editor, p: sharex_annotate::Point) -> Option
     }
 }
 
+/// Selects the annotation `id` a double click picked another emoji or image for, ending any interaction first.
+pub fn select_for_double_click<H: ToolbarHost>(host: &mut H, id: Uuid, window: &mut Window, cx: &mut Context<H>) {
+    host.editor_mut().cancel_interaction();
+    let changes = host.editor_mut().select(Some(id));
+    host.apply(changes, window, cx);
+}
+
+/// GPUI's modifier keys as the editor's, with Command counting as Control.
+pub fn modifiers(m: &gpui::Modifiers) -> Modifiers {
+    Modifiers { shift: m.shift, control: m.control || m.platform, alt: m.alt }
+}
+
 /// The image area the annotations can paint: each shape with its step or balloon tail, room for strokes and
 /// shadows, and the circle around a rotated shape. A spotlight darkens the whole image outside it, so with one the
 /// area is the whole image.

@@ -25,6 +25,13 @@ fn clip(dir: &Path, ffmpeg: &Path) -> PathBuf {
     path
 }
 
+/// A new folder under the temp folder for one test, named after `label`.
+fn test_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("sharex-media-test-{label}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 fn until(what: &str, secs: f64, mut f: impl FnMut() -> bool) {
     let start = Instant::now();
     while !f() {
@@ -39,8 +46,7 @@ fn plays_a_clip_through_ffmpeg() {
         eprintln!("no ffmpeg on PATH: skipped");
         return;
     };
-    let dir = std::env::temp_dir().join(format!("sharex-media-test-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = test_dir("play");
     let path = clip(&dir, &ffmpeg);
     assert!(Player::supported());
 
@@ -99,8 +105,7 @@ fn seeks_and_steps_follow_the_frames_own_times() {
         eprintln!("no ffmpeg on PATH: skipped");
         return;
     };
-    let dir = std::env::temp_dir().join(format!("sharex-media-test-vfr-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = test_dir("vfr");
     let path = dir.join("vfr.mkv");
     let status = Command::new(&ffmpeg)
         .args(["-nostdin", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=10:duration=2"])
@@ -177,8 +182,7 @@ fn mpeg_ts_seeks_show_the_frame_asked_for() {
         eprintln!("no ffmpeg on PATH: skipped");
         return;
     };
-    let dir = std::env::temp_dir().join(format!("sharex-media-test-ts-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = test_dir("ts");
     let path = dir.join("clip.ts");
     let status = Command::new(&ffmpeg)
         .args(["-nostdin", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=30:duration=8", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-f", "mpegts"])
@@ -238,8 +242,7 @@ fn mpeg_ts_seeks_show_the_frame_asked_for() {
 
 #[test]
 fn a_missing_ffmpeg_or_a_non_video_fails_cleanly() {
-    let dir = std::env::temp_dir().join(format!("sharex-media-test-bad-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = test_dir("bad");
     let text = dir.join("notes.txt");
     std::fs::write(&text, "not a video").unwrap();
 
