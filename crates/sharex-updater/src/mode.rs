@@ -119,6 +119,13 @@ pub fn detect(context: &InstallContext) -> InstallMode {
     }
 }
 
+/// What the updater may do in the install this build runs in.
+///
+/// The same as detect() with the context of this build: what is running, where it runs and who owns it.
+pub fn detect_install_mode() -> InstallMode {
+    detect(&InstallContext::current())
+}
+
 /// A program of Windows.
 fn detect_windows(context: &InstallContext) -> InstallMode {
     let folder = folder_of(&context.exe_path);

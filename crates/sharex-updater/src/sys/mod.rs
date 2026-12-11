@@ -53,6 +53,15 @@ pub fn slot_executable_name() -> &'static str {
     if cfg!(windows) { "sharex.exe" } else { "sharex" }
 }
 
+/// The name of the environment variable that holds the path of the launcher that started the program.
+///
+/// The launcher sets it for the program it starts, so that everything in ShareX that has to point at a stable
+/// path points at the launcher and not at the copy in the slot.
+pub const LAUNCHER_PATH_ENV: &str = "SHAREX_LAUNCHER_PATH";
+
+/// The name of the environment variable that holds the root of the slots.
+pub const SLOT_ROOT_ENV: &str = "SHAREX_SLOT_ROOT";
+
 /// Creates a folder that only the user may enter.
 pub fn create_private_dir(path: &Path) -> Result<()> {
     create_dir_with_mode(path, PRIVATE_DIR)

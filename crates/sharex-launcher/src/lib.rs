@@ -26,10 +26,10 @@ use std::path::{Path, PathBuf};
 ///
 /// The launcher sets it for the program it starts, so that everything in ShareX that has to point at a stable
 /// path points at the launcher and not at the copy in the slot.
-pub const LAUNCHER_PATH_ENV: &str = "SHAREX_LAUNCHER_PATH";
+pub const LAUNCHER_PATH_ENV: &str = sharex_updater::sys::LAUNCHER_PATH_ENV;
 
 /// The name of the environment variable that holds the root of the slots.
-pub const SLOT_ROOT_ENV: &str = "SHAREX_SLOT_ROOT";
+pub const SLOT_ROOT_ENV: &str = sharex_updater::sys::SLOT_ROOT_ENV;
 
 /// The name of the environment variable that holds the slot that is running.
 pub const ACTIVE_SLOT_ENV: &str = "SHAREX_ACTIVE_SLOT";
