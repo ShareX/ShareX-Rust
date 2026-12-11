@@ -16,8 +16,8 @@
 //!
 //! Recordings open the window in file-only mode (`show_file`), with the already-saved file path and no in-memory image.
 
+use crate::tool_style::panel_card;
 use sharex_core::files::file_stem;
-use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use crate::image_preview::{image_preview, PreviewImage};
 use crate::state::AppState;
@@ -928,11 +928,6 @@ impl AfterCaptureWindow {
                 let _ = entity.update(cx, |this, cx| this.open_menu(position, cx));
             }))
     }
-}
-
-/// `Border.panel-card`: the panel background, a 1px border and radius 6.
-fn panel_card(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0))
 }
 
 /// A section's `StackPanel` (a title over its items, `Spacing` 2 or 4) as Avalonia lays it out in the outer one: each

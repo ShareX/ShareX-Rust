@@ -9,6 +9,7 @@
 //! All changes persist immediately to the sidecar `FileTypeRoutes.json` through [`sharex_uploaders::RouteStore`]
 //! under its cross-process lock, leaving legacy `UploadersConfig.json` strictly untouched.
 
+use crate::tool_style::{card, card_title};
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use crate::destination_ftp_view::{self as ftp_view, FtpCombo, FtpHooks, TestRequest, TestUi};
@@ -1295,14 +1296,6 @@ impl DestinationSettingsWindow {
 }
 
 // --- Shared visual helpers (matching CustomUploaderSettings Fluent style) ---
-
-fn card(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0)).p(px(12.0)).flex().flex_col()
-}
-
-fn card_title(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
-    div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(text.into())
-}
 
 fn field_label(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
     div().text_size(px(12.0)).font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text.into())

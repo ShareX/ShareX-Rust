@@ -8,7 +8,7 @@
 //!
 //! A left press on the preview shows its image in the image viewer (`ImageViewerWindowIntegration.ShowImage`).
 
-use sharex_ui::border::ScaledBorder;
+use crate::tool_style::panel_card;
 use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::image_preview::{image_preview, PreviewImage};
@@ -632,11 +632,6 @@ impl AfterUploadWindow {
                     .on_click(|_, window, _| window.remove_window()),
             )
     }
-}
-
-/// `Border.panel-card`: the panel background, a 1px border and radius 6.
-fn panel_card(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0))
 }
 
 /// `Stretch="Uniform"`: the largest rectangle with the image's aspect ratio inside `area`, centred.
