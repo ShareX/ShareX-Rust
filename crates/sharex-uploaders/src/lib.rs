@@ -48,7 +48,7 @@ pub mod text_hosts;
 pub mod url;
 pub mod youtube;
 
-pub use config::UploadersConfig;
+pub use config::{UploadersConfig, edit_uploaders_config};
 pub use custom::{CustomUploaderDestinationType, CustomUploaderItem, EmailPromptResult, InstancePickerOption, InstancePickerPrompt, Interaction, NoInteraction, YouTubeVideoOptions};
 pub use http::{Job, Progress, ProxySettings};
 pub use instances::{CustomFileType, DestinationInstance, DestinationRoute, FileTypeRef, MigrationReport, MigrationResult, PremadeFileType, migrate_from_legacy};

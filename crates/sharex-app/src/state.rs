@@ -233,6 +233,9 @@ impl AppState {
 
     /// Saves the uploader settings alone (`SettingManager.SaveUploadersConfigAsync`, which closing Destination settings
     /// runs), unless in sandbox mode.
+    ///
+    /// The file is locked while it is written and what the command line wrote in the meantime is merged in, so that the
+    /// settings never point at a secret store entry that is gone (#1817).
     pub fn save_uploaders(&mut self) {
         if self.paths.sandbox {
             return;

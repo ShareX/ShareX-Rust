@@ -1360,8 +1360,20 @@ impl UploadersConfig {
         Ok(config)
     }
 
+    /// Saves the settings to `path`.
+    ///
+    /// The file is locked while it is written, so that the command line and the app do not write it at the same time,
+    /// and what another process wrote meanwhile is merged in: a save never writes back the id of a secret store entry
+    /// that is gone (#1817).
     pub fn save(&mut self, path: &std::path::Path, backup_folder: Option<&std::path::Path>) -> anyhow::Result<()> {
         self.application_version = sharex_core::settings::SHAREX_VERSION.into();
+        // The app holds its settings in memory for as long as it runs, so the lock is taken for the write and what
+        // another process wrote meanwhile is merged in below.
+        let _lock = crate::legacy_secrets::lock_settings(path);
+        let merge = match crate::legacy_secrets::read_disk_value(path) {
+            Some(disk) => crate::legacy_secrets::merge_disk_values(self, &disk),
+            None => Default::default(),
+        };
         if self.legacy_secrets.is_empty() && !crate::legacy_secrets::protects() {
             // The legacy file keeps its OAuth secrets and tokens, as C# ShareX writes them (SC-01).
             let _legacy = crate::oauth::legacy_file_guard();
@@ -1372,6 +1384,8 @@ impl UploadersConfig {
         sharex_core::settings::save_private(&file, path, backup_folder)?;
         // A value kept in the secret store that changed was stored under a new id: the old entry goes.
         crate::legacy_secrets::forget_replaced(&self.legacy_secrets, &refreshed);
+        // The ids the file on disk held at the values this copy replaced are gone with them.
+        crate::legacy_secrets::forget_store_ids(&merge.replaced, &refreshed);
         self.legacy_secrets = refreshed;
         Ok(())
     }
@@ -1392,6 +1406,24 @@ impl UploadersConfig {
     pub fn custom_uploader(&self, selected: i32) -> Option<&CustomUploaderItem> {
         usize::try_from(selected).ok().and_then(|i| self.custom_uploaders_list.get(i))
     }
+}
+
+/// Reads the settings file, changes it with `edit` and writes it back, with the file locked the whole time (#1817):
+/// the app cannot write it in between, and what another process wrote is merged in.
+///
+/// `edit` says whether the settings are to be written. It is given the report of the load, so that settings that came
+/// from a backup or the defaults are not written over a file that could not be read.
+pub fn edit_uploaders_config(
+    path: &std::path::Path,
+    backup_folder: Option<&std::path::Path>,
+    edit: impl FnOnce(&mut UploadersConfig, &sharex_core::settings::LoadReport) -> bool,
+) -> anyhow::Result<()> {
+    let _lock = crate::legacy_secrets::lock_settings(path);
+    let (mut config, report) = UploadersConfig::load_reported(path, backup_folder);
+    if !edit(&mut config, &report) {
+        return Ok(());
+    }
+    config.save(path, backup_folder)
 }
 
 #[cfg(test)]

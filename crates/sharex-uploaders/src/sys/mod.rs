@@ -3,6 +3,9 @@
 //! All `cfg(target_os)` code in this crate lives under `src/sys/`.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
+
+pub mod lock;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -121,8 +124,44 @@ pub fn set_owner_only_permissions(path: &Path) -> std::io::Result<()> {
     sharex_core::sys::set_owner_only_permissions(path)
 }
 
+/// The secret store the operating system offers, or the one the tests set instead of it (#1817).
+///
+/// The keys are the service and the account the secret is kept under, as the operating system's store has them.
+pub trait OsSecrets: Send + Sync {
+    /// The secret of `account` in `service`, or none when the store does not hold it.
+    fn get(&self, service: &str, account: &str) -> Result<Option<String>, OsSecretError>;
+    /// Puts `secret` in the store, replacing the one that was there.
+    fn set(&self, service: &str, account: &str, secret: &str) -> Result<(), OsSecretError>;
+    /// Removes the secret of `account` from the store. Removing what is not there is not an error.
+    fn delete(&self, service: &str, account: &str) -> Result<(), OsSecretError>;
+}
+
+/// The secret store the tests set instead of the operating system's one.
+static TEST_SECRETS: OnceLock<Mutex<Option<Arc<dyn OsSecrets>>>> = OnceLock::new();
+
+/// Sets the secret store the tests use instead of the operating system's one, so that the values a settings file keeps
+/// out of itself can be checked on a machine without a Keychain (#1817). `None` puts the operating system's store back.
+/// Only the tests call this: the app and the command line never do.
+pub fn set_test_secret_store(store: Option<Arc<dyn OsSecrets>>) {
+    let slot = TEST_SECRETS.get_or_init(|| Mutex::new(None));
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = store;
+}
+
+/// Whether the tests set a secret store of their own.
+pub fn has_test_secret_store() -> bool {
+    TEST_SECRETS.get().and_then(|s| s.lock().ok()).is_some_and(|s| s.is_some())
+}
+
+/// The secret store the tests set, if any.
+fn test_secret_store() -> Option<Arc<dyn OsSecrets>> {
+    TEST_SECRETS.get()?.lock().ok()?.clone()
+}
+
 /// Reads a secret from the native OS secret store.
 pub fn os_secret_get(service: &str, account: &str) -> Result<Option<String>, OsSecretError> {
+    if let Some(store) = test_secret_store() {
+        return store.get(service, account);
+    }
     #[cfg(target_os = "windows")]
     return windows::secret_get(service, account);
     #[cfg(target_os = "macos")]
@@ -138,6 +177,9 @@ pub fn os_secret_get(service: &str, account: &str) -> Result<Option<String>, OsS
 
 /// Stores or replaces a secret in the native OS secret store.
 pub fn os_secret_set(service: &str, account: &str, secret: &str) -> Result<(), OsSecretError> {
+    if let Some(store) = test_secret_store() {
+        return store.set(service, account, secret);
+    }
     #[cfg(target_os = "windows")]
     return windows::secret_set(service, account, secret);
     #[cfg(target_os = "macos")]
@@ -153,6 +195,9 @@ pub fn os_secret_set(service: &str, account: &str, secret: &str) -> Result<(), O
 
 /// Deletes a secret from the native OS secret store (idempotent if absent).
 pub fn os_secret_delete(service: &str, account: &str) -> Result<(), OsSecretError> {
+    if let Some(store) = test_secret_store() {
+        return store.delete(service, account);
+    }
     #[cfg(target_os = "windows")]
     return windows::secret_delete(service, account);
     #[cfg(target_os = "macos")]

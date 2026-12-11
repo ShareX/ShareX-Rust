@@ -121,7 +121,8 @@ pub const STORE_PREFIX: &str = "$ShareXSecretStore$";
 /// The secret store's service and the account an entry is kept under.
 const STORE_SERVICE: &str = crate::oauth::secrets::DEFAULT_SERVICE_NAME;
 
-fn store_account(id: &str) -> String {
+/// The account a value of the settings file is kept under in the secret store.
+pub fn store_account(id: &str) -> String {
     format!("UploadersConfig:{id}")
 }
 
@@ -151,6 +152,10 @@ pub fn set_up_secret_store(paths: &sharex_core::paths::AppPaths) {
 
 /// Whether the secret store was asked for and answers (asked once).
 fn store_available() -> bool {
+    // The tests set a store of their own: it answers, and the probe of the operating system's store is not made.
+    if crate::sys::has_test_secret_store() {
+        return STORE_REQUESTED.load(std::sync::atomic::Ordering::Relaxed);
+    }
     static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     STORE_REQUESTED.load(std::sync::atomic::Ordering::Relaxed)
         && *AVAILABLE.get_or_init(|| crate::sys::os_secret_get(STORE_SERVICE, &store_account("probe")).is_ok())
@@ -423,6 +428,9 @@ pub struct LegacySecrets {
     /// Secret store ids of entries that an edit, a sign-out or a removed account dropped, so that the next save can
     /// remove them from the store.
     retired: Vec<String>,
+    /// The pointers of the values the user cleared (an edit, a sign-out, a removed account): they are not taken back
+    /// from the file when another process wrote there in the meantime (#1817).
+    cleared: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -530,7 +538,7 @@ impl LegacySecrets {
                 })
             })
             .collect();
-        Self { entries, entered: Vec::new(), retired: Vec::new() }
+        Self { entries, entered: Vec::new(), retired: Vec::new(), cleared: Vec::new() }
     }
 
     /// Whether the loaded file had no encrypted value.
@@ -587,13 +595,81 @@ impl LegacySecrets {
     pub fn forget_pointer(&mut self, pointer: &str) {
         self.retire_where(|e| e.pointer == pointer);
         self.entered.retain(|(p, _)| p != pointer);
+        self.clear_pointer(pointer);
     }
 
     /// Drops every remembered encrypted value whose pointer equals `prefix` or starts with `prefix`
     /// (for example `"/PhotobucketOAuthInfo/"` or `"/Mega"`).
     pub fn forget_prefix(&mut self, prefix: &str) {
+        let dropped: Vec<String> = self.entries.iter().filter(|e| e.pointer.starts_with(prefix)).map(|e| e.pointer.clone()).collect();
         self.retire_where(|e| e.pointer.starts_with(prefix));
         self.entered.retain(|(p, _)| !p.starts_with(prefix));
+        for pointer in dropped {
+            self.clear_pointer(&pointer);
+        }
+    }
+
+    /// Remembers that the value at `pointer` was cleared by the user, so that the merge with the file on disk does not
+    /// take it back from there (#1817).
+    fn clear_pointer(&mut self, pointer: &str) {
+        if !self.cleared.iter().any(|p| p == pointer) {
+            self.cleared.push(pointer.to_string());
+        }
+    }
+
+    /// Whether the value at `pointer` was cleared by the user.
+    fn is_cleared(&self, pointer: &str) -> bool {
+        self.cleared.iter().any(|p| p == pointer)
+    }
+
+    /// Whether a value of the account at `key` was cleared by the user (a sign-out), so that the merge with the
+    /// file on disk does not take the account back from there (#1817).
+    fn is_cleared_under(&self, key: &str) -> bool {
+        let path = format!("/{key}");
+        self.cleared.iter().any(|p| p == &path || p.starts_with(&format!("{path}/")))
+    }
+
+    /// The entry of the value at `pointer`, when the file had one.
+    fn entry(&self, pointer: &str) -> Option<&Entry> {
+        self.entries.iter().find(|e| e.pointer == pointer)
+    }
+
+    /// Whether the file holds the secret store entry `id`.
+    fn holds_store_id(&self, id: &str) -> bool {
+        self.entries.iter().any(|e| store_id(&e.blob) == Some(id))
+    }
+
+    /// Takes the value another process wrote at `pointer`: the blob of the file and the text it holds (#1817).
+    fn adopt(&mut self, pointer: &str, blob: &str, text: &str, item: Option<[u8; 32]>) {
+        let value = digest(text.as_bytes());
+        match self.entries.iter_mut().find(|e| e.pointer == pointer) {
+            Some(entry) => {
+                entry.blob = blob.to_string();
+                entry.value = value;
+                entry.readable = true;
+                entry.item = item;
+            }
+            None => self.entries.push(Entry {
+                pointer: pointer.to_string(),
+                blob: blob.to_string(),
+                readable: true,
+                value,
+                item,
+            }),
+        }
+    }
+
+    /// Drops the entry at `pointer`, so that its value is stored again under a new id instead of pointing at an entry
+    /// that is gone (#1817).
+    fn drop_entry(&mut self, pointer: &str) {
+        let retired = &mut self.retired;
+        self.entries.retain(|e| {
+            if e.pointer == pointer {
+                retired.extend(store_id(&e.blob).map(str::to_string));
+                return false;
+            }
+            true
+        });
     }
 
     /// Drops the entries `gone` accepts and remembers their secret store ids for the next save.
@@ -637,14 +713,19 @@ impl LegacySecrets {
         let list_key = list_key.trim_start_matches('/');
         let head = format!("/{list_key}/");
         let retired = &mut self.retired;
+        let mut dropped: Vec<String> = Vec::new();
         self.entries.retain_mut(|e| {
             let keep = shift_list_pointer(&mut e.pointer, &head, list_key, index);
             if !keep {
                 retired.extend(store_id(&e.blob).map(str::to_string));
+                dropped.push(e.pointer.clone());
             }
             keep
         });
         self.entered.retain_mut(|(p, _)| shift_list_pointer(p, &head, list_key, index));
+        for pointer in dropped {
+            self.clear_pointer(&pointer);
+        }
     }
 
     /// Copies remembered secret provenance from `source_index` to `dest_index` under `list_key`
@@ -763,6 +844,294 @@ pub(crate) fn prepare_save(config: &UploadersConfig) -> serde_json::Result<(Uplo
 /// (`UploadersConfig.json` and the settings export).
 pub(crate) fn as_saved(config: &UploadersConfig) -> serde_json::Result<UploadersConfig> {
     prepare_save(config).map(|(file, _)| file)
+}
+
+/// The settings file as it is on disk, with the protected values still the blobs they are stored as. `None` when the
+/// file is not there or cannot be read.
+pub(crate) fn read_disk_value(path: &std::path::Path) -> Option<Value> {
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(sharex_core::settings::strip_bom(&text)).ok()
+}
+
+/// What the merge with the file on disk changed.
+#[derive(Default)]
+pub(crate) struct DiskMerge {
+    /// The secret store ids the file on disk held at the values this copy replaced: they are not in the file any more
+    /// once it is written, so they go.
+    pub(crate) replaced: Vec<String>,
+}
+
+/// Merges the values another process wrote into the settings in memory, so that a save never writes back a value that
+/// is older than the file on disk (#1817).
+///
+/// The command line and the app both save `UploadersConfig.json`, and a save removes the secret store entries it
+/// replaced. A copy that is older than the file would write the id of an entry that is gone, and the file would point
+/// at a secret that is not there any more: the next load reads an empty value there and the upload is refused. So for
+/// every protected value this copy did not change, the value on disk wins: the other process may have replaced it (a
+/// refreshed OAuth token, a new password) and stored it under a new id.
+pub(crate) fn merge_disk_values(config: &mut UploadersConfig, disk: &Value) -> DiskMerge {
+    let mut merge = DiskMerge::default();
+    // The protected values the file on disk holds.
+    let mut scan = disk.clone();
+    let found = unprotect_tree(&mut scan, &|_| None);
+    let mut normalized = match legacy_value(config) {
+        Ok(value) => value,
+        Err(e) => {
+            log::warn!("uploaders settings: the values could not be read for the merge: {e}");
+            return merge;
+        }
+    };
+    let mut secrets = config.legacy_secrets.clone();
+    // Whether the merge changed anything: the settings in memory are then the ones that are written.
+    let mut changed = false;
+    // The accounts another process signed in to: this copy does not have them, so they are taken from the file on
+    // disk. A copy that signed out of an account does not take it back: the sign-out is remembered (#1817).
+    for key in OAUTH2_ACCOUNT_KEYS {
+        let Some(account) = disk.get(*key).filter(|value| value.is_object()) else {
+            continue;
+        };
+        if normalized.get(*key).is_some_and(Value::is_object) {
+            // This copy has the account: what it holds is merged below.
+            continue;
+        }
+        if secrets.is_cleared_under(key) {
+            // The user signed out of the account: it stays signed out.
+            continue;
+        }
+        if let Some(slot) = normalized.get_mut(*key) {
+            *slot = account.clone();
+            changed = true;
+        }
+    }
+    for found in &found {
+        let pointer = found.pointer.as_str();
+        let blob = found.blob.as_str();
+        // The user cleared this value: it stays cleared.
+        if secrets.is_cleared(pointer) {
+            continue;
+        }
+        let our_value = normalized.pointer(pointer).and_then(Value::as_str).unwrap_or_default();
+        let our_entry = secrets.entry(pointer).cloned();
+        if let Some(ours) = &our_entry {
+            if ours.blob == blob {
+                // The same value: there is nothing to merge.
+                continue;
+            }
+            if digest(our_value.as_bytes()) != ours.value {
+                // This copy changed the value: it wins, and the id on disk goes with it.
+                if ours.item == item_digest(disk, pointer)
+                    && let Some(id) = store_id(blob)
+                {
+                    merge.replaced.push(id.to_string());
+                }
+                continue;
+            }
+            // A value in a list of accounts belongs to the account it was in: another account at the same place is
+            // not it.
+            if ours.item.is_some() && ours.item != item_digest(disk, pointer) {
+                continue;
+            }
+        } else if item_digest(&normalized, pointer).is_some() {
+            // A value in a list of accounts, and this copy does not know the account it belongs to: it is not taken.
+            continue;
+        }
+        match unprotect(blob) {
+            Some(text) => {
+                // The value is only taken when it fits in the settings: a value that cannot be placed there is not
+                // adopted, or the secret store entry it names would be deleted as one that was replaced (#1817).
+                if let Some(slot) = normalized.pointer_mut(pointer) {
+                    *slot = Value::String(text.clone());
+                    let item = item_digest(&normalized, pointer);
+                    secrets.adopt(pointer, blob, &text, item);
+                    changed = true;
+                }
+            }
+            None => {
+                // The value on disk cannot be read here: this copy's value is stored again under a new id, so that the
+                // file does not point at an entry that is not there.
+                if our_entry.is_some() {
+                    secrets.drop_entry(pointer);
+                    changed = true;
+                }
+            }
+        }
+    }
+    // Protected values that another process explicitly cleared on disk (empty string): if this copy did not change
+    // the value, drop it here too so a stale copy never resurrects a cleared secret (both DPAPI on Windows and the
+    // OS secret store on Linux/macOS).
+    for entry in secrets.entries.clone() {
+        let pointer = entry.pointer.as_str();
+        let our_value = normalized.pointer(pointer).and_then(Value::as_str).unwrap_or_default();
+        if digest(our_value.as_bytes()) != entry.value {
+            continue;
+        }
+        if entry.item.is_some() && entry.item != item_digest(disk, pointer) {
+            continue;
+        }
+        if disk.pointer(pointer).and_then(Value::as_str) == Some("") {
+            if let Some(slot) = normalized.pointer_mut(pointer) {
+                *slot = Value::String(String::new());
+            }
+            secrets.drop_entry(pointer);
+            secrets.clear_pointer(pointer);
+            changed = true;
+        }
+    }
+
+    // The values whose secret store entry is gone: the file must not point at a secret that is not there any more
+    // (#1817). A value this copy changed is stored again under a new id anyway, so only the values it did not change
+    // are looked at. Where the values are not in the secret store (DPAPI on Windows, or a store that is not there),
+    // there is no entry that can be gone.
+    if store_available() {
+        for entry in secrets.entries.clone() {
+            let pointer = entry.pointer.as_str();
+            let Some(id) = store_id(&entry.blob) else {
+                // The value is not in the secret store (DPAPI on Windows): the file keeps the encrypted value of the
+                // file, which is not a reference to something that can be gone.
+                continue;
+            };
+            let our_value = normalized.pointer(pointer).and_then(Value::as_str).unwrap_or_default();
+            if digest(our_value.as_bytes()) != entry.value {
+                // This copy changed the value: it wins and is stored under a new id.
+                continue;
+            }
+            if crate::sys::os_secret_get(STORE_SERVICE, &store_account(id)).ok().flatten().is_some() {
+                // The secret is still there: the file can point at it.
+                continue;
+            }
+            if disk.pointer(pointer).and_then(Value::as_str) == Some(entry.blob.as_str()) {
+                // The file on disk still wants this value: it is stored again under a new id, so that the file does not
+                // point at a secret that is gone.
+                secrets.drop_entry(pointer);
+                changed = true;
+                continue;
+            }
+            // Another process removed the value (a sign-out, an account removal): it is dropped here too.
+            if let Some(slot) = normalized.pointer_mut(pointer) {
+                *slot = Value::String(String::new());
+            }
+            secrets.drop_entry(pointer);
+            secrets.clear_pointer(pointer);
+            changed = true;
+        }
+    }
+
+    // The accounts the file on disk holds as signed out: this copy keeps them only when it changed the token itself.
+    for key in OAUTH2_ACCOUNT_KEYS {
+        if !disk.get(*key).is_some_and(Value::is_null) {
+            continue;
+        }
+        if !normalized.get(*key).is_some_and(Value::is_object) {
+            continue;
+        }
+        if account_changed(&secrets, &normalized, key) {
+            continue;
+        }
+        if let Some(slot) = normalized.get_mut(*key) {
+            *slot = Value::Null;
+        }
+        changed = true;
+    }
+
+    if !changed {
+        // Nothing was taken from the file: the settings in memory stay as they are.
+        return merge;
+    }
+    // The settings in memory are the ones that are written: what another process wrote is in them now.
+    let task_text_format = config.task_text_format.clone();
+    // The PKCE verifier of an account that is signing in is not in the file: it is kept while the settings are merged.
+    let proofs: Vec<Option<crate::oauth::OAuth2ProofKey>> = oauth2_accounts(config)
+        .into_iter()
+        .map(|account| account.as_ref().and_then(|info| info.proof.clone()))
+        .collect();
+    match from_legacy_free_value(normalized) {
+        Ok(merged) => {
+            *config = merged;
+            config.legacy_secrets = secrets;
+            config.task_text_format = task_text_format;
+            for (account, proof) in oauth2_accounts(config).into_iter().zip(proofs) {
+                if let Some(info) = account.as_mut() {
+                    info.proof = proof;
+                }
+            }
+        }
+        Err(e) => log::warn!("uploaders settings: the values could not be merged: {e}"),
+    }
+    merge
+}
+
+/// The names the OAuth 2.0 accounts have in the settings file.
+const OAUTH2_ACCOUNT_KEYS: &[&str] = &[
+    "ImgurOAuth2Info",
+    "GistOAuth2Info",
+    "DropboxOAuth2Info",
+    "OneDriveV2OAuth2Info",
+    "GoogleDriveOAuth2Info",
+    "BoxOAuth2Info",
+    "YouTubeOAuth2Info",
+    "GoogleCloudStorageOAuth2Info",
+    "BitlyOAuth2Info",
+];
+
+/// Whether this copy changed the token of the account at `key`, so that the account is not dropped when the file on
+/// disk holds it as signed out.
+fn account_changed(secrets: &LegacySecrets, normalized: &Value, key: &str) -> bool {
+    for field in ["access_token", "refresh_token"] {
+        let pointer = format!("/{key}/Token/{field}");
+        let our_value = normalized.pointer(&pointer).and_then(Value::as_str).unwrap_or_default();
+        match secrets.entry(&pointer) {
+            Some(entry) => {
+                if digest(our_value.as_bytes()) != entry.value {
+                    return true;
+                }
+            }
+            None => {
+                if !our_value.is_empty() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Every OAuth 2.0 account of the settings, so that all of them can be reached at once.
+fn oauth2_accounts(config: &mut UploadersConfig) -> [&mut Option<crate::oauth::OAuth2Info>; 9] {
+    [
+        &mut config.imgur_oauth2_info,
+        &mut config.gist_oauth2_info,
+        &mut config.dropbox_oauth2_info,
+        &mut config.onedrive_v2_oauth2_info,
+        &mut config.google_drive_oauth2_info,
+        &mut config.box_oauth2_info,
+        &mut config.youtube_oauth2_info,
+        &mut config.google_cloud_storage_oauth2_info,
+        &mut config.bitly_oauth2_info,
+    ]
+}
+
+/// Removes the secret store entries of `ids`, which the file does not hold any more. An entry the file still holds is
+/// left alone: the file must never point at a secret that is gone (#1817).
+pub(crate) fn forget_store_ids(ids: &[String], kept: &LegacySecrets) {
+    for id in ids {
+        if kept.holds_store_id(id) {
+            continue;
+        }
+        let _ = crate::sys::os_secret_delete(STORE_SERVICE, &store_account(id));
+    }
+}
+
+/// Takes the lock of the settings file, so that two processes do not write it at the same time (#1817). The lock is
+/// not there when the file cannot be locked (a folder that cannot be written to): the settings are then written
+/// without it, which the merge with the file on disk still protects.
+pub(crate) fn lock_settings(path: &std::path::Path) -> Option<crate::sys::lock::FileLock> {
+    match crate::sys::lock::FileLock::acquire(path) {
+        Ok(lock) => Some(lock),
+        Err(e) => {
+            log::warn!("uploaders settings: {} could not be locked: {e}", path.display());
+            None
+        }
+    }
 }
 
 /// Encrypts the values of the members C# saves encrypted, on Windows: the file must stay readable by C# ShareX,
