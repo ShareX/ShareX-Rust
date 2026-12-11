@@ -427,73 +427,41 @@ pub fn avfoundation_screen_device(monitor_index: usize) -> String {
     format!("Capture screen {monitor_index}")
 }
 
+/// Runs an FFmpeg device listing and returns its stdout and stderr together (FFmpeg prints the list on stderr).
+fn run_device_listing(ffmpeg_path: &Path, args: &[&str]) -> Result<String> {
+    log::info!("{}", cli_log_line(ffmpeg_path, args));
+    let output = crate::sys::console_command(ffmpeg_path)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .with_context(|| format!("Failed to run FFmpeg at {}", ffmpeg_path.display()))?;
+    Ok(format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)))
+}
+
 /// Lists capture devices supported by FFmpeg on `platform`.
 pub fn list_ffmpeg_devices(ffmpeg_path: &Path, platform: CapturePlatform) -> Result<FfmpegDevices> {
     match platform {
         CapturePlatform::Windows => {
-            let args = ["-list_devices", "true", "-f", "dshow", "-i", "dummy"];
-            log::info!("{}", cli_log_line(ffmpeg_path, &args));
-            let output = crate::sys::console_command(ffmpeg_path)
-                .args(args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output()
-                .with_context(|| format!("Failed to run FFmpeg at {}", ffmpeg_path.display()))?;
-            let combined = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+            let combined = run_device_listing(ffmpeg_path, &["-list_devices", "true", "-f", "dshow", "-i", "dummy"])?;
             let (video, audio) = parse_dshow_devices(&combined);
+            let device = |name: String| FfmpegCaptureDevice::new(name.clone(), format!("dshow ({name})"));
             Ok(FfmpegDevices {
-                video_devices: video
-                    .into_iter()
-                    .map(|name| FfmpegCaptureDevice::new(name.clone(), format!("dshow ({name})")))
-                    .collect(),
-                audio_devices: audio
-                    .into_iter()
-                    .map(|name| FfmpegCaptureDevice::new(name.clone(), format!("dshow ({name})")))
-                    .collect(),
+                video_devices: video.into_iter().map(device).collect(),
+                audio_devices: audio.into_iter().map(device).collect(),
             })
         }
         CapturePlatform::MacOs => {
-            let args = ["-f", "avfoundation", "-list_devices", "true", "-i", ""];
-            log::info!("{}", cli_log_line(ffmpeg_path, &args));
-            let output = crate::sys::console_command(ffmpeg_path)
-                .args(args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output()
-                .with_context(|| format!("Failed to run FFmpeg at {}", ffmpeg_path.display()))?;
-            let combined = format!(
-                "{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+            let combined = run_device_listing(ffmpeg_path, &["-f", "avfoundation", "-list_devices", "true", "-i", ""])?;
             let (video, audio) = parse_avfoundation_devices(&combined);
+            let device = |entry: String| {
+                let idx = entry.split(':').next().unwrap_or("0").trim().to_string();
+                FfmpegCaptureDevice::new(format!("avfoundation:{idx}"), format!("avfoundation ({entry})"))
+            };
             Ok(FfmpegDevices {
-                video_devices: video
-                    .into_iter()
-                    .map(|entry| {
-                        let idx = entry.split(':').next().unwrap_or("0").trim().to_string();
-                        FfmpegCaptureDevice::new(
-                            format!("avfoundation:{idx}"),
-                            format!("avfoundation ({entry})"),
-                        )
-                    })
-                    .collect(),
-                audio_devices: audio
-                    .into_iter()
-                    .map(|entry| {
-                        let idx = entry.split(':').next().unwrap_or("0").trim().to_string();
-                        FfmpegCaptureDevice::new(
-                            format!("avfoundation:{idx}"),
-                            format!("avfoundation ({entry})"),
-                        )
-                    })
-                    .collect(),
+                video_devices: video.into_iter().map(device).collect(),
+                audio_devices: audio.into_iter().map(device).collect(),
             })
         }
         CapturePlatform::LinuxX11 | CapturePlatform::LinuxWayland => {
@@ -503,25 +471,10 @@ pub fn list_ffmpeg_devices(ffmpeg_path: &Path, platform: CapturePlatform) -> Res
                 FfmpegCaptureDevice::new(DEVICE_PULSE_DEFAULT, "PulseAudio / PipeWire (default)"),
                 FfmpegCaptureDevice::new(DEVICE_ALSA_DEFAULT, "ALSA (default)"),
             ];
-            if let Ok(mics) = crate::list_microphones() {
-                for mic in mics {
-                    if !mic.id.is_empty() {
-                        audio_devices.push(FfmpegCaptureDevice::new(
-                            mic.id,
-                            format!("pulse ({})", mic.name),
-                        ));
-                    }
-                }
-            }
-            if let Ok(sys_audio) = crate::list_system_audio_devices() {
-                for dev in sys_audio {
-                    if !dev.id.is_empty() {
-                        audio_devices.push(FfmpegCaptureDevice::new(
-                            dev.id,
-                            format!("pulse ({})", dev.name),
-                        ));
-                    }
-                }
+            let mics = crate::list_microphones().unwrap_or_default();
+            let system_audio = crate::list_system_audio_devices().unwrap_or_default();
+            for dev in mics.into_iter().chain(system_audio).filter(|dev| !dev.id.is_empty()) {
+                audio_devices.push(FfmpegCaptureDevice::new(dev.id, format!("pulse ({})", dev.name)));
             }
             Ok(FfmpegDevices {
                 video_devices: Vec::new(),
@@ -582,22 +535,15 @@ pub fn build_source_lists(
         }
     }
 
-    for dev in &discovered.video_devices {
-        if !video_sources
-            .iter()
-            .any(|existing| existing.value.eq_ignore_ascii_case(&dev.value))
-        {
-            video_sources.push(dev.clone());
+    let push_new = |sources: &mut Vec<FfmpegCaptureDevice>, found: &[FfmpegCaptureDevice]| {
+        for dev in found {
+            if !sources.iter().any(|existing| existing.value.eq_ignore_ascii_case(&dev.value)) {
+                sources.push(dev.clone());
+            }
         }
-    }
-    for dev in &discovered.audio_devices {
-        if !audio_sources
-            .iter()
-            .any(|existing| existing.value.eq_ignore_ascii_case(&dev.value))
-        {
-            audio_sources.push(dev.clone());
-        }
-    }
+    };
+    push_new(&mut video_sources, &discovered.video_devices);
+    push_new(&mut audio_sources, &discovered.audio_devices);
 
     (video_sources, audio_sources)
 }
@@ -671,13 +617,6 @@ pub fn is_hardware_video_codec(codec: FFmpegVideoCodec) -> bool {
             | FFmpegVideoCodec::h264_qsv
             | FFmpegVideoCodec::hevc_qsv
     )
-}
-
-/// Replaces the extension on `path` with `ext`.
-pub fn with_extension(path: &Path, ext: &str) -> PathBuf {
-    let mut out = path.to_path_buf();
-    out.set_extension(ext);
-    out
 }
 
 /// Replaces every ASCII-case-insensitive occurrence of `needle` with `replacement`.
@@ -1322,7 +1261,7 @@ pub fn build_ffmpeg_args(
         } else {
             ffmpeg.extension()
         };
-        with_extension(&options.output_path, ext)
+        options.output_path.with_extension(ext)
             .to_string_lossy()
             .into_owned()
     };
@@ -1492,7 +1431,7 @@ fn qsv_preset_cli_name(p: FFmpegQSVPreset) -> &'static str {
 /// Expands ShareX custom command placeholders (`$fps$`, `$area_x$`, ..., `$output$`).
 pub fn expand_custom_commands(options: &FfmpegCommandOptions) -> String {
     let area = options.capture_area;
-    let output = with_extension(&options.output_path, options.ffmpeg.extension())
+    let output = options.output_path.with_extension(options.ffmpeg.extension())
         .to_string_lossy()
         .into_owned();
     let mut cmd = options.ffmpeg.custom_commands.clone();
@@ -1777,7 +1716,7 @@ pub fn encode_two_pass_video(
     callbacks: &RecorderCallbacks,
     abort_flag: Option<&AtomicBool>,
 ) -> Result<PathBuf> {
-    let resolved_output = with_extension(output, ffmpeg.extension());
+    let resolved_output = output.with_extension(ffmpeg.extension());
     crate::create_parent_dir(&resolved_output)?;
     let cmd = FfmpegCommandOptions {
         is_recording: false,
@@ -1820,6 +1759,13 @@ struct ProcessSummary {
     stderr_log: String,
 }
 
+impl ProcessSummary {
+    /// A complete run that wrote `video_frames` frames, before the capture's own outcome is known.
+    fn new(video_frames: u64, stderr_log: String) -> Self {
+        Self { capture_error: None, complete: true, video_frames, frames_fed: None, stderr_log }
+    }
+}
+
 /// Running FFmpeg child process with threaded stderr log/progress reader and shared stdin handle.
 struct RunningFfmpeg {
     child: Child,
@@ -1856,6 +1802,15 @@ impl RunningFfmpeg {
         let reader_handle = thread::spawn(move || {
             let mut parser = FfmpegProgressParser::default();
             let mut full_log = String::new();
+            let mut on_line = |line: &str| {
+                full_log.push_str(line);
+                full_log.push('\n');
+                if let Some(pct) = parser.feed_line(line)
+                    && track_progress
+                {
+                    callbacks.emit_encoding_progress(pct);
+                }
+            };
             if let Some(err) = stderr {
                 let mut reader = BufReader::new(err);
                 let mut buf = [0u8; 4096];
@@ -1869,36 +1824,17 @@ impl RunningFfmpeg {
                     while let Some(pos) = pending.find(['\r', '\n']) {
                         let line = pending[..pos].trim().to_string();
                         pending.drain(..=pos);
-                        if line.is_empty() {
-                            continue;
-                        }
-                        full_log.push_str(&line);
-                        full_log.push('\n');
-                        if let Some(pct) = parser.feed_line(&line)
-                            && track_progress
-                        {
-                            callbacks.emit_encoding_progress(pct);
+                        if !line.is_empty() {
+                            on_line(&line);
                         }
                     }
                 }
-                let tail = pending.trim();
+                let tail = pending.trim().to_string();
                 if !tail.is_empty() {
-                    full_log.push_str(tail);
-                    full_log.push('\n');
-                    if let Some(pct) = parser.feed_line(tail)
-                        && track_progress
-                    {
-                        callbacks.emit_encoding_progress(pct);
-                    }
+                    on_line(&tail);
                 }
             }
-            ProcessSummary {
-                capture_error: None,
-                complete: true,
-                video_frames: parser.video_frames,
-                frames_fed: None,
-                stderr_log: full_log,
-            }
+            ProcessSummary::new(parser.video_frames, full_log)
         });
 
         Ok(Self {
@@ -1991,13 +1927,7 @@ impl RunningFfmpeg {
             .reader_handle
             .take()
             .and_then(|h| h.join().ok())
-            .unwrap_or(ProcessSummary {
-                capture_error: None,
-                complete: true,
-                video_frames: 0,
-                frames_fed: None,
-                stderr_log: String::new(),
-            });
+            .unwrap_or_else(|| ProcessSummary::new(0, String::new()));
 
         summary.capture_error = capture_error;
         summary.frames_fed = frames_fed;
@@ -2130,7 +2060,7 @@ impl FfmpegRecorder {
     ) -> Result<Self> {
         ffmpeg.fix_sources();
         validate_ffmpeg_recording(&options, &ffmpeg)?;
-        options.output_path = with_extension(&options.output_path, ffmpeg.extension());
+        options.output_path = options.output_path.with_extension(ffmpeg.extension());
         let ffmpeg_path = default_ffmpeg_path(&ffmpeg);
         let platform = CapturePlatform::current();
         Ok(Self {
@@ -2262,9 +2192,8 @@ impl FfmpegRecorder {
         }
     }
 
-    fn next_segment_path(&mut self) -> PathBuf {
-        let idx = self.segment_index;
-        self.segment_index += 1;
+    /// A hidden temp file next to the output (`.<stem>.<tag>.<ext>`), removed with the other temp files.
+    fn temp_sibling(&mut self, tag: &str) -> PathBuf {
         let ext = if self.two_pass {
             "mp4"
         } else {
@@ -2282,9 +2211,15 @@ impl FfmpegRecorder {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        let seg = parent.join(format!(".{stem}.seg{idx}.{ext}"));
-        self.temp_files.push(seg.clone());
-        seg
+        let path = parent.join(format!(".{stem}.{tag}.{ext}"));
+        self.temp_files.push(path.clone());
+        path
+    }
+
+    fn next_segment_path(&mut self) -> PathBuf {
+        let idx = self.segment_index;
+        self.segment_index += 1;
+        self.temp_sibling(&format!("seg{idx}"))
     }
 
     fn spawn_segment(&mut self) -> Result<()> {
@@ -2541,25 +2476,7 @@ impl RecorderBackend for FfmpegRecorder {
         let merged_path = if self.completed_segments.len() == 1 {
             self.completed_segments[0].clone()
         } else {
-            let ext = if self.two_pass {
-                "mp4"
-            } else {
-                self.ffmpeg.extension()
-            };
-            let stem = self
-                .options
-                .output_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("recording");
-            let parent = self
-                .options
-                .output_path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."));
-            let merged = parent.join(format!(".{stem}.merged.{ext}"));
-            self.temp_files.push(merged.clone());
+            let merged = self.temp_sibling("merged");
             if let Err(err) = concat_videos(
                 &self.ffmpeg_path,
                 &self.completed_segments,
