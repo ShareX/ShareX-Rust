@@ -8874,6 +8874,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharex-launcher"
+version = "0.2.0"
+dependencies = [
+ "flate2",
+ "sharex-updater",
+ "tar",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "sharex-media"
 version = "0.2.0"
 dependencies = [
@@ -9119,6 +9129,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tar",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

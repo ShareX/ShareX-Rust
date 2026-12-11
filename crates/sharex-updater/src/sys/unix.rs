@@ -166,6 +166,139 @@ fn mount_point_of(line: &str) -> Option<String> {
     Some(mount_point.replace("\\040", " "))
 }
 
+/// Starts the installer of a release.
+///
+/// The installer of Windows is a Windows program, so there is nothing to start here.
+pub fn launch_installer(path: &Path) -> Result<()> {
+    let _ = path;
+    Err(UpdaterError::State("the installer of a release can only be started on Windows".into()))
+}
+
+/// Exchanges two paths in one step.
+///
+/// Only macOS can do this. The other systems have no such call, and a swap there is two renames, which is why
+/// the bundle of macOS is the only thing that uses it.
+#[cfg(not(target_os = "macos"))]
+pub fn rename_swap(a: &Path, b: &Path) -> Result<()> {
+    let _ = (a, b);
+    Err(UpdaterError::State("only macOS can exchange two paths in one step".into()))
+}
+
+/// Whether the bundle verifies with the codesign of macOS.
+pub fn macos_verify_signature(app: &Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let output = std::process::Command::new("codesign")
+            .args(["--verify", "--strict", "--deep", "--verbose=2"])
+            .arg(app)
+            .output()
+            .map_err(|error| UpdaterError::Io(format!("running codesign: {error}")))?;
+        if !output.status.success() {
+            return Err(UpdaterError::State(format!(
+                "{} does not verify: {}",
+                app.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Err(UpdaterError::State("only macOS can verify the signature of a bundle".into()))
+    }
+}
+
+/// The Apple team the bundle is signed with.
+///
+/// The information is on the error stream of `codesign -dv`, and only the team id counts: the name of the
+/// certificate and its common name can be anything.
+pub fn macos_team_id_of(app: &Path) -> Result<Option<String>> {
+    #[cfg(target_os = "macos")]
+    {
+        let output = std::process::Command::new("codesign")
+            .args(["-dv", "--verbose=4"])
+            .arg(app)
+            .output()
+            .map_err(|error| UpdaterError::Io(format!("running codesign: {error}")))?;
+        let text = String::from_utf8_lossy(&output.stderr).into_owned();
+        for line in text.lines() {
+            if let Some(team) = line.strip_prefix("TeamIdentifier=") {
+                let team = team.trim();
+                if !team.is_empty() {
+                    return Ok(Some(team.to_string()));
+                }
+            }
+        }
+        // An ad hoc bundle has no team: it is not signed with Developer ID.
+        Ok(None)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Err(UpdaterError::State("only macOS can tell the team of a bundle".into()))
+    }
+}
+
+/// Whether the bundle is notarized: the stapler says so.
+pub fn macos_verify_notarization(app: &Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        let output = std::process::Command::new("xcrun")
+            .args(["stapler", "validate"])
+            .arg(app)
+            .output()
+            .map_err(|error| UpdaterError::Io(format!("running the stapler: {error}")))?;
+        if !output.status.success() {
+            return Err(UpdaterError::State(format!(
+                "{} is not notarized: {}",
+                app.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Err(UpdaterError::State("only macOS can tell whether a bundle is notarized".into()))
+    }
+}
+
+/// Exchanges two paths in one step, with `renameatx_np`.
+///
+/// The two names are swapped in one step, so that a crash cannot leave the bundle half replaced. The call is
+/// macOS 10.12 and later.
+#[cfg(target_os = "macos")]
+pub fn rename_swap(a: &Path, b: &Path) -> Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    // The names are the ones of macOS: bytes with a zero at the end. A name with a zero in it is not a name.
+    let first = CString::new(a.as_os_str().as_bytes())
+        .map_err(|_| UpdaterError::State(format!("{} is not a name", a.display())))?;
+    let second = CString::new(b.as_os_str().as_bytes())
+        .map_err(|_| UpdaterError::State(format!("{} is not a name", b.display())))?;
+    let result = unsafe {
+        libc::renameatx_np(
+            libc::AT_FDCWD,
+            first.as_ptr(),
+            libc::AT_FDCWD,
+            second.as_ptr(),
+            libc::RENAME_SWAP,
+        )
+    };
+    if result != 0 {
+        return Err(UpdaterError::Io(format!(
+            "exchanging {} and {}: {}",
+            a.display(),
+            b.display(),
+            std::io::Error::last_os_error()
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -83,6 +83,14 @@ pub struct SlotState {
     pub active: Slot,
     /// The version in the active slot.
     pub active_version: String,
+    /// What the program of the active slot must hash to.
+    ///
+    /// It is the digest of the payload the updater staged, carried over when that slot was promoted, so that
+    /// every start hashes the program of the slot again and not only the one that was just unpacked. A root
+    /// that the updater never wrote has none: the launcher takes the digest of the program that is there and
+    /// checks it from then on.
+    #[serde(default)]
+    pub active_sha256: Option<Digest>,
     /// The number of the last manifest that was taken.
     pub last_seq: u64,
     /// The slot that is being tried, when there is one.
@@ -98,6 +106,7 @@ impl Default for SlotState {
         SlotState {
             active: Slot::A,
             active_version: "0.0.0".to_string(),
+            active_sha256: None,
             last_seq: 0,
             pending: None,
             failed_versions: Vec::new(),
@@ -293,9 +302,22 @@ impl SlotStore {
         let old = state.active;
         state.active = pending.slot;
         state.active_version = pending.version;
+        // The digest of the new slot comes with it, so that the next start hashes the program of the active
+        // slot again and refuses it when it is not the one that was signed.
+        state.active_sha256 = Some(pending.exe_sha256);
         state.last_seq = state.last_seq.max(pending.seq);
         self.save(state)?;
         Ok(Some(old))
+    }
+
+    /// Remembers what the program of the active slot hashes to.
+    ///
+    /// This is only for a root that the updater never wrote: the digest of the program that is there is taken
+    /// as it is, and every start after that one is checked against it. A slot that the updater staged always
+    /// has the digest of the signed manifest, and this is never called for it.
+    pub fn remember_active_digest(&self, state: &mut SlotState, digest: Digest) -> Result<()> {
+        state.active_sha256 = Some(digest);
+        self.save(state)
     }
 
     /// Checks that the program of a slot is the one the state says, and gives its path.

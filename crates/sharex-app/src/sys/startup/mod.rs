@@ -60,7 +60,11 @@ impl StartupTarget {
     /// there the entry starts the AppImage file itself ([`own_launch_path`]).
     pub fn current() -> std::io::Result<Self> {
         let (appimage, appdir) = appimage_variables();
-        let path = own_launch_path(appimage, appdir, std::env::current_exe())?;
+        // The launcher is the stable path: the entry starts it and not the copy of the program in a slot.
+        let path = match sharex_core::paths::launcher_path() {
+            Some(launcher) => launcher,
+            None => own_launch_path(appimage, appdir, std::env::current_exe())?,
+        };
         Ok(StartupTarget { path, case_insensitive: cfg!(windows) })
     }
 }

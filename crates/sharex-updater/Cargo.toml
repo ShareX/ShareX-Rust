@@ -24,3 +24,8 @@ zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2
 # The owner of the slot root has to be the user that runs the updater, which is read with the effective user of the
 # process. The crate is already in Cargo.lock through sharex-core, so it adds no new packages.
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# Starting the installer of a release (CreateProcessW). The version is the one already in Cargo.lock through
+# sharex-app and sharex-native-messaging-host, so it adds no new packages.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }

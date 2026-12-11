@@ -240,7 +240,8 @@ fn apply(entry: &Entry, on: bool, what: &str) {
 
 /// `IntegrationHelpers.CheckSendToMenuButton`.
 pub fn send_to_enabled() -> bool {
-    let (Some(folder), Ok(exe)) = (sys::send_to_folder(), std::env::current_exe()) else { return false };
+    // The shortcut starts the launcher and not the copy of the program in a slot.
+    let (Some(folder), Some(exe)) = (sys::send_to_folder(), sharex_core::paths::effective_executable_path()) else { return false };
     let shortcut = send_to_shortcut(&folder);
     shortcut.is_file() && shortcut_points_at(sys::shortcut_target(&shortcut).as_deref(), &exe)
 }
@@ -251,9 +252,9 @@ pub fn set_send_to(on: bool) -> Result<(), String> {
     let Some(folder) = sys::send_to_folder() else { return Err("The Send To folder could not be found.".into()) };
     let shortcut = send_to_shortcut(&folder);
     let result = if on {
-        match std::env::current_exe() {
+        match sharex_core::paths::effective_executable_path() {
             // `CreateShortcut` does nothing when the target does not exist.
-            Ok(exe) if exe.is_file() => {
+            Some(exe) if exe.is_file() => {
                 remove_file_if_present(&shortcut).map_err(|e| e.to_string()).and_then(|()| sys::create_shortcut(&shortcut, &exe, ""))
             }
             _ => Ok(()),
@@ -327,7 +328,8 @@ pub fn browser_enabled(browser: Browser) -> bool {
     if let Some(layout) = sys::NATIVE_MESSAGING {
         return native_messaging::enabled(layout, browser);
     }
-    let Ok(exe) = std::env::current_exe() else { return false };
+    // The manifest is next to the launcher, so that the path of it does not change with the slot.
+    let Some(exe) = sharex_core::paths::effective_executable_path() else { return false };
     let manifest = browser.manifest_path(&exe);
     let entry = browser_entry(browser, &manifest);
     sys::with_registry(|registry| is_registered(registry, &entry)).unwrap_or(false) && manifest.is_file()
@@ -349,7 +351,7 @@ pub fn set_browser(browser: Browser, on: bool) -> Result<(), String> {
     if let Some(layout) = sys::NATIVE_MESSAGING {
         return native_messaging::set(layout, browser, on);
     }
-    let Ok(exe) = std::env::current_exe() else { return Ok(()) };
+    let Some(exe) = sharex_core::paths::effective_executable_path() else { return Ok(()) };
     apply(&browser_entry(browser, &browser.manifest_path(&exe)), on, &format!("{browser:?} native messaging host"));
     Ok(())
 }
@@ -401,6 +403,10 @@ pub mod file_manager {
     }
 
     fn current_exe() -> Result<std::path::PathBuf, String> {
+        // The entry starts the launcher and not the copy of the program in a slot.
+        if let Some(launcher) = sharex_core::paths::launcher_path() {
+            return Ok(launcher);
+        }
         let (appimage, appdir) = crate::sys::startup::appimage_variables();
         resolve_exe(appimage, appdir, std::env::var_os("FLATPAK_ID").is_some(), std::env::current_exe())
     }

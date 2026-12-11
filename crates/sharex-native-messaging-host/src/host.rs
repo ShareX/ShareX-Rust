@@ -105,7 +105,15 @@ fn create_unique(dir: &Path) -> io::Result<(PathBuf, File)> {
 }
 
 /// ShareX's executable, in the host's folder (`FileHelpers.GetAbsolutePath("ShareX.exe")`).
+///
+/// With slots the host starts the launcher and not the copy of the program in a slot: the launcher is the one that
+/// knows which version is the good one, and starting a copy of the program would run a second ShareX beside the one
+/// that is running.
 pub fn sharex_path(host: &Path) -> PathBuf {
+    let launcher = host.with_file_name(format!("sharex-launcher{}", std::env::consts::EXE_SUFFIX));
+    if launcher.is_file() {
+        return launcher;
+    }
     host.with_file_name(format!("sharex{}", std::env::consts::EXE_SUFFIX))
 }
 
@@ -270,6 +278,23 @@ mod tests {
     fn sharex_is_started_from_the_hosts_folder() {
         let host = Path::new("C:/Program Files/ShareX/sharex-native-messaging-host.exe");
         assert_eq!(sharex_path(host), Path::new("C:/Program Files/ShareX").join(format!("sharex{}", std::env::consts::EXE_SUFFIX)));
+    }
+
+    #[test]
+    fn the_launcher_next_to_the_host_is_started_when_it_is_there() {
+        let dir = temp_dir("launcher");
+        let host = dir.join(format!("sharex-native-messaging-host{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&host, b"").expect("the host is written");
+
+        // Without the launcher the program itself is started.
+        assert_eq!(sharex_path(&host), dir.join(format!("sharex{}", std::env::consts::EXE_SUFFIX)));
+
+        // With the launcher next to it the launcher is started: it is the one that knows which version is good.
+        let launcher = dir.join(format!("sharex-launcher{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&launcher, b"").expect("the launcher is written");
+        assert_eq!(sharex_path(&host), launcher);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The manifests the Integration page registers: the C# app's, naming this host.

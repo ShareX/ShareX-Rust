@@ -1,0 +1,243 @@
+//! The launcher from the outside: it starts the program of a slot, it tries a new version, it goes back to the
+//! old one when the new one fails twice, and it refuses a program that was changed after it was unpacked.
+//!
+//! The tests drive the program of the launcher, not the library, so that the whole path is covered: the state
+//! of the slots, the digest of the program and the start of the child.
+
+#![cfg(unix)]
+
+use sharex_launcher::sys::default_slot_root;
+use sharex_updater::manifest::{Artifact, ArtifactKind, Channel, Digest, ManifestFile, ReleaseManifest};
+use sharex_updater::slots::{Slot, SlotStore};
+use sharex_updater::swap::stage_into_inactive_slot;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// The program of the launcher, as the tests run it.
+const LAUNCHER: &str = env!("CARGO_BIN_EXE_sharex-launcher");
+
+/// The script of the program of a slot.
+///
+/// It writes down what it was told, so that the test can see the environment and the folder of the child.
+const SCRIPT: &str = r#"#!/bin/sh
+{
+  echo "launcher=$SHAREX_LAUNCHER_PATH"
+  echo "root=$SHAREX_SLOT_ROOT"
+  echo "slot=$SHAREX_ACTIVE_SLOT"
+  echo "cwd=$(pwd)"
+  echo "arg=$1"
+} > "$SHAREX_TEST_OUTPUT"
+"#;
+
+/// A root of the tests, made fresh.
+///
+/// The temporary folder is canonicalised first, so that the link macOS puts in the way of it is resolved before
+/// the launcher looks at every part of the path.
+fn root(name: &str) -> PathBuf {
+    let base = std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+    let path = base.join(format!("sharex-launcher-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).expect("the root is made");
+    path
+}
+
+/// A program that writes what it knows and ends with the given code.
+fn program(body: &str) -> Vec<u8> {
+    let mut script = String::from(SCRIPT);
+    script.push_str(body);
+    script.push('\n');
+    script.into_bytes()
+}
+
+/// A slot with a program in it.
+fn slot_with_program(store: &SlotStore, slot: Slot, bytes: &[u8]) {
+    let folder = store.slot_dir(slot);
+    std::fs::create_dir_all(&folder).expect("the slot is made");
+    let path = store.executable_of(slot);
+    std::fs::write(&path, bytes).expect("the program is written");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("the program may be run");
+}
+
+/// A gzipped tarball with the program of a slot in it.
+fn tarball(program: &[u8]) -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_size(program.len() as u64);
+    header.set_mode(0o755);
+    header.set_cksum();
+    builder
+        .append_data(&mut header, sharex_updater::sys::slot_executable_name(), program)
+        .expect("the program is added to the tarball");
+    let archive = builder.into_inner().expect("the tarball is made");
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(&archive).expect("the tarball is compressed");
+    encoder.finish().expect("the compression is finished")
+}
+
+/// A manifest and the artifact of a slot payload.
+fn manifest_for(program: &[u8], archive: &[u8]) -> (ReleaseManifest, Artifact) {
+    let artifact = Artifact {
+        id: "slot".to_string(),
+        kind: ArtifactKind::Slot,
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        file: "payload.tar.gz".to_string(),
+        size: archive.len() as u64,
+        sha256: Digest::of(archive),
+        files: vec![ManifestFile {
+            path: sharex_updater::sys::slot_executable_name().to_string(),
+            sha256: Digest::of(program),
+            size: program.len() as u64,
+        }],
+    };
+    let manifest = ReleaseManifest {
+        schema: sharex_updater::manifest::SCHEMA,
+        product: sharex_updater::manifest::PRODUCT.to_string(),
+        repo: sharex_updater::manifest::REPO.to_string(),
+        key_id: "sharex-release-2026-01".to_string(),
+        seq: 17,
+        version: "0.3.0".to_string(),
+        channel: Channel::Stable,
+        issued_at: "2026-12-11T00:00:00Z".to_string(),
+        expires_at: None,
+        min_updater_version: None,
+        artifacts: vec![artifact.clone()],
+    };
+    (manifest, artifact)
+}
+
+/// Runs the launcher and gives what it said and what it ended with.
+fn run_launcher(root: &Path, arguments: &[&str], output: &Path) -> Output {
+    let mut command = Command::new(LAUNCHER);
+    command.env("SHAREX_SLOT_ROOT", root);
+    command.env("SHAREX_TEST_OUTPUT", output);
+    command.args(arguments);
+    command.output().expect("the launcher runs")
+}
+
+#[test]
+fn the_launcher_starts_the_program_of_the_active_slot() {
+    let root = root("start");
+    let store = SlotStore::new(root.clone());
+    slot_with_program(&store, Slot::A, &program("exit 0"));
+
+    let output = root.join("out.txt");
+    let result = run_launcher(&root, &["hello"], &output);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+
+    let text = std::fs::read_to_string(&output).expect("the program wrote what it knows");
+    assert!(text.contains(&format!("slot={}", Slot::A.directory())), "{text}");
+    assert!(text.contains("arg=hello"), "{text}");
+    assert!(text.contains(&format!("root={}", root.display())), "{text}");
+    assert!(text.contains("launcher="), "{text}");
+    // The program runs in the folder of its slot.
+    assert!(text.contains(&format!("cwd={}", store.slot_dir(Slot::A).display())), "{text}");
+
+    // The digest of the program is remembered, so that every start after this one is checked against it.
+    let state = store.load().expect("the state is read");
+    assert_eq!(state.active, Slot::A);
+    assert!(state.active_sha256.is_some(), "the digest of the program is remembered");
+}
+
+#[test]
+fn a_new_version_is_tried_and_promoted() {
+    let root = root("promote");
+    let store = SlotStore::new(root.clone());
+    slot_with_program(&store, Slot::A, &program("exit 0"));
+
+    let new = program("exit 0");
+    let archive = tarball(&new);
+    let (manifest, artifact) = manifest_for(&new, &archive);
+    let staged = stage_into_inactive_slot(&store, &manifest, &artifact, &archive).expect("the payload is staged");
+    assert_eq!(staged.slot, Slot::B);
+
+    let output = root.join("out.txt");
+    let result = run_launcher(&root, &[], &output);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+
+    // The new slot ran.
+    let text = std::fs::read_to_string(&output).expect("the program wrote what it knows");
+    assert!(text.contains(&format!("slot={}", Slot::B.directory())), "{text}");
+
+    // It ended well, so it is the active one now, and the old slot is left for the next start.
+    let state = store.load().expect("the state is read");
+    assert_eq!(state.active, Slot::B);
+    assert_eq!(state.active_version, "0.3.0");
+    assert!(state.pending.is_none(), "the payload does not wait any more");
+    assert_eq!(state.active_sha256, Some(Digest::of(&new)));
+}
+
+#[test]
+fn a_version_that_fails_twice_goes_back_to_the_old_one() {
+    let root = root("rollback");
+    let store = SlotStore::new(root.clone());
+    slot_with_program(&store, Slot::A, &program("exit 0"));
+
+    let broken = program("exit 1");
+    let archive = tarball(&broken);
+    let (manifest, artifact) = manifest_for(&broken, &archive);
+    stage_into_inactive_slot(&store, &manifest, &artifact, &archive).expect("the payload is staged");
+
+    let output = root.join("out.txt");
+
+    // The first start: the new version is tried and fails.
+    let first = run_launcher(&root, &[], &output);
+    assert_eq!(first.status.code(), Some(1));
+    let text = std::fs::read_to_string(&output).expect("the program wrote what it knows");
+    assert!(text.contains(&format!("slot={}", Slot::B.directory())), "{text}");
+
+    // The second start: it is tried again and fails again.
+    let second = run_launcher(&root, &[], &output);
+    assert_eq!(second.status.code(), Some(1));
+
+    // The third start: the version is on the skiplist and the old slot runs.
+    let third = run_launcher(&root, &[], &output);
+    assert!(third.status.success(), "{}", String::from_utf8_lossy(&third.stderr));
+    let text = std::fs::read_to_string(&output).expect("the program wrote what it knows");
+    assert!(text.contains(&format!("slot={}", Slot::A.directory())), "{text}");
+
+    let state = store.load().expect("the state is read");
+    assert_eq!(state.active, Slot::A, "the slot that worked is the active one");
+    assert!(state.is_failed_version("0.3.0"), "the version is on the skiplist");
+    assert!(state.pending.is_none());
+}
+
+#[test]
+fn a_program_that_was_changed_is_not_run() {
+    let root = root("tampered");
+    let store = SlotStore::new(root.clone());
+
+    let new = program("exit 0");
+    let archive = tarball(&new);
+    let (manifest, artifact) = manifest_for(&new, &archive);
+    stage_into_inactive_slot(&store, &manifest, &artifact, &archive).expect("the payload is staged");
+
+    // Somebody changes the program of the slot after it was unpacked.
+    std::fs::write(store.executable_of(Slot::B), b"#!/bin/sh\nexit 0\n").expect("the program is changed");
+
+    let output = root.join("out.txt");
+    let result = run_launcher(&root, &[], &output);
+    assert!(!result.status.success(), "the launcher refused the program");
+    assert!(!output.exists(), "the program did not run");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.contains("hashes to"), "{stderr}");
+}
+
+#[test]
+fn an_install_under_the_local_folder_keeps_the_slots_in_the_data_folder() {
+    let home = PathBuf::from(std::env::var_os("HOME").expect("the home folder of the user"));
+    let launcher = home.join(".local/lib/sharex/launcher/sharex");
+    let root = default_slot_root(&launcher).expect("the slots are in the data folder of the user");
+    let data = match std::env::var_os("XDG_DATA_HOME") {
+        Some(value) if !value.is_empty() => PathBuf::from(value),
+        _ => home.join(".local/share"),
+    };
+    assert_eq!(root, data.join("sharex").join("updater"));
+}
+
+#[test]
+fn the_slots_are_next_to_the_launcher_when_it_is_not_in_the_local_folder() {
+    assert_eq!(default_slot_root(Path::new("/opt/sharex/sharex-launcher")), None);
+}
