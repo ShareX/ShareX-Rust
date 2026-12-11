@@ -10,6 +10,7 @@ use gpui::{
     MouseMoveEvent, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_theme::photo_editor::colors as c;
+use sharex_photo_editor::color::Color;
 use sharex_theme::Rgba8;
 use sharex_ui::{hsla, icon, Theme};
 use std::cell::Cell;
@@ -512,4 +513,9 @@ mod tests {
         assert_eq!(device(1.5), 9.0);
         assert_eq!(text_inset_at(6.0, 1.0), 5.0);
     }
+}
+
+/// A document colour as a theme colour, for drawing it in the UI.
+pub(crate) fn color8(c: Color) -> Rgba8 {
+    Rgba8 { r: c.r, g: c.g, b: c.b, a: c.a }
 }

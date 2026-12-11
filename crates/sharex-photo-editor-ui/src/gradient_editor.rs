@@ -17,6 +17,7 @@ use sharex_photo_editor::resources::{GradientDefinition, GradientStop};
 use sharex_theme::photo_editor::colors as c;
 use sharex_theme::Rgba8;
 use sharex_ui::hsla;
+use crate::controls::color8;
 
 use crate::controls;
 use sharex_ui::scroll_bar::ScrollBarExt;
@@ -26,10 +27,6 @@ use crate::window::PhotoEditorWindow;
 
 /// `Brushes.Gray`: the preview's and the stop swatches' outline.
 const GRAY: Rgba8 = Rgba8::rgb(0x808080);
-
-fn color8(c: Color) -> Rgba8 {
-    Rgba8 { r: c.r, g: c.g, b: c.b, a: c.a }
-}
 
 /// The name a finished gradient keeps: the typed one (blank is "Custom"); named as a foreground preset whose stops
 /// don't follow the current colours, it becomes a fixed "Custom" one, as C# checks `IsDynamic` after naming it.

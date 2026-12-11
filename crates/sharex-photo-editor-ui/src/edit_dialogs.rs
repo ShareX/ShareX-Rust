@@ -99,7 +99,7 @@ pub(crate) fn color_button(
 ) -> AnyElement {
     let c = color.get();
     crate::controls::button_frame(id, title.clone(), None)
-        .child(div().w(px(40.0)).h(px(16.0)).bg(hsla(sharex_theme::Rgba8 { r: c.r, g: c.g, b: c.b, a: c.a })))
+        .child(div().w(px(40.0)).h(px(16.0)).bg(hsla(crate::controls::color8(c))))
         .on_click(cx.listener(move |_, _, window, cx| {
             let (owner, view, color, changed) = (window.window_handle(), cx.entity().downgrade(), color.clone(), changed.clone());
             let add: Rc<dyn Fn(Color, &mut gpui::App)> = Rc::new(move |c, cx| {

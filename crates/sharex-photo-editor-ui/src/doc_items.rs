@@ -11,6 +11,7 @@ use sharex_photo_editor::tools::view::{DocumentView, ScreenPoint};
 use sharex_photo_editor::tools::{Overlay, OverlayFill, OverlayItem, OverlayPen, ToolId};
 use sharex_theme::Rgba8;
 use sharex_ui::hsla;
+use crate::controls::color8;
 
 /// One thing drawn of the document: an `OverlayContext` call or a shape drawn straight on the canvas (as overlay
 /// items, which keep fractional positions where a quad would snap to whole pixels), or a label.
@@ -60,10 +61,6 @@ fn is_path_tool(id: ToolId) -> bool {
             | ToolId::PathSelection
             | ToolId::DirectSelection
     )
-}
-
-fn color8(c: Color) -> Rgba8 {
-    Rgba8 { r: c.r, g: c.g, b: c.b, a: c.a }
 }
 
 /// `DrawRectangle(fill, new Pen(Brushes.Black, 1), rect)`: a note's box.

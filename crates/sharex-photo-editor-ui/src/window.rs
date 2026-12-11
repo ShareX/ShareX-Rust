@@ -1093,7 +1093,7 @@ fn accent_border(cx: &App) -> Rgba8 {
 /// `EditorSettings.ParseColor(GuideColor, (0, 200, 255))`: `#AARRGGBB` or `#RRGGBB`.
 fn guide_color(text: &str) -> Rgba8 {
     match sharex_photo_editor::Color::parse_hex(text) {
-        Some(c) => Rgba8 { r: c.r, g: c.g, b: c.b, a: c.a },
+        Some(c) => crate::controls::color8(c),
         None => Rgba8::rgb(0x00C8FF),
     }
 }

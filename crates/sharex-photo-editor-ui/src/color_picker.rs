@@ -341,7 +341,7 @@ fn push_bgra(out: &mut Vec<u8>, r: f32, g: f32, b: f32) {
 }
 
 fn to_hsla(c: Color) -> gpui::Hsla {
-    hsla(Rgba8 { r: c.r, g: c.g, b: c.b, a: c.a })
+    hsla(crate::controls::color8(c))
 }
 
 /// The boxes, in the order of their rows.

@@ -298,7 +298,7 @@ impl PhotoEditorWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let swatch = div().w(px(width)).h(px(height)).map(|d| match color {
-            Some(c) => d.bg(hsla(sharex_theme::Rgba8 { r: c.r, g: c.g, b: c.b, a: c.a })),
+            Some(c) => d.bg(hsla(crate::controls::color8(c))),
             None => d,
         });
         let done = Rc::new(done);
