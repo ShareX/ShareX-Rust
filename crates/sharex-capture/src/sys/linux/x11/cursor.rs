@@ -33,7 +33,7 @@ pub(crate) fn xfixes_cursor_to_rgba(width: u16, height: u16, x: i16, y: i16, xho
             // Premultiplied: divide the alpha out again, rounded. A server may send a channel above its alpha.
             _ => {
                 for c in channels {
-                    rgba.push(((c * 255 + a / 2) / a).min(255) as u8);
+                    rgba.push(crate::sys::unpremultiply_channel(c, a));
                 }
                 rgba.push(a as u8);
             }
