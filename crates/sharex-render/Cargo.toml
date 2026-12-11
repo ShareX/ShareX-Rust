@@ -10,7 +10,7 @@ sharex-annotate.workspace = true
 image.workspace = true
 tiny-skia.workspace = true
 uuid.workspace = true
-cosmic-text = "0.14"
+cosmic-text = "0.19"
 rayon.workspace = true
 
 [target.'cfg(windows)'.dependencies]
