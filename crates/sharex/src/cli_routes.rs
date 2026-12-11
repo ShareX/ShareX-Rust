@@ -515,18 +515,20 @@ fn run_upload(args: &[String], paths: &AppPaths, app_config: &ApplicationConfig,
 
 /// Saves a token a built-in uploader refreshed (#1799): the settings are read again, so whatever changed on disk
 /// during the upload stays, and the token goes in only while the account still holds the one the upload started from.
+///
+/// The file is locked while it is read and written, so that the app cannot write it in between, and what the app wrote
+/// in the meantime is merged in: the file never ends up pointing at a secret store entry that is gone (#1817).
 fn store_refreshed_oauth(paths: &AppPaths, app_config: &ApplicationConfig, refreshed: &sharex_uploaders::oauth::RefreshedOAuth) {
     if paths.sandbox {
         return;
     }
     let backup = paths.backup_folder();
     let path = paths.uploaders_config_file_for(app_config);
-    let (mut current, report) = UploadersConfig::load_reported(&path, Some(&backup));
-    // Settings that came from a backup or the defaults are not written over a file that could not be read.
-    if report.unreadable.is_none()
-        && refreshed.store_into(&mut current)
-        && let Err(e) = current.save(&path, Some(&backup))
-    {
+    let saved = sharex_uploaders::edit_uploaders_config(&path, Some(&backup), |current, report| {
+        // Settings that came from a backup or the defaults are not written over a file that could not be read.
+        report.unreadable.is_none() && refreshed.store_into(current)
+    });
+    if let Err(e) = saved {
         eprintln!("Warning: saving the refreshed sign-in failed: {e:#}");
     }
 }
