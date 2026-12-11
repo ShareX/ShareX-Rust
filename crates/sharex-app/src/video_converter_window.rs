@@ -4,6 +4,7 @@
 //! conversion runs `sharex_tools::video_converter` on a background thread; the options are the task's tools settings
 //! (`VideoConverterOptions`), saved as they change. Closing the window stops a conversion (`Dispose`).
 
+use sharex_core::files::file_stem;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use crate::state::AppState;
@@ -201,7 +202,7 @@ impl VideoConverterWindow {
     /// `LoadInput`: the folder and name filled in when empty, the result cleared.
     fn load_input(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.options.output_folder_path.trim().is_empty().then(|| path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
-        let name = self.options.output_file_name.trim().is_empty().then(|| format!("{}-output", path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()));
+        let name = self.options.output_file_name.trim().is_empty().then(|| format!("{}-output", file_stem(&path)));
         if let Some(f) = &folder {
             self.folder.set_text(f.clone(), window, cx);
         }

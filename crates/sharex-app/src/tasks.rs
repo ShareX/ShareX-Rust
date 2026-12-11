@@ -1,7 +1,7 @@
 //! Capture tasks (`WorkerTask`): after a capture, the after capture tasks run in ShareX's order and the
 //! result is listed in the main window.
 
-use sharex_core::files::file_name;
+use sharex_core::files::{file_name, file_stem};
 use crate::state::AppState;
 use gpui::App;
 use sharex_core::settings::TaskSettings;
@@ -1117,7 +1117,7 @@ fn thumbnail_path(image: &image::RgbaImage, folder: &Path, file_name: &str, task
     if s.thumbnail_check_size && !(image.width() > tw && image.height() > th) {
         return None;
     }
-    let stem = Path::new(file_name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = file_stem(file_name);
     Some(folder.join(format!("{stem}{}.jpg", s.thumbnail_name)))
 }
 

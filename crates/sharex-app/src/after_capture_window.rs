@@ -16,6 +16,7 @@
 //!
 //! Recordings open the window in file-only mode (`show_file`), with the already-saved file path and no in-memory image.
 
+use sharex_core::files::file_stem;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use crate::image_preview::{image_preview, PreviewImage};
@@ -434,7 +435,7 @@ pub fn show_file(
         app_id: Some("ShareX".into()),
         ..Default::default()
     };
-    let file_name = file_path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let file_name = file_stem(&file_path);
     let preview_image = sharex_imaging::load_image(&file_path).ok().map(Arc::new);
     let completed = Rc::new(std::cell::RefCell::new(Some(Box::new(completed) as Completed)));
     let on_close = completed.clone();

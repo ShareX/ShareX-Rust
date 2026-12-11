@@ -4,7 +4,7 @@
 //! removed after a successful upload — unless the user saved it on purpose or it changed meanwhile; files the
 //! user picked themselves are always kept (issue #135).
 
-use sharex_core::files::file_name;
+use sharex_core::files::{file_name, file_stem};
 use crate::state::AppState;
 use crate::tasks::TaskItem;
 use gpui::App;
@@ -107,7 +107,7 @@ pub fn replace_upload_info(mut out: String, item: &TaskItem, result: &UploadResu
     if best.is_empty() {
         best = file_path.clone();
     }
-    let stem = |p: &str| std::path::Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let stem = |p: &str| file_stem(p);
     let name = |p: &str| file_name(p);
     let folder = item.file_path.as_ref().and_then(|p| p.parent()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let thumb = item.thumbnail_file.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
