@@ -1082,7 +1082,7 @@ mod tests {
     fn the_launcher_is_the_path_to_point_at_when_it_says_where_it_is() {
         let _guard = ENVIRONMENT.lock().unwrap_or_else(|error| error.into_inner());
         let dir = temp_dir("launcher");
-        let launcher = dir.join("sharex-launcher");
+        let launcher = dir.join(LAUNCHER_FILE_NAME);
         std::fs::write(&launcher, b"the launcher").expect("the launcher is written");
 
         // Without the launcher the running program is the path to point at.
@@ -1121,7 +1121,7 @@ mod tests {
     fn only_the_launcher_itself_is_the_launcher() {
         let _guard = ENVIRONMENT.lock().unwrap_or_else(|error| error.into_inner());
         let dir = temp_dir("launcher-itself");
-        let launcher = dir.join("sharex-launcher");
+        let launcher = dir.join(LAUNCHER_FILE_NAME);
         std::fs::write(&launcher, b"the launcher").expect("the launcher is written");
 
         // The launcher itself is the launcher.
@@ -1141,7 +1141,7 @@ mod tests {
         // A link with the name of the launcher is not the launcher: the link is not followed.
         #[cfg(unix)]
         {
-            let linked = temp_dir("launcher-link").join("sharex-launcher");
+            let linked = temp_dir("launcher-link").join(LAUNCHER_FILE_NAME);
             std::os::unix::fs::symlink(&launcher, &linked).expect("the link is made");
             unsafe {
                 std::env::set_var(LAUNCHER_PATH_ENV, &linked);
