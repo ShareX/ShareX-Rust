@@ -11,20 +11,7 @@ use image::RgbaImage;
 pub type Handle = isize;
 
 /// A rectangle in desktop pixels (`System.Drawing.Rectangle`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Rect {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-}
-
-impl Rect {
-    /// `Rectangle.IsEmpty`: every field is zero.
-    pub fn is_empty(&self) -> bool {
-        *self == Rect::default()
-    }
-}
+pub use crate::ruler::Rect;
 
 /// A window in the Select window list (`InspectWindowListItem`).
 pub struct ListedWindow {
