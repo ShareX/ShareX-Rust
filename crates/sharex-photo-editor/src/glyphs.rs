@@ -21,7 +21,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use cosmic_text::ttf_parser::{Face, GlyphId};
+use ttf_parser::{Face, GlyphId};
 use tiny_skia::{FillRule, PathBuilder, PixmapMut, Transform};
 
 use crate::color::Color;

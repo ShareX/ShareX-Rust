@@ -337,8 +337,8 @@ pub(crate) fn match_face(family: &str, weight: u16, italic: bool, usable: &dyn F
 /// A named instance's coordinates from the font's `fvar` table: each axis tag and its value.
 fn named_instance(path: &std::path::Path, face: u32, instance: usize) -> Option<Vec<([u8; 4], f32)>> {
     let data = std::fs::read(path).ok()?;
-    let raw = cosmic_text::ttf_parser::RawFace::parse(&data, face).ok()?;
-    let fvar = raw.table(cosmic_text::ttf_parser::Tag::from_bytes(b"fvar"))?;
+    let raw = ttf_parser::RawFace::parse(&data, face).ok()?;
+    let fvar = raw.table(ttf_parser::Tag::from_bytes(b"fvar"))?;
     let u16_at = |i: usize| fvar.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize);
     let (axes_at, axis_count, axis_size, instance_count, instance_size) = (u16_at(4)?, u16_at(8)?, u16_at(10)?, u16_at(12)?, u16_at(14)?);
     if instance >= instance_count {

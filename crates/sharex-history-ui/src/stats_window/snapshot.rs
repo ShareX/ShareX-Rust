@@ -58,8 +58,8 @@ impl Fonts {
     fn buffer(&mut self, family: &str, text: &str, size: f32, line_height: f32, weight: u16) -> Buffer {
         let mut buffer = Buffer::new(&mut self.system, Metrics::new(size.max(1.0), line_height.max(1.0)));
         let attrs = Attrs::new().family(Family::Name(family)).weight(Weight(weight));
-        buffer.set_size(&mut self.system, None, None);
-        buffer.set_text(&mut self.system, text, &attrs, Shaping::Advanced);
+        buffer.set_size(None, None);
+        buffer.set_text(text, &attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.system, false);
         buffer
     }
@@ -75,12 +75,13 @@ impl Fonts {
         let baseline = buffer
             .layout_runs()
             .next()
-            .and_then(|run| run.glyphs.first().map(|g| (g.font_id, run.line_y)))
-            .map(|(font_id, line_y)| match self.system.get_font(font_id) {
+            .and_then(|run| run.glyphs.first().map(|g| (g.font_id, g.font_weight, run.line_y)))
+            .map(|(font_id, font_weight, line_y)| match self.system.get_font(font_id, font_weight) {
                 Some(font) => {
-                    let face = font.rustybuzz();
-                    let em = face.units_per_em().max(1) as f32;
-                    let (ascent, descent) = (face.ascender() as f32 / em * size, -(face.descender() as f32) / em * size);
+                    // In font units: the font's hhea (or typographic) ascender and descender, as ttf-parser read them.
+                    let metrics = font.metrics();
+                    let em = metrics.units_per_em.max(1) as f32;
+                    let (ascent, descent) = (metrics.ascent / em * size, -metrics.descent / em * size);
                     (line_height - ascent - descent) / 2.0 + ascent
                 }
                 None => line_y,
