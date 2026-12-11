@@ -10,9 +10,10 @@ Run the ShareX-Rust release flow in strict order:
   2) sharex-changelog verification (`../sharex.github.io/changelog.md`)
   3) Build/test pre-check + version bump, commit, push, and tag (`vX.Y.Z`)
   4) Optional: monitor tag-triggered release workflow (`--monitor`)
-  5) Verify ShareX-named release assets & standard release body
-  6) Apply release channel policy (`--prerelease` / `--latest`)
-  7) Publish updated `changelog.md` in `../sharex.github.io`
+  5) Verify ShareX-named release assets, the release manifest & standard release body
+  6) Optional: sign the release manifest (`--sign-release`, before the release is published)
+  7) Apply release channel policy (`--prerelease` / `--latest`)
+  8) Publish updated `changelog.md` in `../sharex.github.io`
 
 Sequence options:
   --skip-maintenance             Skip Step 1 git pull/fetch prep
@@ -27,6 +28,7 @@ Sequence options:
   --release-wait <minutes>       Max minutes to wait for GitHub release creation (default: 30)
   --workflow <name>              GitHub workflow name or file for tag runs (default: Release)
   --assets <set>                 Required asset set: all, windows, windows-x64, linux, macos (default: all)
+  --sign-release                 Sign the release manifest with sign-release.yml before the release is published
   --repo <owner/name>            GitHub repository override (default: inferred from origin URL)
   --push-remote <name>           Git remote for branch/tag push (default: origin)
   --branch <name>                Required branch name (default: rust)
@@ -374,6 +376,131 @@ EOF
   esac
 }
 
+# The manifest of the release: the one file the updater reads before it installs anything. It is written by the
+# build workflow, so a release of ShareX-Rust without it cannot be installed by the updater.
+manifest_asset_names() {
+  local gh_repo="$1"
+
+  if [[ "$gh_repo" == "ShareX/ShareX-Rust" ]]; then
+    echo "sharex-release.json"
+  fi
+}
+
+# The names the release has to hold: the ShareX assets of the requested set, and the manifest of the release when
+# the repository is one the updater reads.
+required_release_asset_names() {
+  local version="$1"
+  local gh_repo="$2"
+
+  expected_release_asset_names "$version" "$ASSET_SET"
+  manifest_asset_names "$gh_repo"
+}
+
+# The signature of the manifest of the release. The updater refuses a manifest that is not signed, so the signature
+# is required when it was asked for, and it is reported when it was not.
+verify_release_signature() {
+  local tag_name="$1"
+  local gh_repo="$2"
+  local attempt=1 max_attempts=18
+  local assets_json="" signed="false"
+
+  if [[ "$gh_repo" != "ShareX/ShareX-Rust" ]]; then
+    return 0
+  fi
+
+  while [[ $attempt -le $max_attempts ]]; do
+    assets_json="$(gh release view "$tag_name" --repo "$gh_repo" --json assets)"
+    if printf '%s' "$assets_json" | jq -e '.assets | any(.name == "sharex-release.json.sig")' >/dev/null; then
+      signed="true"
+      break
+    fi
+
+    # Without a signing run there is nothing to wait for: the signature is only reported.
+    if [[ $SIGN_RELEASE -eq 0 ]]; then
+      break
+    fi
+
+    sleep 10
+    attempt=$((attempt + 1))
+  done
+
+  if [[ "$signed" == "true" ]]; then
+    echo "Verified the signature of the release manifest on $tag_name."
+    return 0
+  fi
+
+  if [[ $SIGN_RELEASE -eq 1 ]]; then
+    echo "Error: the release $tag_name on $gh_repo has no sharex-release.json.sig." >&2
+    exit 1
+  fi
+
+  echo "Warning: the release $tag_name on $gh_repo has no sharex-release.json.sig." >&2
+  echo "         The updater refuses a manifest that is not signed: run the release with --sign-release, or" >&2
+  echo "         dispatch .github/workflows/sign-release.yml with the tag of the release." >&2
+}
+
+# The signing of the manifest of the release: the workflow that signs it is dispatched with the tag of the release,
+# and it waits for a reviewer in the release-signing environment before the key is given out.
+sign_release_manifest() {
+  local tag_name="$1"
+  local gh_repo="$2"
+  local before_id="" run_id="" attempt=1 max_attempts=30
+
+  require_cmd gh
+
+  if [[ "$gh_repo" != "ShareX/ShareX-Rust" ]]; then
+    echo "Error: the signing workflow is for ShareX/ShareX-Rust, not for $gh_repo." >&2
+    exit 1
+  fi
+
+  echo "Step 6b: signing the release manifest of $tag_name..."
+
+  # The run that was there before the dispatch is remembered, so the run of this release is not mistaken for it.
+  before_id="$(gh run list \
+    --repo "$gh_repo" \
+    --workflow sign-release.yml \
+    --event workflow_dispatch \
+    --limit 1 \
+    --json databaseId \
+    --jq '.[0].databaseId // empty' 2>/dev/null || true)"
+
+  if ! gh workflow run sign-release.yml --repo "$gh_repo" --ref "$TARGET_BRANCH" -f "tag=$tag_name"; then
+    echo "Error: could not dispatch sign-release.yml for $tag_name." >&2
+    exit 1
+  fi
+
+  while [[ $attempt -le $max_attempts ]]; do
+    run_id="$(gh run list \
+      --repo "$gh_repo" \
+      --workflow sign-release.yml \
+      --event workflow_dispatch \
+      --limit 5 \
+      --json databaseId \
+      --jq '.[0].databaseId // empty' 2>/dev/null || true)"
+
+    if [[ -n "$run_id" && "$run_id" != "$before_id" ]]; then
+      break
+    fi
+
+    echo "Waiting for the signing run of $tag_name (attempt $attempt/$max_attempts)..."
+    sleep 5
+    attempt=$((attempt + 1))
+  done
+
+  if [[ -z "$run_id" || "$run_id" == "$before_id" ]]; then
+    echo "Error: the signing run of $tag_name was not found after it was dispatched." >&2
+    exit 1
+  fi
+
+  echo "Signing run: $run_id"
+  if ! monitor_release_run "$run_id" "$MONITOR_INTERVAL" "$gh_repo"; then
+    echo "Error: the signing workflow of $tag_name failed: the release is not signed." >&2
+    exit 1
+  fi
+
+  verify_release_signature "$tag_name" "$gh_repo"
+}
+
 verify_release_assets() {
   local tag_name="$1"
   local gh_repo="$2"
@@ -397,10 +524,10 @@ verify_release_assets() {
       if ! printf '%s' "$assets_json" | jq -e --arg name "$expected" '.assets | any(.name == $name)' >/dev/null; then
         missing_list+="${expected}"$'\n'
       fi
-    done < <(expected_release_asset_names "$version" "$ASSET_SET")
+    done < <(required_release_asset_names "$version" "$gh_repo")
 
     if [[ -z "$missing_list" ]]; then
-      echo "Verified all expected ShareX release assets on $gh_repo for $tag_name (set=$ASSET_SET, count=$asset_count)."
+      echo "Verified all expected release assets on $gh_repo for $tag_name (set=$ASSET_SET, count=$asset_count)."
       return 0
     fi
 
@@ -449,11 +576,36 @@ ensure_release_body_and_title() {
   echo "Updated release title ('ShareX ${version}') and changelog link on $tag_name."
 }
 
+# The channel policy of a repository: a repository that publishes its stable tags as stable releases says so
+# here, and every other repository publishes them as pre-releases.
 default_prerelease_for_repo() {
   case "$1" in
     ShareX/ShareX) echo 0 ;;
+    ShareX/ShareX-Rust) echo 0 ;;
     *) echo 1 ;;
   esac
+}
+
+# Whether a tag names a pre-release: v1.2.3-rc1, v1.2.3-alpha2 and v1.2.3-beta1 are pre-releases, and v1.2.3 is a
+# stable release. A tag that names a pre-release is a pre-release on every repository, whatever the policy of the
+# repository is.
+tag_is_prerelease() {
+  [[ "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$ ]]
+}
+
+# The channel of a release: what the caller asked for, else the channel the tag names, else the policy of the
+# repository.
+resolve_channel() {
+  local tag_name="$1"
+  if [[ -n "$SET_PRERELEASE" ]]; then
+    echo "$SET_PRERELEASE"
+    return 0
+  fi
+  if tag_is_prerelease "$tag_name"; then
+    echo 1
+    return 0
+  fi
+  echo "$REPO_PRERELEASE"
 }
 
 apply_release_channel() {
@@ -534,6 +686,7 @@ PUSH_REMOTE="origin"
 TARGET_BRANCH="rust"
 SET_PRERELEASE=""
 KEEP_DRAFT=0
+SIGN_RELEASE=0
 
 PASSTHROUGH_ARGS=()
 while [[ $# -gt 0 ]]; do
@@ -620,6 +773,10 @@ while [[ $# -gt 0 ]]; do
       KEEP_DRAFT=1
       shift
       ;;
+    --sign-release)
+      SIGN_RELEASE=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -652,9 +809,9 @@ if ! GH_TARGET_REPO="$(resolve_github_repo_prefer_origin "$GH_TARGET_REPO")"; th
   echo "Error: could not resolve GitHub repo from origin. Pass --repo owner/name." >&2
   exit 1
 fi
-if [[ -z "$SET_PRERELEASE" ]]; then
-  SET_PRERELEASE="$(default_prerelease_for_repo "$GH_TARGET_REPO")"
-fi
+# The channel of the release is settled once the tag is known: a tag that names a pre-release is a pre-release,
+# and a stable tag follows the policy of the repository.
+REPO_PRERELEASE="$(default_prerelease_for_repo "$GH_TARGET_REPO")"
 
 CHANGELOG_SKILL="$repo_root/.agents/skills/sharex-changelog/SKILL.md"
 BUMP_SCRIPT="$repo_root/.agents/skills/publish-release/scripts/bump-version-commit-tag.sh"
@@ -663,8 +820,9 @@ BUMP_SCRIPT="$repo_root/.agents/skills/publish-release/scripts/bump-version-comm
 
 echo "GitHub repo target: $GH_TARGET_REPO"
 echo "Release branch    : $TARGET_BRANCH (remote: $PUSH_REMOTE)"
-echo "Release channel   : $([[ "$SET_PRERELEASE" -eq 1 ]] && echo "pre-release" || echo "stable (latest)")"
+echo "Release channel   : $([[ "$REPO_PRERELEASE" -eq 1 ]] && echo "pre-release" || echo "stable (latest)") for a stable tag (a -rc, -alpha or -beta tag is a pre-release)"
 echo "Asset verification: $ASSET_SET"
+echo "Manifest signing  : $([[ $SIGN_RELEASE -eq 1 ]] && echo "signed before the release is published" || echo "not signed (a missing signature is only reported)")"
 
 if ! passthrough_has_flag "--branch"; then
   PASSTHROUGH_ARGS+=("--branch" "$TARGET_BRANCH")
@@ -685,7 +843,7 @@ echo "Step 3: bumping version, committing, and tagging..."
 bash "$BUMP_SCRIPT" "${PASSTHROUGH_ARGS[@]}"
 
 if passthrough_has_flag "--dry-run"; then
-  echo "[dry-run] Would monitor workflow '$WORKFLOW_NAME', verify '$ASSET_SET' ShareX assets, set channel policy, and publish $CHANGELOG_PATH."
+  echo "[dry-run] Would monitor workflow '$WORKFLOW_NAME', verify '$ASSET_SET' ShareX assets and the release manifest, sign the release manifest, set channel policy, and publish $CHANGELOG_PATH."
   exit 0
 fi
 
@@ -698,6 +856,9 @@ require_cmd gh
 new_version="$(read_workspace_version "Cargo.toml")"
 tag_name="v${new_version}"
 
+SET_PRERELEASE="$(resolve_channel "$tag_name")"
+echo "Release channel   : $([[ "$SET_PRERELEASE" -eq 1 ]] && echo "pre-release" || echo "stable (latest)") for $tag_name"
+
 if [[ $MONITOR -eq 1 ]]; then
   echo "Step 4: monitoring workflow '$WORKFLOW_NAME' for tag $tag_name every ${MONITOR_INTERVAL}s..."
   run_id="$(find_tag_run_id "$WORKFLOW_NAME" "$tag_name" "$GH_TARGET_REPO" || true)"
@@ -709,9 +870,16 @@ if [[ $MONITOR -eq 1 ]]; then
   fi
 fi
 
-echo "Step 5/6: verifying ShareX release assets and release body for $tag_name..."
+echo "Step 5/6: verifying ShareX release assets, the release manifest, and the release body for $tag_name..."
 verify_release_assets "$tag_name" "$GH_TARGET_REPO"
 ensure_release_body_and_title "$tag_name" "$GH_TARGET_REPO"
+
+# The signature is on the release before the release is published: a published release is what the updater reads.
+if [[ $SIGN_RELEASE -eq 1 ]]; then
+  sign_release_manifest "$tag_name" "$GH_TARGET_REPO"
+else
+  verify_release_signature "$tag_name" "$GH_TARGET_REPO"
+fi
 
 echo "Step 7: applying release channel policy and publishing changelog..."
 apply_release_channel "$tag_name" "$GH_TARGET_REPO" "$SET_PRERELEASE"
