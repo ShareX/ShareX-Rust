@@ -74,11 +74,7 @@ fn open_with(initial: InitialInput, task: &TaskSettings, cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| AnalyzeImageWindow::new(initial, task, window, cx))
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Analyze image window failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "Analyze image window", cx);
 }
 
 /// The hotkey whose own tools settings `task` uses, if any (`ToolsSettingsReference`).

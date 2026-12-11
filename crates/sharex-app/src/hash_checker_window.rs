@@ -49,11 +49,7 @@ pub fn show(file: Option<PathBuf>, task: &sharex_core::settings::TaskSettings, c
         view.update(cx, |v, cx| v.check(window, cx));
         view
     });
-    sharex_ui::when_open(opened, cx, move |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the hash checker failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "hash checker", cx);
 }
 
 /// `CanCheck` without the working state: the first file exists, and the second too when comparing two files.

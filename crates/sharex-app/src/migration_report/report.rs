@@ -102,11 +102,7 @@ pub fn show_migration_report(report: &MigrationReport, cx: &mut App) {
         window.activate_window();
         view
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the migration report window failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "migration report window", cx);
 }
 
 /// The Migration report window: the view as a read-only, scrollable list with one Close button. Nothing is

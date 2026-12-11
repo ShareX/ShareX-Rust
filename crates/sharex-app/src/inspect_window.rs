@@ -136,11 +136,7 @@ pub fn show(cx: &mut App) {
             this
         })
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Inspect window failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "Inspect window", cx);
 }
 
 /// The Select window list's key for `sharex_ui::dismiss`.

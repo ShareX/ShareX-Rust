@@ -54,11 +54,7 @@ pub fn show(task: &TaskSettings, cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| ColorPickerWindow::new(recent_selected, screen_options, window, cx))
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the color picker failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "color picker", cx);
 }
 
 /// The text boxes, in the order `SetColor` fills them.

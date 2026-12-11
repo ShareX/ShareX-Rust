@@ -60,11 +60,7 @@ pub fn show(task: &TaskSettings, cx: &mut App) {
             this
         })
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Borderless window tool failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "Borderless window tool", cx);
 }
 
 /// `MakeActiveWindowBorderless`: the foreground window, with the task's Keep taskbar visible.

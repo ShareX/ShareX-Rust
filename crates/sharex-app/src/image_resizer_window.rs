@@ -54,11 +54,7 @@ pub fn show(files: Vec<PathBuf>, cx: &mut App) {
             view
         })
     });
-    sharex_ui::when_open(opened, cx, move |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Image resizer window failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "Image resizer window", cx);
 }
 
 /// The image list and its selection (`Images`, `SelectedImage` and the ListBox's multiple selection).

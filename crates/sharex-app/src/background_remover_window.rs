@@ -53,11 +53,7 @@ pub fn show(task: &TaskSettings, cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| BackgroundRemoverWindow::new(task, folder, window, cx))
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Background remover failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "Background remover", cx);
 }
 
 /// The hotkey whose own tools settings `task` uses, if any (`ToolsSettingsReference`).

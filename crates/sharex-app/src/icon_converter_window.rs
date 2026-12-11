@@ -47,11 +47,7 @@ pub fn show(cx: &mut App) {
         window.set_window_title(&title);
         cx.new(IconConverterWindow::new)
     });
-    sharex_ui::when_open(opened, cx, move |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Icon converter window failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "Icon converter window", cx);
 }
 
 /// `GetSelectedSizes`: the checked sizes of `SUPPORTED_SIZES`, in that (ascending) order. `checked` has one entry per

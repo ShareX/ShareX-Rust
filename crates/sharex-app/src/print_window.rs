@@ -585,11 +585,7 @@ pub fn show_preview(image: Arc<RgbaImage>, settings: PrintSettings, owner: share
         window.set_window_title(&title);
         cx.new(|_| PrintPreview { image, settings, page: render, size: (pw, ph) })
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the print preview failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "print preview", cx);
 }
 
 pub struct PrintPreview {

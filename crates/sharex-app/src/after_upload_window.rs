@@ -270,11 +270,7 @@ pub fn show(task: TaskItem, upload_ms: Option<u128>, auto_close: bool, cx: &mut 
         window.set_window_title(&title);
         cx.new(|cx| AfterUploadWindow::new(task, formats, auto_close, window, cx))
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the After upload window failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "After upload window", cx);
 }
 
 pub struct AfterUploadWindow {

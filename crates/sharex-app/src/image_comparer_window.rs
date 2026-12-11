@@ -37,11 +37,7 @@ pub fn show(cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| ImageComparerWindow { images: [None, None], comparison: None, mode: Mode::Slider, slider: cx.new(|_| ComparisonSlider::new()), focus: cx.focus_handle() })
     });
-    sharex_ui::when_open(opened, cx, move |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the image comparer failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "image comparer", cx);
 }
 
 /// `ImageComparerMode`.

@@ -99,11 +99,7 @@ fn show(cx: &mut App) {
         window.focus(&focus, cx);
         cx.new(|_| IconPackPrompt { focus, fit: Rc::default(), height: Rc::default(), owner_rect: owner.and_then(|(_, r)| r) })
     });
-    sharex_ui::when_open(opened, cx, move |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the icon pack prompt failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "icon pack prompt", cx);
 }
 
 /// `OnClosed`: turns the prompt off and saves. Then the question about the C# app's registrations, which waits for

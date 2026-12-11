@@ -54,11 +54,7 @@ pub fn show(cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| ImageWatermarkWindow::new(window, cx))
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Image watermark window failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "Image watermark window", cx);
 }
 
 /// `OutputFormatOptions`, in `ImageWatermarkOutputFormat` order.
