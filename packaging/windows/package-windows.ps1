@@ -62,11 +62,17 @@ if (-not (Test-Path -LiteralPath $ijgNotice -PathType Leaf)) {
     throw "Missing $ijgNotice (sharex-tools' build script writes it)"
 }
 
-# Every crate's and other third-party notice, written by scripts/third-party-notices.py (#1354).
-$notices = Join-Path $repoRoot "packaging\ThirdPartyNotices.txt"
-if (-not (Test-Path -LiteralPath $notices -PathType Leaf)) {
-    throw "Missing $notices (scripts/third-party-notices.py writes it)"
+# Every crate's and other third-party notice is written from Cargo.lock into the staged Licenses folder (#1354). Each
+# candidate is tried, because `python` and `python3` can be the Microsoft Store's stub, which only opens the Store.
+$python = @(@("py", "-3"), @("python3"), @("python")) | Where-Object {
+    $exe = $_[0]
+    $pyArgs = @($_ | Select-Object -Skip 1)
+    (Get-Command $exe -ErrorAction SilentlyContinue) -and $(try { & $exe @pyArgs --version *> $null; $LASTEXITCODE -eq 0 } catch { $false })
+} | Select-Object -First 1
+if (-not $python) {
+    throw "Python 3 is needed to write the third-party notices (scripts/third-party-notices.py)"
 }
+$noticesScript = Join-Path $repoRoot "scripts\third-party-notices.py"
 
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 $resolvedOutput = (Resolve-Path $OutputDir).Path
@@ -84,7 +90,11 @@ try {
         Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $stageDir $_.Name) -Force
     }
     Copy-Item -LiteralPath (Join-Path $resolvedPrebuilt "Licenses") -Destination (Join-Path $stageDir "Licenses") -Recurse -Force
-    Copy-Item -LiteralPath $notices -Destination (Join-Path $stageDir "Licenses\ThirdPartyNotices.txt") -Force
+    $pythonArgs = @($python | Select-Object -Skip 1)
+    & $python[0] @pythonArgs $noticesScript --output (Join-Path $stageDir "Licenses\ThirdPartyNotices.txt")
+    if ($LASTEXITCODE -ne 0) {
+        throw "scripts/third-party-notices.py failed"
+    }
 
     foreach ($manifest in @("host-manifest-chrome.json", "host-manifest-firefox.json")) {
         $fromPrebuilt = Join-Path $resolvedPrebuilt $manifest
