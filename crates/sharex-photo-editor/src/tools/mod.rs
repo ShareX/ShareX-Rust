@@ -912,11 +912,8 @@ pub fn drag_rect(start: Point, end: Point, square: bool, from_center: bool) -> R
         return Rect::new(start.x - dx.abs(), start.y - dy.abs(), start.x + dx.abs(), start.y + dy.abs());
     }
     let (x2, y2) = (start.x + dx, start.y + dy);
-    Rect::new(min_nan(start.x, x2), min_nan(start.y, y2), crate::imaging::color_math::max_nan(start.x, x2), crate::imaging::color_math::max_nan(start.y, y2))
-}
-
-fn min_nan(a: f32, b: f32) -> f32 {
-    if a.is_nan() || b.is_nan() { f32::NAN } else { a.min(b) }
+    use crate::imaging::color_math::{max_nan, min_nan};
+    Rect::new(min_nan(start.x, x2), min_nan(start.y, y2), max_nan(start.x, x2), max_nan(start.y, y2))
 }
 
 /// A float in a .NET custom format of `decimals` places (`{0:0}`, `{0:0.0}`): .NET first rounds a float to 7
