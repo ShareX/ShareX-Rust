@@ -2206,6 +2206,7 @@ pub(crate) mod gif {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{solid, temp_folder};
     use image::{ColorType, GenericImageView};
     use std::collections::HashSet;
 
@@ -2214,10 +2215,6 @@ mod tests {
     const GREEN: Rgba<u8> = Rgba([0, 255, 0, 255]);
     const WHITE: Rgba<u8> = Rgba([255, 255, 255, 255]);
     const TRANSPARENT: Rgba<u8> = Rgba([0, 0, 0, 0]);
-
-    fn solid(width: u32, height: u32, color: Rgba<u8>) -> RgbaImage {
-        RgbaImage::from_pixel(width, height, color)
-    }
 
     fn options(format: ImageConverterOutputFormat) -> ConvertOptions {
         ConvertOptions {
@@ -2232,16 +2229,6 @@ mod tests {
             gif_quality: quality,
             ..ConvertOptions::default()
         }
-    }
-
-    fn temp_folder(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!(
-            "sharex-tools-image-converter-test-{}-{name}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&folder);
-        fs::create_dir_all(&folder).expect("create the test folder");
-        folder
     }
 
     fn encode_to_cursor(image: &RgbaImage, options: &ConvertOptions) -> Vec<u8> {
@@ -2464,7 +2451,7 @@ mod tests {
 
     #[test]
     fn can_convert_needs_images_folder_and_name() {
-        let folder = temp_folder("can-convert");
+        let folder = temp_folder("image-converter", "can-convert");
         assert!(can_convert(true, &folder, DEFAULT_OUTPUT_FILE_NAME));
         assert!(!can_convert(false, &folder, DEFAULT_OUTPUT_FILE_NAME));
         assert!(!can_convert(true, &folder, "  "));
@@ -2477,7 +2464,7 @@ mod tests {
 
     #[test]
     fn create_preview_encodes_the_capped_size_and_reports_source_dimensions() {
-        let folder = temp_folder("preview");
+        let folder = temp_folder("image-converter", "preview");
         let source_path = folder.join("big.png");
         solid(3200, 2000, RED)
             .save(&source_path)
@@ -2497,7 +2484,7 @@ mod tests {
         // keeps them, so every pixel comes back as it went in. Semi-transparent pixels survive the
         // premultiply-and-back round trip exactly; a colour hidden under zero alpha does not, so the
         // faint pixels here keep a mid alpha.
-        let folder = temp_folder("preview-copy");
+        let folder = temp_folder("image-converter", "preview-copy");
         let mut source = RgbaImage::new(8, 8);
         for y in 0..8u32 {
             for x in 0..8u32 {
@@ -2529,7 +2516,7 @@ mod tests {
 
     #[test]
     fn create_preview_of_an_undecodable_file_is_empty() {
-        let folder = temp_folder("preview-broken");
+        let folder = temp_folder("image-converter", "preview-broken");
         let broken = folder.join("broken.png");
         fs::write(&broken, b"not an image").unwrap();
 
@@ -2540,7 +2527,7 @@ mod tests {
 
     #[test]
     fn convert_images_writes_the_pattern_into_the_same_folder() {
-        let folder = temp_folder("convert");
+        let folder = temp_folder("image-converter", "convert");
         let first = folder.join("alpha.png");
         let second = folder.join("beta.png");
         solid(60, 30, RED)
@@ -2586,7 +2573,7 @@ mod tests {
     fn convert_images_overwrites_an_existing_output() {
         // Legacy opens the output with FileMode.Create, so an existing file is replaced, never given
         // a unique name.
-        let folder = temp_folder("overwrite");
+        let folder = temp_folder("image-converter", "overwrite");
         let source = folder.join("alpha.png");
         solid(4, 4, RED)
             .save(&source)
@@ -2612,7 +2599,7 @@ mod tests {
         // the batch stops there, with the files before it written and the ones after it untouched,
         // and no empty output left behind for the failing image, because legacy encodes to memory
         // before opening the file.
-        let folder = temp_folder("first-error");
+        let folder = temp_folder("image-converter", "first-error");
         let good = folder.join("a.png");
         solid(2, 2, RED).save(&good).expect("save the source image");
         let wide = folder.join("wide.png");
@@ -2641,7 +2628,7 @@ mod tests {
 
     #[test]
     fn save_writes_png_bit_depths() {
-        let folder = temp_folder("png-depths");
+        let folder = temp_folder("image-converter", "png-depths");
         // A fit-like image with transparent margins, as the resizer's output would have.
         let mut source = RgbaImage::new(2, 2);
         source.put_pixel(0, 0, TRANSPARENT);
@@ -2744,7 +2731,7 @@ mod tests {
 
     #[test]
     fn save_accepts_every_png_filter_and_level() {
-        let folder = temp_folder("png-filters");
+        let folder = temp_folder("image-converter", "png-filters");
         let image = solid(20, 10, RED);
         for filter in [
             PngFilter::AllFilters,
@@ -2787,7 +2774,7 @@ mod tests {
 
     #[test]
     fn save_writes_jpeg_flattened_onto_the_background() {
-        let folder = temp_folder("jpeg");
+        let folder = temp_folder("image-converter", "jpeg");
         // Transparent margins, so the flatten is visible: a 2x2 with red in the bottom row.
         let mut source = RgbaImage::new(2, 2);
         source.put_pixel(0, 1, RED);
@@ -2815,7 +2802,7 @@ mod tests {
 
     #[test]
     fn save_writes_lossless_and_lossy_webp() {
-        let folder = temp_folder("webp");
+        let folder = temp_folder("image-converter", "webp");
         let mut source = RgbaImage::new(3, 2);
         source.put_pixel(0, 0, RED);
         source.put_pixel(1, 0, Rgba([0, 255, 0, 128])); // Semi-transparent green.
@@ -2872,7 +2859,7 @@ mod tests {
     /// `SKJpegEncoderDownsample`: 4:2:0 (the default), 4:2:2 and 4:4:4 are written as chosen (#157).
     #[test]
     fn save_writes_jpeg_with_the_chosen_subsampling() {
-        let folder = temp_folder("jpeg-subsampling");
+        let folder = temp_folder("image-converter", "jpeg-subsampling");
         let image = RgbaImage::from_fn(32, 32, |x, y| Rgba([(x * 8) as u8, (y * 8) as u8, 128, 255]));
         let mut settings = options(ImageConverterOutputFormat::Jpeg);
         let mut sizes = Vec::new();
@@ -2890,7 +2877,7 @@ mod tests {
 
     #[test]
     fn save_writes_bmp_bit_depths() {
-        let folder = temp_folder("bmp");
+        let folder = temp_folder("image-converter", "bmp");
         let red = solid(1, 1, RED);
 
         // 24-bit: BITMAPINFOHEADER (40 bytes), bottom-up BGR rows padded to 4 bytes.

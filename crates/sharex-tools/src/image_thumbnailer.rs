@@ -220,6 +220,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::solid;
     use image::{ColorType, GenericImageView};
 
     const RED: Rgba<u8> = Rgba([255, 0, 0, 255]);
@@ -254,10 +255,6 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
-    }
-
-    fn solid(width: u32, height: u32, color: Rgba<u8>) -> RgbaImage {
-        RgbaImage::from_pixel(width, height, color)
     }
 
     #[test]

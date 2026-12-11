@@ -31,3 +31,5 @@ pub mod video_thumbnailer;
 pub mod video_trimmer;
 
 mod sys;
+#[cfg(test)]
+mod test_support;

@@ -539,11 +539,10 @@ fn unpremultiply(accumulator: &[f32; 4]) -> Rgba<u8> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use image::GenericImageView;
 
     use super::*;
+    use crate::test_support::{solid, temp_folder};
 
     const RED: Rgba<u8> = Rgba([255, 0, 0, 255]);
     const GREEN: Rgba<u8> = Rgba([0, 255, 0, 255]);
@@ -551,20 +550,6 @@ mod tests {
     const WHITE: Rgba<u8> = Rgba([255, 255, 255, 255]);
     const BLACK: Rgba<u8> = Rgba([0, 0, 0, 255]);
     const TRANSPARENT: Rgba<u8> = Rgba([0, 0, 0, 0]);
-
-    fn solid(width: u32, height: u32, color: Rgba<u8>) -> RgbaImage {
-        RgbaImage::from_pixel(width, height, color)
-    }
-
-    fn temp_folder(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!(
-            "sharex-tools-icon-converter-test-{}-{name}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).expect("create the test folder");
-        folder
-    }
 
     fn assert_close(actual: f32, expected: f64) {
         assert!(
@@ -1174,7 +1159,7 @@ mod tests {
 
     #[test]
     fn save_icon_writes_the_bytes_and_leaves_missing_folders_to_the_caller() {
-        let folder = temp_folder("save-icon");
+        let folder = temp_folder("icon-converter", "save-icon");
         let icon = convert(&solid(2, 2, RED), &[16], DEFAULT_BIT_DEPTH).unwrap();
 
         let path = folder.join("logo.ico");
@@ -1189,7 +1174,7 @@ mod tests {
 
     #[test]
     fn load_image_decodes_a_file_and_returns_nothing_for_rubbish() {
-        let folder = temp_folder("load-image");
+        let folder = temp_folder("icon-converter", "load-image");
         let path = folder.join("dot.png");
         solid(3, 2, RED).save(&path).expect("save the source image");
 
