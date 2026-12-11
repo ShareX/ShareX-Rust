@@ -550,19 +550,13 @@ impl RecorderBackend for MacRecorder {
     }
 
     fn request_abort(&self) {
-        self.abort_requested.store(true, Ordering::Release);
-        self.stop_requested.store(true, Ordering::Release);
+        crate::raise_abort(&self.abort_requested, &self.stop_requested);
         self.control.1.notify_all();
     }
 
     fn abort_handle(&self) -> Option<crate::AbortHandle> {
-        let (abort, stop) = (Arc::clone(&self.abort_requested), Arc::clone(&self.stop_requested));
         let control = Arc::clone(&self.control);
-        Some(crate::AbortHandle::new(move || {
-            abort.store(true, Ordering::Release);
-            stop.store(true, Ordering::Release);
-            control.1.notify_all();
-        }))
+        Some(crate::flag_abort_handle(&self.abort_requested, &self.stop_requested, move || control.1.notify_all()))
     }
 
     fn wait(&mut self) -> Result<RecordingResult> {

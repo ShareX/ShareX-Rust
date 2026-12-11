@@ -2473,8 +2473,7 @@ impl RecorderBackend for FfmpegRecorder {
     }
 
     fn request_abort(&self) {
-        self.abort_requested.store(true, Ordering::Release);
-        self.stop_requested.store(true, Ordering::Release);
+        crate::raise_abort(&self.abort_requested, &self.stop_requested);
         signal_stdin_stop(
             &self.active_stdin,
             self.active_rawvideo.load(Ordering::Acquire),
@@ -2482,12 +2481,9 @@ impl RecorderBackend for FfmpegRecorder {
     }
 
     fn abort_handle(&self) -> Option<crate::AbortHandle> {
-        let (abort, stop) = (Arc::clone(&self.abort_requested), Arc::clone(&self.stop_requested));
         let (stdin, rawvideo) = (Arc::clone(&self.active_stdin), Arc::clone(&self.active_rawvideo));
         // The two-pass encode checks `abort` while FFmpeg runs and kills it.
-        Some(crate::AbortHandle::new(move || {
-            abort.store(true, Ordering::Release);
-            stop.store(true, Ordering::Release);
+        Some(crate::flag_abort_handle(&self.abort_requested, &self.stop_requested, move || {
             signal_stdin_stop(&stdin, rawvideo.load(Ordering::Acquire));
         }))
     }

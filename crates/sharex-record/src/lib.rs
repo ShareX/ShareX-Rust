@@ -391,6 +391,26 @@ impl AbortHandle {
     }
 }
 
+/// Raises a recorder's abort flag, then its stop flag, as `request_abort` does: a loop that sees the stop also sees
+/// the abort.
+pub(crate) fn raise_abort(abort: &AtomicBool, stop: &AtomicBool) {
+    abort.store(true, Ordering::Release);
+    stop.store(true, Ordering::Release);
+}
+
+/// An [`AbortHandle`] that raises `abort` and `stop` as [`raise_abort`] does, then runs `then` (waking the backend).
+pub(crate) fn flag_abort_handle(
+    abort: &Arc<AtomicBool>,
+    stop: &Arc<AtomicBool>,
+    then: impl Fn() + Send + Sync + 'static,
+) -> AbortHandle {
+    let (abort, stop) = (Arc::clone(abort), Arc::clone(stop));
+    AbortHandle::new(move || {
+        raise_abort(&abort, &stop);
+        then();
+    })
+}
+
 impl std::fmt::Debug for AbortHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("AbortHandle")
@@ -623,16 +643,11 @@ impl RecorderBackend for FakeRecorder {
     }
 
     fn request_abort(&self) {
-        self.abort_requested.store(true, Ordering::Release);
-        self.stop_requested.store(true, Ordering::Release);
+        crate::raise_abort(&self.abort_requested, &self.stop_requested);
     }
 
     fn abort_handle(&self) -> Option<AbortHandle> {
-        let (abort, stop) = (Arc::clone(&self.abort_requested), Arc::clone(&self.stop_requested));
-        Some(AbortHandle::new(move || {
-            abort.store(true, Ordering::Release);
-            stop.store(true, Ordering::Release);
-        }))
+        Some(flag_abort_handle(&self.abort_requested, &self.stop_requested, || {}))
     }
 
     fn wait(&mut self) -> Result<RecordingResult> {
