@@ -76,9 +76,19 @@ pub fn create_dir_all(path: &Path) -> Result<()> {
 }
 
 /// Creates a folder and every folder above it that is missing, with the given mode.
+///
+/// Stops as soon as it reaches a folder that already exists (or the filesystem root), so it never calls
+/// `create_dir` on `C:\` on Windows (which returns AccessDenied) or walks past an existing folder into a
+/// system symlink such as `/var` on macOS.
 pub fn create_dir_all_with_mode(path: &Path, mode: u32) -> Result<()> {
-    if path.as_os_str().is_empty() {
+    if path.as_os_str().is_empty() || path.parent().is_none() {
         return Ok(());
+    }
+    if let Some(metadata) = symlink_metadata_or_none(path)? {
+        if metadata.is_dir() {
+            return Ok(());
+        }
+        return Err(UpdaterError::Io(format!("{} is not a folder", path.display())));
     }
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()

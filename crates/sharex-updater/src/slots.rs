@@ -364,8 +364,12 @@ mod tests {
     use sha2::Digest as _;
 
     /// A root of the tests, made fresh.
+    ///
+    /// Canonicalises `temp_dir()` first so macOS's `/var -> /private/var` system symlink is resolved before
+    /// `check_root` inspects every path component for links.
     fn root(name: &str) -> SlotStore {
-        let path = std::env::temp_dir().join(format!("sharex-updater-slots-{name}-{}", std::process::id()));
+        let base = std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        let path = base.join(format!("sharex-updater-slots-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).expect("the root is made");
         SlotStore::new(path)
