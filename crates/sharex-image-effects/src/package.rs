@@ -104,7 +104,7 @@ fn extract_within(package: &Path, destination: &Path, limit: u64) -> std::io::Re
                 return Err(std::io::Error::other(format!("the package unpacks to more than {limit} bytes")));
             }
             budget -= read;
-            config = Some(text.trim_start_matches('\u{feff}').to_string());
+            config = Some(sharex_core::settings::strip_bom(&text).to_string());
         }
     }
     Ok(config)
