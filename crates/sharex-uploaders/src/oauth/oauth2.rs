@@ -1,7 +1,7 @@
 //! OAuth 2.0 authorization code, PKCE, token refresh, and user-info helpers
 //! (`ShareX.UploadersLib/OAuth/GoogleOAuth2.cs`, RFC 6749, RFC 7636).
 
-use crate::http::{self, Body, Job, Method};
+use crate::http::{self, Body, Job, Method, ResponseInfo};
 use crate::oauth::{OAuth2ChallengeMethod, OAuth2Info, OAuth2ProofKey, OAuth2Token, OAuthUserInfo};
 use crate::url;
 use sharex_l10n::{tr, uploaders as s};
@@ -86,6 +86,18 @@ pub(crate) fn parse_token_response(text: &str) -> Option<OAuth2Token> {
     Some(token)
 }
 
+/// Reads the token from a successful token-endpoint response and dates its expiry when it has one.
+pub(crate) fn token_from_response(resp: &ResponseInfo) -> Option<OAuth2Token> {
+    if !resp.is_success() {
+        return None;
+    }
+    let mut token = parse_token_response(&resp.text)?;
+    if token.expires_in > 0 {
+        token.update_expire_date();
+    }
+    Some(token)
+}
+
 /// Exchanges an authorization `code` for an [`OAuth2Token`] (`grant_type=authorization_code`).
 pub fn exchange_code(
     job: &Job,
@@ -124,16 +136,9 @@ pub fn exchange_code(
     ) else {
         return false;
     };
-    if !resp.is_success() {
-        return false;
-    }
-
-    let Some(mut token) = parse_token_response(&resp.text) else {
+    let Some(token) = token_from_response(&resp) else {
         return false;
     };
-    if token.expires_in > 0 {
-        token.update_expire_date();
-    }
     info.token = Some(token);
     info.proof = None;
     true
@@ -147,9 +152,8 @@ pub fn refresh_token(
     info: &mut OAuth2Info,
     config: &OAuth2ClientConfig,
 ) -> bool {
-    let existing_refresh = match info.token.as_ref().map(|t| t.refresh_token.as_str()) {
-        Some(rt) if !rt.is_empty() => rt.to_string(),
-        _ => return false,
+    let Some(existing_refresh) = info.refresh_token_value() else {
+        return false;
     };
     if info.client_id.is_empty() {
         return false;
@@ -178,16 +182,9 @@ pub fn refresh_token(
     ) else {
         return false;
     };
-    if !resp.is_success() {
-        return false;
-    }
-
-    let Some(mut token) = parse_token_response(&resp.text) else {
+    let Some(mut token) = token_from_response(&resp) else {
         return false;
     };
-    if token.expires_in > 0 {
-        token.update_expire_date();
-    }
     if token.refresh_token.is_empty() {
         token.refresh_token = existing_refresh;
     }

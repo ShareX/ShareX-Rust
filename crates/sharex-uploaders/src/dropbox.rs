@@ -93,15 +93,9 @@ pub fn exchange_code_at(job: &Job, errors: &mut Vec<String>, info: &mut OAuth2In
     let Some(resp) = http::request(job, errors, Method::Post, &endpoint, &[], Body::Multipart(form)) else {
         return false;
     };
-    if !resp.is_success() {
-        return false;
-    }
-    let Some(mut token) = crate::oauth::oauth2::parse_token_response(&resp.text) else {
+    let Some(token) = crate::oauth::oauth2::token_from_response(&resp) else {
         return false;
     };
-    if token.expires_in > 0 {
-        token.update_expire_date();
-    }
     info.token = Some(token);
     true
 }
