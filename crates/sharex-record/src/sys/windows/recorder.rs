@@ -440,9 +440,7 @@ fn run_worker(
                     camera_overlay = Some(overlay);
                 }
                 Err(err) => {
-                    callbacks.emit_diagnostic(format!(
-                        "Camera overlay disabled; screen and audio recording continue. {err:#}"
-                    ));
+                    camera_overlay_disabled(&callbacks, err);
                 }
             }
         }
@@ -467,9 +465,7 @@ fn run_worker(
         if let Some(cam) = &mut camera
             && let Err(err) = cam.start()
         {
-            callbacks.emit_diagnostic(format!(
-                "Camera overlay disabled; screen and audio recording continue. {err:#}"
-            ));
+            camera_overlay_disabled(&callbacks, err);
             if let Some(ov) = &mut camera_overlay {
                 ov.disable();
             }
@@ -645,9 +641,7 @@ fn run_worker(
                             if let Some(ov) = &mut camera_overlay {
                                 ov.disable();
                             }
-                            callbacks.emit_diagnostic(format!(
-                                "Camera overlay disabled; screen and audio recording continue. {err:#}"
-                            ));
+                            camera_overlay_disabled(&callbacks, err);
                             camera = None;
                         }
                     }
@@ -797,6 +791,11 @@ fn run_worker(
             let _ = done_tx.send(Err(anyhow!(msg)));
         }
     }
+}
+
+/// Says that the camera overlay was turned off because of `err` while the recording goes on.
+fn camera_overlay_disabled(callbacks: &RecorderCallbacks, err: impl std::fmt::Display) {
+    callbacks.emit_diagnostic(format!("Camera overlay disabled; screen and audio recording continue. {err:#}"));
 }
 
 fn write_audio_until(
