@@ -199,6 +199,18 @@ impl ColorPanels {
     }
 }
 
+/// The color picker's Add to Swatches: adds the colour to `editor`'s swatches and refreshes its panels
+/// (`RefreshPanels`).
+pub(crate) fn add_to_swatches(editor: gpui::WindowHandle<PhotoEditorWindow>) -> Rc<dyn Fn(Color, &mut gpui::App)> {
+    Rc::new(move |c, cx| {
+        let _ = editor.update(cx, |v, _, cx| {
+            v.settings.swatches.push(setting_hex(c));
+            v.panels_refreshed(crate::text_editing::Refresh::All);
+            cx.notify();
+        });
+    })
+}
+
 /// `"#" + ColorMath.ToHex(color)`, as the settings keep a colour.
 pub(crate) fn setting_hex(color: Color) -> String {
     format!("#{}", color_math::to_hex(color, false))

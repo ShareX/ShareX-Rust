@@ -308,13 +308,7 @@ impl PhotoEditorWindow {
             .on_click(cx.listener(move |v, _, window, cx| {
                 let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
                 let done = done.clone();
-                let add: Rc<dyn Fn(Color, &mut gpui::App)> = Rc::new(move |c, cx| {
-                    let _ = handle.update(cx, |v, _, cx| {
-                        v.settings.swatches.push(crate::color_panels::setting_hex(c));
-                        v.panels_refreshed(crate::text_editing::Refresh::All);
-                        cx.notify();
-                    });
-                });
+                let add = crate::color_panels::add_to_swatches(handle);
                 let _ = v;
                 crate::color_picker::pick_color_with_swatches(window.window_handle(), initial, title, Some(add), move |picked, cx| {
                     if let Some(c) = picked {

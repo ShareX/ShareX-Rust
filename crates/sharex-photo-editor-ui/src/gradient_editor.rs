@@ -220,13 +220,7 @@ impl GradientEditorView {
                     let owner = window.window_handle();
                     let (gradient, view) = (gradient.clone(), view.clone());
                     let initial = gradient.borrow().stops.get(i).map_or(Color::BLACK, |s| s.color);
-                    let add: Rc<dyn Fn(Color, &mut App)> = Rc::new(move |c, cx| {
-                        let _ = editor.update(cx, |v, _, cx| {
-                            v.settings.swatches.push(crate::color_panels::setting_hex(c));
-                            v.panels_refreshed(crate::text_editing::Refresh::All);
-                            cx.notify();
-                        });
-                    });
+                    let add = crate::color_panels::add_to_swatches(editor);
                     crate::color_picker::pick_color_with_swatches(owner, initial, tr(s::GradientEditorDialog_StopColor), Some(add), move |picked, cx| {
                         let Some(c) = picked else { return };
                         if let Some(stop) = gradient.borrow_mut().stops.get_mut(i) {

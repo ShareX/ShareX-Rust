@@ -1165,13 +1165,7 @@ fn replace_color_editor(form: &mut FormView, settings: Rc<RefCell<AdjustmentSett
                 .child(swatch(sample))
                 .on_click(cx.listener(move |_, _, window, cx| {
                     let (owner, view, settings, update) = (window.window_handle(), cx.entity().downgrade(), for_pick.clone(), update.clone());
-                    let add: Rc<dyn Fn(Color, &mut App)> = Rc::new(move |c, cx| {
-                        let _ = editor.update(cx, |v, _, cx| {
-                            v.settings.swatches.push(crate::color_panels::setting_hex(c));
-                            v.panels_refreshed(crate::text_editing::Refresh::All);
-                            cx.notify();
-                        });
-                    });
+                    let add = crate::color_panels::add_to_swatches(editor);
                     let initial = settings.borrow().sample_colors.last().copied().unwrap_or(Color::BLACK);
                     crate::color_picker::pick_color_with_swatches(owner, initial, tr(s::EditorCommands_Color), Some(add), move |picked, cx| {
                         let Some(c) = picked else { return };
