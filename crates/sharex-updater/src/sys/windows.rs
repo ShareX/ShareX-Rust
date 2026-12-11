@@ -120,3 +120,85 @@ pub fn is_owned_by_user(_path: &Path) -> Result<bool> {
 pub fn is_read_only_mount(_path: &Path) -> bool {
     false
 }
+
+/// Starts the installer of a release.
+///
+/// The path of the installer is absolute and is given to `CreateProcessW` as the application to run, so that
+/// the installer of another program in the folder of the programs is never the one that runs. The switches make
+/// the installer silent, close the ShareX that is running and start it again when it is done.
+pub fn launch_installer(path: &Path) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, FALSE};
+    use windows_sys::Win32::System::Threading::{
+        CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
+    };
+
+    let application: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+
+    // The command line starts with the program in quotes, so that a path with spaces is one program and not
+    // several arguments.
+    let mut command: Vec<u16> = Vec::new();
+    command.push(u16::from(b'"'));
+    command.extend(path.as_os_str().encode_wide());
+    command.push(u16::from(b'"'));
+    for switch in crate::sys::WINDOWS_INSTALLER_SWITCHES {
+        command.push(u16::from(b' '));
+        command.extend(switch.encode_utf16());
+    }
+    command.push(0);
+
+    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+    let mut information: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+
+    let started = unsafe {
+        CreateProcessW(
+            application.as_ptr(),
+            command.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            FALSE,
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+            &startup,
+            &mut information,
+        )
+    };
+    if started == 0 {
+        return Err(UpdaterError::Io(format!(
+            "starting {}: {}",
+            path.display(),
+            std::io::Error::last_os_error()
+        )));
+    }
+    unsafe {
+        CloseHandle(information.hThread);
+        CloseHandle(information.hProcess);
+    }
+    Ok(())
+}
+
+/// Exchanges two paths in one step. Only macOS can do this.
+pub fn rename_swap(a: &Path, b: &Path) -> Result<()> {
+    let _ = (a, b);
+    Err(UpdaterError::State("only macOS can exchange two paths in one step".into()))
+}
+
+/// Whether the bundle verifies with the codesign of macOS.
+pub fn macos_verify_signature(app: &Path) -> Result<()> {
+    let _ = app;
+    Err(UpdaterError::State("only macOS can verify the signature of a bundle".into()))
+}
+
+/// The Apple team the bundle is signed with.
+pub fn macos_team_id_of(app: &Path) -> Result<Option<String>> {
+    let _ = app;
+    Err(UpdaterError::State("only macOS can tell the team of a bundle".into()))
+}
+
+/// Whether the bundle is notarized.
+pub fn macos_verify_notarization(app: &Path) -> Result<()> {
+    let _ = app;
+    Err(UpdaterError::State("only macOS can tell whether a bundle is notarized".into()))
+}

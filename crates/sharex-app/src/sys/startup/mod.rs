@@ -60,7 +60,23 @@ impl StartupTarget {
     /// there the entry starts the AppImage file itself ([`own_launch_path`]).
     pub fn current() -> std::io::Result<Self> {
         let (appimage, appdir) = appimage_variables();
-        let path = own_launch_path(appimage, appdir, std::env::current_exe())?;
+        let current = std::env::current_exe();
+        // An AppImage is the program itself: the file it was started from is the path that does not change. The
+        // launcher is not used there: under the mount of an AppImage it is a path that is gone when the program
+        // exits, and an entry that points at it is broken at the next start.
+        let own = match &current {
+            Ok(exe) => own_appimage(appimage, appdir, exe),
+            Err(_) => None,
+        };
+        let path = match own {
+            Some(appimage) => appimage,
+            // Not an AppImage: the launcher is the stable path, and the entry starts it and not the copy of
+            // the program in a slot.
+            None => match sharex_core::paths::launcher_path() {
+                Some(launcher) => launcher,
+                None => current?,
+            },
+        };
         Ok(StartupTarget { path, case_insensitive: cfg!(windows) })
     }
 }

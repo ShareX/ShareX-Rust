@@ -20,6 +20,7 @@ pub mod keys;
 pub mod manifest;
 pub mod mode;
 pub mod slots;
+pub mod swap;
 pub mod sys;
 pub mod version;
 

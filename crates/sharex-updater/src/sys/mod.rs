@@ -42,6 +42,12 @@ pub const DATA_FILE: u32 = 0o644;
 /// The mode of a file the user may run.
 pub const EXECUTABLE_FILE: u32 = 0o755;
 
+/// The switches the installer of a release is started with.
+///
+/// The installer is silent, it closes the ShareX that is running and it starts it again when it is done, so
+/// that the user does not have to do anything after asking for the update.
+pub const WINDOWS_INSTALLER_SWITCHES: [&str; 3] = ["/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"];
+
 /// The name of the program of a slot, on this system.
 pub fn slot_executable_name() -> &'static str {
     if cfg!(windows) { "sharex.exe" } else { "sharex" }
@@ -268,4 +274,37 @@ pub fn sync_dir(path: &Path) -> Result<()> {
 /// Removes a folder and everything in it.
 pub fn remove_dir_all(path: &Path) -> Result<()> {
     std::fs::remove_dir_all(path).map_err(|error| UpdaterError::Io(format!("removing {}: {error}", path.display())))
+}
+
+/// Starts the installer of a release with the switches that keep it quiet.
+///
+/// The path of the installer is absolute, so that the installer of another program in the folder of the programs
+/// is never the one that runs.
+pub fn launch_installer(path: &Path) -> Result<()> {
+    platform::launch_installer(path)
+}
+
+/// Exchanges two paths in one step.
+///
+/// Only macOS can do this: `renameatx_np` with `RENAME_SWAP` swaps the two names without a moment in which
+/// one of them is missing. The other systems have no such call and refuse.
+pub fn rename_swap(a: &Path, b: &Path) -> Result<()> {
+    platform::rename_swap(a, b)
+}
+
+/// Whether the bundle of macOS verifies with the codesign of macOS.
+pub fn macos_verify_signature(app: &Path) -> Result<()> {
+    platform::macos_verify_signature(app)
+}
+
+/// The Apple team the bundle is signed with, when it is signed with Developer ID.
+///
+/// An ad hoc bundle has no team: the answer is `None`, and the caller does not replace it.
+pub fn macos_team_id_of(app: &Path) -> Result<Option<String>> {
+    platform::macos_team_id_of(app)
+}
+
+/// Whether the bundle of macOS is notarized: the stapler says so.
+pub fn macos_verify_notarization(app: &Path) -> Result<()> {
+    platform::macos_verify_notarization(app)
 }
