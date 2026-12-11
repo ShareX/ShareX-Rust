@@ -2,6 +2,7 @@
 
 use crate::config::{BoxFileEntry, BoxShareAccessLevel, UploadersConfig};
 use crate::http::{self, Body, Job, Method, Multipart};
+use crate::oauth::coordinator::RefreshCoordinator;
 use crate::oauth::{OAuth2Info, OAuth2Token};
 use crate::result::UploadResult;
 use crate::url;
@@ -77,27 +78,83 @@ pub fn refresh_token_at(
     info: &mut OAuth2Info,
     token_url: &str,
 ) -> bool {
-    let Some(existing_refresh) = info.refresh_token_value() else {
+    let Some(token) = refreshed_token(job, errors, info, token_url) else {
         return false;
     };
+    info.token = Some(token);
+    true
+}
+
+/// Refreshes an expired Box access token, sharing the refresh with the uploads that run at the same time (#1810).
+///
+/// Box takes a refresh token once and gives a new one back, so of the uploads that start with the same expired
+/// token only one can refresh it. The uploads that share the settings share the coordinator, so the one that
+/// refreshes first gives its token to the others instead of every one of them being refused.
+pub fn refresh_token_with_coordinator(
+    job: &Job,
+    errors: &mut Vec<String>,
+    info: &mut OAuth2Info,
+    coordinator: &RefreshCoordinator,
+) -> bool {
+    refresh_token_coordinated(job, errors, info, TOKEN_URL, Some(coordinator))
+}
+
+/// The token a refresh of the Box access token gives, or none when the refresh failed.
+fn refreshed_token(
+    job: &Job,
+    errors: &mut Vec<String>,
+    info: &OAuth2Info,
+    token_url: &str,
+) -> Option<OAuth2Token> {
+    let Some(existing_refresh) = info.refresh_token_value() else {
+        return None;
+    };
+    refreshed_token_with(job, errors, info, token_url, &existing_refresh)
+}
+
+/// The token a refresh of the given refresh token gives, or none when the refresh failed.
+fn refreshed_token_with(
+    job: &Job,
+    errors: &mut Vec<String>,
+    info: &OAuth2Info,
+    token_url: &str,
+    refresh_token: &str,
+) -> Option<OAuth2Token> {
     if info.client_id.is_empty() || info.client_secret.is_empty() {
-        return false;
+        return None;
     }
     let form = Multipart::new(vec![
         ("grant_type".into(), "refresh_token".into()),
-        ("refresh_token".into(), existing_refresh.clone()),
+        ("refresh_token".into(), refresh_token.to_string()),
         ("client_id".into(), info.client_id.clone()),
         ("client_secret".into(), info.client_secret.clone()),
     ]);
-    let Some(resp) = http::request(job, errors, Method::Post, token_url, &[], Body::Multipart(form)) else {
-        return false;
-    };
-    let Some(mut token) = crate::oauth::oauth2::token_from_response(&resp) else {
-        return false;
-    };
+    let resp = http::request(job, errors, Method::Post, token_url, &[], Body::Multipart(form))?;
+    let mut token = crate::oauth::oauth2::token_from_response(&resp)?;
     if token.refresh_token.is_empty() {
-        token.refresh_token = existing_refresh;
+        token.refresh_token = refresh_token.to_string();
     }
+    Some(token)
+}
+
+/// Refreshes the Box access token, taking the token another upload refreshed for the same rotating refresh token
+/// when there is one (#1810).
+fn refresh_token_coordinated(
+    job: &Job,
+    errors: &mut Vec<String>,
+    info: &mut OAuth2Info,
+    token_url: &str,
+    coordinator: Option<&RefreshCoordinator>,
+) -> bool {
+    let Some(coordinator) = coordinator else {
+        return refresh_token_at(job, errors, info, token_url);
+    };
+    let Some(refresh_token) = info.refresh_token_value() else {
+        return false;
+    };
+    let Some(token) = coordinator.refresh(&refresh_token, |token| refreshed_token_with(job, errors, info, token_url, token)) else {
+        return false;
+    };
     info.token = Some(token);
     true
 }
@@ -107,6 +164,7 @@ fn check_auth(
     errors: &mut Vec<String>,
     auth: Option<&mut OAuth2Info>,
     token_url: &str,
+    coordinator: Option<&RefreshCoordinator>,
 ) -> Option<(String, String)> {
     let Some(info) = auth else {
         errors.push(crate::services::login_required("Box"));
@@ -116,7 +174,9 @@ fn check_auth(
         errors.push(crate::services::login_required("Box"));
         return None;
     }
-    if info.token.as_ref().is_some_and(OAuth2Token::is_expired) && !refresh_token_at(job, errors, info, token_url) {
+    if info.token.as_ref().is_some_and(OAuth2Token::is_expired)
+        && !refresh_token_coordinated(job, errors, info, token_url, coordinator)
+    {
         errors.push(tr(s::UploaderErrors_Refresh_access_token_failed).into());
         return None;
     }
@@ -142,7 +202,7 @@ pub fn get_files_at(
     api_base: &str,
     token_url: &str,
 ) -> Option<BoxFileInfo> {
-    let bearer = check_auth(job, errors, Some(auth), token_url)?;
+    let bearer = check_auth(job, errors, Some(auth), token_url, None)?;
     let id = if folder_id.is_empty() { "0" } else { folder_id };
     let endpoint = format!("{}/2.0/folders/{}/items", api_base.trim_end_matches('/'), url::url_encode(id, false));
     let resp = http::request(job, errors, Method::Get, &endpoint, &[bearer], Body::None)?;
@@ -219,7 +279,7 @@ pub fn upload_at(
     token_url: &str,
 ) -> UploadResult {
     let mut result = UploadResult::default();
-    let Some(bearer) = check_auth(job, &mut result.errors, auth.as_deref_mut(), token_url) else {
+    let Some(bearer) = check_auth(job, &mut result.errors, auth.as_deref_mut(), token_url, Some(&config.refresh_coordinator)) else {
         return result;
     };
 
@@ -479,6 +539,50 @@ mod tests {
         let res = upload_config_at(&Job::default(), &cfg, Arc::from(b"A".to_vec()), "a.png", &base, &base, &format!("{base}/token"));
         assert!(res.is_success, "{:?}", res.errors);
         assert!(res.refreshed_oauth.is_none());
+    }
+
+    /// #1810: Box takes a refresh token once, so of the uploads that start with the same expired token only one can
+    /// refresh it. The upload that starts with the token another upload already refreshed takes that token instead
+    /// of sending the one Box replaced.
+    #[test]
+    fn an_upload_takes_the_token_another_upload_refreshed() {
+        let (base, recorded) = serve_sequence(vec![
+            // The first upload refreshes: Box takes box-ref-1 and gives box-ref-2.
+            ("200 OK", r#"{"access_token":"box-tok-2","refresh_token":"box-ref-2","expires_in":3600,"token_type":"bearer"}"#),
+            ("200 OK", r#"{"entries":[{"type":"file","id":"file-1","name":"a.png","parent":{"type":"folder","id":"0","name":"All Files"}}]}"#),
+            // The second upload starts with the token the first one started with, so it must not refresh again.
+            ("200 OK", r#"{"entries":[{"type":"file","id":"file-2","name":"b.png","parent":{"type":"folder","id":"0","name":"All Files"}}]}"#),
+        ]);
+        let token_url = format!("{base}/token");
+        let expired = OAuth2Token {
+            access_token: "box-tok-1".into(),
+            refresh_token: "box-ref-1".into(),
+            expires_in: 3600,
+            expire_date: Some("2020-01-01T00:00:00Z".into()),
+            ..Default::default()
+        };
+        // The settings of the account: every upload task copies them, and the copies share the refreshes.
+        let config = UploadersConfig {
+            box_oauth2_info: Some(OAuth2Info { token: Some(expired), ..OAuth2Info::new("box-cid", "box-sec") }),
+            box_share: false,
+            ..Default::default()
+        };
+
+        let first = upload_config_at(&Job::default(), &config, Arc::from(b"A".to_vec()), "a.png", &base, &base, &token_url);
+        assert!(first.is_success && first.errors.is_empty(), "{:?}", first.errors);
+
+        // The second upload starts with the token the first one started with: it takes the token the first one got.
+        let second = upload_config_at(&Job::default(), &config, Arc::from(b"B".to_vec()), "b.png", &base, &base, &token_url);
+        assert!(second.is_success && second.errors.is_empty(), "{:?}", second.errors);
+
+        let reqs = recorded.lock().unwrap();
+        assert_eq!(reqs.len(), 3, "the token is refreshed once: {reqs:?}");
+        assert!(reqs[0].contains("box-ref-1"), "{}", reqs[0]);
+        assert!(reqs[1].contains("Bearer box-tok-2"), "{}", reqs[1]);
+        assert!(reqs[2].contains("Bearer box-tok-2"), "{}", reqs[2]);
+        // Both uploads report the token they ended with, so the app can store it.
+        assert_eq!(first.refreshed_oauth.as_ref().unwrap().token.refresh_token, "box-ref-2");
+        assert_eq!(second.refreshed_oauth.as_ref().unwrap().token.refresh_token, "box-ref-2");
     }
 
     #[test]

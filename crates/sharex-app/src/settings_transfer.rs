@@ -330,7 +330,11 @@ pub fn apply_import(state: &mut AppState, prepared: PreparedImport, secrets: &dy
         sharex_core::settings::compat::hotkeys_config(&mut state.hotkeys, &state.config.application_version, upload_disabled);
     }
     if let Some((uploaders, _)) = uploaders {
+        // The refreshes the uploads that run at the same time share are kept: the uploads that are running keep
+        // the token they took (#1810).
+        let coordinator = state.uploaders.refresh_coordinator.clone();
         state.uploaders = uploaders;
+        state.uploaders.refresh_coordinator = coordinator;
         state.uploaders.backward_compatibility();
     }
     Ok(outcome)
