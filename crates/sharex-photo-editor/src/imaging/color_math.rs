@@ -6,7 +6,7 @@
 
 pub use crate::color::{distance, from_color, lerp_premul, luminance, pack, pack_unpremul, scale_pixel, unpack};
 
-use crate::color::Color;
+use crate::color::{Color, round_byte};
 
 /// `ColorMath.Unpack3`: the straight colour of a premultiplied pixel, without alpha.
 pub fn unpack3(p: u32) -> (f32, f32, f32) {
@@ -14,16 +14,10 @@ pub fn unpack3(p: u32) -> (f32, f32, f32) {
     (r, g, b)
 }
 
-/// `(byte)MathF.Round(x)`: rounded half to even, saturating as .NET's float to integer conversion does.
-#[inline]
-fn byte(x: f32) -> u8 {
-    x.round_ties_even() as u8
-}
-
 /// `ColorMath.ToColor`: a premultiplied pixel as a straight colour, each channel rounded.
 pub fn to_color(p: u32) -> Color {
     let (r, g, b, a) = unpack(p);
-    Color::rgba(byte(r * 255.0), byte(g * 255.0), byte(b * 255.0), byte(a * 255.0))
+    Color::rgba(round_byte(r * 255.0), round_byte(g * 255.0), round_byte(b * 255.0), round_byte(a * 255.0))
 }
 
 /// `ColorMath.Luminance(SKColor)`.
@@ -118,13 +112,13 @@ pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
 /// `ColorMath.FromHsv`.
 pub fn from_hsv(h: f32, s: f32, v: f32, alpha: u8) -> Color {
     let (r, g, b) = hsv_to_rgb(h, s, v);
-    Color::rgba(byte(r * 255.0), byte(g * 255.0), byte(b * 255.0), alpha)
+    Color::rgba(round_byte(r * 255.0), round_byte(g * 255.0), round_byte(b * 255.0), alpha)
 }
 
 /// `ColorMath.FromHsl`.
 pub fn from_hsl(h: f32, s: f32, l: f32, alpha: u8) -> Color {
     let (r, g, b) = hsl_to_rgb(h, s, l);
-    Color::rgba(byte(r * 255.0), byte(g * 255.0), byte(b * 255.0), alpha)
+    Color::rgba(round_byte(r * 255.0), round_byte(g * 255.0), round_byte(b * 255.0), alpha)
 }
 
 /// `ColorMath.RgbToLab`: sRGB in 0..1 to CIE Lab (D50), L in 0..100.
