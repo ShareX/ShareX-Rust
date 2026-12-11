@@ -9,7 +9,7 @@ use std::io;
 
 use super::stream::Source;
 use super::tiff::{read_icc, read_xmp};
-use super::{Collector, MetadataFormat, V, decode_text, fmt, format_duration, latin1};
+use super::{Collector, MetadataFormat, V, be16, be32, decode_text, fmt, format_duration, latin1, le16, le32};
 
 const MAXIMUM_CHUNK: usize = 32 * 1024 * 1024;
 
@@ -32,19 +32,6 @@ pub(super) fn read(path: &std::path::Path, format: MetadataFormat, c: &mut Colle
         _ => {}
     }
     Ok(())
-}
-
-fn be16(b: &[u8], o: usize) -> u16 {
-    u16::from_be_bytes([b[o], b[o + 1]])
-}
-fn be32(b: &[u8], o: usize) -> u32 {
-    u32::from_be_bytes(b[o..o + 4].try_into().unwrap())
-}
-fn le16(b: &[u8], o: usize) -> u16 {
-    u16::from_le_bytes([b[o], b[o + 1]])
-}
-fn le32(b: &[u8], o: usize) -> u32 {
-    u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
 }
 
 /// `TryReadJpegMarker`: skips to the next 0xFF, then fill bytes. `None` at the end of the file or at a stuffed
