@@ -142,7 +142,7 @@ ksni = { version = "0.3", default-features = false, features = ["async-io", "blo
 # The system accent color (`org.freedesktop.appearance` `accent-color`) and Wayland global hotkeys
 # (`org.freedesktop.portal.GlobalShortcuts`) from the XDG desktop portal. GPUI already builds this version with
 # `async-io` and `settings`; `global_shortcuts` adds no extra crates.
-ashpd = { version = "0.13", default-features = false, features = ["async-io", "settings", "global_shortcuts"] }
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "settings", "global_shortcuts"] }
 # Desktop notifications with ShareX's own icon (GPUI's system notification has no icon field). Already in the build
 # through GPUI, same version and features.
 notify-rust = "4"
