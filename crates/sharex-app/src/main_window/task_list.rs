@@ -524,26 +524,7 @@ mod tests {
     }
 
     fn task(id: u64) -> TaskItem {
-        TaskItem {
-            id,
-            file_name: String::new(),
-            file_path: None,
-            url: None,
-            status: TaskStatus::Completed,
-            error: None,
-            image: None,
-            thumbnail_file: None,
-            started: chrono::Local::now(),
-            data_kind: DataKind::File,
-            host: String::new(),
-            thumbnail_url: None,
-            deletion_url: None,
-            shortened_url: None,
-            progress: None,
-            upload_cancel: None,
-            downloading: false,
-            upload_result: None,
-        }
+        TaskItem::new(id, String::new(), None, DataKind::File, TaskStatus::Completed, None)
     }
 
     #[test]

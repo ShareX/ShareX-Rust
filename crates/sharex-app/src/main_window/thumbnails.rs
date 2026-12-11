@@ -946,26 +946,7 @@ mod tests {
     use sharex_uploaders::Progress;
 
     fn task(id: u64) -> TaskItem {
-        TaskItem {
-            id,
-            file_name: String::new(),
-            file_path: None,
-            url: None,
-            status: TaskStatus::Completed,
-            error: None,
-            image: None,
-            thumbnail_file: None,
-            started: chrono::Local::now(),
-            data_kind: sharex_uploaders::DataKind::Image,
-            host: String::new(),
-            thumbnail_url: None,
-            deletion_url: None,
-            shortened_url: None,
-            progress: None,
-            upload_cancel: None,
-            downloading: false,
-            upload_result: None,
-        }
+        TaskItem::new(id, String::new(), None, sharex_uploaders::DataKind::Image, TaskStatus::Completed, None)
     }
 
     #[test]

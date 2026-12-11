@@ -750,24 +750,8 @@ mod tests {
 
     fn task(url: &str) -> TaskItem {
         TaskItem {
-            id: 1,
-            file_name: "shot.png".into(),
-            file_path: Some(PathBuf::from("/shots/2026/shot.png")),
             url: (!url.is_empty()).then(|| url.to_string()),
-            status: TaskStatus::Completed,
-            error: None,
-            image: None,
-            thumbnail_file: None,
-            started: chrono::Local::now(),
-            data_kind: DataKind::Image,
-            host: String::new(),
-            thumbnail_url: None,
-            deletion_url: None,
-            shortened_url: None,
-            progress: None,
-            upload_cancel: None,
-            downloading: false,
-            upload_result: None,
+            ..TaskItem::new(1, "shot.png".into(), Some(PathBuf::from("/shots/2026/shot.png")), DataKind::Image, TaskStatus::Completed, None)
         }
     }
 

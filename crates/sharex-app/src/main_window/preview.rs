@@ -582,26 +582,7 @@ mod tests {
     use sharex_uploaders::DataKind;
 
     fn task(path: Option<&str>) -> TaskItem {
-        TaskItem {
-            id: 1,
-            file_name: String::new(),
-            file_path: path.map(PathBuf::from),
-            url: None,
-            status: TaskStatus::Completed,
-            error: None,
-            image: None,
-            thumbnail_file: None,
-            started: chrono::Local::now(),
-            data_kind: DataKind::File,
-            host: String::new(),
-            thumbnail_url: None,
-            deletion_url: None,
-            shortened_url: None,
-            progress: None,
-            upload_cancel: None,
-            downloading: false,
-            upload_result: None,
-        }
+        TaskItem::new(1, String::new(), path.map(PathBuf::from), DataKind::File, TaskStatus::Completed, None)
     }
 
     #[test]
