@@ -1,10 +1,10 @@
 //! Mouse highlighter on Windows: a `WH_MOUSE_LL` hook on its own thread (`MouseHighlighterMouseHook`) and a layered,
 //! click-through window per monitor drawn with `UpdateLayeredWindow` (`MouseHighlighterOverlayWindow`).
 
-use super::{RawButtonEvent, INPUT_CAPACITY};
+use super::input_buffer::InputBuffer;
+use super::RawButtonEvent;
 use crate::mouse_highlighter::{Button, Rect};
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
@@ -22,33 +22,17 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-/// What the hook thread hands the UI thread (`MouseHighlighterInputBuffer`): the latest position, the buttons held,
-/// and the button events, at most [`INPUT_CAPACITY`] between two reads. The hook never waits for the UI.
-struct Shared {
-    position: AtomicU64,
-    pressed: AtomicU8,
-    overflow: AtomicBool,
-    events: Mutex<VecDeque<RawButtonEvent>>,
-}
-
-/// One hook at a time: the app runs one highlighter.
-static SHARED: Shared = Shared { position: AtomicU64::new(0), pressed: AtomicU8::new(0), overflow: AtomicBool::new(false), events: Mutex::new(VecDeque::new()) };
+/// What the hook thread hands the UI thread (`MouseHighlighterInputBuffer`). One hook at a time: the app runs one
+/// highlighter.
+static SHARED: InputBuffer = InputBuffer::new((0, 0));
 static HOOK: AtomicU64 = AtomicU64::new(0);
-
-fn pack(p: (i32, i32)) -> u64 {
-    ((p.0 as u32 as u64) << 32) | p.1 as u32 as u64
-}
-
-fn unpack(v: u64) -> (i32, i32) {
-    ((v >> 32) as u32 as i32, v as u32 as i32)
-}
 
 unsafe extern "system" fn hook_proc(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
     if code >= 0 && data != 0 {
         // SAFETY: for WH_MOUSE_LL, lParam points at an MSLLHOOKSTRUCT for the duration of the call.
         let info = unsafe { &*(data as *const MSLLHOOKSTRUCT) };
         let position = (info.pt.x, info.pt.y);
-        SHARED.position.store(pack(position), Ordering::Relaxed);
+        SHARED.set_position(position);
         let m = message as u32;
         if matches!(m, WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP) {
             let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
@@ -61,20 +45,7 @@ unsafe extern "system" fn hook_proc(code: i32, message: WPARAM, data: LPARAM) ->
                 Button::Primary
             };
             let pressed = matches!(m, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN);
-            let bit = 1u8 << (button as u8);
-            if pressed {
-                SHARED.pressed.fetch_or(bit, Ordering::Relaxed);
-            } else {
-                SHARED.pressed.fetch_and(!bit, Ordering::Relaxed);
-            }
-            if let Ok(mut events) = SHARED.events.lock() {
-                if events.len() >= INPUT_CAPACITY {
-                    // Keep the buttons' state even when a UI stall fills the queue; the reader starts over from it.
-                    SHARED.overflow.store(true, Ordering::Relaxed);
-                } else {
-                    events.push_back(RawButtonEvent { button, pressed, position, at: Instant::now() });
-                }
-            }
+            SHARED.publish(RawButtonEvent { button, pressed, position, at: Instant::now() });
         }
     }
     unsafe { CallNextHookEx(HOOK.load(Ordering::Relaxed) as HHOOK, code, message, data) }
@@ -94,12 +65,7 @@ impl MouseInput {
         }
         let mut cursor = POINT { x: 0, y: 0 };
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor) };
-        SHARED.position.store(pack((cursor.x, cursor.y)), Ordering::SeqCst);
-        SHARED.pressed.store(0, Ordering::SeqCst);
-        SHARED.overflow.store(false, Ordering::SeqCst);
-        if let Ok(mut events) = SHARED.events.lock() {
-            events.clear();
-        }
+        SHARED.reset((cursor.x, cursor.y));
         let failure = std::sync::Arc::new(Mutex::new(None));
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<u32, String>>();
         let thread_failure = failure.clone();
@@ -149,19 +115,16 @@ impl MouseInput {
     }
 
     pub fn position(&self) -> (i32, i32) {
-        unpack(SHARED.position.load(Ordering::Relaxed))
+        SHARED.position()
     }
 
     pub fn pressed(&self) -> [bool; 3] {
-        let p = SHARED.pressed.load(Ordering::Relaxed);
-        [p & 1 != 0, p & 2 != 0, p & 4 != 0]
+        SHARED.pressed()
     }
 
     /// The button events since the last call, and whether the queue overflowed in between (`ConsumeOverflow`).
     pub fn drain(&self) -> (bool, Vec<RawButtonEvent>) {
-        let overflow = SHARED.overflow.swap(false, Ordering::SeqCst);
-        let events = SHARED.events.lock().map(|mut e| e.drain(..).collect()).unwrap_or_default();
-        (overflow, events)
+        SHARED.drain()
     }
 
     /// Why the hook's message loop stopped, when it failed.

@@ -15,7 +15,7 @@ pub struct InputBuffer {
     events: Mutex<VecDeque<RawButtonEvent>>,
 }
 
-fn pack(p: (i32, i32)) -> u64 {
+const fn pack(p: (i32, i32)) -> u64 {
     ((p.0 as u32 as u64) << 32) | p.1 as u32 as u64
 }
 
@@ -24,8 +24,19 @@ fn unpack(v: u64) -> (i32, i32) {
 }
 
 impl InputBuffer {
-    pub fn new(position: (i32, i32)) -> InputBuffer {
+    pub const fn new(position: (i32, i32)) -> InputBuffer {
         InputBuffer { position: AtomicU64::new(pack(position)), pressed: AtomicU8::new(0), overflow: AtomicBool::new(false), events: Mutex::new(VecDeque::new()) }
+    }
+
+    /// Starts over at `position`: no buttons held, no events waiting and no overflow.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub fn reset(&self, position: (i32, i32)) {
+        self.position.store(pack(position), Ordering::SeqCst);
+        self.pressed.store(0, Ordering::SeqCst);
+        self.overflow.store(false, Ordering::SeqCst);
+        if let Ok(mut events) = self.events.lock() {
+            events.clear();
+        }
     }
 
     /// `SetPosition`.
@@ -86,6 +97,16 @@ mod tests {
         assert_eq!(buffer.position(), (-1920, -5));
         buffer.set_position((3839, 2159));
         assert_eq!(buffer.position(), (3839, 2159));
+    }
+
+    #[test]
+    fn reset_starts_over() {
+        let buffer = InputBuffer::new((0, 0));
+        buffer.publish(event(Button::Primary, true, (10, 20)));
+        buffer.reset((5, 6));
+        assert_eq!(buffer.position(), (5, 6));
+        assert_eq!(buffer.pressed(), [false, false, false]);
+        assert_eq!(buffer.drain(), (false, Vec::new()));
     }
 
     #[test]
