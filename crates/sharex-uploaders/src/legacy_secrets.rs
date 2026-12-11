@@ -956,6 +956,28 @@ pub(crate) fn merge_disk_values(config: &mut UploadersConfig, disk: &Value) -> D
             }
         }
     }
+    // Protected values that another process explicitly cleared on disk (empty string): if this copy did not change
+    // the value, drop it here too so a stale copy never resurrects a cleared secret (both DPAPI on Windows and the
+    // OS secret store on Linux/macOS).
+    for entry in secrets.entries.clone() {
+        let pointer = entry.pointer.as_str();
+        let our_value = normalized.pointer(pointer).and_then(Value::as_str).unwrap_or_default();
+        if digest(our_value.as_bytes()) != entry.value {
+            continue;
+        }
+        if entry.item.is_some() && entry.item != item_digest(disk, pointer) {
+            continue;
+        }
+        if disk.pointer(pointer).and_then(Value::as_str) == Some("") {
+            if let Some(slot) = normalized.pointer_mut(pointer) {
+                *slot = Value::String(String::new());
+            }
+            secrets.drop_entry(pointer);
+            secrets.clear_pointer(pointer);
+            changed = true;
+        }
+    }
+
     // The values whose secret store entry is gone: the file must not point at a secret that is not there any more
     // (#1817). A value this copy changed is stored again under a new id anyway, so only the values it did not change
     // are looked at. Where the values are not in the secret store (DPAPI on Windows, or a store that is not there),

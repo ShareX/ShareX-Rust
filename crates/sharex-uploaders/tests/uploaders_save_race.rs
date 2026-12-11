@@ -105,29 +105,38 @@ fn store_holds(id: &str) -> bool {
 #[test]
 fn the_command_line_save_keeps_the_token_the_app_wrote() {
     let (_paths, path) = folder("cli-after-app");
-    // The file starts with a token in the secret store.
+    // The file starts with a protected token (secret store off Windows, DPAPI on Windows).
     let mut first = config_with_token("first");
     first.save(&path, None).unwrap();
-    let first_id = token_id(&path).expect("the token is kept in the secret store");
+    let first_id = token_id(&path);
 
     // The command line reads the file, and the app writes a new token while the upload runs.
     let mut command_line = UploadersConfig::load(&path, None);
     let mut app = UploadersConfig::load(&path, None);
     set_token(&mut app, "second");
     app.save(&path, None).unwrap();
-    let app_id = token_id(&path).expect("the token is kept in the secret store");
-    assert_ne!(first_id, app_id, "the app stored the new token under a new id");
+    let app_id = token_id(&path);
+    if !sharex_uploaders::sys::HAS_DPAPI {
+        assert_ne!(
+            first_id.as_deref().expect("the token is kept in the secret store"),
+            app_id.as_deref().expect("the token is kept in the secret store"),
+            "the app stored the new token under a new id"
+        );
+    }
 
     // The command line writes what it read: the file keeps the token the app wrote.
     command_line.save(&path, None).unwrap();
 
-    assert_eq!(
-        token_id(&path).expect("the token is kept in the secret store"),
-        app_id,
-        "the command line wrote the id the app replaced back into the file"
-    );
+    if !sharex_uploaders::sys::HAS_DPAPI {
+        let app_id = app_id.expect("the token is kept in the secret store");
+        assert_eq!(
+            token_id(&path).expect("the token is kept in the secret store"),
+            app_id,
+            "the command line wrote the id the app replaced back into the file"
+        );
+        assert!(store_holds(&app_id), "the file points at a secret store entry that is gone");
+    }
     assert_eq!(token_in_file(&path), "second", "the file kept the token the app wrote");
-    assert!(store_holds(&app_id), "the file points at a secret store entry that is gone");
 }
 
 #[test]
@@ -141,18 +150,21 @@ fn the_app_save_keeps_the_token_the_command_line_wrote() {
     let mut command_line = UploadersConfig::load(&path, None);
     set_token(&mut command_line, "second");
     command_line.save(&path, None).unwrap();
-    let command_line_id = token_id(&path).expect("the token is kept in the secret store");
+    let command_line_id = token_id(&path);
 
     // The app saves the copy it holds: the file keeps the token the command line wrote.
     app.save(&path, None).unwrap();
 
-    assert_eq!(
-        token_id(&path).expect("the token is kept in the secret store"),
-        command_line_id,
-        "the app wrote the id the command line replaced back into the file"
-    );
+    if !sharex_uploaders::sys::HAS_DPAPI {
+        let command_line_id = command_line_id.expect("the token is kept in the secret store");
+        assert_eq!(
+            token_id(&path).expect("the token is kept in the secret store"),
+            command_line_id,
+            "the app wrote the id the command line replaced back into the file"
+        );
+        assert!(store_holds(&command_line_id), "the file points at a secret store entry that is gone");
+    }
     assert_eq!(token_in_file(&path), "second", "the file kept the token the command line wrote");
-    assert!(store_holds(&command_line_id), "the file points at a secret store entry that is gone");
 }
 
 #[test]
@@ -170,12 +182,18 @@ fn a_token_the_copy_changed_is_not_taken_from_the_file() {
     command_line.save(&path, None).unwrap();
 
     assert_eq!(token_in_file(&path), "cli-token", "the last writer keeps its token");
-    let id = token_id(&path).expect("the token is kept in the secret store");
-    assert!(store_holds(&id), "the file points at a secret store entry that is gone");
+    if !sharex_uploaders::sys::HAS_DPAPI {
+        let id = token_id(&path).expect("the token is kept in the secret store");
+        assert!(store_holds(&id), "the file points at a secret store entry that is gone");
+    }
 }
 
 #[test]
 fn a_secret_the_store_lost_is_stored_again_under_a_new_id() {
+    if sharex_uploaders::sys::HAS_DPAPI {
+        // On Windows values are DPAPI blobs inline in the file, not OS secret-store ids.
+        return;
+    }
     let (_paths, path) = folder("lost-secret");
     let mut first = config_with_token("first");
     first.save(&path, None).unwrap();
@@ -223,18 +241,21 @@ fn an_account_another_process_signed_in_to_is_kept_by_a_stale_copy() {
     // The app signs in to an account while the command line holds the copy it read.
     let mut app = config_with_token("app-token");
     app.save(&path, None).unwrap();
-    let app_id = token_id(&path).expect("the token is kept in the secret store");
+    let app_id = token_id(&path);
 
     // The command line writes the copy it holds: the account the app signed in to stays.
     command_line.save(&path, None).unwrap();
 
-    assert_eq!(
-        token_id(&path).expect("the account the app signed in to is gone"),
-        app_id,
-        "the command line wrote an id of its own over the one the app stored"
-    );
+    if !sharex_uploaders::sys::HAS_DPAPI {
+        let app_id = app_id.expect("the token is kept in the secret store");
+        assert_eq!(
+            token_id(&path).expect("the account the app signed in to is gone"),
+            app_id,
+            "the command line wrote an id of its own over the one the app stored"
+        );
+        assert!(store_holds(&app_id), "the secret store entry of the new account is gone");
+    }
     assert_eq!(token_in_file(&path), "app-token", "the file kept another token");
-    assert!(store_holds(&app_id), "the secret store entry of the new account is gone");
 }
 
 #[test]
