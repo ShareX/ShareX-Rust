@@ -8,7 +8,7 @@
 use crate::{Px, color, next_inclusive, stop_px, Applied};
 use image::RgbaImage;
 use sharex_core::image_effects::{Gradient, GradientMode, PresetEffect};
-use sharex_imaging::effects::skia::{self, from_pixmap, par_rows_px as par_rows, to_pixmap, DotNetRandom};
+use sharex_imaging::effects::skia::{self, from_pixmap, par_rows_px as par_rows, skia_round_trip, to_pixmap, DotNetRandom};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 
 const TRANSPARENT: Px = [0, 0, 0, 0];
@@ -63,32 +63,14 @@ pub(crate) fn apply(effect: &PresetEffect, image: RgbaImage) -> Applied {
 // ---------------------------------------------------------------------------------------------------------------------
 // Pixels
 
-/// A straight pixel stored premultiplied by Skia (`SkMulDiv255Round`) and read back straight, as a `SkiaPixelBuffer`
-/// lock sees it.
-fn round_trip(c: Px) -> Px {
-    let a = c[3];
-    match a {
-        0 => TRANSPARENT,
-        255 => c,
-        _ => {
-            let un = |v: u8| {
-                let prod = v as u32 * a as u32 + 128;
-                let p = (prod + (prod >> 8)) >> 8;
-                ((p as f32 * 255.0 / a as f32).round() as u32).min(255) as u8
-            };
-            [un(c[0]), un(c[1]), un(c[2]), a]
-        }
-    }
-}
-
 /// `new SkiaPixelBuffer(bmp, true)`: the straight pixels of the premultiplied bitmap.
 pub(crate) fn lock(image: &RgbaImage) -> Vec<Px> {
-    image.as_raw().chunks_exact(4).map(|c| round_trip([c[0], c[1], c[2], c[3]])).collect()
+    image.as_raw().chunks_exact(4).map(|c| skia_round_trip([c[0], c[1], c[2], c[3]])).collect()
 }
 
 /// `SkiaPixelBuffer.Unlock`: the pixels written back to a premultiplied bitmap.
 pub(crate) fn unlock(w: u32, h: u32, px: Vec<Px>) -> RgbaImage {
-    RgbaImage::from_raw(w, h, px.into_iter().flat_map(round_trip).collect()).expect("pixel count matches the size")
+    RgbaImage::from_raw(w, h, px.into_iter().flat_map(skia_round_trip).collect()).expect("pixel count matches the size")
 }
 
 

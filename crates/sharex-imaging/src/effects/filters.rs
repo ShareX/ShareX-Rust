@@ -10780,26 +10780,6 @@ fn pixels(src: &RgbaImage) -> Vec<Px> {
     Src::new(src).px.iter().map(|&c| skia_round_trip(c)).collect()
 }
 
-/// A straight pixel stored premultiplied by Skia (`SkMulDiv255Round`) and read back straight.
-fn skia_round_trip(c: Px) -> Px {
-    if super::helpers::straight_store() {
-        return c;
-    }
-    let a = c[3];
-    match a {
-        0 => TRANSPARENT,
-        255 => c,
-        _ => {
-            let un = |v: u8| {
-                let prod = v as u32 * a as u32 + 128;
-                let p = (prod + (prod >> 8)) >> 8;
-                ((p as f32 * 255.0 / a as f32).round() as u32).min(255) as u8
-            };
-            [un(c[0]), un(c[1]), un(c[2]), a]
-        }
-    }
-}
-
 /// `new SKColor(r, g, b, a)` from float channels cast with `(byte)`: truncated (values are in range).
 fn byte(v: f32) -> u8 {
     v as u8

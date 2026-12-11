@@ -248,6 +248,27 @@ pub fn premultiplied_round_trip_px(c: Px) -> Px {
     }
 }
 
+/// A straight pixel stored premultiplied by Skia (`SkMulDiv255Round`) and read back straight, as a `SkiaPixelBuffer`
+/// lock sees it; unchanged on an unpremultiplied bitmap ([`straight_store`]).
+pub fn skia_round_trip(c: Px) -> Px {
+    if straight_store() {
+        return c;
+    }
+    let a = c[3];
+    match a {
+        0 => TRANSPARENT,
+        255 => c,
+        _ => {
+            let un = |v: u8| {
+                let prod = v as u32 * a as u32 + 128;
+                let p = (prod + (prod >> 8)) >> 8;
+                ((p as f32 * 255.0 / a as f32).round() as u32).min(255) as u8
+            };
+            [un(c[0]), un(c[1]), un(c[2]), a]
+        }
+    }
+}
+
 /// A straight-alpha copy of a tiny-skia pixmap.
 pub fn from_pixmap(pixmap: &Pixmap) -> RgbaImage {
     let px = pixmap
