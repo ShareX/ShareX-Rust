@@ -63,7 +63,7 @@ impl Magnifier {
             count,
             square: options.use_square_magnifier,
             scale_bits: scale.to_bits(),
-            accent: [accent.r, accent.g, accent.b, accent.a],
+            accent: accent.to_array(),
         };
         let key = Key { center, layers: layer_key, image: sharex_render::ImageKey::of(image) };
         if let Some((k, img, sz)) = &self.cache {

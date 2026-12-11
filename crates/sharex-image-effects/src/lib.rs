@@ -82,13 +82,12 @@ pub(crate) use sharex_imaging::effects::skia::{check_size, fits};
 
 /// A straight color property as a pixel.
 pub(crate) fn color(e: &PresetEffect, name: &str) -> Px {
-    let c = e.color(name);
-    [c.r, c.g, c.b, c.a]
+    e.color(name).to_array()
 }
 
 /// A gradient stop's color as a straight pixel.
 pub(crate) fn stop_px(stop: &GradientStop) -> Px {
-    [stop.color.r, stop.color.g, stop.color.b, stop.color.a]
+    stop.color.to_array()
 }
 
 /// `Math.Round` of a float, to even.

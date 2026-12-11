@@ -527,7 +527,7 @@ impl Renderer {
                     _ => None,
                 };
                 match edge.and_then(|(w, h, colors)| {
-                    let raw: Vec<u8> = colors.iter().flat_map(|c| [c.r, c.g, c.b, c.a]).collect();
+                    let raw: Vec<u8> = colors.iter().flat_map(|c| c.to_array()).collect();
                     effects::pixmap_from_rgba(w, h, &raw).map(|pm| (pm, w, h))
                 }) {
                     Some((pm, w, h)) => {

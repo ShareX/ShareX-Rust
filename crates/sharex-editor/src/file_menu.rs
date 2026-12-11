@@ -65,7 +65,7 @@ impl EditorView {
         let w = parse_size(&n.width.read(cx).value()).unwrap_or(800);
         let h = parse_size(&n.height.read(cx).value()).unwrap_or(600);
         let fill = if n.transparent { Rgba8::TRANSPARENT } else { n.color };
-        let image = image::RgbaImage::from_pixel(w, h, image::Rgba([fill.r, fill.g, fill.b, fill.a]));
+        let image = image::RgbaImage::from_pixel(w, h, image::Rgba(fill.to_array()));
         self.load(image, None, window, cx);
         // "New image created." and the size (`ShowNewImageNotification`).
         self.notify_size(sharex_icons::app::FILE_ADD, tr(s::MainViewModel_NewImageCreated), cx);

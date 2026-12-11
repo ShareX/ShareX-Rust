@@ -173,7 +173,7 @@ impl Editor {
         if new_w <= 0 || new_h <= 0 || (left, top, right, bottom) == (0, 0, 0, 0) {
             return Changes::NONE;
         }
-        let mut out = RgbaImage::from_pixel(new_w as u32, new_h as u32, Rgba([color.r, color.g, color.b, color.a]));
+        let mut out = RgbaImage::from_pixel(new_w as u32, new_h as u32, Rgba(color.to_array()));
         image::imageops::replace(&mut out, &**image, left, top);
         let before = self.snapshot();
         self.document.image = Arc::new(out);
@@ -204,7 +204,7 @@ impl Editor {
         }
         let image = &self.document.image;
         let c = self.options.canvas_fill_color;
-        let mut out = RgbaImage::from_pixel(image.width() + add_right as u32, image.height() + add_bottom as u32, Rgba([c.r, c.g, c.b, c.a]));
+        let mut out = RgbaImage::from_pixel(image.width() + add_right as u32, image.height() + add_bottom as u32, Rgba(c.to_array()));
         image::imageops::replace(&mut out, &**image, 0, 0);
         if self.live_expand_original.is_none() {
             self.live_expand_original = Some(self.document.image.clone());

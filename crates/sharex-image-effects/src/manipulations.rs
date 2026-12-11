@@ -270,7 +270,7 @@ fn canvas(effect: &PresetEffect, src: RgbaImage) -> RgbaImage {
         margin
     };
     let c = effect.color("Color");
-    add_canvas(&src, margin, [c.r, c.g, c.b, c.a]).unwrap_or(src)
+    add_canvas(&src, margin, c.to_array()).unwrap_or(src)
 }
 
 /// `Crop.Apply`: the margins cut off; `None` when nothing is left.
@@ -321,7 +321,7 @@ fn force_proportions(effect: &PresetEffect, src: RgbaImage) -> Option<RgbaImage>
                 target_h = round_f32(w as f32 / target_ratio);
             }
             let c = effect.color("GrowFillColor");
-            Some(resize_image_fit(&src, target_w, target_h, false, true, [c.r, c.g, c.b, c.a]))
+            Some(resize_image_fit(&src, target_w, target_h, false, true, c.to_array()))
         }
         _ => Some(src),
     }
