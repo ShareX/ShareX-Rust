@@ -1522,22 +1522,13 @@ fn catmull_rom(src: &[[u8; 4]], sw: usize, sh: usize, dw: usize, dh: usize, stor
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_util::run;
     use super::super::{find, Value};
     use super::*;
     use image::Rgba;
 
     fn gradient(w: u32, h: u32) -> RgbaImage {
         RgbaImage::from_fn(w, h, |x, y| Rgba([(x * 255 / w.max(2).saturating_sub(1).max(1)) as u8, (y * 255 / h.max(2).saturating_sub(1).max(1)) as u8, 128, 255]))
-    }
-
-    fn run(id: &str, src: &RgbaImage, set: &[(&str, Value)]) -> RgbaImage {
-        let d = find(id).unwrap();
-        let mut v = d.defaults();
-        for (k, value) in set {
-            assert!(v.index_of(k).is_some(), "{id} has no {k}");
-            v.set_key(k, value.clone());
-        }
-        d.apply(src, &v)
     }
 
     #[test]

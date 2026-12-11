@@ -11,6 +11,8 @@ mod filters;
 mod helpers;
 mod manipulations;
 pub mod skia;
+#[cfg(test)]
+mod test_util;
 
 pub use helpers::premultiplied_round_trip;
 

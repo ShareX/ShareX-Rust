@@ -1659,6 +1659,7 @@ fn split_lines(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::effects::test_util::run;
     use crate::effects::Value;
 
     /// The effects that add a border, a frame, a shadow or a reflection around the image: they make it bigger.
@@ -1682,16 +1683,6 @@ mod tests {
     /// An opaque 16 x 12 gradient.
     pub(super) fn sample() -> RgbaImage {
         RgbaImage::from_fn(16, 12, |x, y| image::Rgba([(x * 15) as u8, (y * 20) as u8, 90, 255]))
-    }
-
-    pub(super) fn run(id: &str, src: &RgbaImage, set: &[(&str, Value)]) -> RgbaImage {
-        let d = crate::effects::find(id).expect("effect exists");
-        let mut v = d.defaults();
-        for (k, value) in set {
-            assert!(v.index_of(k).is_some(), "{id} has {k}");
-            v.set_key(k, value.clone());
-        }
-        d.apply(src, &v)
     }
 
     #[test]

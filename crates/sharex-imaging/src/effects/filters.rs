@@ -10974,6 +10974,7 @@ const INV_SQRT2: f32 = std::f32::consts::FRAC_1_SQRT_2;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::effects::test_util::run;
     use crate::effects::Value;
 
     /// The effects that add a border, a frame, a shadow or a reflection around the image: they make it bigger.
@@ -11109,16 +11110,6 @@ mod tests {
 
     fn def(id: &str) -> &'static EffectDefinition {
         crate::effects::find(id).expect("effect")
-    }
-
-    fn run(id: &str, src: &RgbaImage, values: &[(&str, Value)]) -> RgbaImage {
-        let d = def(id);
-        let mut v = d.defaults();
-        for (k, val) in values {
-            assert!(v.index_of(k).is_some(), "{id} has no {k}");
-            v.set_key(k, val.clone());
-        }
-        d.apply(src, &v)
     }
 
     #[test]
