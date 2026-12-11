@@ -369,7 +369,7 @@ impl PhotoEditorWindow {
     }
 
     fn add_fill_layer(&mut self, id: u64, content: FillContent, cx: &mut Context<Self>) {
-        let Some(i) = self.docs.iter().position(|e| e.id == id) else { return };
+        let Some(i) = self.doc_index(id) else { return };
         let name = tr(match content.fill_kind {
             FillKind::Gradient => s::EditorCommands_GradientFill,
             FillKind::Pattern => s::EditorCommands_PatternFill,

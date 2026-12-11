@@ -561,7 +561,7 @@ impl PhotoEditorWindow {
             let Some(radius) = text.and_then(|t| t.trim().parse::<f32>().ok()).filter(|r| *r > 0.0) else { return };
             let _ = handle.update(cx, |v, window, cx| {
                 // The document the prompt was opened on (the panel's `layer` and `doc`).
-                let Some(i) = v.docs.iter().position(|e| e.id == id) else { return };
+                let Some(i) = v.doc_index(id) else { return };
                 let doc = &mut v.docs[i].doc;
                 let (w, h) = (doc.width(), doc.height());
                 let Some(layer) = doc.active_mut().filter(|l| l.mask.is_some()) else { return };

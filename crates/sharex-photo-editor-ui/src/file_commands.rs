@@ -78,7 +78,7 @@ impl PhotoEditorWindow {
 
     /// `SaveAsync` for the active document.
     pub(crate) fn save_document(&mut self, save_as: bool, then: Then, window: &mut Window, cx: &mut Context<Self>) {
-        match self.active.map(|i| self.docs[i].id) {
+        match self.active_doc_id() {
             Some(id) => self.save_document_id(id, save_as, then, window, cx),
             None => then(self, false, window, cx),
         }

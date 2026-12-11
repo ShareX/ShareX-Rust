@@ -263,7 +263,7 @@ impl PhotoEditorWindow {
                 v.end_busy(cx);
                 // The window took no input meanwhile (the busy layer over it); a document that went has nowhere to
                 // take the result.
-                let Some(i) = v.docs.iter().position(|e| e.id == id) else { return };
+                let Some(i) = v.doc_index(id) else { return };
                 match outcome {
                     Ok((pixels, Ok(()))) => {
                         if let Some(raster) = raster_of(&mut v.docs[i].doc, layer) {
@@ -438,7 +438,7 @@ impl PhotoEditorWindow {
         dialogs::prompt(handle.into(), tr(s::EditorCommands_PatternName).to_string(), tr(s::EditorCommands_NameColon).to_string(), initial, move |name, cx| {
             let Some(name) = name.filter(|n| !n.trim().is_empty()) else { return };
             let _ = handle.update(cx, |v, _, cx| {
-                let Some(i) = v.docs.iter().position(|e| e.id == id) else { return };
+                let Some(i) = v.doc_index(id) else { return };
                 let doc = &v.docs[i].doc;
                 let tile = sharex_photo_editor::surface::crop(&compositor::flatten(doc), doc.selection_bounds());
                 v.add_pattern(PatternDefinition { name, tile: std::sync::Arc::new(tile) });

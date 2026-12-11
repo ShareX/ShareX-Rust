@@ -682,11 +682,11 @@ impl PhotoEditorWindow {
         self.settings.export_jpeg_quality = choice.jpeg_quality;
         self.settings.export_web_p_quality = choice.webp_quality;
         self.settings.export_web_p_lossless = choice.lossless;
-        let Some(i) = self.docs.iter().position(|e| e.id == id) else { return };
+        let Some(i) = self.doc_index(id) else { return };
         let stem = file_stem(&self.docs[i].doc.title);
         let name = format!("{stem}{}", choice.extension());
         self.pick_save_path(Some(id), tr(s::EditorCommands_ExportAs), name, false, window, cx, move |v, path, window, cx| {
-            let (Some(path), Some(i)) = (path, v.docs.iter().position(|e| e.id == id)) else { return };
+            let (Some(path), Some(i)) = (path, v.doc_index(id)) else { return };
             let doc = &v.docs[i].doc;
             let flat = compositor::flatten(doc);
             let output = if (w, h) != (doc.width(), doc.height()) { transforms::resize_image_pixels(&flat, w, h, ResampleMethod::Bicubic) } else { flat };
@@ -717,7 +717,7 @@ impl PhotoEditorWindow {
     pub(crate) fn export_slices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.active_doc_id() else { return };
         self.pick_folder(s::EditorCommands_SaveSlices, window, cx, move |v, folder, window, cx| {
-            let Some(i) = v.docs.iter().position(|e| e.id == id) else { return };
+            let Some(i) = v.doc_index(id) else { return };
             let doc = &v.docs[i].doc;
             let flat = compositor::flatten(doc);
             let mut index = 1;
@@ -747,7 +747,7 @@ impl PhotoEditorWindow {
     pub(crate) fn export_layers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.active_doc_id() else { return };
         self.pick_folder(s::EditorCommands_LayersToFiles, window, cx, move |v, folder, window, cx| {
-            let Some(i) = v.docs.iter().position(|e| e.id == id) else { return };
+            let Some(i) = v.doc_index(id) else { return };
             let doc = &v.docs[i].doc;
             let mut index = 0;
             let mut result = Ok(());

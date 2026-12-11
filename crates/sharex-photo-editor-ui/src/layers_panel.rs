@@ -547,7 +547,7 @@ impl PhotoEditorWindow {
     pub(crate) fn layers_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.layers.drawn = true;
         self.refresh_header_if_due(window, cx);
-        if self.layers.drag.as_ref().is_some_and(|d| self.active.map(|i| self.docs[i].id) != Some(d.doc)) {
+        if self.layers.drag.as_ref().is_some_and(|d| self.active_doc_id() != Some(d.doc)) {
             self.layers.drag = None;
         }
         let header = self.layers_header(window, cx);
@@ -899,7 +899,7 @@ impl PhotoEditorWindow {
     fn end_layer_drag(&mut self, released: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.layers.drag.take() else { return };
         cx.notify();
-        if !released || !drag.dragging || self.active.map(|i| self.docs[i].id) != Some(drag.doc) {
+        if !released || !drag.dragging || self.active_doc_id() != Some(drag.doc) {
             return;
         }
         let Some(entry) = self.active_entry() else { return };
