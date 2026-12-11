@@ -19,10 +19,6 @@ fn lerp(a: Point, b: Point, t: f32) -> Point {
     Point::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
 }
 
-fn screen_distance(a: ScreenPoint, b: ScreenPoint) -> f64 {
-    ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)).sqrt()
-}
-
 /// The ratio presets (`Strings.CropTools_Ratio`, the original ratio as -1, then the fixed ones).
 fn ratio_presets() -> [(String, (f32, f32)); 7] {
     [
@@ -123,13 +119,13 @@ impl CropTool {
         let c = self.corners();
         let tolerance = 9.0;
         for (i, &corner) in c.iter().enumerate() {
-            if screen_distance(view.doc_to_screen(corner), input.screen) < tolerance {
+            if ScreenPoint::distance(view.doc_to_screen(corner), input.screen) < tolerance {
                 return i as i32;
             }
         }
         for i in 0..4 {
             let mid = Point::new((c[i].x + c[(i + 1) % 4].x) / 2.0, (c[i].y + c[(i + 1) % 4].y) / 2.0);
-            if screen_distance(view.doc_to_screen(mid), input.screen) < tolerance {
+            if ScreenPoint::distance(view.doc_to_screen(mid), input.screen) < tolerance {
                 return 4 + i as i32;
             }
         }

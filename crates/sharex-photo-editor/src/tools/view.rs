@@ -15,6 +15,11 @@ impl ScreenPoint {
     pub const fn new(x: f64, y: f64) -> Self {
         Self { x, y }
     }
+
+    /// The straight-line distance between two screen points.
+    pub fn distance(a: ScreenPoint, b: ScreenPoint) -> f64 {
+        ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)).sqrt()
+    }
 }
 
 impl std::ops::Add for ScreenPoint {
