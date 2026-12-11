@@ -501,6 +501,9 @@ fn refresh_token(ui: &Entity<DestinationUiState>, page: &'static str, provider: 
     let Some(mut info) = account.filter(|_| matches!(provider, CodeProvider::Imgur | CodeProvider::OneDrive | CodeProvider::Box)) else {
         return report(ui, page, tr(s::DestinationSettings_Token_refresh_failed), Some(false), cx);
     };
+    // Box takes a refresh token once, so the refresh here shares the one the uploads that run at the same time
+    // make, instead of the two of them taking the same token (#1810).
+    let coordinator = AppState::get(cx).uploaders.refresh_coordinator.clone();
     run(
         ui,
         page,
@@ -510,7 +513,7 @@ fn refresh_token(ui: &Entity<DestinationUiState>, page: &'static str, provider: 
             let ok = match provider {
                 CodeProvider::Imgur => imgur::refresh_access_token(&job, &mut errors, &mut info),
                 CodeProvider::OneDrive => onedrive::refresh_token(&job, &mut errors, &mut info),
-                _ => box_storage::refresh_token(&job, &mut errors, &mut info),
+                _ => box_storage::refresh_token_with_coordinator(&job, &mut errors, &mut info, &coordinator),
             };
             if ok { Ok(info) } else { Err(failed(errors, s::DestinationSettings_Token_refresh_failed).0) }
         },

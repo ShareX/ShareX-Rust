@@ -4,6 +4,7 @@
 
 mod azure;
 mod b2;
+mod box_refresh_race;
 mod byte_roundtrip;
 mod cloud_uploaders;
 mod config_roundtrip;

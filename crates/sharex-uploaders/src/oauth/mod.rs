@@ -3,6 +3,7 @@
 //! loopback browser sign-in, and out-of-settings secret storage (R008 §3.9).
 #![allow(non_camel_case_types)]
 
+pub mod coordinator;
 pub mod listener;
 pub mod oauth1;
 pub mod oauth2;
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use sharex_core::named_enum;
 use sharex_l10n::{tr, uploaders as s};
 
+pub use coordinator::RefreshCoordinator;
 pub use listener::{LoopbackListener, OAuthCallback, OAuthListenerError, authorize_in_browser};
 pub use oauth2::{OAuth2ClientConfig, google_oauth2_config};
 pub use refreshed::{OAuthAccount, RefreshedOAuth, store_refreshed_token};

@@ -1042,6 +1042,12 @@ pub struct UploadersConfig {
     /// Set per upload by the app; `"text"` otherwise, the task setting's default. Not a setting: never serialized.
     #[serde(skip)]
     pub task_text_format: String,
+
+    /// The refreshes the uploads that run at the same time share, so that a rotating refresh token (Box) is
+    /// refreshed once for a batch of uploads and the uploads that waited take the token it got (#1810). Every
+    /// upload task copies the settings, and the copies share this one. Not a setting: never serialized.
+    #[serde(skip)]
+    pub refresh_coordinator: crate::oauth::coordinator::RefreshCoordinator,
 }
 
 impl std::fmt::Debug for UploadersConfig {
@@ -1306,6 +1312,7 @@ impl Default for UploadersConfig {
             other: Map::new(),
             legacy_secrets: Default::default(),
             task_text_format: "text".into(),
+            refresh_coordinator: Default::default(),
         }
     }
 }
