@@ -407,14 +407,7 @@ impl AfterUploadWindow {
         if self.formats.is_empty() || m.control || m.alt || m.platform || m.shift {
             return;
         }
-        let last = self.formats.len() - 1;
-        let target = match (e.keystroke.key.as_str(), self.selected) {
-            ("up", Some(i)) => i.saturating_sub(1),
-            ("down", Some(i)) => (i + 1).min(last),
-            ("up" | "down" | "home", None) | ("home", _) => 0,
-            ("end", _) => last,
-            _ => return,
-        };
+        let Some(target) = sharex_ui::focus::list_step(&e.keystroke.key, false, self.formats.len(), self.selected) else { return };
         // `ListBox` moves the focus to the next item with the arrow keys, without the focus adorner (`Focus()`).
         if self.selected != Some(target) {
             sharex_ui::focus::moved_without_adorner(window, cx);

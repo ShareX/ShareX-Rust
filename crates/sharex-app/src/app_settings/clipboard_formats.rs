@@ -261,13 +261,7 @@ impl ClipboardFormatsPage {
             return;
         }
         let current = self.selection(cx);
-        let next = match e.keystroke.key.as_str() {
-            "up" => current.map_or(0, |i| i.saturating_sub(1)),
-            "down" => current.map_or(0, |i| (i + 1).min(count - 1)),
-            "home" => 0,
-            "end" => count - 1,
-            _ => return,
-        };
+        let Some(next) = sharex_ui::focus::list_step(&e.keystroke.key, false, count, current) else { return };
         self.selected = Some(next);
         cx.stop_propagation();
         cx.notify();
