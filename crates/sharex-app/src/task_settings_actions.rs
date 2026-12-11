@@ -2,6 +2,7 @@
 //! (`TaskSettingsWindow`'s `ActionEditorOverlay`): the task's external programs, each turned on or off in the list,
 //! added, edited, duplicated and removed. Running them is `sharex_core::external_program` (TP-12).
 
+use crate::task_settings::{close_editor, update_editor};
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::{s, Pages, Target};
@@ -27,6 +28,13 @@ pub(super) struct ActionsState {
     editor: Option<Editor>,
 }
 
+impl crate::task_settings::ListEditorState for ActionsState {
+    type Editor = Editor;
+    fn editor_mut(&mut self) -> &mut Option<Editor> {
+        &mut self.editor
+    }
+}
+
 impl ActionsState {
     pub(super) fn new() -> Self {
         Self::default()
@@ -34,7 +42,7 @@ impl ActionsState {
 }
 
 /// The action editor: the action at `index`, or a new one.
-struct Editor {
+pub(crate) struct Editor {
     index: Option<usize>,
     name: Entity<InputState>,
     path: Entity<InputState>,
@@ -100,14 +108,6 @@ fn open_editor(state: &Entity<ActionsState>, t: Target, index: Option<usize>, wi
     name.update(cx, |s, cx| {
         s.focus(window, cx);
         s.select_all(window, cx);
-    });
-    cx.refresh_windows();
-}
-
-fn close_editor(state: &Entity<ActionsState>, cx: &mut App) {
-    state.update(cx, |s, cx| {
-        s.editor = None;
-        cx.notify();
     });
     cx.refresh_windows();
 }
@@ -179,13 +179,7 @@ fn browse(state: &Entity<ActionsState>, window: &mut Window, cx: &mut App) {
         {
             let _ = handle.update(cx, |_, window, cx| {
                 path_input.set_text(path.to_string_lossy().into_owned(), window, cx);
-                state.update(cx, |s, cx| {
-                    if let Some(e) = s.editor.as_mut() {
-                        e.error = None;
-                    }
-                    cx.notify();
-                });
-                cx.refresh_windows();
+                update_editor(&state, cx, |e| e.error = None);
             });
         }
     })
@@ -480,23 +474,11 @@ fn editor_overlay(t: Target, state: &Entity<ActionsState>, window: &mut Window, 
         .flex_wrap()
         .gap(px(18.0))
         .child(check_box("task-action-hidden", tr(m::TaskSettingsWindow_HiddenWindow), hidden_window, true, &p, move |on, _, cx| {
-            hidden_state.update(cx, |s, cx| {
-                if let Some(e) = s.editor.as_mut() {
-                    e.hidden_window = on;
-                }
-                cx.notify();
-            });
-            cx.refresh_windows();
+            update_editor(&hidden_state, cx, |e| e.hidden_window = on);
         }))
         // `UpdateDeleteInputFileState`: only with an output extension.
         .child(check_box("task-action-delete-input", tr(m::TaskSettingsWindow_DeleteInputFile), delete_input_file, can_delete_input, &p, move |on, _, cx| {
-            delete_state.update(cx, |s, cx| {
-                if let Some(e) = s.editor.as_mut() {
-                    e.delete_input_file = on;
-                }
-                cx.notify();
-            });
-            cx.refresh_windows();
+            update_editor(&delete_state, cx, |e| e.delete_input_file = on);
         }));
     let body_scroll = sharex_ui::focus::keyed_scroll("task-action-editor-body", window, cx);
     let body = div()

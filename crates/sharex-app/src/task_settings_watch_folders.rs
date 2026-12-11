@@ -2,6 +2,7 @@
 //! (`TaskSettingsWindow`'s `WatchFolderEditorOverlay`): Watch folders on or off for the task, and its folders added,
 //! edited and removed. Watching them is `watch_folders.rs` (WF-01).
 
+use crate::task_settings::{close_editor, update_editor};
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::{s, Pages, Target};
@@ -27,6 +28,13 @@ pub(super) struct WatchFoldersState {
     editor: Option<Editor>,
 }
 
+impl crate::task_settings::ListEditorState for WatchFoldersState {
+    type Editor = Editor;
+    fn editor_mut(&mut self) -> &mut Option<Editor> {
+        &mut self.editor
+    }
+}
+
 impl WatchFoldersState {
     pub(super) fn new() -> Self {
         Self::default()
@@ -34,7 +42,7 @@ impl WatchFoldersState {
 }
 
 /// The editor: the folder at `index`, or a new one.
-struct Editor {
+pub(crate) struct Editor {
     index: Option<usize>,
     path: Entity<InputState>,
     filter: Entity<InputState>,
@@ -81,14 +89,6 @@ fn open_editor(state: &Entity<WatchFoldersState>, t: Target, index: Option<usize
     path.update(cx, |s, cx| {
         s.focus(window, cx);
         s.select_all(window, cx);
-    });
-    cx.refresh_windows();
-}
-
-fn close_editor(state: &Entity<WatchFoldersState>, cx: &mut App) {
-    state.update(cx, |s, cx| {
-        s.editor = None;
-        cx.notify();
     });
     cx.refresh_windows();
 }
@@ -307,22 +307,10 @@ fn editor_overlay(t: Target, state: &Entity<WatchFoldersState>, window: &mut Win
         .flex_col()
         .gap(px(3.0))
         .child(check_box("task-watch-folder-subdirectories", tr(m::TaskSettingsWindow_IncludeSubdirectories), include, true, &p, move |on, _, cx| {
-            include_state.update(cx, |s, cx| {
-                if let Some(e) = s.editor.as_mut() {
-                    e.include_subdirectories = on;
-                }
-                cx.notify();
-            });
-            cx.refresh_windows();
+            update_editor(&include_state, cx, |e| e.include_subdirectories = on);
         }))
         .child(check_box("task-watch-folder-move", tr(m::TaskSettingsWindow_MoveFileToScreenshotsFolder), move_to, true, &p, move |on, _, cx| {
-            move_state.update(cx, |s, cx| {
-                if let Some(e) = s.editor.as_mut() {
-                    e.move_to_screenshots = on;
-                }
-                cx.notify();
-            });
-            cx.refresh_windows();
+            update_editor(&move_state, cx, |e| e.move_to_screenshots = on);
         }));
     let body_scroll = sharex_ui::focus::keyed_scroll("task-watch-folder-editor-body", window, cx);
     let body = div()

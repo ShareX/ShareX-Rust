@@ -2516,6 +2516,33 @@ fn index_or_first(index: i32, count: usize) -> usize {
     if index >= 0 && (index as usize) < count { index as usize } else { 0 }
 }
 
+/// The state of a list in the task settings whose items are edited in a modal editor (actions, watch folders,
+/// notification buttons): the editor while it is open.
+pub(crate) trait ListEditorState: 'static {
+    type Editor;
+    fn editor_mut(&mut self) -> &mut Option<Self::Editor>;
+}
+
+/// Closes the list's editor.
+pub(crate) fn close_editor<S: ListEditorState>(state: &gpui::Entity<S>, cx: &mut App) {
+    state.update(cx, |s, cx| {
+        *s.editor_mut() = None;
+        cx.notify();
+    });
+    cx.refresh_windows();
+}
+
+/// Changes the open editor, if any.
+pub(crate) fn update_editor<S: ListEditorState>(state: &gpui::Entity<S>, cx: &mut App, f: impl FnOnce(&mut S::Editor)) {
+    state.update(cx, |s, cx| {
+        if let Some(e) = s.editor_mut().as_mut() {
+            f(e);
+        }
+        cx.notify();
+    });
+    cx.refresh_windows();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

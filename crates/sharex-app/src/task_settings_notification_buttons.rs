@@ -5,6 +5,7 @@
 //! arrows move it. Save stores the list (`GeneralSettings.ToastWindowButtons`); Cancel, Escape or a click beside the
 //! editor drop the changes.
 
+use crate::task_settings::{close_editor, update_editor};
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::tooltip::TooltipExt as _;
 use super::{Pages, Target};
@@ -34,13 +35,20 @@ pub(super) struct NotificationButtonsState {
     editor: Option<Editor>,
 }
 
+impl crate::task_settings::ListEditorState for NotificationButtonsState {
+    type Editor = Editor;
+    fn editor_mut(&mut self) -> &mut Option<Editor> {
+        &mut self.editor
+    }
+}
+
 impl NotificationButtonsState {
     pub(super) fn new() -> Self {
         Self::default()
     }
 }
 
-struct Editor {
+pub(crate) struct Editor {
     items: Vec<NotificationActionButton>,
     selected: Option<usize>,
     /// Add...'s menu, open at that point.
@@ -83,16 +91,6 @@ fn saved(t: Target, cx: &App) -> Vec<NotificationActionButton> {
     t.shown(cx).general().toast_window_buttons
 }
 
-fn update_editor(state: &Entity<NotificationButtonsState>, cx: &mut App, f: impl FnOnce(&mut Editor)) {
-    state.update(cx, |s, cx| {
-        if let Some(e) = s.editor.as_mut() {
-            f(e);
-        }
-        cx.notify();
-    });
-    cx.refresh_windows();
-}
-
 fn open_editor(state: &Entity<NotificationButtonsState>, t: Target, window: &mut Window, cx: &mut App) {
     let items = editable(&saved(t, cx));
     let focus = cx.focus_handle();
@@ -102,14 +100,6 @@ fn open_editor(state: &Entity<NotificationButtonsState>, t: Target, window: &mut
         cx.notify();
     });
     window.focus(&focus, cx);
-    cx.refresh_windows();
-}
-
-fn close_editor(state: &Entity<NotificationButtonsState>, cx: &mut App) {
-    state.update(cx, |s, cx| {
-        s.editor = None;
-        cx.notify();
-    });
     cx.refresh_windows();
 }
 
