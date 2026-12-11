@@ -15,6 +15,7 @@
 //! Once Basic has worked with a proxy, later requests to it send Basic with the request, as ShareX did before it
 //! answered 407s (D190), saving a round trip.
 
+use crate::email::MaybeTls;
 use crate::proxy_auth::{self, Scheme};
 use base64::Engine;
 use std::io::{Read, Write};
@@ -177,53 +178,13 @@ fn read_head(stream: &mut impl Read) -> std::io::Result<Option<Head>> {
     Ok(Some(Head { first, headers, after: buffer[end + 4..].to_vec() }))
 }
 
-/// A connection to the proxy: plain, or TLS for an https proxy.
-enum Conn {
-    Plain(TcpStream),
-    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
-}
-
-impl Read for Conn {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        match self {
-            Self::Plain(s) => s.read(buf),
-            Self::Tls(s) => s.read(buf),
-        }
-    }
-}
-
-impl Write for Conn {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        match self {
-            Self::Plain(s) => s.write(buf),
-            Self::Tls(s) => s.write(buf),
-        }
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        match self {
-            Self::Plain(s) => s.flush(),
-            Self::Tls(s) => s.flush(),
-        }
-    }
-}
-
-impl Conn {
-    fn socket(&self) -> &TcpStream {
-        match self {
-            Self::Plain(s) => s,
-            Self::Tls(s) => &s.sock,
-        }
-    }
-}
-
 /// What the proxy is called in errors.
 fn proxy_word(shared: &Shared) -> &'static str {
     if shared.upstream.tls.is_some() { "the https proxy" } else { "the proxy" }
 }
 
 /// Connects to the proxy, and finishes the TLS handshake with an https one.
-fn connect(shared: &Shared) -> Result<Conn, String> {
+fn connect(shared: &Shared) -> Result<MaybeTls, String> {
     let Upstream { host, port, .. } = &shared.upstream;
     let word = proxy_word(shared);
     let addresses: Vec<_> = (host.as_str(), *port).to_socket_addrs().map_err(|e| format!("Could not resolve {word} {host}: {e}"))?.collect();
@@ -242,13 +203,13 @@ fn connect(shared: &Shared) -> Result<Conn, String> {
     // A proxy that accepts and never answers does not hold the request past its deadline.
     let _ = remote.set_read_timeout(shared.timeout);
     let (Some(tls), Some(name)) = (&shared.upstream.tls, &shared.name) else {
-        return Ok(Conn::Plain(remote));
+        return Ok(MaybeTls::Plain(remote));
     };
     let mut connection = rustls::ClientConnection::new(tls.clone(), name.clone()).map_err(|e| proxy_tls_message(&e.to_string()))?;
     while connection.is_handshaking() {
         connection.complete_io(&mut remote).map_err(|e| proxy_tls_message(&e.to_string()))?;
     }
-    Ok(Conn::Tls(Box::new(rustls::StreamOwned::new(connection, remote))))
+    Ok(MaybeTls::Tls(Box::new(rustls::StreamOwned::new(connection, remote))))
 }
 
 /// A TLS failure with the https proxy in words, a refused certificate with the reason
@@ -420,7 +381,7 @@ fn keeps_alive(response: &Head) -> bool {
 
 /// Reads the rest of a response's body so the next request can go on the same connection
 /// (`DrainResponseAsync`): `false` when that cannot be done (no length, too long, or the connection broke).
-fn drain(conn: &mut Conn, response: &Head, head_request: bool) -> bool {
+fn drain(conn: &mut MaybeTls, response: &Head, head_request: bool) -> bool {
     if head_request {
         // A response to HEAD has no body, whatever its length says.
         return true;
@@ -586,7 +547,7 @@ fn serve(local: &TcpStream, shared: &Shared) -> Result<(), String> {
 
 /// Gives the proxy's last answer to ureq, then passes bytes both ways. A plain request's answer says
 /// `Connection: close`, so ureq does not send another request on a connection that was signed in for this one.
-fn forward(conn: Conn, local: &TcpStream, response: Head, connect_tunnel: bool) -> Result<(), String> {
+fn forward(conn: MaybeTls, local: &TcpStream, response: Head, connect_tunnel: bool) -> Result<(), String> {
     let mut head = format!("{}\r\n", response.first);
     for (k, v) in &response.headers {
         if !connect_tunnel && ["Connection", "Proxy-Connection", "Keep-Alive"].iter().any(|h| k.eq_ignore_ascii_case(h)) {
@@ -604,14 +565,14 @@ fn forward(conn: Conn, local: &TcpStream, response: Head, connect_tunnel: bool) 
 }
 
 /// Passes bytes between ureq and the proxy until either side closes, starting with `first` to ureq.
-fn tunnel(conn: Conn, local: &TcpStream, first: Vec<u8>) -> Result<(), String> {
+fn tunnel(conn: MaybeTls, local: &TcpStream, first: Vec<u8>) -> Result<(), String> {
     let mut local_writer = local;
     if !first.is_empty() {
         local_writer.write_all(&first).map_err(|e| format!("answering the request: {e}"))?;
     }
     let _ = conn.socket().set_read_timeout(None);
     match conn {
-        Conn::Plain(remote) => {
+        MaybeTls::Plain(remote) => {
             std::thread::scope(|scope| {
                 scope.spawn(|| {
                     let _ = std::io::copy(&mut &*local, &mut &remote);
@@ -623,7 +584,7 @@ fn tunnel(conn: Conn, local: &TcpStream, first: Vec<u8>) -> Result<(), String> {
                 let _ = remote.shutdown(std::net::Shutdown::Both);
             });
         }
-        Conn::Tls(stream) => {
+        MaybeTls::Tls(stream) => {
             let rustls::StreamOwned { mut conn, sock } = *stream;
             // Plaintext the TLS connection already decrypted goes first.
             let mut chunk = [0u8; 16 * 1024];
