@@ -5,7 +5,7 @@
 
 use crate::PixelRect;
 use anyhow::{Result, bail};
-use sharex_core::enums::{CameraCaptureResolution, CameraOverlayPosition, CameraOverlayShape};
+use sharex_core::enums::{CameraOverlayPosition, CameraOverlayShape};
 use std::collections::HashSet;
 
 pub const MAX_D3D11_TEXTURE_DIM: u32 = 16_384;
@@ -165,15 +165,6 @@ pub const fn video_processor_color_space_bits(
     nominal_range: u32,
 ) -> u32 {
     ((rgb_range & 1) << 1) | ((ycbcr_matrix & 1) << 2) | ((nominal_range & 3) << 4)
-}
-
-/// Maps requested `CameraCaptureResolution` enum to target `(width, height)`.
-pub const fn requested_camera_size(res: CameraCaptureResolution) -> (u32, u32) {
-    match res {
-        CameraCaptureResolution::Size640x480 => (640, 480),
-        CameraCaptureResolution::Size1920x1080 => (1920, 1080),
-        CameraCaptureResolution::Size1280x720 => (1280, 720),
-    }
 }
 
 /// Lower-is-better score matching `CameraCapture.cs` for selecting the closest camera mode.
@@ -897,9 +888,6 @@ mod tests {
 
     #[test]
     fn camera_mode_scoring_prefers_exact_raw_resolution_and_fps() {
-        assert_eq!(requested_camera_size(CameraCaptureResolution::Size640x480), (640, 480));
-        assert_eq!(requested_camera_size(CameraCaptureResolution::Size1280x720), (1280, 720));
-        assert_eq!(requested_camera_size(CameraCaptureResolution::Size1920x1080), (1920, 1080));
         let exact_raw = score_camera_mode(1280, 720, 30.0, true, 1280, 720, 30);
         let exact_mjpg = score_camera_mode(1280, 720, 30.0, false, 1280, 720, 30);
         let higher_fps = score_camera_mode(1280, 720, 60.0, true, 1280, 720, 30);

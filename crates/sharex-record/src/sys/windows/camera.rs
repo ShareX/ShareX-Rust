@@ -3,7 +3,7 @@
 use super::devices::{enum_video_device_activates, mf_get_string};
 use super::graphics::{CameraCircleShader, GraphicsDevice};
 use super::layout::{
-    compute_camera_bounds, compute_camera_source_rect, requested_camera_size, score_camera_mode,
+    compute_camera_bounds, compute_camera_source_rect, score_camera_mode,
     unpack_mf_ratio, video_processor_color_space_bits,
 };
 use crate::{CameraCaptureInfo, PixelRect, RecordingOptions};
@@ -281,7 +281,7 @@ fn configure_camera_format(
     name: &str,
     options: &RecordingOptions,
 ) -> Result<(CameraCaptureInfo, GUID, i32, u32, u32)> {
-    let (req_w, req_h) = requested_camera_size(options.camera_resolution);
+    let (req_w, req_h) = options.camera_resolution.dimensions();
     let mut modes: Vec<(IMFMediaType, f64)> = Vec::new();
     for idx in 0..512u32 {
         let mt = match unsafe {

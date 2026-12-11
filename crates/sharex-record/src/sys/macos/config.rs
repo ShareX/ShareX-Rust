@@ -6,7 +6,7 @@
 
 use crate::{AudioMixer, CameraCaptureInfo, PixelRect, RecordingOptions};
 use anyhow::{Result, bail};
-use sharex_core::enums::{CameraCaptureResolution, CameraOverlayPosition, CameraOverlayShape};
+use sharex_core::enums::{CameraOverlayPosition, CameraOverlayShape};
 use std::collections::BTreeSet;
 use std::sync::{Mutex, OnceLock};
 
@@ -297,15 +297,6 @@ pub fn build_stream_config_plan(
         audio_channel_count: AudioMixer::CHANNELS as isize,
         capture_microphone_via_sck,
         source_rect,
-    }
-}
-
-/// Target dimensions for a [`CameraCaptureResolution`] preset.
-pub const fn camera_resolution_dimensions(res: CameraCaptureResolution) -> (u32, u32) {
-    match res {
-        CameraCaptureResolution::Size640x480 => (640, 480),
-        CameraCaptureResolution::Size1280x720 => (1280, 720),
-        CameraCaptureResolution::Size1920x1080 => (1920, 1080),
     }
 }
 

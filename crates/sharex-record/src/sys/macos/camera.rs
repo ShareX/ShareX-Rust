@@ -4,7 +4,7 @@
 //! diagnostic and keep screen and audio recording running.
 
 use super::audio::current_macos_version;
-use super::config::{CaptureMedia, camera_resolution_dimensions};
+use super::config::CaptureMedia;
 use super::permission::ensure_capture_access;
 use crate::{CameraCaptureInfo, CameraDevice, RecordingOptions};
 use anyhow::{Result, anyhow, bail};
@@ -194,7 +194,7 @@ impl MacCameraCapture {
         let session = unsafe { AVCaptureSession::new() };
         let output = unsafe { AVCaptureVideoDataOutput::new() };
 
-        let (target_w, target_h) = camera_resolution_dimensions(options.camera_resolution);
+        let (target_w, target_h) = options.camera_resolution.dimensions();
         let preset = unsafe {
             match options.camera_resolution {
                 CameraCaptureResolution::Size640x480 => AVCaptureSessionPreset640x480,
