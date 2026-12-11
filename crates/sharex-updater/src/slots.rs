@@ -1,0 +1,617 @@
+//! The A/B slots: two folders, one of them running, and the state that says which one.
+//!
+//! There are two slots and one state file. The state file says which slot is the good one, which version is in it,
+//! which slot is being tried and how many times it has been tried, and which versions have failed so badly that they
+//! must not be offered again.
+//!
+//! The rules:
+//!
+//! - Only the launcher writes the state file, and it writes it whole: a temporary file in the same folder, flushed,
+//!   renamed over the old one, and the folder flushed again. A crash leaves the old state or the new one.
+//! - The state file is a pointer to what is run, so it is never a link and never a file of another user, and the
+//!   folder it lives in is private to the user and is not a link either.
+//! - A version that fails twice goes on the skiplist and is never offered again.
+//! - The old slot is only taken away after the new one started well, and even then at the next start, because a
+//!   running program cannot be deleted on Windows.
+//! - The program of a slot is hashed again right before it is started. The state file says what it should hash to,
+//!   but the file on the disk is what is run.
+
+use crate::error::{Result, UpdaterError};
+use crate::manifest::Digest;
+use crate::sys;
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The name of the state file inside the slot root.
+pub const STATE_FILE: &str = "slots.json";
+/// How many times a version may be tried before it goes on the skiplist.
+pub const MAX_ATTEMPTS: u32 = 2;
+
+/// The two slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Slot {
+    /// The first slot.
+    A,
+    /// The second slot.
+    B,
+}
+
+impl Slot {
+    /// The other slot: the one the payload of an update goes into.
+    pub fn other(self) -> Slot {
+        match self {
+            Slot::A => Slot::B,
+            Slot::B => Slot::A,
+        }
+    }
+
+    /// The name of the folder of the slot.
+    pub fn directory(self) -> &'static str {
+        match self {
+            Slot::A => "slot_a",
+            Slot::B => "slot_b",
+        }
+    }
+}
+
+/// The slot that is being tried.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingSlot {
+    /// The slot the new payload is in.
+    pub slot: Slot,
+    /// The version of the new payload.
+    pub version: String,
+    /// The number of the manifest the payload came from.
+    pub seq: u64,
+    /// How many times it has been started already.
+    pub attempts: u32,
+    /// How many times it may be started before it goes on the skiplist.
+    pub max_attempts: u32,
+    /// What the program of the slot must hash to.
+    pub exe_sha256: Digest,
+}
+
+/// The state of the slots: what is written in the state file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlotState {
+    /// The slot that is known to work.
+    pub active: Slot,
+    /// The version in the active slot.
+    pub active_version: String,
+    /// The number of the last manifest that was taken.
+    pub last_seq: u64,
+    /// The slot that is being tried, when there is one.
+    #[serde(default)]
+    pub pending: Option<PendingSlot>,
+    /// The versions that failed twice and must not be offered again.
+    #[serde(default)]
+    pub failed_versions: Vec<String>,
+}
+
+impl Default for SlotState {
+    fn default() -> SlotState {
+        SlotState {
+            active: Slot::A,
+            active_version: "0.0.0".to_string(),
+            last_seq: 0,
+            pending: None,
+            failed_versions: Vec::new(),
+        }
+    }
+}
+
+impl SlotState {
+    /// Whether a version is on the skiplist.
+    pub fn is_failed_version(&self, version: &str) -> bool {
+        self.failed_versions.iter().any(|failed| failed == version)
+    }
+}
+
+/// What the launcher has to start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootPlan {
+    /// The slot to start.
+    pub slot: Slot,
+    /// The version in it.
+    pub version: String,
+    /// The program to start.
+    pub exe_path: PathBuf,
+    /// What that program must hash to.
+    pub exe_sha256: Digest,
+}
+
+/// The slots of one root, and the state that says what is in them.
+#[derive(Debug, Clone)]
+pub struct SlotStore {
+    root: PathBuf,
+}
+
+impl SlotStore {
+    /// The slots in that root.
+    pub fn new(root: PathBuf) -> SlotStore {
+        SlotStore { root }
+    }
+
+    /// The root of the slots.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The folder of a slot.
+    pub fn slot_dir(&self, slot: Slot) -> PathBuf {
+        self.root.join(slot.directory())
+    }
+
+    /// The program of a slot.
+    pub fn executable_of(&self, slot: Slot) -> PathBuf {
+        self.slot_dir(slot).join(sys::slot_executable_name())
+    }
+
+    /// Checks that the root may be used for slots.
+    ///
+    /// The root is a real folder of the user: not a link, not a folder anybody else may write into, and owned by the
+    /// user that runs the updater. A root that is any of those things is somebody else's.
+    pub fn check_root(&self) -> Result<()> {
+        sys::assert_no_symlink_components(&self.root)?;
+        let metadata = sys::symlink_metadata(&self.root)?;
+        if !metadata.is_dir() {
+            return Err(UpdaterError::State(format!("{} is not a folder", self.root.display())));
+        }
+        if sys::is_world_writable(&self.root)? {
+            return Err(UpdaterError::State(format!("{} may be written by anybody", self.root.display())));
+        }
+        if !sys::is_owned_by_user(&self.root)? {
+            return Err(UpdaterError::State(format!("{} belongs to another user", self.root.display())));
+        }
+        Ok(())
+    }
+
+    /// Reads the state. A root without a state file is a root that was never used.
+    pub fn load(&self) -> Result<SlotState> {
+        self.check_root()?;
+        let path = self.root.join(STATE_FILE);
+        // The kind of the error is asked about and not the words of its message: Windows does not say "No such file".
+        let Some(metadata) = sys::symlink_metadata_or_none(&path)? else {
+            return Ok(SlotState::default());
+        };
+        if metadata.file_type().is_symlink() {
+            return Err(UpdaterError::State(format!("{path:?} is a link")));
+        }
+        if !metadata.is_file() {
+            return Err(UpdaterError::State(format!("{path:?} is not a file")));
+        }
+        // The state file is a pointer to what is started, so it has to be the file of the user that runs the updater.
+        if !sys::is_owned_by_user(&path)? {
+            return Err(UpdaterError::State(format!("{path:?} belongs to another user")));
+        }
+        let bytes = std::fs::read(&path)
+            .map_err(|error| UpdaterError::Io(format!("reading {}: {error}", path.display())))?;
+        serde_json::from_slice(&bytes)
+            .map_err(|error| UpdaterError::State(format!("the state file is not readable: {error}")))
+    }
+
+    /// Writes the state, whole.
+    ///
+    /// The new state is written to a temporary file in the same folder, flushed, renamed over the old one and the
+    /// folder flushed again. A crash leaves either the old state or the new one.
+    pub fn save(&self, state: &SlotState) -> Result<()> {
+        self.check_root()?;
+        let bytes = serde_json::to_vec_pretty(state)
+            .map_err(|error| UpdaterError::State(format!("the state cannot be written: {error}")))?;
+        let path = self.root.join(STATE_FILE);
+        let temp = self.root.join(temp_state_name());
+
+        let result = (|| -> Result<()> {
+            let mut file = sys::create_private_file(&temp)?;
+            file.write_all(&bytes)
+                .map_err(|error| UpdaterError::Io(format!("writing {}: {error}", temp.display())))?;
+            file.sync_all()
+                .map_err(|error| UpdaterError::Io(format!("flushing {}: {error}", temp.display())))?;
+            drop(file);
+            sys::rename(&temp, &path)?;
+            sys::sync_dir(&self.root)
+        })();
+
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        result
+    }
+
+    /// The payload of a new version is in place: the slot is now the one that is being tried.
+    ///
+    /// The new payload goes into the slot that is not the active one, so the running program is never touched.
+    pub fn stage_complete(
+        &self,
+        state: &mut SlotState,
+        slot: Slot,
+        version: &str,
+        seq: u64,
+        exe_sha256: Digest,
+    ) -> Result<()> {
+        if slot == state.active {
+            return Err(UpdaterError::State(format!(
+                "the active slot {slot:?} may not hold the new payload"
+            )));
+        }
+        state.pending = Some(PendingSlot {
+            slot,
+            version: version.to_string(),
+            seq,
+            attempts: 0,
+            max_attempts: MAX_ATTEMPTS,
+            exe_sha256,
+        });
+        self.save(state)
+    }
+
+    /// The launcher is about to start something.
+    ///
+    /// When a new payload waits, it is tried: the number of tries goes up and the state is written, so that a crash
+    /// is counted even when the launcher dies with it. When the payload has been tried twice, it goes on the
+    /// skiplist and the old slot is started instead.
+    pub fn begin_boot(&self, state: &mut SlotState) -> Result<Option<BootPlan>> {
+        let Some(pending) = state.pending.clone() else {
+            return Ok(None);
+        };
+        if pending.attempts >= pending.max_attempts {
+            // The new version failed twice: it is not offered again, and the old slot is started.
+            if !state.failed_versions.iter().any(|failed| failed == &pending.version) {
+                state.failed_versions.push(pending.version.clone());
+            }
+            state.pending = None;
+            self.save(state)?;
+            return Ok(None);
+        }
+        if let Some(current) = state.pending.as_mut() {
+            current.attempts += 1;
+        }
+        let pending = state.pending.clone().expect("the pending slot is there");
+        self.save(state)?;
+        Ok(Some(BootPlan {
+            slot: pending.slot,
+            version: pending.version,
+            exe_path: self.executable_of(pending.slot),
+            exe_sha256: pending.exe_sha256,
+        }))
+    }
+
+    /// The program started and told the launcher that it is well.
+    ///
+    /// The pending slot becomes the active one, the number of the manifest is remembered so that the same manifest is
+    /// not taken again, and the slot that is left over is returned: it is taken away at the next start, when the
+    /// program that may still be running from it is gone.
+    pub fn mark_healthy(&self, state: &mut SlotState) -> Result<Option<Slot>> {
+        let Some(pending) = state.pending.take() else {
+            return Ok(None);
+        };
+        let old = state.active;
+        state.active = pending.slot;
+        state.active_version = pending.version;
+        state.last_seq = state.last_seq.max(pending.seq);
+        self.save(state)?;
+        Ok(Some(old))
+    }
+
+    /// Checks that the program of a slot is the one the state says, and gives its path.
+    ///
+    /// This is done right before the program is started and not when the payload was unpacked: between the two lies
+    /// the window somebody of the same user waits in.
+    pub fn verify_executable(&self, slot: Slot, expected: &Digest) -> Result<PathBuf> {
+        let path = self.executable_of(slot);
+        let metadata = sys::symlink_metadata(&path)?;
+        if metadata.file_type().is_symlink() {
+            return Err(UpdaterError::State(format!("{path:?} is a link")));
+        }
+        if !metadata.is_file() {
+            return Err(UpdaterError::State(format!("{path:?} is not a file")));
+        }
+        let digest = digest_of_file(&path)?;
+        if &digest != expected {
+            return Err(UpdaterError::Digest(format!(
+                "{path:?} hashes to {digest}, the state says {expected}"
+            )));
+        }
+        Ok(path)
+    }
+
+    /// Takes a slot away.
+    ///
+    /// This is done at the next start, not right after the new slot came up: on Windows a running program cannot be
+    /// deleted, and a failure here is not a reason to fail the update.
+    pub fn collect_slot(&self, slot: Slot) -> Result<bool> {
+        let path = self.slot_dir(slot);
+        if !path.exists() {
+            return Ok(false);
+        }
+        sys::remove_dir_all(&path)?;
+        Ok(true)
+    }
+}
+
+/// The name of the temporary file of a write of the state.
+///
+/// The number of the process alone is not enough: a write that was killed leaves its temporary file behind, and the
+/// system hands the same number to the next process, and a write that fails because the file is there would leave the
+/// updater without a state at all. The time and a counter are in the name as well, so two writes never share one.
+fn temp_state_name() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_nanos())
+        .unwrap_or_default();
+    let count = COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!(".{STATE_FILE}.new-{}-{stamp}-{count}", std::process::id())
+}
+
+/// The digest of the bytes of a file.
+pub fn digest_of_file(path: &Path) -> Result<Digest> {
+    use sha2::Digest as _;
+
+    let bytes = std::fs::read(path)
+        .map_err(|error| UpdaterError::Io(format!("reading {}: {error}", path.display())))?;
+    Ok(Digest::from_bytes(sha2::Sha256::digest(&bytes).into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::Digest as _;
+
+    /// A root of the tests, made fresh.
+    ///
+    /// Canonicalises `temp_dir()` first so macOS's `/var -> /private/var` system symlink is resolved before
+    /// `check_root` inspects every path component for links.
+    fn root(name: &str) -> SlotStore {
+        let base = std::fs::canonicalize(std::env::temp_dir()).unwrap_or_else(|_| std::env::temp_dir());
+        let path = base.join(format!("sharex-updater-slots-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("the root is made");
+        SlotStore::new(path)
+    }
+
+    /// The digest of some bytes.
+    fn digest(bytes: &[u8]) -> Digest {
+        Digest::from_bytes(sha2::Sha256::digest(bytes).into())
+    }
+
+    /// Takes a link to a folder away.
+    ///
+    /// On Windows a link to a folder is taken away with `remove_dir` and not with `remove_file`: a link that is left
+    /// behind makes the next run of the test fail with "AlreadyExists".
+    fn remove_directory_link(path: &Path) {
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(path);
+        #[cfg(not(windows))]
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A slot with a program in it that hashes to what the state says.
+    fn slot_with_program(store: &SlotStore, slot: Slot, bytes: &[u8]) -> Digest {
+        let directory = store.slot_dir(slot);
+        std::fs::create_dir_all(&directory).expect("the slot is made");
+        std::fs::write(store.executable_of(slot), bytes).expect("the program is written");
+        digest(bytes)
+    }
+
+    #[test]
+    fn a_fresh_root_has_no_state_and_gets_one() {
+        let store = root("fresh");
+        let state = store.load().expect("the state is read");
+        assert_eq!(state.active, Slot::A);
+        assert!(state.pending.is_none());
+
+        let mut state = state;
+        state.active_version = "0.2.0".to_string();
+        state.last_seq = 3;
+        store.save(&state).expect("the state is written");
+
+        let read = store.load().expect("the state is read back");
+        assert_eq!(read.active_version, "0.2.0");
+        assert_eq!(read.last_seq, 3);
+        // The temporary file of the write is gone.
+        let leftovers: Vec<_> = std::fs::read_dir(store.root())
+            .expect("the root is read")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().contains("new-"))
+            .collect();
+        assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn a_stale_temporary_file_of_a_killed_write_does_not_stop_the_next_write() {
+        let store = root("stale-temp");
+        // A write that was killed left its temporary file behind, and the system handed the number of that process
+        // to this one: the write of the state may not fail because of it.
+        let stale = store.root().join(format!(".{STATE_FILE}.new-{}", std::process::id()));
+        std::fs::write(&stale, b"half a state").expect("the stale file is written");
+
+        let mut state = store.load().expect("the state is read");
+        state.active_version = "0.2.0".to_string();
+        store.save(&state).expect("the state is written");
+
+        let read = store.load().expect("the state is read back");
+        assert_eq!(read.active_version, "0.2.0");
+    }
+
+    #[test]
+    fn a_state_file_that_is_a_link_is_refused() {
+        let store = root("link");
+        let target = store.root().join("elsewhere.json");
+        std::fs::write(&target, b"{}").expect("the file is written");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target, store.root().join(STATE_FILE)).expect("the link is made");
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(&target, store.root().join(STATE_FILE)).expect("the link is made");
+
+        let error = store.load().expect_err("the state file is a link");
+        assert!(matches!(error, UpdaterError::State(_)), "{error}");
+    }
+
+    #[test]
+    fn a_root_that_is_a_link_is_refused() {
+        let real = std::env::temp_dir().join(format!("sharex-updater-slots-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&real);
+        std::fs::create_dir_all(&real).expect("the folder is made");
+        let link = std::env::temp_dir().join(format!("sharex-updater-slots-rootlink-{}", std::process::id()));
+        // The link itself is taken away, not what it points at: it is a link, not a folder.
+        remove_directory_link(&link);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, &link).expect("the link is made");
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&real, &link).expect("the link is made");
+
+        let store = SlotStore::new(link.clone());
+        let error = store.load().expect_err("the root is a link");
+        assert!(matches!(error, UpdaterError::State(_)), "{error}");
+        remove_directory_link(&link);
+        let _ = std::fs::remove_dir_all(&real);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_root_that_anybody_may_write_into_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let store = root("world-writable");
+        std::fs::set_permissions(store.root(), std::fs::Permissions::from_mode(0o777)).expect("the mode is set");
+        let error = store.load().expect_err("the root may be written by anybody");
+        assert!(matches!(error, UpdaterError::State(_)), "{error}");
+    }
+
+    #[test]
+    fn the_state_holds_what_it_should() {
+        let store = root("state");
+        let state = store.load().expect("the state is read");
+        let path = store.root().join(STATE_FILE);
+        store.save(&state).expect("the state is written");
+        let bytes = std::fs::read(&path).expect("the file is read");
+        let text = String::from_utf8(bytes).expect("the file is text");
+        assert!(text.contains("\"active\": \"A\""), "{text}");
+        assert!(text.contains("\"max_attempts\": 2") || !text.contains("max_attempts"), "{text}");
+    }
+
+    #[test]
+    fn a_new_payload_waits_in_the_other_slot_and_is_tried() {
+        let store = root("staged");
+        let mut state = store.load().expect("the state is read");
+        let exe = slot_with_program(&store, Slot::B, b"the new program");
+
+        store
+            .stage_complete(&mut state, Slot::B, "0.3.0", 17, exe)
+            .expect("the payload is staged");
+        assert!(state.pending.is_some());
+        assert_eq!(state.active, Slot::A);
+
+        let plan = store.begin_boot(&mut state).expect("the boot begins").expect("the new slot is tried");
+        assert_eq!(plan.slot, Slot::B);
+        assert_eq!(plan.version, "0.3.0");
+        assert_eq!(plan.exe_sha256, exe);
+        assert_eq!(plan.exe_path, store.executable_of(Slot::B));
+        assert_eq!(state.pending.as_ref().expect("the pending slot").attempts, 1);
+
+        // The state was written, so the try is counted even when the launcher dies with it.
+        let read = store.load().expect("the state is read");
+        assert_eq!(read.pending.as_ref().expect("the pending slot").attempts, 1);
+    }
+
+    #[test]
+    fn a_healthy_start_promotes_the_slot_and_leaves_the_old_one() {
+        let store = root("healthy");
+        let mut state = store.load().expect("the state is read");
+        let exe = slot_with_program(&store, Slot::B, b"the new program");
+        store
+            .stage_complete(&mut state, Slot::B, "0.3.0", 17, exe)
+            .expect("the payload is staged");
+        store.begin_boot(&mut state).expect("the boot begins");
+
+        let old = store.mark_healthy(&mut state).expect("the slot is healthy").expect("the old slot is left");
+        assert_eq!(old, Slot::A);
+        assert_eq!(state.active, Slot::B);
+        assert_eq!(state.active_version, "0.3.0");
+        assert_eq!(state.last_seq, 17);
+        assert!(state.pending.is_none());
+
+        let read = store.load().expect("the state is read");
+        assert_eq!(read.active, Slot::B);
+        assert_eq!(read.active_version, "0.3.0");
+        assert_eq!(read.last_seq, 17);
+    }
+
+    #[test]
+    fn a_version_that_fails_twice_goes_on_the_skiplist_and_the_old_slot_starts() {
+        let store = root("rollback");
+        let mut state = store.load().expect("the state is read");
+        let exe = slot_with_program(&store, Slot::B, b"the broken program");
+        store
+            .stage_complete(&mut state, Slot::B, "0.3.0", 17, exe)
+            .expect("the payload is staged");
+
+        // The first try: the program crashes.
+        let plan = store.begin_boot(&mut state).expect("the boot begins").expect("the new slot is tried");
+        assert_eq!(plan.slot, Slot::B);
+        // The second try: the program crashes again.
+        let plan = store.begin_boot(&mut state).expect("the boot begins").expect("the new slot is tried");
+        assert_eq!(plan.slot, Slot::B);
+        assert_eq!(state.pending.as_ref().expect("the pending slot").attempts, 2);
+
+        // The third start: the version is on the skiplist and the old slot runs.
+        let plan = store.begin_boot(&mut state).expect("the boot begins");
+        assert!(plan.is_none(), "the old slot starts instead");
+        assert!(state.pending.is_none());
+        assert!(state.is_failed_version("0.3.0"), "the version is on the skiplist");
+
+        let read = store.load().expect("the state is read");
+        assert!(read.is_failed_version("0.3.0"));
+        assert_eq!(read.active, Slot::A);
+    }
+
+    #[test]
+    fn a_failed_version_is_never_offered_again() {
+        let store = root("skiplist");
+        let mut state = store.load().expect("the state is read");
+        state.failed_versions.push("0.3.0".to_string());
+        store.save(&state).expect("the state is written");
+        let read = store.load().expect("the state is read");
+        assert!(read.is_failed_version("0.3.0"));
+        assert!(!read.is_failed_version("0.4.0"));
+    }
+
+    #[test]
+    fn the_program_of_a_slot_is_hashed_again_before_it_starts() {
+        let store = root("verify");
+        let exe = slot_with_program(&store, Slot::B, b"the new program");
+        let path = store.verify_executable(Slot::B, &exe).expect("the program is the one the state says");
+        assert_eq!(path, store.executable_of(Slot::B));
+
+        let error = store
+            .verify_executable(Slot::B, &digest(b"something else"))
+            .expect_err("the program is not the one the state says");
+        assert!(matches!(error, UpdaterError::Digest(_)), "{error}");
+    }
+
+    #[test]
+    fn the_old_slot_is_taken_away_when_it_is_time() {
+        let store = root("collect");
+        slot_with_program(&store, Slot::A, b"the old program");
+        assert!(store.collect_slot(Slot::A).expect("the slot is taken away"));
+        assert!(!store.slot_dir(Slot::A).exists());
+        // A slot that is not there is not an error.
+        assert!(!store.collect_slot(Slot::A).expect("the slot is not there"));
+    }
+
+    #[test]
+    fn a_payload_may_not_go_into_the_running_slot() {
+        let store = root("same-slot");
+        let mut state = store.load().expect("the state is read");
+        let error = store
+            .stage_complete(&mut state, Slot::A, "0.3.0", 17, digest(b"x"))
+            .expect_err("the running slot may not be touched");
+        assert!(matches!(error, UpdaterError::State(_)), "{error}");
+    }
+}

@@ -1,0 +1,271 @@
+//! The parts of the updater that the system decides.
+//!
+//! Everything that is different between Windows, Linux and macOS lives here and nowhere else: the file modes, the
+//! atomic rename, the folder of the user, the AppImage of the running program, the team the bundle is signed with.
+//! The rest of the crate asks this module and does not know which system it is on.
+//!
+//! The rules are the ones of the security review of the updater:
+//!
+//! - The slot root is a real folder of the user: not a link, not world-writable, owned by the user.
+//! - The state file is written with a temporary file in the same folder, flushed, renamed over the old one and the
+//!   folder flushed again, so a crash leaves either the old state or the new one and never half of both.
+//! - Files that are downloaded are private until they are installed.
+
+#[cfg(unix)]
+mod unix;
+#[cfg(windows)]
+mod windows;
+
+#[cfg(unix)]
+mod platform {
+    pub use super::unix::*;
+}
+
+#[cfg(windows)]
+mod platform {
+    pub use super::windows::*;
+}
+
+pub use platform::*;
+
+use crate::error::{Result, UpdaterError};
+use std::path::{Path, PathBuf};
+
+/// The mode of a folder only the user may enter: the slot root.
+pub const PRIVATE_DIR: u32 = 0o700;
+/// The mode of a folder the user may enter and the system may read.
+pub const SLOT_DIR: u32 = 0o755;
+/// The mode of a file only the user may read: a download, the state file.
+pub const PRIVATE_FILE: u32 = 0o600;
+/// The mode of a file everybody may read: a model, a licence, a text file of the payload.
+pub const DATA_FILE: u32 = 0o644;
+/// The mode of a file the user may run.
+pub const EXECUTABLE_FILE: u32 = 0o755;
+
+/// The name of the program of a slot, on this system.
+pub fn slot_executable_name() -> &'static str {
+    if cfg!(windows) { "sharex.exe" } else { "sharex" }
+}
+
+/// Creates a folder that only the user may enter.
+pub fn create_private_dir(path: &Path) -> Result<()> {
+    create_dir_with_mode(path, PRIVATE_DIR)
+}
+
+/// Creates a folder with the given mode.
+pub fn create_dir_with_mode(path: &Path, mode: u32) -> Result<()> {
+    match std::fs::create_dir(path) {
+        Ok(()) => {
+            set_mode(path, mode)?;
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let metadata = symlink_metadata(path)?;
+            if !metadata.is_dir() {
+                return Err(UpdaterError::Io(format!("{} is not a folder", path.display())));
+            }
+            Ok(())
+        }
+        Err(error) => Err(UpdaterError::Io(format!("creating {}: {error}", path.display()))),
+    }
+}
+
+/// Creates a folder and every folder above it that is missing.
+pub fn create_dir_all(path: &Path) -> Result<()> {
+    create_dir_all_with_mode(path, PRIVATE_DIR)
+}
+
+/// Creates a folder and every folder above it that is missing, with the given mode.
+///
+/// Stops as soon as it reaches a folder that already exists (or the filesystem root), so it never calls
+/// `create_dir` on `C:\` on Windows (which returns AccessDenied) or walks past an existing folder into a
+/// system symlink such as `/var` on macOS.
+pub fn create_dir_all_with_mode(path: &Path, mode: u32) -> Result<()> {
+    if path.as_os_str().is_empty() || path.parent().is_none() {
+        return Ok(());
+    }
+    if let Some(metadata) = symlink_metadata_or_none(path)? {
+        if metadata.is_dir() {
+            return Ok(());
+        }
+        return Err(UpdaterError::Io(format!("{} is not a folder", path.display())));
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        create_dir_all_with_mode(parent, mode)?;
+    }
+    create_dir_with_mode(path, mode)
+}
+
+/// Creates a file that only the user may read, and fails when it is already there.
+pub fn create_private_file(path: &Path) -> Result<std::fs::File> {
+    let file = platform::open_private(path)?;
+    file.sync_all()
+        .map_err(|error| UpdaterError::Io(format!("flushing {}: {error}", path.display())))?;
+    Ok(file)
+}
+
+/// Creates a file that only the user may read, and fails when it is already there.
+///
+/// The file is not flushed here: the caller writes it and flushes it when it is whole.
+pub fn create_file(path: &Path) -> Result<std::fs::File> {
+    platform::open_private(path)
+}
+
+/// Whether a file of the payload is a program and may be run.
+///
+/// On Unix a program has no name with a dot in it, on Windows it ends with the .exe suffix.
+pub fn is_executable_name(name: &str) -> bool {
+    if cfg!(windows) {
+        name.to_ascii_lowercase().ends_with(".exe")
+    } else {
+        !name.contains('.')
+    }
+}
+
+/// Checks that nothing in the path of a path is a link.
+///
+/// A link in the path is a way out of the slot: the file it names may be somewhere else entirely, and everything that
+/// is written through it lands there. On Windows a junction is a link as well, and the standard library does not
+/// call it one, so the attributes of the file are read there too.
+pub fn assert_no_symlink_components(path: &Path) -> Result<()> {
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component);
+        if matches!(component, std::path::Component::Prefix(_) | std::path::Component::RootDir) {
+            continue;
+        }
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || platform::is_reparse_point(&metadata) {
+                    return Err(UpdaterError::State(format!("{} is a link", current.display())));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => return Err(UpdaterError::Io(format!("reading {}: {error}", current.display()))),
+        }
+    }
+    Ok(())
+}
+
+
+/// The path of the program that is running.
+///
+/// On Linux an AppImage is mounted while it runs, so the path of the running binary is inside the mount and not the
+/// file the user has. The file itself is named by the APPIMAGE variable of the environment.
+pub fn current_executable() -> Result<PathBuf> {
+    if let Some(appimage) = appimage_path() {
+        return Ok(appimage);
+    }
+    std::env::current_exe().map_err(|error| UpdaterError::Io(format!("reading the running program: {error}")))
+}
+
+/// The folder of the user, or nothing when the system does not say.
+pub fn home_dir() -> Option<PathBuf> {
+    platform::home_dir()
+}
+
+/// The folder where the system keeps the data of the user, or nothing.
+pub fn xdg_data_home() -> Option<PathBuf> {
+    platform::xdg_data_home()
+}
+
+/// The folder of the local data of the user on Windows, or nothing on the other systems.
+pub fn local_app_data() -> Option<PathBuf> {
+    platform::local_app_data()
+}
+
+/// The folder Windows keeps its programs in, or nothing on the other systems.
+pub fn program_files() -> Option<PathBuf> {
+    platform::program_files()
+}
+
+/// The AppImage that is running, or nothing when the program is not an AppImage.
+pub fn appimage_path() -> Option<PathBuf> {
+    platform::appimage_path()
+}
+
+/// Whether the program runs inside a Flatpak.
+pub fn is_flatpak() -> bool {
+    platform::is_flatpak()
+}
+
+/// Whether the program runs inside a Snap.
+pub fn is_snap() -> bool {
+    platform::is_snap()
+}
+
+/// The Apple team the bundle is signed with, or nothing when the bundle is not signed with Developer ID.
+pub fn macos_team_id() -> Option<String> {
+    platform::macos_team_id()
+}
+
+/// Whether the folder can be written by the user.
+pub fn is_writable_dir(path: &Path) -> Result<bool> {
+    platform::is_writable_dir(path)
+}
+
+/// Whether the folder may be written by anybody else as well.
+pub fn is_world_writable(path: &Path) -> Result<bool> {
+    platform::is_world_writable(path)
+}
+
+/// Whether the folder is on a mount that is read only.
+pub fn is_read_only_mount(path: &Path) -> bool {
+    platform::is_read_only_mount(path)
+}
+
+/// Whether the file or folder belongs to the user that runs the updater.
+pub fn is_owned_by_user(path: &Path) -> Result<bool> {
+    platform::is_owned_by_user(path)
+}
+
+/// The metadata of a path without following a link.
+pub fn symlink_metadata(path: &Path) -> Result<std::fs::Metadata> {
+    std::fs::symlink_metadata(path).map_err(|error| UpdaterError::Io(format!("reading {}: {error}", path.display())))
+}
+
+/// The metadata of a path without following a link, or nothing when the path is not there.
+///
+/// The kind of the error is asked about and not the words of its message: Windows says "The system cannot find the
+/// file specified." and Linux says "No such file or directory (os error 2)", so a message that is looked for is a
+/// message that is wrong on the next system.
+pub fn symlink_metadata_or_none(path: &Path) -> Result<Option<std::fs::Metadata>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(UpdaterError::Io(format!("reading {}: {error}", path.display()))),
+    }
+}
+
+/// Sets the mode of a file or a folder.
+pub fn set_mode(path: &Path, mode: u32) -> Result<()> {
+    platform::set_mode(path, mode)
+}
+
+/// Makes a file of the payload readable by everybody.
+pub fn set_data_permissions(path: &Path) -> Result<()> {
+    set_mode(path, DATA_FILE)
+}
+
+/// Makes a file of the payload runnable by the user.
+pub fn set_executable_permissions(path: &Path) -> Result<()> {
+    set_mode(path, EXECUTABLE_FILE)
+}
+
+/// Renames a file over another one. On Windows this replaces the old file.
+pub fn rename(from: &Path, to: &Path) -> Result<()> {
+    std::fs::rename(from, to)
+        .map_err(|error| UpdaterError::Io(format!("renaming {} to {}: {error}", from.display(), to.display())))
+}
+
+/// Flushes a folder, so that a rename inside it survives a crash.
+pub fn sync_dir(path: &Path) -> Result<()> {
+    platform::sync_dir(path)
+}
+
+/// Removes a folder and everything in it.
+pub fn remove_dir_all(path: &Path) -> Result<()> {
+    std::fs::remove_dir_all(path).map_err(|error| UpdaterError::Io(format!("removing {}: {error}", path.display())))
+}

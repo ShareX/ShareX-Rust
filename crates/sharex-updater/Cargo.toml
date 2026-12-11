@@ -1,0 +1,26 @@
+[package]
+name = "sharex-updater"
+description = "The signed release manifest, the safe archive extraction and the A/B slot state machine of the updater."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+base64 = "0.22"
+chrono.workspace = true
+# Raw Ed25519 over the exact bytes of the manifest: no minisign binary, no second executable on the attack surface, and
+# the key is 32 bytes a user can compare out of band. The version is the one already in Cargo.lock (through russh).
+ed25519-dalek = "3.0.0"
+flate2 = "1"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+# The Linux slot payload is a tarball. The crate reads it entry by entry and refuses everything but a regular file
+# and a folder, which is what keeps a tarball from writing outside the slot.
+tar = "0.4"
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
+
+[target.'cfg(unix)'.dependencies]
+# The owner of the slot root has to be the user that runs the updater, which is read with the effective user of the
+# process. The crate is already in Cargo.lock through sharex-core, so it adds no new packages.
+libc = "0.2"
